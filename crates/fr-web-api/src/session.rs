@@ -198,13 +198,25 @@ fn list(services: &dyn Services) -> RpcResult {
             .get(session_id)
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // The title source follows the dsh listing split (list.ts):
+        // `projectionsFor(header, session)` reads a LIVE session's title from
+        // the live title service (its just-committed fold, which the persisted
+        // cache lags), and a STORED session's title from the persisted
+        // projection cache by header alone (zero I/O; never a log decode).
+        // Reading the live service for a stored row would fold its whole log —
+        // the historical-log load stall.
+        let title = if available {
+            session_title_of(services, session_id)
+        } else {
+            session_title_hint(services, header)
+        };
         items.push(session_summary(
             header,
             session_id,
             updated_at,
             available,
             available && session_running(services, session_id),
-            session_title_of(services, session_id),
+            title,
         ));
     }
     items.sort_by(|left, right| {
@@ -296,6 +308,45 @@ fn session_title_of(services: &dyn Services, session_id: &str) -> Option<String>
     reply
         .get("snapshot")
         .and_then(|snapshot| snapshot.get("title"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Reads one stored session's title from the persisted projection cache by
+/// header alone — the dsh `list.ts::summarizeCold` /
+/// `sessionProjectionCache.cachedPredecessorTitle(header)` arm.
+///
+/// Zero I/O (an in-memory storage-domain read) and never a log decode. A
+/// cache miss answers `None`, and the client falls through `displayTitleOf`
+/// to the cwd basename. This is the listing's correct title source for a
+/// STORED row: the live title service would fold that row's whole log, turning
+/// a listing of N stored sessions into N full-log cold reads (the
+/// historical-log load stall).
+///
+/// A cache READ failure (unreachable service, malformed header) still leaves
+/// the row titleless — never a failure of the whole listing — but it leaves a
+/// diagnostic trace (the dsh `projectionsFor` warn-and-serve-without-it arm),
+/// so a failing cache is visible instead of silently blanking every title.
+fn session_title_hint(services: &dyn Services, header: &Value) -> Option<String> {
+    let reply = match services.call(
+        projection_cache::SERVICE_NAME,
+        projection_cache::METHOD_CACHED_SNAPSHOT,
+        &json!({ "header": header, "keys": ["title"] }),
+    ) {
+        Ok(reply) => reply,
+        Err(error) => {
+            let session_id = header.get("id").and_then(Value::as_str).unwrap_or_default();
+            eprintln!(
+                "fr-web-api: session list: the projection cache title read for \"{session_id}\" \
+failed; serving the row without it: {error}"
+            );
+            return None;
+        }
+    };
+    reply
+        .get("snapshot")
+        .and_then(|snapshot| snapshot.get("values"))
+        .and_then(|values| values.get("title"))
         .and_then(Value::as_str)
         .map(str::to_owned)
 }
@@ -2169,6 +2220,36 @@ fn projection_baseline(services: &dyn Services) -> Result<Value, RpcResult> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // The baseline covers LIVE sessions only (the dsh `control.ts::baseline`
+    // walks `ctx.sessions.list()`, the live store, never the persisted
+    // listing). A stored session gets its blocks from the follow opening
+    // snapshot and the `session/projections` read instead. Reading a stored
+    // session's checkpoint here folded its whole log on disk — a host with N
+    // stored sessions paid N log decodes on every control open (the boot
+    // stall).
+    let candidate_ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.get("header"))
+        .filter_map(|header| header.get("id").and_then(Value::as_str))
+        .collect();
+    // A live-set error is a genuine agent-service failure, not "no live
+    // sessions" (an empty answer is `{"live": {}}` with OK); propagating it
+    // keeps a control open from silently serving an empty baseline. With no
+    // candidates there is nothing to probe.
+    let live = if candidate_ids.is_empty() {
+        json!({})
+    } else {
+        services
+            .call(
+                agent::SERVICE_NAME,
+                agent::METHOD_LIVE_SET,
+                &json!({ "sessionIds": candidate_ids }),
+            )
+            .map_err(|error| internal(format!("session control liveness probe failed: {error}")))?
+            .get("live")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    };
     let mut blocks = serde_json::Map::new();
     for row in rows {
         let Some(header) = row.get("header") else {
@@ -2177,11 +2258,15 @@ fn projection_baseline(services: &dyn Services) -> Result<Value, RpcResult> {
         let Some(session_id) = header.get("id").and_then(Value::as_str) else {
             continue;
         };
-        // Every live session gets a block, including subagent children (dsh
-        // `control.baseline` walks `ctx.sessions.list()`, which returns all live
-        // sessions). Filtering here would diverge from the broadcast, which emits
-        // changes for those same sessions — a consumer would then see replacement
-        // frames for a sessionId that has no baseline block.
+        // A live session's checkpoint advances its cells over the live
+        // in-memory log (cheap); a stored one is skipped entirely.
+        if !live
+            .get(session_id)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
         let block = services
             .call(
                 session_projections::SERVICE_NAME,

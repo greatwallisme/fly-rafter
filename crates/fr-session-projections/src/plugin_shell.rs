@@ -186,8 +186,46 @@ struct SpColdRead {
 
 impl ColdLogRead for SpColdRead {
     fn cold_read(&self, id: &str) -> Result<Option<ColdLog>, String> {
+        // Live-first (the dsh fold reads the live in-memory Session): an
+        // attached session's log is read through `SESSION_READ`, whose reply
+        // carries every committed event. A stored (detached) session refuses
+        // that face with `not live`, which falls through to the durable
+        // `PERSISTED_COLD_READ`. Reading disk first would fold a log the
+        // persistence write buffer has not yet flushed, so a checkpoint taken
+        // right after a commit could cite a seq the tail has already moved
+        // past (the stale-title shape this drive exists to prevent).
         let payload = serde_json::to_vec(&json!({ "id": id }))
             .map_err(|error| format!("projection cold read encode failed: {error}"))?;
+        // Only the liveness refusal reads as "detached -> fall through"; every
+        // other failure (a transient busy, an unreachable service, a decode
+        // refusal) is a genuine error and MUST propagate. Swallowing it would
+        // fold the not-yet-flushed on-disk tail (a stale watermark/state) — the
+        // exact stale-seq shape the live-first read exists to prevent (the
+        // sibling cache plugin's `classify_liveness` splits the same two ways).
+        match self.link.require(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            &payload,
+        ) {
+            Ok(reply) => {
+                let parsed: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("projection live read decode failed: {error}"))?;
+                return Ok(Some(ColdLog {
+                    header: parsed.get("header").cloned().unwrap_or(Value::Null),
+                    inherited_event_count: parsed
+                        .get("inheritedEventCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    events: parsed
+                        .get("events")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                }));
+            }
+            Err(reason) if reason.contains("is not live in this store") => {}
+            Err(reason) => return Err(format!("projection live read failed: {reason}")),
+        }
         let reply = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_PERSISTED_COLD_READ,
@@ -424,7 +462,13 @@ const unsafe extern "C" fn on_event(
     _out_len: *mut usize,
 ) -> i32 {
     // No listeners: the descriptor's listen map stays empty, so the host
-    // never routes events here.
+    // never routes events here. A projection cell advances on READ (the next
+    // `STATE_OF`/`CHECKPOINT` catches it up through the fold endpoint), not
+    // on event delivery: driving from the event thread would `require` a
+    // registrant's fold endpoint while that registrant's own event handler
+    // holds its instance lock (the decision-51 reentrancy ring). dsh can
+    // drive on event because its `apply` is in-process; fr's fold is a
+    // cross-plugin call, so the advance belongs on the read thread.
     STATUS_FAILED
 }
 
@@ -499,6 +543,14 @@ mod tests {
         requires: Mutex<Vec<(String, u32, Value)>>,
         log: Value,
         state: Value,
+        /// Whether the scripted session is live: a live session answers the
+        /// `SESSION_READ` face (method 9); a stored one refuses it and the
+        /// cold read falls through to the persisted face (method 1003).
+        live: bool,
+        /// A non-liveness `SESSION_READ` failure text: when set, the live read
+        /// fails with this message (NOT the `not live` family), so the cold
+        /// read must propagate it rather than fall through.
+        live_read_error: Option<String>,
     }
 
     // SAFETY: the recorded state is only touched behind its mutex from
@@ -539,6 +591,43 @@ mod tests {
             .lock()
             .expect("lock")
             .push((service.clone(), method, payload));
+        // The live read face (method 9): a live session answers with its
+        // header and events; a stored session refuses it with a failure
+        // status (the `not live` family), so the cold read falls through to
+        // the persisted face.
+        if (service.as_str(), method) == ("session-persistence", 9) {
+            if let Some(error) = &host.live_read_error {
+                // SAFETY: caller-owned out-buffer contract.
+                let _ = unsafe { dougong_abi::write_out(error.as_bytes(), out, cap, out_len) };
+                return dougong_abi::STATUS_FAILED;
+            }
+            if host.live {
+                let reply = json!({
+                    "header": host.log.get("header").cloned().unwrap_or(Value::Null),
+                    "inheritedEventCount": host
+                        .log
+                        .get("inheritedEventCount")
+                        .cloned()
+                        .unwrap_or_else(|| json!(0)),
+                    "events": host
+                        .log
+                        .get("events")
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                })
+                .to_string();
+                // SAFETY: caller-owned out-buffer contract.
+                return if unsafe { dougong_abi::write_out(reply.as_bytes(), out, cap, out_len) } {
+                    dougong_abi::STATUS_OK
+                } else {
+                    dougong_abi::STATUS_CAPACITY
+                };
+            }
+            let message = b"session \"s1\" is not live in this store";
+            // SAFETY: caller-owned out-buffer contract.
+            let _ = unsafe { dougong_abi::write_out(message, out, cap, out_len) };
+            return dougong_abi::STATUS_FAILED;
+        }
         let reply = match (service.as_str(), method) {
             // The real persistence face replies `{}` (no `log` key) when
             // the session has no stored log (service.rs readColdSessionLog
@@ -601,6 +690,11 @@ mod tests {
         );
         assert_eq!(parsed["inject"], serde_json::json!(["session-persistence"]));
         assert_eq!(parsed["name"], "fr-session-projections");
+        // The registry advances cells on READ, never on event delivery: a
+        // `session/event` drive would `require` a registrant's fold endpoint
+        // while that registrant's own event handler holds its instance lock
+        // (the decision-51 reentrancy ring). The listener map therefore stays
+        // empty.
         assert_eq!(parsed["listen"], serde_json::json!({}));
     }
 
@@ -637,9 +731,10 @@ mod tests {
     }
 
     /// The split's routing pin (REQ-FR-SESSION-PROJECTIONS-3): a `STATE_OF`
-    /// relay miss cold-reads through the persistence read face (service
-    /// `session-persistence`, method 1003) and drives the registrant's
-    /// fold endpoint with the returned log — never a direct disk read.
+    /// relay miss on a STORED session cold-reads through the persistence read
+    /// face (service `session-persistence`, method 1003) and drives the
+    /// registrant's fold endpoint with the returned log — never a direct disk
+    /// read.
     #[test]
     fn state_of_relay_routes_the_cold_read_through_the_persistence_face() {
         let host = Box::leak(Box::new(ScriptedHost {
@@ -647,9 +742,11 @@ mod tests {
             log: json!({
                 "header": { "id": "s1" },
                 "inheritedEventCount": 0,
-                "events": [{ "type": "permission/preset", "data": { "preset": "read-only" } }],
+                "events": [{ "type": "permission/preset", "seq": 0, "data": { "preset": "read-only" } }],
             }),
             state: json!({ "preset": "read-only" }),
+            live: false,
+            ..ScriptedHost::default()
         })) as &'static ScriptedHost;
         let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
             .expect("activation over the scripted vtable");
@@ -674,28 +771,78 @@ mod tests {
             json!({ "state": { "preset": "read-only" } })
         );
         let requires = host.requires.lock().expect("lock");
-        assert_eq!(requires.len(), 2, "one cold read + one fold call");
+        assert_eq!(
+            requires.len(),
+            3,
+            "one live-read probe + one persisted cold read + one fold call"
+        );
         assert_eq!(requires[0].0, "session-persistence");
-        assert_eq!(requires[0].1, 1003);
-        assert_eq!(requires[0].2["id"], "s1");
-        assert_eq!(requires[1].0, "permission-presets");
-        assert_eq!(requires[1].1, 2);
-        assert_eq!(requires[1].2["header"]["id"], "s1");
-        assert_eq!(requires[1].2["inheritedEventCount"], 0);
-        assert_eq!(requires[1].2["events"][0]["type"], "permission/preset");
-        assert_eq!(requires[1].2["seed"], Value::Null);
-        assert_eq!(requires[1].2["fromSeq"], Value::Null);
+        assert_eq!(requires[0].1, 9, "the live read is probed first");
+        assert_eq!(requires[1].0, "session-persistence");
+        assert_eq!(requires[1].1, 1003, "the stored read answers the probe");
+        assert_eq!(requires[1].2["id"], "s1");
+        assert_eq!(requires[2].0, "permission-presets");
+        assert_eq!(requires[2].1, 2);
+        assert_eq!(requires[2].2["header"]["id"], "s1");
+        assert_eq!(requires[2].2["inheritedEventCount"], 0);
+        assert_eq!(requires[2].2["events"][0]["type"], "permission/preset");
+        assert_eq!(requires[2].2["seed"], Value::Null);
+        assert_eq!(requires[2].2["fromSeq"], Value::Null);
     }
 
-    /// A persistence cold read without a stored log fails closed with the
-    /// session-not-found text (the relay keeps the shared-artifact-era
-    /// refusal).
+    /// A LIVE session's relay miss folds the in-memory log directly (the dsh
+    /// drive reads the live Session, never disk): the `SESSION_READ` probe
+    /// answers and the persisted face is never consulted.
+    #[test]
+    fn state_of_relay_reads_a_live_session_from_the_live_face() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            log: json!({
+                "header": { "id": "s1" },
+                "inheritedEventCount": 0,
+                "events": [{ "type": "permission/preset", "seq": 0, "data": { "preset": "read-only" } }],
+            }),
+            state: json!({ "preset": "read-only" }),
+            live: true,
+            ..ScriptedHost::default()
+        })) as &'static ScriptedHost;
+        let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
+            .expect("activation over the scripted vtable");
+        let registration = json!({
+            "key": "permissions",
+            "stateVersion": 2,
+            "fold": { "service": "permission-presets", "method": 2 },
+        });
+        state
+            .serve(METHOD_REGISTER, registration.to_string().as_bytes())
+            .expect("register");
+        state
+            .serve(
+                METHOD_STATE_OF,
+                json!({ "id": "s1", "key": "permissions" })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("relay");
+        let requires = host.requires.lock().expect("lock").clone();
+        assert!(
+            !requires
+                .iter()
+                .any(|(service, method, _)| service == "session-persistence" && *method == 1003),
+            "a live session never falls through to the persisted face"
+        );
+    }
+
+    /// A persistence cold read without a stored log (a stored session) answers
+    /// the fresh-log arm: the wire form omits the state.
     #[test]
     fn a_logless_cold_read_fails_closed() {
         let host = Box::leak(Box::new(ScriptedHost {
             requires: Mutex::new(Vec::new()),
             log: Value::Null,
             state: json!({ "unused": true }),
+            live: false,
+            ..ScriptedHost::default()
         })) as &'static ScriptedHost;
         let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
             .expect("activation over the scripted vtable");
@@ -720,9 +867,60 @@ mod tests {
             json!({})
         );
         let requires = host.requires.lock().expect("lock");
-        assert_eq!(requires.len(), 1, "only the cold read ran");
-        assert_eq!(requires[0].0, "session-persistence");
-        assert_eq!(requires[0].1, 1003);
+        assert_eq!(
+            requires.len(),
+            2,
+            "the live probe + the persisted cold read ran; the fold did not"
+        );
+        assert_eq!(requires[0].1, 9);
+        assert_eq!(requires[1].1, 1003);
+    }
+
+    /// A NON-liveness live-read failure propagates instead of silently folding
+    /// the not-yet-flushed disk tail (the stale-watermark shape the live-first
+    /// read exists to prevent): only the `not live` family falls through.
+    #[test]
+    fn a_non_liveness_live_read_failure_propagates() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            log: json!({
+                "header": { "id": "s1" },
+                "inheritedEventCount": 0,
+                "events": [{ "type": "permission/preset", "seq": 0, "data": { "preset": "read-only" } }],
+            }),
+            state: json!({ "preset": "read-only" }),
+            live: true,
+            live_read_error: Some("session persistence is busy".to_owned()),
+        })) as &'static ScriptedHost;
+        let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
+            .expect("activation over the scripted vtable");
+        let registration = json!({
+            "key": "permissions",
+            "stateVersion": 2,
+            "fold": { "service": "permission-presets", "method": 2 },
+        });
+        state
+            .serve(METHOD_REGISTER, registration.to_string().as_bytes())
+            .expect("register");
+        let error = state
+            .serve(
+                METHOD_STATE_OF,
+                json!({ "id": "s1", "key": "permissions" })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect_err("a genuine live-read failure is not a silent miss");
+        assert!(
+            error.contains("projection live read failed"),
+            "the refusal names the live read: {error}"
+        );
+        let requires = host.requires.lock().expect("lock").clone();
+        assert!(
+            !requires
+                .iter()
+                .any(|(service, method, _)| service == "session-persistence" && *method == 1003),
+            "a non-liveness failure must NOT fall through to the persisted face"
+        );
     }
 
     #[test]

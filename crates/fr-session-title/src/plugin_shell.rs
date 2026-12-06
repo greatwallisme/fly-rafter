@@ -16,8 +16,9 @@ use fr_wire::services::session_title;
 
 use crate::service::{
     EventJob, ProviderEndpoint, TitleOpError, TitleSeams, TitleService, fold_session_title,
-    fold_title_input, resolve_service_config,
+    resolve_service_config, session_title_user_message_of,
 };
+use crate::types::TitleInputState;
 
 /// The `session/title` durable kind this plugin declares (the v4
 /// validator's reserved slot, decision 50).
@@ -310,21 +311,70 @@ impl ShellState {
 
     /// The pure fold endpoints the projection registry calls back into
     /// (Q110′A′: full log to state, no outbound requires inside).
+    ///
+    /// Both honor the registry's incremental contract (`seed` + `fromSeq`):
+    /// the event-driven advance hands a seed (the last folded state) plus one
+    /// new event, so a fold that ignored the seed would drop the title the
+    /// moment a non-title event was driven.
     fn fold_title(request: &Value) -> Result<Value, String> {
+        let seed = request.get("seed").filter(|value| !value.is_null());
+        let from_seq = request.get("fromSeq").and_then(Value::as_i64);
         let events = request
             .get("events")
             .and_then(Value::as_array)
             .ok_or_else(|| "fold requires an events array".to_owned())?;
-        let view = fold_session_title(events).map_or(Value::Null, |snapshot| json!(snapshot.title));
-        Ok(json!({ "state": view }))
+        // The seed is the last folded title (a string, or null when none); a
+        // later `session/title` event at or above `fromSeq` supersedes it in
+        // log order. Each candidate runs through the canonical
+        // `fold_session_title`, so the validated-snapshot gate is unchanged.
+        let mut title: Option<String> = seed.and_then(Value::as_str).map(str::to_owned);
+        for event in events {
+            if from_seq.is_some_and(|from| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            }) {
+                continue;
+            }
+            if let Some(snapshot) = fold_session_title(std::slice::from_ref(event)) {
+                title = Some(snapshot.title);
+            }
+        }
+        Ok(json!({ "state": title.map_or(Value::Null, Value::String) }))
     }
 
     fn fold_title_input(request: &Value) -> Result<Value, String> {
+        let seed = request.get("seed").filter(|value| !value.is_null());
+        let from_seq = request.get("fromSeq").and_then(Value::as_i64);
         let events = request
             .get("events")
             .and_then(Value::as_array)
             .ok_or_else(|| "fold requires an events array".to_owned())?;
-        let state = fold_title_input(events);
+        // A malformed seed falls back to the empty aggregate (the dsh
+        // `schema.parse` recovery is the full-fold arm); a well-formed seed
+        // advances from its bounded aggregate.
+        let mut state: TitleInputState = seed
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        for event in events {
+            if from_seq.is_some_and(|from| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            }) {
+                continue;
+            }
+            let Some(message) = session_title_user_message_of(event) else {
+                continue;
+            };
+            if state.first.is_none() {
+                state.first = Some(message.clone());
+            }
+            state.count += 1;
+            state.last_seq = Some(message.seq);
+        }
         Ok(json!({ "state": state }))
     }
 
@@ -612,8 +662,101 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_events;
-    use serde_json::json;
+    use super::{ShellState, resolve_events};
+    use serde_json::{Value, json};
+
+    /// A minimal shell over no host: the fold endpoints are pure functions on
+    /// the request, so they need no seams. `try_new` requires a host link, but
+    /// the fold arms are reachable by calling the private helpers directly.
+    fn fold(method: u32, request: &Value) -> Value {
+        // SAFETY-FREE: the fold helpers are pure `Value` transforms; this test
+        // reaches them through the same dispatch the host uses.
+        (match method {
+            fr_wire::services::session_title::METHOD_FOLD_TITLE => ShellState::fold_title(request),
+            fr_wire::services::session_title::METHOD_FOLD_TITLE_INPUT => {
+                ShellState::fold_title_input(request)
+            }
+            _ => unreachable!(),
+        })
+        .expect("fold")
+    }
+
+    /// The `title` fold advances a seed rather than re-scanning only the new
+    /// events: the event-driven drive hands `seed` + one new event, so a
+    /// non-title event must not drop the folded title.
+    #[test]
+    fn fold_title_advances_from_the_seed() {
+        let events = vec![json!({ "type": "assistant/message", "seq": 5, "data": {} })];
+        // No seed: no title has been folded, and this non-title event adds none.
+        assert_eq!(
+            fold(
+                fr_wire::services::session_title::METHOD_FOLD_TITLE,
+                &json!({ "events": events, "seed": null, "fromSeq": null }),
+            )["state"],
+            json!(null)
+        );
+        // With a folded title seed: the same non-title event keeps it.
+        assert_eq!(
+            fold(
+                fr_wire::services::session_title::METHOD_FOLD_TITLE,
+                &json!({ "events": events, "seed": "Greeting", "fromSeq": 4 }),
+            )["state"],
+            json!("Greeting")
+        );
+        // A later title event at or above fromSeq supersedes the seed.
+        assert_eq!(
+            fold(
+                fr_wire::services::session_title::METHOD_FOLD_TITLE,
+                &json!({
+                    "events": [{
+                        "type": "session/title",
+                        "seq": 6,
+                        "time": 1,
+                        "data": { "title": "New", "messageSeqs": [3], "source": { "kind": "user" } },
+                    }],
+                    "seed": "Greeting",
+                    "fromSeq": 5,
+                }),
+            )["state"],
+            json!("New")
+        );
+    }
+
+    /// The `titleInput` fold advances a bounded seed: the event list is only
+    /// the tail past `fromSeq`, so the seeded aggregate is what carries the
+    /// earlier message. A fold that ignored the seed would report the tail's
+    /// first message and a count of 1 — the assertions below catch that.
+    #[test]
+    fn fold_title_input_advances_from_the_seed() {
+        let message = |seq: u64| {
+            json!({
+                "type": "user/message",
+                "seq": seq,
+                "data": { "source": { "kind": "user" }, "content": [{ "type": "text", "text": format!("m{seq}") }] },
+            })
+        };
+        // The seed already folded message seq 1; the tail carries only seq 2.
+        let seed = json!({ "first": { "seq": 1, "text": "m1" }, "count": 1, "lastSeq": 1 });
+        let state = fold(
+            fr_wire::services::session_title::METHOD_FOLD_TITLE_INPUT,
+            &json!({ "events": [message(2)], "seed": seed, "fromSeq": 1 }),
+        );
+        assert_eq!(
+            state["state"]["count"],
+            json!(2),
+            "the seed's count accumulates with the tail (a seed-ignoring fold would report 1)"
+        );
+        assert_eq!(
+            state["state"]["first"]["seq"],
+            json!(1),
+            "the seed's first survives (a seed-ignoring fold would report the tail's seq 2)"
+        );
+        assert_eq!(
+            state["state"]["lastSeq"],
+            json!(2),
+            "the new message advances lastSeq"
+        );
+    }
 
     /// The liveness fallback (D21): a live reply is authoritative (it may hold
     /// unflushed appends); a "not live" refusal reads the cold log; any other

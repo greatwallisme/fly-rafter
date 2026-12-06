@@ -531,6 +531,86 @@ folded watermark {existing}",
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
     }
 
+    /// Advances one fold unit's cell to the current log watermark (the dsh
+    /// `cellFor`/`advanceCell`): an existing cell folds only the events past
+    /// its watermark (the O(1) tail), a missing cell folds the whole log. The
+    /// cell is stored and returned.
+    ///
+    /// This runs on a READ thread (the cache worker's checkpoint, a
+    /// `STATE_OF`/`CHECKPOINT` inbound), never on the event-delivery thread:
+    /// driving from `session/event` would `require` a registrant's fold
+    /// endpoint while that registrant's own event handler holds its instance
+    /// lock — the decision-51 reentrancy ring. dsh may eagerly `drive` on
+    /// events because its `apply` is in-process; fr's fold is a cross-plugin
+    /// call, so the advance belongs on the read path (dsh's own `cellFor`
+    /// reads also advance).
+    ///
+    /// The log is read through the [`ColdLogRead`] seam (live-first for an
+    /// attached session, so a checkpoint right after a commit sees the
+    /// unflushed tail rather than a stale disk image).
+    ///
+    /// # Errors
+    ///
+    /// Returns the fold-call or cold-read refusal text.
+    fn advance(&mut self, id: &str, key: &str) -> Result<Option<Cell>, String> {
+        let Some(log) = self.read.cold_read(id)? else {
+            // No log: answer whatever cell already exists (a fresh-log arm
+            // for a session persistence has not handed a log for).
+            return Ok(self.cells.get(id).and_then(|cells| cells.get(key)).cloned());
+        };
+        self.advance_with_log(id, key, &log)
+    }
+
+    /// [`Self::advance`] over an already-read log, so a checkpoint that
+    /// advances every unit reads the log ONCE (the per-unit `advance` would
+    /// re-read and re-serialize the whole log per registered unit).
+    ///
+    /// # Errors
+    ///
+    /// Returns the fold-call refusal text.
+    fn advance_with_log(
+        &mut self,
+        id: &str,
+        key: &str,
+        log: &ColdLog,
+    ) -> Result<Option<Cell>, String> {
+        let Some(registration) = self.registrations.get(key) else {
+            return Ok(None);
+        };
+        let Some(fold) = registration.fold.clone() else {
+            // A push unit owns its own tail (`UPDATE`); the read path leaves
+            // its cell untouched.
+            return Ok(self.cells.get(id).and_then(|cells| cells.get(key)).cloned());
+        };
+        let current = self.cells.get(id).and_then(|cells| cells.get(key)).cloned();
+        let end_seq = last_event_seq(log);
+        // The cell already covers the log end: nothing to fold (the dsh
+        // `observedSeq >= throughSeq` early return).
+        if let Some(cell) = &current
+            && cell.observed_seq >= end_seq
+        {
+            return Ok(Some(cell.clone()));
+        }
+        // Fold the tail: a seed (the folded state) starts the fold at the
+        // cell's watermark; a missing cell folds the whole log with no seed.
+        let seed = current.as_ref().map(|cell| &cell.state);
+        let from_seq = current
+            .as_ref()
+            .map(|cell| cell.observed_seq)
+            .filter(|seq| *seq >= 0);
+        let state = self.fold.call_fold(&fold, log, seed, from_seq)?;
+        let cell = Cell {
+            state,
+            observed_seq: end_seq,
+            delivered: current.as_ref().and_then(|cell| cell.delivered.clone()),
+        };
+        self.cells
+            .entry(id.to_owned())
+            .or_default()
+            .insert(key.to_owned(), cell.clone());
+        Ok(Some(cell))
+    }
+
     /// The state-of face: the per-session cell when pushed, else the
     /// fold relay (Q110′A′).
     fn serve_state_of(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -544,53 +624,58 @@ folded watermark {existing}",
             // absence judgment).
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
-        if let Some(cell) = self.cells.get(&id).and_then(|cells| cells.get(&key)) {
-            return Ok(
-                serde_json::to_vec(&serde_json::json!({ "state": cell.state })).unwrap_or_default(),
-            );
+        if registration.fold.is_none() {
+            // A push registration: its cell is authoritative (its registrant
+            // owns the tail). Without a cell yet it has not observed this
+            // session, so the wire form omits the state.
+            return Ok(self
+                .cells
+                .get(&id)
+                .and_then(|cells| cells.get(&key))
+                .map_or_else(
+                    || serde_json::to_vec(&serde_json::json!({})).unwrap_or_default(),
+                    |cell| {
+                        serde_json::to_vec(&serde_json::json!({ "state": cell.state }))
+                            .unwrap_or_default()
+                    },
+                ));
         }
-        let Some(fold) = registration.fold.clone() else {
-            // A push registration without a cell yet: the registrant has
-            // not observed this session. The wire form omits the state.
+        // A fold unit: advance its cell to the log end on this read (the dsh
+        // `stateOf`/`cellFor` advance — the advance runs HERE, on the read
+        // thread, never on the event thread).
+        let Some(cell) = self.advance(&id, &key)? else {
+            // The dsh `materializeCells` answers a fresh log with the unit's
+            // `init` cell, never an absence: a state-of for a session the
+            // persistence layer has not handed a log for is the fresh-log
+            // arm, so the wire form omits the state and the caller's init
+            // reading applies (the plan controller's `{active: false}`
+            // reading).
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
-        let Some(log) = self.read.cold_read(&id)? else {
-            // The dsh `materializeCells` answers a fresh log with the
-            // unit's `init` cell, never an absence: a state-of for a
-            // session the persistence layer has not handed a log for is
-            // the fresh-log arm, so the wire form omits the state and the
-            // caller's init reading applies (the plan controller's
-            // `{active: false}` reading).
-            return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
-        };
-        let state = self.fold.call_fold(&fold, &log, None, None)?;
-        let seq = last_event_seq(&log);
-        self.cells.entry(id).or_default().insert(
-            key,
-            Cell {
-                state: state.clone(),
-                observed_seq: seq,
-                // A fold-materialized cell has never delivered a wire value;
-                // the next push against it is its first change.
-                delivered: None,
-            },
-        );
-        Ok(serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default())
+        Ok(serde_json::to_vec(&serde_json::json!({ "state": cell.state })).unwrap_or_default())
     }
 
     /// Checkpoints every registered unit for one session
-    /// (REQ-FR-SESSION-23): push units answer their current cell, fold
-    /// units materialize through their fold endpoint when no cell exists.
+    /// (REQ-FR-SESSION-23): every unit advances to the log end on this read
+    /// (a fold unit folds its tail, a push unit answers its cell), so the
+    /// persisted checkpoint is never stale.
     fn serve_checkpoint(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
             .map_err(|error| format!("checkpoint payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
         let keys: Vec<String> = self.registrations.keys().cloned().collect();
+        // Read the log once for the whole checkpoint (each unit's advance would
+        // otherwise re-serialize the whole log).
+        let log = self.read.cold_read(&id)?;
         let mut rows = serde_json::Map::new();
         for key in keys {
-            let cell = match self.cells.get(&id).and_then(|cells| cells.get(&key)) {
-                Some(cell) => Some(cell.clone()),
-                None => self.materialize(&id, &key)?,
+            let cell = match &log {
+                Some(log) => self.advance_with_log(&id, &key, log)?,
+                None => self
+                    .cells
+                    .get(&id)
+                    .and_then(|cells| cells.get(&key))
+                    .cloned(),
             };
             let Some(cell) = cell else {
                 continue;
@@ -769,30 +854,6 @@ folded watermark {existing}",
             .call_view(view, state)
     }
 
-    /// Materializes one fold unit from the stored log and caches it.
-    fn materialize(&mut self, id: &str, key: &str) -> Result<Option<Cell>, String> {
-        let Some(registration) = self.registrations.get(key) else {
-            return Ok(None);
-        };
-        let Some(fold) = registration.fold.clone() else {
-            return Ok(None);
-        };
-        let Some(log) = self.read.cold_read(id)? else {
-            return Ok(None);
-        };
-        let state = self.fold.call_fold(&fold, &log, None, None)?;
-        let cell = Cell {
-            state,
-            observed_seq: last_event_seq(&log),
-            delivered: None,
-        };
-        self.cells
-            .entry(id.to_owned())
-            .or_default()
-            .insert(key.to_owned(), cell.clone());
-        Ok(Some(cell))
-    }
-
     /// Materializes one fold unit from a caller-supplied log.
     fn materialize_from_log(
         &self,
@@ -912,6 +973,37 @@ mod tests {
     impl ColdLogRead for FixedRead {
         fn cold_read(&self, _id: &str) -> Result<Option<ColdLog>, String> {
             Ok(self.log.clone())
+        }
+    }
+
+    /// A live read source whose committed event list grows between drives (the
+    /// real shape: `SESSION_READ` sees only events committed so far), so an
+    /// advance test can seed then append.
+    struct GrowingRead {
+        header: Value,
+        events: std::sync::Mutex<Vec<Value>>,
+    }
+
+    impl ColdLogRead for GrowingRead {
+        fn cold_read(&self, _id: &str) -> Result<Option<ColdLog>, String> {
+            Ok(Some(ColdLog {
+                header: self.header.clone(),
+                inherited_event_count: 0,
+                events: self.events.lock().expect("lock").clone(),
+            }))
+        }
+    }
+
+    /// A read source that counts its cold reads (the checkpoint-reads-once pin).
+    struct CountingRead {
+        log: ColdLog,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ColdLogRead for CountingRead {
+        fn cold_read(&self, _id: &str) -> Result<Option<ColdLog>, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(self.log.clone()))
         }
     }
 
@@ -1981,6 +2073,211 @@ mod tests {
         assert_eq!(
             fr_wire::services::session_projections::EVENT_CHANGED,
             "session-projection/changed"
+        );
+    }
+
+    /// The registry advances a fold-unit cell forward on a READ (the dsh
+    /// `cellFor`/`advanceCell`), so the cached checkpoint tracks the log
+    /// instead of freezing at the first materialization — the historical-log
+    /// load stall's root.
+    ///
+    /// The advance runs on the read thread (never the event thread), so it may
+    /// `require` a registrant's fold endpoint without a reentrancy ring.
+    #[test]
+    fn advance_folds_the_tail_and_reuses_a_covering_cell() {
+        /// One recorded fold: the seed, the fromSeq, and the log length.
+        type FoldCall = (Option<Value>, Option<i64>, u32);
+
+        #[derive(Debug)]
+        struct CounterFold {
+            seen: std::sync::Mutex<Vec<FoldCall>>,
+        }
+        impl FoldCaller for CounterFold {
+            fn call_fold(
+                &self,
+                _endpoint: &FoldEndpoint,
+                log: &ColdLog,
+                seed: Option<&Value>,
+                from_seq: Option<i64>,
+            ) -> Result<Value, String> {
+                let start = seed.and_then(Value::as_u64).unwrap_or(0);
+                let added = log
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        !from_seq.is_some_and(|from| {
+                            event
+                                .get("seq")
+                                .and_then(Value::as_i64)
+                                .is_some_and(|seq| seq <= from)
+                        })
+                    })
+                    .count() as u64;
+                self.seen.lock().expect("lock").push((
+                    seed.cloned(),
+                    from_seq,
+                    u32::try_from(log.events.len()).unwrap_or(u32::MAX),
+                ));
+                Ok(json!(start + added))
+            }
+        }
+        let read = Arc::new(GrowingRead {
+            header: json!({ "id": "s1" }),
+            events: std::sync::Mutex::new(vec![json!({ "seq": 0 })]),
+        });
+        let fold = Arc::new(CounterFold {
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut service = Projections::new(
+            Arc::clone(&read) as Arc<dyn ColdLogRead>,
+            Arc::clone(&fold) as Arc<dyn FoldCaller>,
+        );
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        // First advance on a missing cell folds the whole log (seq 0).
+        let first = service
+            .advance("s1", "todos")
+            .expect("advance")
+            .expect("cell");
+        assert_eq!(first.state, json!(1));
+        assert_eq!(first.observed_seq, 0);
+        // The log grows; the next advance folds only the new tail with a seed.
+        read.events.lock().expect("lock").push(json!({ "seq": 1 }));
+        let second = service
+            .advance("s1", "todos")
+            .expect("advance")
+            .expect("cell");
+        assert_eq!(
+            second.state,
+            json!(2),
+            "the fold starts from the seeded state"
+        );
+        assert_eq!(second.observed_seq, 1);
+        {
+            let seen = fold.seen.lock().expect("lock");
+            assert_eq!(seen.len(), 2, "a full fold + a tail fold");
+            assert_eq!(seen[0].0, None, "the first fold has no seed");
+            assert_eq!(seen[0].2, 1, "the first fold folds the whole log");
+            assert_eq!(
+                seen[1].0,
+                Some(json!(1)),
+                "the tail fold seeds the folded state"
+            );
+            assert_eq!(seen[1].1, Some(0), "the tail fold skips at or below seq 0");
+            assert_eq!(
+                seen[1].2, 2,
+                "the tail fold still carries the whole log + fromSeq"
+            );
+        }
+        // A third advance over an unchanged log reuses the cell (no fold).
+        service.advance("s1", "todos").expect("advance");
+        assert_eq!(
+            fold.seen.lock().expect("lock").len(),
+            2,
+            "a covering cell is not re-folded"
+        );
+    }
+
+    /// The read advance folds a push unit nowhere: its registrant owns the tail.
+    #[test]
+    fn advance_leaves_a_push_unit_to_its_registrant() {
+        let (mut service, fold) = projections(
+            Some(ColdLog {
+                header: json!({ "id": "s1" }),
+                inherited_event_count: 0,
+                events: vec![json!({ "seq": 0 })],
+            }),
+            json!("state"),
+        );
+        // A push unit (no fold endpoint).
+        register_push_view(&mut service, "todos", 1).expect("register");
+        service.advance("s1", "todos").expect("advance");
+        assert!(
+            fold.seen.lock().expect("lock").is_empty(),
+            "a push unit's cell is never folded on read"
+        );
+    }
+
+    /// A live registry folds the tail on EVERY read (the dsh `advanceCell`): a
+    /// stored checkpoint after several turns reflects the log end, not the
+    /// first materialization.
+    #[test]
+    fn a_checkpoint_reads_the_advanced_cell() {
+        let read = Arc::new(GrowingRead {
+            header: json!({ "id": "s1" }),
+            events: std::sync::Mutex::new(vec![json!({ "seq": 0 })]),
+        });
+        let mut service = Projections::new(
+            Arc::clone(&read) as Arc<dyn ColdLogRead>,
+            Arc::new(RecordingFold {
+                state: json!("v0"),
+                seen: std::sync::Mutex::new(Vec::new()),
+                seeds: std::sync::Mutex::new(Vec::new()),
+            }) as Arc<dyn FoldCaller>,
+        );
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        // First checkpoint folds seq 0.
+        let rows: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    METHOD_CHECKPOINT,
+                    json!({ "id": "s1" }).to_string().as_bytes(),
+                )
+                .expect("checkpoint"),
+        )
+        .expect("json");
+        assert_eq!(rows["rows"]["todos"]["seq"], json!(0));
+        // The log grows; the next checkpoint reads seq 1 (fresh).
+        read.events.lock().expect("lock").push(json!({ "seq": 1 }));
+        let rows: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    METHOD_CHECKPOINT,
+                    json!({ "id": "s1" }).to_string().as_bytes(),
+                )
+                .expect("checkpoint"),
+        )
+        .expect("json");
+        assert_eq!(
+            rows["rows"]["todos"]["seq"],
+            json!(1),
+            "the checkpoint tracks the log end (no freeze)"
+        );
+    }
+
+    /// A checkpoint over several registered units reads the log ONCE (the
+    /// per-unit advance must not re-serialize the whole log per key — the
+    /// historical-log-load cost the fix exists to remove).
+    #[test]
+    fn a_checkpoint_reads_the_log_once_for_every_unit() {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut service = Projections::new(
+            Arc::new(CountingRead {
+                log: ColdLog {
+                    header: json!({ "id": "s1" }),
+                    inherited_event_count: 0,
+                    events: vec![json!({ "seq": 0 })],
+                },
+                reads: Arc::clone(&reads),
+            }) as Arc<dyn ColdLogRead>,
+            Arc::new(RecordingFold {
+                state: json!("v0"),
+                seen: std::sync::Mutex::new(Vec::new()),
+                seeds: std::sync::Mutex::new(Vec::new()),
+            }) as Arc<dyn FoldCaller>,
+        );
+        register(&mut service, "a", &json!(1), 3).expect("register a");
+        register(&mut service, "b", &json!(1), 3).expect("register b");
+        register(&mut service, "c", &json!(1), 3).expect("register c");
+        service
+            .serve(
+                METHOD_CHECKPOINT,
+                json!({ "id": "s1" }).to_string().as_bytes(),
+            )
+            .expect("checkpoint");
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "three units, one log read"
         );
     }
 }

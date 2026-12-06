@@ -244,6 +244,144 @@ fn list_answers_every_cwd_bearing_row_sorted_by_activity() {
 }
 
 #[test]
+fn list_reads_a_stored_row_title_from_the_projection_cache_never_the_log() {
+    // The historical-log load stall: a stored row's title must come from the
+    // persisted projection cache by header alone (dsh `summarizeCold` ->
+    // `cachedPredecessorTitle(header)`), zero I/O. Reading the live title
+    // service instead folds that row's WHOLE durable log, so a listing of N
+    // stored sessions became N full log decodes (264 sessions -> ~24s). This
+    // test pins the source: the cached block answers the title and the title
+    // service is never consulted for a stored row.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    {"header": {"id": "stored", "createdAt": 100, "cwd": "/a"}}
+                ]
+            })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "stored": false } })),
+        )
+        .with(
+            "session-projection-cache",
+            0, // METHOD_CACHED_SNAPSHOT
+            Ok(json!({
+                "snapshot": { "asOfSeq": 18, "values": { "title": "Greeting" } }
+            })),
+        );
+    let items = value(run(&services, "list", &json!({})))["items"]
+        .as_array()
+        .cloned()
+        .expect("items");
+    assert_eq!(items[0]["title"], "Greeting", "the cached title is served");
+    let calls = services.calls();
+    assert!(
+        calls.iter().any(|(service, method, args)| {
+            service == "session-projection-cache"
+                && *method == 0
+                && args["keys"] == json!(["title"])
+        }),
+        "the stored row's title is read from the projection cache by header"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(service, _, _)| service == session_title::SERVICE_NAME),
+        "a stored row must never fold its log through the title service"
+    );
+}
+
+#[test]
+fn list_reads_a_live_row_title_from_the_title_service() {
+    // The other half of the dsh split: an attached (live) session's title
+    // comes from the in-memory title fold, not the persisted cache — the
+    // cache lags a live session's just-committed title.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    {"header": {"id": "live", "createdAt": 100, "cwd": "/a"}}
+                ]
+            })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "live": true } })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_STATUS,
+            Ok(json!({ "status": "idle" })),
+        )
+        .with(
+            session_title::SERVICE_NAME,
+            session_title::METHOD_GET,
+            Ok(json!({ "snapshot": { "title": "Live Title" } })),
+        );
+    let items = value(run(&services, "list", &json!({})))["items"]
+        .as_array()
+        .cloned()
+        .expect("items");
+    assert_eq!(items[0]["title"], "Live Title");
+    let calls = services.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(service, _, _)| service == session_title::SERVICE_NAME),
+        "a live row's title is read from the live title service"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(service, _, _)| service == "session-projection-cache"),
+        "a live row does not consult the persisted cache (it would lag)"
+    );
+}
+
+#[test]
+fn list_leaves_a_stored_row_title_absent_on_a_cache_miss() {
+    // A cache miss (never written, or evicted) leaves the title unknown —
+    // never a fabricated value; the client falls back through
+    // `displayTitleOf` to the cwd basename, then the id.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    {"header": {"id": "uncached", "createdAt": 100, "cwd": "/a"}}
+                ]
+            })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "uncached": false } })),
+        )
+        .with(
+            "session-projection-cache",
+            0,
+            Ok(json!({ "snapshot": null })),
+        );
+    let items = value(run(&services, "list", &json!({})))["items"]
+        .as_array()
+        .cloned()
+        .expect("items");
+    assert!(
+        items[0].get("title").is_none(),
+        "no fabricated title on a miss"
+    );
+}
+
+#[test]
 fn search_answers_the_provider_absent_internal_text() {
     let services = Scripted::default();
     assert_eq!(
@@ -1834,7 +1972,7 @@ fn control_baseline(open: &super::StreamOpen) -> Value {
 }
 
 #[test]
-fn control_opens_with_a_baseline_of_every_visible_session() {
+fn control_opens_with_a_baseline_of_every_live_session() {
     let services = Scripted::default()
         .with(
             session_persistence::SERVICE_NAME,
@@ -1845,6 +1983,11 @@ fn control_opens_with_a_baseline_of_every_visible_session() {
                     {"header": {"id": "s2"}},
                 ]
             })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "s1": true, "s2": true } })),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1861,7 +2004,7 @@ fn control_opens_with_a_baseline_of_every_visible_session() {
         );
     let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
     let blocks = blocks.as_object().expect("projections is an object");
-    assert_eq!(blocks.len(), 2, "every visible session gets a block");
+    assert_eq!(blocks.len(), 2, "every live session gets a block");
     // The baseline carries the registry's wire values verbatim (the view ran
     // on the owner side); the gateway/adapter never crop again.
     assert_eq!(
@@ -1871,6 +2014,45 @@ fn control_opens_with_a_baseline_of_every_visible_session() {
     assert_eq!(
         blocks["s2"],
         json!({"asOfSeq": 4, "values": {"plan": {"active": false, "pending": false}}})
+    );
+}
+
+#[test]
+fn control_skips_a_stored_session_without_checkpointing_it() {
+    // The boot stall: a STORED session's block must NOT come from a
+    // checkpoint (which materializes by cold-reading its whole log). The
+    // control baseline covers live sessions only (dsh `control.ts::baseline`
+    // walks the live store); a stored row is skipped and its checkpoint is
+    // never called.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    {"header": {"id": "stored"}},
+                ]
+            })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "stored": false } })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Ok(json!({"rows": {}})),
+        );
+    let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
+    assert_eq!(blocks, json!({}), "a stored session is not in the baseline");
+    let calls = services.calls();
+    assert!(
+        !calls.iter().any(|(service, method, _)| {
+            service == session_projections::SERVICE_NAME
+                && *method == session_projections::METHOD_CHECKPOINT
+        }),
+        "a stored session's checkpoint is never called (no log decode)"
     );
 }
 
@@ -1886,13 +2068,18 @@ fn control_baseline_is_present_even_with_no_sessions() {
 }
 
 #[test]
-fn a_session_without_projections_gets_an_empty_block() {
-    // A present session whose checkpoint is empty still yields a block key.
+fn a_live_session_without_projections_gets_an_empty_block() {
+    // A present live session whose checkpoint is empty still yields a block key.
     let services = Scripted::default()
         .with(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_PERSISTED_LIST,
             Ok(json!({"sessions": [{"header": {"id": "s1"}}]})),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "s1": true } })),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1909,7 +2096,7 @@ fn a_session_without_projections_gets_an_empty_block() {
 }
 
 #[test]
-fn a_subagent_child_is_also_a_control_session() {
+fn a_live_subagent_child_is_also_a_control_session() {
     let services = Scripted::default()
         .with(
             session_persistence::SERVICE_NAME,
@@ -1918,6 +2105,11 @@ fn a_subagent_child_is_also_a_control_session() {
                 {"header": {"id": "s1"}},
                 {"header": {"id": "child", "origin": "subagent", "parentSession": "s1"}},
             ]})),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "s1": true, "child": true } })),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1934,7 +2126,7 @@ fn a_subagent_child_is_also_a_control_session() {
     // so a later broadcast about `child` has a matching baseline block.
     assert!(
         blocks.get("child").is_some(),
-        "a subagent child still gets a baseline block"
+        "a live subagent child still gets a baseline block"
     );
     assert!(blocks.get("s1").is_some());
 }
