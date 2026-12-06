@@ -16,7 +16,7 @@ import type { DockLabels } from '../dockkit/contract/adapter.ts'
 import type { PaneId, TabId, TabRecord } from '../dockkit/contract/types.ts'
 import { DockController } from '../dockkit/engine/controller.ts'
 import { canSplit } from '../dockkit/engine/constraints.ts'
-import { dockPaneIds, getPane, getTab } from '../dockkit/engine/tree.ts'
+import { dockPaneIds, findTabPane, getPane, getTab } from '../dockkit/engine/tree.ts'
 import type { TabFactory } from '../dockkit/engine/initial.ts'
 import { Tooltip } from '../ui-primitives/Tooltip.tsx'
 import { IconPanelLeftOutlineRegular } from '../ui-primitives/icons/index.tsx'
@@ -154,6 +154,18 @@ export function RightDock(props: RightDockProps): JSX.Element {
   const canAddTab = (paneId: PaneId): boolean =>
     !getPane(state, paneId).tabs.some((tabId) => getTab(state, tabId).kind === GUIDE_KIND)
 
+  // A lone docked guide is the column's home page, not a page to close: dsh
+  // withholds its close route (`canCloseTab` false when the guide is the only
+  // docked tab, SidebarRight stores.ts), which the kit renders as a quiet chip
+  // with no capsule and no close control. Passing nothing left every tab
+  // closable, so the start page drew a grey capsule and an X (D44).
+  const canCloseTab = (tabId: TabId): boolean => {
+    const tab = getTab(state, tabId)
+    if (tab.kind !== GUIDE_KIND) return true
+    const pane = findTabPane(state, tabId)
+    return !(pane.host === 'dock' && pane.tabs.length === 1 && dockPaneIds(state).length === 1)
+  }
+
   const planDocuments = plans ?? []
   const planOf = (contentId: string): PlanPreviewDocument | undefined => {
     if (contentId === 'plan:review') return temporaryPlan
@@ -219,6 +231,7 @@ export function RightDock(props: RightDockProps): JSX.Element {
           dropZones="horizontal"
           minPaneFraction={0.2}
           canAddTab={canAddTab}
+          canCloseTab={canCloseTab}
           intents={dock}
           labels={DOCK_LABELS}
           renderTab={renderTab}

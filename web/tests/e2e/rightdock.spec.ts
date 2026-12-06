@@ -35,6 +35,14 @@ test('right dock: start page doors, files tree, document tab, split, collapse', 
     await expect(dock).toBeVisible({ timeout: 30_000 })
     await expect(dock.locator('[data-right-dock-guide]')).toBeVisible()
 
+    // D44: a lone docked guide is the column's home page, not a closable tab.
+    // dsh withholds its close route (a sole docked guide), which the kit draws
+    // as a quiet chip: no capsule background, no close control. The walkthrough
+    // showed a grey capsule + an X; the start tab must not be closable.
+    const guideTab = dock.locator('[data-dockkit-tab]').first()
+    await expect(guideTab).toHaveAttribute('data-dockkit-tab-quiet', 'true')
+    await expect(guideTab.locator('[data-dockkit-tab-close]')).toHaveCount(0)
+
     // The files door opens the workspace tree in place (the guide tab is
     // replaced), listing the session's real cwd.
     await dock.locator('[data-right-dock-guide-entry="files"]').click()
@@ -45,6 +53,18 @@ test('right dock: start page doors, files tree, document tab, split, collapse', 
     await expect(files.locator('[data-files-entry]').first()).toBeVisible({ timeout: 30_000 })
     const firstFile = files.locator('[data-files-entry="file"]').first()
     await expect(firstFile).toBeVisible({ timeout: 30_000 })
+
+    // D46: expanding a directory indents its children one 18px step, so the
+    // tree reads as a hierarchy (dsh `FilesBody.module.css .level .level`).
+    // The walkthrough showed children flush with the root.
+    const rootRow = files.locator('[data-files-entry="directory"] .rdFilesRow', { hasText: 'crates' })
+    await expect(rootRow).toBeVisible({ timeout: 30_000 })
+    const rootIconX = (await rootRow.boundingBox())!.x
+    await rootRow.click()
+    const nestedRow = files.locator('[data-files-entry="directory"] .rdFilesList .rdFilesRow').first()
+    await expect(nestedRow).toBeVisible({ timeout: 30_000 })
+    const childIconX = (await nestedRow.boundingBox())!.x
+    expect(childIconX).toBeGreaterThanOrEqual(rootIconX + 12)
 
     // Open that file into a document tab: the header names it and the body
     // resolves a real arm (a text page for a source file).

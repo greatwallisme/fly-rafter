@@ -572,38 +572,61 @@
 
 /* ---------- Right dock guide (start page) ---------- */
 
+/* dsh `GuideBody.module.css .guide`: a centred column at 14px, lifted above the
+   body's middle by a 10% spacer, its min-height centring a short guide. */
 .rdGuide {
   display: flex;
   flex-direction: column;
+  gap: 14px;
   align-items: center;
   justify-content: center;
-  gap: 24px;
-  flex: 1;
-  min-height: 0;
-  padding: 32px 16px;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 0 24px;
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* The lift: a column flex basis resolving against the pane's height. */
+.rdGuide::after {
+  content: '';
+  flex: 0 1 10%;
+}
+
+/* The compass at 56px on the pure-gray static ramp (dsh `.hero`), 16px over the
+   first capsule. */
 .rdGuideHero {
-  color: var(--dsw-alias-label-tertiary);
-  opacity: 0.6;
+  display: flex;
+  margin-bottom: 16px;
+  color: var(--dsw-static-neutral-200);
+}
+
+/* dsh `GuideBody.module.css` body[data-ds-dark-theme] .hero override: the
+   compass rides the dark ramp so it stays a faint watermark, not a bright mark. */
+body[data-ds-dark-theme] .rdGuideHero {
+  color: var(--dsw-static-neutral-700);
 }
 
 .rdGuideEntries {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
+  align-items: center;
   width: 100%;
-  max-width: 320px;
 }
 
+/* dsh `.entry`: a 380px pill, icon + text anchored left, shrinking inside the
+   column's 24px insets. */
 .rdGuideEntry {
   display: flex;
+  gap: 14px;
   align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
+  box-sizing: border-box;
+  width: 380px;
+  max-width: 100%;
+  min-height: 56px;
+  padding: 14px 20px;
   border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
   text-align: left;
@@ -614,26 +637,40 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+/* A fixed 26px box so every capsule's words start at the same left edge. */
 .rdGuideEntryIcon {
+  display: flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
   color: var(--dsw-alias-label-secondary);
 }
 
 .rdGuideEntryText {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
 .rdGuideEntryTitle {
+  overflow: hidden;
   font-size: 14px;
-  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .rdGuideEntryDescription {
-  font-size: 12px;
+  overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* ---------- Right dock files ---------- */
@@ -691,13 +728,26 @@
   min-height: 0;
 }
 
+/* Every nested level indents by one step (dsh `FilesBody.module.css
+   .level .level { padding-left: 18px }`); only the root list is the scroller,
+   so a deep tree scrolls as one surface. */
+.rdFilesList .rdFilesList {
+  padding: 0 0 0 18px;
+  overflow: visible;
+  flex: none;
+  min-height: 0;
+}
+
 .rdFilesRow {
   display: flex;
   align-items: center;
   gap: 6px;
+  box-sizing: border-box;
   width: 100%;
-  height: 26px;
+  min-width: 0;
+  padding: 5px 10px;
   border: none;
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
@@ -724,12 +774,14 @@
 .rdFilesStatus,
 .rdFilesEmpty,
 .rdFilesTruncated {
+  padding: 3px 10px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 26px;
 }
 
 .rdFilesError {
+  padding: 3px 10px;
   color: var(--dsw-alias-danger, #d9534f);
   font-size: 12px;
   line-height: 26px;

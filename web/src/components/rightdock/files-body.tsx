@@ -102,16 +102,16 @@ export function FilesBody({ rpc, sessionId, root, onOpen }: FilesBodyProps): JSX
   }, [expanded, levels, load])
 
   /** Render one directory level's children, with nested expanded subtrees. */
-  const renderLevel = (path: string, depth: number): ReactNode => {
+  const renderLevel = (path: string): ReactNode => {
     const level = levels[path]
     if (level === undefined || level.kind === 'loading') {
-      return <li className="rdFilesStatus" data-files-status="loading" style={{ paddingLeft: 8 + depth * 14 }}>…</li>
+      return <li className="rdFilesStatus" data-files-status="loading">…</li>
     }
     if (level.kind === 'failed') {
-      return <li className="rdFilesError" data-files-status="failed" style={{ paddingLeft: 8 + depth * 14 }}>{level.message}</li>
+      return <li className="rdFilesError" data-files-status="failed">{level.message}</li>
     }
     if (level.entries.length === 0) {
-      return <li className="rdFilesEmpty" data-files-status="empty" style={{ paddingLeft: 8 + depth * 14 }}>{filesZh.empty}</li>
+      return <li className="rdFilesEmpty" data-files-status="empty">{filesZh.empty}</li>
     }
     return (
       <>
@@ -125,7 +125,6 @@ export function FilesBody({ rpc, sessionId, root, onOpen }: FilesBodyProps): JSX
                   type="button"
                   className="rdFilesRow"
                   aria-expanded={open}
-                  style={{ paddingLeft: 8 + depth * 14 }}
                   onClick={() => { toggle(entryPath) }}
                 >
                   {open
@@ -133,7 +132,7 @@ export function FilesBody({ rpc, sessionId, root, onOpen }: FilesBodyProps): JSX
                     : <IconFolderCloseRegular size={16} className="rdFilesIcon" />}
                   <span className="rdFilesName">{entry.name}</span>
                 </button>
-                {open ? <ul className="rdFilesList">{renderLevel(entryPath, depth + 1)}</ul> : null}
+                {open ? <ul className="rdFilesList">{renderLevel(entryPath)}</ul> : null}
               </li>
             )
           }
@@ -143,7 +142,6 @@ export function FilesBody({ rpc, sessionId, root, onOpen }: FilesBodyProps): JSX
                 <button
                   type="button"
                   className="rdFilesRow"
-                  style={{ paddingLeft: 8 + depth * 14 }}
                   onClick={() => { onOpen(entryPath) }}
                 >
                   <FileTypeIcon path={entry.name} size={16} className="rdFilesIcon" />
@@ -155,12 +153,12 @@ export function FilesBody({ rpc, sessionId, root, onOpen }: FilesBodyProps): JSX
           // `other` (a symlink, socket, device): shown, not openable.
           return (
             <li key={entryPath} className="rdFilesGroup" data-files-entry="other" data-files-path={entryPath}>
-              <span className="rdFilesRow rdFilesName" style={{ paddingLeft: 8 + depth * 14 }}>{entry.name}</span>
+              <span className="rdFilesRow rdFilesName">{entry.name}</span>
             </li>
           )
         })}
         {level.truncated
-          ? <li className="rdFilesTruncated" style={{ paddingLeft: 8 + depth * 14 }}>{filesZh.truncated}</li>
+          ? <li className="rdFilesTruncated">{filesZh.truncated}</li>
           : null}
       </>
     )
@@ -183,7 +181,7 @@ export function FilesBody({ rpc, sessionId, root, onOpen }: FilesBodyProps): JSX
         </button>
       </div>
       <ul className="rdFilesList" role="tree" aria-label={filesZh.title}>
-        {renderLevel(root, 0)}
+        {renderLevel(root)}
       </ul>
     </div>
   )

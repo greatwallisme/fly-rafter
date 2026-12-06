@@ -20,13 +20,12 @@ export const GUIDE_ENTRIES: readonly GuideEntry[] = [
   { kind: 'terminal', title: '新终端', description: '在工作区里开一个终端。' },
 ]
 
-/** A muted compass, the guide's hero mark (dsh `CompassGlyph`). */
+/** The guide's hero mark: dsh `CompassGlyph` (GuideTitle.tsx), a compass at 56px. */
 function CompassGlyph({ size }: { readonly size: number }): JSX.Element {
   return (
-    <svg width={size} height={size} viewBox="0 0 56 56" fill="none" aria-hidden="true">
-      <circle cx="28" cy="28" r="22" stroke="currentColor" strokeWidth="2" opacity="0.5" />
-      <path d="M36 20 30 30l-4 6 6-10 4-6Z" fill="currentColor" opacity="0.7" />
-      <circle cx="28" cy="28" r="2.4" fill="currentColor" />
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 14C11.3137 14 14 11.3137 14 8C14 4.68629 11.3137 2 8 2C4.68629 2 2 4.68629 2 8C2 11.3137 4.68629 14 8 14Z" stroke="currentColor" />
+      <path d="M10.6101 5.39014L8.99014 8.99014L5.39014 10.6101L7.01014 7.01014L10.6101 5.39014Z" fill="currentColor" />
     </svg>
   )
 }
