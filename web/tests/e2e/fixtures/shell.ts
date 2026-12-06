@@ -20,11 +20,17 @@ import { expectNoFailures, observeFailures, type Observers } from './observers'
 
 export const test = base.extend<{ readonly seedWelcome: boolean, readonly obs: Observers }>({
   seedWelcome: [true, { option: true }],
-  obs: async ({ page }, use) => {
+  // Auto so EVERY case runs the four-observer floor, whether or not it names
+  // `obs`: the AGENTS.md invariant is "any new spec through the shell fixture
+  // automatically gets the floor", and a non-auto fixture is never instantiated
+  // for a case that does not request it (verified against Playwright's fixture
+  // resolution). Without `auto`, the floor was dead for every spec that only
+  // destructures `{ page }` — i.e. all of them.
+  obs: [async ({ page }, use) => {
     const o = observeFailures(page)
     await use(o)
     expectNoFailures(o)
-  },
+  }, { auto: true }],
   context: async ({ context, seedWelcome }, use) => {
     if (seedWelcome) {
       await context.addInitScript(

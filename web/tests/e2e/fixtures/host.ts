@@ -38,6 +38,8 @@ export interface BootOptions {
   args?: readonly string[]
   env?: Record<string, string>
   budgetMs?: number
+  /** The host process's working directory (a new session's default cwd). */
+  cwd?: string
 }
 
 /** Runs `probe` until it answers or the budget runs out. */
@@ -151,7 +153,7 @@ export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   const args = ['--profile', 'web', '--port', '0', ...(options.args ?? ['--no-open'])]
-  const child = spawn(HOST_BINARY, args, { env, cwd: REPO_ROOT }) as ChildProcessWithoutNullStreams
+  const child = spawn(HOST_BINARY, args, { env, cwd: options.cwd ?? REPO_ROOT }) as ChildProcessWithoutNullStreams
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', (chunk: string) => {
     stderrText += chunk
