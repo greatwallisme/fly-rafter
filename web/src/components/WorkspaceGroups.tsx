@@ -40,6 +40,7 @@ interface WorkspaceGroup {
 export function useWorkspaceBaseline(rpc: WorkspaceCaller): {
   baseline: WorkspaceBaseline | undefined
   error: string | undefined
+  refresh: () => Promise<void>
 } {
   const [baseline, setBaseline] = useState<WorkspaceBaseline | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -56,7 +57,7 @@ export function useWorkspaceBaseline(rpc: WorkspaceCaller): {
   useEffect(() => {
     void refresh()
   }, [refresh])
-  return { baseline, error }
+  return { baseline, error, refresh }
 }
 
 /** One group's row inputs (the session rows the tree renders need the
@@ -114,11 +115,25 @@ export function WorkspaceGroups(props: {
   rowMenu?: (row: WorkspaceGroupsRow) => ReactNode
   /** The wall clock (tests pin it; production defaults to `Date.now`). */
   now?: () => number
+  /** The session-ordering mode (A5 view options; `updated` sorts each group's
+   * rows newest-first, `manual` keeps the baseline order). */
+  orderBy?: 'manual' | 'updated'
+  /** The archived-row filter (A5 view options; `default` hides archived,
+   * `show` includes them, `only` shows only archived). */
+  archivedFilter?: 'default' | 'show' | 'only'
 }): JSX.Element {
   const clock = props.now ?? (() => Date.now())
+  const orderBy = props.orderBy ?? 'manual'
+  const archivedFilter = props.archivedFilter ?? 'default'
   const byId = new Map((props.rows ?? []).map((row) => [row.sessionId, row]))
   const pinned = new Set(props.baseline.pinnedSessionIds)
   const archived = new Set(props.baseline.archivedSessionIds)
+  const archivedVisible = (sessionId: string): boolean =>
+    archivedFilter === 'only' ? archived.has(sessionId) : archivedFilter === 'show' || !archived.has(sessionId)
+  const orderRows = (ids: readonly string[]): string[] =>
+    orderBy === 'manual'
+      ? [...ids]
+      : [...ids].sort((left, right) => (byId.get(right)?.updatedAt ?? 0) - (byId.get(left)?.updatedAt ?? 0))
   const trimmed = (props.searchQuery ?? '').trim().toLowerCase()
   const matches = (sessionId: string): boolean => {
     if (trimmed === '') return true
@@ -131,11 +146,11 @@ export function WorkspaceGroups(props: {
   const groups: WorkspaceGroup[] = props.baseline.items.map((item) => ({
     workspaceId: item.workspaceId,
     title: item.title,
-    sessionIds: item.sessionIds.filter(
+    sessionIds: orderRows(item.sessionIds.filter(
       (sessionId) => props.visibleSessionIds.has(sessionId)
-        && !archived.has(sessionId)
+        && archivedVisible(sessionId)
         && matches(sessionId),
-    ),
+    )),
   }))
   const anyRow = groups.some((group) => group.sessionIds.length > 0)
   return (

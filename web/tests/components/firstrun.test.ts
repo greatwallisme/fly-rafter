@@ -8,6 +8,7 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { GetStartedDialog, getStartedZh } from '../../src/components/firstrun/GetStartedDialog.tsx'
+import { onboardingReadiness, providerUsable, type OnboardingProviderRow } from '../../src/components/firstrun/models-onboarding.ts'
 import {
   WelcomeNotice, welcomeZh, welcomeAcknowledged, acknowledgeWelcome, WELCOME_NOTICE_VERSION,
 } from '../../src/components/firstrun/WelcomeNotice.tsx'
@@ -27,16 +28,51 @@ describe('Preview Notice (L1, dsh WelcomeNotice port)', () => {
 
 describe('Get started dialog (L2, fr local adaptation)', () => {
   it('renders nothing while closed', () => {
-    expect(renderToStaticMarkup(createElement(GetStartedDialog, { open: false, onAddApiKey: () => {}, onClose: () => {} }))).toBe('')
+    expect(renderToStaticMarkup(createElement(GetStartedDialog, { open: false, rpc: undefined, onOpenSettings: () => {}, onClose: () => {} }))).toBe('')
   })
 
-  it('offers Add API Key over a local-storage model, never a fabricated Sign in', () => {
+  it('offers an inline API-key editor over a local-storage model, never a fabricated Sign in', () => {
     expect(getStartedZh.loginTitle).toBe('开始使用')
-    expect(getStartedZh.addApiKey).toBe('添加 API Key')
+    expect(getStartedZh.addApiKey).toBe('保存并继续')
     expect(getStartedZh.loginDescription).toContain('本机')
     // fr has no hosted account: the copy must not promise a Sign in.
     expect(JSON.stringify(getStartedZh)).not.toContain('登录')
     expect(JSON.stringify(getStartedZh)).not.toContain('Sign in')
+  })
+})
+
+describe('Models onboarding readiness (C10, dsh onboardingReadiness)', () => {
+  const row = (over: Partial<OnboardingProviderRow> & { provider?: string } = {}): OnboardingProviderRow => ({
+    entry: {
+      provider: over.provider ?? 'deepseek-official',
+      displayName: 'DeepSeek',
+      settingsNs: over.provider === 'other' ? '' : 'llm-deepseek',
+      settingsPath: [],
+      active: over.entry?.active ?? true,
+    },
+    apiKeyEnv: over.apiKeyEnv ?? 'DEEPSEEK_API_KEY',
+    credential: over.credential,
+  })
+
+  it('marks a provider usable only when active and its credential is configured', () => {
+    expect(providerUsable(row({ credential: { configured: true, writable: true } }))).toBe(true)
+    expect(providerUsable(row({ credential: { configured: false, writable: true } }))).toBe(false)
+    expect(providerUsable(row({ entry: { active: false } as never, credential: { configured: true, writable: true } }))).toBe(false)
+  })
+
+  it('reaches provider-ready once any provider is usable', () => {
+    const rows = [row({ provider: 'other', credential: { configured: true, writable: true } }), row({ credential: { configured: false, writable: true } })]
+    expect(onboardingReadiness(rows).kind).toBe('provider-ready')
+  })
+
+  it('asks for the key when only the official route is present and unconfigured', () => {
+    const readiness = onboardingReadiness([row({ credential: { configured: false, writable: true } })])
+    expect(readiness).toEqual({ kind: 'credential-missing', ref: 'DEEPSEEK_API_KEY', displayName: 'DeepSeek' })
+  })
+
+  it('does not block when there is no official route to offer', () => {
+    const rows = [row({ provider: 'other', entry: { active: true } as never, credential: { configured: false, writable: true } })]
+    expect(onboardingReadiness(rows).kind).toBe('provider-ready')
   })
 })
 

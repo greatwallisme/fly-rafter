@@ -144,6 +144,16 @@
   letter-spacing: 0.04em;
 }
 
+/* The local-build version chip (A1): a small muted tag after the wordmark,
+   rendered only when the build stamped a version (never on the shipped dist). */
+.buildVersion {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  letter-spacing: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .iconButton {
   position: relative;
   flex: none;
@@ -656,6 +666,39 @@
     opacity 120ms var(--ds-ease-in-out),
     transform 180ms var(--ds-ease-in-out),
     visibility 0s linear;
+}
+
+/* The workspace header's view-options and new-workspace controls (A5): the
+   two 28px icon buttons seated right of the search, collapsed to zero width
+   while the search capsule expands (the dsh `headerActions`/`headerActionsHidden`
+   shape). */
+.sectionActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 60px;
+  opacity: 1;
+  overflow: hidden;
+  visibility: visible;
+  transition:
+    max-width 180ms var(--ds-ease-in-out),
+    opacity 120ms var(--ds-ease-in-out),
+    visibility 0s linear;
+}
+
+.sectionActionsHidden {
+  max-width: 0;
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* The picker's failure line (a create refusal), seated under the sidebar. */
+.sidebarPickerError {
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .iconButton:focus-visible,

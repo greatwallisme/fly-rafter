@@ -30,6 +30,23 @@ const pdfAssetDefine = (): Plugin => ({
   },
 })
 
+// The local-build version badge (A1, the dsh `localBuildVersion`): the brand
+// row shows a `version-commit[-dirty]` chip only when a build stamps one,
+// mirroring the dsh DSH_CLIENT_VERSION family under the FR_ prefix. The
+// shipped default build stamps nothing, so the badge stays absent.
+const clientVersionDefine = (): Plugin => ({
+  name: 'fr-client-version',
+  config() {
+    return {
+      define: {
+        __FR_CLIENT_VERSION__: JSON.stringify(process.env.FR_CLIENT_VERSION ?? ''),
+        __FR_CLIENT_COMMIT_HASH__: JSON.stringify(process.env.FR_CLIENT_COMMIT_HASH ?? ''),
+        __FR_CLIENT_GIT_DIRTY__: JSON.stringify(process.env.FR_CLIENT_GIT_DIRTY ?? ''),
+      },
+    }
+  },
+})
+
 // Vendor packages split into their own chunk (the dsh apps/web strategy): the
 // markdown parse pipeline, the math renderer, and the syntax highlighter are
 // large, independently cacheable, and not touched by app code changes. Keeping
@@ -82,7 +99,7 @@ function npmPackageOf(id: string): string | undefined {
 // (dsh apps/web base './' judgement, appendix v3 §10).
 export default defineConfig({
   base: './',
-  plugins: [react(), pdfAssetDefine()],
+  plugins: [react(), pdfAssetDefine(), clientVersionDefine()],
   worker: {
     // The documentpreview parser worker ships as its own classic bundle (the
     // dsh tsdown shape: one IIFE per worker, no ESM import resolution needed

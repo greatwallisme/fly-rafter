@@ -17,8 +17,30 @@ import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
 import { createWebConnectionRpc } from '../api/index.ts'
 import { AccountMenu } from './account/AccountMenu.tsx'
+import { Menu } from './ui-primitives/index.ts'
+import {
+  directoryPickerCreateDirectory, directoryPickerList,
+} from '../api/directory-picker.ts'
+import { workspaceCreate } from '../api/workspace.ts'
+import { DirectoryBrowser } from './DirectoryBrowser.tsx'
 import type { RowActions } from './session-actions/rows.tsx'
 import type { RowMembership } from '../api/session-row-menu.tsx'
+
+/** The session-grouping mode (the dsh `SessionGroupBy`). */
+export type SessionGroupBy = 'workspace' | 'workspace-tree' | 'flat'
+/** The session-ordering mode (the dsh `SessionOrderBy`). */
+export type SessionOrderBy = 'manual' | 'updated'
+/** The archived-row filter (the dsh `ArchivedFilter`). */
+export type ArchivedFilter = 'default' | 'show' | 'only'
+
+declare global {
+  /** The build's stamped client version (A1; empty when unstamped). */
+  const __FR_CLIENT_VERSION__: string
+  /** The build's stamped commit hash (A1; empty when unstamped). */
+  const __FR_CLIENT_COMMIT_HASH__: string
+  /** Whether the build's worktree was dirty (A1; `'true'`/`'false'`). */
+  const __FR_CLIENT_GIT_DIRTY__: string
+}
 
 /** The center-column faces the sidebar can select (the dsh top panel list:
  * Plugins and Automation tasks open as main panels; the conversation is the
@@ -26,6 +48,23 @@ import type { RowMembership } from '../api/session-row-menu.tsx'
  * floating overlay (LEDGER C1/A9); the terminal lives in the right dock
  * (Phase 5), not in the sidebar. */
 export type SidebarPanel = 'chat' | 'plugins' | 'automation'
+
+/** The sidebar view-options copy (the dsh `ui-workspace` locale subset). */
+export const viewOptionsZh = {
+  label: '视图选项',
+  groupByLabel: '分组方式',
+  groupByWorkspace: '按工作区',
+  groupByWorkspaceTree: '按工作区树',
+  groupByFlat: '单列表',
+  orderByLabel: '排序方式',
+  orderByManual: '手动排序',
+  orderByUpdated: '最近更新',
+  filterByLabel: '筛选会话',
+  hideArchived: '隐藏已归档',
+  showArchived: '全部对话（显示已归档）',
+  onlyArchived: '仅显示已归档',
+  addWorkspace: '新建工作区',
+} as const
 
 /** The sidebar's presentation inputs. */
 export interface SidebarProps {
@@ -74,6 +113,18 @@ export function railRootClassName(collapsed: boolean, settled: boolean, everWide
   ].filter((name) => name !== '').join(' ')
 }
 
+/** The local-build version chip (A1, the dsh `localBuildVersion`): a
+ * `version-commit[-dirty]` string, or undefined when the build stamped no
+ * version (the shipped default), so the badge stays absent. */
+export function localBuildVersion(): string | undefined {
+  const version = typeof __FR_CLIENT_VERSION__ === 'string' ? __FR_CLIENT_VERSION__ : ''
+  if (version === '') return undefined
+  const commit = typeof __FR_CLIENT_COMMIT_HASH__ === 'string' ? __FR_CLIENT_COMMIT_HASH__ : ''
+  return version
+    + (commit === '' ? '' : `-${commit}`)
+    + (__FR_CLIENT_GIT_DIRTY__ === 'true' ? '-dirty' : '')
+}
+
 /** The sidebar column. */
 export function Sidebar(props: SidebarProps): JSX.Element {
   // The workspace groups face (W4-a): one baseline read per mount; a
@@ -83,13 +134,24 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // `workspace/baseline` loop that starves the event loop — the defect this
   // lane caught when a prompt never started its turn).
   const rpc = useMemo(() => createWebConnectionRpc(), [])
-  const { baseline } = useWorkspaceBaseline(rpc)
+  const { baseline, refresh: refreshBaseline } = useWorkspaceBaseline(rpc)
   // The workspace search capsule (D30): collapsed to the lens button by
   // default; expanding mounts the input (the dsh `_5XhDoq_searchSlot`
   // geometry). The query filters the session rows through `onSearch`
   // (SessionList's filter); collapsing clears it.
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  // The view-options face (A5, the dsh `WorkspaceBrowser` header): the
+  // client-side presentation state the view-options menu drives.
+  const [groupBy, setGroupBy] = useState<SessionGroupBy>('workspace')
+  const [orderBy, setOrderBy] = useState<SessionOrderBy>('manual')
+  const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>('default')
+  const [viewMenuOpen, setViewMenuOpen] = useState(false)
+  // The new-workspace directory browser (A5): a one-shot dialog that creates a
+  // workspace over the picked directory.
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerBusy, setPickerBusy] = useState(false)
+  const [pickerError, setPickerError] = useState<string | null>(null)
   // A subagent child never becomes a sidebar row (the dsh `sessionVisible`):
   // the backend lists children so their parent titles resolve and so a child
   // can be addressed, and the catalogue's dropdown is the only way in.
@@ -105,7 +167,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // The ids the tree face accounts (visible rows only). The flat list renders
   // the complement (the dsh Ungrouped arm) so a session created after the
   // baseline snapshot — or one in an unaccounted directory — still gets a row.
-  const treeGrouped = treeAccountsRows
+  // The group-by mode (A5 view options) decides whether the tree face renders
+  // at all: `flat` collapses grouping to the single list.
+  const treeGrouped = treeAccountsRows && groupBy !== 'flat'
   const accountedIds = treeGrouped && baseline !== undefined
     ? new Set(baseline.items.flatMap((item) => item.sessionIds).filter((id) => visibleIds.has(id)))
     : undefined
@@ -133,6 +197,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // settle; expanding flips wide immediately.
   const wide = !props.collapsed || !settled
   const railRootClass = railRootClassName(props.collapsed, settled, everWide.current)
+  const buildVersion = localBuildVersion()
   return (
     <div className="sidebarCol">
       <div className={railRootClass} id="sidebarRoot">
@@ -146,7 +211,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   <circle cx="12.14" cy="8.26" r="0.3" />
                 </svg>
               </span>
-              <span className="brandName">Fly Rafter</span>
+              <span className="brandName">Fly Rafter{buildVersion === undefined ? null : <span className="buildVersion">{buildVersion}</span>}</span>
             </span>
             </button>
           )}
@@ -216,6 +281,65 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             {wide && (
             <div className="sectionHeader">
               <span className={searchOpen ? 'sectionLabel sectionLabelHidden' : 'sectionLabel'}>工作区</span>
+              <div className={`sectionActions${searchOpen ? ' sectionActionsHidden' : ''}`}>
+                <Menu
+                  open={viewMenuOpen}
+                  onClose={() => { setViewMenuOpen(false) }}
+                  align="end"
+                  dense
+                  portal
+                  selectedIds={[
+                    groupBy,
+                    orderBy,
+                    { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
+                  ]}
+                  items={[
+                    { type: 'label', id: 'group-by', text: viewOptionsZh.groupByLabel },
+                    { id: 'workspace', label: viewOptionsZh.groupByWorkspace },
+                    { id: 'workspace-tree', label: viewOptionsZh.groupByWorkspaceTree },
+                    { id: 'flat', label: viewOptionsZh.groupByFlat },
+                    { type: 'separator', id: 'order-by-separator' },
+                    { type: 'label', id: 'order-by', text: viewOptionsZh.orderByLabel },
+                    { id: 'manual', label: viewOptionsZh.orderByManual },
+                    { id: 'updated', label: viewOptionsZh.orderByUpdated },
+                    { type: 'separator', id: 'archived-filter-separator' },
+                    { type: 'label', id: 'filter-by', text: viewOptionsZh.filterByLabel },
+                    { id: 'hide-archived', label: viewOptionsZh.hideArchived },
+                    { id: 'show-archived', label: viewOptionsZh.showArchived },
+                    { id: 'only-archived', label: viewOptionsZh.onlyArchived },
+                  ]}
+                  onSelect={(id) => {
+                    if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') setGroupBy(id)
+                    else if (id === 'manual' || id === 'updated') setOrderBy(id)
+                    else if (id === 'hide-archived') setArchivedFilter('default')
+                    else if (id === 'show-archived') setArchivedFilter('show')
+                    else if (id === 'only-archived') setArchivedFilter('only')
+                    setViewMenuOpen(false)
+                  }}
+                  anchor={(
+                    <button
+                      type="button"
+                      className="iconButton"
+                      aria-label={viewOptionsZh.label}
+                      title={viewOptionsZh.label}
+                      aria-haspopup="menu"
+                      aria-expanded={viewMenuOpen}
+                      onClick={() => { setViewMenuOpen((value) => !value) }}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3" strokeLinecap="round" /></svg>
+                    </button>
+                  )}
+                />
+                <button
+                  type="button"
+                  className="iconButton"
+                  aria-label={viewOptionsZh.addWorkspace}
+                  title={viewOptionsZh.addWorkspace}
+                  onClick={() => { setPickerError(null); setPickerOpen(true) }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /><path d="M8 7.3v3.4M6.3 9h3.4" strokeLinecap="round" /></svg>
+                </button>
+              </div>
               <div className={`searchSlot${searchOpen ? ' searchSlotExpanded' : ''}`}>
                 <div className={`search${searchOpen ? ' searchExpanded' : ''}`}>
                   <button
@@ -283,7 +407,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     ? undefined
                     : (row) => props.rowMenu?.(row, membershipOf(row))}
                   workspaceGroups={
-                    baseline === undefined || !treeAccountsRows ? undefined : (
+                    baseline === undefined || !treeGrouped ? undefined : (
                       <WorkspaceGroups
                         baseline={baseline}
                         selectedId={props.selectedId}
@@ -297,6 +421,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                           running: row.running,
                         }))}
                         searchQuery={searchQuery}
+                        orderBy={orderBy}
+                        archivedFilter={archivedFilter}
                         rowMenu={props.rowMenu === undefined
                           ? undefined
                           : (row) => props.rowMenu?.(
@@ -328,6 +454,29 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           </div>
         </div>
       </div>
+      {pickerError === null ? null : <div className="sidebarPickerError" role="alert">{pickerError}</div>}
+      <DirectoryBrowser
+        open={pickerOpen}
+        busy={pickerBusy}
+        listDirectory={(path, signal) => directoryPickerList(rpc, path, signal)}
+        createDirectory={(path, name) => directoryPickerCreateDirectory(rpc, path, name)}
+        onClose={() => { if (!pickerBusy) setPickerOpen(false) }}
+        onOpen={(path) => {
+          setPickerBusy(true)
+          setPickerError(null)
+          void (async () => {
+            try {
+              await workspaceCreate(rpc, path)
+              setPickerBusy(false)
+              setPickerOpen(false)
+              await refreshBaseline()
+            } catch (reason) {
+              setPickerBusy(false)
+              setPickerError(reason instanceof Error ? reason.message : String(reason))
+            }
+          })()
+        }}
+      />
     </div>
   )
 }

@@ -1501,7 +1501,8 @@ export function App(): JSX.Element {
         <WelcomeNotice open={welcomeOpen} onContinue={() => { setWelcomeOpen(false) }} />
         <GetStartedDialog
           open={!welcomeOpen && !getStartedDismissed && composerBase.modelOptions.length === 0}
-          onAddApiKey={() => { setGetStartedDismissed(true); dismissGetStarted(); settingsShell.openPanel('models') }}
+          rpc={created ? scheduleRpc : undefined}
+          onOpenSettings={() => { setGetStartedDismissed(true); dismissGetStarted(); settingsShell.openPanel('models') }}
           onClose={() => { setGetStartedDismissed(true); dismissGetStarted() }}
         />
         <SettingsPage
