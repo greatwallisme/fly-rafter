@@ -18,6 +18,9 @@ import { SessionList } from '../../src/components/SessionList.tsx'
 import { AutomationPanel } from '../../src/components/automation/AutomationPanel.tsx'
 import { PluginsMainPanel } from '../../src/components/plugins/PluginsMainPanel.tsx'
 import { SessionStatsPills } from '../../src/components/stats/StatsPills.tsx'
+import { railRootClassName } from '../../src/components/Sidebar.tsx'
+import { isNewSessionShortcut } from '../../src/App.tsx'
+import { localPathMediaUrl, pathImagesFor, producedFileMentions } from '../../src/components/chat-file-media.ts'
 import { deriveStats } from '../../src/components/stats/stat-format.ts'
 import { permissionLabel, type PermissionCatalog } from '../../src/api/permissions.ts'
 import { displayTitleOf } from '../../src/components/presentation.ts'
@@ -177,6 +180,84 @@ describe('SessionStatsPills (H7, dsh StatsPills port)', () => {
       mode: 'standard',
     }))
     expect(html).toBe('')
+  })
+})
+
+describe('Sidebar collapse rail (A10, dsh SidebarRoot)', () => {
+  it('keeps the wide content until the fade settles, then applies the rail', () => {
+    // Collapsing: the root fades wide content in place (no rail class yet).
+    expect(railRootClassName(true, false, true)).toBe('sbRoot fading')
+    // Settled: the rail layout applies.
+    expect(railRootClassName(true, true, true)).toBe('sbRoot collapsed railIn')
+  })
+
+  it('renders the collapsed rail statically on a cold start', () => {
+    // A refresh straight into the collapsed state has no live collapse to
+    // crossfade, so no railIn animation class is applied.
+    expect(railRootClassName(true, true, false)).toBe('sbRoot collapsed')
+  })
+
+  it('expanded is the plain root (no rail/fading classes)', () => {
+    expect(railRootClassName(false, false, true)).toBe('sbRoot')
+  })
+})
+
+describe('File mentions and path images (F5, dsh chatFileMentions/localPathMediaUrl)', () => {
+  it('rewrites an absolute local image path to the served /api/file route', () => {
+    expect(localPathMediaUrl('http://127.0.0.1:3080/', '/home/u/img.png'))
+      .toBe('http://127.0.0.1:3080/api/file?path=%2Fhome%2Fu%2Fimg.png')
+    // URL escapes decode once; a query/fragment is dropped.
+    expect(localPathMediaUrl('http://h/', '/a%20b/c.png?raw=1'))
+      .toBe('http://h/api/file?path=%2Fa%20b%2Fc.png')
+  })
+
+  it('leaves non-local or malformed destinations inert', () => {
+    expect(localPathMediaUrl('http://h/', 'relative/x.png')).toBeUndefined()
+    expect(localPathMediaUrl('http://h/', 'https://cdn/x.png')).toBeUndefined()
+    expect(localPathMediaUrl('http://h/', '//host/x.png')).toBeUndefined()
+    expect(localPathMediaUrl('/not-web', '/a.png')).toBeUndefined()
+  })
+
+  it('resolves an inline-code token that names exactly one produced file', () => {
+    const opened: string[] = []
+    const mentions = producedFileMentions(['/p/src/main.rs', '/p/README.md'], (path) => { opened.push(path) }, (path) => `打开 ${path}`)
+    // By full path.
+    const full = mentions.resolve('/p/src/main.rs')
+    expect(full?.title).toBe('/p/src/main.rs')
+    full?.open()
+    expect(opened).toEqual(['/p/src/main.rs'])
+    // By basename when unambiguous.
+    expect(mentions.resolve('README.md')?.title).toBe('/p/README.md')
+    // Unknown or ambiguous stays inert.
+    expect(mentions.resolve('nope.rs')).toBeUndefined()
+    const ambiguous = producedFileMentions(['/a/x.rs', '/b/x.rs'], () => {}, (p) => p)
+    expect(ambiguous.resolve('x.rs')).toBeUndefined()
+  })
+
+  it('builds the path-image vocabulary pinned to a base', () => {
+    const vocab = pathImagesFor('http://h/')
+    expect(vocab.resolve('/a.png')).toBe('http://h/api/file?path=%2Fa.png')
+    expect(vocab.resolve('rel.png')).toBeUndefined()
+  })
+})
+
+describe('New Session shortcut (A2, dsh session.new)', () => {
+  const key = (overrides: Partial<Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>> & { target?: EventTarget | null }) => ({
+    key: 'n', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, target: null, ...overrides,
+  })
+  it('fires on primary+N and Ctrl+N outside a text field', () => {
+    expect(isNewSessionShortcut(key({ metaKey: true }))).toBe(true)
+    expect(isNewSessionShortcut(key({ ctrlKey: true, key: 'N' }))).toBe(true)
+  })
+  it('ignores the chord with other modifiers or keys', () => {
+    expect(isNewSessionShortcut(key({}))).toBe(false)
+    expect(isNewSessionShortcut(key({ metaKey: true, shiftKey: true }))).toBe(false)
+    expect(isNewSessionShortcut(key({ metaKey: true, altKey: true }))).toBe(false)
+    expect(isNewSessionShortcut(key({ metaKey: true, key: 'k' }))).toBe(false)
+  })
+  it('ignores the chord while typing in a field', () => {
+    const input = { isContentEditable: false, tagName: 'INPUT' } as unknown as HTMLElement
+    expect(isNewSessionShortcut(key({ metaKey: true, target: input }))).toBe(false)
   })
 })
 

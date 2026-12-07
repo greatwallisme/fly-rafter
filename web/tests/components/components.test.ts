@@ -267,6 +267,20 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(markup).toContain('gateway/internal: boom')
   })
 
+  it('renders the user-bubble copy affordance when a copy action is supplied (E1)', () => {
+    const timeline = {
+      events: [{ seq: 1, time: 2, type: 'user/message', data: { message: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'copy me' }], source: { kind: 'user' } } } }],
+      cursor: 0, hasMore: false, assistant: [], terminal: undefined,
+    }
+    const withAction = renderToStaticMarkup(createElement(ChatFlow, {
+      sessionId: 's1', timeline, actions: { onCopy: () => {} },
+    }))
+    expect(withAction).toContain('userCopy')
+    // Without the action seat the copy control is absent (no dead button).
+    const withoutAction = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    expect(withoutAction).not.toContain('userCopy')
+  })
+
   it('renders the approval card with the exact decision words', () => {
     const markup = renderToStaticMarkup(createElement(ApprovalSeat, {
       cards: [{ eventId: 'e1', request: { toolName: 'bash' }, settled: undefined, reply: undefined }],

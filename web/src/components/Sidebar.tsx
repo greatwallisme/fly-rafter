@@ -11,7 +11,7 @@
  * entries).
  */
 
-import { useMemo, useState, type JSX } from 'react'
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
@@ -37,6 +37,11 @@ export interface SidebarProps {
    * choice is the hero seat's, not this button's). */
   readonly onNewSession: () => void
   readonly onSearch: ((query: string) => void) | undefined
+  /** The collapse-rail state (A10, the dsh `SidebarRoot` collapse): the
+   * settled target width (`sbRoot.collapsed`); the frame track follows it. */
+  readonly collapsed: boolean
+  /** The rail toggle (the `#sidebarToggle` button). */
+  readonly onToggleCollapsed: () => void
   /** The right-side face toggle (Plugins / Automation main panels; absent
    * keeps the chat-only nav). */
   readonly panel?: SidebarPanel
@@ -50,6 +55,23 @@ export interface SidebarProps {
   readonly rowActions?: RowActions
   /** The per-row menu renderer (built by the app from the baseline facts). */
   readonly rowMenu?: (row: SessionSummaryRow, membership: RowMembership) => JSX.Element
+}
+
+/** The sidebar root class list (the dsh `SidebarRoot` collapse states).
+ *
+ * `wide` is the dsh derivation: while collapsing, content stays wide until the
+ * 150ms fade settles, so the rail layout (`.collapsed`) applies only at settle;
+ * expanding flips wide immediately. `.fading` runs the wide-content fade-out
+ * mid-collapse; `.railIn` crossfades the rail icons in on a live collapse (a
+ * cold start into the collapsed state renders statically — `everWide` false). */
+export function railRootClassName(collapsed: boolean, settled: boolean, everWide: boolean): string {
+  const wide = !collapsed || !settled
+  return [
+    'sbRoot',
+    wide ? '' : 'collapsed',
+    collapsed && wide ? 'fading' : '',
+    !wide && everWide ? 'railIn' : '',
+  ].filter((name) => name !== '').join(' ')
 }
 
 /** The sidebar column. */
@@ -91,11 +113,32 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     pinned: baseline?.pinnedSessionIds.includes(row.sessionId) ?? false,
     archived: baseline?.archivedSessionIds.includes(row.sessionId) ?? false,
   })
+  // The collapse rail (A10, the dsh `SidebarRoot` slide+crossfade). `settled`
+  // is true once the 150ms fade has finished (the rail layout then applies);
+  // `everWide` gates the rail-in animation so a cold start into the collapsed
+  // state renders the rail statically.
+  const [settled, setSettled] = useState(props.collapsed)
+  useEffect(() => {
+    if (!props.collapsed) {
+      setSettled(false)
+      return
+    }
+    const timer = window.setTimeout(() => { setSettled(true) }, 150)
+    return () => { window.clearTimeout(timer) }
+  }, [props.collapsed])
+  const everWide = useRef(!props.collapsed)
+  if (!props.collapsed) everWide.current = true
+  // The dsh `wide` derivation: while collapsing, content stays wide until the
+  // fade settles, so the rail layout (and wide-only unmount) applies only at
+  // settle; expanding flips wide immediately.
+  const wide = !props.collapsed || !settled
+  const railRootClass = railRootClassName(props.collapsed, settled, everWide.current)
   return (
     <div className="sidebarCol">
-      <div className="sbRoot" id="sidebarRoot">
+      <div className={railRootClass} id="sidebarRoot">
         <div className="logoRow" id="logoRow">
-          <button type="button" className="brand brandWide" id="brandNewSession" aria-label="新会话" onClick={() => { props.onNewSession() }}>
+          {wide && (
+            <button type="button" className="brand brandWide" id="brandNewSession" aria-label="新会话" onClick={() => { props.onNewSession() }}>
             <span className="brandIdentity" aria-hidden="true">
               <span className="brandMark">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -105,8 +148,23 @@ export function Sidebar(props: SidebarProps): JSX.Element {
               </span>
               <span className="brandName">Fly Rafter</span>
             </span>
-          </button>
-          <button type="button" className="iconButton toggle" id="sidebarToggle" aria-label="收起侧边栏">
+            </button>
+          )}
+          <button
+            type="button"
+            className="iconButton toggle"
+            id="sidebarToggle"
+            aria-label={props.collapsed ? '展开侧边栏' : '收起侧边栏'}
+            aria-expanded={!props.collapsed}
+            onClick={() => { props.onToggleCollapsed() }}
+          >
+            {!wide && (
+              <span className="railMark" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M22.4 0.57c-0.26-0.09-0.33 0.15-0.46 0.28-0.05 0.05-0.09 0.1-0.12 0.15-0.31 0.42-0.7 0.72-1.24 0.77-0.76 0.1-1.37 0.48-1.88 1.19-0.18-0.73-0.6-1.12-1.2-1.33-0.31-0.12-0.63-0.25-0.85-0.56-0.16-0.23-0.2-0.48-0.28-0.74-0.05-0.15-0.1-0.31-0.26-0.33-0.18-0.03-0.25 0.13-0.32 0.27-0.28 0.55-0.4 1.16-0.39 1.78 0.03 1.38 0.61 2.48 1.78 3.23 0.14 0.08 0.17 0.17 0.13 0.3-0.07 0.28-0.16 0.56-0.25 0.83-0.05 0.18-0.13 0.22-0.32 0.15-0.65-0.26-1.2-0.65-1.69-1.12-0.83-0.8-1.57-1.68-2.51-2.37-0.22-0.16-0.44-0.31-0.66-0.46-0.95-0.92 0.12-1.68 0.37-1.77 0.26-0.09 0.09-0.42-.75-0.41-0.84 0-1.61 0.29-2.59 0.66-0.15 0.06-0.3 0.1-0.45 0.13-0.89-0.17-1.82-0.2-2.78-0.1-1.82 0.21-3.27 1.06-4.34 2.53C-0.22 5.41-0.52 7.42-0.15 9.51c0.39 2.2 1.51 4.03 3.24 5.45 1.79 1.48 3.86 2.21 6.21 2.07 1.43-0.08 3.02-0.27 4.82-1.79 0.45 0.23 0.93 0.31 1.72 0.38 0.61 0.06 1.19-0.03 1.65-0.12 0.7-0.15 0.66-0.81 0.4-0.93-2.08-0.97-1.62-0.58-2.03-0.9 1.05-1.25 2.67-3.47 3.21-6.58 0.06-0.39 0.12-0.92 0.11-1.23-0.01-0.19 0.03-0.26 0.22-0.31 0.52-0.14 1.01-0.38 1.45-0.75 1.24-0.98 1.63-2.25 1.58-3.71-0.01-0.22-0.06-0.44-0.31-0.53ZM11.18 14.45c-2.02-1.72-3-2.36-3.4-2.38-0.38-0.02-0.31 0.44-0.23 0.74 0.09 0.3 0.2 0.51 0.36 0.77 0.11 0.18 0.19 0.43-0.11 0.58-0.65 0.33-1.78-0.35-1.83-0.39-1.32-0.92-2.41-2-3.18-3.4-0.75-1.34-1.19-2.79-1.26-4.32-0.02-0.38 0.09-0.51 0.46-0.58 0.49-0.09 0.99-0.11 1.48-0.04 2.05 0.3 3.81 1.24 5.27 2.89 0.84 0.97 1.47 2.1 2.13 3.17 0.69 1.1 1.44 2.11 2.39 2.92 0.34 0.3 0.6 0.52 0.86 0.67-0.77 0.09-2.06 0.1-2.94-0.44l0 0.01Z" />
+                </svg>
+              </span>
+            )}
             <svg className="panelIcon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
               <path d="M6 2.5v11" />
@@ -121,7 +179,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             </svg>
             <span className="newSessionLabel newSessionLabelWide">新会话</span>
           </span></span>
-          <span className="newSessionShortcut" aria-hidden="true"><kbd className="keyCap">⌘</kbd><kbd className="keyCap">N</kbd></span>
+          {wide && (
+            <span className="newSessionShortcut" aria-hidden="true"><kbd className="keyCap">⌘</kbd><kbd className="keyCap">N</kbd></span>
+          )}
         </button>
 
         <nav className="panelList" aria-label="全局面板">
@@ -135,7 +195,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             <span className="panelGlyph" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M8 2.2 3.3 4.9v6.2L8 13.8l4.7-2.7V4.9L8 2.2Z" strokeLinejoin="round" /><path d="M8 8.2v5.4M3.5 5l4.5 2.6L12.5 5" strokeLinejoin="round" /></svg>
             </span>
-            <span className="panelTitle wide">插件</span>
+            {wide && <span className="panelTitle wide">插件</span>}
           </button>
           <button
             type="button"
@@ -147,12 +207,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             <span className="panelGlyph" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="8" cy="8" r="5.8" /><path d="M8 5v3.2l2.2 1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </span>
-            <span className="panelTitle wide">自动化任务</span>
+            {wide && <span className="panelTitle wide">自动化任务</span>}
           </button>
         </nav>
 
         <div className="regionArea">
-          <div className="wbRoot" id="wbRoot">
+          <div className={`wbRoot${!wide ? ' rail' : ''}`} id="wbRoot">
+            {wide && (
             <div className="sectionHeader">
               <span className={searchOpen ? 'sectionLabel sectionLabelHidden' : 'sectionLabel'}>工作区</span>
               <div className={`searchSlot${searchOpen ? ' searchSlotExpanded' : ''}`}>
@@ -194,7 +255,21 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                 </div>
               </div>
             </div>
+            )}
+            {!wide && (
+              <div className="search railSearch">
+                <button
+                  type="button"
+                  className="searchButton"
+                  aria-label="搜索会话"
+                  onClick={() => { props.onToggleCollapsed() }}
+                >
+                  <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="m10.5 10.5 3 3" strokeLinecap="round" /></svg>
+                </button>
+              </div>
+            )}
             <div className="listArea">
+              {wide && (
               <div className="treeBody">
                 <SessionList
                   rows={ordinaryRows}
@@ -238,6 +313,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                 />
                 <div className="fade" aria-hidden="true" />
               </div>
+              )}
             </div>
           </div>
         </div>

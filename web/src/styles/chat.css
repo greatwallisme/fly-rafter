@@ -371,9 +371,28 @@
 }
 
 .userMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--dsw-alias-label-caption);
   font-size: 10px;
   line-height: 16px;
+}
+
+/* The user-bubble copy affordance (the dsh user row's MessageIconActions copy
+ * control): hidden until the row is hovered/focused, matching the assistant
+ * action row's reveal. */
+.userCopy {
+  display: none;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+}
+
+.flowUserRow:hover .userCopy,
+.flowUserRow:focus-within .userCopy {
+  display: inline-flex;
 }
 
 .contextRow {

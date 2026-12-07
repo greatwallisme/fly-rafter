@@ -13,6 +13,7 @@
 
 import { memo, type ReactNode } from 'react'
 import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
+import type { MarkdownFileMentions, MarkdownPathImages } from './ui-primitives/markdown/render.tsx'
 import { JsonBlock } from './ui-primitives/markdown/JsonBlock.tsx'
 import { MARKDOWN_LABELS } from './markdown-labels.ts'
 
@@ -44,6 +45,13 @@ export interface AssistantMarkdownProps {
   /** Resolve one image attachment reference to a displayable URL (an object
    * URL the owner revokes, or a served route). Absent renders a placeholder. */
   readonly loadImage?: ((attachment: ImageAttachment) => string | undefined) | undefined
+  /** Resolve inline-code file mentions to an opener (the dsh `chatFileMentions`
+   * face, built by the closing turn's produced files). Absent leaves inline
+   * code inert. */
+  readonly fileMentions?: MarkdownFileMentions | undefined
+  /** Rewrite authored local-path image destinations to `/api/file` (the dsh
+   * `localPathMediaUrl`). Absent leaves authored local paths as inert alt. */
+  readonly pathImages?: MarkdownPathImages | undefined
 }
 
 /** Render a non-blank reasoning block. The dsh ReasoningRow owns the
@@ -81,7 +89,7 @@ function ImageBlock({ attachment, loadImage }: {
 
 /** Render the assistant message body (dsh `AssistantMarkdown`). */
 export const AssistantMarkdown = memo(function AssistantMarkdown({
-  blocks, streaming, interrupted = false, loadImage,
+  blocks, streaming, interrupted = false, loadImage, fileMentions, pathImages,
 }: AssistantMarkdownProps): ReactNode {
   const hasVisible = streaming || interrupted || blocks.some((block) => block.kind !== 'tool-call')
   if (!hasVisible) return null
@@ -95,7 +103,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     switch (block.kind) {
       case 'text':
         rendered.push(
-          <MarkdownText key={i} text={block.text} streaming={streaming} labels={labels} />,
+          <MarkdownText key={i} text={block.text} streaming={streaming} labels={labels} fileMentions={fileMentions} pathImages={pathImages} />,
         )
         break
       case 'reasoning':

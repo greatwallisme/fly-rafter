@@ -32,7 +32,7 @@ import { ScheduleCatalog } from './components/ScheduleCatalog.tsx'
 import { JobMenu } from './components/JobMenu.tsx'
 import { PluginsMainPanel } from './components/plugins/PluginsMainPanel.tsx'
 import { AutomationPanel } from './components/automation/AutomationPanel.tsx'
-import { PLAN_KIND, RightDock } from './components/rightdock/RightDock.tsx'
+import { DOCUMENT_KIND, PLAN_KIND, RightDock } from './components/rightdock/RightDock.tsx'
 import { PlanCards, submittedPlansOf, type SubmittedPlan } from './components/plan/PlanCards.tsx'
 import {
   useComposerBase,
@@ -121,6 +121,25 @@ const CENTER_VIEWS: readonly ConversationView[] = [
   { id: 'trajectory', label: '轨迹' },
 ]
 
+/** Whether one keydown is the New Session shortcut (A2, the dsh `session.new`
+ * command: `KeyN` + primary). Fires only outside a text field so a modifier+N
+ * typed into the composer still inserts text; alt/shift are excluded so the
+ * chord stays the documented one. */
+export function isNewSessionShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'target'>,
+): boolean {
+  if (event.key.toLowerCase() !== 'n') return false
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
+  const target = event.target as { isContentEditable?: unknown, tagName?: unknown } | null
+  const typing = target !== null
+    && typeof target === 'object'
+    && (target.isContentEditable === true
+      || target.tagName === 'INPUT'
+      || target.tagName === 'TEXTAREA'
+      || target.tagName === 'SELECT')
+  return !typing
+}
+
 /** The goal bar slot (W3-c): renders the strip when the live goal snapshot
  * exists (the loading tri-state passes straight through — undefined renders
  * nothing per the dsh GoalBar). */
@@ -196,6 +215,23 @@ export function App(): JSX.Element {
   // that replace it. Settings is a modal overlay (not a panel), so it lives in
   // `settingsShell` below.
   const [panel, setPanel] = useState<SidebarPanel>('chat')
+  // The sidebar collapse rail (A10, the dsh `SidebarRoot` collapse): a discrete
+  // toggle eases the sidebar track 280px↔56px; `collapsed` is the settled
+  // target, so the frame marks itself animating only across the toggle. The
+  // rail's wide-only content is hidden by the `.sbRoot.collapsed` rules.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  // The frame eases its tracks only across a discrete collapse toggle (never
+  // at steady state — an eased track chases the live window edge and rubber-
+  // bands). A toggle arms this for the slow-transition duration.
+  const [frameAnimating, setFrameAnimating] = useState(false)
+  const animatingTimer = useRef<number | undefined>(undefined)
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((value) => !value)
+    setFrameAnimating(true)
+    window.clearTimeout(animatingTimer.current)
+    animatingTimer.current = window.setTimeout(() => { setFrameAnimating(false) }, 320)
+  }, [])
+  useEffect(() => () => { window.clearTimeout(animatingTimer.current) }, [])
   // The conversation header tab (Chat / Trajectory; only meaningful while the
   // conversation panel is the active face).
   const [conversationTab, setConversationTab] = useState('chat')
@@ -484,6 +520,21 @@ export function App(): JSX.Element {
       appStore.toast(reason)
     }
   }, [refreshSessions, stagedPreset])
+
+  // The ⌘N / Ctrl+N global shortcut (A2, the dsh `session.new` command,
+  // `KeyN` + primary — web adds alt but the plain chord is the documented
+  // one). Fires only outside a text field so typing "n" with a modifier into
+  // the composer keeps working; the new-session button carries the same chord
+  // visually.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!isNewSessionShortcut(event)) return
+      event.preventDefault()
+      void newSession()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [newSession])
 
   // ---- session row actions (W6-c) -------------------------------------
   // Every row verb raises through the row-notice hook so a refused or failed
@@ -974,6 +1025,21 @@ export function App(): JSX.Element {
     () => new Map(turnDeliverablesOf(selectedTimeline.events).map((row) => [row.turn, row])),
     [selectedTimeline.events],
   )
+  // The per-turn produced file paths (the inline-code mention vocabulary; the
+  // closing turn's deliverables). Absent paths leave an inline-code token inert.
+  const turnProducedPaths = useMemo(
+    () => new Map([...turnDeliverables].map(([turn, row]) => [turn, row.presented.map((file) => file.path)])),
+    [turnDeliverables],
+  )
+  // Open one produced file in the right dock (the dsh `chatFileMentions` opener:
+  // a `file:<path>` document tab).
+  const openFile = useCallback((path: string) => {
+    if (selectedId !== undefined) {
+      setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
+    }
+    setDockOpen(true)
+    setPendingDockTab({ kind: DOCUMENT_KIND, contentId: `file:${path}`, title: path.split('/').at(-1) ?? path })
+  }, [selectedId])
   // The turn-footer plan seat (K4): submitted `exit_plan_mode` plans grouped by
   // turn, each rendered as a card that opens its plan in the right dock.
   const submittedPlans = useMemo(() => submittedPlansOf(selectedTimeline.events), [selectedTimeline.events])
@@ -1204,12 +1270,15 @@ export function App(): JSX.Element {
     <div
       className="frame"
       id="frame"
+      data-animating={frameAnimating ? '' : undefined}
       style={{ gridTemplateColumns: dockOpen && panel === 'chat'
-        ? '280px minmax(400px, 1fr) minmax(0px, 0.45fr)'
-        : '280px minmax(0px, 1fr) 0px' }}
+        ? `${sidebarCollapsed ? '56px' : '280px'} minmax(400px, 1fr) minmax(0px, 0.45fr)`
+        : `${sidebarCollapsed ? '56px' : '280px'} minmax(0px, 1fr) 0px` }}
       data-rightbar-collapsed={!(dockOpen && panel === 'chat') || undefined}
     >
       <Sidebar
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={toggleSidebar}
         rows={state.sessions.rows}
         selectedId={selectedId}
         error={state.sessions.error}
@@ -1335,6 +1404,8 @@ export function App(): JSX.Element {
                                 loadImage={imageResolver.loadImage}
                                 turnFoot={turnFoot}
                                 onInspectCall={onInspectCall}
+                                onOpenFile={openFile}
+                                turnProducedPaths={turnProducedPaths}
                               />
                               {!followingTail
                                 ? (

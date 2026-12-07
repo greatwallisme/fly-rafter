@@ -11,8 +11,9 @@
  * surface (a quiet JsonBlock), never a fabricated card.
  */
 
-import { Fragment, memo, useState, type JSX } from 'react'
+import { Fragment, memo, useMemo, useState, type JSX } from 'react'
 import { AssistantMarkdown, type ImageAttachment } from './AssistantMarkdown.tsx'
+import { pathImagesFor, producedFileMentions } from './chat-file-media.ts'
 import { UserText } from './secret/UserText.tsx'
 import { ToolCard } from './tool/ToolCard.tsx'
 import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
@@ -50,6 +51,12 @@ export interface ChatFlowProps {
   readonly turnFoot?: ((turn: number) => JSX.Element | null) | undefined
   /** Open the trajectory viewing one tool call's record (the dsh `inspectCall`). */
   readonly onInspectCall?: ((callId: string) => void) | undefined
+  /** Open a produced file path in the right dock (the dsh `chatFileMentions`
+   * opener). Absent leaves inline-code file mentions inert. */
+  readonly onOpenFile?: ((path: string) => void) | undefined
+  /** The per-turn produced/presented file paths (the closing turn's
+   * deliverables), keyed by turn — the inline-code mention vocabulary. */
+  readonly turnProducedPaths?: ReadonlyMap<number, readonly string[]> | undefined
 }
 
 /** The first non-empty line of a text (the collapsed reasoning summary). */
@@ -192,13 +199,24 @@ function UsagePill({ usage }: { readonly usage: UsageTotals | undefined }): JSX.
   )
 }
 
-/** One user or steering bubble. */
-function UserBubble({ text, time, variant }: { readonly text: string; readonly time: number; readonly variant: 'user' | 'steering' }): JSX.Element {
+/** One user or steering bubble. The action row carries the copy affordance
+ * (the dsh user row's `MessageIconActions`: clock then a copy button). */
+function UserBubble({ text, time, variant, actions }: { readonly text: string; readonly time: number; readonly variant: 'user' | 'steering'; readonly actions: MessageActions | undefined }): JSX.Element {
+  const copy = actions?.onCopy
   return (
     <div className="flowItem flowUserRow" data-steering={variant === 'steering' || undefined}>
       <div className="flowUserStack">
         <div className="userBubble"><UserText text={text} interactive /></div>
-        <span className="userMeta">{formatMessageClock(time)}</span>
+        <span className="userMeta">
+          {formatMessageClock(time)}
+          {copy !== undefined
+            ? (
+                <button type="button" className="iconAction userCopy" aria-label={CHAT_LABELS.copy} title={CHAT_LABELS.copy} onClick={() => { copy(text) }}>
+                  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><rect x="5" y="5" width="7.5" height="7.5" rx="1.5" /><path d="M9.5 5V3.5A1.5 1.5 0 0 0 8 2H3.5A1.5 1.5 0 0 0 2 3.5V8a1.5 1.5 0 0 0 1.5 1.5H5" strokeLinejoin="round" /></svg>
+                </button>
+              )
+            : null}
+        </span>
       </div>
     </div>
   )
@@ -337,16 +355,24 @@ function SystemPromptRow({ node }: { readonly node: Extract<TimelineNode, { kind
  * action row (when it is the closing answer and the seat is wired). The
  * reasoning of a closing answer is process content, so it hides when its turn is
  * folded (the answer text stays visible). */
-function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning }: {
+function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning, openFile, producedPaths }: {
   readonly node: Extract<TimelineNode, { kind: 'assistant-step' }>
   readonly actions: MessageActions | undefined
   readonly loadImage: ChatFlowProps['loadImage']
   readonly showActions: boolean
   readonly hideReasoning: boolean
+  readonly openFile: ChatFlowProps['onOpenFile']
+  readonly producedPaths: readonly string[] | undefined
 }): JSX.Element {
   const reasoning = node.blocks.flatMap((block) => block.kind === 'reasoning' ? [block.text] : []).join('')
   const bodyBlocks = node.blocks.filter((block) => block.kind !== 'reasoning')
   const text = node.blocks.flatMap((block) => block.kind === 'text' ? [block.text] : []).join('')
+  // The vocabulary is pinned once per render base: MarkdownText memoizes it, so
+  // a fresh object per chunk would rebuild its component table.
+  const pathImages = useMemo(() => typeof document === 'undefined' ? undefined : pathImagesFor(document.baseURI), [])
+  const fileMentions = useMemo(() => openFile === undefined || producedPaths === undefined || producedPaths.length === 0
+    ? undefined
+    : producedFileMentions(producedPaths, openFile, (path) => `打开 ${path}`), [openFile, producedPaths])
   // A reasoning block that carries no visible text (a synthetic `思考` label, a
   // blank lead) paints no disclosure row: the answer body follows alone (the
   // dsh ReasoningRow renders only non-empty reasoning).
@@ -354,7 +380,7 @@ function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning
   return (
     <div className="flowItem flowItemResponse" data-chat-group-part="response">
       {showReasoning ? <ReasoningRow text={reasoning} /> : null}
-      <AssistantMarkdown blocks={bodyBlocks} streaming={node.streaming} loadImage={loadImage} />
+      <AssistantMarkdown blocks={bodyBlocks} streaming={node.streaming} loadImage={loadImage} fileMentions={fileMentions} pathImages={pathImages} />
       {showActions
         ? (
             <div className="turnTail">
@@ -546,6 +572,8 @@ function renderNode(node: TimelineNode, ctx: {
   readonly cwd: ChatFlowProps['cwd']
   readonly onBranch: ChatFlowProps['onBranch']
   readonly onInspectCall: ChatFlowProps['onInspectCall']
+  readonly openFile: ChatFlowProps['onOpenFile']
+  readonly producedPaths: readonly string[] | undefined
   readonly isClosingAnswer: boolean
   readonly hideReasoning: boolean
   readonly branchUnavailable: boolean
@@ -553,13 +581,13 @@ function renderNode(node: TimelineNode, ctx: {
   readonly setProcessOpen: (open: boolean) => void
 }): JSX.Element {
   switch (node.kind) {
-    case 'user': return <UserBubble text={node.text} time={node.time} variant="user" />
-    case 'steering': return <UserBubble text={node.text} time={node.time} variant="steering" />
+    case 'user': return <UserBubble text={node.text} time={node.time} variant="user" actions={ctx.actions} />
+    case 'steering': return <UserBubble text={node.text} time={node.time} variant="steering" actions={ctx.actions} />
     case 'context': return <ContextRow node={node} />
     case 'turn-trigger': return <TurnTriggerRow node={node} />
     case 'system-prompt': return <SystemPromptRow node={node} />
     case 'assistant-step':
-      return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} />
+      return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} openFile={ctx.openFile} producedPaths={ctx.producedPaths} />
     case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} inspectCall={ctx.onInspectCall} />
     case 'command': return <CommandRow node={node} />
     case 'manual-compaction': return <CompactionRow node={node} />
@@ -689,6 +717,8 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
                   cwd: props.cwd,
                   onBranch: props.onBranch,
                   onInspectCall: props.onInspectCall,
+                  openFile: props.onOpenFile,
+                  producedPaths: row.turn === undefined ? undefined : props.turnProducedPaths?.get(row.turn),
                   isClosingAnswer: closingAnswers.has(node.key),
                   hideReasoning: row.turn !== undefined && foldableTurns.has(row.turn)
                     && !openTurns.has(row.turn) && closingAnswers.has(node.key),

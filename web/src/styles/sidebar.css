@@ -378,6 +378,40 @@
   padding-left: 0;
 }
 
+/* Rail variant of the WorkspaceBrowser region (the dsh `.root.rail`): the two
+   36x36 icon controls stack at the profile's rail rhythm; the tree/list is
+   wide-only and unmounts. */
+.wbRoot.rail {
+  padding-right: 0;
+}
+
+.wbRoot.rail .listArea {
+  margin-left: 0;
+  margin-right: 0;
+  padding-left: 0;
+}
+
+/* The rail's own search control (36x36, matching the shell rail's circles). */
+.railSearch {
+  width: 36px;
+  height: 36px;
+  margin: 0 0 12px;
+  padding: 0;
+  gap: 0;
+  border-radius: var(--dsw-radius-md);
+}
+
+.railSearch .searchButton {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+}
+
+.railSearch .searchButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 /* Footer seats. */
 .footArea {
   flex: none;

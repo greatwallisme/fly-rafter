@@ -29,3 +29,34 @@ test('the host boots, the token authenticates, and the shell mounts', async ({ p
     await host.stop()
   }
 })
+
+test('the sidebar collapse rail toggles and hides wide-only content (A10)', async ({ page }) => {
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    // Dismiss the first-run overlays (they make the app root inert): the
+    // preview-version notice then the get-started dialog.
+    const root = page.locator('#sidebarRoot')
+    await expect(root).toBeVisible({ timeout: 30_000 })
+    const welcome = page.getByRole('button', { name: '继续' })
+    if (await welcome.isVisible().catch(() => false)) await welcome.click()
+    const getStarted = page.getByRole('button', { name: '关闭' })
+    if (await getStarted.isVisible().catch(() => false)) await getStarted.click()
+    // Expanded by default: no collapsed class, the brand wordmark renders.
+    await expect(root).not.toHaveClass(/collapsed/)
+    await expect(page.locator('#brandNewSession')).toBeVisible()
+    // The toggle collapses the rail: the collapsed class lands and the
+    // wide-only brand button unmounts.
+    await page.locator('#sidebarToggle').click()
+    await expect(root).toHaveClass(/collapsed/, { timeout: 5_000 })
+    await expect(page.locator('#brandNewSession')).toHaveCount(0)
+    // The frame track narrows to the 56px rail.
+    await expect(page.locator('#frame')).toHaveAttribute('style', /grid-template-columns:[^;]*56px/)
+    // Toggling again re-expands.
+    await page.locator('#sidebarToggle').click()
+    await expect(root).not.toHaveClass(/collapsed/, { timeout: 5_000 })
+    await expect(page.locator('#brandNewSession')).toBeVisible()
+  } finally {
+    await host.stop()
+  }
+})
