@@ -157,6 +157,28 @@ pub fn opener_warning(reason: &str) -> String {
     )
 }
 
+/// The reachability hint for a loopback bind reached over SSH.
+///
+/// The printed URL names `bind_host`, which resolves to the browser's own
+/// machine, not this host. The forwarded host text uses the same bracketed
+/// URL form as the printed URL ([`crate::addr::bind_url_host`]): an IPv6
+/// loopback literal becomes `[::1]` (a pasteable `ssh -L` argument) and the
+/// raw configured text never reaches the shell, so a `%zone` cannot leak
+/// metacharacters. dsh prints nothing here; this is an fr addition registered
+/// as PRD 19.2 entry 85.
+///
+/// Returns `None` when the bind host has no URL form (the hint would have to
+/// fall back to unvalidated text).
+#[must_use]
+pub fn ssh_loopback_hint(bind_host: &str, port: u16) -> Option<String> {
+    let host = crate::addr::bind_url_host(bind_host).ok()?;
+    Some(format!(
+        "fr web: this URL binds {host}, which a browser on another machine cannot reach; \
+forward the port (for example: ssh -L {port}:{host}:{port} <this-host>) \
+or rebind with --host <address> to a reachable interface"
+    ))
+}
+
 /// One resolved runtime decision set (pure: the caller applies the side
 /// effects, so the probes assert the decisions without a spawn).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +192,9 @@ pub struct RuntimePlan {
     pub open_browser: bool,
     /// Whether `FR_WEB_URL` registers.
     pub surface_context: bool,
+    /// The SSH-over-loopback reachability hint, printed beside the URL line
+    /// when the vendor address is one a remote browser cannot reach.
+    pub reachability_hint: Option<String>,
 }
 
 /// Resolves the runtime decisions from the listener facts and the runtime keys
@@ -181,12 +206,27 @@ pub fn plan(facts: &RuntimeFacts) -> RuntimePlan {
     // defence-in-depth plan must not invent an exposure warning for a host it
     // does not know): treat it as quiet rather than non-loopback.
     let known_remote = !facts.bind_host.is_empty() && !facts.is_loopback;
+    // An SSH launch whose printed URL names an unreachable loopback bind earns
+    // the forwarding/rebind hint. It is gated on: SSH launch, the URL line
+    // printing, a known loopback bind, and NO configured `--public-url` (an
+    // advertised `public-url` is the printed root the operator reaches, so the
+    // loopback bind no longer describes the URL and the hint would contradict
+    // it). A non-loopback bind is already a reachable address, so it never
+    // earns the hint.
+    let reachability_hint = (facts.launched_through_ssh
+        && facts.print_url
+        && !facts.bind_host.is_empty()
+        && facts.is_loopback
+        && facts.public_url.is_none())
+    .then(|| ssh_loopback_hint(facts.bind_host, facts.port))
+    .flatten();
     RuntimePlan {
         exposure_warning: is_plain_http_exposure(facts.protocol, !known_remote)
             .then(|| exposure_warning(facts.bind_host)),
         print_url: facts.print_url,
         open_browser: facts.open_browser && !facts.launched_through_ssh,
         surface_context: facts.surface_context,
+        reachability_hint,
     }
 }
 
@@ -203,6 +243,12 @@ pub struct RuntimeFacts<'a> {
     pub protocol: &'a str,
     /// The bind address text.
     pub bind_host: &'a str,
+    /// The bound port (named in the SSH/loopback reachability hint).
+    pub port: u16,
+    /// The configured `public-url` advertised root, when set. A set value
+    /// replaces the printed root, so the loopback-bind reachability hint must
+    /// not fire against a reachable advertisement.
+    pub public_url: Option<&'a str>,
     /// Whether the bind address is loopback.
     pub is_loopback: bool,
     /// The `open-browser` key.
@@ -250,6 +296,9 @@ pub fn announce(
 ) -> Option<String> {
     if plan.print_url {
         host.print(&format!("fr web: {authenticated_url}"));
+        if let Some(hint) = &plan.reachability_hint {
+            host.warn(hint);
+        }
     }
     if plan.open_browser {
         host.print("fr web: opening the default browser; pass --no-open to disable");
@@ -267,6 +316,7 @@ mod tests {
     use super::{
         ProcessRuntimeHost, RuntimeFacts, RuntimeHost, RuntimePlan, advertised_root, announce,
         apply_pre_announce, exposure_warning, is_plain_http_exposure, opener_warning, plan,
+        ssh_loopback_hint,
     };
     use std::sync::Mutex;
 
@@ -348,6 +398,8 @@ mod tests {
         plan(&RuntimeFacts {
             protocol,
             bind_host,
+            port: 3080,
+            public_url: None,
             is_loopback,
             open_browser,
             print_url: true,
@@ -408,6 +460,120 @@ mod tests {
         );
         let local = facts("http:", "127.0.0.1", true, true, false);
         assert!(local.open_browser);
+    }
+
+    #[test]
+    fn an_ssh_loopback_bind_carries_the_reachability_hint() {
+        let plan = facts("http:", "127.0.0.1", true, true, true);
+        let hint = plan
+            .reachability_hint
+            .as_deref()
+            .expect("SSH over loopback hints");
+        assert_eq!(
+            hint,
+            ssh_loopback_hint("127.0.0.1", 3080).expect("127.0.0.1 has a URL form")
+        );
+        assert!(hint.contains("cannot reach"), "{hint}");
+        assert!(hint.contains("ssh -L 3080:127.0.0.1:3080"), "{hint}");
+        assert!(hint.contains("--host"), "{hint}");
+    }
+
+    #[test]
+    fn an_ipv6_loopback_hint_brackets_the_forwarded_host() {
+        // `::1` has no bare ssh -L form (`ssh -L 3080:::1:3080` is "Bad local
+        // forwarding specification"); the hint must use the URL host `[::1]`,
+        // which ssh accepts.
+        let hint = ssh_loopback_hint("::1", 3080).expect("::1 has a URL form");
+        assert!(hint.contains("ssh -L 3080:[::1]:3080"), "{hint}");
+        // A loopback `%zone` is dropped before the URL form, so no raw zone
+        // text reaches the suggestion.
+        let zoned = ssh_loopback_hint("::1%lo", 3080).expect("a loopback zone drops");
+        assert!(zoned.contains("ssh -L 3080:[::1]:3080"), "{zoned}");
+        assert!(!zoned.contains("%lo"), "{zoned}");
+    }
+
+    #[test]
+    fn the_hint_uses_no_raw_bind_text_that_could_carry_shell_metacharacters() {
+        // A non-loopback host carrying a `%zone` has no URL form; the hint is
+        // suppressed rather than interpolating unvalidated text into a shell
+        // command.
+        assert!(ssh_loopback_hint("10.0.0.7%$(reboot)", 3080).is_none());
+        // A plain non-loopback host would have a URL form, but it never earns
+        // the hint (only a loopback bind does); the helper answering does not
+        // mean the plan emits it.
+        assert!(ssh_loopback_hint("10.0.0.7", 3080).is_some());
+    }
+
+    #[test]
+    fn the_reachability_hint_is_absent_without_ssh_or_on_a_reachable_bind() {
+        // Loopback bind but no SSH launch: the browser is on this machine.
+        let local = facts("http:", "127.0.0.1", true, true, false);
+        assert!(local.reachability_hint.is_none(), "{local:?}");
+        // SSH launch but a non-loopback bind: already a reachable address.
+        let remote = facts("http:", "10.0.0.7", false, true, true);
+        assert!(remote.reachability_hint.is_none(), "{remote:?}");
+    }
+
+    #[test]
+    fn the_reachability_hint_is_absent_when_a_public_url_advertises_the_root() {
+        // An SSH launch with a configured `--public-url`: the printed URL is
+        // the advertised (reachable) root, so the loopback bind no longer
+        // describes it and the hint must not contradict the URL line.
+        let plan = plan(&RuntimeFacts {
+            protocol: "http:",
+            bind_host: "127.0.0.1",
+            port: 3080,
+            public_url: Some("https://app.example/"),
+            is_loopback: true,
+            open_browser: true,
+            print_url: true,
+            surface_context: true,
+            launched_through_ssh: true,
+        });
+        assert!(plan.reachability_hint.is_none(), "{plan:?}");
+    }
+
+    #[test]
+    fn the_reachability_hint_is_never_printed_without_the_url_line() {
+        // print-url off: the hint has no URL to qualify, so it stays absent.
+        let plan = plan(&RuntimeFacts {
+            protocol: "http:",
+            bind_host: "127.0.0.1",
+            port: 3080,
+            public_url: None,
+            is_loopback: true,
+            open_browser: true,
+            print_url: false,
+            surface_context: true,
+            launched_through_ssh: true,
+        });
+        assert!(plan.reachability_hint.is_none(), "{plan:?}");
+    }
+
+    #[test]
+    fn the_announcement_prints_the_hint_beside_the_url_line() {
+        let host = RecordingHost {
+            ssh: true,
+            ..RecordingHost::default()
+        };
+        let plan = facts("http:", "127.0.0.1", true, true, true);
+        let _ = announce(&host, &plan, "http://127.0.0.1:3080/?token=abc");
+        let lines = host.lines();
+        assert!(host.entry("print:fr web: http://127.0.0.1:3080/?token=abc"));
+        assert!(
+            host.entry("warn:fr web: this URL binds 127.0.0.1"),
+            "{lines:?}"
+        );
+        // The hint follows the URL line.
+        let url_at = lines
+            .iter()
+            .position(|line| line == "print:fr web: http://127.0.0.1:3080/?token=abc")
+            .expect("url line");
+        let hint_at = lines
+            .iter()
+            .position(|line| line.starts_with("warn:fr web: this URL binds"))
+            .expect("hint line");
+        assert!(url_at < hint_at, "{lines:?}");
     }
 
     #[test]

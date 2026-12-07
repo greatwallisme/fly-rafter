@@ -22,6 +22,7 @@ tags: [web, entry, runtime, static, m5]
 - **`--help` 是独立结果而非错误**：打印旗标面并 emit `web/exit {code:0}`，不绑端口（dsh 的 commander action 在 help 路径不 provide `webStartup`，故无 server 绑定）。`web/exit` 是第五入口的退出通道（`headless/exit` 判例）。
 - **运行时副作用走注入边界**：`RuntimeHost` trait（print/warn/open_browser/has_desktop/launched_through_ssh/register_web_url）使 11 条决策钉测零副作用（不真开浏览器、不写进程环境）。
 - **`FR_WEB_URL` 的模型 shell 注册本期未接线**：`fr-tools-builtin` 的 shell-env registry 只有 crate 内 `register(Box<dyn EnvContributor>)`，无跨插件注册面。接线要给 `tools` 服务新增 wire 方法（下一空位 22），属新跨插件契约、需走 PRD 4.4 先增后引 + 独立钉测。`ProcessRuntimeHost::env_registrar` 的 seam 已预留给该切片（`None` 时 register 为 no-op）。登记 PRD 19.2 条 78 尾句，不在本片伪造。
+- **启动诊断两处提示是 fr 新增于 dsh 之外**（PRD 19.2 条 85，2026-12-06 用户裁决「(a)+(b) 都做」）：bind 失败（`AddrInUse`）在原始文案后追加「可能已有 fr web 在服务该地址」+ `pkill -f 'fr (--profile )?web'` / 换 `--port` 处置（`bind_failure`）；SSH + print-url + loopback 绑定 + 未设 `public-url` 时 URL 行之后打印转发/换绑提示（`reachability_hint` 随 `plan` 产出、`announce` 打印），转发主机名用 `bind_url_host` 的 URL 形（IPv6 = `[::1]`、loopback `%zone` 丢弃）以免示例命令不可粘贴或注入 shell。两处不改变既有 URL 行、暴露警告、SSH 抑制、退出码。dsh 无此两处提示。
 
 ## 边界
 
@@ -308,6 +309,73 @@ tags: [web, entry, runtime, static, m5]
   假设 读 `web/tests/e2e/` 与 `web/playwright.config.ts`
   当 检查覆盖面
   那么 存在 boot 冒烟、设置页、附件、roster 四席、TLS、反代用例；依赖真实 turn 的用例带 `test.fixme` 并引用 `doc/w6f-web-turn-not-driven.md`
+
+### Rule: startup-diagnostics — 启动诊断提示（PRD 19.2 条 85）
+
+场景: bind 失败点名残留实例与换端口处置
+  测试:
+    Package: fr-web
+    Filter: an_addr_in_use_failure_names_the_likely_owner_and_the_port_flag
+  层级: unit
+  假设 listener bind 底层错误为 `AddrInUse`
+  当 生成错误文案
+  那么 文案以 `webserver: cannot bind <addr>` 开头并含「已在服务该地址」与 `pkill -f 'fr (--profile )?web'` 与 `--port` 处置
+
+场景: 非 AddrInUse 失败保持原始文案
+  测试:
+    Package: fr-web
+    Filter: a_failure_other_than_addr_in_use_keeps_the_raw_text_only
+  层级: unit
+  假设 listener bind 底层错误不是 `AddrInUse`
+  当 生成错误文案
+  那么 文案等于原始 `webserver: cannot bind <addr>: <err>`，不含处置句
+
+场景: SSH 下 loopback 绑定打印可达性提示
+  测试:
+    Package: fr-web
+    Filter: the_announcement_prints_the_hint_beside_the_url_line
+  层级: unit
+  假设 SSH 启动、print-url 打开、绑定地址为 loopback、未设 public-url
+  当 计算计划并宣告
+  那么 计划带 `reachability_hint`（含 `ssh -L <port>:<host>:<port>` 与 `--host`），提示在 URL 行之后打印
+
+场景: IPv6 loopback 提示用方括号 URL 形
+  测试:
+    Package: fr-web
+    Filter: an_ipv6_loopback_hint_brackets_the_forwarded_host
+  层级: unit
+  假设 绑定地址为 `::1`（或带 loopback `%zone`）
+  当 生成提示
+  那么 ssh -L 示例主机为 `[::1]`，原始 `%zone` 文本不出现在提示
+
+场景: 设置了 public-url 时不打印提示
+  测试:
+    Package: fr-web
+    Filter: the_reachability_hint_is_absent_when_a_public_url_advertises_the_root
+  层级: unit
+  假设 SSH 启动、loopback 绑定、但 public-url 已设
+  当 计算计划
+  那么 `reachability_hint` 缺省（打印根已是可广告的可达地址）
+
+场景: 非 SSH 或非 loopback 绑定不打印提示
+  测试:
+    Package: fr-web
+    Filter: the_reachability_hint_is_absent_without_ssh_or_on_a_reachable_bind
+  层级: unit
+  假设 非 SSH 启动但 loopback 绑定，或 SSH 启动但非 loopback 绑定
+  当 计算计划
+  那么 `reachability_hint` 缺省
+
+### Rule: exposure — 暴露警告（协议值回归钉）
+
+场景: 暴露谓词与真实 listener 协议值一致
+  测试:
+    Package: fr-web
+    Filter: the_exposure_predicate_matches_the_live_listener_protocol_value
+  层级: integration
+  假设 绑定一个明文 listener
+  当 读 `Listener::protocol()` 并喂入暴露谓词
+  那么 协议值为 `http:`；非 loopback 判为暴露、loopback 判为安静（防 `://` 形让警告在生产静默失效）
 
 ## Questions
 

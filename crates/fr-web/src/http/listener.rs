@@ -132,6 +132,26 @@ pub struct Listener {
     accept_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The bind-refusal diagnostic. A port already held by another process is the
+/// common cause of a refused bind — usually a stale `fr --profile web` still
+/// serving — so that case adds one sentence naming the likely owner and the
+/// port. The suggested `pkill` pattern also matches the documented `fr web`
+/// shorthand (whose argv carries no `--profile`), so it is not silently a
+/// no-op. dsh prints the raw `EADDRINUSE` text alone; this hint is an fr
+/// addition registered as PRD 19.2 entry 85.
+#[must_use]
+fn bind_failure(address: SocketAddr, error: &std::io::Error) -> String {
+    let base = format!("webserver: cannot bind {address}: {error}");
+    if error.kind() == std::io::ErrorKind::AddrInUse {
+        format!(
+            "{base}; if another fr web is already serving this address, stop it (for example: \
+pkill -f 'fr (--profile )?web') or choose a different --port"
+        )
+    } else {
+        base
+    }
+}
+
 impl Listener {
     /// Binds one listener and starts accepting.
     ///
@@ -177,8 +197,7 @@ impl Listener {
         diagnostics: Arc<dyn Diagnostics>,
     ) -> Result<Self, String> {
         let address = SocketAddr::new(config.address.ip(), config.port);
-        let listener = TcpListener::bind(address)
-            .map_err(|error| format!("webserver: cannot bind {address}: {error}"))?;
+        let listener = TcpListener::bind(address).map_err(|error| bind_failure(address, &error))?;
         let local_addr = listener
             .local_addr()
             .map_err(|error| format!("webserver: cannot read the bound address: {error}"))?;
@@ -231,7 +250,10 @@ impl Listener {
     }
 
     /// The protocol the listener speaks, from configuration only (never a
-    /// socket or a request header).
+    /// socket or a request header). The `http:`/`https:` form (the dsh
+    /// `webServer.protocol` value) is what the exposure predicate and the
+    /// origin builder read; a `://` form would silently defeat
+    /// [`crate::runtime_glue::is_plain_http_exposure`] in production.
     #[must_use]
     #[expect(
         clippy::missing_const_for_fn,
@@ -239,9 +261,9 @@ impl Listener {
     )]
     pub fn protocol(&self) -> &'static str {
         if self.shared.tls.is_some() {
-            "https://"
+            "https:"
         } else {
-            "http://"
+            "http:"
         }
     }
 
@@ -1194,4 +1216,44 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD
         .decode(text)
         .map_err(|error| format!("base64 decode: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_failure;
+    use std::net::SocketAddr;
+
+    fn address() -> SocketAddr {
+        "127.0.0.1:3080".parse().expect("literal address")
+    }
+
+    #[test]
+    fn an_addr_in_use_failure_names_the_likely_owner_and_the_port_flag() {
+        let error = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let message = bind_failure(address(), &error);
+        assert!(
+            message.starts_with("webserver: cannot bind 127.0.0.1:3080"),
+            "{message}"
+        );
+        assert!(
+            message.contains("already serving this address"),
+            "{message}"
+        );
+        assert!(
+            message.contains("pkill -f 'fr (--profile )?web'"),
+            "{message}"
+        );
+        assert!(message.contains("--port"), "{message}");
+    }
+
+    #[test]
+    fn a_failure_other_than_addr_in_use_keeps_the_raw_text_only() {
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let message = bind_failure(address(), &error);
+        assert_eq!(
+            message,
+            format!("webserver: cannot bind 127.0.0.1:3080: {error}")
+        );
+        assert!(!message.contains("already serving"), "{message}");
+    }
 }

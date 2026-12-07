@@ -11960,6 +11960,7 @@ dsh 的真源是两处：`packages/bundle/web-app/src/startup.ts`（旗标 → `
 - [REQ-FR-WEB-W6E-9] `web/exit` 退出通道 MUST：web 入口经 `web/exit` 事件以 `{"code": N}` 请求进程退出（`headless/exit` 判例的第五入口）；host 的 exit watcher 监听该事件名并把 code 交给 serve loop。
 - [REQ-FR-WEB-W6E-10] 浏览器 e2e 门 MUST（附录 §13 第 8 条）：独立门 `scripts/check-web-e2e.sh`（Playwright + 真 Chromium + 真 `fr --profile web` 宿主，不进 Rust 四关）；每个用例的宿主一律 `--port 0`；覆盖 token→cookie→shell 挂载、设置页 describe 渲染、附件座位、roster 四席（terminal、jobs+schedule、settings、session list）、一次 HTTPS 会话（自签证书按未信任被拒 + 显式信任后挂载）、反代部署形态（`--public-url` 广告与监听端口独立 + `--trusted-host` 准入），以及 loopback 绑定不产暴露警告。
 - [REQ-FR-WEB-W6E-11] 依赖真实 turn 的 e2e 用例 MUST 显式 `test.fixme` 并指回缺陷报告 `doc/w6f-web-turn-not-driven.md`：`fr --profile web` 下 `session/prompt` 答 `accepted:true` 但 turn 不驱动（W6-f 未修前），既不得以跳过冒充通过，也不得长期红。
+- [REQ-FR-WEB-W6E-12] 启动诊断两处可达性提示 MUST（PRD 19.2 条 85 登记，fr 新增于 dsh 之外）：a）listener bind 失败且底层错误为 `AddrInUse` 时，错误文案在原始 `webserver: cannot bind <addr>: <err>` 之后追加一句点名「可能有 fr web 已在服务该地址」并给出停止残留实例（`pkill -f 'fr (--profile )?web'`，该模式同时命中 `--profile web` 与文档化的 `fr web` 简写）或换 `--port` 的处置；非 `AddrInUse` 的失败保持原始文案不加句。b）SSH 启动、`print-url` 打开、绑定地址为 loopback、且**未配置 `public-url`**（广告根即打印根，loopback 绑定不再描述该 URL，提示会自相矛盾）时，URL 行之后打印一行可达性提示，含 `ssh -L <port>:<host>:<port>` 转发与 `--host <可达地址>` 换绑两条出路；其中转发主机名取 `bind_url_host` 的 URL 形（IPv6 loopback 记作 `[::1]`、loopback `%zone` 丢弃），使示例命令可直接粘贴、且绝不把原始 host 文本（可能含 `%` 后缀元字符）插入 shell 命令；无 URL 形时静默不打印。非 SSH 或非 loopback 绑定不打印该提示。两处均不改变既有可观察行为（URL 行、暴露警告、SSH 抑制、退出码全不变）。
 
 ## Scenarios
 
@@ -12046,6 +12047,11 @@ Rule: REQ-FR-WEB-W6E-4/5/6 — 运行时宣告
   当 宣告
   那么 只打印 URL 行，无打开器调用
 
+场景: 暴露谓词与真实 listener 协议值一致
+  假设 绑定一个明文 listener
+  当 读 Listener::protocol() 并喂入暴露谓词
+  那么 协议值为 http:；非 loopback 判为暴露、loopback 判为安静（防 :// 形让警告在生产静默失效）
+
 Rule: REQ-FR-WEB-W6E-7 — 静态 dist 面
 
 场景: dist 目录解析出 index
@@ -12074,6 +12080,38 @@ Rule: REQ-FR-WEB-W6E-8/9 — 装配方向与退出通道
   假设 读 host exit watcher 的事件名表
   当 对比
   那么 web/exit 在表内且 serve_event 把 code 交给通道
+
+Rule: REQ-FR-WEB-W6E-12 — 启动诊断提示
+
+场景: bind 失败点名残留实例与换端口处置
+  假设 listener bind 底层错误为 AddrInUse
+  当 生成错误文案
+  那么 文案以 webserver: cannot bind <addr> 开头并含「已在服务该地址」与 pkill -f 模式与 --port 处置
+
+场景: 非 AddrInUse 失败保持原始文案
+  假设 listener bind 底层错误不是 AddrInUse
+  当 生成错误文案
+  那么 文案等于原始 webserver: cannot bind <addr>: <err>，不含处置句
+
+场景: SSH 下 loopback 绑定打印可达性提示
+  假设 SSH 启动、print-url 打开、绑定地址为 loopback、未设 public-url
+  当 计算计划并宣告
+  那么 计划带 reachability_hint（含 ssh -L <port>:<host>:<port> 与 --host），提示在 URL 行之后打印
+
+场景: IPv6 loopback 提示用方括号 URL 形
+  假设 绑定地址为 ::1（或带 loopback %zone）
+  当 生成提示
+  那么 ssh -L 示例主机为 [::1]，原始 %zone 文本不出现在提示
+
+场景: 设置了 public-url 时不打印提示
+  假设 SSH 启动、loopback 绑定、但 public-url 已设
+  当 计算计划
+  那么 reachability_hint 缺省（打印根已是可广告的可达地址）
+
+场景: 非 SSH 或非 loopback 绑定不打印提示
+  假设 非 SSH 启动但 loopback 绑定，或 SSH 启动但非 loopback 绑定
+  当 计算计划
+  那么 reachability_hint 缺省
 
 ## Dependencies
 

@@ -257,11 +257,17 @@ impl ShellState {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let runtime = self.runtime_config();
-        let (protocol, bind_host) = {
+        let (protocol, bind_host, port) = {
             let slot = self.slot();
             slot.listener.as_ref().map_or_else(
-                || ("http:".to_owned(), String::new()),
-                |listener| (listener.protocol().to_owned(), listener.host().to_owned()),
+                || ("http:".to_owned(), String::new(), 0u16),
+                |listener| {
+                    (
+                        listener.protocol().to_owned(),
+                        listener.host().to_owned(),
+                        listener.port(),
+                    )
+                },
             )
         };
         let is_loopback = crate::addr::parse_ip_literal(&bind_host)
@@ -270,6 +276,8 @@ impl ShellState {
         let plan = crate::runtime_glue::plan(&crate::runtime_glue::RuntimeFacts {
             protocol: &protocol,
             bind_host: &bind_host,
+            port,
+            public_url: runtime.public_url.as_deref(),
             is_loopback,
             open_browser: runtime.open_browser,
             print_url: runtime.print_url,

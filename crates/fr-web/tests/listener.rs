@@ -21,6 +21,7 @@ use fr_web::http::listener::{Listener, LoopLimits, base64_encode};
 use fr_web::routes::{
     Endpoint, IndexTap, InjectionContributor, Route, RouteKind, RouteTables, UpgradeRoute,
 };
+use fr_web::runtime_glue::is_plain_http_exposure;
 use fr_web::static_files::DistConfig;
 use serde_json::{Value, json};
 
@@ -995,7 +996,7 @@ fn tls_listener_serves_verifying_client() {
     )
     .expect("bind");
     let port = listener.port();
-    assert_eq!(listener.protocol(), "https://");
+    assert_eq!(listener.protocol(), "https:");
     assert_eq!(
         listener.origin().expect("origin"),
         format!("https://127.0.0.1:{port}")
@@ -1035,6 +1036,28 @@ fn tls_listener_serves_verifying_client() {
 }
 
 // ---- RFC6455 frame limits ----------------------------------------------
+
+#[test]
+fn the_exposure_predicate_matches_the_live_listener_protocol_value() {
+    // Regression guard: `Listener::protocol()` must be the `http:`/`https:`
+    // form the exposure predicate compares against, or the plain-HTTP
+    // non-loopback warning goes silently dead in production.
+    let caller = Arc::new(FakeCaller::default());
+    let listener = bind(caller, RouteTables::new(), 0);
+    assert_eq!(
+        listener.protocol(),
+        "http:",
+        "a plain listener speaks http:"
+    );
+    assert!(
+        is_plain_http_exposure(listener.protocol(), false),
+        "a plain non-loopback bind is an exposure"
+    );
+    assert!(
+        !is_plain_http_exposure(listener.protocol(), true),
+        "a plain loopback bind is quiet"
+    );
+}
 
 #[test]
 fn enforces_websocket_frame_limits() {
