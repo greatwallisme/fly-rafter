@@ -63,6 +63,7 @@ import { GoalBar, goalActionsFor } from './components/goal/GoalBar.tsx'
 import { ApprovalSeat } from './components/approval/ApprovalSeat.tsx'
 import { QuestionSeat } from './components/questions/QuestionSeat.tsx'
 import { Sidebar, type SidebarPanel } from './components/Sidebar.tsx'
+import { useSidebarCollapse } from './components/use-sidebar-collapse.ts'
 import { SessionHeader, type ConversationView } from './components/SessionHeader.tsx'
 import {
   SubagentLineage,
@@ -215,23 +216,9 @@ export function App(): JSX.Element {
   // that replace it. Settings is a modal overlay (not a panel), so it lives in
   // `settingsShell` below.
   const [panel, setPanel] = useState<SidebarPanel>('chat')
-  // The sidebar collapse rail (A10, the dsh `SidebarRoot` collapse): a discrete
-  // toggle eases the sidebar track 280px↔56px; `collapsed` is the settled
-  // target, so the frame marks itself animating only across the toggle. The
-  // rail's wide-only content is hidden by the `.sbRoot.collapsed` rules.
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
-  // The frame eases its tracks only across a discrete collapse toggle (never
-  // at steady state — an eased track chases the live window edge and rubber-
-  // bands). A toggle arms this for the slow-transition duration.
-  const [frameAnimating, setFrameAnimating] = useState(false)
-  const animatingTimer = useRef<number | undefined>(undefined)
-  const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((value) => !value)
-    setFrameAnimating(true)
-    window.clearTimeout(animatingTimer.current)
-    animatingTimer.current = window.setTimeout(() => { setFrameAnimating(false) }, 320)
-  }, [])
-  useEffect(() => () => { window.clearTimeout(animatingTimer.current) }, [])
+  // The sidebar collapse rail (A10): the hook owns the collapsed target and
+  // the frame's discrete animation window (kept out of the mount effect's way).
+  const sidebarCollapse = useSidebarCollapse()
   // The conversation header tab (Chat / Trajectory; only meaningful while the
   // conversation panel is the active face).
   const [conversationTab, setConversationTab] = useState('chat')
@@ -1270,15 +1257,15 @@ export function App(): JSX.Element {
     <div
       className="frame"
       id="frame"
-      data-animating={frameAnimating ? '' : undefined}
+      data-animating={sidebarCollapse.animating ? '' : undefined}
       style={{ gridTemplateColumns: dockOpen && panel === 'chat'
-        ? `${sidebarCollapsed ? '56px' : '280px'} minmax(400px, 1fr) minmax(0px, 0.45fr)`
-        : `${sidebarCollapsed ? '56px' : '280px'} minmax(0px, 1fr) 0px` }}
+        ? `${sidebarCollapse.collapsed ? '56px' : '280px'} minmax(400px, 1fr) minmax(0px, 0.45fr)`
+        : `${sidebarCollapse.collapsed ? '56px' : '280px'} minmax(0px, 1fr) 0px` }}
       data-rightbar-collapsed={!(dockOpen && panel === 'chat') || undefined}
     >
       <Sidebar
-        collapsed={sidebarCollapsed}
-        onToggleCollapsed={toggleSidebar}
+        collapsed={sidebarCollapse.collapsed}
+        onToggleCollapsed={sidebarCollapse.toggle}
         rows={state.sessions.rows}
         selectedId={selectedId}
         error={state.sessions.error}
