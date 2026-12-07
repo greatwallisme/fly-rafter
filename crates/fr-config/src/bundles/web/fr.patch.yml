@@ -87,6 +87,11 @@
         # counts as output. Stays within common model output limits.
         max-output-tokens: 4096
         timeout-ms: 60000
+    # Whole-log turn/step counts and wall times for the chat stats strip (the
+    # dsh `@deepseek-ai/dsh-session-stats` web-bundle row, 1:1): the plugin
+    # registers the `sessionStats` projection unit; the Activity pill reads it.
+    - id: session-stats
+      name: fr-session-stats
     - id: agent-loop
       name: fr-agent-loop
     - id: system-prompt

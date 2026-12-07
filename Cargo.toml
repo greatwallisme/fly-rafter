@@ -53,6 +53,7 @@ members = [
     "crates/fr-session-title",
     "crates/fr-session-title-llm",
     "crates/fr-session-title-first-prompt-llm",
+    "crates/fr-session-stats",
     "crates/fr-token-meter",
     "crates/fr-compaction",
     "crates/fr-tools-builtin",

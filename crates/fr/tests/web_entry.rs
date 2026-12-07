@@ -975,6 +975,78 @@ fn web_assembly_serves_the_plan_client_view_shape() {
     });
 }
 
+/// The W6 (Phase 2) probe: the `sessionStats` projection unit registers with
+/// the web assembly, so a session's `session/projections` read carries the key
+/// (the Activity pill's whole-log counts and wall times). A freshly created
+/// session answers the all-zero totals — the key is present, never fabricated.
+#[test]
+fn web_assembly_serves_the_session_stats_projection_key() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("session-stats");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let created = probe_until_named(
+            &gateway,
+            "probe-stats-create",
+            "session/create",
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(created["result"]["ok"], true, "{created}");
+        let session_id = created["result"]["value"]["sessionId"]
+            .as_str()
+            .expect("the created session id")
+            .to_owned();
+        // The registered `sessionStats` unit answers its key on the
+        // projections read: a fresh session folds to the all-zero totals.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let stats = loop {
+            let read = probe_until_named(
+                &gateway,
+                "probe-stats-projections",
+                "session/projections",
+                &serde_json::json!({ "sessionId": session_id }),
+            )
+            .await;
+            if let Some(stats) = read["result"]["value"]["values"].get("sessionStats")
+                && !stats.is_null()
+            {
+                break stats.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the sessionStats key lands within the window: {read}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(
+            stats,
+            serde_json::json!({
+                "turns": 0, "steps": 0, "llmMs": 0, "toolMs": 0,
+                "ttftMs": 0, "ttftSteps": 0, "decodeMs": 0, "decodeTokens": 0,
+            }),
+            "the eight published totals: {stats}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
 /// The W4-a workspace probe: the registry face serves real rows — one
 /// create over a temp directory answers `{workspace, created:true}`, and
 /// the baseline read carries the row (the adapter-poll tail face rides

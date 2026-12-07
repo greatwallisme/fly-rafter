@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55).
 
-Plugins: 43.
+Plugins: 44.
 
 ## `fr-acp`
 
@@ -320,6 +320,14 @@ Plugins: 43.
 
 - 配置行 id：`session-projections`
 - 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
+## `fr-session-stats`
+
+- 配置行 id：`session-stats`
+- 出现于 profile：`web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。

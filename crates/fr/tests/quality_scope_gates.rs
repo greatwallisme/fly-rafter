@@ -88,6 +88,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "session-persistence",
     "session-projections",
     "session-query",
+    "session-stats",
     "session-title",
     "shell",
     "skills",

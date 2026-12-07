@@ -139,6 +139,45 @@ describe('SessionStatsPills (H7, dsh StatsPills port)', () => {
     expect(fold.turns).toBe(2)
     expect(fold.steps).toBe(2)
   })
+
+  it('renders the durable sessionStats totals and the tok/s reading from them', () => {
+    // The Activity pill rides the projection wholesale: with the projection
+    // served, its steps and the decode speed come from the durable totals
+    // (not the window fold). 800 decode tokens over 2s of decode time = 400 tok/s.
+    const html = renderToStaticMarkup(createElement(SessionStatsPills, {
+      sessionStats: { ...emptyStats, turns: 3, steps: 5, decodeMs: 2000, decodeTokens: 800 },
+      tokenUsage: undefined,
+      fallbackStats: emptyStats,
+      mode: 'standard',
+    }))
+    expect(html).toContain('3 轮 5 步')
+    expect(html).toContain('400')
+    expect(html).toContain('tok/s')
+  })
+
+  it('renders the cache-hit share honestly and never rounds a partial hit to 100%', () => {
+    const html = renderToStaticMarkup(createElement(SessionStatsPills, {
+      sessionStats: { ...emptyStats, turns: 1, steps: 1 },
+      tokenUsage: { uncachedInputTokens: 1, cacheReadTokens: 999, cacheWriteTokens: 0, outputTokens: 0 },
+      fallbackStats: emptyStats,
+      mode: 'standard',
+    }))
+    expect(html).toContain('缓存命中')
+    // 999/1000 is a partial hit: the reading stays below 100%.
+    const match = /缓存命中 (\d+(?:\.\d+)?)%/u.exec(html)
+    expect(match).not.toBeNull()
+    expect(Number(match?.[1])).toBeLessThan(100)
+  })
+
+  it('renders no usage pill without billed token activity (no fabricated zero)', () => {
+    const html = renderToStaticMarkup(createElement(SessionStatsPills, {
+      sessionStats: emptyStats,
+      tokenUsage: { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+      fallbackStats: emptyStats,
+      mode: 'standard',
+    }))
+    expect(html).toBe('')
+  })
 })
 
 describe('AutomationPanel filtering (B4)', () => {

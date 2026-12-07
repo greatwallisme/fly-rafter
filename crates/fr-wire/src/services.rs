@@ -976,6 +976,28 @@ pub mod time_context {
     pub const METHOD_FOLD: u32 = 1800;
 }
 
+/// The `'session-stats'` service face (owner crate `fr-session-stats`).
+///
+/// The dsh `@deepseek-ai/dsh-session-stats` twin: the plugin registers the
+/// `sessionStats` projection unit (stateVersion 1) with the relay and serves
+/// its fold/view endpoints; it provides no cross-plugin service beyond those
+/// relay selectors. The method band is 1900+ (the disjoint method-space
+/// judgment: the session-title 1700+ and time-context 1800 bands precede it,
+/// the shell 2000+ bands follow).
+pub mod session_stats {
+    /// The provided service name the relay's registration names.
+    pub const SERVICE_NAME: &str = "session-stats";
+    /// Face metadata echo (`{name, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 1900;
+    /// The `sessionStats` unit's pure folding endpoint — the full log
+    /// (`{header, inheritedEventCount, events, seed?, fromSeq?}`) to
+    /// `{state}` (the dsh `stateVersion: 1`, Q110′A′).
+    pub const METHOD_FOLD: u32 = 1901;
+    /// `{state}` → `{value}`: the `sessionStats` unit's wire view (the
+    /// eight published totals; the dsh `wire.view`).
+    pub const METHOD_VIEW: u32 = 1902;
+}
+
 /// The `'permission-presets'` service face (owner crate
 /// `fr-permission-presets`).
 pub mod permission_presets {
