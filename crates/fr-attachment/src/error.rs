@@ -84,6 +84,22 @@ pub fn is_image_admission_code(code: &str) -> bool {
     IMAGE_ADMISSION_CODES.contains(&code)
 }
 
+/// Resolves one wire error code back to the shared code vocabulary.
+///
+/// The wire form is a plain string; an unknown code is not a vocabulary
+/// member and therefore maps to `None` (callers choose the fallback),
+/// never a silently invented typed code.
+#[must_use]
+pub fn attachment_error_code(code: &str) -> Option<&'static str> {
+    ATTACHMENT_ERROR_CODES
+        .into_iter()
+        .find(|candidate| *candidate == code)
+        .or_else(|| {
+            (code == crate::request_image_pipeline::ABORTED_CODE)
+                .then_some(crate::request_image_pipeline::ABORTED_CODE)
+        })
+}
+
 /// Whether one code string is in the full attachment family (the dsh
 /// `isAttachmentError` runtime membership).
 #[must_use]

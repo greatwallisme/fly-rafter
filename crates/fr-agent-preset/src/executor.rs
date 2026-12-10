@@ -48,6 +48,14 @@ const SUBAGENT_PLUGIN_NAME: &str = "fr-subagent";
 /// - `group` rows recurse into their nested `config` list.
 type RowTools = &'static [&'static str];
 
+/// The dsh preset rows whose fr carrier is a per-session scoped mount
+/// rather than a global registration: the persistent-shell twins register
+/// under the plain `bash`/`pwsh` names (the dsh packages never co-load
+/// with the plain pair), so fr mounts them into the session's registry
+/// overlay instead of the global layer. The row id is the dsh id (the fr
+/// lists keep it verbatim); the value is the registered tool name.
+const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persistent-pwsh", "pwsh")];
+
 /// The dsh row id → fr tool names table (the merged-plugin projection of
 /// `packages/bundle/web-app/presets/*.patch.yml`; the fr catalog's 38
 /// model-facing names at the 2026-11-29 snapshot).
@@ -191,13 +199,17 @@ fn row_sample_over_cap(row: &Value) -> Option<bool> {
 }
 
 /// One preset's per-session behavior plan: the allow list over the
-/// inherited global layer, the presentation mode override, and the
-/// search caps overlay.
+/// inherited global layer, the persistent-shell mounts, the presentation
+/// mode override, and the search caps overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolPlan {
     /// The global tool names the session keeps (the intersection face;
     /// every other inherited global is masked).
     pub allow: Vec<String>,
+    /// The tool names the preset mounts into this session's registry
+    /// overlay (the persistent-shell twins; the scoped layer shadows the
+    /// same-named global for this agent only).
+    pub mounts: Vec<&'static str>,
     /// The presentation mode the preset declares (`None` keeps the
     /// deployment default).
     pub mode: Option<&'static str>,
@@ -209,18 +221,22 @@ pub struct ToolPlan {
 /// Compiles one preset's plugins list into the session plan.
 ///
 /// Walk the rows (groups recurse), skip `disabled` rows, union the
-/// mapped tool names minus the row-config gates, take the last
-/// presentation row, and take the search row's caps fact.
+/// mapped tool names minus the row-config gates, collect the scoped
+/// mounts, take the last presentation row, and take the search row's caps
+/// fact.
 #[must_use]
 pub fn tool_plan(plugins: &Value) -> ToolPlan {
     let mut plan = ToolPlan {
         allow: Vec::new(),
+        mounts: Vec::new(),
         mode: None,
         sample_over_cap: None,
     };
     walk_rows(plugins, &mut plan);
     plan.allow.sort();
     plan.allow.dedup();
+    plan.mounts.sort_unstable();
+    plan.mounts.dedup();
     plan
 }
 
@@ -253,6 +269,16 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
             if let Some(config) = entry.get("config") {
                 walk_rows(config, plan);
             }
+            continue;
+        }
+        // The persistent-shell rows mount into the session overlay (the
+        // dsh preset subtree's additive face); they are not global names,
+        // so the allow table above stays empty for them.
+        if let Some((_, tool)) = PRESET_MOUNTS
+            .iter()
+            .find(|(row_id, _)| *row_id == id.as_str())
+        {
+            plan.mounts.push(*tool);
             continue;
         }
         // The presentation row (the synthetic name; the dsh
@@ -312,13 +338,13 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
 /// Applies one preset's plan over the wire faces (the executor's write
 /// chain).
 ///
-/// The faces: the restriction, the presentation mode, and the search
-/// caps. Each face is a fire-and-forget require whose failure is a
-/// stderr-visible diagnostic, never a selection blocker — the durable
-/// selection record already committed, so a tools-fabric hiccup must not
-/// orphan it (the dsh mount's audit-throw face lands here as the
-/// session's preset being partially applied, which the next mount
-/// repairs idempotently).
+/// The faces: the persistent-shell mount, the restriction, the
+/// presentation mode, and the search caps. Each face is a fire-and-forget
+/// require whose failure is a stderr-visible diagnostic, never a
+/// selection blocker — the durable selection record already committed, so
+/// a tools-fabric hiccup must not orphan it (the dsh mount's audit-throw
+/// face lands here as the session's preset being partially applied, which
+/// the next mount repairs idempotently).
 ///
 /// The payload shapes are the fr-tools/builtin service faces; `link` is
 /// the executor's copied host vtable.
@@ -329,6 +355,14 @@ pub fn apply_plan(
     plan: &ToolPlan,
 ) -> Vec<String> {
     let mut failures = Vec::new();
+    // The additive face: sync the session overlay to the preset's
+    // persistent-shell rows (dsh mounts the group into the agent scope;
+    // an empty list clears a prior selection's overlay). Mounting first
+    // keeps the restriction's global view untouched — the scoped name is
+    // the session's own layer, exempt from the inherited-global filter.
+    if let Err(error) = sync_persistent_shell(link, agent, &plan.mounts) {
+        failures.push(format!("persistentShell: {error}"));
+    }
     // The restriction: one allow list over the inherited globals.
     let restrict = json!({
         "agent": agent,
@@ -378,6 +412,87 @@ fn require_tools(
     let bytes = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
     link.require(fr_wire::services::tools::SERVICE_NAME, method, &bytes)
         .map(|_| ())
+}
+
+/// One builtin-tools require over the copied vtable (the executor's
+/// domain-service face: the persistent-shell registration documents).
+fn require_builtin(
+    link: &crate::plugin_shell::HostLink,
+    method: u32,
+    payload: &Value,
+) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
+    let reply = link.require(fr_wire::services::builtin::SERVICE_NAME, method, &bytes)?;
+    serde_json::from_slice(&reply).map_err(|error| format!("builtin-tools reply: {error}"))
+}
+
+/// Clears the session overlay's persistent-shell registrations (the
+/// preset-switch and session-disposed arm). Unknown ids are the tools
+/// face's `removed: false` no-op, so the clear is idempotent.
+pub(crate) fn clear_persistent_shell(
+    link: &crate::plugin_shell::HostLink,
+    agent: &str,
+) -> Result<(), String> {
+    for name in ["bash", "pwsh"] {
+        clear_one(link, agent, name)
+            .map_err(|error| format!("scoped {name} unregister failed: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Installs one preset's persistent-shell rows into the session overlay
+/// (the dsh preset subtree's additive face), replacing any prior mount.
+///
+/// The builtin face only builds the registration documents; this executor
+/// performs the clear/register writes itself. Keeping the require chain
+/// flat (preset → builtin, preset → tools) is deliberate: a nested
+/// builtin → tools require trips dougong's cross-instance reentrancy
+/// guard when driver mounts run concurrently (the 2026-12-10 cordis
+/// mount receipt).
+fn sync_persistent_shell(
+    link: &crate::plugin_shell::HostLink,
+    agent: &str,
+    tools: &[&'static str],
+) -> Result<(), String> {
+    clear_persistent_shell(link, agent)?;
+    if tools.is_empty() {
+        return Ok(());
+    }
+    let reply = require_builtin(
+        link,
+        fr_wire::services::builtin::METHOD_PERSISTENT_SHELL_REGISTRATIONS,
+        &json!({ "agent": agent, "tools": tools }),
+    )?;
+    let registrations = reply
+        .get("registrations")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "persistent-shell reply carried no registrations".to_owned())?;
+    let mut registered: Vec<String> = Vec::new();
+    for registration in registrations {
+        let name = registration
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if let Err(error) = require_tools(
+            link,
+            fr_wire::services::tools::METHOD_REGISTER,
+            registration,
+        ) {
+            for prior in &registered {
+                let _ = clear_one(link, agent, prior);
+            }
+            return Err(format!("persistent {name} registration failed: {error}"));
+        }
+        registered.push(name);
+    }
+    Ok(())
+}
+
+/// Detaches one scoped registration by name (the rollback arm).
+fn clear_one(link: &crate::plugin_shell::HostLink, agent: &str, name: &str) -> Result<(), String> {
+    let payload = json!({ "id": format!("{agent}\u{0}{name}") });
+    require_tools(link, fr_wire::services::tools::METHOD_UNREGISTER, &payload)
 }
 
 /// The driver-mount face (the dsh `composeAgent` setup's
@@ -581,6 +696,17 @@ mod tests {
         assert_eq!(plan.allow, vec!["read_image".to_owned()]);
         assert_eq!(plan.mode, None);
         assert_eq!(plan.sample_over_cap, None, "minimal lists no search row");
+    }
+
+    /// The minimal preset's shell face is the persistent twin the dsh
+    /// list mounts into the agent scope; fr carries it as a session-overlay
+    /// mount, not a global allow entry (the plain `bash` global stays
+    /// masked, so the session never falls back to the stateless tool).
+    #[cfg(unix)]
+    #[test]
+    fn minimal_mounts_the_persistent_bash() {
+        let plan = tool_plan(&plugins_of("minimal"));
+        assert_eq!(plan.mounts, vec!["bash"]);
     }
 
     #[test]
@@ -793,6 +919,7 @@ mod tests {
             plan,
             ToolPlan {
                 allow: Vec::new(),
+                mounts: Vec::new(),
                 mode: None,
                 sample_over_cap: None
             }

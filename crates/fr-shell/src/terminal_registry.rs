@@ -830,6 +830,26 @@ impl TerminalRegistry {
         Ok(operation)
     }
 
+    /// Reads the current operation from the PTY registry. The registry
+    /// retains a settled operation until the next send, which is the
+    /// persistent shell's `sendWait` → `sendRead` contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ownership refusal or the missing-active-send text.
+    pub fn send_operation(
+        &self,
+        owner: &str,
+        session_id: &str,
+    ) -> Result<Arc<SendOperation>, TerminalFailure> {
+        let mut state = self.lock();
+        let operation = state.expect_owned(owner, session_id)?.active.clone();
+        drop(state);
+        operation.ok_or_else(|| {
+            TerminalFailure::plain(format!("PTY session {session_id} has no active send"))
+        })
+    }
+
     /// Delivers bytes as raw terminal input (the browser attach page).
     ///
     /// # Errors

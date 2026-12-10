@@ -26,6 +26,7 @@
 
 - 准入：解码预检 → 限制检查 → 归一化 → digest 命名 → staged write/fsync/hard-link 发布。
 - 请求图片：按（附件、目标路由、变体）确定性生成并缓存；同一输入恒得同一字节。
+- provider 适配器经 `attachments` wire `METHOD_READ_IMAGE_REQUEST`=10（`{ref,target}` → `variantId`/`attachment`/base64 `data`/`mediaType`/`bytes`/`width`/`height`/`hasAlpha`）获取请求版本；适配器只解码，不在 provider 侧重跑归一化。
 - 读取：`AttachmentRead` 按引用解析；持久化附件是后续所有模型请求复用的形态。
 
 ## 失败路径与不变量

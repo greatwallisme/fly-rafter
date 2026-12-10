@@ -1191,6 +1191,155 @@ data: {"type":"message_stop"}
         dependencies
     }
 
+    /// A connection with one explicitly vision-capable `deepseek-flash`
+    /// entry (the production catalog shape).
+    fn vision_connection() -> ConnectionOptions {
+        let mut connection = test_connection();
+        connection.models = vec![crate::models::CatalogModel {
+            id: "deepseek-flash".to_owned(),
+            name: None,
+            description: None,
+            context_window: Some(128_000),
+            max_tokens: None,
+            input_modalities: Some(vec![
+                fr_llm::adapter::ModelModality::Text,
+                fr_llm::adapter::ModelModality::Image,
+            ]),
+            image_pixel_budget: None,
+            image_max_bytes: None,
+            system_prompt_update: None,
+            tool_update: None,
+        }];
+        connection
+    }
+
+    /// The request-image seam returning one fixed version plus the target
+    /// it received (the click over the adapter's call contract).
+    struct CannedImageRead {
+        version: fr_attachment::request_image::RequestImageAttachment,
+        target: Mutex<Option<fr_llm::adapter::ImageRequestTarget>>,
+    }
+
+    impl fr_attachment::AttachmentRead for CannedImageRead {
+        fn read_image_request(
+            &self,
+            _reference: &ImageAttachmentRef,
+            target: fr_llm::adapter::ImageRequestTarget,
+            _signal: Option<&fr_llm::adapter::AbortSignal>,
+        ) -> Result<
+            fr_attachment::request_image::RequestImageAttachment,
+            fr_attachment::AttachmentError,
+        > {
+            *self.target.lock().expect("target lock") = Some(target);
+            Ok(self.version.clone())
+        }
+    }
+
+    /// The route gates plus the wired attachment seam: a vision model with
+    /// the store seam sends one inline image block and no refusal; the
+    /// same route without the seam keeps the dsh refusal text.
+    #[test]
+    fn a_wired_attachment_store_sends_the_vision_image() {
+        let fetch = RecordedFetch::new(200, RECORDED_RUN_BODY);
+        let transport: Arc<dyn Fetch> = Arc::<RecordedFetch>::clone(&fetch);
+        let options: OptionsCallback = Arc::new(vision_connection);
+        let resolve_auth: ResolveAuthCallback = Arc::new(|_connection| {
+            Ok(RequestAuth {
+                headers: vec![("x-api-key".to_owned(), "sk-test".to_owned())],
+                on_request_error: None,
+            })
+        });
+        let mut dependencies = Dependencies::new(options, resolve_auth, transport);
+        dependencies.now_ms = Arc::new(|| 1_000_000);
+        let reference = ImageAttachmentRef {
+            attachment_id: AttachmentId::new(format!("sha256:{}", "ab".repeat(32))),
+            media_type: ImageMediaType::Png,
+            bytes: 4,
+            width: 2,
+            height: 2,
+            name: None,
+            original_dimensions: None,
+        };
+        dependencies.attachments = Some(Arc::new(CannedImageRead {
+            version: fr_attachment::request_image::RequestImageAttachment {
+                variant_id: format!("sha256:{}", "cd".repeat(32)),
+                attachment: reference.clone(),
+                data: vec![1, 2, 3, 4],
+                media_type: fr_wire::ImageMediaType::Png,
+                bytes: 4,
+                width: 2,
+                height: 2,
+                depth: fr_attachment::request_image::ImageSampleDepth::Uchar,
+                space: fr_attachment::request_image::ImageColorSpace::Srgb,
+                has_alpha: false,
+            },
+            target: Mutex::new(None),
+        }));
+        let unwired = DeepSeekAdapter::new({
+            let mut copy = dependencies.clone();
+            copy.attachments = None;
+            copy
+        });
+        let adapter = DeepSeekAdapter::new(dependencies);
+        let mut request = bare_options("deepseek-official", "deepseek-flash");
+        request.messages = vec![fr_llm::adapter::RequestMessage::UserInput {
+            content: vec![ContentBlock::Known(KnownContentBlock::Image {
+                attachment: reference,
+                offloaded: None,
+            })],
+        }];
+        let mut stream = adapter.stream(request.clone());
+        let chunks = collect(&mut stream);
+        let tags: Vec<String> = chunks
+            .iter()
+            .map(|chunk| match chunk {
+                StreamChunk::Known(known) => serde_json::to_value(known)
+                    .expect("known chunks serialize")
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                StreamChunk::Other(record) => record
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+            .collect();
+        assert!(
+            !tags.iter().any(|tag| tag == "fr-error"),
+            "the wired store sends the image instead of refusing: {tags:?}"
+        );
+        let body = fetch
+            .requests()
+            .iter()
+            .filter_map(|request| request.body.as_ref())
+            .map(|body| String::from_utf8_lossy(body))
+            .find(|body| body.contains(r#""messages""#))
+            .expect("the Messages request rides after the upload")
+            .into_owned();
+        assert!(
+            body.contains(r#""type":"image""#),
+            "the request carries the image block: {body}"
+        );
+        assert!(
+            body.contains("AQIDBA==") || body.contains(r#""file_id""#),
+            "the image rides inline or as a file id: {body}"
+        );
+
+        let unwired = unwired;
+        let mut stream = unwired.stream(request);
+        let chunks = collect(&mut stream);
+        assert!(
+            chunks.iter().any(|chunk| {
+                let record = record_of(chunk);
+                record.get("code").and_then(serde_json::Value::as_str)
+                    == Some(crate::codes::UNSUPPORTED_CONTENT_CODE)
+            }),
+            "without the seam the dsh refusal remains: {chunks:?}"
+        );
+    }
+
     fn adapter_with(fetch: Arc<RecordedFetch>) -> DeepSeekAdapter {
         DeepSeekAdapter::new(dependencies_with(fetch))
     }

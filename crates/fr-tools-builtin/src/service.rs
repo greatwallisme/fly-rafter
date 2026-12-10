@@ -118,6 +118,12 @@ pub const METHOD_GLOB_DESCRIBE: u32 = 76;
 /// executor's `sampleOverCapGlobResults` face; the dsh preset row's
 /// one config fact that varies the observable search behavior).
 pub const METHOD_SEARCH_CAPS: u32 = 77;
+/// Method selector: one agent's persistent-shell registration documents
+/// (the preset executor's additive mount face).
+///
+/// The dsh preset subtree's persistent twins are projected onto fr's
+/// per-session registry overlay; the caller performs the write.
+pub const METHOD_PERSISTENT_SHELL_REGISTRATIONS: u32 = 78;
 /// Method selector: the `str_replace_editor` tool body.
 pub const METHOD_STR_REPLACE_EDITOR_EXECUTE: u32 = 80;
 /// Method selector: the `str_replace_editor` render projection.
@@ -1450,10 +1456,74 @@ impl BuiltinTools {
                 return serde_json::to_vec(&text)
                     .map_err(|error| format!("section text encode failed: {error}"));
             }
+            METHOD_PERSISTENT_SHELL_REGISTRATIONS => {
+                Self::serve_persistent_shell_registrations(&request)?
+            }
             other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
         };
         serde_json::to_vec(&reply)
             .map_err(|error| format!("builtin-tools reply encode failed: {error}"))
+    }
+
+    /// Builds the persistent-shell registration documents one preset's
+    /// mount forwards to the tools registry (the preset executor's
+    /// additive face).
+    ///
+    /// The dsh preset mounts the persistent-shell group into the agent's
+    /// scope, so its `bash`/`pwsh` tool names never collide with the plain
+    /// pair (the two packages never co-load). fr's registry carries one
+    /// global plain pair; the per-session overlay is the exact analogue.
+    /// This face is deliberately read-only: the caller (fr-agent-preset)
+    /// owns the registry write, so the require chain never nests
+    /// builtin → tools (a nested chain trips dougong's reentrancy guard
+    /// under concurrent mounts — the 2026-12-10 cordis mount receipt).
+    ///
+    /// # Errors
+    ///
+    /// The missing agent or an unknown tool name.
+    fn serve_persistent_shell_registrations(request: &Value) -> Result<Value, String> {
+        let agent = request
+            .get("agent")
+            .and_then(Value::as_str)
+            .filter(|agent| !agent.is_empty())
+            .ok_or_else(|| {
+                "builtin-tools persistent-shell-registrations requires agent".to_owned()
+            })?;
+        let requested: Vec<&str> = match request.get("tools") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    let name = item.as_str().ok_or_else(|| {
+                        "builtin-tools persistent-shell-registrations tools must be strings"
+                            .to_owned()
+                    })?;
+                    if !matches!(name, "bash" | "pwsh") {
+                        return Err(format!(
+                            "builtin-tools persistent-shell-registrations: unknown persistent tool {name:?} (expected \"bash\" or \"pwsh\")"
+                        ));
+                    }
+                    names.push(name);
+                }
+                names
+            }
+            Some(_) => {
+                return Err(
+                    "builtin-tools persistent-shell-registrations tools must be an array"
+                        .to_owned(),
+                );
+            }
+        };
+        let mut registrations = Vec::with_capacity(requested.len());
+        for name in requested {
+            let mut registration = match name {
+                "bash" => crate::plugin_shell::persistent_bash_registration(),
+                _ => crate::plugin_shell::persistent_pwsh_registration(),
+            };
+            registration["agent"] = json!(agent);
+            registrations.push(registration);
+        }
+        Ok(json!({ "agent": agent, "registrations": registrations }))
     }
 
     /// Serves one goal tool body: decodes the execution frame, runs

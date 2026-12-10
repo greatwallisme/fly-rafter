@@ -140,8 +140,9 @@ fn tmux_smoke_covers_the_agent_preset_chain() {
 /// The per-preset tool-set real chain (2026-11-30 assurance): runs each of
 /// the four presets on a real turn against a provider-faithful endpoint and
 /// asserts the model-facing tool set EACH preset actually ships — standard's
-/// row-driven face (no `web_search`/inspect/`run_code`), minimal exactly
-/// `{read_image}`, ptc exactly `{run_code}`, cordis standard plus the inspect
+/// row-driven face (no `web_search`/inspect/`run_code`), minimal
+/// `{read_image, bash}` (the persistent-shell twin in its session overlay),
+/// ptc exactly `{run_code}`, cordis standard plus the inspect
 /// pair. Runs WITHOUT `FR_HOME` (the real user path) and with a schema-
 /// validating endpoint, so the blank-mode and cordis-schema regressions both
 /// fail it at the wire.

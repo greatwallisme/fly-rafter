@@ -214,6 +214,71 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             }))
             .map_err(|error| format!("image-host-path reply encode failed: {error}"))?)
         }
+        face::METHOD_READ_IMAGE_REQUEST => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
+            let reference: fr_wire::ImageAttachmentRef = serde_json::from_value(
+                request
+                    .get("ref")
+                    .cloned()
+                    .ok_or_else(|| "read-image-request payload requires ref".to_owned())?,
+            )
+            .map_err(|error| {
+                serde_json::json!({
+                    "attachmentError": {
+                        "message": format!("durable reference decode failed: {error}"),
+                        "code": crate::error::INVALID_ATTACHMENT_REF_CODE,
+                    },
+                })
+                .to_string()
+            })?;
+            let target = request
+                .get("target")
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| "read-image-request payload requires target".to_owned())?;
+            let width = target
+                .get("width")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| "read-image-request payload requires target.width".to_owned())?;
+            let height = target
+                .get("height")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| "read-image-request payload requires target.height".to_owned())?;
+            let max_bytes = target
+                .get("maxBytes")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| "read-image-request payload requires target.maxBytes".to_owned())?;
+            let version = state
+                .store
+                .read_image_request(
+                    &reference,
+                    fr_llm::adapter::ImageRequestTarget {
+                        width,
+                        height,
+                        max_bytes,
+                    },
+                    None,
+                )
+                .map_err(|error| {
+                    serde_json::json!({
+                        "attachmentError": { "message": error.message(), "code": error.code() },
+                    })
+                    .to_string()
+                })?;
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "variantId": version.variant_id,
+                "attachment": version.attachment,
+                "data": fr_wire::base64::encode_base64(&version.data),
+                "mediaType": version.media_type,
+                "bytes": version.bytes,
+                "width": version.width,
+                "height": version.height,
+                "hasAlpha": version.has_alpha,
+            }))
+            .map_err(|error| format!("read-image-request reply encode failed: {error}"))?)
+        }
         face::METHOD_SAVE_FILE => {
             let request: serde_json::Value = serde_json::from_slice(payload)
                 .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
@@ -748,9 +813,9 @@ mod tests {
     #[test]
     fn unknown_methods_fail_with_text() {
         assert!(
-            dispatch(&state().0, 10, b"{}")
+            dispatch(&state().0, 11, b"{}")
                 .expect_err("unknown method")
-                .contains("unknown fr-attachment method 10")
+                .contains("unknown fr-attachment method 11")
         );
     }
 
@@ -870,6 +935,59 @@ mod tests {
         assert_eq!(refs.len(), 2);
         assert_eq!(refs[0]["name"], "a.png");
         assert_eq!(refs[1]["width"], 5);
+    }
+
+    /// The request-image projection (dsh `readImageRequest`): the stored
+    /// normalized image is re-encoded under one route target and the reply
+    /// carries every field the provider adapter decodes.
+    #[test]
+    fn read_image_request_projects_the_route_target() {
+        let (service, _home) = state();
+        let saved = dispatch(
+            &service,
+            face::METHOD_SAVE_IMAGE,
+            serde_json::to_vec(&serde_json::json!({
+                "data": fr_wire::base64::encode_base64(&tiny_png(4, 3, 21)),
+                "mediaType": "image/png",
+                "name": "shot.png",
+            }))
+            .expect("encodes")
+            .as_slice(),
+        )
+        .expect("saves");
+        let reference: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+        let reply = dispatch(
+            &service,
+            face::METHOD_READ_IMAGE_REQUEST,
+            serde_json::to_vec(&serde_json::json!({
+                "ref": reference,
+                "target": { "width": 4, "height": 3, "maxBytes": 1024 * 1024 },
+            }))
+            .expect("encodes")
+            .as_slice(),
+        )
+        .expect("projects");
+        let document: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert!(
+            document["variantId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("sha256:")),
+            "{document}"
+        );
+        assert_eq!(
+            document["attachment"]["attachmentId"],
+            reference["attachmentId"]
+        );
+        assert_eq!(document["mediaType"], "image/png");
+        assert_eq!(document["width"], 4);
+        assert_eq!(document["height"], 3);
+        assert!(
+            document["bytes"].as_u64().is_some_and(|bytes| bytes > 0),
+            "{document}"
+        );
+        let bytes = fr_wire::base64::decode_base64(document["data"].as_str().expect("data"))
+            .expect("base64");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     /// The read arm replays the stored normalized bytes and their durable

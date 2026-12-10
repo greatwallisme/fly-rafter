@@ -2088,9 +2088,11 @@ async fn wait_for_prompt_text(
 
 /// Polls the four presets' wire-schema faces and returns
 /// (standard, minimal, ptc, cordis) name sets, each settled to its expected
-/// shape: standard carries the fs/web/delegation face, minimal is only
-/// `read_image`, ptc collapses to the transport, cordis is standard plus the
-/// inspect pair (it mounts `tool-web` too, so `web_search` rides it).
+/// shape: standard carries the fs/web/delegation face, minimal carries
+/// `read_image` plus the persistent-shell twin mounted into its session
+/// overlay (`bash`; the dsh minimal preset's only shell face), ptc collapses
+/// to the transport, cordis is standard plus the inspect pair (it mounts
+/// `tool-web` too, so `web_search` rides it).
 async fn collect_four_preset_faces(
     tools: &Invoker,
     ids: &std::collections::BTreeMap<String, String>,
@@ -2112,7 +2114,9 @@ async fn collect_four_preset_faces(
     })
     .await;
     let minimal = wait_for_schema_names(tools, &ids["minimal"], deadline, |names| {
-        names.len() == 1 && names[0] == "read_image"
+        names.len() == 2
+            && names.iter().any(|name| name == "bash")
+            && names.iter().any(|name| name == "read_image")
     })
     .await;
     let ptc = wait_for_schema_names(tools, &ids["ptc"], deadline, |names| {
@@ -2135,18 +2139,20 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
     let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("preset-tool-sets");
+    let invocation = BootInvocation::new("web", None, vec![]);
+    // SAFETY: this test owns the home gate; the existing golden uses the same
+    // explicit unconfined arm on hosts without a sandbox backend.
+    unsafe {
+        std::env::set_var("FR_PERMISSION_MODE", "danger-full-access");
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let mut live = boot(
-            &ephemeral_port_invocation(home.path()),
-            home.path(),
-            &fr_config::EnvSnapshot::neutral(),
-        )
-        .await
-        .expect("the web composition boots over real dylibs");
+        let mut live = boot(&invocation, home.path(), &fr_config::EnvSnapshot::neutral())
+            .await
+            .expect("the web composition boots over real dylibs");
         let gateway = live
             .ctx
             .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
@@ -2176,6 +2182,11 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
             collect_four_preset_faces(&tools, &ids, deadline).await;
         assert_standard_face(&standard);
         assert_cordis_extends_standard(&standard, &cordis);
+
+        // The minimal preset's shell face is the dsh persistent twin, not
+        // the plain global (the scoped overlay shadows `bash`).
+        assert_minimal_bash_is_persistent(&tools, &ids["minimal"]).await;
+        assert_minimal_bash_executes_and_retains_state(&tools, &ids["minimal"]).await;
 
         // The prompt's tool-guidance sections track the preset's tool set:
         // the minimal session must carry NO bash/read/glob/web guidance,
@@ -2225,6 +2236,80 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
+    // SAFETY: restore the process mode while still holding the gate.
+    unsafe {
+        std::env::remove_var("FR_PERMISSION_MODE");
+    }
+}
+
+/// Asserts the minimal session's `bash` is the persistent twin: the tool
+/// arrives through the session overlay (the scoped registration shadows the
+/// global plain pair), so its model-facing description is the dsh
+/// `tool-bash-persistent` one.
+async fn assert_minimal_bash_is_persistent(tools: &Invoker, session: &str) {
+    let reply = tools
+        .call(
+            fr_wire::services::tools::METHOD_WIRE_SCHEMAS,
+            serde_json::json!({ "agent": session })
+                .to_string()
+                .into_bytes(),
+        )
+        .await
+        .expect("the minimal schema face answers");
+    let document: serde_json::Value =
+        serde_json::from_slice(&reply).expect("the minimal schema reply decodes");
+    let bash = document["schemas"]
+        .as_array()
+        .expect("schemas is an array")
+        .iter()
+        .find(|schema| schema["name"] == "bash")
+        .expect("the minimal session ships bash");
+    assert!(
+        bash["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("persistent bash"),
+        "minimal's bash is the persistent twin, not the plain global: {bash:?}"
+    );
+}
+
+async fn assert_minimal_bash_executes_and_retains_state(tools: &Invoker, session: &str) {
+    for (call_id, command) in [
+        (
+            "minimal-persistent-export",
+            "export FR_MINIMAL_PERSISTENCE=retained",
+        ),
+        (
+            "minimal-persistent-read",
+            "printf '%s' \"$FR_MINIMAL_PERSISTENCE\"",
+        ),
+    ] {
+        let reply = tools
+            .call(
+                fr_wire::services::tools::METHOD_EXECUTE,
+                serde_json::json!({
+                    "call_id": call_id,
+                    "name": "bash",
+                    "arguments": { "command": command },
+                    "agent": session,
+                })
+                .to_string()
+                .into_bytes(),
+            )
+            .await
+            .expect("the minimal bash executes through the real tools pipeline");
+        let result: serde_json::Value =
+            serde_json::from_slice(&reply).expect("the minimal bash result decodes");
+        assert_eq!(result["kind"], "success", "{result}");
+        if call_id == "minimal-persistent-read" {
+            assert!(
+                serde_json::to_string(&result)
+                    .expect("the result renders")
+                    .contains("retained"),
+                "the second command sees the first command's exported environment: {result}"
+            );
+        }
+    }
 }
 
 /// Asserts the standard face carries the delegation/fs/interaction tools and

@@ -34,6 +34,7 @@ DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻�
 
 - Files 请求拒绝重定向，凭证不得离开配置 origin。
 - 每个保留图片出现位置按路由定价；缺少恢复地址时退化为 no-path 文本，不抛错。
+- `production_dependencies` 必须同时安装 `image_access`、`file_read_path` 与 `attachments` 三个 seam；`attachments` 为 `WireAttachmentRead`（dsh `ctx.get('attachments')`）。缺它时，即使 route 声明 `[text,image]`，`prepareImages` 仍以 `UNSUPPORTED_CONTENT`（`requires a vision model and attachment service`）拒绝图片（2026-12-11 TUI read_image 缺陷根因）。
 - SSE 解析必须保留块顺序与累计 usage；心跳不得被当作内容。
 - dsh 品牌 harness 头一律不发（fr provider 规则）。
 - 错误分类为 dsh `transport.ts` 链（status + 共享 dsh-llm pattern 族），诊断逐字；无 pi-ai 层。

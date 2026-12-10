@@ -475,6 +475,18 @@ pub mod builtin {
     /// Mirrors `fr-tools-builtin::service::METHOD_SEARCH_CAPS` — the
     /// same artifact method space, the wire contract is the number.
     pub const METHOD_SEARCH_CAPS: u32 = 77;
+    /// Builds one agent's persistent-shell registration documents (the
+    /// preset executor's additive mount face; dsh mounts the
+    /// persistent-shell group per preset scope).
+    ///
+    /// The persistent twins register under the plain `bash`/`pwsh` names,
+    /// so the caller installs them as per-session overlay registrations
+    /// that shadow the global plain pair for this agent only. Read-only:
+    /// the caller owns the tools write, so the require chain never nests
+    /// builtin → tools.
+    ///
+    /// Mirrors `fr-tools-builtin::service::METHOD_PERSISTENT_SHELL_REGISTRATIONS`.
+    pub const METHOD_PERSISTENT_SHELL_REGISTRATIONS: u32 = 78;
 }
 
 /// The `'tools'` service face (owner crate `fr-tools`).
@@ -1339,6 +1351,16 @@ pub mod attachments {
     /// face) to build the deterministic handle text for `file` content
     /// blocks before dispatch (REQ-FR-LLM-14).
     pub const METHOD_FILE_HOST_PATH: u32 = 9;
+    /// `{ref, target: {width, height, maxBytes}}` → one request-image
+    /// version document (`variantId`, `attachment`, base64 `data`,
+    /// `mediaType`, `bytes`, `width`, `height`, `depth`, `space`,
+    /// `hasAlpha`).
+    ///
+    /// The provider adapters' `AttachmentRead` seam (dsh
+    /// `ctx.get('attachments').readImageRequest`); fr-attachment owns the
+    /// normalization pipeline, so the dylib boundary carries the
+    /// route-chosen target and the encoded request bytes.
+    pub const METHOD_READ_IMAGE_REQUEST: u32 = 10;
 }
 
 /// The `'storage-domain'` service face (the Q16c-3B fr-storage seam).

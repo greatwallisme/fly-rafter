@@ -111,6 +111,11 @@
         sample-over-cap-glob-results: false
     - id: shell
       name: fr-shell
+      config:
+        # The persistent-shell backend the minimal preset's
+        # `persistent-bash` row mounts per session (the preset's only
+        # model-facing shell face; the six PTY tools stay baked off).
+        terminal-backend: true
     - id: compaction
       name: fr-compaction
       config:

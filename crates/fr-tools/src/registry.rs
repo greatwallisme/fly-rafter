@@ -531,12 +531,31 @@ impl ToolRegistry {
     /// tool plugin registers its guidance section regardless of the
     /// presentation mode (the `ptc` preset still mounts `tool-bash`, so it
     /// keeps the bash section).
+    ///
+    /// Only the inherited global layer counts. A session-scoped
+    /// registration is a mount face, not a plugin apply: it carries no
+    /// global `requiresTool` section (the dsh persistent-bash package
+    /// injects none), so admitting its name here would render the plain
+    /// tool's guidance for a session that never mounted that plugin. A
+    /// scoped name that shadows a global hides the global too — the
+    /// session's visible tool is the overlay's, and its guidance is the
+    /// overlay's business. `knownNames` (the model-facing schema face)
+    /// still includes the overlay.
     #[must_use]
     pub fn available_tool_names(&self, agent: Option<&str>) -> Vec<String> {
         let state = recover(&self.state);
-        Self::visible_definitions_for(&state, agent)
+        let shadowed: HashSet<&str> = agent
+            .and_then(|agent| state.scoped.get(agent))
+            .map(|layer| layer.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        state
+            .tools
             .iter()
-            .map(|definition| definition.name().to_owned())
+            .filter(|(name, _)| !shadowed.contains(name.as_str()))
+            .filter(|(name, _)| {
+                !agent.is_some_and(|agent| Self::restricts_out(&state, agent, name))
+            })
+            .map(|(name, _)| name.clone())
             .collect()
     }
 

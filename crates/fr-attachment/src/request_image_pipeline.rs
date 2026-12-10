@@ -15,6 +15,7 @@
 //! not ported: `compression-limiter.ts` bounds native transforms on the
 //! JS event loop, while the fr pipeline runs on the caller's thread.
 
+use crate::error::ATTACHMENT_PROJECTION_UNSUPPORTED_CODE;
 use crate::request_image::{ImageColorSpace, ImageSampleDepth, RequestImageAttachment};
 use fr_llm::adapter::AbortSignal;
 use fr_wire::{ImageAttachmentRef, ImageMediaType};
@@ -54,6 +55,42 @@ impl AttachmentError {
             message: message.into(),
             code,
         }
+    }
+
+    /// The caller-cancellation error (shared by the local pipeline and the
+    /// wire-backed provider seam).
+    #[must_use]
+    pub fn aborted() -> Self {
+        Self::new("The request was aborted.", ABORTED_CODE)
+    }
+
+    /// A malformed or missing attachment-service protocol document.
+    ///
+    /// The provider seam uses the projection-unsupported code because the
+    /// service cannot derive a request image from the reply.
+    #[must_use]
+    pub fn protocol(message: impl Into<String>) -> Self {
+        Self::new(message, ATTACHMENT_PROJECTION_UNSUPPORTED_CODE)
+    }
+
+    /// Rebuilds one attachment error from the service's wire error object.
+    ///
+    /// The wire carries a stable `code` string; the shared vocabulary is a
+    /// closed set, so an unknown code maps to the projection-unsupported
+    /// failure instead of inventing a new typed code.
+    #[must_use]
+    pub fn from_wire(value: &serde_json::Value) -> Self {
+        let message = value
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("attachment request failed")
+            .to_owned();
+        let code = value
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::error::attachment_error_code)
+            .unwrap_or(ATTACHMENT_PROJECTION_UNSUPPORTED_CODE);
+        Self::new(message, code)
     }
 
     /// The human-readable failure description.

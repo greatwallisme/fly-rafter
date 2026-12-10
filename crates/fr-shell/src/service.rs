@@ -1207,7 +1207,6 @@ impl ShellService {
                     .terminals
                     .start_send(&owner, &session_id, &text, submit)
                     .map_err(|failure| failure.message)?;
-                self.sweep_sends();
                 recover(&self.sends).insert((owner, session_id), Arc::clone(&operation));
                 Ok(json!({}))
             }
@@ -1226,7 +1225,6 @@ impl ShellService {
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                recover(&self.sends).remove(&(owner, session_id));
                 let result = operation
                     .done()
                     .map_err(|error| format!("PTY send failed: {error}"))?;
@@ -1410,20 +1408,10 @@ impl ShellService {
         Ok(json!({ "jobId": job_id }))
     }
 
-    /// Reads the live send for one owner pair, failing closed on an
-    /// absent operation (the wire face's handle discipline).
     fn active_send(&self, owner: &str, session_id: &str) -> Result<Arc<SendOperation>, String> {
-        self.sweep_sends();
-        recover(&self.sends)
-            .get(&(owner.to_owned(), session_id.to_owned()))
-            .cloned()
-            .ok_or_else(|| format!("PTY session {session_id} has no active send"))
-    }
-
-    /// Drops the send rows whose operations settled (the started-table
-    /// sweep judgment).
-    fn sweep_sends(&self) {
-        recover(&self.sends).retain(|_, operation| !operation.is_settled());
+        self.terminals
+            .send_operation(owner, session_id)
+            .map_err(|failure| failure.message)
     }
 
     /// The absorbed background send (the dsh tool's `jobs.start` with
@@ -1594,6 +1582,7 @@ fn terminal_spawn_json(result: &crate::terminal_registry::TerminalSpawnResult) -
 /// Lowers one settled send onto the wire.
 fn send_result_json(result: &SendResult) -> Value {
     json!({
+        "settled": true,
         "viewport": result.viewport,
         "waitReason": wait_reason_word(result.wait_reason),
         "sessionStatus": terminal_status_json(&result.session_status),
@@ -3202,7 +3191,7 @@ mod tests {
             3003,
             &json!({ "owner": "agent-1", "sessionId": session_id, "timeout_ms": 4000.0 }),
         );
-        assert_eq!(wait["settled"], json!(null));
+        assert_eq!(wait["settled"], json!(true));
         assert_eq!(wait["waitReason"], "stdin_read");
         assert_eq!(wait["sessionStatus"]["kind"], "running");
         let read = terminals_call(
@@ -3211,6 +3200,38 @@ mod tests {
             &json!({ "owner": "agent-1", "sessionId": session_id }),
         );
         assert!(read["totalLines"].as_u64().expect("lines") >= 1);
+        // A settled send may expire before its `sendRead`; a subsequent
+        // sendStart must mint a fresh handle, not inherit the stale one.
+        for text in [
+            "printf '__TEST_START__\\n'; export FR_SEND_PERSIST=kept; __test_status=$?; printf '__TEST_END__:%s\\n' \"$__test_status\"\n",
+            "printf '__TEST_START__\\n'; printf '%s' \"$FR_SEND_PERSIST\"; __test_status=$?; printf '__TEST_END__:%s\\n' \"$__test_status\"\n",
+        ] {
+            terminals_call(
+                &service,
+                3002,
+                &json!({ "owner": "agent-1", "sessionId": session_id, "text": text }),
+            );
+            let waited = terminals_call(
+                &service,
+                3003,
+                &json!({ "owner": "agent-1", "sessionId": session_id, "timeout_ms": 4000.0 }),
+            );
+            assert_eq!(waited["waitReason"], "stdin_read", "{waited}");
+            let _read = terminals_call(
+                &service,
+                3005,
+                &json!({ "owner": "agent-1", "sessionId": session_id }),
+            );
+        }
+        let page = terminals_call(
+            &service,
+            3006,
+            &json!({ "owner": "agent-1", "sessionId": session_id, "count": 100 }),
+        );
+        assert!(
+            page["text"].as_str().unwrap_or_default().contains("kept"),
+            "{page}"
+        );
         let signal = terminals_call(
             &service,
             3007,

@@ -563,6 +563,36 @@ fn a_scoped_registration_survives_its_own_filter() {
 }
 
 #[test]
+fn a_scoped_registration_does_not_gate_global_guidance() {
+    let (registry, _kept) = three_tool_registry();
+    // The preset persistent-shell mount shadows the global plain `bash`
+    // with an overlay registration of the same name. The schema face keeps
+    // the overlay; the prompt-guidance set must not (the dsh persistent
+    // package injects no section, so counting the shadowed name would
+    // render the plain tool's guidance for a tool the session never
+    // mounted).
+    let _overlay = registry
+        .register_scoped("s1", echo_tool("echo"))
+        .expect("register the shadowing overlay");
+    let guidance = registry.available_tool_names(Some("s1"));
+    assert!(
+        !guidance.iter().any(|name| name == "echo"),
+        "a shadowed global is not guidance: {guidance:?}"
+    );
+    assert!(
+        guidance.iter().any(|name| name == "alpha"),
+        "unshadowed globals stay: {guidance:?}"
+    );
+    let (_, known) = registry
+        .wire_schemas_for(Some("s1"))
+        .expect("the schema face answers");
+    assert!(
+        known.iter().any(|name| name == "echo"),
+        "the overlay still reaches the model schema: {known:?}"
+    );
+}
+
+#[test]
 fn dropping_the_restriction_restores_the_surface() {
     let (registry, _kept) = three_tool_registry();
     let guard = registry

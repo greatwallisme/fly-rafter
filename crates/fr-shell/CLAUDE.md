@@ -27,6 +27,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - `shell` start 把命令注册为 job 并绑定进程输出源；pump 以有界节奏把流抄入 ring，producer 结算后再 drain 一次。
 - ring 以绝对字节偏移存 chunk；head eviction 不移动已分配偏移；从任意偏移可非消费读取。
 - PTY：就绪需三证据状态机；控制序列清洗带跨 chunk carry。
+- `terminals` 的 `sendWait` 完成应答显式 `settled:true`，超时的有界切片为 `settled:false`；`sendRead` 经 registry 的当前 active 读取 settled 快照，下一次 start 替换引用，保证 persistent shell 跨调用连续执行。
 
 ## 失败路径与不变量
 

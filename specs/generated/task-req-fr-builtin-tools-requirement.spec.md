@@ -287,10 +287,12 @@ Scenario: persistent-bash 参数 command 约束
   那么 参数行 [command:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: persistent-bash 行为 1
-  Test: one_command_runs_the_marker_loop
-  假设 工具 persistent bash 执行时
-  当 达到触发条件时
-  那么 owner 隔离持久 PTY，cwd/env 跨调用保持；config backendType 默认 shell、timeoutMs 300000、maxOutputChars 16000
+  Test:
+    Package: fr
+    Filter: web_assembly_presents_each_preset_tool_set_in_one_process
+  假设 一次真实 web 装配中的 minimal 会话挂载 persistent bash
+  当 第一条命令导出环境变量、第二条命令读取该变量
+  那么 owner 隔离持久 PTY，第二次返回第一条写入的值；模型 schema 为 persistent bash，config backendType 默认 shell、timeoutMs 300000、maxOutputChars 16000
 
 Scenario: persistent-pwsh 调度与呈现
   Test: terminal_family_pins_the_catalog_tables
@@ -2148,7 +2150,7 @@ Scenario: working_directory 工具经服务收发
   那么 经 wire require 到 fr-working-directory 服务收发且 dsh 逐字文案经错误链透传
 
 Scenario: cordis_inspect_list 调度与呈现
-  Test: cordis_inspect_registrations_pin_the_rows_with_the_gate_off
+  Test: cordis_inspect_registrations_pin_the_rows
   假设 合约要求的行为已实现
   当 读取工具 cordis_inspect_list 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
@@ -2172,7 +2174,7 @@ Scenario: cordis_inspect_list 行为 1
   那么 列全部 Inspect Provider；写/配插件前先调用
 
 Scenario: cordis_inspect_query 调度与呈现
-  Test: cordis_inspect_registrations_pin_the_rows_with_the_gate_off
+  Test: cordis_inspect_registrations_pin_the_rows
   假设 合约要求的行为已实现
   当 读取工具 cordis_inspect_query 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read

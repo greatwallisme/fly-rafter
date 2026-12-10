@@ -8,7 +8,9 @@
 #
 #   standard -> the row-driven face (bash/read/write/glob/subagent/web_search/
 #               web_fetch/...), no cordis inspect, no run_code
-#   minimal  -> exactly {read_image}
+#   minimal  -> exactly {read_image, bash} (bash is the persistent-shell
+#               twin mounted into the session overlay; the dsh minimal
+#               preset's only shell face)
 #   ptc      -> exactly {run_code}
 #   cordis   -> standard plus {cordis_inspect_list, cordis_inspect_query}
 #               (it mounts tool-web too, so web_search/web_fetch ride it)
@@ -151,9 +153,40 @@ python3 - "$(latest_tools_json)" <<'PY'
 import json, sys
 row = json.loads(sys.argv[1])
 tools = set(row.get("tools", []))
-if tools != {"read_image"}:
-    sys.exit(f"minimal: expected exactly {{read_image}}, got {sorted(tools)}")
-print("minimal: ok (read_image only)")
+if tools != {"read_image", "bash"}:
+    sys.exit(f"minimal: expected exactly {{read_image, bash}}, got {sorted(tools)}")
+print("minimal: ok (read_image + persistent bash)")
+PY
+
+# 2b. The real read_image round trip on the minimal session (the 2026-12-11
+# defect: a vision route refused the image as "requires a vision model and
+# attachment service"). The probe reply makes the model call read_image on
+# the fixture PNG; the NEXT request must carry an image block.
+cp "$ROOT/crates/fr-attachment/tests/fixtures/probe.png" "$WORK/ws/probe.png" 2>/dev/null || \
+    python3 - "$WORK/ws/probe.png" <<'PY'
+import struct, sys, zlib
+w = h = 8
+rows = b"".join(b"\x00" + bytes((255, 0, 0)) * w for _ in range(h))
+def chunk(t, d):
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+png = b"\x89PNG\r\n\x1a\n"
+png += chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(rows, 9))
+png += chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+PY
+IMAGE_PATH=$WORK/ws/probe.png
+send_turn "READ_IMAGE_PROBE <read-image-path>$IMAGE_PATH</read-image-path>"
+python3 - "$CAPTURE" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+if not any(row.get("probe") and any(name == "read_image" for name in row.get("tools", [])) for row in rows):
+    sys.exit("read_image: the probe request did not ship the tool")
+if not any(row.get("image") and row.get("tools") == ["bash", "read_image"] for row in rows):
+    sys.exit("read_image: no follow-up request carried an image block")
+if any(row.get("error") for row in rows):
+    sys.exit(f"read_image: the endpoint rejected a request: {[r['error'] for r in rows if r.get('error')]}")
+print("read_image: ok (vision request carries the image block)")
 PY
 
 # 3. ptc (fresh session, then select).

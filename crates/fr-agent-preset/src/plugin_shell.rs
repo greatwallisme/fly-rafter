@@ -77,6 +77,10 @@ pub const TURN_BOUNDARY_KEY: &str = "turnBoundary";
 /// The projection key the selection advances (the dsh `agentPreset`).
 pub const AGENT_PRESET_KEY: &str = "agentPreset";
 
+/// The descriptor listen id for `session/disposed` (the scoped
+/// persistent-shell overlay cleanup edge).
+pub const EV_SESSION_DISPOSED: u32 = 1;
+
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
     json!({
@@ -84,7 +88,10 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": {},
+        // The one listener: a disposed session's scoped persistent-shell
+        // overlay dies with its agent scope (the dsh mounted subtree's
+        // effect teardown).
+        "listen": { "session/disposed": i64::from(EV_SESSION_DISPOSED) },
     })
     .to_string()
 }
@@ -609,19 +616,58 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared in the W0 skeleton.
-    STATUS_FAILED
+    if handle.is_null() || event != EV_SESSION_DISPOSED {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
+        // for `in_len` readable bytes per the host contract.
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+    };
+    let Some(session) = serde_json::from_slice::<Value>(payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+    else {
+        return STATUS_FAILED;
+    };
+    // The disposed session's scoped persistent-shell overlay is dropped
+    // (the dsh mounted subtree dies with the agent scope). The clear is
+    // idempotent; a transport refusal is a stderr diagnostic, never a
+    // chain bail — the session is gone either way.
+    if let Some(link) = state.link()
+        && let Err(error) = crate::executor::clear_persistent_shell(&link, &session)
+    {
+        eprintln!(
+            "fr-agent-preset: session \"{session}\" disposed: persistent-shell clear failed: {error}"
+        );
+    }
+    // SAFETY: host buffer contract; the notify-only listener's empty
+    // object reply.
+    if unsafe { write_out(b"{}", out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
 }
 
 const unsafe extern "C" fn on_next(
@@ -1230,10 +1276,14 @@ mod tests {
     #[test]
     fn the_real_loader_exports_carry_the_row_shape() {
         // The W0 shape checks stay (the export table is unchanged; only
-        // the state and the dispatch grew).
+        // the state, the dispatch, and the one disposed-session listener
+        // grew).
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
-        assert_eq!(value["listen"], serde_json::json!({}));
+        assert_eq!(
+            value["listen"],
+            serde_json::json!({ "session/disposed": super::EV_SESSION_DISPOSED })
+        );
     }
 
     #[test]

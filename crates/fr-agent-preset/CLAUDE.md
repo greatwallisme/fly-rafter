@@ -7,7 +7,7 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 - 形态：cdylib 插件（ABI v10）。
 - provide：agentPresets。
 - inject：`session-persistence`, `session-projections`（选择写链的两个静态边：durable 追加与 `turnBoundary` 空会话判据读取）。
-- listen：无。
+- listen：`session/disposed`（清除会话 scoped persistent-shell 注册）。
 
 ## 关键文件
 
