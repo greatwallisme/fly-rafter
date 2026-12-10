@@ -169,6 +169,9 @@ export interface MockProvider {
   readonly baseUrl: string
   /** How many real turn requests the provider served. */
   turnCount(): number
+  /** How many conversation-turn requests this provider is currently holding
+   * open (the `holdRequests` arm). The title request never counts. */
+  heldTurnCount(): number
   stop(): Promise<void>
 }
 
@@ -182,14 +185,35 @@ export interface MockProviderOptions {
    * emits a `tool_use` block, then a turn that answers the tool result.
    */
   readonly turnSses?: readonly string[]
+  /**
+   * Hold every turn request open until the client aborts (the
+   * interrupted-turn script: the turn is live and cancellable, and it never
+   * settles on its own). The `sse`/`turnSses` bodies are ignored while held;
+   * the provider counts the held turn like any other.
+   */
+  readonly holdRequests?: boolean
+  /**
+   * Fail every conversation-turn request with this HTTP status (the
+   * error-arm script: the adapter surfaces the provider failure and the turn
+   * ends `error`). The title request keeps its own rejection.
+   */
+  readonly failTurnStatus?: number
 }
 
-/** Whether one captured request head is the auxiliary title request. */
-function isTitleRequest(head: string): boolean {
-  return (
-    head.includes('"purpose":"session-title"') ||
-    head.includes('Create a concise title for an AI coding-assistant session')
-  )
+/**
+ * Whether one captured request body is the auxiliary title request.
+ *
+ * The discriminator is the title request's SYSTEM prompt line, never the body
+ * bytes as a whole: the conversation turn's own system prompt is the identity
+ * line only and never names the title task, while a title request (whose input
+ * embeds a full conversation transcript under its user text) always carries
+ * that line. A substring test over the whole body (e.g. `session-title`)
+ * misclassifies the conversation turn whenever any user text mentions the
+ * title face — which silently turned a cancelled live turn into an HTTP 400
+ * and recorded the durable `turn/end` as `error` instead of `aborted`.
+ */
+function isTitleRequest(body: string): boolean {
+  return body.includes('Create a concise title for an AI coding-assistant session')
 }
 
 /**
@@ -200,7 +224,10 @@ function isTitleRequest(head: string): boolean {
 export function startMockProvider(options: MockProviderOptions = {}): Promise<MockProvider> {
   const sse = options.sse ?? TURN_SSE
   const turnSses = options.turnSses
+  const holdRequests = options.holdRequests === true
+  const failTurnStatus = options.failTurnStatus
   let turns = 0
+  let heldTurns = 0
   const server: Server = createServer((request, response: ServerResponse) => {
     let buffered = ''
     request.setEncoding('utf8')
@@ -213,6 +240,34 @@ export function startMockProvider(options: MockProviderOptions = {}): Promise<Mo
         response.end()
         return
       }
+      if (holdRequests) {
+        // The interrupted-turn arm: never settle. The client's own cancel
+        // aborts the upstream call, which closes this socket for us.
+        turns += 1
+        heldTurns += 1
+        response.writeHead(200, {
+          'content-type': 'text/event-stream',
+          connection: 'close',
+        })
+        response.on('close', () => { heldTurns -= 1 })
+        return
+      }
+      if (failTurnStatus !== undefined) {
+        // The error arm: a provider failure the adapter must classify and
+        // surface; a JSON error body names the detail.
+        turns += 1
+        response.writeHead(failTurnStatus, {
+          'content-type': 'application/json',
+          connection: 'close',
+        })
+        response.end(JSON.stringify({
+          type: 'error', error: { type: 'invalid_request_error', message: 'provider exploded' },
+        }))
+        return
+      }
+      // The sequence index reads the CURRENT count (0-based) and increments
+      // after: request N must serve `turnSses[N]`, or a two-turn script
+      // (tool_use first, answer second) plays out of order.
       const body = turnSses === undefined
         ? sse
         : turnSses[Math.min(turns, turnSses.length - 1)] ?? sse
@@ -231,6 +286,7 @@ export function startMockProvider(options: MockProviderOptions = {}): Promise<Mo
       resolve({
         baseUrl: `http://127.0.0.1:${address.port}`,
         turnCount: () => turns,
+        heldTurnCount: () => heldTurns,
         stop: () =>
           new Promise<void>((done) => {
             server.close(() => {

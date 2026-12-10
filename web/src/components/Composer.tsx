@@ -15,18 +15,24 @@
  */
 
 import { useEffect, useRef, useState, type JSX, type RefObject } from 'react'
+import {
+  $getRoot,
+  HISTORY_MERGE_TAG,
+} from 'lexical'
+import { ComposerTextEditor } from './composer-editor/ComposerTextEditor.ts'
+import { ComposerContentEditable } from './composer-editor/ComposerContentEditable.tsx'
+import { registerComposerKeymap } from './composer-editor/keymap.ts'
+import { focusDraftEditor, installDraftWheel, revealDraftSelection } from './composer-editor/view-binding.ts'
 import type { ConnectionState } from '../state/app-store.ts'
 import { PlanChip } from './plan/PlanModeControl.tsx'
 import { AttachmentRail } from './AttachmentRail.tsx'
 import type { DraftAttachment, DraftFileUpload, DraftRegistry } from '../api/drafts.ts'
 import type { ImageLimits } from '../api/prompt-attachments.ts'
-import { readClipboard } from './attachment-intake.ts'
 import { SlashMenu } from './SlashMenu.tsx'
 import { ModelSelect } from './ModelSelect.tsx'
 import { ModelChip, PermissionChip } from './composer-base/ComposerBase.tsx'
 import type { MenuSession, MenuSnapshot } from './slash/session.ts'
 import type { PopupController, PopupState } from './slash/popup.ts'
-
 /** The composer's presentation inputs. */
 export interface ComposerProps {
   readonly sessionId: string | undefined
@@ -59,7 +65,7 @@ export interface ComposerProps {
   /** Whether a file drag is over the page right now (the overlay gate). */
   readonly dropActive?: boolean
   /** The App-owned input element handle (the popup returns focus here). */
-  readonly inputRef?: RefObject<HTMLInputElement | null>
+  readonly inputRef?: RefObject<HTMLDivElement | null>
   /** The trigger menu session (W6-b). Absent leaves the draft plain text. */
   readonly menu?: {
     readonly session: MenuSession
@@ -98,11 +104,15 @@ export interface ComposerProps {
 /** The input card (`.inputBarRoot` face). */
 export function Composer(props: ComposerProps): JSX.Element {
   const [text, setText] = useState('')
-  const [composing, setComposing] = useState(false)
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [draft] = useState(() => new ComposerTextEditor())
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const empty = text.trim() === ''
   const disconnected = props.connection === 'disconnected'
+  // A raw string containing only spaces/newlines still is user-entered text:
+  // dsh hides the prompt while any characters exist, independently of whether
+  // the trimmed draft is sendable.
+  const placeholderVisible = text.length === 0
   // An attachment-only message is a real prompt (dsh `hasPromptContent`:
   // "non-text part OR non-whitespace text"), so a non-empty draft set makes
   // the send button live with an empty input.
@@ -125,19 +135,31 @@ export function Composer(props: ComposerProps): JSX.Element {
     const guard = frozen ? { tier: 'frozen' as const } : { tier: 'plain' as const }
     props.menu.session.track(value, caret, guard)
   }
+  const actions = useRef({ props, disabled, track })
+  actions.current = { props, disabled, track }
+  function submitDraft(): void {
+    const live = actions.current.props
+    const value = draft.refresh().text
+    if (live.menu === undefined) {
+      live.onPrompt(value)
+      clearDraft()
+      return
+    }
+    void live.menu.session.adjudicateEnter(value, live.attachments?.drafts.length ?? 0).then((consumed) => {
+      clearDraft()
+      if (!consumed) live.onPrompt(value)
+    }, (error: unknown) => {
+      live.menu?.onRefused(error instanceof Error ? error.message : String(error))
+    })
+  }
+  function clearDraft(): void {
+    draft.editor.update(() => { $getRoot().clear() }, { discrete: true, tag: HISTORY_MERGE_TAG })
+  }
   // Replace one trigger span in the draft and put the caret at its end
   // (dsh `slash/input-insert-text` / `insert-reference`; the span CAS is the
   // session's hit, which this mirror simply applies).
-  const replaceSpan = (span: { readonly start: number; readonly end: number }, value: string): void => {
-    const next = text.slice(0, span.start) + value + text.slice(span.end)
-    setText(next)
-    const caret = span.start + value.length
-    queueMicrotask(() => {
-      const input = inputRef.current
-      if (input === null) return
-      input.setSelectionRange(caret, caret)
-      track(next, caret)
-    })
+  function replaceSpan(span: { readonly start: number; readonly end: number }, value: string): void {
+    draft.replaceSpan(span, value)
   }
   // Hand the session this composer's span replacer (it owns `text`, the
   // session only computes the replacement text and the caret).
@@ -152,6 +174,43 @@ export function Composer(props: ComposerProps): JSX.Element {
   useEffect(() => {
     bindPickFiles?.(() => { fileInputRef.current?.click() })
   })
+  useEffect(() => {
+    const projection = draft.refresh()
+    if (props.menu !== undefined && projection.caret !== null) {
+      props.menu.session.track(projection.text, projection.caret, { tier: 'plain' })
+    }
+  }, [draft, props.menu])
+  useEffect(() => {
+    const unregister = draft.register((projection) => {
+      setText(projection.text)
+      if (projection.caret !== null) track(projection.text, projection.caret)
+      else if (props.menu !== undefined) props.menu.session.track(projection.text, projection.text.length, { tier: 'frozen' })
+    })
+    const keys = registerComposerKeymap(draft.editor, {
+      arbitrate: (key, composing) => {
+        const { props: live } = actions.current
+        if (composing || key === 'enter' && live.prompting) return false
+        return live.menu?.session.arbitrate(key, false) ?? false
+      },
+      dismissPopup: () => { actions.current.props.popup?.controller.close({ focusComposer: false }) },
+      canSubmit: () => !actions.current.disabled,
+      submit: submitDraft,
+      intakeFiles: (files, directories) => {
+        const attachments = actions.current.props.attachments
+        if (attachments === undefined) return
+        const plain = files.filter(file => directories?.has(file) !== true)
+        attachments.onAddFiles(plain)
+        if (plain.length === 0 && (directories?.size ?? 0) > 0) attachments.onDirectoryRefused?.()
+      },
+    })
+    const wheel = installDraftWheel(scrollRef)
+    return () => { keys(); unregister(); wheel?.() }
+  }, [draft])
+  useEffect(() => {
+    if (!props.sessionId) return
+    focusDraftEditor(draft.editor, () => { revealDraftSelection(scrollRef) })
+  }, [draft, props.sessionId])
+  useEffect(() => { revealDraftSelection(scrollRef) }, [scrollRef, text !== ''])
   const railItems = attachments === undefined
     ? []
     : attachments.drafts.map((draft) => ({
@@ -217,86 +276,21 @@ export function Composer(props: ComposerProps): JSX.Element {
                 )
               : null}
           </div>
-          <div className="inputScroll">
+          <div className="inputScroll" ref={scrollRef} data-input-scroll>
             <div className="inputGrow">
-              <input
-                ref={inputRef}
+              <ComposerContentEditable
+                editor={draft.editor}
+                editable={props.sessionId !== undefined && !props.prompting && !disconnected}
+                inputRef={props.inputRef}
                 className="input"
                 id="composerInput"
+                suppressContentEditableWarning
                 role="textbox"
-                aria-multiline
+                aria-multiline="true"
                 aria-label="消息输入"
-                value={text}
-                onChange={(event) => {
-                  setText(event.target.value)
-                  track(event.target.value, event.target.selectionStart ?? event.target.value.length)
-                }}
-                onCompositionStart={() => { setComposing(true) }}
-                onCompositionEnd={() => { setComposing(false) }}
-                onPaste={(event) => {
-                  // The composer's input is the one paste seat (no
-                  // document-level listener is installed), so this handler
-                  // owns the dsh keymap semantics: file items enter intake,
-                  // plain text keeps its native paste, and a file-only
-                  // clipboard is consumed.
-                  if (attachments === undefined) return
-                  const { files, text, directories } = readClipboard(event.clipboardData)
-                  const plain = files.filter((file) => !directories.has(file))
-                  if (plain.length > 0) attachments.onAddFiles(plain)
-                  // A directory-only clipboard is refused with the same line
-                  // the drop path uses (never a silent swallow).
-                  if (plain.length === 0 && directories.size > 0) attachments.onDirectoryRefused?.()
-                  if (text === '' && files.length > 0) event.preventDefault()
-                }}
-                onKeyDown={(event) => {
-                  // The sample's IME guard: a conversion-confirming Enter
-                  // commits the candidate, it never posts the prompt.
-                  if (composing || event.nativeEvent.isComposing) return
-                  const key = event.key
-                  const shift = event.shiftKey
-                  // The open surface owns the keyboard first: the menu's
-                  // arrows/Tab/Escape/Enter settle rows, the popup's own
-                  // handler owning its keys (it holds focus, so this only
-                  // matters for the menu).
-                  if (menu !== undefined && key !== 'Enter') {
-                    const verb = key === 'ArrowUp'
-                      ? 'up'
-                      : key === 'ArrowDown'
-                        ? 'down'
-                        : key === 'Escape'
-                          ? 'escape'
-                          : key === 'Tab' ? (shift ? 'tabBack' : 'tab') : undefined
-                    if (verb !== undefined && menu.session.arbitrate(verb, false)) {
-                      event.preventDefault()
-                      return
-                    }
-                  }
-                  if (key === 'Enter' && !shift) {
-                    event.preventDefault()
-                    if (disabled) return
-                    if (menu === undefined) {
-                      props.onPrompt(text)
-                      setText('')
-                      return
-                    }
-                    if (menu.session.arbitrate('enter', false)) return
-                    const attachmentsCount = attachments?.drafts.length ?? 0
-                    void menu.session.adjudicateEnter(text, attachmentsCount).then((consumed) => {
-                      if (consumed) {
-                        setText('')
-                        return
-                      }
-                      props.onPrompt(text)
-                      setText('')
-                    }, (error: unknown) => {
-                      // A refused submission (the attachment refusal) leaves
-                      // the draft and attachments intact.
-                      menu.onRefused(error instanceof Error ? error.message : String(error))
-                    })
-                  }
-                }}
+                data-composer-input
               />
-              <div className="placeholder" id="composerPlaceholder" style={empty ? undefined : { display: 'none' }}>
+              <div className="placeholder" id="composerPlaceholder" style={placeholderVisible ? undefined : { display: 'none' }}>
                 发消息或创建任务
               </div>
             </div>
@@ -358,8 +352,7 @@ export function Composer(props: ComposerProps): JSX.Element {
                 disabled={disabled || props.prompting}
                 onClick={() => {
                   if (disabled || props.prompting) return
-                  props.onPrompt(text)
-                  setText('')
+                  submitDraft()
                 }}
               >
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 13V3.5M3.8 7.2 8 3l4.2 4.2" strokeLinecap="round" strokeLinejoin="round" /></svg>

@@ -35,7 +35,7 @@ pub const PLUGIN_NAME: &str = "fr-web-gateway";
 pub const PROVIDED_SERVICES: &[&str] = &["typertGateway"];
 
 /// Every service this artifact injects (descriptor static edges).
-pub const INJECTED_SERVICES: &[&str] = &["webServer", "connection", "remoteAccess"];
+pub const INJECTED_SERVICES: &[&str] = &["webServer", "connection", "remoteAccess", "webApi"];
 
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
@@ -340,7 +340,7 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let adapter_claims: Vec<(String, String, u64)> = gateway.streams.adapter_claims(&ids);
     drop(gateway);
     let mut settled: Vec<(String, bool)> = Vec::with_capacity(pending_waits.len());
-    let mut adapter_failures: Vec<String> = Vec::new();
+    let mut adapter_failures: Vec<(String, String)> = Vec::new();
     for (id, agent, call) in &pending_waits {
         // An unreachable adapter is a broken stream, not a hang: settle so
         // the claim releases and the stream ends (fail-closed). The refusal
@@ -362,6 +362,7 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     // error frame beats a silently stalled panel).
     let mut adapter_frames: Vec<(String, Vec<Value>, u64)> =
         Vec::with_capacity(adapter_claims.len());
+    let mut clean_closures: Vec<String> = Vec::new();
     for (id, stream_id, cursor) in &adapter_claims {
         match adapter_stream_poll(state.host.as_ref(), stream_id, *cursor) {
             Ok((frames, next, closed_now)) => {
@@ -372,7 +373,7 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
                 // terminal frame reports the id closed), never the
                 // generic "the adapter poll failed" refusal.
                 if closed_now {
-                    adapter_failures.push(id.clone());
+                    clean_closures.push(id.clone());
                 }
             }
             Err(error) => {
@@ -382,37 +383,19 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
                     "fr: web-gateway: adapter stream {id} ({stream_id}) failed its poll: {error}"
                 );
                 adapter_frames.push((id.clone(), Vec::new(), *cursor));
-                adapter_failures.push(id.clone());
+                adapter_failures.push((id.clone(), error));
             }
         }
     }
     let mut closed = outcome.closed;
-    for (id, frames, next) in &adapter_frames {
-        // The just-polled frames ride this poll's reply (they were
-        // fetched after `outcome.downlinks` drained; queueing them for
-        // the *next* tick would add one tick of latency per frame chain
-        // for no ordering benefit — the poll is single-threaded per
-        // carrier).
-        {
-            let mut gateway = state.gateway();
-            gateway
-                .streams
-                .queue_adapter_frames(id, frames.clone(), *next);
-            if let Some(stream) = gateway.streams.adapter_poll_frames(id) {
-                downlinks.extend(stream);
-            }
-        }
-    }
-    for id in &adapter_failures {
-        let mut gateway = state.gateway();
-        gateway.streams.fail(
-            id,
-            fr_wire::web_rpc::CODE_INTERNAL,
-            "the adapter poll failed",
-            json!({ "streamId": id }),
-        );
-        drop(gateway);
-    }
+    apply_adapter_polls(
+        state,
+        &adapter_frames,
+        &clean_closures,
+        &adapter_failures,
+        &mut downlinks,
+        &mut closed,
+    );
     if !settled.is_empty() {
         let mut gateway = state.gateway();
         for (id, settled_now) in &settled {
@@ -426,6 +409,50 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         "closed": closed,
     }))
     .map_err(|error| format!("mux-poll reply encode: {error}"))
+}
+
+/// Applies the adapter poll results of one carrier tick back onto the stream
+/// table and the reply, preserving the original three pass order:
+///
+/// - just-polled frames ride this reply (fetched after the `$events` downlink
+///   drain; next-tick queueing would only add latency — the poll is
+///   single-threaded per carrier),
+/// - clean closures end the generation after its final frames,
+/// - poll failures convert into the diagnosable "adapter poll failed" error.
+fn apply_adapter_polls(
+    state: &ShellState,
+    adapter_frames: &[(String, Vec<Value>, u64)],
+    clean_closures: &[String],
+    adapter_failures: &[(String, String)],
+    downlinks: &mut Vec<String>,
+    closed: &mut Vec<String>,
+) {
+    for (id, frames, next) in adapter_frames {
+        let mut gateway = state.gateway();
+        gateway
+            .streams
+            .queue_adapter_frames(id, frames.clone(), *next);
+        if let Some(stream) = gateway.streams.adapter_poll_frames(id) {
+            downlinks.extend(stream);
+        }
+    }
+    for id in clean_closures {
+        let mut gateway = state.gateway();
+        gateway.streams.end_adapter(id);
+        downlinks.extend(gateway.streams.adapter_poll_frames(id).unwrap_or_default());
+        drop(gateway);
+        closed.push(id.clone());
+    }
+    for (id, cause) in adapter_failures {
+        let mut gateway = state.gateway();
+        gateway.streams.fail(
+            id,
+            fr_wire::web_rpc::CODE_INTERNAL,
+            "the adapter poll failed",
+            json!({ "streamId": id, "cause": cause }),
+        );
+        drop(gateway);
+    }
 }
 
 /// Opens one stream endpoint on the mux (REQ-FR-WEB-SESSION-STREAM-3): prepares

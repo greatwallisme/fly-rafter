@@ -1921,9 +1921,11 @@ fn the_slash_surface_carries_the_sample_slash_menu_anchors() {
         "overlayAnchor",
         "SlashMenu",
         "ModelSelect",
-        // the keyboard arbitration order: the open surface first
-        "menu.session.arbitrate(",
-        "menu.session.adjudicateEnter(",
+        // the keyboard arbitration order: the open surface first (the
+        // composer reaches the live menu session through an optional chain,
+        // so the stable anchor is the method call, not the property path)
+        "session.arbitrate(",
+        "session.adjudicateEnter(",
     ] {
         assert!(composer.contains(anchor), "the composer carries {anchor}");
     }

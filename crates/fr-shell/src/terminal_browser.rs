@@ -777,15 +777,7 @@ impl BrowserTerminals {
             "info": terminal.info.to_value(),
             "writable": true,
         });
-        let observed = self
-            .registry
-            .read(
-                &Self::owner_of(session_id),
-                &terminal.session_id,
-                None,
-                None,
-            )
-            .map_or(0, |page| page.line_end);
+        let observed = page.text.len();
         terminal.controller = Some(stream_id.clone());
         terminal.observed_bytes = observed;
         terminal
@@ -1006,7 +998,7 @@ impl BrowserTerminals {
                     .get(stream_id)
                     .and_then(|generation| generation.input_sequence)
             };
-            let expected = input_sequence.unwrap_or(1);
+            let mut expected = input_sequence.unwrap_or(1);
             for command in snapshot_input {
                 let kind = command.get("type").and_then(Value::as_str).unwrap_or("");
                 let sequence = command.get("sequence").and_then(Value::as_u64);
@@ -1043,6 +1035,7 @@ impl BrowserTerminals {
                     break;
                 };
                 input_sequence = Some(next);
+                expected = next;
                 if !is_controller {
                     frames.push(json!({
                         "type": "ack",
@@ -1067,17 +1060,11 @@ impl BrowserTerminals {
                             continue;
                         }
                         let text = data.to_owned();
-                        match self.registry.start_send(
-                            &owner_word,
-                            &terminal.session_id,
-                            &text,
-                            false,
-                        ) {
-                            Ok(operation) => {
-                                // The bounded begin wait: the write is a
-                                // thread-queued PTY write; settle at once
-                                // and let the poll rhythm carry the ack.
-                                let _ = operation;
+                        match self
+                            .registry
+                            .write_input(&owner_word, &terminal.session_id, &text)
+                        {
+                            Ok(()) => {
                                 frames.push(json!({
                                     "type": "ack",
                                     "sequence": expected,

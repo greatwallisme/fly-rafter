@@ -28,6 +28,9 @@
   "dependencies": {
     "@fortune-sheet/core": "1.0.4",
     "@fortune-sheet/react": "1.0.4",
+    "@lexical/history": "0.49.0",
+    "@lexical/plain-text": "0.49.0",
+    "@lexical/utils": "0.49.0",
     "@shikijs/langs": "^4.6.0",
     "@tanstack/react-virtual": "^3.14.31",
     "@types/diff": "^7.0.2",
@@ -40,6 +43,7 @@
     "fflate": "^0.8.3",
     "immer": "^10.2.0",
     "katex": "^0.18.10",
+    "lexical": "0.49.0",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-math": "^3.0.0",

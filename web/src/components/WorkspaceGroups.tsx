@@ -245,6 +245,7 @@ function WorkspaceGroupNode(props: {
             return (
               <div
                 className={`sessionRowWrap${sessionId === props.selectedId ? ' selected' : ''}`}
+                key={sessionId}
                 data-id={sessionId}
               >
                 <button

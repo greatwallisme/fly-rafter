@@ -17,7 +17,10 @@
 //! route's request-body chunk). The RPC method registry lands with W2.
 
 use std::io::Write as _;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
@@ -46,7 +49,6 @@ pub const PROVIDED_SERVICES: &[&str] = &["webApi"];
 /// §9.1 row 4: `connection`, `typertGateway` + the domain reads).
 pub const INJECTED_SERVICES: &[&str] = &[
     "connection",
-    "typertGateway",
     "fs",
     "attachments",
     "session-persistence",
@@ -198,7 +200,7 @@ pub struct ShellState {
     /// per connection, so a frame round trip is atomic).
     bodies: Mutex<BodyStore>,
     /// Whether the attach handshake has run (routes registered).
-    attached: bool,
+    attached: AtomicBool,
     /// The declared row config captured at setup (`export-compression-level`).
     config: Value,
     /// The staged upload receipts (the W2-f per-session table; teardown
@@ -213,7 +215,7 @@ impl ShellState {
         Self {
             host,
             bodies: Mutex::new(BodyStore::default()),
-            attached: false,
+            attached: AtomicBool::new(false),
             config,
             receipts: crate::upload::Receipts::new(),
         }
@@ -773,6 +775,7 @@ fn describe() -> Result<Vec<u8>, String> {
         "name": PLUGIN_NAME,
         "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
         "abiVersion": ABI_VERSION,
+        "descriptors": crate::descriptors::descriptors(),
     }))
     .map_err(|error| format!("describe encode: {error}"))
 }
@@ -1049,8 +1052,8 @@ fn body_frame(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
 /// Registers the exact routes on the carrier's `webServer` (the attach
 /// handshake reachable as a method too, for a late attach replay).
 fn register_routes(state: &ShellState) -> Result<Vec<u8>, String> {
-    let count = register_on_carrier(state)?;
-    serde_json::to_vec(&json!({ "registered": count }))
+    attach(state)?;
+    serde_json::to_vec(&json!({ "registered": ROUTES.len() }))
         .map_err(|error| format!("register-routes reply encode: {error}"))
 }
 
@@ -1124,7 +1127,7 @@ pub fn host_name() -> String {
 ///
 /// A failed grant or a refused route registration returns the failure (the
 /// grant is mandatory: `fr-web` would otherwise call an ungranted endpoint).
-fn attach(state: &mut ShellState) -> Result<(), String> {
+fn attach(state: &ShellState) -> Result<(), String> {
     let link = link_of(state)?;
     // Grant the webApi face to the two committed owners BEFORE registering, so
     // a failed grant leaves no half-built state: `webServer` calls the exact
@@ -1147,78 +1150,8 @@ fn attach(state: &mut ShellState) -> Result<(), String> {
     // the W2-d lock-order fix): this row no longer registers any answerer, so
     // a pending approval never pins this instance's lock while the gateway's
     // rpc-dispatch path may need it.
-    register_descriptors(state)?;
     register_on_carrier(state)?;
-    register_event_source(state)?;
-    state.attached = true;
-    Ok(())
-}
-
-/// Registers the forwarded-event source with the gateway (the dsh
-/// `api-remotes` `registerRemoteEvents` leg).
-///
-/// Without it the `$events` open answers `gateway/service-unavailable`: the
-/// hub has no Host facts, so the browser's whole live transport (timeline
-/// follow, projection control stream, interaction events) never opens. In dsh
-/// a dedicated `api-remotes` plugin registers the source; fr's gateway already
-/// owns the forwarding bridge (`broadcast_listened_event`), so the API row —
-/// the one that registers the endpoint descriptors — completes the same seat
-/// by publishing the Host facts.
-///
-/// # Errors
-///
-/// A missing vtable, or a refused registration (a duplicate source).
-fn register_event_source(state: &ShellState) -> Result<(), String> {
-    let link = link_of(state)?;
-    // The dsh `homedir()` fact (used only to abbreviate displayed paths). An
-    // absent HOME keeps the empty home: the field is display-only, never an
-    // access decision.
-    let home = std::env::var("HOME")
-        .ok()
-        .filter(|home| !home.is_empty())
-        .unwrap_or_default();
-    let bytes = serde_json::to_vec(&json!({ "home": home }))
-        .map_err(|error| format!("events source encode: {error}"))?;
-    link.require(
-        fr_wire::services::typert_gateway::SERVICE_NAME,
-        fr_wire::services::typert_gateway::METHOD_REGISTER_EVENTS,
-        &bytes,
-    )
-    .map_err(|error| format!("registering the event source on the gateway failed: {error}"))?;
-    Ok(())
-}
-
-/// Registers every exported endpoint descriptor on the gateway's
-/// `register-endpoint` face (REQ-FR-WEB-SESSION-STREAM-1).
-///
-/// Without this the gateway has no descriptor for any `session` method, so every
-/// `/api/session/*` call answers `gateway/invocation-unavailable` — the exact
-/// functional gap W2-a named in prose but never wired. A single refusal is fatal:
-/// a half-registered table would leave some methods reachable and others not.
-///
-/// # Errors
-///
-/// A missing vtable, or a descriptor the gateway refuses (an unknown wire kind
-/// or a duplicate registration), names the offending method.
-fn register_descriptors(state: &ShellState) -> Result<(), String> {
-    let link = link_of(state)?;
-    for descriptor in crate::descriptors::descriptors() {
-        let endpoint = descriptor
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or("<unknown>")
-            .to_owned();
-        let bytes = serde_json::to_vec(&descriptor)
-            .map_err(|error| format!("endpoint descriptor {endpoint} encode: {error}"))?;
-        link.require(
-            fr_wire::services::typert_gateway::SERVICE_NAME,
-            fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT,
-            &bytes,
-        )
-        .map_err(|error| {
-            format!("registering endpoint {endpoint} on the gateway failed: {error}")
-        })?;
-    }
+    state.attached.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -1427,6 +1360,7 @@ mod tests {
     use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
     use fr_wire::web::RouteRequest;
     use serde_json::Value;
+    use std::sync::atomic::Ordering;
 
     fn bare_state() -> ShellState {
         ShellState::new(None, Value::Null)
@@ -1571,8 +1505,8 @@ mod tests {
             grant,
             ..fr_wire::vtable::inert_host_exports()
         };
-        let mut state = ShellState::new(Some(host), Value::Null);
-        super::attach(&mut state).expect("attach succeeds");
+        let state = ShellState::new(Some(host), Value::Null);
+        super::attach(&state).expect("attach succeeds");
 
         let log = LOG.lock().expect("lock").clone();
         // Every grant precedes every require (the ordering invariant).
@@ -1584,7 +1518,8 @@ mod tests {
                 "grants precede registrations: {log:?}"
             );
         }
-        // Both owners are granted, and the gateway owner is one of them.
+        // Both owners are granted, and the gateway owner is one of them (the
+        // gateway later calls `webApi#rpc-call`, so its grant must precede it).
         assert!(
             log.iter()
                 .any(|(kind, who)| kind == "grant" && who == "typertGateway<-webApi"),
@@ -1595,26 +1530,31 @@ mod tests {
                 .any(|(kind, who)| kind == "grant" && who == "webServer<-webApi"),
             "{log:?}"
         );
-        // The event source is registered on the gateway owner as part of the
-        // same attach (the dsh `api-remotes` `registerRemoteEvents` leg):
-        // without it the `$events` open answers `gateway/service-unavailable`
-        // and the browser's whole live transport never opens.
-        assert!(
-            log.iter()
-                .any(|(kind, who)| kind == "require" && who == "typertGateway"),
-            "the event source registration reaches the gateway: {log:?}"
+        // The exact routes are registered on the now-granted `webServer` owner
+        // in the same attach. The event-source and endpoint-descriptor legs
+        // moved to the host's `attach_web_api` (the D31 sequencing that avoids
+        // the webApi↔typertGateway active-granter loop), so this artifact's
+        // only `require` here targets `webServer#register-route`.
+        let route_requires = log
+            .iter()
+            .filter(|(kind, who)| kind == "require" && who == "webServer")
+            .count();
+        assert_eq!(
+            route_requires,
+            ROUTES.len(),
+            "every owned route is registered on the granted webServer owner: {log:?}"
         );
     }
 
     #[test]
-    fn a_refused_descriptor_registration_fails_the_attach() {
-        // The attach registers the endpoint descriptors on the gateway BEFORE it
-        // registers the exact routes; a refusal at the first descriptor must
-        // abort the whole attach (a half-registered table would leave some
-        // session methods unreachable and others not).
+    fn a_refused_route_registration_fails_the_attach() {
+        // The attach registers every owned exact route on the committed
+        // `webServer` owner; a refusal at the first route must abort the whole
+        // attach (a half-registered table would leave some /api paths reachable
+        // and others not).
         use std::sync::Mutex;
 
-        static ATTEMPTS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+        static ATTEMPTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
         unsafe extern "C" fn grant(
             _host: *mut std::os::raw::c_void,
@@ -1628,8 +1568,8 @@ mod tests {
 
         unsafe extern "C" fn require(
             _host: *mut std::os::raw::c_void,
-            _service: *const u8,
-            _service_len: usize,
+            service: *const u8,
+            service_len: usize,
             method: u32,
             in_data: *const u8,
             in_len: usize,
@@ -1637,8 +1577,24 @@ mod tests {
             cap: usize,
             out_len: *mut usize,
         ) -> i32 {
-            // Record the register-endpoint payloads as they arrive, then refuse
-            // the first one so the attach must stop.
+            // SAFETY: the host passes valid byte buffers for their lengths.
+            let service = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+            };
+            if service != fr_wire::services::web_server::SERVICE_NAME
+                || method != fr_wire::services::web_server::METHOD_REGISTER_ROUTE
+            {
+                let reply = br#"{"registered":true}"#;
+                if reply.len() > cap {
+                    return 1;
+                }
+                // SAFETY: capacity was checked.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                    *out_len = reply.len();
+                }
+                return 0;
+            }
             let payload: Value = if in_len == 0 || in_data.is_null() {
                 Value::Null
             } else {
@@ -1646,25 +1602,23 @@ mod tests {
                 serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
                     .unwrap_or(Value::Null)
             };
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             // Scope the guard so it drops before the reply write (a `MutexGuard`
             // with a significant `Drop` must not straddle the early return).
             let first = {
                 let mut attempts = ATTEMPTS.lock().expect("lock");
                 let first = attempts.is_empty();
-                attempts.push((
-                    method,
-                    payload
-                        .get("method")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                ));
+                attempts.push(path.clone());
                 first
             };
-            if first && method == fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT {
+            if first {
                 // Answer a refusal as a failed require (the dylib surfaces the
                 // body text on STATUS_FAILED).
-                let body = format!("endpoint {} refused", payload["method"]);
+                let body = format!("route {path} refused");
                 let bytes = body.as_bytes();
                 if bytes.len() <= cap {
                     // SAFETY: capacity was checked.
@@ -1694,29 +1648,29 @@ mod tests {
             grant,
             ..fr_wire::vtable::inert_host_exports()
         };
-        let mut state = ShellState::new(Some(host), Value::Null);
-        let error = super::attach(&mut state).expect_err("a refused registration aborts attach");
+        let state = ShellState::new(Some(host), Value::Null);
+        let error = super::attach(&state).expect_err("a refused route registration aborts attach");
         assert!(
-            error.contains("registering endpoint"),
-            "the failure names the descriptor: {error}"
+            error.contains("refused"),
+            "the failure carries the carrier refusal text: {error}"
         );
-        assert!(!state.attached, "a failed attach is not marked attached");
-        // Exactly one register-endpoint attempt: the refusal stopped the loop.
+        assert!(
+            !state.attached.load(Ordering::Acquire),
+            "a failed attach is not marked attached"
+        );
+        // Exactly one register-route attempt: the refusal stopped the loop.
         let attempts = ATTEMPTS.lock().expect("lock").clone();
-        let register_attempts = attempts
-            .iter()
-            .filter(|(method, _)| {
-                *method == fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT
-            })
-            .count();
-        assert_eq!(register_attempts, 1, "{attempts:?}");
+        assert_eq!(attempts.len(), 1, "{attempts:?}");
     }
 
     #[test]
-    fn attach_registers_every_exported_descriptor() {
-        // The attach must actually emit one register-endpoint call per exported
-        // method (the functional gap W2-a named): without it the gateway has no
-        // descriptor and every /api/session/* call answers unavailable.
+    fn attach_registers_every_exact_route_on_the_carrier() {
+        // The attach registers every owned exact route on the committed
+        // `webServer` owner (`register-route`), so each `/api/*` path
+        // dispatches to the one `webApi#dispatch` face. Endpoint-descriptor
+        // forwarding moved to the host's `attach_web_api` (the D31 sequencing
+        // that resolves the webApi↔typertGateway inject loop), so this artifact
+        // no longer emits `register-endpoint` itself.
         use std::sync::Mutex;
 
         static COUNT: Mutex<usize> = Mutex::new(0);
@@ -1733,8 +1687,8 @@ mod tests {
 
         unsafe extern "C" fn require(
             _host: *mut std::os::raw::c_void,
-            _service: *const u8,
-            _service_len: usize,
+            service: *const u8,
+            service_len: usize,
             method: u32,
             _in_data: *const u8,
             _in_len: usize,
@@ -1742,7 +1696,13 @@ mod tests {
             cap: usize,
             out_len: *mut usize,
         ) -> i32 {
-            if method == fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT {
+            // SAFETY: the host passes valid byte buffers for their lengths.
+            let service = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+            };
+            if service == fr_wire::services::web_server::SERVICE_NAME
+                && method == fr_wire::services::web_server::METHOD_REGISTER_ROUTE
+            {
                 *COUNT.lock().expect("lock") += 1;
             }
             let reply = br#"{"registered":true}"#;
@@ -1764,14 +1724,14 @@ mod tests {
             grant,
             ..fr_wire::vtable::inert_host_exports()
         };
-        let mut state = ShellState::new(Some(host), Value::Null);
-        super::attach(&mut state).expect("attach succeeds");
-        assert!(state.attached);
+        let state = ShellState::new(Some(host), Value::Null);
+        super::attach(&state).expect("attach succeeds");
+        assert!(state.attached.load(Ordering::Acquire));
         let registered = *COUNT.lock().expect("lock");
-        let expected = crate::descriptors::descriptors().len();
         assert_eq!(
-            registered, expected,
-            "every exported descriptor is registered exactly once"
+            registered,
+            ROUTES.len(),
+            "every owned exact route is registered on the carrier exactly once"
         );
     }
 

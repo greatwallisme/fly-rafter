@@ -238,7 +238,7 @@ test('item 8: the slash menu opens from the composer with its command rows', asy
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     await page.locator('#brandNewSession').click()
-    await expect(page.locator('#composerInput')).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('#composerInput')).toHaveAttribute('contenteditable', 'true')
     // The slash menu is item 6 of 18.5 (斜杠命令): typing `/` opens it over the
     // composer. The menu is not just mounted — the composer's own contribution
     // rows (文件/模型, which do not depend on the host commands catalog) render

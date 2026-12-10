@@ -607,6 +607,21 @@ impl LocalPtySession {
         self.handle.signal_foreground(signal)
     }
 
+    /// Writes interactive keyboard bytes to this session's PTY. Unlike
+    /// `start_send`, this is not an exclusive provider operation that waits
+    /// for a prompt: keystrokes are serialized by the terminal handle itself,
+    /// so a burst stays intact instead of dropping every later character.
+    ///
+    /// # Errors
+    ///
+    /// Returns the exited-session refusal or the PTY write failure text.
+    pub fn write_interactive_input(&self, text: &str) -> Result<(), String> {
+        if recover(&self.core).status_value != SessionStatus::Running {
+            return Err("PTY session has exited".to_owned());
+        }
+        self.handle.write(text)
+    }
+
     /// Starts one exclusive interactive send (the dsh `startSend`).
     ///
     /// # Errors
@@ -615,7 +630,7 @@ impl LocalPtySession {
     ///
     /// # Panics
     ///
-    /// Never in practice: thread builders only fail on OS resource
+    /// Never in practice: thread builders only fail on OS processor resource
     /// exhaustion, which the plugin contract treats as unreachable.
     pub fn start_send(
         self: &Arc<Self>,
@@ -783,6 +798,10 @@ impl BackendSession for LocalPtySession {
 
     fn signal(&self, name: &str) -> Result<i64, String> {
         Self::signal(self, name)
+    }
+
+    fn write_input(&self, text: &str) -> Result<(), String> {
+        self.write_interactive_input(text)
     }
 
     fn start_send(self: Arc<Self>, text: &str, submit: bool) -> Result<Arc<SendOperation>, String> {

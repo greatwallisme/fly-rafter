@@ -133,6 +133,7 @@ export function createWebClient(
       timeline = sink
     },
     dispose() {
+      void mux.close()
       registry.dispose()
       events.setWaterfallAnswerer(undefined)
       controller.stop()

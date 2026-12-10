@@ -18,6 +18,10 @@ import type { AssistantStreamFrame, SessionEventLike } from '../api/stream.ts'
 
 /** The connection ladder state. */
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
+export interface ConnectionPhase {
+  readonly state: ConnectionState
+  readonly generation: number
+}
 
 /** One approval card entry (settled cards keep their terminal presentation). */
 export interface ApprovalCardState {
@@ -65,7 +69,7 @@ export interface TimelineState {
 
 /** The whole application state snapshot. */
 export interface AppState {
-  readonly connection: ConnectionState
+  readonly connection: ConnectionPhase
   readonly sessions: {
     readonly rows: readonly SessionSummaryRow[]
     readonly selectedId: string | undefined
@@ -80,7 +84,7 @@ export interface AppState {
 /** The initial snapshot. */
 export function initialAppState(): AppState {
   return {
-    connection: 'connecting',
+    connection: { state: 'connecting', generation: 0 },
     sessions: { rows: [], selectedId: undefined, error: undefined },
     timelines: {},
     approvals: [],
@@ -121,12 +125,34 @@ export class AppStore {
 
   /** Replace the connection state. */
   setConnection(state: ConnectionState): void {
-    this.update({ connection: state })
+    this.update({ connection: { ...this.state.connection, state } })
   }
 
-  /** Replace the session list rows (backend order preserved verbatim). */
+  /** Marks one successful physical socket generation (including a reconnect
+   * whose connection label remains `connected`). Terminal attach consumes this
+   * explicit revision rather than guessing from a label flip. */
+  advanceConnectionGeneration(): void {
+    this.update({ connection: { ...this.state.connection, generation: this.state.connection.generation + 1 } })
+  }
+
+  /** Replace the session list rows (backend order preserved verbatim).
+   * Restores the previously selected listed conversation after a real reload;
+   * dsh's session navigation reads its persisted selection after both lists
+   * settle rather than dropping into an unrelated blank conversation. */
   setSessionRows(rows: readonly SessionSummaryRow[]): void {
-    this.update({ sessions: { ...this.state.sessions, rows } })
+    let selectedId = this.state.sessions.selectedId
+    if (selectedId === undefined && typeof localStorage !== 'undefined') {
+      try {
+        const stored: unknown = JSON.parse(localStorage.getItem('fr.sessions.current') ?? 'null')
+        if (typeof stored === 'object' && stored !== null && 'sessionId' in stored) {
+          const saved = stored.sessionId
+          if (typeof saved === 'string' && rows.some(row => row.sessionId === saved)) selectedId = saved
+        }
+      } catch {
+        // Blocked/corrupt browser storage leaves the in-memory selection usable.
+      }
+    }
+    this.update({ sessions: { ...this.state.sessions, rows, selectedId } })
   }
 
   /** Record a session-list read failure (the backend code verbatim). */
@@ -144,6 +170,13 @@ export class AppStore {
       sessions: { ...this.state.sessions, selectedId: sessionId },
       timelines,
     })
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('fr.sessions.current', JSON.stringify(sessionId === undefined ? {} : { sessionId }))
+      } catch {
+        // Storage failures never block ordinary in-memory navigation.
+      }
+    }
   }
 
   /** Replace one session's timeline slice. */

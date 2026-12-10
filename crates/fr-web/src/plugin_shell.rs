@@ -89,6 +89,10 @@ pub const METHOD_ADD_TAP: u32 = fr_wire::services::web_server::METHOD_ADD_TAP;
 /// Method selector (`webServer`): render one index body (the structured rows
 /// and taps, without the static base tag).
 pub const METHOD_RENDER_INDEX: u32 = fr_wire::services::web_server::METHOD_RENDER_INDEX;
+/// The runtime-ready attachment, routed as a method after adopt commits.
+pub const METHOD_API_ATTACH: u32 = fr_wire::services::web_server::METHOD_API_ATTACH;
+/// The held runtime-ready publication (after API registration completes).
+pub const METHOD_PUBLISH_READY: u32 = fr_wire::services::web_server::METHOD_PUBLISH_READY;
 /// Method selector (`webServer`): stop the listener (idempotent).
 pub const METHOD_STOP: u32 = 20;
 
@@ -140,6 +144,10 @@ pub struct ShellState {
     /// The resolved `open-browser`/`print-url`/`public-url`/`surface-context`
     /// runtime keys after the overlay (None for a bare unit-test state).
     effective_runtime: Mutex<Option<crate::config::RuntimeConfig>>,
+    /// A runtime-ready announcement received before the API face is attached.
+    /// It is published only after the host completes API registration, so the
+    /// URL is never printed while `/api/session/list` would answer 400.
+    pending_ready: Mutex<Option<Value>>,
 }
 
 impl ShellState {
@@ -161,7 +169,34 @@ impl ShellState {
             connection: Mutex::new(None),
             effective_config: Mutex::new(None),
             effective_runtime: Mutex::new(None),
+            pending_ready: Mutex::new(None),
         }
+    }
+
+    /// Holds one runtime-ready announcement until the API routes exist.
+    fn hold_ready(&self, document: &Value) -> Result<(), String> {
+        match self.pending_ready.lock() {
+            Ok(mut slot) => {
+                *slot = Some(document.clone());
+                Ok(())
+            }
+            Err(error) => Err(format!(
+                "{PLUGIN_NAME} pending-ready mutex poisoned: {error}"
+            )),
+        }
+    }
+
+    /// Publishes the held runtime-ready announcement exactly once.
+    fn publish_ready(&self) -> Result<(), String> {
+        let pending = match self.pending_ready.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(error) => {
+                return Err(format!(
+                    "{PLUGIN_NAME} pending-ready mutex poisoned: {error}"
+                ));
+            }
+        };
+        pending.map_or(Ok(()), |document| self.announce_from_ready(&document))
     }
 
     /// An empty shell carrying the declared row config (the setup capture).
@@ -598,6 +633,17 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
     match method {
         METHOD_DESCRIBE => describe(),
         METHOD_ADOPT_FACTS => adopt(state, payload),
+        METHOD_API_ATTACH => {
+            state.grant_owner_faces()?;
+            state.emit(fr_wire::services::WEB_API_ATTACH_EVENT, &json!({}))?;
+            serde_json::to_vec(&json!({ "attached": true }))
+                .map_err(|error| format!("api attach reply encode: {error}"))
+        }
+        METHOD_PUBLISH_READY => {
+            state.publish_ready()?;
+            serde_json::to_vec(&json!({ "published": true }))
+                .map_err(|error| format!("publish-ready reply encode: {error}"))
+        }
         METHOD_LISTEN => listen(state, payload),
         METHOD_INFO => info(state),
         METHOD_STOP => stop(state),
@@ -675,18 +721,9 @@ fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         let attach = state.attach_payload();
         state.emit(fr_wire::services::WEB_ATTACH_EVENT, &attach)?;
         state.install_connection_link()?;
-        // `emit` is fire-and-forget but the listener runs synchronously inside
-        // it (the kernel dispatches on the emit call), so the `webServer`
-        // grant must be in place BEFORE the event fires: the API row's attach
-        // handler calls `webServer#register-route` and a grant that arrives
-        // after the event is too late. Grant both web faces that register on
-        // this owner now (the API routes and the gateway `/api` seat).
-        state.grant_owner_faces()?;
-        // Emit the API attach so `fr-web-api` grants its face and registers the
-        // exact routes on this now-committed webServer owner (the same lazy
-        // pattern; the api row carries no static webServer edge). The listener
-        // is already bound, so the handler's `register-route` calls succeed.
-        state.emit(fr_wire::services::WEB_API_ATTACH_EVENT, &json!({}))?;
+        // The API face is authorized and registered on runtime-ready, where
+        // this owner is committed (D31 grant target lifecycle). It cannot
+        // happen during adopt: at that point this own activation is inactive.
     }
     serde_json::to_vec(&json!({ "adopted": true }))
         .map_err(|error| format!("adopt reply encode: {error}"))
@@ -1034,7 +1071,7 @@ unsafe extern "C" fn on_event(
                     return STATUS_FAILED;
                 }
             };
-            match state.announce_from_ready(&document) {
+            match state.hold_ready(&document) {
                 Ok(()) => STATUS_OK,
                 Err(error) => {
                     // The URL line is the supervisor's readiness signal; a

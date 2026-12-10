@@ -3069,6 +3069,67 @@ mod tests {
     }
 
     #[test]
+    fn rapid_character_writes_stay_on_one_terminal_attach_generation() {
+        let service = terminal_service();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let create = terminals_call(
+            &service,
+            4003,
+            &json!({
+                "sessionId": "s-web",
+                "cwd": cwd,
+                "request": { "id": "t1", "cols": 80, "rows": 24 },
+            }),
+        );
+        assert_eq!(create["terminal"]["state"], "running", "{create}");
+        let open = terminals_call(&service, 4006, &json!({ "sessionId": "s-web", "id": "t1" }));
+        let stream_id = open["stream"]["streamId"]
+            .as_str()
+            .expect("attach stream")
+            .to_owned();
+        for (sequence, character) in "printf RAPID_INPUT_OK\n".chars().enumerate() {
+            let escaped = character.escape_default().to_string();
+            let deposit = terminals_call(
+                &service,
+                4007,
+                &json!({
+                    "streamId": stream_id,
+                    "deposit": { "type": "write", "sequence": sequence + 1, "data": escaped },
+                }),
+            );
+            assert_eq!(
+                deposit["closed"],
+                false,
+                "sequence {}: {deposit}",
+                sequence + 1
+            );
+        }
+        let mut output = String::new();
+        for _ in 0..50 {
+            let reply = terminals_call(
+                &service,
+                4007,
+                &json!({ "streamId": stream_id, "cursor": 0 }),
+            );
+            for frame in reply["frames"].as_array().cloned().unwrap_or_default() {
+                if frame["type"] == "output" {
+                    output.push_str(frame["data"].as_str().unwrap_or(""));
+                }
+            }
+            assert_eq!(reply["closed"], false, "{reply}");
+            if output.contains("RAPID_INPUT_OK") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            output.contains("RAPID_INPUT_OK"),
+            "terminal output: {output}"
+        );
+        service.dispose();
+    }
+
+    #[test]
     fn the_web_jobs_band_mints_feeds_and_answers_kill_values() {
         let service = danger_service();
         // An empty session's rows feed opens at the live watermark and

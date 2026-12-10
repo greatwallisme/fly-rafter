@@ -48,6 +48,9 @@ export interface DockControllerOptions {
   readonly makePaneTab?: TabFactory
   /** Starting presentation; defaults to `push`. */
   readonly mode?: DockMode
+  /** Restores a previously persisted surface. Absent starts the factories'
+   * default pane; its state never carries old undo entries. */
+  readonly initial?: { readonly layout: LayoutState, readonly minted: number }
 }
 
 /** One docking surface: history, interaction limits, and change notification. */
@@ -60,9 +63,9 @@ export class DockController {
 
   /** @param options - the tab factories this surface seeds panes with. */
   constructor(options: DockControllerOptions = {}) {
-    this.minter = createIdMinter()
+    this.minter = createIdMinter(options.initial?.minted ?? 0)
     this.makePaneTab = options.makePaneTab
-    this.sequencer = new Sequencer(createInitialState(this.minter, options.makeInitialTab, options.mode))
+    this.sequencer = new Sequencer(options.initial?.layout ?? createInitialState(this.minter, options.makeInitialTab, options.mode))
     this.snapshot = this.buildSnapshot()
   }
 

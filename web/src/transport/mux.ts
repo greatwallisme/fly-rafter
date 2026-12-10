@@ -238,7 +238,7 @@ export class RemoteStreamMuxClient {
     if (!this.disposed) {
       this.disposed = true
       this.running = false
-      const error = new Error('api gateway: Remote stream client disposed')
+      const error = new DOMException('api gateway: Remote stream client disposed', 'AbortError')
       this.failAll(error)
       for (const waiter of [...this.waiters]) waiter.reject(error)
       this.cancelCandidate?.(error)

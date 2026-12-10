@@ -24,7 +24,7 @@ use fr_config::{
     EntryKind, EvalContext, FlatRow, PathResolver, StackRequest, compile_to_loader_doc, compose,
     load_stack, schema_lookup,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::diagnostics::BootFatal;
 use crate::exit_watcher;
@@ -177,7 +177,10 @@ const fn entry_service_name(kind: EntryKind) -> &'static str {
 /// plus the current entry plugin). Every other row is tolerated: an
 /// activation failure warns, a pending fiber stays pending.
 fn is_required_row(kind: EntryKind, id: &str) -> bool {
-    id == "agent-loop" || id == entry_row_id(kind)
+    if id == "agent-loop" || id == entry_row_id(kind) {
+        return true;
+    }
+    kind == EntryKind::Web && matches!(id, "web-api" | "web-gateway" | "web-answerer")
 }
 
 /// The startup warning sink: one stderr line per tolerated slot failure
@@ -647,6 +650,9 @@ pub async fn boot(
     rearm_parked(&reconciler, entry, deadline).await?;
     let exit = exit_watcher::spawn_watcher(&kernel_ctx, deadline).await?;
     relay_facts(&kernel_ctx, invocation, entry).await?;
+    if entry == EntryKind::Web {
+        attach_web_api(&kernel_ctx).await?;
+    }
     let pump = pump::spawn(tokio::runtime::Handle::current(), kernel_ctx.clone());
     Ok(LiveTree {
         ctx: kernel_ctx,
@@ -818,6 +824,65 @@ async fn relay_facts(
         .call(METHOD_ADOPT_FACTS, bytes)
         .await
         .map_err(|error| fatal(format!("fr: entry facts relay failed: {error}")))?;
+    Ok(())
+}
+
+async fn attach_web_api(ctx: &Context) -> Result<(), BootFatal> {
+    let fatal = |summary: String| BootFatal {
+        detail: summary.clone(),
+        summary,
+    };
+    // `webServer#attach` performs the owner grants after the entry has
+    // committed, then emits web/api/attach. Only after that succeeds do we
+    // forward gateway registration payloads. This avoids a mutual inject loop
+    // between webApi and typertGateway while preserving the exact wire shapes.
+    ctx.require::<Invoker>("webServer")
+        .map_err(|error| fatal(error.to_string()))?
+        .call(21, b"{}".to_vec())
+        .await
+        .map_err(|error| fatal(format!("fr: web-api owner authorization failed: {error}")))?;
+    let description = ctx
+        .require::<Invoker>("webApi")
+        .map_err(|error| fatal(error.to_string()))?
+        .call(0, b"{}".to_vec())
+        .await
+        .map_err(|error| fatal(format!("fr: cannot read web-api descriptors: {error}")))?;
+    let document: Value = serde_json::from_slice(&description)
+        .map_err(|error| fatal(format!("fr: web-api descriptor decode failed: {error}")))?;
+    let descriptors = document
+        .get("descriptors")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fatal("fr: web-api describe carries no descriptor table".to_owned()))?;
+    for descriptor in descriptors {
+        let bytes = serde_json::to_vec(descriptor)
+            .map_err(|error| fatal(format!("fr: descriptor encode failed: {error}")))?;
+        ctx.require::<Invoker>("typertGateway")
+            .map_err(|error| fatal(error.to_string()))?
+            .call(2, bytes)
+            .await
+            .map_err(|error| {
+                fatal(format!(
+                    "fr: gateway descriptor registration failed: {error}"
+                ))
+            })?;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let events = serde_json::to_vec(&json!({ "home": home }))
+        .map_err(|error| fatal(format!("fr: events source encode failed: {error}")))?;
+    ctx.require::<Invoker>("typertGateway")
+        .map_err(|error| fatal(error.to_string()))?
+        .call(3, events)
+        .await
+        .map_err(|error| {
+            fatal(format!(
+                "fr: gateway event source registration failed: {error}"
+            ))
+        })?;
+    ctx.require::<Invoker>("webServer")
+        .map_err(|error| fatal(error.to_string()))?
+        .call(22, b"{}".to_vec())
+        .await
+        .map_err(|error| fatal(format!("fr: runtime-ready publication failed: {error}")))?;
     Ok(())
 }
 

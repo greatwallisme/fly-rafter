@@ -54,7 +54,7 @@ export interface SlashSurfaces {
 export interface UseSlashSurfacesOptions {
   readonly created: boolean
   /** The composer input element (the popup returns focus here on close). */
-  readonly inputRef: RefObject<HTMLInputElement | null>
+  readonly inputRef: RefObject<HTMLDivElement | null>
   /** Whether the selected session is an addressed read-only child. */
   readonly readOnly: boolean
   /** Run one `commands/execute` line (the App owns its outcome surfacing). */

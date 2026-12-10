@@ -37,6 +37,7 @@ test('item 1: a full turn streams in the browser', async ({ page }) => {
     // `session.prompt` request (requestId/mode/address are the client's job);
     // the lane asserts the observable outcome, not the wire shape.
     await page.locator('#brandNewSession').click()
+    await expect(page.locator('#composerInput')).toHaveAttribute('contenteditable', 'true')
     await page.locator('#composerInput').fill('hello browser')
     await page.locator('#sendBtn').click()
 
@@ -83,6 +84,7 @@ test('item 3b: the turn-process fold shows Completed in and hides reasoning by d
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     await page.locator('#brandNewSession').click()
+    await expect(page.locator('#composerInput')).toHaveAttribute('contenteditable', 'true')
     await page.locator('#composerInput').fill('do a folded turn')
     await page.locator('#sendBtn').click()
 
@@ -136,6 +138,7 @@ test('item 3a: the assistant answer renders as Markdown, not plain text', async 
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     await page.locator('#brandNewSession').click()
+    await expect(page.locator('#composerInput')).toHaveAttribute('contenteditable', 'true')
     await page.locator('#composerInput').fill('render some markdown')
     await page.locator('#sendBtn').click()
 
@@ -248,6 +251,7 @@ test('item 3c: a real tool round renders the dispatched skill card', async ({ pa
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     await page.locator('#brandNewSession').click()
+    await expect(page.locator('#composerInput')).toHaveAttribute('contenteditable', 'true')
     await page.locator('#composerInput').fill('load a skill')
     await page.locator('#sendBtn').click()
 
@@ -293,6 +297,7 @@ test('item 3c: the reader away from the tail gets the back-to-bottom control (D4
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     await page.locator('#brandNewSession').click()
+    await expect(page.locator('#composerInput')).toHaveAttribute('contenteditable', 'true')
     await page.locator('#composerInput').fill('a long answer please')
     await page.locator('#sendBtn').click()
     const scroll = page.locator('#convScroll')

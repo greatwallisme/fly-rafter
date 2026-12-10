@@ -240,6 +240,16 @@ impl StreamTable {
         );
     }
 
+    /// Ends an adapter generation normally, after every queued final frame.
+    /// A domain `closed: true` is not a transport error and must never be
+    /// converted into the generic "adapter poll failed" failure.
+    pub fn end_adapter(&mut self, stream_id: &str) {
+        if let Some(stream) = self.streams.get_mut(stream_id) {
+            stream.queue.push_back(end_text(stream_id));
+            stream.terminated = true;
+        }
+    }
+
     /// Fails one open stream before it starts (one terminal `error` frame, then
     /// the id is closed — dsh sends only `error`; it never appends `end`).
     pub fn fail(&mut self, stream_id: &str, code: &str, message: &str, details: Value) {

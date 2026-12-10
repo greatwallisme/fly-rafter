@@ -140,6 +140,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // geometry). The query filters the session rows through `onSearch`
   // (SessionList's filter); collapsing clears it.
   const [searchOpen, setSearchOpen] = useState(false)
+  const [searchOnExpand, setSearchOnExpand] = useState(false)
+  const searchRoot = useRef<HTMLDivElement | null>(null)
+  const searchInput = useRef<HTMLInputElement | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   // The view-options face (A5, the dsh `WorkspaceBrowser` header): the
   // client-side presentation state the view-options menu drives.
@@ -196,6 +199,24 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // fade settles, so the rail layout (and wide-only unmount) applies only at
   // settle; expanding flips wide immediately.
   const wide = !props.collapsed || !settled
+  useEffect(() => {
+    if (!wide || !searchOnExpand) return
+    const timer = window.setTimeout(() => {
+      searchInput.current?.focus({ preventScroll: true })
+      setSearchOnExpand(false)
+    }, 150)
+    return () => { window.clearTimeout(timer) }
+  }, [wide, searchOnExpand])
+  useEffect(() => {
+    if (!wide || !searchOpen || searchOnExpand) return
+    const onClick = (event: MouseEvent): void => {
+      if (!(event.target instanceof Node) || searchRoot.current?.contains(event.target) === true) return
+      searchInput.current?.blur()
+      if (searchQuery.trim() === '') setSearchOpen(false)
+    }
+    document.addEventListener('click', onClick)
+    return () => { document.removeEventListener('click', onClick) }
+  }, [wide, searchOpen, searchOnExpand, searchQuery])
   const railRootClass = railRootClassName(props.collapsed, settled, everWide.current)
   const buildVersion = localBuildVersion()
   return (
@@ -341,7 +362,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                 </button>
               </div>
               <div className={`searchSlot${searchOpen ? ' searchSlotExpanded' : ''}`}>
-                <div className={`search${searchOpen ? ' searchExpanded' : ''}`}>
+                <div className={`search${searchOpen ? ' searchExpanded' : ''}`} ref={searchRoot}>
                   <button
                     type="button"
                     className="searchButton"
@@ -363,6 +384,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   {searchOpen
                     ? (
                         <input
+                          ref={searchInput}
                           className="searchInput"
                           type="text"
                           placeholder="搜索会话名称"
@@ -386,7 +408,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   type="button"
                   className="searchButton"
                   aria-label="搜索会话"
-                  onClick={() => { props.onToggleCollapsed() }}
+                  onClick={() => { setSearchOpen(true); setSearchOnExpand(true); props.onToggleCollapsed() }}
                 >
                   <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="m10.5 10.5 3 3" strokeLinecap="round" /></svg>
                 </button>

@@ -116,16 +116,26 @@ export interface SessionActivity {
 }
 
 /**
+ * Write arbitrary plain text to the clipboard (the dsh `writeClipboard`, the
+ * shared body behind the session-id and message copy actions).
+ * @param text - the text to copy.
+ * @returns whether the write succeeded.
+ */
+export async function writeClipboardText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard === undefined) return false
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Copy one Session id to the clipboard (the dsh `writeClipboard`).
  * @param sessionId - the id to copy.
  * @returns whether the write succeeded.
  */
 export async function copySessionId(sessionId: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard === undefined) return false
-    await navigator.clipboard.writeText(sessionId)
-    return true
-  } catch {
-    return false
-  }
+  return writeClipboardText(sessionId)
 }

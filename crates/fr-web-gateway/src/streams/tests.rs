@@ -496,4 +496,18 @@ fn an_adapter_stream_ending_is_terminated_and_the_uplink_uses_the_tail_id() {
         Some("term-attach-9")
     );
     assert_eq!(table.adapter_tail_stream_id("ghost"), None);
+    table.queue_adapter_frames("m2", vec![json!({"type":"output","data":"tail"})], 1);
+    assert_eq!(
+        table.adapter_poll_frames("m2").map(|frames| frames.len()),
+        Some(1),
+        "the last adapter increment is retained before ending"
+    );
+    table.end_adapter("m2");
+    let closed = table.poll(&["m2".to_owned()]);
+    assert_eq!(closed.closed, vec!["m2".to_owned()]);
+    assert_eq!(
+        decode(&closed).last().map(|frame| frame["type"].as_str()),
+        Some(Some("end"))
+    );
+    assert!(decode(&closed).iter().all(|frame| frame["type"] != "error"));
 }

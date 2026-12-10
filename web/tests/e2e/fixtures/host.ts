@@ -8,9 +8,11 @@
  */
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+
+import { sealObservers } from './observers'
 
 /** The repository root (this file sits at `web/tests/e2e/fixtures/`). */
 export const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..', '..')
@@ -201,6 +203,19 @@ export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
   child.stderr.on('data', (chunk: string) => {
     stderrText += chunk
   })
+  // Diagnostic seam: a case post-mortem needs the host's OWN stderr (the
+  // provider-lifecycle warnings never reach the browser). When
+  // FR_E2E_STDERR_DIR is set, every host's full stderr lands in one file
+  // named by its pid, so a full-suite run leaves the server-side cause on
+  // disk instead of it being discarded with the temp home.
+  const stderrDir = process.env.FR_E2E_STDERR_DIR
+  if (stderrDir !== undefined) {
+    mkdirSync(stderrDir, { recursive: true })
+    const stderrPath = join(stderrDir, `host-${String(child.pid)}.stderr.log`)
+    child.stderr.on('data', (chunk: string) => {
+      appendFileSync(stderrPath, chunk)
+    })
+  }
   let line: string | undefined
   let pending = ''
   child.stdout.setEncoding('utf8')
@@ -211,6 +226,10 @@ export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
   })
 
   const stop = async (): Promise<void> => {
+    // The intentional teardown begins here: seal the failure floor so the
+    // client's reconnect ladder and any in-flight RPC racing this shutdown are
+    // not charged to the product (observers.ts capture-time sealing).
+    sealObservers()
     if (child.exitCode === null && !child.killed) {
       child.kill('SIGTERM')
       await new Promise<void>((done) => {

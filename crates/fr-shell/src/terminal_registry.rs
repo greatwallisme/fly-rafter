@@ -254,6 +254,13 @@ pub trait BackendSession: Send + Sync + crate::host_exit::HostExitTarget {
     /// Returns the backend's delivery failure text.
     fn signal(&self, name: &str) -> Result<i64, String>;
 
+    /// Writes raw interactive input without claiming the prompt-oriented send slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's process-state or PTY input failure text.
+    fn write_input(&self, text: &str) -> Result<(), String>;
+
     /// Starts one exclusive interactive send.
     ///
     /// # Errors
@@ -823,6 +830,24 @@ impl TerminalRegistry {
         Ok(operation)
     }
 
+    /// Delivers bytes as raw terminal input (the browser attach page).
+    ///
+    /// # Errors
+    ///
+    /// Returns the ownership failure or the backend's PTY input text.
+    pub fn write_input(
+        &self,
+        owner: &str,
+        session_id: &str,
+        text: &str,
+    ) -> Result<(), TerminalFailure> {
+        let session = {
+            let mut state = self.lock();
+            Arc::clone(&state.expect_owned(owner, session_id)?.session)
+        };
+        session.write_input(text).map_err(TerminalFailure::plain)
+    }
+
     /// Resizes one owned session's window (the browser attach band;
     /// the registry face keeps the ownership fence).
     ///
@@ -1386,6 +1411,10 @@ mod tests {
 
         fn signal(&self, _name: &str) -> Result<i64, String> {
             Ok(4242)
+        }
+
+        fn write_input(&self, _text: &str) -> Result<(), String> {
+            Ok(())
         }
 
         fn start_send(

@@ -2269,6 +2269,14 @@ pub mod web_server {
     /// the W2-a assembly probe reads it to prove the gateway's `/api` seat is
     /// registered on the live table.
     pub const METHOD_ROUTE_SNAPSHOT: u32 = 19;
+    /// Finalizes the web-api attachment once every involved activation has
+    /// committed.
+    ///
+    /// Called by the host after the entry's adopt facts return, never from
+    /// inside adopt itself (D31's inactive-granter prohibition).
+    pub const METHOD_API_ATTACH: u32 = 21;
+    /// Publishes a runtime-ready announcement held until API registration completes.
+    pub const METHOD_PUBLISH_READY: u32 = 22;
 }
 
 /// The `'webApp'` service face (owner crate `fr-web`, appendix v3 §9.1).

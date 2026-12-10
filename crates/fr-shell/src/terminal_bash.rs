@@ -759,6 +759,10 @@ mod tests {
             Err("the fence test never signals".to_owned())
         }
 
+        fn write_input(&self, _text: &str) -> Result<(), String> {
+            Err("the fence test never writes".to_owned())
+        }
+
         fn start_send(
             self: Arc<Self>,
             _text: &str,

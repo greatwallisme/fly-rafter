@@ -33,6 +33,7 @@ import { JobMenu } from './components/JobMenu.tsx'
 import { PluginsMainPanel } from './components/plugins/PluginsMainPanel.tsx'
 import { AutomationPanel } from './components/automation/AutomationPanel.tsx'
 import { DOCUMENT_KIND, PLAN_KIND, RightDock } from './components/rightdock/RightDock.tsx'
+import { clearSidebarLayout, readSidebarLayout } from './components/rightdock/persistence.ts'
 import { PlanCards, submittedPlansOf, type SubmittedPlan } from './components/plan/PlanCards.tsx'
 import {
   useComposerBase,
@@ -98,6 +99,7 @@ import {
   sessionUnarchive,
   sessionUnpin,
   copySessionId,
+  writeClipboardText,
   SessionForkError,
 } from './api/session-actions.ts'
 import {
@@ -251,6 +253,7 @@ export function App(): JSX.Element {
   const closeDock = (): void => {
     setDockOpen(false)
     setDockSessions((sessions) => sessions.filter((id) => id !== selectedId))
+    if (selectedId !== undefined) clearSidebarLayout(selectedId)
   }
   // A tab a caller asks the right dock to claim (the plan card / review opener);
   // the dock consumes it on mount.
@@ -282,6 +285,7 @@ export function App(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [created])
   const [prompting, setPrompting] = useState(false)
+  const promptingRef = useRef(false)
   // The draft image preview (the sample's zoom-in thumbnail; W6-a).
   const [previewImage, setPreviewImage] = useState<string | undefined>(undefined)
 
@@ -294,6 +298,7 @@ export function App(): JSX.Element {
     const rpc = createWebConnectionRpc()
     const client = createWebClient(rpc, {
       onStateChange: (connection) => { appStore.setConnection(connection) },
+      onConnected: () => { appStore.advanceConnectionGeneration() },
     }, {}, {
       onSessionListEmit: () => { void refreshSessions() },
     })
@@ -302,8 +307,11 @@ export function App(): JSX.Element {
     // through the ladder's sinks.
     client.mux.start()
     clientRef.current = client
+    const closeOnPageHide = (): void => { client.dispose() }
+    window.addEventListener('pagehide', closeOnPageHide)
     setCreated(true)
     return () => {
+      window.removeEventListener('pagehide', closeOnPageHide)
       setCreated(false)
       clientRef.current = undefined
       client.dispose()
@@ -324,7 +332,11 @@ export function App(): JSX.Element {
   }, [created])
 
   const selectedId = state.sessions.selectedId
-  const connected = state.connection === 'connected'
+  useEffect(() => {
+    if (selectedId === undefined || readSidebarLayout(selectedId) === undefined) return
+    openDock()
+  }, [selectedId])
+  const connected = state.connection.state === 'connected'
   const imageResolver = useImageResolver(scheduleRpc, selectedId)
 
   // The preset roster for the staged new-session seat (9g): one read on
@@ -680,7 +692,8 @@ export function App(): JSX.Element {
     const client = clientRef.current
     const sessionId = appStore.getSnapshot().sessions.selectedId
     if (client === undefined || sessionId === undefined) return
-    if (prompting) return
+    if (promptingRef.current) return
+    promptingRef.current = true
     const registry = registryRef.current
     if (registry === undefined) return
     setBusyError(undefined)
@@ -723,6 +736,7 @@ export function App(): JSX.Element {
         setBusyError(String(error))
       }
     } finally {
+      promptingRef.current = false
       setPrompting(false)
     }
   }, [prompting, imageLimits])
@@ -1092,6 +1106,16 @@ export function App(): JSX.Element {
     : messageFeedbackControllers.for(selectedId, scheduleRpc)
   const feedback = useFeedbackSurface(feedbackController)
   const messageActions = useMemo(() => ({
+    // The per-message copy action (the dsh `MessageIconActions` copy): write the
+    // row's plain text to the clipboard. dsh swaps the icon to a check for one
+    // second; fr's shared icon row keeps the copy glyph and raises a toast, the
+    // same success surface the session-id copy uses. Absent clipboard API
+    // leaves the write inert (no fabricated success).
+    onCopy: (text: string) => {
+      void writeClipboardText(text).then((copied) => {
+        if (copied) appStore.toast('已复制')
+      })
+    },
     feedback: (messageId: string): JSX.Element | null => feedbackController === undefined
       ? null
       : (
@@ -1133,7 +1157,7 @@ export function App(): JSX.Element {
   )
   // The slash surfaces (W6-b): the trigger menu over the cached command
   // catalogue plus the `@` reference source, and the `/model` popupSelect.
-  const composerInputRef = useRef<HTMLInputElement | null>(null)
+  const composerInputRef = useRef<HTMLDivElement | null>(null)
   // The chat scroll transcript (dsh ChatView `scroll.followingTail`): the
   // "back to bottom" control renders only while the reader is scrolled away
   // from the tail, and the transcript auto-follows the tail while following.
@@ -1439,7 +1463,7 @@ export function App(): JSX.Element {
                               <Composer
                                 hero={hero}
                                 sessionId={selectedId}
-                                connection={state.connection}
+                                connection={state.connection.state}
                                 busyError={busyError}
                                 prompting={prompting}
                                 running={running}

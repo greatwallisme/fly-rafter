@@ -24,6 +24,7 @@ import {
   type TerminalStreams,
   type WebTerminalInfo,
 } from '../api/terminal.ts'
+import { useAppState } from '../state/hooks.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
 
 /** The zh dictionary (ui-sidebar-terminal `locales.ts` verbatim; the
@@ -74,6 +75,9 @@ export interface TerminalPageProps {
 
 /** The terminal page (the right pane's terminal tab body). */
 export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): React.ReactNode {
+  const connection = useAppState().connection
+  const connected = connection.state === 'connected'
+  const connectionGeneration = connection.generation
   const [environment, setEnvironment] = useState<TerminalEnvironment | undefined>(undefined)
   const [tabs, setTabs] = useState<readonly TerminalTab[]>([])
   const [activeId, setActiveId] = useState<string | undefined>(undefined)
@@ -129,8 +133,22 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
   // snapshot on every generation).
   const activeTabId = activeTab?.id
   const activeInfo = activeTab?.info
+  const restored = useRef(false)
   useEffect(() => {
-    if (streams === undefined || activeTabId === undefined || activeInfo === undefined) return
+    if (sessionId === undefined || restored.current) return
+    restored.current = true
+    let cancelled = false
+    void terminalList(rpc, sessionId).then((rows) => {
+      if (cancelled) return
+      setTabs(rows.map(row => ({ id: row.id, info: row })))
+      setActiveId(rows[0]?.id)
+    }, (_error: unknown) => {
+      if (!cancelled) setStateLine(zh.disconnected)
+    })
+    return () => { cancelled = true; restored.current = false }
+  }, [rpc, sessionId])
+  useEffect(() => {
+    if (!connected || streams === undefined || activeTabId === undefined || activeInfo === undefined) return
     const controller = new AbortController()
     const info = activeInfo
     setScreen('')
@@ -147,10 +165,14 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
           consumeFrame(frame)
         }
       } catch (error) {
+        if (controller.signal.aborted || error instanceof DOMException && error.name === 'AbortError') return
+        const detail = typeof error === 'object' && error !== null && 'details' in error
+          ? JSON.stringify(error.details)
+          : undefined
         // The reconnect arm: the screen snapshot recovers the state (the list
         // → attach discipline), so the error text goes to the console only —
         // never a fabricated closed state.
-        console.error('[terminal] attach failed:', error)
+        console.error('[terminal] attach failed:', error, detail === undefined ? '' : detail)
         setDisconnected(true)
         setStateLine(zh.disconnected)
       }
@@ -180,7 +202,7 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
           break
       }
     }
-  }, [streams, activeTabId, sessionId, uplink])
+  }, [connected, connectionGeneration, streams, activeTabId, sessionId, uplink])
 
   // Autoscroll the plain-text screen on append.
   useEffect(() => {

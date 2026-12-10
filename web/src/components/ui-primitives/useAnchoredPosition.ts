@@ -10,7 +10,8 @@
  * @module @deepseek-ai/dsh-client-ui-primitives/useAnchoredPosition
  */
 
-import { useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react'
+import { useState, type CSSProperties, type RefObject } from 'react'
+import { useIsomorphicLayoutEffect as useLayoutEffect } from '../use-isomorphic-layout-effect.ts'
 import { overlayTopMargin } from './overlay-top-margin.ts'
 
 /** Inputs for {@link useAnchoredPosition}. */

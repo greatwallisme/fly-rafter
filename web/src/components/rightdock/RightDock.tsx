@@ -30,6 +30,7 @@ import { TabLifetime } from '../documentpreview/tab-lifetime.ts'
 import { PlanPreview, type PlanPreviewDocument } from '../plan/PlanPreview.tsx'
 import { BrowserBody } from './browser-body.tsx'
 import { dockZh, pageTitles } from './dock-labels.ts'
+import { readSidebarLayout, writeSidebarLayout } from './persistence.ts'
 
 /** The kind strings the dock dispatches on (opaque to the kit). */
 export const GUIDE_KIND = 'guide'
@@ -95,20 +96,47 @@ export interface RightDockProps {
   readonly onOpenTabConsumed?: () => void
 }
 
+/** The per-session surface itself, independent of React's off-screen
+ * recreation. A document preview or terminal must never be replaced by a
+ * freshly minted guide when its host is moved or re-mounted in the same page.
+ */
+const SESSION_CONTROLLERS = new Map<string, DockController>()
+
+function controllerForSession(sessionId: string | undefined): DockController {
+  if (sessionId === undefined) return new DockController({ makeInitialTab: guideTab, makePaneTab: guideTab })
+  const existing = SESSION_CONTROLLERS.get(sessionId)
+  if (existing !== undefined) return existing
+  const created = new DockController({
+    makeInitialTab: guideTab,
+    makePaneTab: guideTab,
+    initial: readSidebarLayout(sessionId),
+  })
+  SESSION_CONTROLLERS.set(sessionId, created)
+  return created
+}
+
 /** The right-dock chrome + the docked surface. */
 export function RightDock(props: RightDockProps): JSX.Element {
   const { rpc, streams, sessionId, cwd, applicationOrigin, onClose, plans, temporaryPlan, openTab, onOpenTabConsumed } = props
 
   // One surface per session: a session switch gets a fresh layout (dsh's
   // per-session store).
-  const dock = useMemo(
-    () => new DockController({ makeInitialTab: guideTab, makePaneTab: guideTab }),
-    [sessionId],
-  )
+  const dock = controllerForSession(sessionId)
   // The live PDF view-state store (dsh's per-session PdfStore instance).
   const pdfStore = useMemo(() => newPdfStoreInstance(), [])
   const snapshot = useSyncExternalStore(dock.subscribe, dock.getSnapshot)
   const state = snapshot.state
+  useEffect(() => {
+    if (sessionId === undefined) return
+    return dock.subscribe(() => {
+      const latest = dock.getSnapshot().state
+      const minted = [...Object.keys(latest.nodes), ...Object.keys(latest.tabs)]
+        .map(id => Number(id.replace(/^[a-z]+/u, '')))
+        .filter(Number.isFinite)
+        .reduce((highest, id) => Math.max(highest, id), 0)
+      writeSidebarLayout(sessionId, { layout: latest, minted })
+    })
+  }, [dock, sessionId])
   // Tab-record lifetimes: opened tabs get a signal; closed tabs release theirs
   // (the dsh occurrence signal contract reduced to fr's tab registry).
   const tabLifetimes = useRef(new Map<TabId, TabLifetime>())
