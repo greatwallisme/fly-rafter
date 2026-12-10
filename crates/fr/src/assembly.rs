@@ -505,6 +505,19 @@ fn search_dirs_from(
 /// facts delivery rail, headless spec decision line).
 const METHOD_ADOPT_FACTS: u32 = 2;
 
+/// The `webServer` API-attach selector (owner-side choice; eq-pinned to the
+/// fr-wire table in `tests` — `fr-wire` is only a dev-dependency of the host, so
+/// the library body cannot reference it directly).
+const METHOD_API_ATTACH: u32 = 21;
+/// The `webServer` held-runtime-ready publication selector.
+const METHOD_PUBLISH_READY: u32 = 22;
+/// The `webApi` describe selector (the descriptor table read).
+const METHOD_WEB_API_DESCRIBE: u32 = 0;
+/// The `typertGateway` endpoint-descriptor registration selector.
+const METHOD_GATEWAY_REGISTER_ENDPOINT: u32 = 2;
+/// The `typertGateway` forwarded-event source registration selector.
+const METHOD_GATEWAY_REGISTER_EVENTS: u32 = 3;
+
 /// Boots the composition and serves it: compile → kernel → join → facts
 /// relay → pump + signals. Runs inside a tokio current-thread runtime.
 ///
@@ -838,13 +851,13 @@ async fn attach_web_api(ctx: &Context) -> Result<(), BootFatal> {
     // between webApi and typertGateway while preserving the exact wire shapes.
     ctx.require::<Invoker>("webServer")
         .map_err(|error| fatal(error.to_string()))?
-        .call(21, b"{}".to_vec())
+        .call(METHOD_API_ATTACH, b"{}".to_vec())
         .await
         .map_err(|error| fatal(format!("fr: web-api owner authorization failed: {error}")))?;
     let description = ctx
         .require::<Invoker>("webApi")
         .map_err(|error| fatal(error.to_string()))?
-        .call(0, b"{}".to_vec())
+        .call(METHOD_WEB_API_DESCRIBE, b"{}".to_vec())
         .await
         .map_err(|error| fatal(format!("fr: cannot read web-api descriptors: {error}")))?;
     let document: Value = serde_json::from_slice(&description)
@@ -858,7 +871,7 @@ async fn attach_web_api(ctx: &Context) -> Result<(), BootFatal> {
             .map_err(|error| fatal(format!("fr: descriptor encode failed: {error}")))?;
         ctx.require::<Invoker>("typertGateway")
             .map_err(|error| fatal(error.to_string()))?
-            .call(2, bytes)
+            .call(METHOD_GATEWAY_REGISTER_ENDPOINT, bytes)
             .await
             .map_err(|error| {
                 fatal(format!(
@@ -871,7 +884,7 @@ async fn attach_web_api(ctx: &Context) -> Result<(), BootFatal> {
         .map_err(|error| fatal(format!("fr: events source encode failed: {error}")))?;
     ctx.require::<Invoker>("typertGateway")
         .map_err(|error| fatal(error.to_string()))?
-        .call(3, events)
+        .call(METHOD_GATEWAY_REGISTER_EVENTS, events)
         .await
         .map_err(|error| {
             fatal(format!(
@@ -880,7 +893,7 @@ async fn attach_web_api(ctx: &Context) -> Result<(), BootFatal> {
         })?;
     ctx.require::<Invoker>("webServer")
         .map_err(|error| fatal(error.to_string()))?
-        .call(22, b"{}".to_vec())
+        .call(METHOD_PUBLISH_READY, b"{}".to_vec())
         .await
         .map_err(|error| fatal(format!("fr: runtime-ready publication failed: {error}")))?;
     Ok(())

@@ -2683,3 +2683,32 @@ fn the_config_form_derives_only_object_sections() {
         assert!(form.contains(anchor), "the config form carries {anchor:?}");
     }
 }
+
+/// The host's `attach_web_api` API-attach sequence drives `webServer` and
+/// `typertGateway` through numeric selectors. The host library cannot depend on
+/// `fr-wire` (PRD 4.5: the host depends only on `fr-config` + entry crates, so
+/// `fr-wire` is a dev-dependency only), so those selectors are plain literals in
+/// `assembly.rs` — this eq-pin forces each literal to match the fr-wire owner
+/// tables, so a wire renumber cannot silently misroute the host sequence.
+#[test]
+fn the_assembly_api_attach_selectors_match_the_wire_table() {
+    use fr_wire::services::typert_gateway::{METHOD_REGISTER_ENDPOINT, METHOD_REGISTER_EVENTS};
+    use fr_wire::services::web_api::METHOD_DESCRIBE as WEB_API_DESCRIBE;
+    use fr_wire::services::web_server::{METHOD_API_ATTACH, METHOD_PUBLISH_READY};
+
+    let assembly = std::fs::read_to_string(repo_root().join("crates/fr/src/assembly.rs"))
+        .expect("the assembly source reads");
+    for (name, value) in [
+        ("METHOD_API_ATTACH", METHOD_API_ATTACH),
+        ("METHOD_PUBLISH_READY", METHOD_PUBLISH_READY),
+        ("METHOD_WEB_API_DESCRIBE", WEB_API_DESCRIBE),
+        ("METHOD_GATEWAY_REGISTER_ENDPOINT", METHOD_REGISTER_ENDPOINT),
+        ("METHOD_GATEWAY_REGISTER_EVENTS", METHOD_REGISTER_EVENTS),
+    ] {
+        let anchor = format!("const {name}: u32 = {value};");
+        assert!(
+            assembly.contains(&anchor),
+            "the host selector {name} must equal the fr-wire value {value} ({anchor:?})"
+        );
+    }
+}
