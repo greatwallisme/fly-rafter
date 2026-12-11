@@ -1224,6 +1224,23 @@ fn the_activity_row_renders_the_idle_marker() {
     ));
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
     assert!(frame.contains("● running"), "the running marker renders");
+    // An open compaction transaction shows the compacting marker instead of
+    // the idle/running word, so a manual `/compact`'s long summarize is
+    // visible above the editor.
+    model.apply_event(&unknown(
+        2,
+        "compaction/start",
+        json!({"compactionId": "c1", "turn": null}),
+    ));
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("compacting…"), "{frame}");
+    assert!(!frame.contains("● running"), "compacting outranks running");
+    model.apply_event(&unknown(
+        3,
+        "compaction/end",
+        json!({"compactionId": "c1", "turn": null}),
+    ));
+    assert!(!model.compacting, "the end event clears the flag");
 }
 
 #[test]
@@ -1528,9 +1545,39 @@ fn command_rows_render_run_and_done_from_the_log() {
         "command/done",
         json!({"commandId": "c1", "kind": "success", "text": "Compacted 4 history items (~240000 tokens)."}),
     ));
+    // A manual compaction summary with the same source command must not add a
+    // second marker: the text already renders inside the command row.
+    model.apply_event(&unknown(
+        3,
+        "compaction/summary",
+        json!({
+            "compactionId": "k1",
+            "sourceCommandId": "c1",
+            "shadowedSeqs": [1, 2, 3, 4],
+            "shadowedTokenCount": 240_000,
+        }),
+    ));
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
     assert!(frame.contains("/compact"));
-    assert!(frame.contains("Compacted 4 history items"));
+    assert_eq!(
+        frame.matches("Compacted 4 history items").count(),
+        1,
+        "the manual compaction text renders exactly once"
+    );
+}
+
+#[test]
+fn automatic_compaction_renders_its_own_marker() {
+    let mut model = Model::new("s1", "/work");
+    // An automatic compaction carries no source command; it gets the
+    // standalone marker (the dsh compaction node, distinct from any command).
+    model.apply_event(&unknown(
+        1,
+        "compaction/summary",
+        json!({"compactionId": "k1", "shadowedSeqs": [1, 2], "shadowedTokenCount": 12}),
+    ));
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert_eq!(frame.matches("Compacted 2 history items").count(), 1);
 }
 
 // ---------------------------------------------------------------------------

@@ -209,10 +209,20 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
 
     // Activity row.
     if activity_height > 0 {
-        let (text, style) = if model.running {
-            ("● running", fg(palette.accent, mode))
+        let (text, style) = if model.compacting {
+            // A manual or automatic compaction runs a long LLM summarize with
+            // no assistant stream of its own; the blinking dot reads as live
+            // progress on the same 500ms phase as a running tool card.
+            let dot = if (now_ms / 500).rem_euclid(2) == 0 {
+                "●"
+            } else {
+                "◉"
+            };
+            (format!("{dot} compacting…"), fg(palette.accent, mode))
+        } else if model.running {
+            ("● running".to_owned(), fg(palette.accent, mode))
         } else {
-            ("· idle", fg(palette.dim, mode))
+            ("· idle".to_owned(), fg(palette.dim, mode))
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(text, style))),

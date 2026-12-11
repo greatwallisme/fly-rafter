@@ -636,6 +636,11 @@ pub struct Model {
     pub show_reasoning: bool,
     /// Whether the agent is running.
     pub running: bool,
+    /// Whether a compaction transaction is open (between `compaction/start`
+    /// and `compaction/end`). The manual `/compact` command can run for a
+    /// long LLM summarize, so the activity row surfaces it above the editor
+    /// instead of leaving the operator staring at an idle-looking frame.
+    pub compacting: bool,
     /// The queued prompts (FIFO preview).
     pub queue: Vec<QueuedPrompt>,
     /// The pending-inbox mirror: per splice target, the message ids the
@@ -770,6 +775,7 @@ impl Model {
             blocks_rev: 0,
             stream: None,
             running: false,
+            compacting: false,
             queue: Vec::new(),
             inbox_mirror: HashMap::new(),
             show_reasoning: true,
@@ -858,6 +864,7 @@ impl Model {
         self.blocks_rev = 0;
         self.stream = None;
         self.running = false;
+        self.compacting = false;
         self.turn = 0;
         self.usage_in = 0;
         self.usage_out = 0;
@@ -1049,6 +1056,12 @@ impl Model {
                 } else {
                     Level::Info
                 };
+                // The outcome renders once, inside the command row it belongs
+                // to (the dsh command node carrying its `outcome`). A lone
+                // `command/done` with no matching `command/run` in the window
+                // (a resumed session whose run scrolled out) surfaces as a
+                // notice so the result is never lost.
+                let mut matched = false;
                 for block in self.blocks.iter_mut().rev() {
                     if let Block::Command {
                         command_id: id,
@@ -1061,16 +1074,19 @@ impl Model {
                             text: text.to_owned(),
                             level,
                         });
+                        matched = true;
                         break;
                     }
                 }
-                if !text.is_empty() {
+                if !matched && !text.is_empty() {
                     self.blocks.push(Block::Notice(Notice {
                         text: text.to_owned(),
                         level,
                     }));
                 }
             }
+            "compaction/start" => self.compacting = true,
+            "compaction/end" => self.compacting = false,
             "plan/mode" => {
                 self.plan_active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
             }
@@ -1106,6 +1122,19 @@ impl Model {
                 }
             }
             "compaction/summary" => {
+                // A manual `/compact` carries `sourceCommandId`: its summary
+                // folds into the command row (whose `command/done` text is the
+                // same "Compacted N…" line), so pushing a standalone marker
+                // here would render it twice. Only an automatic compaction (no
+                // source command) gets the standalone marker — the dsh split
+                // between the command node and the compaction node.
+                if data
+                    .get("sourceCommandId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
+                {
+                    return;
+                }
                 let count = data
                     .get("shadowedSeqs")
                     .and_then(Value::as_array)
@@ -1985,7 +2014,7 @@ pub fn tool_call_id_of(message: &Message) -> Option<&ToolCallId> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Level, Model, ToolCard};
+    use super::{Block, Model, ToolCard};
     use fr_wire::content::RawObject;
     use fr_wire::event::{SessionEvent, SessionEventData, ToolCallData, event_type};
     use fr_wire::ids::ToolCallId;
@@ -2087,9 +2116,55 @@ mod tests {
         });
         model.apply_event(&event(2, done));
         assert!(matches!(model.blocks[0], Block::Command { .. }));
+        // The outcome renders once, inside the command row — not also as a
+        // standalone notice (the dsh command node carries its own outcome).
+        assert_eq!(model.blocks.len(), 1, "the done text is not duplicated");
         assert!(
-            matches!(model.blocks[1], Block::Notice(ref notice) if notice.level == Level::Info)
+            matches!(
+                &model.blocks[0],
+                Block::Command { done: Some(notice), .. }
+                    if notice.text == "No compactable history yet."
+            ),
+            "the success text lands in the command row"
         );
+    }
+
+    #[test]
+    fn compaction_lifecycle_toggles_the_compacting_flag() {
+        let mut model = Model::new("s", "/w");
+        assert!(!model.compacting);
+        let start = SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+            type_name: "compaction/start".to_owned(),
+            data: json!({"compactionId": "c1", "turn": null})
+                .as_object()
+                .expect("object")
+                .clone(),
+        });
+        model.apply_event(&event(1, start));
+        assert!(model.compacting, "an open transaction flags compacting");
+        let end = SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+            type_name: "compaction/end".to_owned(),
+            data: json!({"compactionId": "c1", "turn": null})
+                .as_object()
+                .expect("object")
+                .clone(),
+        });
+        model.apply_event(&event(2, end));
+        assert!(!model.compacting, "the end event clears the flag");
+        // A resync replay re-derives the flag from the durable log.
+        model.apply_event(&event(
+            3,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "compaction/start".to_owned(),
+                data: json!({"compactionId": "c2", "turn": null})
+                    .as_object()
+                    .expect("object")
+                    .clone(),
+            }),
+        ));
+        assert!(model.compacting);
+        model.reset_log_derived();
+        assert!(!model.compacting, "the reset clears lifecycle state");
     }
 
     #[test]

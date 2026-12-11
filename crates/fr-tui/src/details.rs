@@ -174,7 +174,18 @@ where
             model.history.push(line.to_owned());
         }
         CommandDisposition::Rejected => {}
-        CommandDisposition::Forward => forward(line),
+        CommandDisposition::Forward => {
+            // A forwarded command detaches from the editor the moment Enter
+            // is pressed (the dsh submit semantics): the buffer is consumed
+            // so no stale `/name` keeps a slash-completion query alive while
+            // the command runs. History is recorded at the reply boundary
+            // (a matched command) or by the prompt submit (an unknown
+            // `/name`), and a failed execute restores the line.
+            model.input.clear();
+            model.caret = 0;
+            model.invalidate_completion();
+            forward(line);
+        }
     }
     let effect = match outcome {
         DetailsOutcome::Effect(effect) => Some(effect),
@@ -568,6 +579,9 @@ mod tests {
     fn failed_details_stay_local() {
         let mut model = model();
         let mut forwarded = 0;
+        // The input carries the command line the operator typed.
+        model.input = "/compact".to_owned();
+        model.caret = model.input.len();
         let (disposition, effect) =
             settle_command_line(&mut model, "/details bogus", |_| forwarded += 1);
         assert_eq!(disposition, CommandDisposition::Rejected);
@@ -582,6 +596,10 @@ mod tests {
         assert_eq!(disposition, CommandDisposition::Forward);
         assert_eq!(effect, None);
         assert_eq!(forwarded, 1);
+        // A forwarded command leaves the editor immediately: the line is a
+        // detached command, not a draft, so no stale slash query survives.
+        assert!(model.input.is_empty(), "forward clears the editor");
+        assert_eq!(model.caret, 0);
     }
 
     #[test]

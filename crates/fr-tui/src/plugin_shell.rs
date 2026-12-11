@@ -422,6 +422,10 @@ const KEY_CAPACITY: usize = 256;
 /// The command-reply lane's bound: a click storm cannot grow it without
 /// limit; a full lane drops the reply with one diagnostic.
 const COMMAND_CAPACITY: usize = 64;
+/// The completion-reply lane's bound: each tick spawns at most one query,
+/// and a stale result is dropped on arrival, so a handful of slots absorbs a
+/// burst without letting a parked universe accumulate.
+const COMPLETION_CAPACITY: usize = 8;
 
 /// One bounded wait slice on the ask reply lane: short enough that a
 /// teardown still feels prompt, long enough not to spin.
@@ -4025,6 +4029,30 @@ struct CommandReply {
     reply: Result<Value, String>,
 }
 
+/// One completion universe computed off the UI thread.
+///
+/// The universe needs a synchronous `require` into the commands/skills
+/// services, and that call parks on a plugin instance lock while a command
+/// (e.g. `/compact`) runs inside that instance. Computing it on the loop
+/// thread therefore froze the whole TUI until the command finished, so the
+/// tick hands the work to `spawn_blocking` and folds the answer here.
+#[derive(Debug)]
+struct CompletionReply {
+    query: CompletionQuery,
+    items: Vec<CompletionItem>,
+    diagnostic: Option<String>,
+}
+
+/// Clears the single-in-flight completion flag on drop (including a worker
+/// panic), so a failed computation cannot wedge every later query.
+struct CompletionGuard<F: Fn()>(F);
+
+impl<F: Fn()> Drop for CompletionGuard<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// The select loop's owned state: the model plus the two parked answerer
 /// reply lanes and the idle-exit arm timestamp.
 ///
@@ -4299,9 +4327,37 @@ impl UiCore {
             }
             Ok(_) => Some(reply.line),
             Err(message) => {
+                // The editor was cleared when Enter was pressed; an execute
+                // failure restores the line so the operator can correct and
+                // retry instead of retyping it.
+                self.model.input = reply.line;
+                self.model.caret = self.model.input.len();
+                self.model.invalidate_completion();
                 self.model.notice(message, crate::model::Level::Error);
                 None
             }
+        }
+    }
+
+    /// Folds one off-thread completion result. A result whose query no longer
+    /// matches the live query (the operator kept typing, closed the menu, or
+    /// submitted) is dropped, so a slow universe never splices stale rows. An
+    /// empty file answer parks the menu on its stale rows (the operator is
+    /// mid-word on a directory that does not exist yet); every other answer
+    /// installs or closes the menu.
+    fn apply_completion_reply(&mut self, reply: CompletionReply, now_ms: i64) {
+        if self.model.completion_query.as_ref() != Some(&reply.query) {
+            return;
+        }
+        if let Some(diagnostic) = reply.diagnostic {
+            // One line per query the operator asked for, so a broken skill
+            // catalog is visible instead of looking like an empty catalog.
+            self.model.notice(diagnostic, crate::model::Level::Warn);
+        }
+        if reply.items.is_empty() && reply.query.kind == CompletionKind::File {
+            self.model.defer_completion(reply.query, now_ms);
+        } else {
+            self.model.set_completion(reply.items);
         }
     }
 
@@ -4736,6 +4792,13 @@ async fn ui_loop(
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     crate::backfill::resolve_context_window(&link, &mut core.model);
     let (cmd_tx, mut cmd_rx) = channel::<CommandReply>(COMMAND_CAPACITY);
+    let (completion_tx, mut completion_rx) = channel::<CompletionReply>(COMPLETION_CAPACITY);
+    // At most one completion universe computes at a time. A query needs a
+    // synchronous `require` that can park on a busy instance lock, so
+    // unbounded per-keystroke spawns would pile up blocked threads; the
+    // single-in-flight guard coalesces a burst — the newest query wins once
+    // the parked one returns (its result is dropped by the stale guard).
+    let completion_in_flight = Arc::new(AtomicBool::new(false));
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
     let mut next_frame = tokio::time::Instant::now();
@@ -5790,27 +5853,54 @@ async fn ui_loop(
                 }
                 dirty = true;
             }
+            Some(reply) = completion_rx.recv() => {
+                core.apply_completion_reply(reply, now_ms());
+                dirty = true;
+            }
             _ = ticker.tick() => {
                 let now = now_ms();
                 let blocks_changed = core.tick(now);
                 core.model.refresh_completion(now);
-                if let Some(query) = core.model.poll_completion(now) {
-                    let (items, diagnostic) = completion_items(&link, &session_id, &cwd, &query);
-                    if let Some(diagnostic) = diagnostic {
-                        // One line per query the operator asked for, so a
-                        // broken skill catalog is visible instead of looking
-                        // like an empty catalog.
-                        core.model.notice(diagnostic, Level::Warn);
-                    }
-                    if items.is_empty() && query.kind == CompletionKind::File {
-                        // A directory route can legitimately answer nothing
-                        // mid-word (`@doc/deep/nest` names no directory YET);
-                        // dsh keeps the directory mention open, so the menu
-                        // parks on its stale rows instead of flashing shut.
-                        core.model.defer_completion(query, now);
-                    } else {
-                        core.model.set_completion(items);
-                    }
+                // Poll only when nothing computes: `poll_completion` consumes
+                // the debounce, so polling during an in-flight run would burn
+                // the newest query's timer with no spawn. Leaving the due
+                // timer armed lets the next tick after the parked run returns
+                // pick up the newest query.
+                if !completion_in_flight.load(Ordering::SeqCst)
+                    && let Some(query) = core.model.poll_completion(now)
+                {
+                    // The completion universe needs a synchronous `require`
+                    // into the commands/skills services. That call parks on a
+                    // plugin instance lock while a command runs inside that
+                    // instance (`/compact`'s handler nests the compaction
+                    // service call), so computing it here froze the whole TUI
+                    // until the command finished. The blocking worker computes
+                    // it and the reply lane folds the result back. Only one
+                    // runs at a time (see `completion_in_flight`).
+                    completion_in_flight.store(true, Ordering::SeqCst);
+                    let tx = completion_tx.clone();
+                    let session = session_id.clone();
+                    let query_cwd = cwd.clone();
+                    let in_flight = Arc::clone(&completion_in_flight);
+                    tokio::task::spawn_blocking(move || {
+                        let _clear = CompletionGuard(move || {
+                            in_flight.store(false, Ordering::SeqCst);
+                        });
+                        let (items, diagnostic) =
+                            completion_items(&link, &session, &query_cwd, &query);
+                        if tx
+                            .try_send(CompletionReply {
+                                query,
+                                items,
+                                diagnostic,
+                            })
+                            .is_err()
+                        {
+                            let _ = writeln_stderr(
+                                "fr: tui: the completion reply lane is full; dropping one result",
+                            );
+                        }
+                    });
                 }
                 // A tick that mutates settled blocks (the Queued->Running
                 // tool-card flip) must repaint immediately; it is a discrete
@@ -6609,7 +6699,7 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, FRAME, HostLink,
+        Args, Ask, AskKind, BusEvent, CommandReply, CompletionReply, DESCRIPTOR, FRAME, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
         LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, attach_terminal,
         clear_session, close_terminal, coalesce_bus, collect_project_paths,
@@ -6631,7 +6721,7 @@ mod tests {
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
     use crate::keys::{ApprovalChoice, KeyAction};
-    use crate::model::{Block, Model};
+    use crate::model::{Block, CompletionKind, CompletionQuery, Model};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dougong_abi::HostExports;
     use fr_wire::content::RawObject;
@@ -7198,9 +7288,11 @@ mod tests {
                 json!({"commandId": "c1", "kind": "success", "text": "ok"}),
             ),
         });
+        // The done text folds into the command row (the dsh command node
+        // outcome), not a trailing notice.
         assert!(matches!(
             core.model.blocks.last(),
-            Some(Block::Notice(notice)) if notice.text == "ok"
+            Some(Block::Command { done: Some(notice), .. }) if notice.text == "ok"
         ));
         core.model.input = "/compact".to_owned();
         core.model.caret = 8;
@@ -7355,7 +7447,29 @@ mod tests {
         );
         assert_eq!(core.model.input, "/nope", "the draft is untouched here");
 
+        // A failed execute restores the line the forward cleared, so the
+        // operator can fix and retry instead of retyping it.
+        core.model.input.clear();
+        core.model.caret = 0;
+        let restored = core.apply_command_reply(CommandReply {
+            line: "/compact".to_owned(),
+            reply: Err("compaction service is unavailable".to_owned()),
+        });
+        assert_eq!(restored, None);
+        assert_eq!(
+            core.model.input, "/compact",
+            "an execute failure restores the line"
+        );
+        assert_eq!(core.model.caret, "/compact".len());
+        assert!(
+            core.model
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Notice(notice) if notice.text.contains("unavailable"))),
+            "the failure surfaces as a notice"
+        );
         core.model.blocks.clear();
+
         core.apply_bus(BusEvent::CommandExecuted {
             session_id: "s1".to_owned(),
             name: "compact".to_owned(),
@@ -7366,13 +7480,67 @@ mod tests {
             session_id: "s1".to_owned(),
             event: unknown(9, "command/done", json!({"commandId": "c1", "kind": "success", "text": "No compactable history yet."})),
         });
+        // With no matching `command/run` in the window, the lone done event
+        // surfaces exactly once as a notice.
         let rendered = core
             .model
             .blocks
             .iter()
             .filter(|block| matches!(block, Block::Notice(_)))
             .count();
-        assert_eq!(rendered, 1, "the durable done event is the only render");
+        assert_eq!(rendered, 1, "the durable done event renders once");
+    }
+
+    #[test]
+    fn a_stale_completion_result_is_dropped_and_a_live_one_installs() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let query = |text: &str| CompletionQuery {
+            kind: CompletionKind::Command,
+            query: text.to_owned(),
+            start: 0,
+            end: text.len() + 1,
+        };
+        core.model.input = "/co".to_owned();
+        core.model.caret = core.model.input.len();
+        core.model.completion_query = Some(query("co"));
+        // A result for a query the operator has already left behind is
+        // dropped, so a slow universe never splices stale rows.
+        core.apply_completion_reply(
+            CompletionReply {
+                query: query("old"),
+                items: vec![crate::complete::CompletionItem {
+                    label: "/old".to_owned(),
+                    description: String::new(),
+                }],
+                diagnostic: None,
+            },
+            1_000,
+        );
+        assert!(core.model.completion.is_none(), "a stale reply is dropped");
+        // The live query's answer installs.
+        core.apply_completion_reply(
+            CompletionReply {
+                query: query("co"),
+                items: vec![
+                    crate::complete::CompletionItem {
+                        label: "/compact".to_owned(),
+                        description: "Compact".to_owned(),
+                    },
+                    crate::complete::CompletionItem {
+                        label: "/config".to_owned(),
+                        description: "Config".to_owned(),
+                    },
+                ],
+                diagnostic: None,
+            },
+            1_000,
+        );
+        let menu = core
+            .model
+            .completion
+            .as_ref()
+            .expect("live answer installs");
+        assert_eq!(menu.items.len(), 2);
     }
 
     #[test]
