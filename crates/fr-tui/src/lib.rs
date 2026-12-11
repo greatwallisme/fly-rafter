@@ -20,5 +20,6 @@ pub mod model;
 pub mod picker;
 pub mod plugin_shell;
 pub mod render;
+pub mod terminal_view;
 pub mod theme;
 pub mod ui;

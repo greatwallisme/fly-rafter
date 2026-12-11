@@ -273,6 +273,14 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // The profile facts every plugin reads (the launcher owns the profile;
+    // the layered `.env` load above may have supplied stale or absent
+    // values). `set_var` is sound here: the runtime and every plugin thread
+    // start below.
+    let mut profile_sink = ProcessSink;
+    for (name, value) in fr::assembly::profile_environment(invocation.profile(), &home) {
+        fr_config::EnvSink::set(&mut profile_sink, name, &value);
+    }
     // The multi-thread runtime is the dougong fail-closed contract's
     // sanctioned host shape: kernel fibers run as runtime tasks, and a
     // blocking drive on one worker is serviced by the others (a

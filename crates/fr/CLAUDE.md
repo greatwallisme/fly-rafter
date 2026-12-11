@@ -24,7 +24,7 @@ Fly Rafter 宿主二进制：装配器 + 事件泵 + 入口分发；宿主对 ag
 
 - boot：解析 argv（`--profile`/`--patch` 先于首个非旗标 token）→ `compile_stage`（装载/组合/编译/facts 烘焙）→ loader 装载并 join 收敛 → exit 守望 + 入口 facts 中继（入口插件开始执行）→ 事件泵 → serve。
 - 退出：runner 经 `headless/exit {code}` emit 请求退出；`exit_watcher` 送入关停通道，`serve_until_shutdown` 在信号与退出通道之间 select。
-- 启动事实：app argv 快照与 model facts 烘进入口插件行 config，再由插件自 provide 的 startup 服务在 boot 窗中继回插件。
+- 启动事实：app argv 快照与 model facts 烘进入口插件行 config，再由插件自 provide 的 startup 服务在 boot 窗中继回插件。launcher 在 layered env 装载后、runtime 创建前写 `FR_PROFILE` / `FR_PROFILE_DIR` 进程事实（settings/plugin-inventory/agent-preset 读取；`.env` 同名值被 launcher profile 覆盖）。
 
 ## 失败路径与不变量
 

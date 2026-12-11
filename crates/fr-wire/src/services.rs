@@ -2235,6 +2235,9 @@ pub mod mcp_resources {
     /// carrying the verbatim `MCP server: <server>` attribution and the
     /// binary-blob replacement.
     pub const METHOD_RENDER: u32 = 5;
+    /// `{sessionId?}` -> `{servers:[String]}`: the visible global and
+    /// session-scoped server names, sorted (the read-only TUI list face).
+    pub const METHOD_LIST_SERVERS: u32 = 6;
     /// The waterfall bus event carrying one resource request to the
     /// owning connection.
     ///

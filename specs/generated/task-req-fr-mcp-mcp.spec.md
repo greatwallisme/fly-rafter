@@ -467,6 +467,16 @@ Scenario: hub 行装载收口
   当 编译装载并启动
   那么 fr-mcp-resources 工件真实解析且无配置 MCP 服务器时三资源工具与 section 静默缺席
 
+Scenario: 只读列出当前会话 active MCP server
+  Test:
+    Package: fr-mcp-resources
+    Filter: list_servers_answers_the_sorted_visible_scope
+  层级: unit
+  替身: fake HubSeams
+  假设 global realm 注册 server-a，会话 s1 注册 server-b
+  当 调 LIST_SERVERS {sessionId:"s1"} 与空 payload
+  那么 s1 答复 [server-a, server-b]、全局答复 [server-a]，均按字典序
+
 ## Questions
 
 - [x] Source trace: doc/prd.md#14: transport、命名空间、动态注册、资源工具 3 件, confidence: high

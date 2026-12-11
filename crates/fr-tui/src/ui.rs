@@ -15,10 +15,12 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::env::ColorMode;
 use crate::model::{
-    ApprovalDialog, Block as TimelineBlock, Level, Model, QuestionDialog, ToolStatus,
+    ApprovalDialog, Block as TimelineBlock, InfoPanel, Level, Model, QuestionDialog, SecretPrompt,
+    ToolStatus,
 };
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
 use crate::render::markdown::{MdColors, render_markdown_with, top_level_block_ranges};
+use crate::terminal_view::TerminalView;
 use crate::theme::{Palette, tool_color};
 
 /// The maximum input editor rows.
@@ -27,13 +29,15 @@ pub const MAX_INPUT_ROWS: u16 = 5;
 /// The help rows (the PRD key table digest; the trailing command hints
 /// include the reasoning toggle, Agent preset, model/status/resume and
 /// schedule/queue pointers, PRD 19.2 item 52).
-pub const HELP_ROWS: [&str; 9] = [
+pub const HELP_ROWS: [&str; 11] = [
     "↑/↓  history / picker · PageUp/PageDown  page · wheel  scroll",
     "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
     "Ctrl+C  interrupt · double to exit · Esc  interrupt / close / cancel",
     "Shift+Tab  permission · Ctrl+O/T/R card/task/subagent · panel enter/i/p",
     "/model · /status · /resume · /rename <title>  (bare = picker)",
     "/schedule · /jobs · /queue · /attach · /pin · /archive",
+    "/config · /plugins · /mcp  read-only management",
+    "/key [<ref>|unset <ref>] · /changes · /terminal [list|new|<id>]",
     "/details · /plan show · /files · /clear or /new · /export · /exit",
     "/preset  picker · /preset <id> switch agent preset",
     "?  close this help",
@@ -314,9 +318,12 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     // Footer.
     frame.render_widget(Paragraph::new(footer_lines), footer_area);
 
-    // Overlays (the dialogs own the keyboard while open). The picker sits
-    // below the approval/question dialogs: those must always win the
-    // keyboard, even when an async ask lands while a picker is open.
+    // Overlays (the dialogs own the keyboard while open). The info panel
+    // sits below the picker so a `/changes` summary can open its file
+    // chooser on top.
+    if let Some(panel) = &model.info_panel {
+        draw_info_panel(frame, area, panel, palette, mode);
+    }
     if let Some(picker) = &model.picker {
         draw_picker(frame, area, picker, palette, mode);
     }
@@ -324,6 +331,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         draw_question(frame, area, question, palette, mode);
     } else if let Some(approval) = &model.approval {
         draw_approval(frame, area, approval, palette, mode);
+    }
+    if let Some(prompt) = &model.secret_prompt {
+        draw_secret_prompt(frame, area, prompt, palette, mode);
     }
     if let Some(prompt) = &model.subagent_prompt {
         draw_subagent_prompt(frame, area, prompt, palette, mode);
@@ -339,6 +349,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     }
     if let Some(preview) = &model.plan_preview {
         draw_plan_preview(frame, area, preview, palette, mode);
+    }
+    if let Some(view) = &model.terminal {
+        draw_terminal(frame, area, view, palette, mode);
     }
 }
 
@@ -1526,6 +1539,154 @@ fn draw_file_preview(
     );
 }
 
+/// The generic read-only management overlay (`/plugins`, `/mcp`,
+/// `/config`, `/changes`).
+fn draw_info_panel(
+    frame: &mut Frame,
+    area: Rect,
+    panel: &InfoPanel,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" {} ", panel.title),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let max_scroll = panel.lines.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(panel.scroll).min(max_scroll);
+    let lines: Vec<Line> = panel
+        .lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .collect();
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "↑/↓ scroll · page up/down · esc close",
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
+}
+
+/// The masked credential prompt (`/key <ref>`).
+fn draw_secret_prompt(
+    frame: &mut Frame,
+    area: Rect,
+    prompt: &SecretPrompt,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let width = area.width.saturating_sub(4).clamp(24, 72);
+    let height = 7.min(area.height);
+    let overlay = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            " Credential ",
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let masked = "•".repeat(prompt.value.chars().count());
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("ref: {}", prompt.reference),
+            fg(palette.dim, mode),
+        )),
+        Line::from(Span::styled(masked, fg(palette.ok, mode))),
+        Line::from(Span::styled(
+            "enter store · esc cancel · value is masked",
+            fg(palette.dim, mode),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The terminal attach overlay (`/terminal <id>`).
+fn draw_terminal(
+    frame: &mut Frame,
+    area: Rect,
+    view: &TerminalView,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let title = if view.closed {
+        format!(" Terminal · {} · closed ", view.title)
+    } else if view.writable {
+        format!(" Terminal · {} · attached ", view.title)
+    } else {
+        format!(" Terminal · {} · read-only ", view.title)
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            title,
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let lines = view.lines();
+    let max_scroll = lines.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(view.scroll).min(max_scroll);
+    let visible: Vec<Line> = lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(|line| Line::from(Span::raw(line.clone())))
+        .collect();
+    frame.render_widget(Paragraph::new(visible), body);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "type to send · esc detach · ↑/↓ scroll · ctrl+c sends ^C",
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
+}
+
 /// The read-only child-session preview overlay.
 fn draw_subagent_preview(
     frame: &mut Frame,
@@ -2282,6 +2443,34 @@ mod notice_render_tests {
             !screen.contains("stream line 0"),
             "the oldest line is above the viewport: {screen:?}"
         );
+    }
+
+    #[test]
+    fn secret_prompt_masks_the_value() {
+        let mut model = Model::new("session-x", "/work");
+        model.secret_prompt = Some(crate::model::SecretPrompt {
+            reference: "DEEPSEEK_API_KEY".to_owned(),
+            value: "sk-secret".to_owned(),
+        });
+        let backend = ratatui::backend::TestBackend::new(60, 20);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("DEEPSEEK_API_KEY"), "{screen:?}");
+        assert!(screen.contains('•'), "{screen:?}");
+        assert!(!screen.contains("sk-secret"), "{screen:?}");
     }
 
     /// The same bottom-viewport rule applies to the reasoning prefix: a long

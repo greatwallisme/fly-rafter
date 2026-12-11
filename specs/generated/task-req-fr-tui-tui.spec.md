@@ -58,6 +58,9 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 只读文件面板（2026-12-11 P2 续片）：TUI descriptor inject 增 `fs`；`/files [<path>]` 经 `fs RESOLVE {path,cwd}` + `fs LIST_DIR {target}` 列目录（d/ 目录、f 文件）；`/files read <path>` 经 `fs READ_TEXT {target}` 打开只读文本 overlay（最多 2000 行，↑/↓/PageUp/PageDown/Home/End 滚动，Esc/q 关闭）。不提供写面、工作区管理或文件树 dock。
 
+- P2 管理面（2026-12-11 用户裁“先残余、再补 P2”）：descriptor inject 再增 `settings`、`pluginInventory`、`mcp-resources`、`credentials`、`terminals`、`workspaceChanges`。`/plugins` 只读 `pluginInventory LIST`(20)，info overlay 显示 `entryId · moduleName · enabled/disabled`；`/mcp` 只读 `mcp-resources LIST_SERVERS`(6) `{sessionId}`，显示当前会话 active server 名；`/config` 只读 `settings LIST_NAMESPACES`(1)，namespace 选择器 + info overlay（value/base/user/revision，服务端 secret redaction 原样）；`/key [<ref>|unset <ref>]` 经 `credentials DESCRIBE`(1)/`SET`(2)/`UNSET`(3)，masked prompt 的值不进 history/completion/transcript/notice；`/changes [<index>]` 折叠 durable `workspace/changes` 事件的 `seq` 后经 `workspaceChanges SUMMARY`(1)/`DIFF`(2) 查看最近 turn 的变更文件与 diff；`/terminal [list|new [<shell>]|close <id>|rename <id> <title>|<id>]` 经 `terminals` 浏览器面 LIST(4002)/SHELLS(4001)/CREATE(4003)/ATTACH_OPEN(4006)/ATTACH_POLL(4007)/RENAME(4008)/CLOSE(4009)，overlay 只轮询当前 attach 流，`Esc` detach，`Ctrl+C` 作为 `0x03` 发送给 shell。所有服务缺席/空表/拒绝点名 notice；列表有界；overlay 退化尺寸不 panic。设置写面、插件安装/启停、MCP 增删、桌面打开、多 tab/分栏/dock 均不实现。
+- 残余取消（2026-12-11）：`UiCore` 在 `turn/end`、`agent/error`、running→非 running、切会话、teardown 时向已 park 的 approval/question reply lane 回 `{"answer":"delegate"}` / `{"delegate":true}` 并清 modal/deferred；`ask_tx`/`key_tx`/`cmd_tx` 全部有界，满时 fail-closed（ask 回 delegate，key/command 丢弃并诊断），不再无界堆积。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -70,7 +73,16 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - crates/fr-session/**（interaction 事件词表：command/run、command/done、feedback/record 的读取面）
 - crates/fr-approval/**（审批 ask DTO 的 subject 字段解析与 answerer 端点透传；2026-11-09 用户裁 A）
 - crates/fr-schema/**（fr-tui rail：show-reasoning 键声明；2026-11-12 用户裁 方案 2）
-- scripts/**（tmux capture-pane 实机脚本；M2 验收 4）
+- crates/fr-changes/**（P2 `/changes`：webApi grant 改为可选探针，TUI 挂载 workspace-changes 行）
+- crates/fr-mcp-resources/**（P2 `/mcp`：新增只读 LIST_SERVERS 选择子）
+- crates/fr-plugin-inventory/**（P2 `/plugins` 的只读服务面；仅消费现有 LIST，无代码改动时仍允许边界）
+- crates/fr-settings/**（P2 `/config` 的只读服务面；仅消费现有 LIST_NAMESPACES）
+- doc/prd.md（18.2 P2 管理面与 19.2 条 58/88 登记）
+- doc/review/tui-web-parity.md（P2 状态与回执）
+- doc/review/entries.md（P2-1/P1-2 补记）
+- doc/catalog/config-catalog.md（tui bundle 行增量的生成物）
+- crates/fr/tests/**（TUI 真实装配 e2e 与 boot 事实测试）
+- scripts/**（tmux capture-pane 实机脚本；M2 验收 4 与 P2 探点）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -1178,6 +1190,126 @@ Scenario: 文件预览渲染与退化帧
   假设 file_preview 有文本
   当 渲染正常与 1x1 帧
   那么 标题/正文/提示可见且不 panic
+
+Scenario: turn 结束取消 pending 审批
+  Test: turn_end_cancels_pending_approval
+  假设 审批 reply lane 已 park
+  当 当前 turn 的 turn/end 到达
+  那么 审批 lane 收到 delegate、modal 清除
+
+Scenario: turn 结束取消 pending 提问
+  Test: turn_end_cancels_pending_question
+  假设 提问 reply lane 已 park
+  当 当前 turn 的 turn/end 到达
+  那么 提问 lane 收到 delegate、modal 清除
+
+Scenario: agent error 取消 pending 交互
+  Test: agent_error_cancels_pending_interactions
+  假设 审批/提问已 park
+  当 当前会话收到 agent/error
+  那么 两个 lane 都 fail-closed、deferred 清空
+
+Scenario: 切会话取消 pending 交互
+  Test: session_switch_cancels_pending_interactions
+  假设 审批/提问已 park
+  当 /clear 或 /resume 切换会话
+  那么 旧会话 lane 收到 delegate，新会话不受影响
+
+Scenario: ask lane 满时 fail-closed
+  Test: a_full_ask_lane_answers_the_fail_closed_delegate
+  假设 ask 通道容量已满
+  当 answerer 端点收到审批/提问
+  那么 立即回 delegate，不阻塞调用方线程
+
+Scenario: /plugins 列出 profile 行
+  Test: plugins_picker_lists_the_profile_rows
+  假设 pluginInventory LIST 返回两行
+  当 输入 /plugins
+  那么 info overlay 显示 entryId/moduleName/enabled，空表与拒绝出点名 notice
+
+Scenario: /mcp 列出当前会话 active server
+  Test: mcp_lists_active_servers_for_the_session
+  假设 mcp-resources LIST_SERVERS 返回两个 server
+  当 输入 /mcp
+  那么 overlay 显示两个名字；空表显示 no active servers；请求携当前 sessionId
+
+Scenario: /config 列出 namespace 且不泄密
+  Test: config_picker_renders_namespaces_without_secrets
+  假设 settings LIST_NAMESPACES 返回含 secret 槽的 namespace
+  当 输入 /config 并选择 namespace
+  那么 overlay 显示 value/base/user/revision，secret 值不出现
+
+Scenario: /key 掩码并写入 credential store
+  Test: key_prompt_masks_the_secret_and_writes_the_store
+  假设 credentials DESCRIBE/SET 可用
+  当 输入 /key DEEPSEEK_API_KEY 并键入秘密
+  那么 屏幕只显示掩码，SET 携 ref/value，提交后 buffer 清空
+
+Scenario: /key unset 删除引用
+  Test: key_unset_removes_the_reference
+  假设 credentials UNSET 可用
+  当 输入 /key unset DEEPSEEK_API_KEY
+  那么 发 UNSET，notice 点名 ref
+
+Scenario: /key 秘密不进历史
+  Test: key_never_records_the_secret
+  假设 masked prompt 已提交
+  当 检查 history/notice/transcript
+  那么 秘密字符串均不出现
+
+Scenario: /changes 打开最近 turn 摘要
+  Test: changes_summary_opens_the_latest_turn
+  假设 会话已折叠 workspace/changes 事件且 SUMMARY 有文件
+  当 输入 /changes
+  那么 overlay 显示 total/added/deleted 与文件行
+
+Scenario: /changes diff 查看选中文件
+  Test: changes_diff_opens_the_selected_file
+  假设 SUMMARY 列出两个文件
+  当 选择索引 1
+  那么 DIFF 携 seq/index=1，diff overlay 渲染该文件
+
+Scenario: /changes 无记录提示
+  Test: changes_without_a_marker_reports_no_changes
+  假设 会话没有 workspace/changes 事件
+  当 输入 /changes
+  那么 notice 显示 No workspace changes recorded
+
+Scenario: /terminal 列出 retained 会话
+  Test: terminal_picker_lists_retained_sessions
+  假设 terminals LIST 返回两个终端
+  当 输入 /terminal
+  那么 picker 显示 title/state/id，请求携 sessionId
+
+Scenario: /terminal new 发送 create 文档
+  Test: terminal_new_sends_the_create_document
+  假设 SHELLS/CREATE 可用
+  当 输入 /terminal new
+  那么 CREATE 携 sessionId/cwd/id/cols/rows/shellPath，成功后 attach
+
+Scenario: /terminal attach 折叠 snapshot
+  Test: terminal_attach_folds_the_snapshot
+  假设 ATTACH_OPEN 返回 snapshot screen
+  当 确认终端行
+  那么 TerminalView 保存 streamId 与 screen 行
+
+Scenario: /terminal poll 追加输出与状态
+  Test: terminal_poll_appends_output_and_updates_state
+  假设 attach 流已打开
+  当 轮询返回 output 与 state 帧
+  那么 输出追加、writable/state/closed 更新
+
+Scenario: /terminal 输入序列连续
+  Test: terminal_input_sequence_is_contiguous
+  假设 TerminalView 已 attach
+  当 发送两次输入
+  那么 deposit sequence 从 1 递增且无缺口
+
+Scenario: /terminal overlay 独占按键与 Esc detach
+  Test: terminal_overlay_owns_keys_and_esc_detaches
+  假设 TerminalView 打开
+  当 输入字符后按 Esc
+  那么 字符作为 write deposit 发送，Esc 关闭 overlay 且不泄漏到编辑器
 
 ## Questions
 

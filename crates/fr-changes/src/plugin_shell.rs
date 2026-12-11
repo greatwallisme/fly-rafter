@@ -10,11 +10,12 @@
 //! per field) → the event-type declaration (`workspace/changes`, the
 //! idempotent ensure arm) → the git resolution (an unavailable git is a
 //! logged downgrade, not a refusal — the dsh `resolveGit` null arm) →
-//! the D31 grants (`builtin-tools` and `webApi` reach the
-//! `workspaceChanges` capture/summary faces without static edges — the
-//! grant targets commit before this setup because both declare this
-//! crate's inject; the 22h/18d grant-timing judgment) → the recorder
-//! table.
+//! the D31 grants (`builtin-tools` reaches the `workspaceChanges`
+//! capture/summary faces without a static edge — its target declares
+//! this crate's inject and commits before setup; the 22h/18d grant-timing
+//! judgment) → the bounded `webApi` probe (the web bundle may mount it
+//! after this artifact and the TUI mounts none at all, so absence skips
+//! the grant instead of declining the setup) → the recorder table.
 //!
 //! Observation face: the descriptor listens `session/event` (the
 //! `turn/start`/`tool/result`/`turn/end` arms the record loop drives;
@@ -35,6 +36,7 @@ use dougong_abi::{
 use serde_json::{Value, json};
 
 use fr_wire::services::session_persistence;
+use fr_wire::services::web_api;
 use fr_wire::services::workspace_changes as changes_wire;
 
 use crate::recorder::{AppendChangesEvent, RecorderEnvironment, TurnRecorder};
@@ -46,26 +48,32 @@ pub const PLUGIN_NAME: &str = "fr-changes";
 pub const PROVIDED_SERVICES: &[&str] = &[changes_wire::SERVICE_NAME];
 
 /// Every service this artifact injects (descriptor static edges): the
-/// session-persistence faces.
+/// session-persistence faces and the `builtin-tools` D31 grant target.
 ///
-/// They serve the header reads, the live and cold appends, and the
-/// event-type declaration. The git subprocess and the file reads drive
-/// the `fr-shell` and `std::fs` carriers directly (the `fr-mcp-core`
-/// direct-rlib judgment); the capture and summary consumers reach this
-/// artifact through the D31 grants this setup issues, not through their
-/// descriptors.
+/// They serve the header reads, the live and cold appends, the event-type
+/// declaration, and the capture/summary consumers' grant timing. The git
+/// subprocess and the file reads drive the `fr-shell` and `std::fs`
+/// carriers directly (the `fr-mcp-core` direct-rlib judgment). `webApi`
+/// is deliberately absent: the TUI mounts no web API, and the web bundle
+/// may commit it after this artifact, so the setup probes rather than
+/// deserializes it.
 pub const INJECTED_SERVICES: &[&str] = &[
     session_persistence::SERVICE_NAME,
-    // The two D31 grant targets: the loader commits a statically injected
-    // dependency before it runs this setup, so the startup grants below
-    // resolve instead of racing a target that has not committed yet
+    // The D31 grant target: the loader commits a statically injected
+    // dependency before it runs this setup, so the startup grant below
+    // resolves instead of racing a target that has not committed yet
     // (`grant_impl` resolves through `ctx.get::<Invoker>`, which answers
     // `inactive_dependency` for a not-yet-active fiber — the 2026-11-27
-    // real-boot finding). Neither target declares a static edge back, so
-    // the descriptor stays acyclic.
+    // real-boot finding). The target declares no static edge back, so the
+    // descriptor stays acyclic.
     "builtin-tools",
-    "webApi",
 ];
+
+/// The `webApi` activation probe bounds: ten attempts 10 ms apart keep a
+/// missing face from stalling setup (the TUI has no web API).
+const WEB_API_PROBE_ATTEMPTS: usize = 10;
+/// The pause between two `webApi` activation probes.
+const WEB_API_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The descriptor listener ids.
 const EVENT_SESSION_EVENT: u32 = 1;
@@ -318,6 +326,29 @@ fn declare_events(link: &HostLink) -> Result<(), String> {
         &payload,
     )
     .map(|_| ())
+}
+
+/// Probes for an active `webApi` provider within the bounded window.
+///
+/// The web bundle may mount `webApi` after this artifact, and the TUI
+/// mounts none at all. A successful describe answers `true`; a window
+/// that never sees the face answers `false` so the caller skips the
+/// grant instead of declining the setup.
+fn web_api_is_active(link: &HostLink) -> bool {
+    for attempt in 0..WEB_API_PROBE_ATTEMPTS {
+        if link
+            .require(web_api::SERVICE_NAME, web_api::METHOD_DESCRIBE, b"{}")
+            .is_ok()
+        {
+            return true;
+        }
+        // No pause after the final refusal: the window is bounded by the
+        // attempt count, not one extra interval past it.
+        if attempt + 1 < WEB_API_PROBE_ATTEMPTS {
+            std::thread::sleep(WEB_API_PROBE_INTERVAL);
+        }
+    }
+    false
 }
 
 /// Serves one `'workspaceChanges'` call.
@@ -591,17 +622,28 @@ unsafe extern "C" fn setup(
         writeln_err("workspace-changes: git is unavailable; only file-tool edits are summarized");
     }
     // The D31 grants: the capture and summary consumers reach this
-    // artifact's faces without static edges. Both targets commit before
-    // this setup (each declares this crate's inject), so the grant
-    // timing holds (the 22h/18d judgment). A refused grant refuses the
-    // activation loudly — the plugin without its consumers is dead
-    // weight.
+    // artifact's faces without static edges. `builtin-tools` commits
+    // before this setup (it declares this crate's inject), so its grant
+    // is unconditional and a refusal declines the activation loudly —
+    // the plugin without its consumers is dead weight (the 22h/18d
+    // judgment).
     if link
         .grant("builtin-tools", changes_wire::SERVICE_NAME)
         .is_err()
-        || link.grant("webApi", changes_wire::SERVICE_NAME).is_err()
     {
-        writeln_err("{PLUGIN_NAME}: activation declined (D31 grants)");
+        writeln_err("{PLUGIN_NAME}: activation declined (builtin-tools grant)");
+        return std::ptr::null_mut();
+    }
+    // `webApi` is optional: the web bundle may mount it after this
+    // artifact and the TUI never mounts it. Probe the bounded window
+    // first; absence skips the grant, while a face that answered the
+    // probe must accept the grant or the setup declines fail-closed.
+    if web_api_is_active(&link)
+        && let Err(reason) = link.grant(web_api::SERVICE_NAME, changes_wire::SERVICE_NAME)
+    {
+        writeln_err(&format!(
+            "{PLUGIN_NAME}: activation declined (webApi grant refused: {reason})"
+        ));
         return std::ptr::null_mut();
     }
     let state = Box::new(ShellState {
@@ -751,3 +793,250 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     on_next,
     teardown,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{INJECTED_SERVICES, setup, teardown};
+    use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
+    use fr_wire::services::{session_persistence, web_api, workspace_changes};
+    use serde_json::{Value, json};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// The setup config: all five bounds at their dsh defaults.
+    const CONFIG: &[u8] = br#"{
+        "timeout-ms": 30000,
+        "output-max-bytes": 8388608,
+        "max-files": 500,
+        "max-file-bytes": 2097152,
+        "diff-timeout-ms": 100
+    }"#;
+
+    /// The fake host: answers the activation-time event declaration,
+    /// scripts when `webApi` starts answering the probe, and records
+    /// every grant. The probe count and the grant refusal are atomic so
+    /// the host matches the vtable's concurrent-call contract.
+    struct TestHost {
+        /// The probe count at which `webApi` starts answering;
+        /// `usize::MAX` keeps it absent for the whole window.
+        web_api_active_after: usize,
+        /// Every `webApi` describe probe, in order.
+        probes: AtomicUsize,
+        /// Refuses the `webApi` grant even after a successful probe.
+        refuse_web_api_grant: AtomicBool,
+        /// Every grant the shell issued, in call order.
+        grants: Mutex<Vec<(String, String)>>,
+    }
+
+    impl TestHost {
+        fn new(web_api_active_after: usize) -> Arc<Self> {
+            Arc::new(Self {
+                web_api_active_after,
+                probes: AtomicUsize::new(0),
+                refuse_web_api_grant: AtomicBool::new(false),
+                grants: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn probe_count(&self) -> usize {
+            self.probes.load(Ordering::Acquire)
+        }
+
+        fn grants(&self) -> Vec<(String, String)> {
+            self.grants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        fn granted(&self, target: &str) -> bool {
+            self.grants().iter().any(|(granted_target, service)| {
+                granted_target == target && service == workspace_changes::SERVICE_NAME
+            })
+        }
+    }
+
+    /// Writes one JSON reply through the vtable buffer protocol.
+    unsafe fn reply(value: &Value, out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+        let bytes = serde_json::to_vec(value).unwrap_or_default();
+        // SAFETY: the host buffer contract provides `cap` writable bytes
+        // at `out` and a writable `len` slot.
+        if unsafe { write_out(&bytes, out, cap, len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        }
+    }
+
+    /// The `require` vtable entry: the event declaration succeeds, the
+    /// `webApi` describe probe follows the script, everything else
+    /// fails closed.
+    unsafe extern "C" fn host_require(
+        host: *mut c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the harness installs a live `TestHost` at `host`.
+        let state = unsafe { &*host.cast::<TestHost>() };
+        // SAFETY: the vtable contract keeps the service name readable for
+        // its declared length.
+        let service =
+            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)) };
+        match (service.as_ref(), method) {
+            (
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
+            ) => {
+                // SAFETY: buffer protocol.
+                unsafe { reply(&json!({ "declared": 1 }), out_buf, cap, out_len) }
+            }
+            (web_api::SERVICE_NAME, web_api::METHOD_DESCRIBE) => {
+                let probe = state.probes.fetch_add(1, Ordering::AcqRel) + 1;
+                if probe >= state.web_api_active_after {
+                    // SAFETY: buffer protocol.
+                    unsafe {
+                        reply(
+                            &json!({ "plugin": "fr-web-api", "service": "webApi" }),
+                            out_buf,
+                            cap,
+                            out_len,
+                        )
+                    }
+                } else {
+                    // SAFETY: buffer protocol.
+                    let _ = unsafe {
+                        write_out(
+                            br#"{"error":"webApi is not active yet"}"#,
+                            out_buf,
+                            cap,
+                            out_len,
+                        )
+                    };
+                    STATUS_FAILED
+                }
+            }
+            _ => STATUS_FAILED,
+        }
+    }
+
+    /// The `grant` vtable entry: records every grant and scripts the
+    /// post-probe `webApi` refusal.
+    unsafe extern "C" fn host_grant(
+        host: *mut c_void,
+        target: *const u8,
+        target_len: usize,
+        granted: *const u8,
+        granted_len: usize,
+    ) -> i32 {
+        // SAFETY: the harness installs a live `TestHost` at `host`.
+        let state = unsafe { &*host.cast::<TestHost>() };
+        // SAFETY: the name buffers are readable for their declared lengths.
+        let target =
+            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(target, target_len)) };
+        // SAFETY: same contract as `target`.
+        let granted =
+            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(granted, granted_len)) };
+        state
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((target.clone().into_owned(), granted.into_owned()));
+        if target == web_api::SERVICE_NAME && state.refuse_web_api_grant.load(Ordering::Acquire) {
+            return STATUS_FAILED;
+        }
+        STATUS_OK
+    }
+
+    /// Runs the real `setup` entry against the fake host.
+    fn run_setup(host: &Arc<TestHost>) -> *mut c_void {
+        let exports = HostExports {
+            host_handle: Arc::as_ptr(host).cast_mut().cast::<c_void>(),
+            require: host_require,
+            grant: host_grant,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        // SAFETY: the vtable and config outlive the synchronous setup call.
+        unsafe { setup(&raw const exports, CONFIG.as_ptr(), CONFIG.len()) }
+    }
+
+    /// Tears down one setup product.
+    fn run_teardown(handle: *mut c_void) {
+        // SAFETY: `handle` is the matching `run_setup` product, consumed
+        // exactly once here.
+        unsafe { teardown(handle) };
+    }
+
+    #[test]
+    fn changes_setup_grants_an_active_web_api() {
+        let host = TestHost::new(3);
+        let handle = run_setup(&host);
+        assert!(
+            !handle.is_null(),
+            "an active webApi keeps the activation alive"
+        );
+        run_teardown(handle);
+        assert!(
+            host.probe_count() >= 3,
+            "the probe retries until webApi answers: {}",
+            host.probe_count()
+        );
+        assert!(
+            host.granted("builtin-tools"),
+            "the builtin-tools grant is unconditional: {:?}",
+            host.grants()
+        );
+        assert!(
+            host.granted(web_api::SERVICE_NAME),
+            "an active webApi receives the D31 grant: {:?}",
+            host.grants()
+        );
+    }
+
+    #[test]
+    fn changes_setup_tolerates_an_absent_web_api() {
+        let host = TestHost::new(usize::MAX);
+        let handle = run_setup(&host);
+        assert!(
+            !handle.is_null(),
+            "an absent webApi is a skip, not an activation refusal"
+        );
+        run_teardown(handle);
+        assert_eq!(
+            host.probe_count(),
+            10,
+            "the absent probe stops at the bounded attempt count"
+        );
+        assert!(
+            host.granted("builtin-tools"),
+            "the builtin-tools grant still lands: {:?}",
+            host.grants()
+        );
+        assert!(
+            !host.granted(web_api::SERVICE_NAME),
+            "an absent webApi is never granted: {:?}",
+            host.grants()
+        );
+        assert!(
+            !INJECTED_SERVICES.contains(&web_api::SERVICE_NAME),
+            "webApi must not be a static inject edge (the TUI mounts none)"
+        );
+    }
+
+    #[test]
+    fn changes_setup_declines_when_the_active_web_api_refuses_the_grant() {
+        let host = TestHost::new(1);
+        host.refuse_web_api_grant.store(true, Ordering::Release);
+        let handle = run_setup(&host);
+        assert!(
+            handle.is_null(),
+            "a refused grant after a successful probe declines the setup"
+        );
+    }
+}

@@ -26,9 +26,11 @@ M5 Web 入口的第五片（附录 v3 §8.2/§8.3/§12 W1-d）：把 `/api` 的�
 ### Allowed Changes
 - crates/fr-web-api/**
 - crates/fr-web/**
+- crates/fr-changes/**（P2 TUI `/changes`：webApi grant 改为可选探针，web bundle 行序仍保证 grant）
 - crates/fr-wire/**
 - crates/fr-schema/**
 - crates/fr/**
+- doc/prd.md
 - Cargo.toml
 - Cargo.lock
 - doc/catalog/config-catalog.md

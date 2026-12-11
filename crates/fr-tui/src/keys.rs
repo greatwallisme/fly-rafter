@@ -1,9 +1,9 @@
 // Rust guideline compliant 2026-11-09
-//! The single key router (PRD 18.2 key table): modal precedence first
-//! (question, then approval), then the global keys, then readline-style
-//! editing and prompt history.
+//! The single key router (PRD 18.2 key table).
 //!
-//! The router mutates the model's local state and returns the actions that
+//! Modal precedence first (question, approval, masked credential prompt,
+//! picker, info panel, terminal), then the global keys, then readline-style
+//! editing and prompt history. The router mutates the model's local state and returns the actions that
 //! need I/O (submit, command, interrupt, exit, answers, preset cycle).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -76,6 +76,15 @@ pub enum KeyAction {
     /// Preview the open picker's selected session (Ctrl+V; the host
     /// opens the read-only preview overlay and leaves the picker open).
     PickerPreview(PickerChoice),
+    /// Submit the masked credential prompt (`/key <ref>`).
+    SecretSubmit {
+        /// The credential reference.
+        reference: String,
+        /// The secret value (the host clears it after the service call).
+        value: String,
+    },
+    /// Send bytes to the open terminal attach stream.
+    TerminalSend(String),
 }
 
 /// Routes one key press.
@@ -96,8 +105,17 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if model.approval.is_some() {
         return handle_approval_key(model, key);
     }
+    if model.secret_prompt.is_some() {
+        return handle_secret_prompt_key(model, key);
+    }
     if model.picker.is_some() {
         return handle_picker_key(model, key);
+    }
+    if model.info_panel.is_some() {
+        return handle_info_panel_key(model, key);
+    }
+    if model.terminal.is_some() {
+        return handle_terminal_key(model, key);
     }
     if model.file_preview.is_some() {
         return handle_file_preview_key(model, key);
@@ -268,7 +286,16 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
 
 /// Inserts one plain-text paste chunk.
 pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) {
-    if model.question.is_some() || model.approval.is_some() || model.picker.is_some() {
+    if let Some(prompt) = model.secret_prompt.as_mut() {
+        prompt.value.push_str(text);
+        return;
+    }
+    if model.question.is_some()
+        || model.approval.is_some()
+        || model.picker.is_some()
+        || model.info_panel.is_some()
+        || model.terminal.is_some()
+    {
         return;
     }
     model.input.insert_str(model.caret, text);
@@ -471,6 +498,114 @@ fn handle_job_output_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     let next = i32::from(preview.scroll).saturating_add(delta).max(0);
     preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
     KeyAction::None
+}
+
+/// Routes one key inside the generic read-only management overlay.
+fn handle_info_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let Some(panel) = model.info_panel.as_mut() else {
+        return KeyAction::None;
+    };
+    let delta: i32 = match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            model.info_panel = None;
+            return KeyAction::None;
+        }
+        KeyCode::Up => -1,
+        KeyCode::Down => 1,
+        KeyCode::PageUp => -10,
+        KeyCode::PageDown => 10,
+        KeyCode::Home => -i32::from(u16::MAX),
+        KeyCode::End => i32::from(u16::MAX),
+        _ => return KeyAction::None,
+    };
+    let next = i32::from(panel.scroll).saturating_add(delta).max(0);
+    panel.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    KeyAction::None
+}
+
+/// Routes one key inside the masked credential prompt.
+fn handle_secret_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if key.code == KeyCode::Esc {
+        model.secret_prompt = None;
+        return KeyAction::None;
+    }
+    if key.code == KeyCode::Enter {
+        let Some(prompt) = model.secret_prompt.take() else {
+            return KeyAction::None;
+        };
+        return KeyAction::SecretSubmit {
+            reference: prompt.reference,
+            value: prompt.value,
+        };
+    }
+    let Some(prompt) = model.secret_prompt.as_mut() else {
+        return KeyAction::None;
+    };
+    match key.code {
+        KeyCode::Backspace => {
+            prompt.value.pop();
+            KeyAction::None
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            prompt.value.clear();
+            KeyAction::None
+        }
+        KeyCode::Char(character)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            prompt.value.push(character);
+            KeyAction::None
+        }
+        _ => KeyAction::None,
+    }
+}
+
+/// Routes one key inside the terminal attach overlay. The terminal owns
+/// printable/Ctrl bytes; `Esc` is the only detach key.
+fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if key.code == KeyCode::Esc {
+        model.terminal = None;
+        return KeyAction::None;
+    }
+    let Some(view) = model.terminal.as_mut() else {
+        return KeyAction::None;
+    };
+    match key.code {
+        KeyCode::Up => {
+            view.scroll = view.scroll.saturating_sub(1);
+            KeyAction::None
+        }
+        KeyCode::Down => {
+            view.scroll = view.scroll.saturating_add(1);
+            KeyAction::None
+        }
+        KeyCode::PageUp => {
+            view.scroll = view.scroll.saturating_sub(10);
+            KeyAction::None
+        }
+        KeyCode::PageDown => {
+            view.scroll = view.scroll.saturating_add(10);
+            KeyAction::None
+        }
+        _ if !view.writable => KeyAction::None,
+        KeyCode::Enter => KeyAction::TerminalSend("\r".to_owned()),
+        KeyCode::Backspace => KeyAction::TerminalSend("\u{7f}".to_owned()),
+        KeyCode::Tab => KeyAction::TerminalSend("\t".to_owned()),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyAction::TerminalSend("\u{3}".to_owned())
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyAction::TerminalSend("\u{4}".to_owned())
+        }
+        KeyCode::Char(character)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            KeyAction::TerminalSend(character.to_string())
+        }
+        _ => KeyAction::None,
+    }
 }
 
 /// Routes one key inside the Ctrl+R subagent catalog (docked, not modal:

@@ -27,6 +27,8 @@ pub const METHOD_REQUEST: u32 = face::METHOD_REQUEST;
 pub const METHOD_SECTION_TEXT: u32 = face::METHOD_SECTION_TEXT;
 /// The three tools' render endpoint selector.
 pub const METHOD_RENDER: u32 = face::METHOD_RENDER;
+/// The read-only visible-server-list selector.
+pub const METHOD_LIST_SERVERS: u32 = face::METHOD_LIST_SERVERS;
 
 /// The waterfall bus event carrying one resource request (re-exported).
 pub const EVENT_RESOURCES_REQUEST: &str = face::EVENT_RESOURCES_REQUEST;

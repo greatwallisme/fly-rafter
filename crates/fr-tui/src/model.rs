@@ -132,6 +132,36 @@ pub struct PlanPreview {
     pub scroll: u16,
 }
 
+/// One read-only management overlay (`/plugins`, `/mcp`, `/config`,
+/// `/changes`; the P2 surfaces share one renderer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoPanel {
+    /// The overlay heading.
+    pub title: String,
+    /// Pre-rendered display lines (the host owns every word).
+    pub lines: Vec<String>,
+    /// The vertical scroll offset (rows; the renderer clamps it).
+    pub scroll: u16,
+}
+
+/// One masked credential prompt (`/key <ref>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretPrompt {
+    /// The credential reference the value is stored under.
+    pub reference: String,
+    /// The masked input buffer (never rendered in clear, never in history).
+    pub value: String,
+}
+
+/// The latest durable `workspace/changes` marker (`/changes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeMarker {
+    /// The durable event sequence the summary reads by.
+    pub seq: u64,
+    /// The turn the changes belong to.
+    pub turn: u64,
+}
+
 /// One timeline block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -709,6 +739,15 @@ pub struct Model {
     pub picker: Option<Picker>,
     /// The open read-only plan preview overlay, when any.
     pub plan_preview: Option<PlanPreview>,
+    /// The open read-only management overlay (`/plugins`, `/mcp`,
+    /// `/config`, `/changes`).
+    pub info_panel: Option<InfoPanel>,
+    /// The open masked credential prompt (`/key <ref>`).
+    pub secret_prompt: Option<SecretPrompt>,
+    /// The open terminal attach overlay (`/terminal`).
+    pub terminal: Option<crate::terminal_view::TerminalView>,
+    /// The latest durable workspace-changes marker.
+    pub changes: Option<ChangeMarker>,
 }
 
 impl Model {
@@ -778,6 +817,10 @@ impl Model {
             question: None,
             picker: None,
             plan_preview: None,
+            info_panel: None,
+            secret_prompt: None,
+            terminal: None,
+            changes: None,
         }
     }
 
@@ -829,9 +872,14 @@ impl Model {
         self.plan_active = false;
         self.goal_phase = None;
         self.plan_preview = None;
+        self.changes = None;
     }
 
     /// Folds one session event.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fold is one match over the session-event vocabulary"
+    )]
     pub fn apply_event(&mut self, event: &SessionEvent) {
         // Replacement-surface events mutate only the model-visible surface,
         // never the human transcript (the dsh isReplacementSurfaceEvent
@@ -840,6 +888,18 @@ impl Model {
         // metadata event, which carries no surface op.
         if matches!(event.surface_op, Some(SurfaceOp::Replace(_))) {
             return;
+        }
+        if let SessionEventData::Unknown(unknown) = &event.data
+            && unknown.type_name == "workspace/changes"
+        {
+            self.changes = Some(ChangeMarker {
+                seq: event.seq.get(),
+                turn: unknown
+                    .data
+                    .get("turn")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            });
         }
         match &event.data {
             SessionEventData::TurnStart(data) => {

@@ -22,8 +22,8 @@ use std::io::Write as _;
 use crate::core::ResourceHub;
 use crate::outbound::{self, Outbound};
 use crate::wire::{
-    METHOD_DESCRIBE, METHOD_REGISTER, METHOD_RENDER, METHOD_REQUEST, METHOD_SECTION_TEXT,
-    METHOD_TOOL_ROUTE_BASE, METHOD_UNREGISTER, PLUGIN_NAME, SERVICE_NAME,
+    METHOD_DESCRIBE, METHOD_LIST_SERVERS, METHOD_REGISTER, METHOD_RENDER, METHOD_REQUEST,
+    METHOD_SECTION_TEXT, METHOD_TOOL_ROUTE_BASE, METHOD_UNREGISTER, PLUGIN_NAME, SERVICE_NAME,
 };
 
 /// The descriptor the loader consumes: one provided service, two
@@ -101,6 +101,14 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
                     .hub
                     .section_text_scoped(crate::core::GLOBAL_REALM, session),
             )
+        }
+        METHOD_LIST_SERVERS => {
+            let session = request.get("sessionId").and_then(Value::as_str);
+            json!({
+                "servers": state
+                    .hub
+                    .servers_of_scoped(crate::core::GLOBAL_REALM, session),
+            })
         }
         method if method >= METHOD_TOOL_ROUTE_BASE => state.hub.route_tool(method, &request),
         other => {
@@ -332,10 +340,14 @@ pub const fn descriptor_bytes() -> &'static [u8] {
 #[cfg(test)]
 mod tests {
     use super::{ShellState, descriptor_bytes, serve};
-    use crate::core::ResourceHub;
+    use crate::core::{GLOBAL_REALM, HubSeams, ResourceHub};
     use crate::outbound::Outbound;
-    use crate::wire::{METHOD_DESCRIBE, METHOD_TOOL_ROUTE_BASE, METHOD_UNREGISTER, PLUGIN_NAME};
+    use crate::wire::{
+        METHOD_DESCRIBE, METHOD_LIST_SERVERS, METHOD_TOOL_ROUTE_BASE, METHOD_UNREGISTER,
+        PLUGIN_NAME,
+    };
     use serde_json::{Value, json};
+    use std::sync::Arc;
 
     /// A shell over the inert vtable (no live seams: the hub's tool
     /// registration and routing legs are never exercised here).
@@ -344,6 +356,38 @@ mod tests {
         ShellState {
             hub: ResourceHub::over(outbound),
             outbound,
+            section_registered: false,
+        }
+    }
+
+    /// The list-servers seam set: tool registration succeeds (the first
+    /// announcement attaches the shared tools), while both routing legs
+    /// fail closed because listing never routes.
+    struct ListSeams;
+
+    impl HubSeams for ListSeams {
+        fn register_tool(&self, _registration: &Value) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn unregister_tool(&self, _name: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn route_resources_request(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+            Err("list-servers does not route resources".to_owned())
+        }
+
+        fn route_tool_call(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+            Err("list-servers does not route tools".to_owned())
+        }
+    }
+
+    /// A shell over the list-servers seams.
+    fn state_over(seams: Arc<ListSeams>) -> ShellState {
+        ShellState {
+            hub: ResourceHub::new(seams),
+            outbound: Outbound::new(fr_wire::vtable::inert_host_exports()),
             section_registered: false,
         }
     }
@@ -377,6 +421,45 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&reply).expect("the reply is JSON");
         assert_eq!(parsed["service"], json!("mcp-resources"));
         assert_eq!(parsed["abiVersion"], json!(dougong_abi::ABI_VERSION));
+    }
+
+    #[test]
+    fn list_servers_answers_the_sorted_visible_scope() {
+        let state = state_over(Arc::new(ListSeams));
+        for (session, server) in [
+            (None, "global-z"),
+            (Some("s1"), "session-m"),
+            (None, "shared"),
+            (Some("s1"), "shared"),
+            (None, "global-a"),
+            (Some("s2"), "foreign"),
+        ] {
+            state
+                .hub
+                .register_scoped(GLOBAL_REALM, session, server)
+                .unwrap_or_else(|error| panic!("register {server}: {error}"));
+        }
+        let answer = |payload: &[u8]| -> Value {
+            let reply = serve(&state, METHOD_LIST_SERVERS, payload)
+                .unwrap_or_else(|error| panic!("list-servers answers: {error}"));
+            serde_json::from_slice(&reply).unwrap_or_else(|error| panic!("reply is JSON: {error}"))
+        };
+        assert_eq!(
+            answer(b"{}"),
+            json!({ "servers": ["global-a", "global-z", "shared"] }),
+            "the session-less answer carries the global scope only"
+        );
+        assert_eq!(
+            answer(br#"{"sessionId":"s1"}"#),
+            json!({ "servers": ["global-a", "global-z", "session-m", "shared"] }),
+            "the session answer unions the global and own scopes, sorted"
+        );
+        assert_eq!(
+            answer(br#"{"sessionId":"s2"}"#),
+            json!({ "servers": ["foreign", "global-a", "global-z", "shared"] }),
+            "another session's names stay invisible"
+        );
+        state.hub.shutdown();
     }
 
     #[test]

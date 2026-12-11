@@ -93,6 +93,18 @@ pub enum LocalEffect {
     Jobs(Vec<String>),
     /// List a directory or preview a text file (`/files ...`).
     Files(Vec<String>),
+    /// List the current profile's plugin rows (`/plugins`).
+    Plugins,
+    /// List the active MCP servers (`/mcp`).
+    Mcp,
+    /// Inspect a settings namespace (`/config [<ns>]`).
+    Config(Vec<String>),
+    /// Inspect or write a credential reference (`/key ...`).
+    Key(Vec<String>),
+    /// Inspect this session's latest workspace changes (`/changes ...`).
+    Changes(Vec<String>),
+    /// Inspect or control the current session's terminal (`/terminal ...`).
+    Terminal(Vec<String>),
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -264,7 +276,7 @@ pub fn run_local_with_presets(
     };
     match word {
         "/clear" | "/new" | "/export" | "/exit" | "/status" | "/pin" | "/unpin" | "/archive"
-        | "/unarchive" => {
+        | "/unarchive" | "/plugins" | "/mcp" => {
             // These take no arguments, so the argument check must not consume
             // a token the `/details` arm still has to read.
             if let Some(token) = tokens.next() {
@@ -281,6 +293,8 @@ pub fn run_local_with_presets(
                 "/unpin" => DetailsOutcome::Effect(LocalEffect::Pin(false)),
                 "/archive" => DetailsOutcome::Effect(LocalEffect::Archive(true)),
                 "/unarchive" => DetailsOutcome::Effect(LocalEffect::Archive(false)),
+                "/plugins" => DetailsOutcome::Effect(LocalEffect::Plugins),
+                "/mcp" => DetailsOutcome::Effect(LocalEffect::Mcp),
                 _ => DetailsOutcome::Effect(LocalEffect::Exit(0)),
             };
         }
@@ -387,6 +401,24 @@ pub fn run_local_with_presets(
                 return DetailsOutcome::Effect(LocalEffect::Attach(String::new()));
             }
             return DetailsOutcome::Effect(LocalEffect::Attach(path));
+        }
+        "/config" => {
+            return DetailsOutcome::Effect(LocalEffect::Config(
+                tokens.map(str::to_owned).collect(),
+            ));
+        }
+        "/key" => {
+            return DetailsOutcome::Effect(LocalEffect::Key(tokens.map(str::to_owned).collect()));
+        }
+        "/changes" => {
+            return DetailsOutcome::Effect(LocalEffect::Changes(
+                tokens.map(str::to_owned).collect(),
+            ));
+        }
+        "/terminal" => {
+            return DetailsOutcome::Effect(LocalEffect::Terminal(
+                tokens.map(str::to_owned).collect(),
+            ));
         }
         "/details" => {}
         "/preset" => {
@@ -770,6 +802,12 @@ mod tests {
                 "/queue drop 2",
                 LocalEffect::Queue(vec!["drop".to_owned(), "2".to_owned()]),
             ),
+            ("/plugins", LocalEffect::Plugins),
+            ("/mcp", LocalEffect::Mcp),
+            ("/config", LocalEffect::Config(Vec::new())),
+            ("/key", LocalEffect::Key(Vec::new())),
+            ("/changes", LocalEffect::Changes(Vec::new())),
+            ("/terminal", LocalEffect::Terminal(Vec::new())),
         ] {
             let mut forwarded = 0;
             let (disposition, effect) = settle_command_line(&mut model, line, |_| forwarded += 1);

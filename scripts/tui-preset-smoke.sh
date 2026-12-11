@@ -104,10 +104,12 @@ tmux send-keys -t "$SESSION" "/preset"
 sleep 0.3
 tmux send-keys -t "$SESSION" Enter
 wait_for "Agent presets"
-expect_visible "standard"
-expect_visible "minimal"
-expect_visible "cordis"
-expect_visible "Select one with /preset <id>"
+expect_visible "Standard mode"
+expect_visible "Minimal mode"
+expect_visible "Creator mode"
+expect_visible "type to filter"
+tmux send-keys -t "$SESSION" Escape
+sleep 0.2
 
 # 3. `/preset minimal` selects through the registry write chain.
 wait_for "idle"

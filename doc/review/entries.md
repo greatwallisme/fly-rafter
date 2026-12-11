@@ -66,6 +66,7 @@ AssistantStreamFrame::Chunk { chunk, .. } => {
 > `recv_timeout` 切片 + 600s 总预算兜底（`ShellState::interaction_wait_budget` 可注入，测试用短预算验证）。
 > 偏离与残余登记 PRD 19.2 条 58（固定上限截断长思考；wire 无取消载体，与 M10 P1-2 同根因待统一切片）。
 > 钉测三条（stopped-ui ×2、elapsed-budget ×1），变异校验：回退裸 recv 三测全挂（EXIT=124）。
+> **2026-12-11 P2 补足片**：TUI 在 `turn/end`、`agent/error`、running→非 running、切会话、teardown 时直接向已 park 的 reply lane 回 fail-closed delegate；600s 预算只留作“UI 存活但无事件”的最后兜底。`ask_tx`/`key_tx`/`cmd_tx` 同时改为有界。
 
 ```rust
 let (tx, rx) = std::sync::mpsc::channel();
@@ -93,6 +94,7 @@ Ok(rx.recv().map_or_else(
 ## P2 六条
 
 1. **TUI 的五个无界通道**（`plugin_shell.rs:276-278` 的 `bus_tx`/`ask_tx`，`:997` 的 `key_tx`，`:1574` 的 `cmd_tx`，以及 `:236` 的 `reply` 用的是有界 `std::sync::mpsc::channel`）。其中 `bus_tx` 是 bus 事件的唯一入口：`on_event` 只做 `bus_tx.send(event)` 并把返回值 `let _ =` 丢弃（`:713-716`）。若 UI 线程落后（例如渲染慢），bus 事件在无界队列里无限堆积——而 `agent/assistant-stream` 是高频率事件。`key_tx` 同样无界（poller 每 100 ms 最多一次，风险低）；`cmd_tx` 由命令执行回包驱动。建议至少给 `bus_tx` 加上界（丢弃最旧或合并 frames），因为它是唯一可能被高频流事件打满的通道。
+   **2026-12-11 P2 补足片**：`bus` 早为 `BoundedQueue(256)`；本片把 `ask_tx`（8）、`key_tx`（256）、`cmd_tx`（64）全部改为 bounded，满时 ask 回 fail-closed delegate、key/command 丢弃并诊断。
 2. **ACP 的 `session/prompt` 在取消后仍会等 `cancellationDone`**（`session.rs:790-830` 的 `settle_cancelled`）：`inflight.message_queued` 为真时，它会进入一个 `loop { if !snapshot.running || snapshot.closed { break } seen = wait_advance(seen, &|| false) }`——**这里的 cancelled 谓词是 `&|| false`**，即该内层循环**不响应后续取消**，只等 running 翻 false 或 closed。这与 dsh 的 `cancellationDone`（等被取消的活动到 idle）语义一致，但 `fr-acp` 的 `close_once` 也走同一个 `wait` 且传 `&|| false`（`:881-889`），所以一次 agent 永不进入 idle 的情形会让 `session/close` 永久挂着（且 `close` 的单飞闸会让后续 close 一起 park）。dsh 侧同样无超时，故**忠实移植**；但结合 M04 的「`detach` 零调用者」，这条路径没有后备释放。记录为「与 dsh 同形但无后备」。
 3. **ACP 无创建去重，SDK 有**：`fr-acp/src/server.rs:375-460` 的 `new_session` 直接把 `agent::METHOD_CREATE` 发出去，靠 `state.activating` 集合（`list_sessions` 里读、`new_session` 里写）防重入，但两个并发的 `session/new` 携带**同一** `session_id` 时，第二个会等第一个？——不会：`activating` 只被 `list_sessions` 用来过滤，`new_session` 没有「同 id 已被 activating」的检查。`fr-sdk` 的 `CreationSlot` 则正确地让 racer park 在同一个 outcome 上（`server.rs:602-632`）。ACP 的 `session/new` 通常由不同客户端生成不同 id，所以风险低；但 ACP 协议允许客户端指定 id（`NewSessionParams` 无 id 字段则由服务端分配），实际不可达。记为**结构性不对称**而非缺陷。
 4. **TUI 的 `render/markdown.rs`（1448 行）与 `render/diff.rs`（302 行）带 shadow-tui 出处头**（`CLAUDE.md` 的「`src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）」）。本轮未逐行读这两块（属渲染保真度而非协议/状态机），只抽读了 `markdown.rs` 的表格与代码块边界处理。若需要渲染层级别的对照，应单独立项对位 shadow-tui 而非 dsh。

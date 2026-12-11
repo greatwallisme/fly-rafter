@@ -47,6 +47,14 @@ pub enum PickerKind {
     /// Browse the workspace and attach the chosen file's `@` mention (the
     /// `/attach` picker).
     Attach,
+    /// Choose a settings namespace (`/config`).
+    Config,
+    /// Choose one changed file from the latest turn (`/changes`).
+    Changes,
+    /// Choose a retained terminal (`/terminal`).
+    Terminal,
+    /// Choose the shell for a new terminal (`/terminal new`).
+    Shell,
 }
 
 impl PickerKind {
@@ -60,13 +68,18 @@ impl PickerKind {
             }
             Self::Fork => "type to filter · ↑/↓ select · enter fork · esc cancel",
             Self::Files => "type to filter · ↑/↓ select · enter open · esc cancel",
-            Self::Attach => "type to filter · ↑/↓ select · enter attach · esc cancel",
+            Self::Attach | Self::Terminal => {
+                "type to filter · ↑/↓ select · enter attach · esc cancel"
+            }
             Self::Effort => "↑/↓ select · enter apply · esc cancel",
             Self::ScheduleDelete => "type to filter · ↑/↓ select · enter delete · esc cancel",
             Self::ScheduleHistory => "type to filter · ↑/↓ select · enter show · esc cancel",
             Self::QueueDrop => "type to filter · ↑/↓ select · enter drop · esc cancel",
             Self::QueueSteer => "type to filter · ↑/↓ select · enter steer · esc cancel",
             Self::QueueEdit => "type to filter · ↑/↓ select · enter edit · esc cancel",
+            Self::Config => "type to filter · ↑/↓ select · enter inspect · esc cancel",
+            Self::Changes => "type to filter · ↑/↓ select · enter diff · esc cancel",
+            Self::Shell => "type to filter · ↑/↓ select · enter create · esc cancel",
         }
     }
 }

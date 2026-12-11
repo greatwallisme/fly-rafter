@@ -22,9 +22,11 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 use serde_json::{Value, json};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::bus::{BoundedQueue, Pop};
+use fr_wire::event::SessionEventData;
 
 use crate::complete::{
     CompletionItem, MAX_FILE_CANDIDATES, fuzzy_score, is_excluded_directory, rank_files,
@@ -34,8 +36,8 @@ use crate::details::{LocalEffect, ModelChoice, settle_command_line_with_presets}
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
-    ApprovalDialog, Block, CompletionKind, CompletionQuery, Level, Model, QuestionDialog,
-    QuestionOptionView, QuestionView,
+    ApprovalDialog, Block, CompletionKind, CompletionQuery, InfoPanel, Level, Model,
+    QuestionDialog, QuestionOptionView, QuestionView, SecretPrompt,
 };
 use crate::picker::{Picker, PickerKind, PickerRow};
 use crate::theme::Palette;
@@ -98,7 +100,9 @@ const DESCRIPTOR: &[u8] = concat!(
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
      \"session-title\",\"llm\",\"skills\",\"agent-default-model\",\"agentPresets\",\
-     \"schedule\",\"workspace\",\"session-projection-cache\",\"token-meter\",\"jobs\",\"fs\"],\
+     \"schedule\",\"workspace\",\"session-projection-cache\",\"token-meter\",\"jobs\",\"fs\",\
+     \"settings\",\"pluginInventory\",\"mcp-resources\",\"credentials\",\"terminals\",\
+     \"workspaceChanges\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
@@ -304,8 +308,8 @@ pub struct ShellState {
     /// (`show-reasoning`, default true; read once by `adopt`).
     show_reasoning: Mutex<bool>,
     bus: Arc<BoundedQueue<BusEvent>>,
-    ask_tx: UnboundedSender<Ask>,
-    ask_rx: Mutex<Option<UnboundedReceiver<Ask>>>,
+    ask_tx: Sender<Ask>,
+    ask_rx: Mutex<Option<Receiver<Ask>>>,
     stop: Arc<AtomicBool>,
     ui: Mutex<Option<std::thread::JoinHandle<()>>>,
     answerer_tokens: Mutex<Vec<(String, u64)>>,
@@ -322,7 +326,7 @@ impl std::fmt::Debug for ShellState {
 
 impl ShellState {
     fn new(link: HostLink) -> Self {
-        let (ask_tx, ask_rx) = unbounded_channel();
+        let (ask_tx, ask_rx) = channel(ASK_CAPACITY);
         Self {
             link,
             facts: Mutex::new(None),
@@ -409,6 +413,15 @@ fn writeln_stderr(message: &str) -> std::io::Result<()> {
 /// The bus queue's bound: enough to ride out a slow frame without letting a
 /// stalled UI thread grow memory without limit.
 const BUS_CAPACITY: usize = 256;
+/// The ask lane's bound: one human dialog at a time, with room for a
+/// couple of queued asks; a full lane answers the fail-closed delegate.
+const ASK_CAPACITY: usize = 8;
+/// The key-poller lane's bound: a human cannot outrun this; a full lane
+/// drops the newest synthetic event rather than blocking the poller.
+const KEY_CAPACITY: usize = 256;
+/// The command-reply lane's bound: a click storm cannot grow it without
+/// limit; a full lane drops the reply with one diagnostic.
+const COMMAND_CAPACITY: usize = 64;
 
 /// One bounded wait slice on the ask reply lane: short enough that a
 /// teardown still feels prompt, long enough not to spin.
@@ -458,7 +471,25 @@ fn fold_bus_pop(
     deferred: &mut Vec<Ask>,
 ) -> bool {
     match pop {
-        Pop::Event(event) => core.apply_bus(event),
+        Pop::Event(event) => {
+            let was_running = core.model.running;
+            let cancel = match &event {
+                BusEvent::Error { .. } => true,
+                BusEvent::Status { status, .. } => was_running && status != "running",
+                BusEvent::SessionEvent { event, .. } => {
+                    matches!(&event.data, SessionEventData::TurnEnd(_))
+                }
+                BusEvent::Frames { .. }
+                | BusEvent::CommandsChanged
+                | BusEvent::CommandExecuted { .. }
+                | BusEvent::SubagentStart(_)
+                | BusEvent::SubagentEnd(_) => false,
+            };
+            core.apply_bus(event);
+            if cancel {
+                core.cancel_pending_interactions(deferred);
+            }
+        }
         Pop::Lagged => core.resync_from_log(link),
         Pop::Closed => return false,
     }
@@ -584,7 +615,7 @@ fn serve_interaction(state: &ShellState, method: u32, payload: &[u8]) -> Result<
                     .map(str::to_owned),
             };
             let (tx, rx) = std::sync::mpsc::channel();
-            if state.ask_tx.send(Ask { kind, reply: tx }).is_err() {
+            if state.ask_tx.try_send(Ask { kind, reply: tx }).is_err() {
                 return Ok(json!({ "answer": "delegate" }).to_string().into_bytes());
             }
             let reply = wait_for_ask_reply(state, &rx, state.interaction_budget());
@@ -622,7 +653,7 @@ fn serve_interaction(state: &ShellState, method: u32, payload: &[u8]) -> Result<
                 questions,
             };
             let (tx, rx) = std::sync::mpsc::channel();
-            if state.ask_tx.send(Ask { kind, reply: tx }).is_err() {
+            if state.ask_tx.try_send(Ask { kind, reply: tx }).is_err() {
                 return Ok(json!({ "delegate": true }).to_string().into_bytes());
             }
             let reply = wait_for_ask_reply(state, &rx, state.interaction_budget());
@@ -1041,7 +1072,7 @@ fn run_ui(
     link: HostLink,
     facts: &Value,
     bus: &BoundedQueue<BusEvent>,
-    mut ask_rx: UnboundedReceiver<Ask>,
+    mut ask_rx: Receiver<Ask>,
     stop: &Arc<AtomicBool>,
     show_reasoning: bool,
 ) {
@@ -1205,7 +1236,7 @@ fn run_ui(
             return;
         }
     };
-    let (key_tx, mut key_rx) = unbounded_channel::<UiEvent>();
+    let (key_tx, mut key_rx) = channel::<UiEvent>(KEY_CAPACITY);
     let poll_stop = Arc::clone(stop);
     let poller = match std::thread::Builder::new()
         .name("fr-tui:poll".to_owned())
@@ -2080,7 +2111,6 @@ fn rename_session(link: &HostLink, model: &mut Model, title: &str) -> Result<Str
 /// Rows are newest-first and carry the durable event seq; the `end` row
 /// is selected first so the common action stays one Enter away.
 fn fork_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
-    use fr_wire::event::SessionEventData;
     let reply = link.require(
         fr_wire::services::session_query::SERVICE_NAME,
         fr_wire::services::session_query::METHOD_OBSERVE,
@@ -2638,12 +2668,651 @@ fn run_jobs_command(
     }
 }
 
+/// Opens the read-only plugin inventory (`/plugins`).
+fn show_plugins(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    use fr_wire::services::plugin_inventory;
+    let reply = link.require(
+        plugin_inventory::SERVICE_NAME,
+        plugin_inventory::METHOD_LIST,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("plugin inventory decode failed: {error}"))?;
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if entries.is_empty() {
+        model.notice(
+            "No plugin rows are available in this profile.".to_owned(),
+            Level::Info,
+        );
+        return Ok(());
+    }
+    let mut lines = Vec::with_capacity(entries.len().min(500) + 1);
+    lines.push(format!("{} plugin row(s)", entries.len()));
+    for entry in entries.iter().take(500) {
+        let id = entry.get("entryId").and_then(Value::as_str).unwrap_or("?");
+        let name = entry
+            .get("moduleName")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let enabled = entry
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        lines.push(format!(
+            "{} · {} · {}",
+            id,
+            name,
+            if enabled { "enabled" } else { "disabled" }
+        ));
+    }
+    model.info_panel = Some(InfoPanel {
+        title: "Plugins".to_owned(),
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Opens the read-only active-MCP list (`/mcp`).
+fn show_mcp(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    use fr_wire::services::mcp_resources;
+    let reply = link.require(
+        mcp_resources::SERVICE_NAME,
+        mcp_resources::METHOD_LIST_SERVERS,
+        &json!({ "sessionId": model.session_id })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("MCP server list decode failed: {error}"))?;
+    let servers = value
+        .get("servers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if servers.is_empty() {
+        model.notice(
+            "No MCP servers are active in this session.".to_owned(),
+            Level::Info,
+        );
+        return Ok(());
+    }
+    let mut lines = Vec::with_capacity(servers.len() + 1);
+    lines.push(format!("{} active MCP server(s)", servers.len()));
+    for server in &servers {
+        if let Some(name) = server.as_str() {
+            lines.push(format!("mcp · {name}"));
+        }
+    }
+    model.info_panel = Some(InfoPanel {
+        title: "MCP servers".to_owned(),
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Opens the settings namespace picker or renders one namespace.
+fn run_config(link: &HostLink, model: &mut Model, args: &[String]) -> Result<(), String> {
+    match args {
+        [] => {
+            let picker = config_picker(link)?;
+            if picker.rows.is_empty() {
+                model.notice(
+                    "No configurable settings namespaces.".to_owned(),
+                    Level::Info,
+                );
+            } else {
+                model.open_picker(picker);
+            }
+            Ok(())
+        }
+        [namespace] => show_config_namespace(link, model, namespace),
+        _ => Err("/config takes at most one namespace.".to_owned()),
+    }
+}
+
+/// Builds the namespace picker from `settings LIST_NAMESPACES`.
+fn config_picker(link: &HostLink) -> Result<Picker, String> {
+    use fr_wire::services::settings;
+    let reply = link.require(
+        settings::SERVICE_NAME,
+        settings::METHOD_LIST_NAMESPACES,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("settings describe decode failed: {error}"))?;
+    let rows = value
+        .get("namespaces")
+        .and_then(Value::as_array)
+        .map(|namespaces| {
+            namespaces
+                .iter()
+                .filter_map(|namespace| {
+                    let ns = namespace.get("ns")?.as_str()?.to_owned();
+                    let revision = namespace
+                        .get("revision")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    Some(PickerRow::new(
+                        ns.clone(),
+                        ns,
+                        format!("revision {revision}"),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Picker::new(PickerKind::Config, "Settings namespaces", rows))
+}
+
+/// Renders one settings namespace's redacted view.
+fn show_config_namespace(
+    link: &HostLink,
+    model: &mut Model,
+    namespace: &str,
+) -> Result<(), String> {
+    use fr_wire::services::settings;
+    let reply = link.require(
+        settings::SERVICE_NAME,
+        settings::METHOD_LIST_NAMESPACES,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("settings describe decode failed: {error}"))?;
+    let view = value
+        .get("namespaces")
+        .and_then(Value::as_array)
+        .and_then(|namespaces| {
+            namespaces
+                .iter()
+                .find(|entry| entry.get("ns").and_then(Value::as_str) == Some(namespace))
+        })
+        .ok_or_else(|| format!("settings namespace \"{namespace}\" is not configurable"))?;
+    let mut lines = vec![
+        format!("namespace: {namespace}"),
+        format!(
+            "revision: {}",
+            view.get("revision").and_then(Value::as_u64).unwrap_or(0)
+        ),
+    ];
+    for (label, key) in [("value", "value"), ("base", "base"), ("user", "user")] {
+        lines.push(format!("{label}:"));
+        lines.push(
+            serde_json::to_string_pretty(view.get(key).unwrap_or(&Value::Null))
+                .unwrap_or_else(|_| "null".to_owned()),
+        );
+    }
+    model.info_panel = Some(InfoPanel {
+        title: format!("Config · {namespace}"),
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Opens the credential prompt or reports the built-in refs.
+fn run_key(link: &HostLink, model: &mut Model, args: &[String]) -> Result<(), String> {
+    use fr_wire::services::credentials;
+    match args {
+        [] => {
+            let refs = ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
+            let mut lines = vec!["Provider credentials".to_owned()];
+            for reference in refs {
+                let reply = link.require(
+                    credentials::SERVICE_NAME,
+                    credentials::METHOD_DESCRIBE,
+                    &json!({ "ref": reference }).to_string().into_bytes(),
+                )?;
+                let value: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("credential describe decode failed: {error}"))?;
+                let configured = value
+                    .get("configured")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let source = value
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                lines.push(format!(
+                    "{} · {} · source {source}",
+                    reference,
+                    if configured { "set" } else { "unset" }
+                ));
+            }
+            lines.push("Use /key <ref> to store a value; /key unset <ref> removes it.".to_owned());
+            model.info_panel = Some(InfoPanel {
+                title: "Credentials".to_owned(),
+                lines,
+                scroll: 0,
+            });
+            Ok(())
+        }
+        [verb, reference] if verb == "unset" => {
+            link.require(
+                credentials::SERVICE_NAME,
+                credentials::METHOD_UNSET,
+                &json!({ "ref": reference }).to_string().into_bytes(),
+            )?;
+            model.notice(format!("Credential removed for {reference}."), Level::Info);
+            Ok(())
+        }
+        [reference] => {
+            model.secret_prompt = Some(SecretPrompt {
+                reference: reference.clone(),
+                value: String::new(),
+            });
+            Ok(())
+        }
+        _ => Err("/key takes [<ref>|unset <ref>].".to_owned()),
+    }
+}
+
+/// Stores one masked prompt value and clears the model slot.
+fn store_credential(link: &HostLink, reference: &str, value: &str) -> (String, bool) {
+    use fr_wire::services::credentials;
+    match link.require(
+        credentials::SERVICE_NAME,
+        credentials::METHOD_SET,
+        &json!({ "ref": reference, "value": value })
+            .to_string()
+            .into_bytes(),
+    ) {
+        Ok(_) => (format!("Credential stored for {reference}."), true),
+        Err(error) => (format!("Credential store failed: {error}"), false),
+    }
+}
+
+/// Opens the latest turn's changed-file summary (`/changes`).
+fn run_changes(link: &HostLink, model: &mut Model, args: &[String]) -> Result<(), String> {
+    match args {
+        [] => show_changes_summary(link, model),
+        [index] => {
+            let index = index
+                .parse::<usize>()
+                .map_err(|_error| "/changes index must be a non-negative integer.".to_owned())?;
+            show_changes_diff(link, model, &index.to_string())
+        }
+        _ => Err("/changes takes at most one file index.".to_owned()),
+    }
+}
+
+/// Reads the current marker's summary and opens the file picker.
+fn show_changes_summary(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    use fr_wire::services::workspace_changes;
+    let Some(marker) = model.changes else {
+        model.notice(
+            "No workspace changes recorded in this session.".to_owned(),
+            Level::Info,
+        );
+        return Ok(());
+    };
+    let reply = link.require(
+        workspace_changes::SERVICE_NAME,
+        workspace_changes::METHOD_SUMMARY,
+        &json!({ "sessionId": model.session_id, "seq": marker.seq })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("workspace changes decode failed: {error}"))?;
+    let Some(summary) = value.get("summary") else {
+        model.notice(
+            "No workspace changes are recorded for the latest turn.".to_owned(),
+            Level::Info,
+        );
+        return Ok(());
+    };
+    let files = summary
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut lines = vec![
+        format!(
+            "turn {} · {} file(s) · +{} / -{}",
+            summary.get("turn").and_then(Value::as_u64).unwrap_or(0),
+            summary.get("total").and_then(Value::as_u64).unwrap_or(0),
+            summary.get("added").and_then(Value::as_u64).unwrap_or(0),
+            summary.get("deleted").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        "Choose a file to view its diff.".to_owned(),
+    ];
+    let mut rows = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        let display = file
+            .get("display")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_owned();
+        let added = file.get("added").and_then(Value::as_u64).unwrap_or(0);
+        let deleted = file.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+        lines.push(format!("{display} · +{added} / -{deleted}"));
+        rows.push(PickerRow::new(
+            index.to_string(),
+            display,
+            format!("+{added} / -{deleted}"),
+        ));
+    }
+    model.info_panel = Some(InfoPanel {
+        title: "Workspace changes".to_owned(),
+        lines,
+        scroll: 0,
+    });
+    if !rows.is_empty() {
+        model.open_picker(Picker::new(PickerKind::Changes, "Changed files", rows));
+    }
+    Ok(())
+}
+
+/// Reads one changed file's diff and renders it in the info overlay.
+fn show_changes_diff(link: &HostLink, model: &mut Model, index: &str) -> Result<(), String> {
+    use fr_wire::services::workspace_changes;
+    let Some(marker) = model.changes else {
+        model.notice(
+            "No workspace changes recorded in this session.".to_owned(),
+            Level::Info,
+        );
+        return Ok(());
+    };
+    let index = index
+        .parse::<usize>()
+        .map_err(|_error| "workspace change index must be a non-negative integer".to_owned())?;
+    let reply = link.require(
+        workspace_changes::SERVICE_NAME,
+        workspace_changes::METHOD_DIFF,
+        &json!({ "sessionId": model.session_id, "seq": marker.seq, "index": index })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("workspace diff decode failed: {error}"))?;
+    let Some(diff) = value.get("diff") else {
+        model.notice(
+            "That changed file has no comparison.".to_owned(),
+            Level::Info,
+        );
+        return Ok(());
+    };
+    let title = diff
+        .get("display")
+        .and_then(Value::as_str)
+        .unwrap_or("diff")
+        .to_owned();
+    let mut lines = Vec::new();
+    match diff.get("kind").and_then(Value::as_str).unwrap_or("") {
+        "text" => {
+            if diff.get("coarse").and_then(Value::as_bool) == Some(true) {
+                lines.push("(whole-file replacement)".to_owned());
+            }
+            for hunk in diff
+                .get("hunks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                lines.push(format!(
+                    "@@ -{},{} +{},{} @@",
+                    hunk.get("oldStart").and_then(Value::as_u64).unwrap_or(0),
+                    hunk.get("oldLines").and_then(Value::as_u64).unwrap_or(0),
+                    hunk.get("newStart").and_then(Value::as_u64).unwrap_or(0),
+                    hunk.get("newLines").and_then(Value::as_u64).unwrap_or(0)
+                ));
+                for line in hunk
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(line) = line.as_str() {
+                        lines.push(line.to_owned());
+                    }
+                }
+            }
+        }
+        "binary" => lines.push("Binary file; no line diff.".to_owned()),
+        "oversized" => lines.push("File exceeds the diff size cap.".to_owned()),
+        _ => lines.push("No comparison is available.".to_owned()),
+    }
+    model.info_panel = Some(InfoPanel {
+        title: format!("Diff · {title}"),
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Opens the retained-terminal picker or runs one terminal command.
+fn run_terminal(link: &HostLink, model: &mut Model, args: &[String]) -> Result<(), String> {
+    match args {
+        [] => open_terminal_picker(link, model),
+        [verb] if verb == "list" => open_terminal_picker(link, model),
+        [verb] if verb == "new" => {
+            model.open_picker(terminal_shell_picker(link)?);
+            Ok(())
+        }
+        [verb, shell] if verb == "new" => create_terminal(link, model, Some(shell)),
+        [verb, id] if verb == "close" => close_terminal(link, model, id),
+        [verb, id, title @ ..] if verb == "rename" && !title.is_empty() => {
+            rename_terminal(link, model, id, &title.join(" "))
+        }
+        [id] => attach_terminal(link, model, id),
+        _ => Err(
+            "/terminal takes [list|new [<shell>]|close <id>|rename <id> <title>|<id>].".to_owned(),
+        ),
+    }
+}
+
+/// Opens the retained-terminal picker (`/terminal` and `/terminal list`).
+fn open_terminal_picker(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    let picker = terminal_picker(link, model)?;
+    if picker.rows.is_empty() {
+        model.notice(
+            "No terminals are retained for this session; use /terminal new.".to_owned(),
+            Level::Info,
+        );
+    } else {
+        model.open_picker(picker);
+    }
+    Ok(())
+}
+
+/// Builds the retained-terminal picker.
+fn terminal_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
+    use fr_wire::services::terminals_browser;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_LIST,
+        &json!({ "sessionId": model.session_id })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal list decode failed: {error}"))?;
+    let rows = crate::terminal_view::parse_rows(&value)
+        .into_iter()
+        .map(|row| PickerRow::new(row.id.clone(), row.title.clone(), row.detail()))
+        .collect();
+    Ok(Picker::new(PickerKind::Terminal, "Terminals", rows))
+}
+
+/// Builds the shell picker for `/terminal new`.
+fn terminal_shell_picker(link: &HostLink) -> Result<Picker, String> {
+    use fr_wire::services::terminals_browser;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_SHELLS,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal shell list decode failed: {error}"))?;
+    let rows = value
+        .get("shells")
+        .and_then(Value::as_array)
+        .map(|shells| {
+            shells
+                .iter()
+                .filter_map(|shell| {
+                    let path = shell.get("path")?.as_str()?.to_owned();
+                    let name = shell
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&path)
+                        .to_owned();
+                    Some(PickerRow::new(path.clone(), name, path))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Picker::new(PickerKind::Shell, "Shells", rows))
+}
+
+/// Creates one terminal and attaches it.
+fn create_terminal(link: &HostLink, model: &mut Model, shell: Option<&str>) -> Result<(), String> {
+    use fr_wire::services::terminals_browser;
+    let id = format!("term-{}", uuid::Uuid::new_v4().simple());
+    let mut request = json!({
+        "sessionId": model.session_id,
+        "cwd": model.cwd,
+        "request": { "id": id, "cols": 80, "rows": 24 }
+    });
+    if let Some(shell) = shell {
+        request["request"]["shellPath"] = json!(shell);
+    }
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_CREATE,
+        &request.to_string().into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal create decode failed: {error}"))?;
+    browser_error(&value)?;
+    attach_terminal(link, model, &id)
+}
+
+/// Opens the attach stream for one terminal.
+fn attach_terminal(link: &HostLink, model: &mut Model, id: &str) -> Result<(), String> {
+    use fr_wire::services::terminals_browser;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_ATTACH_OPEN,
+        &json!({ "sessionId": model.session_id, "id": id })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal attach decode failed: {error}"))?;
+    browser_error(&value)?;
+    model.terminal = Some(crate::terminal_view::TerminalView::from_open(id, &value)?);
+    Ok(())
+}
+
+/// Closes one terminal.
+fn close_terminal(link: &HostLink, model: &mut Model, id: &str) -> Result<(), String> {
+    use fr_wire::services::terminals_browser;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_CLOSE,
+        &json!({ "sessionId": model.session_id, "id": id })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal close decode failed: {error}"))?;
+    browser_error(&value)?;
+    if model.terminal.as_ref().is_some_and(|view| view.id == id) {
+        model.terminal = None;
+    }
+    model.notice(format!("Terminal {id} closed."), Level::Info);
+    Ok(())
+}
+
+/// Renames one terminal.
+fn rename_terminal(
+    link: &HostLink,
+    model: &mut Model,
+    id: &str,
+    title: &str,
+) -> Result<(), String> {
+    use fr_wire::services::terminals_browser;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_RENAME,
+        &json!({ "sessionId": model.session_id, "id": id, "title": title })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal rename decode failed: {error}"))?;
+    browser_error(&value)?;
+    model.notice(format!("Terminal {id} renamed."), Level::Info);
+    Ok(())
+}
+
+/// Sends one input command through the attach poll's deposit arm.
+fn send_terminal_deposit(
+    link: &HostLink,
+    view: &crate::terminal_view::TerminalView,
+    command: &Value,
+) -> Result<(), String> {
+    use fr_wire::services::terminals_browser;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_ATTACH_POLL,
+        &json!({ "streamId": view.stream_id, "deposit": command })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal deposit decode failed: {error}"))?;
+    browser_error(&value)
+}
+
+/// Polls the open attach stream and folds its frames.
+fn poll_terminal(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    use fr_wire::services::terminals_browser;
+    let Some(view) = model.terminal.as_mut() else {
+        return Ok(());
+    };
+    if view.closed {
+        return Ok(());
+    }
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_ATTACH_POLL,
+        &json!({ "streamId": view.stream_id, "cursor": view.cursor })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("terminal poll decode failed: {error}"))?;
+    view.apply_poll(&value)
+}
+
+/// Extracts a value-shaped browser refusal (`{error:{message}}`).
+fn browser_error(value: &Value) -> Result<(), String> {
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("terminal request refused");
+        if let Some(cause) = error.pointer("/details/cause").and_then(Value::as_str) {
+            return Err(format!("{message}: {cause}"));
+        }
+        return Err(message.to_owned());
+    }
+    Ok(())
+}
+
 /// Opens one child session in the read-only Ctrl+R preview. The
 /// observation face reads live and stored sessions alike; the preview
 /// carries a bounded message tail, never the whole child transcript.
 /// Builds the bounded message tail both preview kinds share.
 fn message_preview_lines(events: &[fr_wire::event::SessionEvent]) -> Vec<String> {
-    use fr_wire::event::SessionEventData;
     let mut lines: Vec<String> = Vec::new();
     for event in events {
         let (role, message) = match &event.data {
@@ -3583,18 +4252,32 @@ impl UiCore {
         action
     }
 
-    /// Abandons every interaction lane bound to the session being left:
-    /// queued (not-yet-applied) asks are dropped so their parked serve
-    /// arms observe the closed lane and delegate, and an already-applied
-    /// approval/question replies the fail-closed delegate immediately.
-    fn abandon_session_interactions(&mut self, deferred: &mut Vec<Ask>) {
+    /// Releases every parked interaction lane with the fail-closed
+    /// delegate. The answerer serve arm holds the plugin instance lock while
+    /// it parks, so an external `CANCEL` cannot enter the same instance;
+    /// the UI thread owns the reply senders and is the only no-cycle
+    /// cancellation carrier.
+    fn cancel_pending_interactions(&mut self, deferred: &mut Vec<Ask>) {
         if let Some(reply) = self.pending_approval.take() {
             let _ = reply.send(json!({ "answer": "delegate" }));
         }
         if let Some(reply) = self.pending_question.take() {
             let _ = reply.send(json!({ "delegate": true }));
         }
+        self.model.approval = None;
+        self.model.question = None;
         deferred.clear();
+    }
+
+    /// Abandons every interaction lane bound to the session being left:
+    /// queued (not-yet-applied) asks are dropped so their parked serve
+    /// arms observe the closed lane and delegate, and an already-applied
+    /// approval/question replies the fail-closed delegate immediately.
+    fn abandon_session_interactions(&mut self, deferred: &mut Vec<Ask>) {
+        self.cancel_pending_interactions(deferred);
+        self.model.secret_prompt = None;
+        self.model.terminal = None;
+        self.model.info_panel = None;
     }
 
     /// Renders one command reply.
@@ -3749,7 +4432,9 @@ fn command_completion_items(
 const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("attach", "Browse and attach a file to the next prompt"),
     ("archive", "Archive this session"),
+    ("changes", "Show this session's latest workspace changes"),
     ("clear", "Start a new conversation"),
+    ("config", "Inspect a settings namespace"),
     (
         "details",
         "Select tool-card visibility and reasoning display",
@@ -3759,15 +4444,19 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("files", "Browse the workspace or preview a text file"),
     ("fork", "Fork this session at a durable point"),
     ("jobs", "Inspect, preview, or kill background jobs"),
+    ("key", "Inspect or store a provider credential"),
+    ("mcp", "List active MCP servers"),
     ("model", "Pick or switch the model route"),
     ("new", "Start a new conversation"),
     ("pin", "Pin this session"),
+    ("plugins", "List the current profile's plugin rows"),
     ("preset", "Pick the Agent preset for this session"),
     ("queue", "Inspect, drop, edit, or steer queued prompts"),
     ("rename", "Rename this session"),
     ("resume", "Pick a stored session to resume"),
     ("schedule", "List, inspect, or delete reminders"),
     ("status", "Show session diagnostics"),
+    ("terminal", "List, open, or close this session's terminal"),
     ("unarchive", "Restore this session from the archive"),
     ("unpin", "Drop this session's pin"),
 ];
@@ -4024,8 +4713,8 @@ async fn ui_loop(
     show_reasoning: bool,
     boot_agent_preset: Option<String>,
     bus: &BoundedQueue<BusEvent>,
-    ask_rx: &mut UnboundedReceiver<Ask>,
-    key_rx: &mut UnboundedReceiver<UiEvent>,
+    ask_rx: &mut Receiver<Ask>,
+    key_rx: &mut Receiver<UiEvent>,
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
     stop: Arc<AtomicBool>,
     palette: Palette,
@@ -4046,7 +4735,7 @@ async fn ui_loop(
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     crate::backfill::resolve_context_window(&link, &mut core.model);
-    let (cmd_tx, mut cmd_rx) = unbounded_channel::<CommandReply>();
+    let (cmd_tx, mut cmd_rx) = channel::<CommandReply>(COMMAND_CAPACITY);
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
     let mut next_frame = tokio::time::Instant::now();
@@ -4130,6 +4819,23 @@ async fn ui_loop(
                             | KeyAction::AnswerApproval(_)
                             | KeyAction::AnswerQuestion(_)
                             | KeyAction::CancelQuestion => {}
+                            KeyAction::SecretSubmit { reference, value } => {
+                                let notice = store_credential(&link, &reference, &value);
+                                core.model.notice(
+                                    notice.0,
+                                    if notice.1 { Level::Info } else { Level::Error },
+                                );
+                            }
+                            KeyAction::TerminalSend(data) => {
+                                if let Some(view) = core.model.terminal.as_mut() {
+                                    let command = view.input_command(&data);
+                                    if let Err(message) =
+                                        send_terminal_deposit(&link, view, &command)
+                                    {
+                                        core.model.notice(message, Level::Error);
+                                    }
+                                }
+                            }
                             KeyAction::Submit(text) => {
                                 submit_prompt(&link, &mut core.model, &text, true)?;
                             }
@@ -4148,7 +4854,14 @@ async fn ui_loop(
                                         let input = input.to_owned();
                                         tokio::task::spawn_blocking(move || {
                                             let reply = execute_command(&link, &session, &input);
-                                            let _ = tx.send(CommandReply { line: input, reply });
+                                            if tx
+                                                .try_send(CommandReply { line: input, reply })
+                                                .is_err()
+                                            {
+                                                let _ = writeln_stderr(
+                                                    "fr: tui: the command reply lane is full; dropping one result",
+                                                );
+                                            }
                                         });
                                     },
                                     Some(&presets),
@@ -4500,6 +5213,60 @@ async fn ui_loop(
                                                 .model
                                                 .notice(notice, Level::Info),
                                             Ok(None) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Plugins) => {
+                                        match show_plugins(&link, &mut core.model) {
+                                            Ok(()) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Mcp) => {
+                                        match show_mcp(&link, &mut core.model) {
+                                            Ok(()) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Config(args)) => {
+                                        match run_config(&link, &mut core.model, &args) {
+                                            Ok(()) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Key(args)) => {
+                                        match run_key(&link, &mut core.model, &args) {
+                                            Ok(()) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Changes(args)) => {
+                                        match run_changes(&link, &mut core.model, &args) {
+                                            Ok(()) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Terminal(args)) => {
+                                        match run_terminal(&link, &mut core.model, &args) {
+                                            Ok(()) => {}
                                             Err(message) => core
                                                 .model
                                                 .notice(message, Level::Error),
@@ -4969,6 +5736,42 @@ async fn ui_loop(
                                             );
                                         }
                                     }
+                                    PickerKind::Config => {
+                                        if let Err(message) = show_config_namespace(
+                                            &link,
+                                            &mut core.model,
+                                            &choice.value,
+                                        ) {
+                                            core.model.notice(message, Level::Error);
+                                        }
+                                    }
+                                    PickerKind::Changes => {
+                                        if let Err(message) = show_changes_diff(
+                                            &link,
+                                            &mut core.model,
+                                            &choice.value,
+                                        ) {
+                                            core.model.notice(message, Level::Error);
+                                        }
+                                    }
+                                    PickerKind::Terminal => {
+                                        if let Err(message) = attach_terminal(
+                                            &link,
+                                            &mut core.model,
+                                            &choice.value,
+                                        ) {
+                                            core.model.notice(message, Level::Error);
+                                        }
+                                    }
+                                    PickerKind::Shell => {
+                                        if let Err(message) = create_terminal(
+                                            &link,
+                                            &mut core.model,
+                                            Some(&choice.value),
+                                        ) {
+                                            core.model.notice(message, Level::Error);
+                                        }
+                                    }
                                 }
                                 dirty = true;
                             }
@@ -5013,6 +5816,18 @@ async fn ui_loop(
                 // tool-card flip) must repaint immediately; it is a discrete
                 // lifecycle change, not a periodic clock advance, so it must
                 // not wait for the 500ms bucket (bug.md R8b).
+                if core
+                    .model
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|view| !view.closed)
+                {
+                    if let Err(message) = poll_terminal(&link, &mut core.model) {
+                        core.model.notice(message, Level::Error);
+                        core.model.terminal = None;
+                    }
+                    dirty = true;
+                }
                 if blocks_changed {
                     dirty = true;
                 }
@@ -5120,17 +5935,20 @@ fn trim_allocator() {
 const fn trim_allocator() {}
 
 /// The polling thread: crossterm events into the key channel.
-fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
+fn poll_keys(tx: &Sender<UiEvent>, stop: &Arc<AtomicBool>) {
+    // A full lane drops the newest synthetic event instead of blocking the
+    // terminal poller; a closed lane means the UI loop is gone.
+    let send = |event: UiEvent| !matches!(tx.try_send(event), Err(TrySendError::Closed(_)));
     while !stop.load(Ordering::SeqCst) {
         if matches!(crossterm::event::poll(TICK), Ok(true)) {
             match crossterm::event::read() {
                 Ok(crossterm::event::Event::Key(key)) => {
-                    if tx.send(UiEvent::Key(key)).is_err() {
+                    if !send(UiEvent::Key(key)) {
                         return;
                     }
                 }
                 Ok(crossterm::event::Event::Paste(text)) => {
-                    let _ = tx.send(UiEvent::Paste(text));
+                    let _ = send(UiEvent::Paste(text));
                 }
                 Ok(crossterm::event::Event::Mouse(mouse)) => {
                     let delta = match mouse.kind {
@@ -5139,7 +5957,7 @@ fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
                         _ => None,
                     };
                     if let Some(delta) = delta {
-                        let _ = tx.send(UiEvent::Scroll(delta));
+                        let _ = send(UiEvent::Scroll(delta));
                     }
                 }
                 Ok(_) | Err(_) => {}
@@ -5559,7 +6377,7 @@ fn session_references(text: &str) -> Vec<String> {
 /// body (the dsh `SessionReferenceResolver` context projection; fr carries
 /// the last message texts, never the whole log).
 fn session_reference_text(link: &HostLink, id: &str) -> Option<String> {
-    use fr_wire::event::{SessionEvent, SessionEventData};
+    use fr_wire::event::SessionEvent;
     let reply = link
         .require(
             fr_wire::services::session_query::SERVICE_NAME,
@@ -5793,18 +6611,23 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, FRAME, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
-        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, clear_session,
-        coalesce_bus, collect_project_paths, command_completion_items, create_session_with_preset,
-        cycle_preset, decode_event, effort_picker, export_session, file_completion_items,
+        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, attach_terminal,
+        clear_session, close_terminal, coalesce_bus, collect_project_paths,
+        command_completion_items, create_session_with_preset, create_terminal, cycle_preset,
+        decode_event, effort_picker, export_session, file_completion_items, fold_bus_pop,
         fork_picker, fork_session, frame_spacing, interrupt_subagent, local_command_row,
         model_picker, open_files_picker, open_session_preview, open_subagent_preview, parse_args,
-        permission_catalog, preset_roster, queue_edit_draft, queue_notice, queue_picker,
-        read_default_model, read_file_preview, rename_session, resolve_default_agent_preset,
-        resolve_show_reasoning, resume_picker, run_files_command, run_jobs_command,
-        schedule_notice, schedule_picker, select_agent_preset, select_model, send_subagent_message,
+        permission_catalog, poll_terminal, preset_roster, queue_edit_draft, queue_notice,
+        queue_picker, read_default_model, read_file_preview, rename_session, rename_terminal,
+        resolve_default_agent_preset, resolve_show_reasoning, resume_picker, run_changes,
+        run_config, run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
+        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
         serve_interaction, session_references, set_session_archive, set_session_pin, setup,
-        status_notice, submit_prompt, switch_session, teardown, user_content_blocks,
+        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
+        status_notice, store_credential, submit_prompt, switch_session, teardown, terminal_picker,
+        user_content_blocks,
     };
+    use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
     use crate::keys::{ApprovalChoice, KeyAction};
@@ -5855,6 +6678,21 @@ mod tests {
                 .is_some_and(|rows| rows.iter().any(|row| row == "agentPresets")),
             "the TUI injects agentPresets"
         );
+        for service in [
+            "settings",
+            "pluginInventory",
+            "mcp-resources",
+            "credentials",
+            "terminals",
+            "workspaceChanges",
+        ] {
+            assert!(
+                parsed["inject"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row == service)),
+                "the TUI injects {service}"
+            );
+        }
     }
 
     #[test]
@@ -9452,5 +10290,547 @@ mod tests {
             picker.confirm().map(|choice| choice.value),
             Some("d:media".to_owned())
         );
+    }
+
+    fn turn_end(seq: u64) -> SessionEvent {
+        serde_json::from_value(json!({
+            "seq": seq,
+            "time": seq,
+            "type": "turn/end",
+            "data": {"turn": 1, "reason": {"kind": "completed"}}
+        }))
+        .expect("turn/end event")
+    }
+
+    fn approval_ask() -> Ask {
+        let (tx, _rx) = channel();
+        Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: Some("echo hi".to_owned()),
+                reason: None,
+            },
+            reply: tx,
+        }
+    }
+
+    fn question_ask() -> Ask {
+        let (tx, _rx) = channel();
+        Ask {
+            kind: AskKind::Question {
+                agent: Some("s1".to_owned()),
+                call_id: Some("q1".to_owned()),
+                questions: Vec::new(),
+            },
+            reply: tx,
+        }
+    }
+
+    #[test]
+    fn turn_end_cancels_pending_approval() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        let ask = Ask {
+            reply: tx,
+            ..approval_ask()
+        };
+        assert!(core.try_apply_ask(ask).is_none());
+        let mut deferred = Vec::new();
+        let _ = fold_bus_pop(
+            &host,
+            &mut core,
+            Pop::Event(BusEvent::SessionEvent {
+                session_id: "s1".to_owned(),
+                event: turn_end(1),
+            }),
+            &mut deferred,
+        );
+        assert_eq!(
+            rx.try_recv().expect("delegate")["answer"],
+            json!("delegate")
+        );
+        assert!(core.model.approval.is_none());
+    }
+
+    #[test]
+    fn turn_end_cancels_pending_question() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        assert!(
+            core.try_apply_ask(Ask {
+                reply: tx,
+                ..question_ask()
+            })
+            .is_none()
+        );
+        let mut deferred = Vec::new();
+        let _ = fold_bus_pop(
+            &host,
+            &mut core,
+            Pop::Event(BusEvent::SessionEvent {
+                session_id: "s1".to_owned(),
+                event: turn_end(1),
+            }),
+            &mut deferred,
+        );
+        assert_eq!(rx.try_recv().expect("delegate")["delegate"], json!(true));
+        assert!(core.model.question.is_none());
+    }
+
+    #[test]
+    fn agent_error_cancels_pending_interactions() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        assert!(
+            core.try_apply_ask(Ask {
+                reply: tx,
+                ..question_ask()
+            })
+            .is_none()
+        );
+        let mut deferred = Vec::new();
+        let _ = fold_bus_pop(
+            &host,
+            &mut core,
+            Pop::Event(BusEvent::Error {
+                session_id: "s1".to_owned(),
+                message: "boom".to_owned(),
+            }),
+            &mut deferred,
+        );
+        assert_eq!(rx.try_recv().expect("delegate")["delegate"], json!(true));
+        assert!(core.model.question.is_none());
+    }
+
+    #[test]
+    fn session_switch_cancels_pending_interactions() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        assert!(
+            core.try_apply_ask(Ask {
+                reply: tx,
+                ..approval_ask()
+            })
+            .is_none()
+        );
+        let mut deferred = Vec::new();
+        core.abandon_session_interactions(&mut deferred);
+        assert_eq!(
+            rx.try_recv().expect("delegate")["answer"],
+            json!("delegate")
+        );
+        assert!(core.model.approval.is_none());
+    }
+
+    #[test]
+    fn a_full_ask_lane_answers_the_fail_closed_delegate() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let state = ShellState::new(host);
+        for _ in 0..super::ASK_CAPACITY {
+            let (tx, _rx) = channel();
+            state
+                .ask_tx
+                .try_send(Ask {
+                    kind: AskKind::Question {
+                        agent: Some("s1".to_owned()),
+                        call_id: Some("q".to_owned()),
+                        questions: Vec::new(),
+                    },
+                    reply: tx,
+                })
+                .expect("fill ask lane");
+        }
+        let reply = serve_interaction(
+            &state,
+            INTERACTION_METHOD_APPROVAL,
+            br#"{"agent":"s1","tool_name":"bash"}"#,
+        )
+        .expect("serve");
+        let value: Value = serde_json::from_slice(&reply).expect("reply");
+        assert_eq!(value["answer"], json!("delegate"));
+    }
+
+    #[test]
+    fn plugins_picker_lists_the_profile_rows() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::plugin_inventory::SERVICE_NAME,
+            fr_wire::services::plugin_inventory::METHOD_LIST,
+            json!({"entries":[
+                {"entryId":"a","moduleName":"fr-a","enabled":true},
+                {"entryId":"b","moduleName":"fr-b","enabled":false}
+            ]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        show_plugins(&host, &mut model).expect("plugins");
+        let panel = model.info_panel.as_ref().expect("panel");
+        assert!(
+            panel
+                .lines
+                .iter()
+                .any(|line| line.contains("a · fr-a · enabled"))
+        );
+        assert!(
+            panel
+                .lines
+                .iter()
+                .any(|line| line.contains("b · fr-b · disabled"))
+        );
+    }
+
+    #[test]
+    fn mcp_lists_active_servers_for_the_session() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::mcp_resources::SERVICE_NAME,
+            fr_wire::services::mcp_resources::METHOD_LIST_SERVERS,
+            json!({"servers":["alpha","beta"]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        show_mcp(&host, &mut model).expect("mcp");
+        let panel = model.info_panel.as_ref().expect("panel");
+        assert!(panel.lines.iter().any(|line| line.ends_with("alpha")));
+        assert!(panel.lines.iter().any(|line| line.ends_with("beta")));
+    }
+
+    #[test]
+    fn config_picker_renders_namespaces_without_secrets() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let namespaces = json!({"namespaces":[{"ns":"llm-primary","revision":3,
+            "value":{"api-key":null},"base":{},"user":{},"secrets":[{"path":["api-key"],"set":true}]}]});
+        link.script(
+            fr_wire::services::settings::SERVICE_NAME,
+            fr_wire::services::settings::METHOD_LIST_NAMESPACES,
+            namespaces.clone(),
+        );
+        link.script(
+            fr_wire::services::settings::SERVICE_NAME,
+            fr_wire::services::settings::METHOD_LIST_NAMESPACES,
+            namespaces,
+        );
+        let mut model = Model::new("s1", "/work");
+        run_config(&host, &mut model, &[]).expect("config picker");
+        assert_eq!(
+            model.picker.as_ref().expect("picker").kind,
+            crate::picker::PickerKind::Config
+        );
+        show_config_namespace(&host, &mut model, "llm-primary").expect("namespace");
+        let panel = model.info_panel.as_ref().expect("panel");
+        assert!(panel.lines.iter().any(|line| line.contains("llm-primary")));
+        assert!(panel.lines.iter().any(|line| line.contains("revision: 3")));
+        assert!(!panel.lines.iter().any(|line| line.contains("sk-")));
+    }
+
+    #[test]
+    fn key_prompt_masks_the_secret_and_writes_the_store() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::credentials::SERVICE_NAME,
+            fr_wire::services::credentials::METHOD_SET,
+            json!(null),
+        );
+        let mut model = Model::new("s1", "/work");
+        run_key(&host, &mut model, &["DEEPSEEK_API_KEY".to_owned()]).expect("prompt");
+        assert_eq!(
+            model
+                .secret_prompt
+                .as_ref()
+                .map(|prompt| prompt.reference.as_str()),
+            Some("DEEPSEEK_API_KEY")
+        );
+        let (notice, ok) = store_credential(&host, "DEEPSEEK_API_KEY", "sk-secret");
+        assert!(ok, "{notice}");
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::credentials::SERVICE_NAME
+                && *method == fr_wire::services::credentials::METHOD_SET
+                && payload["value"] == json!("sk-secret")
+        }));
+    }
+
+    #[test]
+    fn key_unset_removes_the_reference() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::credentials::SERVICE_NAME,
+            fr_wire::services::credentials::METHOD_UNSET,
+            json!(null),
+        );
+        let mut model = Model::new("s1", "/work");
+        run_key(
+            &host,
+            &mut model,
+            &["unset".to_owned(), "DEEPSEEK_API_KEY".to_owned()],
+        )
+        .expect("unset");
+        assert!(link.calls().iter().any(|(service, method, payload)| {
+            service == fr_wire::services::credentials::SERVICE_NAME
+                && *method == fr_wire::services::credentials::METHOD_UNSET
+                && payload["ref"] == json!("DEEPSEEK_API_KEY")
+        }));
+    }
+
+    #[test]
+    fn key_never_records_the_secret() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::credentials::SERVICE_NAME,
+            fr_wire::services::credentials::METHOD_SET,
+            json!(null),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.secret_prompt = Some(crate::model::SecretPrompt {
+            reference: "DEEPSEEK_API_KEY".to_owned(),
+            value: "sk-secret".to_owned(),
+        });
+        let (notice, ok) = store_credential(&host, "DEEPSEEK_API_KEY", "sk-secret");
+        assert!(ok, "{notice}");
+        model.notice(notice, crate::model::Level::Info);
+        assert!(model.history.iter().all(|line| !line.contains("sk-secret")));
+        assert!(model.blocks.iter().all(|block| {
+            !matches!(block, Block::Notice(note) if note.text.contains("sk-secret"))
+        }));
+    }
+
+    fn changes_marker() -> Model {
+        let mut model = Model::new("s1", "/work");
+        model.apply_event(&unknown(7, "workspace/changes", json!({"turn": 2})));
+        model
+    }
+
+    #[test]
+    fn changes_summary_opens_the_latest_turn() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::workspace_changes::SERVICE_NAME,
+            fr_wire::services::workspace_changes::METHOD_SUMMARY,
+            json!({"summary":{"turn":2,"cwd":"/work","total":1,"added":3,"deleted":1,
+                "files":[{"path":"a.txt","display":"a.txt","added":3,"deleted":1}]}}),
+        );
+        let mut model = changes_marker();
+        show_changes_summary(&host, &mut model).expect("summary");
+        assert!(model.info_panel.as_ref().is_some_and(|panel| {
+            panel
+                .lines
+                .iter()
+                .any(|line| line.contains("a.txt · +3 / -1"))
+        }));
+        assert_eq!(
+            model.picker.as_ref().expect("picker").kind,
+            crate::picker::PickerKind::Changes
+        );
+    }
+
+    #[test]
+    fn changes_diff_opens_the_selected_file() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::workspace_changes::SERVICE_NAME,
+            fr_wire::services::workspace_changes::METHOD_DIFF,
+            json!({"diff":{"kind":"text","path":"a.txt","display":"a.txt","before":true,"after":true,
+                "coarse":false,"hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,
+                "lines":["-old","+new"]}]}}),
+        );
+        let mut model = changes_marker();
+        show_changes_diff(&host, &mut model, "0").expect("diff");
+        let panel = model.info_panel.as_ref().expect("panel");
+        assert!(panel.lines.iter().any(|line| line == "+new"));
+        assert!(panel.lines.iter().any(|line| line == "-old"));
+    }
+
+    #[test]
+    fn changes_without_a_marker_reports_no_changes() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        run_changes(&host, &mut model, &[]).expect("no changes");
+        assert!(model.info_panel.is_none());
+        assert!(model.blocks.iter().any(|block| {
+            matches!(block, Block::Notice(note) if note.text.contains("No workspace changes"))
+        }));
+    }
+
+    #[test]
+    fn terminal_picker_lists_retained_sessions() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_LIST,
+            json!({"terminals":[
+                {"id":"term-1","title":"bash","state":"running","cwd":"/work","cols":80,"rows":24}
+            ]}),
+        );
+        let model = Model::new("s1", "/work");
+        let picker = terminal_picker(&host, &model).expect("terminals");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Terminal);
+        assert_eq!(picker.rows[0].value, "term-1");
+    }
+
+    #[test]
+    fn terminal_new_sends_the_create_document() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_CREATE,
+            json!({"terminal":{"id":"term-x"}}),
+        );
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_ATTACH_OPEN,
+            json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":"","info":{"title":"bash"},"writable":true}}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        create_terminal(&host, &mut model, Some("/bin/bash")).expect("create");
+        assert!(link.calls().iter().any(|(service, method, payload)| {
+            service == fr_wire::services::terminals_browser::SERVICE_NAME
+                && *method == fr_wire::services::terminals_browser::METHOD_CREATE
+                && payload["request"]["shellPath"] == json!("/bin/bash")
+                && payload["cwd"] == json!("/work")
+        }));
+        assert!(model.terminal.is_some());
+    }
+
+    #[test]
+    fn terminal_attach_folds_the_snapshot() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_ATTACH_OPEN,
+            json!({"stream":{"streamId":"s-1","open":{"sequence":3,"screen":"one\ntwo","info":{"title":"bash"},"writable":true}}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        attach_terminal(&host, &mut model, "term-1").expect("attach");
+        let view = model.terminal.as_ref().expect("view");
+        assert_eq!(view.stream_id, "s-1");
+        assert_eq!(view.lines(), vec!["one", "two"]);
+    }
+
+    #[test]
+    fn terminal_poll_appends_output_and_updates_state() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
+            json!({"frames":[
+                {"type":"output","sequence":2,"data":"hello\n"},
+                {"type":"state","writable":false,"info":{"title":"zsh","state":"exited"}}
+            ],"cursor":4,"closed":true}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":""}}}),
+            )
+            .expect("view"),
+        );
+        poll_terminal(&host, &mut model).expect("poll");
+        let view = model.terminal.as_ref().expect("view");
+        assert_eq!(view.text, "hello\n");
+        assert!(view.closed);
+        assert!(!view.writable);
+    }
+
+    #[test]
+    fn terminal_input_sequence_is_contiguous() {
+        let mut view = crate::terminal_view::TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":""}}}),
+        )
+        .expect("view");
+        assert_eq!(view.input_command("a")["sequence"], json!(1));
+        assert_eq!(view.input_command("b")["sequence"], json!(2));
+    }
+
+    #[test]
+    fn terminal_overlay_owns_keys_and_esc_detaches() {
+        let mut model = Model::new("s1", "/work");
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":"","writable":true}}}),
+            )
+            .expect("view"),
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, key(KeyCode::Char('a')), 0),
+            KeyAction::TerminalSend("a".to_owned())
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(model.terminal.is_none());
+    }
+
+    #[test]
+    fn send_terminal_deposit_carries_the_sequence() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
+            json!({"frames":[],"cursor":0,"closed":false}),
+        );
+        let mut view = crate::terminal_view::TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":""}}}),
+        )
+        .expect("view");
+        let command = view.input_command("x");
+        send_terminal_deposit(&host, &view, &command).expect("deposit");
+        assert!(link.calls().iter().any(|(service, method, payload)| {
+            service == fr_wire::services::terminals_browser::SERVICE_NAME
+                && *method == fr_wire::services::terminals_browser::METHOD_ATTACH_POLL
+                && payload["deposit"]["sequence"] == json!(1)
+        }));
+    }
+
+    #[test]
+    fn terminal_close_and_rename_use_the_browser_face() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_CLOSE,
+            json!({"closed":true}),
+        );
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_RENAME,
+            json!({}),
+        );
+        let mut model = Model::new("s1", "/work");
+        close_terminal(&host, &mut model, "term-1").expect("close");
+        rename_terminal(&host, &mut model, "term-1", "build").expect("rename");
+        let calls = link.calls();
+        assert!(calls.iter().any(|(_, method, _)| {
+            *method == fr_wire::services::terminals_browser::METHOD_CLOSE
+        }));
+        assert!(calls.iter().any(|(_, method, _)| {
+            *method == fr_wire::services::terminals_browser::METHOD_RENAME
+        }));
     }
 }

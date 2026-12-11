@@ -73,7 +73,7 @@ Plugins: 44.
 ## `fr-changes`
 
 - 配置行 id：`workspace-changes`
-- 出现于 profile：`web`
+- 出现于 profile：`tui`, `web`
 - dump 状态：`schema`
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
@@ -231,7 +231,7 @@ Plugins: 44.
 ## `fr-plugin-inventory`
 
 - 配置行 id：`plugin-inventory`
-- 出现于 profile：`web`
+- 出现于 profile：`tui`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
@@ -363,7 +363,7 @@ Plugins: 44.
 ## `fr-settings`
 
 - 配置行 id：`settings`
-- 出现于 profile：`web`
+- 出现于 profile：`tui`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。

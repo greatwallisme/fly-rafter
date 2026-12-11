@@ -149,5 +149,22 @@
       name: fr-schedule
     - id: credentials-local
       name: fr-credentials-local
+    # P2 read-only management faces: the settings layer view and the
+    # patch/profile inventory rows. Both read the launcher's FR_PROFILE
+    # fact; neither provides a write form in the TUI.
+    - id: settings
+      name: fr-settings
+    - id: plugin-inventory
+      name: fr-plugin-inventory
+    # P2 `/changes`: the per-turn changed-files domain. Its webApi grant is
+    # optional so the same artifact can mount here without the web stack.
+    - id: workspace-changes
+      name: fr-changes
+      config:
+        timeout-ms: 30000
+        output-max-bytes: 8388608
+        max-files: 500
+        max-file-bytes: 2097152
+        diff-timeout-ms: 100
     - id: tui-entry
       name: fr-tui

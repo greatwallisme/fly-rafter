@@ -11,6 +11,10 @@ categories.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the cdylib+rlib dependency's unhashed rlib path
+# (E0463 with 0 tests to run), the fr-tui precedent.
+doctest = false
 
 [dependencies]
 dougong-abi.workspace = true

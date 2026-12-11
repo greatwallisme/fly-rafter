@@ -1,9 +1,9 @@
 # TUI ↔ Web 能力对齐清单
 
-- 日期：2026-12-04
+- 日期：2026-12-11
 - 范围：`fr-tui`（PRD 18.2）与 Web 入口（PRD 18.5、web bundle、`fr-web-api`、`web/src`）的用户可见能力对照
 - 性质：能力审计与优先级建议，不是实现承诺；量级为相对切片数（S/M/L/XL），不含具体工时
-- 结论：**TUI 缺的不是几条命令，而是 Web 的整层客户端能力**。P0 的 `/model`、`/status`、`/resume` 与 schedule 服务面已于 2026-12-11 落地，P1 的会话切换/重命名/fork、队列编辑、图片与 `@session` 引用、权限 catalog、plan/goal 状态段也已落地；剩余 P1/P2 按域推进。浏览器、文档预览、拖拽、分栏 dock 等终端结构性不适合的能力不做 1:1。
+- 结论：**TUI 缺的不是几条命令，而是 Web 的整层客户端能力**。P0 的 `/model`、`/status`、`/resume` 与 schedule 服务面已于 2026-12-11 落地，P1 的会话切换/重命名/fork、队列编辑、图片与 `@session` 引用、权限 catalog、plan/goal 状态段也已落地。2026-12-11 的 P2 补足片新增 `/plugins`、`/mcp`、`/config` 只读管理面，`/key` 凭证录入、`/changes` 变更查看与 `/terminal` 单终端 attach；设置写表单、插件安装/启停、MCP 增删与多 tab/dock 仍不做。浏览器、文档预览、拖拽、分栏 dock 等终端结构性不适合的能力不做 1:1。
 
 ---
 
@@ -13,11 +13,11 @@
 
 | 维度 | TUI | Web |
 | --- | --- | --- |
-| 默认 bundle 行数 | 28 | 39 |
-| 入口注入 / RPC 面 | 21 个 inject | 26 个 RPC namespace / 109 个方法 |
+| 默认 bundle 行数 | 31 | 39 |
+| 入口注入 / RPC 面 | 27 个 inject | 26 个 RPC namespace / 109 个方法 |
 | 会话模型 | 单会话（boot 创建或 `--session-id` 采纳） | 多会话（列表、切换、fork、pin/archive） |
 | 界面骨架 | 单列 band-stack + overlay | 侧栏 + 主面板 + 右 dock + 设置页 |
-| 固定斜杠命令 | 23 条（5 内置 + 18 本地）+ 动态 skills | 8 项斜杠菜单 + 各面板动作 |
+| 固定斜杠命令 | 29 条（5 内置 + 24 本地）+ 动态 skills | 8 项斜杠菜单 + 各面板动作 |
 
 ### 0.2 最该先补的五项
 
@@ -49,9 +49,9 @@
 | plan / goal 状态 | footer `plan on` / `goal <phase>`；`/plan show` + plan-review `Ctrl+P` 全屏只读 overlay | ✅ |
 | pin / archive | tui bundle 挂 `fr-workspace`；`/pin` `/unpin` `/archive` `/unarchive` | ✅ |
 
-P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均落地）。剩余 P2：terminal 交互页、changes/交付物、设置页、凭证 UI、插件/MCP 只读面；文件树已提供命令/预览面（无 dock 树）。
+P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均落地）。2026-12-11 P2 补足片：terminal 单终端 attach（`/terminal`）、changes/交付物（`/changes`）、设置只读面（`/config`）、凭证 UI（`/key`）、插件/MCP 只读面（`/plugins`、`/mcp`）均已落地；文件树仍只有命令/预览面（无 dock 树）。设置写表单、插件安装/启停、MCP 增删、多 tab/分栏/dock 仍不做。
 
-**验证回执（2026-12-11，含 P1/P2 续片）**：`cargo test -p fr-tui` 208 + 77 全绿；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --workspace --no-deps` 全绿；TUI 合同 lifecycle 150+ 场景中仅 7 个宿主沙箱 tmux 场景失败（其余全绿）。宿主 tmux 直接运行被拒（`create window failed: fork failed: Permission denied`；`pty.openpty()` 报 `out of pty devices`），故在 Docker（`fr-smoke:local`，挂载宿主 workspace 与 glibc，容器内 tmux）重跑四个脚本：`tui-smoke.sh`、`tui-skill-smoke.sh`、`tui-preset-smoke.sh`、`tui-preset-tools-smoke.sh` 全部 ok（日志 `/tmp/fr-tui-docker-smokes-final2.log`）。新 `/status` `/model` `/resume` `/schedule` `/queue` `/plan show` `/files` `/rename` `/pin` `/archive` `/attach` 探点已包含在 `tui-smoke.sh`。宿主 `fr-shell` 的 22 个 pty 单测与 `web_entry` 的 preset 工具集 e2e 在同一 Docker 环境分别 113/113、1/1 通过，确认宿主失败仅为 pty 权限。
+**验证回执（2026-12-11，P2 补足片）**：`cargo test -p fr-tui` 254 + 81 全绿；`fr-changes` 33、`fr-mcp-resources` 26、`fr --test tui_entry` 3 全绿；`cargo fmt --all -- --check`、`cargo clippy -p fr-tui -p fr-changes -p fr-mcp-resources --all-targets -- -D warnings` 全绿。TUI 合同 lifecycle 194 场景：187 pass / 7 fail，7 项全部是宿主沙箱 tmux 族（`fork failed: Permission denied`），其余（含 20 个新 P2 场景）全绿；MCP 合同 lifecycle 26/26 quality 1.0。宿主 tmux 被沙箱拒绝，故在 Docker（`fr-smoke:local`，挂载宿主 workspace 与 glibc，容器内 tmux）重跑：`scripts/tui-smoke.sh`（含 `/plugins` `/config` `/mcp` `/key` `/changes` 探点）、`scripts/tui-terminal-smoke.sh`（danger-full-access 下的 `/terminal new` + 输入/输出）、`scripts/tui-skill-smoke.sh`、`scripts/tui-preset-smoke.sh`、`scripts/tui-preset-tools-smoke.sh` 均 `ok`（日志 `/tmp/fr-tui-docker-smokes-final2-p2.log`、`/tmp/fr-tui-terminal-docker-smoke.log`、`/tmp/fr-tui-other-smokes-p2.log`、`/tmp/fr-tui-preset-smoke-p2.log`、`/tmp/fr-tui-preset-tools-smoke-p2.log`）。`/terminal` 在默认 workspace-write 下会被沙箱拒绝 PTY 设备，这是既有 `terminal-bash` confinement 语义，终端页如实呈现失败 notice。`scripts/check.sh` 的 build/fmt/clippy 段全过；test 段卡在 `headless_run::a_real_tty_without_a_task_reports_the_usage_error` 的宿主 PTY 拒绝（`failed to create pseudo-terminal: Permission denied`），与上述 tmux/PTY 环境族同源。
 
 ---
 
@@ -136,16 +136,16 @@ P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均�
 | --- | --- | --- | --- | --- | --- | --- |
 | 32 | 定时任务面板 | `AutomationPanel` + `ScheduleCatalog` + 5 RPC | `/schedule` 命令面；服务已挂，无面板 | ◐ | P0 | S–M |
 | 33 | Job 菜单 | `JobMenu`（list/follow/kill） | `/jobs` docked 面板 + 输出 overlay + k kill | ✅ | P2 | M |
-| 34 | Terminal 页 | `TerminalPage`（create/rename/close/attach） | 无；只有 shell 工具卡 | ✗ | P2 | L |
+| 34 | Terminal 页 | `TerminalPage`（create/rename/close/attach） | `/terminal` 单终端 list/new/attach/rename/close；无多 tab/dock | ◐ | P2 | L |
 | 35 | 工作区管理 | 创建/重命名/删除/排序/pin/archive | 无 | ✗ | P2 | L |
 | 36 | 文件树 / 文件预览 | 右 dock Files | `/files [path]` 列目录 + `/files read` 只读文本 overlay；无 dock 文件树 | ◐ | P2 | L |
 | 37 | 文档预览（PDF/Office） | 右 dock Document | 无 | N/A | P3 | — |
 | 38 | 浏览器 | 右 dock Browser | 无 | N/A | P3 | — |
-| 39 | 变更 / 交付物 | `DeliverablesCard` + `workspaceChanges` | 无 | ✗ | P2 | M–L |
-| 40 | 设置页 | 12 节（Web/模型/preset/审批/沙箱/压缩/agent loop/shell/子代理/工具/外观/插件） | 无 | ✗ | P2 | L–XL |
-| 41 | 凭证 / API key / onboarding | 模型设置 + GetStarted | 无（`fr-credentials-local` 只挂装配层） | ✗ | P2 | M |
-| 42 | 插件清单 / 管理器 | `PluginsMainPanel`（install/enable/disable/remove） | 无 | ✗ | P2 | L |
-| 43 | MCP 管理 | 无管理面（配置行） | 无管理面 | ✗ | P2 | M–XL |
+| 39 | 变更 / 交付物 | `DeliverablesCard` + `workspaceChanges` | `/changes` 最近 turn 摘要 + 文件 diff overlay | ✅ | P2 | M–L |
+| 40 | 设置页 | 12 节（Web/模型/preset/审批/沙箱/压缩/agent loop/shell/子代理/工具/外观/插件） | `/config` 只读 namespace/value/revision；无写表单 | ◐ | P2 | L–XL |
+| 41 | 凭证 / API key / onboarding | 模型设置 + GetStarted | `/key` 内置 refs 状态 + masked SET/UNSET | ✅ | P2 | M |
+| 42 | 插件清单 / 管理器 | `PluginsMainPanel`（install/enable/disable/remove） | `/plugins` 只读装配行；无安装/启停 | ◐ | P2 | L |
+| 43 | MCP 管理 | 无管理面（配置行） | `/mcp` 只读 active server 列表；无增删 | ◐ | P2 | M–XL |
 | 44 | 账户 / 远程访问 / Web 服务 | `AccountMenu` + remote-access + web-entry | 无 | N/A | P3 | — |
 | 45 | 首次运行 / 欢迎 | `WelcomeNotice` + `GetStarted` | 无 | N/A | P3 | — |
 
@@ -352,47 +352,45 @@ P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均�
 ### 5.3 Terminal 页
 
 - Web：`TerminalPage`，create/rename/close/attach/retain，字节流走 mux。
-- TUI：只有 shell 工具卡；没有交互式 PTY。
-- 建议：这是 L 级工程；若做，优先“只读 attach 当前 shell 输出”，不做多 tab/分栏。
+- TUI：`/terminal` 单终端 list/new/attach/rename/close，overlay 100ms poll；无多 tab/dock。
+- 注意：默认 workspace-write 的 terminal-bash confinement 会拒绝 PTY 设备；需 danger-full-access（smoke 以该模式验证）。
 
 ### 5.4 工作区 / 文件
 
 - Web：`workspace` 十法（create/rename/delete/insertBefore/archive/pin/baseline/follow）+ `workspaceFiles` 四读 + changes 流；侧栏工作区分组、右 dock 文件树。
-- TUI：`@` 文件补全；无工作区概念、无文件树/预览。
-- 建议：先做只读文件树 + 文本预览；工作区管理后置。
+- TUI：`/files` / `/attach` 浏览器 + 只读文本预览；`@` 文件补全；无工作区概念、无 dock 文件树。
+- 建议：工作区管理与 dock 文件树后置。
 
 ### 5.5 变更 / 交付物
 
-- Web：`fr-changes` 捕获 before/after，`DeliverablesCard` 展示 diff/summary；`workspaceChanges` 只在 web bundle。
-- TUI：无。
-- 建议：挂 `fr-changes`，加 `/changes` 或 footer 指示；diff 渲染已有。
+- Web：`fr-changes` 捕获 before/after，`DeliverablesCard` 展示 diff/summary。
+- TUI：tui bundle 已挂 `fr-changes`；`/changes` 读最近 `workspace/changes` seq 的 summary/diff。
+- 差异：只显示最近一次有记录的 turn，不提供历史 turn 浏览。
 
 ### 5.6 设置页
 
 - Web：12 节 schema 驱动表单：Web 服务、模型、Agent preset、审批、沙箱、压缩、Agent 循环、Shell、子代理、Web 工具、外观、插件。
-- TUI：无；配置只能改 profile patch。
-- 建议：不做全量表单；先做只读 `/config` 与少量高频开关（model、reasoning、permission、theme）。全量设置页是 L–XL。
+- TUI：`/config` 只读 namespace/value/base/user/revision；无写表单。
+- 建议：设置写仍走 profile patch；TUI 只做只读面，全量表单留 Web。
 
 ### 5.7 凭证 / API key / onboarding
 
 - Web：模型设置里 `credentials.describe/set/unset`；首次运行 GetStarted。
-- TUI：`fr-credentials-local` 挂载但无 UI；`/model` 若发现无 key，需要引导。
-- 建议：`/login` 或 `/key` 本地命令，写 credentials store；不做完整 onboarding。
+- TUI：`/key` 内置 refs 状态 + masked SET/UNSET，写 credentials store。
+- 差异：不提供完整 onboarding 页面。
 
 ### 5.8 插件清单 / 管理器
 
 - Web：`pluginInventory.list` + `pluginManager` 12 法（install/enable/disable/remove/registries/inspect）。
-- TUI：无。
-- 建议：只做只读 `/plugins` 列表；安装/启停涉及 loader 重载，风险高，后置。
+- TUI：`/plugins` 只读当前 profile 的 patch 行；无安装/启停。
+- 差异：安装/启停涉及 loader 重载，不做。
 
 ### 5.9 MCP 管理
 
 - 事实：dsh 与 fr 都没有 `/mcp` 管理面；MCP 是 loader 行配置（每个 server 一行 `fr-mcp`）。
 - 默认 bundle 都只挂 `fr-mcp-resources`；ACP 额外挂 `fr-mcp-mount`（`session/new` 的动态 servers）。
-- TUI 连 `fr-mcp` 客户端行都没有默认挂；用户加行后工具才出现。
-- 建议：
-  - 只读 `/mcp`：列已注册的 `mcp__*` 工具与 `mcp-resources` server；需要新增状态 face（`fr-mcp` 目前无 service）。
-  - 完整增删/重载：需要 config editor + loader reload，fr 没有这套架构；不建议在 TUI 先做。
+- TUI 默认挂 `fr-mcp-resources`；`/mcp` 经新增 `METHOD_LIST_SERVERS`(6) 列当前会话 active server 名（global + scoped）。
+- 不做：完整增删/重载需要 config editor + loader reload，fr 没有这套架构。
 
 ### 5.10 消息级反馈
 
@@ -480,14 +478,14 @@ P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均�
 | 会话引用 | `session-query` | `OBSERVE`(1400) | ✅ | — |
 | 子代理 | `subagents` | `LIST_DESCENDANTS` / `PROMPT` / `INTERRUPT` | ✅ | — |
 | schedule | `schedule` | `LIST/CATALOG/HISTORY/DELETE/UPDATE/CREATE` | ✗ | 需挂 `fr-schedule` |
-| 设置 | `settings` | `describe/update/replace/mutate/openSettingsDocument` | ✗ | web-only |
-| 凭证 | `credentials` | `describe/set/unset` | ✗ | `fr-credentials-local` 已挂，但无 UI |
+| 设置 | `settings` | `describe/update/replace/mutate/openSettingsDocument` | ◐ | `/config` 只读 LIST_NAMESPACES；无写表单 |
+| 凭证 | `credentials` | `describe/set/unset` | ✅ | `/key` masked SET/UNSET |
 | 工作区 | `workspace` | 12 法 | ✗ | web-only |
-| 文件 | `workspaceFiles` | 4 读 + changes | ✗ | web-only |
+| 文件 | `workspaceFiles` | 4 读 + changes | ◐ | `/files` 命令/预览；无 dock 树 |
 | job | `job` | `list/follow/kill` | ✗ | 工具面可用，无 UI |
-| terminal | `terminals` | 8 法 | ✗ | 无 PTY UI |
-| 插件 | `pluginInventory` / `pluginManager` | 1 + 12 法 | ✗ | web-only |
-| MCP | 无 service | — | ◐ | `mcp-resources` 只有资源工具；`fr-mcp` 无 service |
+| terminal | `terminals` | 8 法 | ◐ | `/terminal` 单终端 attach；PTY 受 sandbox 限制 |
+| 插件 | `pluginInventory` / `pluginManager` | 1 + 12 法 | ◐ | `/plugins` 只读 LIST；无管理 |
+| MCP | `mcp-resources` | `LIST_SERVERS`(6) | ◐ | `/mcp` 只读 active server 名；无增删 |
 
 ---
 
@@ -515,20 +513,21 @@ P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均�
 
 ### P2（面板/管理）
 
-1. schedule 面板或 `/schedule` 命令
+1. schedule 面板或 `/schedule` 命令 ◐（命令面已落地，无面板）
 2. job 面板 ✅（`/jobs`）
 3. 工作区/文件树 ◐（`/files` 命令面）
-4. changes/交付物
-5. 设置页（先只读 `/config`）
-6. 凭证/API key
-7. 插件只读列表
-8. MCP 只读状态
+4. changes/交付物 ✅（`/changes`）
+5. 设置页 ◐（只读 `/config`）
+6. 凭证/API key ✅（`/key`）
+7. 插件只读列表 ✅（`/plugins`）
+8. MCP 只读状态 ✅（`/mcp`）
+9. terminal 单终端 attach ✅（`/terminal`；无多 tab/dock）
 
 ### P3（可选）
 
 1. 轨迹视图
 2. 主题切换
-3. terminal 交互页
+3. terminal 多 tab/分栏/dock
 4. host-wide control
 
 每一项都要走七步合约流：合同场景（正常 + 异常）→ lint → lifecycle → guard → 验收；TUI 侧至少补 `fr-tui` 单测与 tmux 冒烟探点。

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,6 +91,24 @@ impl BootInvocation {
     pub fn from_default_profile(&self) -> Option<&str> {
         self.from_default_profile.as_deref()
     }
+}
+
+/// The profile facts the launcher publishes to every plugin process.
+///
+/// `fr-settings`, `fr-plugin-inventory` and the Agent-preset registry read
+/// `FR_PROFILE`/`FR_PROFILE_DIR` from the process environment. The launcher
+/// owns the profile (the shell environment face cannot know it), so boot
+/// materializes both after the layered `.env` load and before the runtime
+/// (the single-threaded point where `set_var` is sound).
+#[must_use]
+pub fn profile_environment(profile: &str, home: &Path) -> [(&'static str, String); 2] {
+    [
+        ("FR_PROFILE", profile.to_owned()),
+        (
+            "FR_PROFILE_DIR",
+            home.join("profiles").join(profile).display().to_string(),
+        ),
+    ]
 }
 
 /// The boot deadline: the longest the tree join may take before the boot
@@ -1023,8 +1041,20 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::bake_entry_facts;
+    use super::{bake_entry_facts, profile_environment};
     use serde_json::json;
+
+    #[test]
+    fn profile_environment_publishes_both_launcher_facts() {
+        let home = std::path::Path::new("/tmp/fr-home");
+        assert_eq!(
+            profile_environment("tui", home),
+            [
+                ("FR_PROFILE", "tui".to_owned()),
+                ("FR_PROFILE_DIR", "/tmp/fr-home/profiles/tui".to_owned()),
+            ]
+        );
+    }
 
     /// The `deps/` shadow skip: a dev/test executable under cargo's cache
     /// directory must not put `deps/` on the search list (the 2026-11-25

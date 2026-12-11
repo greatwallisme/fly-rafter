@@ -23,6 +23,7 @@ MCP 资源中枢插件：作用域 provider 注册表、三个共享资源工具
 - 连接插件宣告 server → hub 注册 active 名字（重复 live namespace 拒绝）→ 首个宣告时挂三个共享工具，最后一个撤出时摘除（dsh first/last provider 语义）。
 - 资源请求 → hub → `mcp-resources/request` waterfall → 拥有者连接应答。
 - 工具：`list_mcp_resources` / `read_mcp_resource` / `list_mcp_resource_templates`。
+- 只读状态面：`METHOD_LIST_SERVERS`(6) `{sessionId?}` → `{servers:[...]}`，返回 global + 该会话 scoped 的 active server 名（字典序，去重）；TUI `/mcp` 消费。
 
 ## 失败路径与不变量
 

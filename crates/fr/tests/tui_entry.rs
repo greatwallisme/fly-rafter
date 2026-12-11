@@ -66,7 +66,13 @@ fn artifact_dirs() -> Vec<PathBuf> {
 /// missing.
 fn require_artifacts() {
     let dirs = artifact_dirs();
-    for name in ["fr_tui", "fr_commands"] {
+    for name in [
+        "fr_tui",
+        "fr_commands",
+        "fr_settings",
+        "fr_plugin_inventory",
+        "fr_changes",
+    ] {
         assert!(
             dirs.iter()
                 .any(|dir| dir.join(format!("lib{name}.so")).exists()),
@@ -144,6 +150,14 @@ fn dump_config_selects_the_tui_bundle() {
         "the tui row is dumped: {stdout}"
     );
     assert!(stdout.contains("fr-commands"), "the commands row is dumped");
+    assert!(
+        stdout.contains("fr-settings") && stdout.contains("fr-plugin-inventory"),
+        "the P2 management rows are dumped"
+    );
+    assert!(
+        stdout.contains("fr-changes") && stdout.contains("workspace-changes"),
+        "the P2 changes row is dumped"
+    );
     assert!(
         !stdout.contains("headless-entry"),
         "the headless entry row is absent"

@@ -260,6 +260,71 @@ TUI_PAIRS = [
         "文件预览渲染与退化帧",
         "the_file_preview_renders_text_and_clips_degenerate_frames",
     ),
+    ("turn 结束取消 pending 审批", "turn_end_cancels_pending_approval"),
+    ("turn 结束取消 pending 提问", "turn_end_cancels_pending_question"),
+    (
+        "agent error 取消 pending 交互",
+        "agent_error_cancels_pending_interactions",
+    ),
+    (
+        "切会话取消 pending 交互",
+        "session_switch_cancels_pending_interactions",
+    ),
+    (
+        "ask lane 满时 fail-closed",
+        "a_full_ask_lane_answers_the_fail_closed_delegate",
+    ),
+    ("/plugins 列出 profile 行", "plugins_picker_lists_the_profile_rows"),
+    (
+        "/mcp 列出当前会话 active server",
+        "mcp_lists_active_servers_for_the_session",
+    ),
+    (
+        "/config 列出 namespace 且不泄密",
+        "config_picker_renders_namespaces_without_secrets",
+    ),
+    (
+        "/key 掩码并写入 credential store",
+        "key_prompt_masks_the_secret_and_writes_the_store",
+    ),
+    ("/key unset 删除引用", "key_unset_removes_the_reference"),
+    ("/key 秘密不进历史", "key_never_records_the_secret"),
+    (
+        "/changes 打开最近 turn 摘要",
+        "changes_summary_opens_the_latest_turn",
+    ),
+    (
+        "/changes diff 查看选中文件",
+        "changes_diff_opens_the_selected_file",
+    ),
+    (
+        "/changes 无记录提示",
+        "changes_without_a_marker_reports_no_changes",
+    ),
+    (
+        "/terminal 列出 retained 会话",
+        "terminal_picker_lists_retained_sessions",
+    ),
+    (
+        "/terminal new 发送 create 文档",
+        "terminal_new_sends_the_create_document",
+    ),
+    (
+        "/terminal attach 折叠 snapshot",
+        "terminal_attach_folds_the_snapshot",
+    ),
+    (
+        "/terminal poll 追加输出与状态",
+        "terminal_poll_appends_output_and_updates_state",
+    ),
+    (
+        "/terminal 输入序列连续",
+        "terminal_input_sequence_is_contiguous",
+    ),
+    (
+        "/terminal overlay 独占按键与 Esc detach",
+        "terminal_overlay_owns_keys_and_esc_detaches",
+    ),
 ]
 
 COMMANDS_PAIRS = [
