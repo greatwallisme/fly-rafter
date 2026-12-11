@@ -30,13 +30,14 @@ use crate::complete::{
     CompletionItem, MAX_FILE_CANDIDATES, fuzzy_score, is_excluded_directory, rank_files,
     score_candidate, visible_for_global_query,
 };
-use crate::details::{LocalEffect, settle_command_line_with_presets};
+use crate::details::{LocalEffect, ModelChoice, settle_command_line_with_presets};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
     ApprovalDialog, Block, CompletionKind, CompletionQuery, Level, Model, QuestionDialog,
     QuestionOptionView, QuestionView,
 };
+use crate::picker::{Picker, PickerKind, PickerRow};
 use crate::theme::Palette;
 use crate::ui;
 
@@ -65,6 +66,12 @@ pub const INTERACTION_METHOD_QUESTION: u32 = 12;
 /// The terminal redraw ticker (PRD 18.2: 100ms).
 const TICK: Duration = Duration::from_millis(100);
 
+/// The `session-projection-cache` face (owner crate of the same name; the
+/// cached-snapshot read is the listing's zero-I/O title source).
+const PROJECTION_CACHE_SERVICE: &str = "session-projection-cache";
+/// The cached-snapshot selector (the owner's `METHOD_CACHED_SNAPSHOT`).
+const PROJECTION_CACHE_CACHED_SNAPSHOT: u32 = 0;
+
 /// The frame budget: a burst of bus events (a token stream arrives as
 /// one event per chunk) coalesces into at most one draw per budget, so
 /// the terminal work tracks wall time instead of chunk count. Streaming
@@ -90,7 +97,8 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"tui-startup\",\"tui-interaction\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
-     \"session-title\",\"llm\",\"skills\",\"agent-default-model\",\"agentPresets\"],\
+     \"session-title\",\"llm\",\"skills\",\"agent-default-model\",\"agentPresets\",\
+     \"schedule\",\"workspace\",\"session-projection-cache\",\"token-meter\",\"jobs\",\"fs\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
@@ -1379,6 +1387,1816 @@ fn select_agent_preset(link: &HostLink, session: &str, preset: &str) -> Result<S
         .ok_or_else(|| "the preset select reply carried no agentPreset".to_owned())
 }
 
+/// The `/model` picker: every registered provider and the adapter's
+/// advisory model rows, with the session's current route selected.
+///
+/// The catalog is advisory, so a provider whose model list cannot be read
+/// still gets a disabled row carrying the reason — the operator sees the
+/// gap instead of a silently short list.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the catalog builder walks providers and models in one ordered pass"
+)]
+fn model_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
+    use fr_wire::services::llm;
+    let reply = link.require(llm::SERVICE_NAME, llm::METHOD_LIST_PROVIDERS, b"{}")?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("Model catalog reply decode failed: {error}"))?;
+    let providers = value
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if providers.is_empty() {
+        return Err(
+            "No provider routes are registered; configure a provider before selecting a model."
+                .to_owned(),
+        );
+    }
+    let mut rows = Vec::new();
+    for provider in &providers {
+        let Some(id) = provider.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = provider
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id);
+        let models = link.require(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            &json!({ "provider": id }).to_string().into_bytes(),
+        );
+        match models {
+            Ok(reply) => match serde_json::from_slice::<Value>(&reply) {
+                Ok(value) => {
+                    let entries = value
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if entries.is_empty() {
+                        rows.push(
+                            PickerRow::new(
+                                format!("{id}/__no_models__"),
+                                format!("{name} — no models declared"),
+                                format!("provider {id}"),
+                            )
+                            .disabled(),
+                        );
+                    }
+                    for entry in entries {
+                        let Some(model_id) = entry.get("id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let label = entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(model_id)
+                            .to_owned();
+                        let mut detail = format!("{name} · {id}/{model_id}");
+                        if let Some(description) = entry
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .filter(|description| !description.is_empty())
+                        {
+                            detail.push_str(" · ");
+                            detail.push_str(description);
+                        }
+                        let current = model.provider.as_deref() == Some(id)
+                            && model.model.as_deref() == Some(model_id);
+                        if current && let Some(effort) = &model.reasoning_effort {
+                            detail.push_str(" · effort ");
+                            detail.push_str(effort);
+                        }
+                        let mut row = PickerRow::new(format!("{id}/{model_id}"), label, detail);
+                        if current {
+                            row = row.current();
+                        }
+                        rows.push(row);
+                    }
+                }
+                Err(error) => rows.push(
+                    PickerRow::new(
+                        format!("{id}/__decode__"),
+                        format!("{name} — model catalog decode failed"),
+                        error.to_string(),
+                    )
+                    .disabled(),
+                ),
+            },
+            Err(error) => rows.push(
+                PickerRow::new(
+                    format!("{id}/__unavailable__"),
+                    format!("{name} — model catalog unavailable"),
+                    error,
+                )
+                .disabled(),
+            ),
+        }
+    }
+    let mut picker = Picker::new(PickerKind::Model, "Select a model route", rows);
+    if let (Some(provider), Some(model_id)) = (&model.provider, &model.model) {
+        let _ = picker.select_value(&format!("{provider}/{model_id}"));
+    }
+    Ok(picker)
+}
+
+/// The second `/model` stage: the chosen route's declared reasoning
+/// efforts. `None` means the route declares none (the selection applies
+/// directly).
+fn effort_picker(
+    link: &HostLink,
+    model: &Model,
+    provider: &str,
+    model_id: &str,
+) -> Result<Option<Picker>, String> {
+    use fr_wire::services::llm;
+    let reply = link.require(
+        llm::SERVICE_NAME,
+        llm::METHOD_RESOLVE_MODEL_INFO,
+        &json!({ "provider": provider, "model": model_id })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("model metadata decode failed: {error}"))?;
+    let efforts = value
+        .pointer("/reasoning/efforts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if efforts.is_empty() {
+        return Ok(None);
+    }
+    let default = value
+        .pointer("/reasoning/defaultEffort")
+        .and_then(Value::as_str);
+    let mut rows = Vec::new();
+    for effort in efforts {
+        let Some(id) = effort.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let label = effort
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id);
+        let mut detail = id.to_owned();
+        if default == Some(id) {
+            detail.push_str(" · default");
+        }
+        if let Some(description) = effort
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|description| !description.is_empty())
+        {
+            detail.push_str(" · ");
+            detail.push_str(description);
+        }
+        let mut row = PickerRow::new(id, label, detail);
+        if model.reasoning_effort.as_deref() == Some(id)
+            || (model.reasoning_effort.is_none() && default == Some(id))
+        {
+            row = row.current();
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut picker = Picker::new(
+        PickerKind::Effort,
+        format!("Reasoning effort for {provider}/{model_id}"),
+        rows,
+    )
+    .with_target(provider, model_id);
+    if let Some(current) = &model.reasoning_effort {
+        let _ = picker.select_value(current);
+    } else if let Some(default) = default {
+        let _ = picker.select_value(default);
+    }
+    Ok(Some(picker))
+}
+
+/// Applies one model selection through the agent live-options face and
+/// updates the projection fields the footer renders.
+fn select_model(
+    link: &HostLink,
+    model: &mut Model,
+    choice: &ModelChoice,
+    running: bool,
+) -> Result<String, String> {
+    use fr_wire::services::{agent, session_persistence};
+    validate_model_choice(link, choice)?;
+    let mut payload = json!({
+        "sessionId": model.session_id,
+        "provider": choice.provider,
+        "model": choice.model,
+    });
+    if let Some(effort) = &choice.reasoning_effort {
+        payload["reasoningEffort"] = json!(effort);
+    }
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    link.require(agent::SERVICE_NAME, agent::METHOD_SET_OPTIONS, &bytes)?;
+    model.provider = Some(choice.provider.clone());
+    model.model = Some(choice.model.clone());
+    if let Some(effort) = &choice.reasoning_effort {
+        model.reasoning_effort = Some(effort.clone());
+    }
+    // A route switch invalidates the old window denominator; resolve the
+    // new route's declaration (a route without one stays hidden).
+    model.ctx_window = 0;
+    crate::backfill::resolve_context_window(link, model);
+    // The durable pick (the dsh `selectForNextRequest` record): a failed
+    // append does not undo the live selection, exactly as the web adapter.
+    let mut selection = json!({
+        "provider": choice.provider,
+        "model": choice.model,
+    });
+    if let Some(effort) = &choice.reasoning_effort {
+        selection["reasoningEffort"] = json!(effort);
+    }
+    let append = json!({
+        "id": model.session_id,
+        "type": "model/selection",
+        "data": selection,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&append) {
+        let _ = link.require(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            &bytes,
+        );
+    }
+    let effort = model
+        .reasoning_effort
+        .as_deref()
+        .map_or(String::new(), |effort| format!(" (effort {effort})"));
+    Ok(format!(
+        "Model route: {}/{}{effort}. {}.",
+        choice.provider,
+        choice.model,
+        if running {
+            "Applies from the next turn"
+        } else {
+            "Applies from the next request"
+        }
+    ))
+}
+
+/// Validates one `/model` route against the live provider catalog before
+/// the live options write: `SET_OPTIONS` itself would accept an unknown
+/// pair and only the next request would fail, so the TUI refuses the typo
+/// here with a named notice.
+fn validate_model_choice(link: &HostLink, choice: &ModelChoice) -> Result<(), String> {
+    use fr_wire::services::llm;
+    let reply = link
+        .require(llm::SERVICE_NAME, llm::METHOD_LIST_PROVIDERS, b"{}")
+        .map_err(|error| {
+            format!("Model selection failed: provider catalog unavailable: {error}")
+        })?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("Model selection failed: provider catalog decode: {error}"))?;
+    let registered = value
+        .get("providers")
+        .and_then(Value::as_array)
+        .is_some_and(|providers| {
+            providers.iter().any(|provider| {
+                provider.get("id").and_then(Value::as_str) == Some(&choice.provider)
+            })
+        });
+    if !registered {
+        return Err(format!(
+            "Model selection failed: provider \"{}\" is not registered.",
+            choice.provider
+        ));
+    }
+    let Ok(reply) = link.require(
+        llm::SERVICE_NAME,
+        llm::METHOD_LIST_MODELS,
+        &json!({ "provider": choice.provider })
+            .to_string()
+            .into_bytes(),
+    ) else {
+        return Ok(());
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return Ok(());
+    };
+    let models = value
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !models.is_empty()
+        && !models
+            .iter()
+            .any(|model| model.get("id").and_then(Value::as_str) == Some(&choice.model))
+    {
+        return Err(format!(
+            "Model selection failed: provider \"{}\" declares no model \"{}\".",
+            choice.provider, choice.model
+        ));
+    }
+    Ok(())
+}
+
+/// Reads the live `contextBreakdown` projection through the projections
+/// relay, then materializes it with the token-meter owner's view. `None`
+/// means the unit has not published a cell yet (or either face refused);
+/// the status line simply omits the split rather than fabricating zeros.
+fn context_breakdown(link: &HostLink, session: &str) -> Option<(u64, u64, u64)> {
+    use fr_wire::services::{session_projections, token_meter};
+    let state_reply = link
+        .require(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &json!({ "id": session, "key": "contextBreakdown" })
+                .to_string()
+                .into_bytes(),
+        )
+        .ok()?;
+    let state_value: Value = serde_json::from_slice(&state_reply).ok()?;
+    let state = state_value.get("state").filter(|state| !state.is_null())?;
+    let view_reply = link
+        .require(
+            token_meter::SERVICE_NAME,
+            token_meter::METHOD_VIEW_CONTEXT_BREAKDOWN,
+            &json!({ "state": state }).to_string().into_bytes(),
+        )
+        .ok()?;
+    let view: Value = serde_json::from_slice(&view_reply).ok()?;
+    let breakdown = view.get("value").unwrap_or(&view);
+    Some((
+        breakdown.get("systemTokens").and_then(Value::as_u64)?,
+        breakdown.get("toolsTokens").and_then(Value::as_u64)?,
+        breakdown.get("messageTokens").and_then(Value::as_u64)?,
+    ))
+}
+
+/// The `/status` diagnostics notice: a no-request, read-only summary that
+/// combines the folded projection with the agent's authoritative status.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the diagnostics table is one ordered read-only render"
+)]
+fn status_notice(link: &HostLink, model: &Model) -> String {
+    use fr_wire::services::agent;
+    let mut status = if model.running { "running" } else { "idle" }.to_owned();
+    let mut provider = model.provider.clone();
+    let mut model_id = model.model.clone();
+    if let Ok(bytes) = serde_json::to_vec(&json!({ "sessionId": model.session_id }))
+        && let Ok(reply) = link.require(agent::SERVICE_NAME, agent::METHOD_STATUS, &bytes)
+        && let Ok(value) = serde_json::from_slice::<Value>(&reply)
+    {
+        if let Some(word) = value.get("status").and_then(Value::as_str) {
+            word.clone_into(&mut status);
+        }
+        if let Some(word) = value.get("provider").and_then(Value::as_str) {
+            provider = Some(word.to_owned());
+        }
+        if let Some(word) = value.get("model").and_then(Value::as_str) {
+            model_id = Some(word.to_owned());
+        }
+    }
+    let route = match (&provider, &model_id) {
+        (Some(provider), Some(model_id)) => format!("{provider}/{model_id}"),
+        (Some(provider), None) => format!("{provider}/?"),
+        (None, Some(model_id)) => format!("?/{model_id}"),
+        (None, None) => "none".to_owned(),
+    };
+    let effort = model
+        .reasoning_effort
+        .as_deref()
+        .map_or_else(|| "default".to_owned(), str::to_owned);
+    let context = model.context_percent().map_or_else(
+        || {
+            if model.ctx_window == 0 {
+                format!("used {} · window not declared", model.ctx_used)
+            } else {
+                format!("used {} / {}", model.ctx_used, model.ctx_window)
+            }
+        },
+        |percent| format!("{} / {} ({percent:.0}%)", model.ctx_used, model.ctx_window),
+    );
+    let cache = model.cache_hit_percent().map_or_else(
+        || {
+            format!(
+                "read {} · write {}",
+                model.usage_cache_read, model.usage_cache_write
+            )
+        },
+        |hit| {
+            format!(
+                "read {} · write {} · hit {hit:.1}%",
+                model.usage_cache_read, model.usage_cache_write
+            )
+        },
+    );
+    let mut lines = vec![
+        "Session status".to_owned(),
+        format!("  session      {}", model.session_id),
+        format!(
+            "  title        {}",
+            model.title.as_deref().unwrap_or("(none)")
+        ),
+        format!("  directory    {}", model.cwd),
+        format!("  route        {route} · effort {effort}"),
+        format!("  permissions  {}", model.preset),
+        format!(
+            "  agent preset {}",
+            model.agent_preset.as_deref().unwrap_or("(plain native)")
+        ),
+        format!("  status       {status} · turn {}", model.turn),
+        format!("  queue        {} pending", model.queue.len()),
+        format!(
+            "  tokens       in {} · out {} · cache {cache}",
+            model.usage_in, model.usage_out
+        ),
+        format!("  context      {context}"),
+    ];
+    if let Some((system, tools, messages)) = context_breakdown(link, &model.session_id) {
+        lines.push(format!(
+            "  ctx split    system {system} · tools {tools} · messages {messages}"
+        ));
+    }
+    lines.extend([
+        format!(
+            "  plan mode    {}",
+            if model.plan_active {
+                "active"
+            } else {
+                "inactive"
+            }
+        ),
+        format!(
+            "  goal         {}",
+            model.goal_phase.as_deref().unwrap_or("(none)")
+        ),
+        format!(
+            "  subagents    {} known · {} running",
+            model.subagents.len(),
+            model.running_delegations().len()
+        ),
+    ]);
+    if let Some(failure) = &model.failure {
+        lines.push(format!("  last error   {failure}"));
+    }
+    lines.join("\n")
+}
+
+/// The wall clock in epoch milliseconds (the renderer's `now` for ages).
+fn current_epoch_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis()),
+    )
+    .unwrap_or(0)
+}
+
+/// The `/resume` picker's rows: this workspace's resumable stored sessions,
+/// newest first. The operator chooses by title and age — the UUID never
+/// has to be typed.
+fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
+    use fr_wire::services::{agent, session_persistence};
+    let reply = link.require(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("session listing reply decode failed: {error}"))?;
+    let rows = value
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut candidates: Vec<(Value, String, i64, bool)> = Vec::new();
+    for row in rows {
+        let Some(header) = row.get("header").filter(|header| !header.is_null()) else {
+            continue;
+        };
+        let Some(id) = header.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if header.pointer("/origin").and_then(Value::as_str) == Some("subagent") {
+            continue;
+        }
+        let cwd = header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|cwd| !cwd.is_empty());
+        if cwd != Some(model.cwd.as_str()) {
+            continue;
+        }
+        let created_at = header
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let forked = header
+            .get("parentSession")
+            .is_some_and(|value| !value.is_null());
+        candidates.push((header.clone(), id.to_owned(), created_at, forked));
+    }
+    candidates.sort_by_key(|(_, _, created_at, _)| std::cmp::Reverse(*created_at));
+    let ids: Vec<&str> = candidates
+        .iter()
+        .take(50)
+        .map(|(_, id, _, _)| id.as_str())
+        .collect();
+    let live: Value = link
+        .require(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            &json!({ "sessionIds": ids }).to_string().into_bytes(),
+        )
+        .ok()
+        .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+        .and_then(|value| value.get("live").cloned())
+        .unwrap_or_else(|| json!({}));
+    let now = current_epoch_ms();
+    let mut rows = Vec::new();
+    for (header, id, created_at, forked) in candidates.into_iter().take(50) {
+        let is_live = live.get(&id).and_then(Value::as_bool).unwrap_or(false);
+        // Only adoptable rows: the current session and any session live in
+        // this process cannot be resumed (the preflight would refuse them).
+        if is_live || id == model.session_id {
+            continue;
+        }
+        let title = listed_title(link, &header, false)
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "(untitled)".to_owned());
+        let id8: String = id.chars().take(8).collect();
+        let mut detail = format!("{} · {id8}", relative_age(now, created_at));
+        if forked {
+            detail.push_str(" · [fork]");
+        }
+        rows.push(PickerRow::new(id, title, detail));
+    }
+    Ok(Picker::new(
+        PickerKind::Resume,
+        format!("Resume a session in {}", model.cwd),
+        rows,
+    ))
+}
+
+/// The title source of one listed session: the live title service for a
+/// live row, the projection checkpoint cache for a stored row (the web
+/// `projectionsFor` split; a cold row's title service read would fold its
+/// whole log).
+fn listed_title(link: &HostLink, header: &Value, live: bool) -> Option<String> {
+    if live {
+        let id = header.get("id").and_then(Value::as_str)?;
+        let reply = link
+            .require(
+                fr_wire::services::session_title::SERVICE_NAME,
+                fr_wire::services::session_title::METHOD_GET,
+                &json!({ "id": id }).to_string().into_bytes(),
+            )
+            .ok()?;
+        let value: Value = serde_json::from_slice(&reply).ok()?;
+        return value
+            .pointer("/snapshot/title")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+    let reply = link
+        .require(
+            PROJECTION_CACHE_SERVICE,
+            PROJECTION_CACHE_CACHED_SNAPSHOT,
+            &json!({ "header": header, "keys": ["title"] })
+                .to_string()
+                .into_bytes(),
+        )
+        .ok()?;
+    let value: Value = serde_json::from_slice(&reply).ok()?;
+    value
+        .pointer("/snapshot/values/title")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// A compact relative age (`12s`, `3m`, `2h`, `4d`).
+fn relative_age(now_ms: i64, created_ms: i64) -> String {
+    let delta = now_ms.saturating_sub(created_ms).max(0);
+    let seconds = delta / 1_000;
+    if seconds < 60 {
+        return format!("{seconds}s ago");
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes}m ago");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return format!("{hours}h ago");
+    }
+    format!("{}d ago", hours / 24)
+}
+
+/// Replaces the live session with one stored session (`/resume <id>`): the
+/// target log is read and replayed into a fresh projection BEFORE the
+/// current session is disposed, so a corrupt target leaves the current
+/// conversation untouched. The resume payload carries the current route
+/// (the same obligation the boot adoption has).
+fn switch_session(
+    link: &HostLink,
+    model: &mut Model,
+    target: &str,
+    cwd: &str,
+    provider: Option<&str>,
+    model_name: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    if target == model.session_id {
+        return Err(format!(
+            "session \"{target}\" is already the current session"
+        ));
+    }
+    if model.running {
+        return Err("cannot switch sessions while a turn is running; cancel it first".to_owned());
+    }
+    let events = crate::backfill::read_session_log(link, target)?;
+    let title = crate::backfill::fetch_title(link, target)?;
+    let mut next = Model::new(target, cwd);
+    next.show_reasoning = model.show_reasoning;
+    next.provider.clone_from(&model.provider);
+    next.model.clone_from(&model.model);
+    next.reasoning_effort.clone_from(&model.reasoning_effort);
+    crate::backfill::replay(&mut next, &events)?;
+    next.title = title;
+    crate::backfill::resolve_context_window(link, &mut next);
+    let previous = model.session_id.clone();
+    let preset = adopt_session(link, target, cwd, provider, model_name, effort)?;
+    next.agent_preset = preset;
+    dispose_abandoned_session(link, &previous);
+    *model = next;
+    Ok(())
+}
+
+/// The post-resume confirmation: name the session the way the operator
+/// chose it (the title), falling back to the short id only when the log
+/// carries no title.
+fn resumed_notice(model: &Model) -> String {
+    model.title.as_ref().map_or_else(
+        || {
+            format!(
+                "Resumed session {}.",
+                model.session_id.chars().take(8).collect::<String>()
+            )
+        },
+        |title| format!("Resumed session \"{title}\"."),
+    )
+}
+
+/// Renames one session through the title service and updates the header
+/// subtitle.
+fn rename_session(link: &HostLink, model: &mut Model, title: &str) -> Result<String, String> {
+    use fr_wire::services::session_title;
+    let payload = json!({ "id": model.session_id, "title": title });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let reply = link.require(
+        session_title::SERVICE_NAME,
+        session_title::METHOD_RENAME,
+        &bytes,
+    )?;
+    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
+    let accepted = value
+        .pointer("/snapshot/title")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "the rename reply carried no title snapshot".to_owned())?;
+    model.title = Some(accepted.clone());
+    Ok(accepted)
+}
+
+/// The `/fork` picker: fork at the end (the old bare behavior) or at one
+/// of this session's user prompts.
+///
+/// Rows are newest-first and carry the durable event seq; the `end` row
+/// is selected first so the common action stays one Enter away.
+fn fork_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
+    use fr_wire::event::SessionEventData;
+    let reply = link.require(
+        fr_wire::services::session_query::SERVICE_NAME,
+        fr_wire::services::session_query::METHOD_OBSERVE,
+        &json!({ "id": model.session_id }).to_string().into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("fork points decode failed: {error}"))?;
+    let events: Vec<fr_wire::event::SessionEvent> = value
+        .get("events")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("fork points events decode failed: {error}"))?
+        .unwrap_or_default();
+    let mut rows = vec![PickerRow::new(
+        "end",
+        "Fork at the end",
+        "the whole current session",
+    )];
+    let now = current_epoch_ms();
+    for event in events.iter().rev() {
+        let SessionEventData::UserMessage(message) = &event.data else {
+            continue;
+        };
+        let Some(text) = crate::model::user_prompt_text(message) else {
+            continue;
+        };
+        let first = text.lines().next().unwrap_or("").trim();
+        if first.is_empty() {
+            continue;
+        }
+        let mut label: String = first.chars().take(80).collect();
+        if first.chars().count() > 80 {
+            label.push('…');
+        }
+        rows.push(PickerRow::new(
+            event.seq.get().to_string(),
+            label,
+            format!(
+                "seq {} · {}",
+                event.seq.get(),
+                relative_age(now, event.time)
+            ),
+        ));
+    }
+    Ok(Picker::new(
+        PickerKind::Fork,
+        "Fork at a durable point",
+        rows,
+    ))
+}
+
+/// Forks this session (the web `session.fork` orchestration): seed over an
+/// exact prefix, create the child with the seed prefix and lineage meta,
+/// then switch the view to the live child.
+fn fork_session(
+    link: &HostLink,
+    model: &mut Model,
+    boundary: Option<u64>,
+    cwd: &str,
+    provider: Option<&str>,
+    model_name: Option<&str>,
+    effort: Option<&str>,
+) -> Result<String, String> {
+    use fr_wire::services::{agent, session_persistence};
+    if model.running {
+        return Err("cannot fork while a turn is running; cancel it first".to_owned());
+    }
+    let mut seed_request = json!({ "source": model.session_id });
+    if let Some(boundary) = boundary {
+        seed_request["boundary"] = json!(boundary);
+    }
+    let bytes = serde_json::to_vec(&seed_request).map_err(|error| error.to_string())?;
+    let reply = link.require(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_FORK_SEED,
+        &bytes,
+    )?;
+    let seed_value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("fork seed decode failed: {error}"))?;
+    let seed = seed_value.get("seed").cloned().unwrap_or_else(|| json!([]));
+    let inherited = seed_value
+        .get("inheritedEventCount")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let child = format!("session-{}", uuid::Uuid::new_v4());
+    let child_cwd = seed_value
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .unwrap_or(cwd);
+    let mut meta = json!({
+        "parentSession": model.session_id,
+        "isSeeded": true,
+        "cwd": child_cwd,
+    });
+    if let Some(preset) = seed_value.get("agentPreset").and_then(Value::as_str) {
+        meta["agentPreset"] = json!(preset);
+    }
+    let mut create = json!({
+        "sessionId": child,
+        "cwd": child_cwd,
+        "meta": meta,
+        "seed": seed,
+        "inheritedEventCount": inherited,
+    });
+    if let Some(provider) = provider {
+        create["provider"] = json!(provider);
+    }
+    if let Some(model_name) = model_name {
+        create["model"] = json!(model_name);
+    }
+    if let Some(effort) = effort {
+        create["reasoningEffort"] = json!(effort);
+    }
+    let bytes = serde_json::to_vec(&create).map_err(|error| error.to_string())?;
+    if let Err(error) = link.require(agent::SERVICE_NAME, agent::METHOD_CREATE, &bytes) {
+        return Err(format!("fork creation failed: {error}"));
+    }
+    let events = match crate::backfill::read_session_log(link, &child) {
+        Ok(events) => events,
+        Err(error) => {
+            dispose_abandoned_session(link, &child);
+            return Err(format!("forked session cannot be loaded: {error}"));
+        }
+    };
+    let mut next = Model::new(&child, child_cwd);
+    next.show_reasoning = model.show_reasoning;
+    next.provider.clone_from(&model.provider);
+    next.model.clone_from(&model.model);
+    next.reasoning_effort.clone_from(&model.reasoning_effort);
+    next.agent_preset = seed_value
+        .get("agentPreset")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| model.agent_preset.clone());
+    if let Err(error) = crate::backfill::replay(&mut next, &events) {
+        dispose_abandoned_session(link, &child);
+        return Err(error);
+    }
+    crate::backfill::resolve_context_window(link, &mut next);
+    let previous = model.session_id.clone();
+    dispose_abandoned_session(link, &previous);
+    *model = next;
+    Ok(child)
+}
+
+/// Extracts an `fs` body error (`{error:{code,message,name}}`) from a
+/// successful wire reply. The fs face reports domain failures in-band, so
+/// treating `{error}` as an empty result would lie to the operator.
+fn fs_reply_error(value: &Value) -> Option<String> {
+    let error = value.get("error")?;
+    let code = error
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("fs-error");
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    Some(if message.is_empty() {
+        code.to_owned()
+    } else {
+        format!("{code}: {message}")
+    })
+}
+
+/// Resolves one display path through the `fs` face (the execution-world
+/// target the file reads consume).
+fn resolve_fs_target(link: &HostLink, cwd: &str, path: &str) -> Result<Value, String> {
+    use fr_wire::services::fs;
+    let reply = link.require(
+        fs::SERVICE_NAME,
+        fs::METHOD_RESOLVE,
+        &json!({ "path": path, "cwd": cwd }).to_string().into_bytes(),
+    )?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("fs resolve decode: {error}"))?;
+    if let Some(error) = fs_reply_error(&value) {
+        return Err(format!("fs resolve failed: {error}"));
+    }
+    value
+        .get("target")
+        .cloned()
+        .ok_or_else(|| format!("fs resolve answered no target for \"{path}\""))
+}
+
+/// Opens the file browser at one directory for `/files` or `/attach`
+/// (both start at the workspace root). Directory rows navigate; file rows
+/// either open the read-only preview or attach the file's `@` mention.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered pass builds the directory rows, parent row and navigation title"
+)]
+fn open_files_picker(
+    link: &HostLink,
+    model: &mut Model,
+    path: &str,
+    kind: PickerKind,
+) -> Result<(), String> {
+    use fr_wire::services::fs;
+    const PICKER_ENTRIES: usize = 500;
+    let target = resolve_fs_target(link, &model.cwd, path)?;
+    let display = target
+        .get("display_path")
+        .and_then(Value::as_str)
+        .unwrap_or(path)
+        .to_owned();
+    let reply = link.require(
+        fs::SERVICE_NAME,
+        fs::METHOD_LIST_DIR,
+        &json!({ "target": target }).to_string().into_bytes(),
+    )?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("fs list decode: {error}"))?;
+    if let Some(error) = fs_reply_error(&value) {
+        return Err(format!("fs list failed: {error}"));
+    }
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    let at_workspace_root =
+        display == "." || display == model.cwd || display == model.cwd.trim_end_matches('/');
+    let has_parent = !at_workspace_root && display != "/";
+    if has_parent {
+        let parent = Path::new(&display)
+            .parent()
+            .map_or_else(String::new, |parent| parent.to_string_lossy().into_owned());
+        let parent = if parent.is_empty() {
+            "."
+        } else {
+            parent.as_str()
+        };
+        rows.push(PickerRow::new(
+            format!("d:{parent}"),
+            "../",
+            "parent directory",
+        ));
+    }
+    let total = entries.len();
+    for entry in entries.into_iter().take(PICKER_ENTRIES) {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(entry_path) = entry
+            .pointer("/target/display_path")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let is_directory = entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("directory"));
+        if is_directory {
+            rows.push(PickerRow::new(
+                format!("d:{entry_path}"),
+                format!("{name}/"),
+                "directory",
+            ));
+        } else {
+            rows.push(PickerRow::new(
+                format!("f:{entry_path}"),
+                name.to_owned(),
+                "file",
+            ));
+        }
+    }
+    if rows.is_empty() {
+        rows.push(
+            PickerRow::new("d:__empty__", "(empty directory)", "no entries to browse").disabled(),
+        );
+    }
+    if total > PICKER_ENTRIES {
+        let narrow = if kind == PickerKind::Attach {
+            "/attach <path>"
+        } else {
+            "/files <path>"
+        };
+        rows.push(
+            PickerRow::new(
+                "d:__truncated__",
+                format!("({} more entries not shown)", total - PICKER_ENTRIES),
+                format!("use {narrow} to narrow the directory"),
+            )
+            .disabled(),
+        );
+    }
+    let purpose = if kind == PickerKind::Attach {
+        "Attach a file"
+    } else {
+        "Files"
+    };
+    let title = if at_workspace_root {
+        let leaf = model
+            .cwd
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|leaf| !leaf.is_empty())
+            .unwrap_or("workspace");
+        format!("{purpose} · {leaf}")
+    } else {
+        format!("{purpose} · {display}")
+    };
+    let mut picker = Picker::new(kind, title, rows);
+    // Entering a subdirectory keeps `../` available at the top, but the
+    // cursor starts on the first child: opening a directory should not
+    // put "go back" under the operator's Enter finger.
+    if has_parent && picker.rows.len() > 1 {
+        picker.move_down();
+    }
+    model.open_picker(picker);
+    Ok(())
+}
+
+/// Runs one `/files` command: list a directory or open a text preview.
+fn run_files_command(
+    link: &HostLink,
+    model: &mut Model,
+    args: &[String],
+) -> Result<Option<String>, String> {
+    match args {
+        [] => list_directory(link, model, ".").map(Some),
+        [verb, rest @ ..] if verb == "read" => {
+            if rest.is_empty() {
+                return Err("/files read needs a path.".to_owned());
+            }
+            read_file_preview(link, model, &rest.join(" ")).map(|()| None)
+        }
+        _ => list_directory(link, model, &args.join(" ")).map(Some),
+    }
+}
+
+/// Lists one directory's direct children as a notice.
+fn list_directory(link: &HostLink, model: &Model, path: &str) -> Result<String, String> {
+    use fr_wire::services::fs;
+    let target = resolve_fs_target(link, &model.cwd, path)?;
+    let display = target
+        .get("display_path")
+        .and_then(Value::as_str)
+        .unwrap_or(path);
+    let reply = link.require(
+        fs::SERVICE_NAME,
+        fs::METHOD_LIST_DIR,
+        &json!({ "target": target }).to_string().into_bytes(),
+    )?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("fs list decode: {error}"))?;
+    if let Some(error) = fs_reply_error(&value) {
+        return Err(format!("fs list failed: {error}"));
+    }
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut lines = vec![format!("{display}:")];
+    if entries.is_empty() {
+        lines.push("  (empty)".to_owned());
+    }
+    for entry in entries {
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                entry
+                    .pointer("/target/display_path")
+                    .and_then(Value::as_str)
+                    .map(|path| {
+                        path.trim_end_matches('/')
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(path)
+                            .to_owned()
+                    })
+            });
+        let Some(name) = name else {
+            continue;
+        };
+        let is_directory = entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("directory"));
+        if is_directory {
+            lines.push(format!("  d/ {name}/"));
+        } else {
+            lines.push(format!("  f  {name}"));
+        }
+    }
+    lines.push(
+        "Use /files to browse this directory, or /files read <path> to preview directly."
+            .to_owned(),
+    );
+    Ok(lines.join("\n"))
+}
+
+/// Reads one text file into the read-only preview overlay.
+fn read_file_preview(link: &HostLink, model: &mut Model, path: &str) -> Result<(), String> {
+    use fr_wire::services::fs;
+    let target = resolve_fs_target(link, &model.cwd, path)?;
+    let display = target
+        .get("display_path")
+        .and_then(Value::as_str)
+        .unwrap_or(path)
+        .to_owned();
+    let reply = link.require(
+        fs::SERVICE_NAME,
+        fs::METHOD_READ_TEXT,
+        &json!({ "target": target }).to_string().into_bytes(),
+    )?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("fs read decode: {error}"))?;
+    if let Some(error) = fs_reply_error(&value) {
+        return Err(format!("fs read failed: {error}"));
+    }
+    let text = value
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("fs read answered no text for \"{path}\""))?;
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if lines.is_empty() {
+        lines.push("(empty file)".to_owned());
+    }
+    let start = lines.len().saturating_sub(2_000);
+    let lines = lines.split_off(start);
+    model.file_preview = Some(crate::model::FilePreview {
+        path: display,
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Fetches the caller-visible background-job rows into the `/jobs` panel.
+fn fetch_jobs(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    use fr_wire::services::jobs;
+    let payload = json!({ "caller": model.session_id });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_LIST, &bytes)?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("jobs reply decode: {error}"))?;
+    let rows = value
+        .get("jobs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    model.jobs = rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(crate::model::JobRow {
+                id: row.get("id")?.as_str()?.to_owned(),
+                kind: row
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("job")
+                    .to_owned(),
+                label: row
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                status: row
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                progress: row
+                    .get("progress")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                detail: row.get("detail").and_then(Value::as_str).map(str::to_owned),
+            })
+        })
+        .collect();
+    model.job_selected = model.job_selected.min(model.jobs.len().saturating_sub(1));
+    Ok(())
+}
+
+/// Opens one job's assembled retained output in the read-only preview.
+fn fetch_job_output(link: &HostLink, model: &mut Model, id: &str) -> Result<(), String> {
+    use fr_wire::services::jobs;
+    let payload = json!({ "id": id, "caller": model.session_id, "from": 0 });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_READ_AT, &bytes)?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("job read decode: {error}"))?;
+    let mut text = String::new();
+    if let Some(chunks) = value.get("chunks").and_then(Value::as_array) {
+        for chunk in chunks {
+            if let Some(part) = chunk.get("text").and_then(Value::as_str) {
+                text.push_str(part);
+            }
+        }
+    }
+    let label = value
+        .pointer("/job/label")
+        .and_then(Value::as_str)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(id);
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if lines.is_empty() {
+        lines.push("(no retained output)".to_owned());
+    }
+    let start = lines.len().saturating_sub(2_000);
+    let lines = lines.split_off(start);
+    model.job_output = Some(crate::model::JobOutputPreview {
+        id: id.to_owned(),
+        title: label.to_owned(),
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Kills one job as the current session's caller (the human kill).
+fn kill_job(link: &HostLink, model: &Model, id: &str) -> Result<(), String> {
+    use fr_wire::services::jobs;
+    let payload = json!({
+        "id": id,
+        "caller": model.session_id,
+        "reason": "cancelled by the user",
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    link.require(jobs::SERVICE_NAME, jobs::METHOD_KILL, &bytes)
+        .map(|_reply| ())
+}
+
+/// Runs one `/jobs` command: list/open the panel, preview one output, or
+/// kill one job (then refresh the panel).
+fn run_jobs_command(
+    link: &HostLink,
+    model: &mut Model,
+    args: &[String],
+) -> Result<Option<String>, String> {
+    match args {
+        [] => {
+            fetch_jobs(link, model)?;
+            model.job_panel = true;
+            Ok(None)
+        }
+        [verb, id] if verb == "show" => {
+            fetch_job_output(link, model, id)?;
+            Ok(None)
+        }
+        [verb, id] if verb == "kill" => {
+            kill_job(link, model, id)?;
+            fetch_jobs(link, model)?;
+            model.job_panel = true;
+            Ok(Some(format!("Job {id} kill requested.")))
+        }
+        [verb] if verb == "kill" || verb == "show" => Err(format!("/jobs {verb} needs a job id.")),
+        _ => Err("/jobs takes [kill|show] <id> only.".to_owned()),
+    }
+}
+
+/// Opens one child session in the read-only Ctrl+R preview. The
+/// observation face reads live and stored sessions alike; the preview
+/// carries a bounded message tail, never the whole child transcript.
+/// Builds the bounded message tail both preview kinds share.
+fn message_preview_lines(events: &[fr_wire::event::SessionEvent]) -> Vec<String> {
+    use fr_wire::event::SessionEventData;
+    let mut lines: Vec<String> = Vec::new();
+    for event in events {
+        let (role, message) = match &event.data {
+            SessionEventData::UserMessage(message) => ("user", message),
+            SessionEventData::AssistantMessage(data) => ("assistant", &data.message),
+            _ => continue,
+        };
+        let text = crate::model::message_text(message);
+        if text.trim().is_empty() {
+            continue;
+        }
+        for line in text.lines().take(40) {
+            lines.push(format!("{role}: {line}"));
+        }
+    }
+    if lines.is_empty() {
+        return vec!["(no messages yet)".to_owned()];
+    }
+    let start = lines.len().saturating_sub(80);
+    lines.split_off(start)
+}
+
+fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Result<(), String> {
+    let reply = link.require(
+        fr_wire::services::session_query::SERVICE_NAME,
+        fr_wire::services::session_query::METHOD_OBSERVE,
+        &json!({ "id": target }).to_string().into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("preview decode failed: {error}"))?;
+    let events: Vec<fr_wire::event::SessionEvent> = value
+        .get("events")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("preview events decode failed: {error}"))?
+        .unwrap_or_default();
+    let lines = message_preview_lines(&events);
+    let title = model
+        .subagents
+        .iter()
+        .find(|row| row.id == target)
+        .and_then(|row| row.label.clone())
+        .unwrap_or_else(|| target.to_owned());
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Subagent".to_owned(),
+        id: target.to_owned(),
+        title,
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Opens the read-only preview for one `/resume` candidate (Ctrl+V).
+///
+/// The picker stays open underneath; Esc closes the preview and returns
+/// to the same filtered row list.
+fn open_session_preview(link: &HostLink, model: &mut Model, target: &str) -> Result<(), String> {
+    let reply = link.require(
+        fr_wire::services::session_query::SERVICE_NAME,
+        fr_wire::services::session_query::METHOD_OBSERVE,
+        &json!({ "id": target }).to_string().into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("preview decode failed: {error}"))?;
+    let events: Vec<fr_wire::event::SessionEvent> = value
+        .get("events")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("preview events decode failed: {error}"))?
+        .unwrap_or_default();
+    let lines = message_preview_lines(&events);
+    let title = crate::backfill::fetch_title(link, target)
+        .ok()
+        .flatten()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| target.chars().take(8).collect());
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Session".to_owned(),
+        id: target.to_owned(),
+        title,
+        lines,
+        scroll: 0,
+    });
+    Ok(())
+}
+
+/// Interrupts one child as the parent operator (the dsh `user` authority
+/// arm: the parent session owns the child).
+fn interrupt_subagent(link: &HostLink, model: &Model, target: &str) -> Result<(), String> {
+    use fr_wire::services::subagents;
+    let payload = json!({
+        "targetSessionId": target,
+        "authority": { "kind": "user", "parentSessionId": model.session_id },
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    link.require(subagents::SERVICE_NAME, subagents::METHOD_INTERRUPT, &bytes)
+        .map(|_reply| ())
+}
+
+/// Sends one parent-to-child message (the dsh `sendMessage` adjacency
+/// face; the manager owns the parent/child policy refusal).
+fn send_subagent_message(
+    link: &HostLink,
+    model: &Model,
+    target: &str,
+    text: &str,
+) -> Result<(), String> {
+    use fr_wire::services::subagents;
+    let payload = json!({
+        "sender": model.session_id,
+        "targetId": target,
+        "content": [{ "type": "text", "text": text }],
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    link.require(subagents::SERVICE_NAME, subagents::METHOD_SEND, &bytes)
+        .map(|_reply| ())
+}
+
+/// The `/schedule delete|history` picker: this session's active reminders.
+///
+/// The id is an opaque service key; the operator chooses by title and
+/// scheduled time instead of copying it out of a notice.
+fn schedule_picker(link: &HostLink, model: &Model, kind: PickerKind) -> Result<Picker, String> {
+    use fr_wire::services::schedule;
+    let request = json!({ "sessionId": model.session_id });
+    let value = schedule_call(link, schedule::METHOD_LIST, &request)?;
+    let records = value
+        .get("records")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows = records
+        .iter()
+        .filter_map(|record| {
+            let id = record.get("id").and_then(Value::as_str)?;
+            let title = record
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or("(untitled reminder)");
+            let kind_label = record.get("kind").and_then(Value::as_str).unwrap_or("?");
+            let at = record
+                .get("scheduledAt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(PickerRow::new(
+                id,
+                title,
+                format!("{kind_label} · {at} · {id}"),
+            ))
+        })
+        .collect();
+    let title = if kind == PickerKind::ScheduleDelete {
+        "Delete a reminder"
+    } else {
+        "Reminder delivery history"
+    };
+    Ok(Picker::new(kind, title, rows))
+}
+
+/// The `/schedule` command: list this session's active reminders, the full
+/// catalog, one task's delivery history, or delete one task.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the /schedule subcommands share one wire dispatch and render table"
+)]
+fn schedule_notice(link: &HostLink, model: &Model, args: &[String]) -> (String, bool) {
+    use fr_wire::services::schedule;
+    let verb = args.first().map_or("list", String::as_str);
+    let rest = args.get(1..).unwrap_or(&[]);
+    match verb {
+        "list" | "" => {
+            if !rest.is_empty() {
+                return ("/schedule list takes no arguments.".to_owned(), false);
+            }
+            let request = json!({ "sessionId": model.session_id });
+            match schedule_call(link, schedule::METHOD_LIST, &request) {
+                Ok(value) => {
+                    let records = value
+                        .get("records")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if records.is_empty() {
+                        return ("No active reminders for this session.".to_owned(), true);
+                    }
+                    let mut lines = vec!["Active reminders for this session:".to_owned()];
+                    for record in &records {
+                        lines.push(format!("  {}", schedule_row(record)));
+                    }
+                    lines.push(
+                        "Use /schedule history (picker), /schedule delete (picker), or /schedule catalog."
+                            .to_owned(),
+                    );
+                    (lines.join("\n"), true)
+                }
+                Err(error) => (format!("Schedule list failed: {error}"), false),
+            }
+        }
+        "catalog" => {
+            if !rest.is_empty() {
+                return ("/schedule catalog takes no arguments.".to_owned(), false);
+            }
+            match schedule_call(link, schedule::METHOD_CATALOG, &json!({})) {
+                Ok(value) => {
+                    let entries = value
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if entries.is_empty() {
+                        return ("No reminders are stored.".to_owned(), true);
+                    }
+                    let mut lines = vec!["All stored reminders:".to_owned()];
+                    for entry in &entries {
+                        let status = entry
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let session = entry
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        lines.push(format!(
+                            "  {} [{}] ({session})",
+                            schedule_row(entry),
+                            status
+                        ));
+                    }
+                    (lines.join("\n"), true)
+                }
+                Err(error) => (format!("Schedule catalog failed: {error}"), false),
+            }
+        }
+        "history" => {
+            let Some(id) = rest.first() else {
+                return ("/schedule history needs a reminder id.".to_owned(), false);
+            };
+            let limit = rest
+                .get(1)
+                .map_or(Ok(10), |limit| limit.parse::<u64>())
+                .unwrap_or(10)
+                .clamp(1, 100);
+            let request = json!({
+                "sessionId": model.session_id,
+                "id": id,
+                "limit": limit,
+            });
+            match schedule_call(link, schedule::METHOD_HISTORY, &request) {
+                Ok(value) => {
+                    if let Some(code) = value.get("code").and_then(Value::as_str) {
+                        return (format!("Schedule history failed: {code}"), false);
+                    }
+                    let records = value
+                        .get("records")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if records.is_empty() {
+                        return (format!("Reminder {id} has no deliveries yet."), true);
+                    }
+                    let mut lines = vec![format!("Delivery history for {id}:")];
+                    for record in &records {
+                        lines.push(format!("  {}", delivery_row(record)));
+                    }
+                    (lines.join("\n"), true)
+                }
+                Err(error) => (format!("Schedule history failed: {error}"), false),
+            }
+        }
+        "delete" => {
+            let Some(id) = rest.first() else {
+                return ("/schedule delete needs a reminder id.".to_owned(), false);
+            };
+            let request = json!({ "sessionId": model.session_id, "id": id });
+            match schedule_call(link, schedule::METHOD_DELETE, &request) {
+                Ok(value) => {
+                    if value.get("deleted").and_then(Value::as_bool) == Some(true) {
+                        (format!("Reminder deleted: {id}"), true)
+                    } else {
+                        let code = value
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("schedule_not_found");
+                        (format!("Schedule delete failed: {code}"), false)
+                    }
+                }
+                Err(error) => (format!("Schedule delete failed: {error}"), false),
+            }
+        }
+        other => (
+            format!(
+                "Unknown /schedule subcommand \"{other}\". Usage: /schedule [list|catalog|history <id> [limit]|delete <id>]"
+            ),
+            false,
+        ),
+    }
+}
+
+/// One schedule service call over the wire.
+fn schedule_call(link: &HostLink, method: u32, request: &Value) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    let reply = link.require(fr_wire::services::schedule::SERVICE_NAME, method, &bytes)?;
+    serde_json::from_slice(&reply).map_err(|error| error.to_string())
+}
+
+/// One reminder row (`id · title · kind · scheduledAt`).
+fn schedule_row(record: &Value) -> String {
+    let id = record.get("id").and_then(Value::as_str).unwrap_or("?");
+    let title = record.get("title").and_then(Value::as_str).unwrap_or("");
+    let kind = record.get("kind").and_then(Value::as_str).unwrap_or("?");
+    let at = record
+        .get("scheduledAt")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    format!("{id} · {title} · {kind} · {at}")
+}
+
+/// One delivery history row (the receipt's time and message id).
+fn delivery_row(record: &Value) -> String {
+    let at = record
+        .pointer("/receipt/deliveredAt")
+        .or_else(|| record.pointer("/receipt/scheduledAt"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let message = record
+        .pointer("/receipt/messageId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let prompt = record.get("prompt").and_then(Value::as_str).unwrap_or("");
+    format!("{at} · message {message} · {prompt}")
+}
+
+/// Pre-fills the editor with `/queue edit <n> <text>` for the chosen item.
+///
+/// Editing a queued prompt is a text edit, not a list selection: the
+/// picker picks the row, then the operator modifies the prompt in the
+/// normal editor instead of retyping the whole command from memory.
+fn queue_edit_draft(model: &mut Model, item_id: &str) -> Result<(), String> {
+    let Some(position) = model.queue.iter().position(|queued| queued.id == item_id) else {
+        return Err("That queued prompt is no longer pending.".to_owned());
+    };
+    let text = model.queue[position].text.clone();
+    model.input = format!("/queue edit {} {text}", position + 1);
+    model.caret = model.input.len();
+    model.history_cursor = None;
+    model.invalidate_completion();
+    Ok(())
+}
+
+/// The `/queue drop|steer|edit` picker: the current preview rows.
+///
+/// The position is a moving index over a live queue; the picker carries
+/// the durable message id and the host re-resolves the position at
+/// confirmation time.
+fn queue_picker(model: &Model, kind: PickerKind) -> Picker {
+    let rows = model
+        .queue
+        .iter()
+        .enumerate()
+        .map(|(index, queued)| {
+            let label = if queued.text.trim().is_empty() {
+                "(empty prompt)"
+            } else {
+                queued.text.as_str()
+            };
+            let mut detail = format!("#{} · {}", index + 1, queued.id);
+            if queued.claimed {
+                detail.push_str(" · claimed · no longer pending");
+            }
+            let row = PickerRow::new(queued.id.clone(), label, detail);
+            if queued.claimed { row.disabled() } else { row }
+        })
+        .collect();
+    let title = match kind {
+        PickerKind::QueueDrop => "Drop a queued prompt",
+        PickerKind::QueueSteer => "Steer a queued prompt",
+        PickerKind::QueueEdit => "Edit a queued prompt",
+        _ => "Queued prompts",
+    };
+    Picker::new(kind, title, rows)
+}
+
+/// The `/queue` command: list the pending preview rows, or drop/edit/steer
+/// one by its 1-based position through the agent inbox mutation face.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the /queue subcommands share one mutation and preview-update path"
+)]
+fn queue_notice(link: &HostLink, model: &mut Model, args: &[String]) -> (String, bool) {
+    use fr_wire::services::agent;
+    let verb = args.first().map_or("list", String::as_str);
+    if matches!(verb, "list" | "") {
+        if model.queue.is_empty() {
+            return ("The queue is empty.".to_owned(), true);
+        }
+        let mut lines = vec!["Queued prompts:".to_owned()];
+        for (index, queued) in model.queue.iter().enumerate() {
+            lines.push(format!(
+                "  {}. {}{}  ({})",
+                index + 1,
+                queued.text,
+                if queued.claimed { " [claimed]" } else { "" },
+                queued.id
+            ));
+        }
+        lines.push("Use /queue drop|steer|edit (picker) or /queue edit <n> <text>.".to_owned());
+        return (lines.join("\n"), true);
+    }
+    let Some(raw_index) = args.get(1) else {
+        return (format!("/queue {verb} needs a 1-based position."), false);
+    };
+    let Ok(index) = raw_index.parse::<usize>() else {
+        return (
+            format!("Queue position \"{raw_index}\" is not a number."),
+            false,
+        );
+    };
+    let Some(queued) = index
+        .checked_sub(1)
+        .and_then(|index| model.queue.get(index))
+    else {
+        return (format!("Queue position {index} is out of range."), false);
+    };
+    let item_id = queued.id.clone();
+    let action = match verb {
+        "drop" => json!({ "kind": "remove" }),
+        "steer" => json!({ "kind": "steer" }),
+        "edit" => {
+            let text = args.get(2..).unwrap_or(&[]).join(" ");
+            if text.trim().is_empty() {
+                return ("/queue edit needs replacement text.".to_owned(), false);
+            }
+            json!({
+                "kind": "edit",
+                "content": [{ "type": "text", "text": text }],
+            })
+        }
+        other => {
+            return (
+                format!(
+                    "Unknown /queue subcommand \"{other}\". Usage: /queue [list|drop|edit|steer <n>]"
+                ),
+                false,
+            );
+        }
+    };
+    let request = json!({
+        "sessionId": model.session_id,
+        "itemId": item_id,
+        "action": action,
+    });
+    let bytes = match serde_json::to_vec(&request) {
+        Ok(bytes) => bytes,
+        Err(error) => return (format!("Queue request encode failed: {error}"), false),
+    };
+    let reply = match link.require(agent::SERVICE_NAME, agent::METHOD_INBOX_MUTATE, &bytes) {
+        Ok(reply) => reply,
+        Err(error) => return (format!("Queue mutation failed: {error}"), false),
+    };
+    let value: Value = match serde_json::from_slice(&reply) {
+        Ok(value) => value,
+        Err(error) => return (format!("Queue reply decode failed: {error}"), false),
+    };
+    if value.get("accepted").and_then(Value::as_bool) != Some(true) {
+        return (
+            "The queue item is no longer pending; the durable inbox changed first.".to_owned(),
+            false,
+        );
+    }
+    match verb {
+        "drop" => {
+            if let Some(position) = index.checked_sub(1) {
+                model.queue.remove(position);
+            }
+        }
+        "steer" => {
+            if let Some(position) = index.checked_sub(1)
+                && let Some(row) = model.queue.get_mut(position)
+            {
+                row.claimed = true;
+            }
+        }
+        "edit" => {
+            let text = args.get(2..).unwrap_or(&[]).join(" ");
+            if let Some(position) = index.checked_sub(1)
+                && let Some(row) = model.queue.get_mut(position)
+            {
+                text.lines().next().unwrap_or("").clone_into(&mut row.text);
+                row.claimed = false;
+            }
+        }
+        _ => {}
+    }
+    (format!("Queue item {index} {verb} accepted."), true)
+}
+
+/// `/attach <path>`: resolve the file and add its `@` mention to the draft.
+fn attach_path(model: &mut Model, path: &str) -> (String, bool) {
+    let Some(resolved) = resolve_mention_path(&model.cwd, path) else {
+        return (
+            format!("Cannot attach \"{path}\": not a readable regular file."),
+            false,
+        );
+    };
+    let display = resolved.strip_prefix(&model.cwd).map_or_else(
+        |_| resolved.to_string_lossy().into_owned(),
+        |path| path.to_string_lossy().into_owned(),
+    );
+    let mention = format!("@{}", crate::complete::mention_escape(&display));
+    if !model.input.is_empty() && !model.input.ends_with(char::is_whitespace) {
+        model.input.push(' ');
+    }
+    model.input.push_str(&mention);
+    model.caret = model.input.len();
+    model.invalidate_completion();
+    (
+        format!("Added {mention} to the prompt; send it to attach the file."),
+        true,
+    )
+}
+
+/// Pins or unpins the current session through the workspace registry.
+fn set_session_pin(link: &HostLink, session: &str, pinned: bool) -> Result<(), String> {
+    use fr_wire::services::workspace;
+    let method = if pinned {
+        workspace::METHOD_PIN_SESSION
+    } else {
+        workspace::METHOD_UNPIN_SESSION
+    };
+    let bytes = json!({ "sessionId": session }).to_string().into_bytes();
+    link.require(workspace::SERVICE_NAME, method, &bytes)
+        .map(|_reply| ())
+}
+
+/// Archives or unarchives the current session through the workspace
+/// registry.
+fn set_session_archive(link: &HostLink, session: &str, archived: bool) -> Result<(), String> {
+    use fr_wire::services::workspace;
+    let method = if archived {
+        workspace::METHOD_ARCHIVE_SESSION
+    } else {
+        workspace::METHOD_UNARCHIVE_SESSION
+    };
+    let bytes = json!({ "sessionId": session }).to_string().into_bytes();
+    link.require(workspace::SERVICE_NAME, method, &bytes)
+        .map(|_reply| ())
+}
+
+/// Resolves the Agent preset a fresh session should run (the dsh
 /// Resolves the Agent preset a fresh session should run (the dsh
 /// `composeAgent(undefined)` default arm: `presets.resolve(undefined)` =
 /// the registry's `selected-default ?? default`).
@@ -1484,9 +3302,9 @@ fn adopt_session(
     // the fr-agent-preset registry composes on the TUI entry too). The
     // former refusal here guarded the web-only registry era (W3-b); dsh's
     // own terminal adopts preset sessions the same way.
-    if header.origin.is_some() || header.parent_session.is_some() {
+    if header.origin.is_some() {
         return Err(format!(
-            "session \"{session_id}\" is a subagent or forked session and cannot be driven directly"
+            "session \"{session_id}\" is a subagent session and cannot be driven directly"
         ));
     }
     let Some(recorded) = header.cwd.as_deref() else {
@@ -1765,6 +3583,20 @@ impl UiCore {
         action
     }
 
+    /// Abandons every interaction lane bound to the session being left:
+    /// queued (not-yet-applied) asks are dropped so their parked serve
+    /// arms observe the closed lane and delegate, and an already-applied
+    /// approval/question replies the fail-closed delegate immediately.
+    fn abandon_session_interactions(&mut self, deferred: &mut Vec<Ask>) {
+        if let Some(reply) = self.pending_approval.take() {
+            let _ = reply.send(json!({ "answer": "delegate" }));
+        }
+        if let Some(reply) = self.pending_question.take() {
+            let _ = reply.send(json!({ "delegate": true }));
+        }
+        deferred.clear();
+    }
+
     /// Renders one command reply.
     ///
     /// A matched command consumes the line. An unmatched one returns the
@@ -1915,6 +3747,8 @@ fn command_completion_items(
 /// listed here because the commands service knows none of them (the
 /// local-interception policy, PRD 19.2 item 52).
 const LOCAL_COMMANDS: &[(&str, &str)] = &[
+    ("attach", "Browse and attach a file to the next prompt"),
+    ("archive", "Archive this session"),
     ("clear", "Start a new conversation"),
     (
         "details",
@@ -1922,7 +3756,20 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ),
     ("exit", "Exit Fly Rafter"),
     ("export", "Write this session's log to a file"),
-    ("preset", "List or select the Agent preset for this session"),
+    ("files", "Browse the workspace or preview a text file"),
+    ("fork", "Fork this session at a durable point"),
+    ("jobs", "Inspect, preview, or kill background jobs"),
+    ("model", "Pick or switch the model route"),
+    ("new", "Start a new conversation"),
+    ("pin", "Pin this session"),
+    ("preset", "Pick the Agent preset for this session"),
+    ("queue", "Inspect, drop, edit, or steer queued prompts"),
+    ("rename", "Rename this session"),
+    ("resume", "Pick a stored session to resume"),
+    ("schedule", "List, inspect, or delete reminders"),
+    ("status", "Show session diagnostics"),
+    ("unarchive", "Restore this session from the archive"),
+    ("unpin", "Drop this session's pin"),
 ];
 
 /// The user-invocable skills ranked for one `/` query, plus the diagnostic
@@ -2171,9 +4018,9 @@ async fn ui_loop(
     args: &Args,
     mut session_id: String,
     cwd: String,
-    model_name: Option<String>,
-    provider: Option<String>,
-    effort: Option<String>,
+    mut model_name: Option<String>,
+    mut provider: Option<String>,
+    mut effort: Option<String>,
     show_reasoning: bool,
     boot_agent_preset: Option<String>,
     bus: &BoundedQueue<BusEvent>,
@@ -2189,6 +4036,7 @@ async fn ui_loop(
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
     core.model.show_reasoning = show_reasoning;
+    core.model.reasoning_effort = effort.clone();
     // The fresh-session preset resolved before the loop: the boot footer
     // names it rather than waiting for the first session event. An adopted
     // session re-reads its own projection through the backfill below.
@@ -2257,7 +4105,22 @@ async fn ui_loop(
                         let now = now_ms();
                         handle_paste(&mut core.model, &text, now);
                     }
-                    UiEvent::Scroll(delta) => core.model.scroll_by(delta),
+                    UiEvent::Scroll(delta) => {
+                        if let Some(picker) = core.model.picker.as_mut() {
+                            // The picker owns the wheel while it is open:
+                            // scrolling the transcript behind a modal is
+                            // invisible and surprising.
+                            for _ in 0..delta.unsigned_abs().max(1) {
+                                if delta < 0 {
+                                    picker.move_up();
+                                } else {
+                                    picker.move_down();
+                                }
+                            }
+                        } else {
+                            core.model.scroll_by(delta);
+                        }
+                    }
                     UiEvent::Key(key) => {
                         next_frame = tokio::time::Instant::now();
                         let action = core.apply_key(key, now_ms());
@@ -2313,7 +4176,10 @@ async fn ui_loop(
                                             effort.as_deref(),
                                             &mut session_id,
                                         ) {
-                                            Ok(()) => dirty = true,
+                                            Ok(()) => {
+                                                core.abandon_session_interactions(&mut deferred);
+                                                dirty = true;
+                                            }
                                             Err(message) => {
                                                 core.model.notice(message, Level::Error);
                                                 dirty = true;
@@ -2340,6 +4206,318 @@ async fn ui_loop(
                                         }
                                         dirty = true;
                                     }
+                                    Some(LocalEffect::Model(None)) => {
+                                        match model_picker(&link, &core.model) {
+                                            Ok(picker) => core.model.open_picker(picker),
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Model(Some(choice))) => {
+                                        let running = core.model.running;
+                                        match select_model(
+                                            &link,
+                                            &mut core.model,
+                                            &choice,
+                                            running,
+                                        ) {
+                                            Ok(notice) => {
+                                                provider.clone_from(&core.model.provider);
+                                                model_name.clone_from(&core.model.model);
+                                                effort.clone_from(&core.model.reasoning_effort);
+                                                core.model.notice(notice, Level::Info);
+                                            }
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Status) => {
+                                        let text = status_notice(&link, &core.model);
+                                        core.model.notice(text, Level::Info);
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Resume(None)) => {
+                                        if core.model.running {
+                                            core.model.notice(
+                                                "Cannot switch sessions while a turn is running; cancel it first.",
+                                                Level::Warn,
+                                            );
+                                        } else {
+                                            match resume_picker(&link, &core.model) {
+                                                Ok(picker) if picker.rows.is_empty() => {
+                                                    core.model.notice(
+                                                        format!(
+                                                            "No stored sessions in {} are resumable.",
+                                                            core.model.cwd
+                                                        ),
+                                                        Level::Info,
+                                                    );
+                                                }
+                                                Ok(picker) => core.model.open_picker(picker),
+                                                Err(message) => {
+                                                    core.model.notice(message, Level::Error);
+                                                }
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Resume(Some(target))) => {
+                                        match switch_session(
+                                            &link,
+                                            &mut core.model,
+                                            &target,
+                                            &cwd,
+                                            provider.as_deref(),
+                                            model_name.as_deref(),
+                                            effort.as_deref(),
+                                        ) {
+                                            Ok(()) => {
+                                                session_id = target;
+                                                core.abandon_session_interactions(&mut deferred);
+                                                core.model.notice(resumed_notice(&core.model), Level::Info);
+                                            }
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Rename(None)) => {
+                                        let text = core.model.title.as_ref().map_or_else(
+                                            || "This session has no title yet. Use /rename <title>.".to_owned(),
+                                            |title| format!(
+                                                "Session title: {title}\nUse /rename <title> to change it."
+                                            ),
+                                        );
+                                        core.model.notice(text, Level::Info);
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Rename(Some(title))) => {
+                                        match rename_session(&link, &mut core.model, &title) {
+                                            Ok(title) => core.model.notice(
+                                                format!("Session title: {title}"),
+                                                Level::Info,
+                                            ),
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Fork(None)) => {
+                                        match fork_picker(&link, &core.model) {
+                                            Ok(picker) => core.model.open_picker(picker),
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Fork(Some(boundary))) => {
+                                        match fork_session(
+                                            &link,
+                                            &mut core.model,
+                                            Some(boundary),
+                                            &cwd,
+                                            provider.as_deref(),
+                                            model_name.as_deref(),
+                                            effort.as_deref(),
+                                        ) {
+                                            Ok(child) => {
+                                                session_id.clone_from(&child);
+                                                core.abandon_session_interactions(&mut deferred);
+                                                core.model.notice(
+                                                    format!("Forked to session {child}."),
+                                                    Level::Info,
+                                                );
+                                            }
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Schedule(args)) => {
+                                        let picker_kind = match args.as_slice() {
+                                            [verb] if verb == "delete" => {
+                                                Some(PickerKind::ScheduleDelete)
+                                            }
+                                            [verb] if verb == "history" => {
+                                                Some(PickerKind::ScheduleHistory)
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(kind) = picker_kind {
+                                            match schedule_picker(&link, &core.model, kind) {
+                                                Ok(picker) if picker.rows.is_empty() => {
+                                                    core.model.notice(
+                                                        "No active reminders for this session.",
+                                                        Level::Info,
+                                                    );
+                                                }
+                                                Ok(picker) => core.model.open_picker(picker),
+                                                Err(message) => {
+                                                    core.model.notice(message, Level::Error);
+                                                }
+                                            }
+                                        } else {
+                                            let (text, ok) =
+                                                schedule_notice(&link, &core.model, &args);
+                                            core.model.notice(
+                                                text,
+                                                if ok { Level::Info } else { Level::Error },
+                                            );
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Queue(args)) => {
+                                        let picker_kind = match args.as_slice() {
+                                            [verb] if verb == "drop" => {
+                                                Some(PickerKind::QueueDrop)
+                                            }
+                                            [verb] if verb == "steer" => {
+                                                Some(PickerKind::QueueSteer)
+                                            }
+                                            [verb] if verb == "edit" => {
+                                                Some(PickerKind::QueueEdit)
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(kind) = picker_kind {
+                                            let pending = core
+                                                .model
+                                                .queue
+                                                .iter()
+                                                .any(|queued| !queued.claimed);
+                                            if pending {
+                                                core.model
+                                                    .open_picker(queue_picker(&core.model, kind));
+                                            } else {
+                                                core.model.notice(
+                                                    "No pending queue items.",
+                                                    Level::Info,
+                                                );
+                                            }
+                                        } else {
+                                            let (text, ok) =
+                                                queue_notice(&link, &mut core.model, &args);
+                                            core.model.notice(
+                                                text,
+                                                if ok { Level::Info } else { Level::Error },
+                                            );
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Attach(path)) => {
+                                        if path.is_empty() {
+                                            if let Err(message) = open_files_picker(
+                                                &link,
+                                                &mut core.model,
+                                                ".",
+                                                PickerKind::Attach,
+                                            ) {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        } else {
+                                            let text = attach_path(&mut core.model, &path);
+                                            core.model.notice(
+                                                text.0,
+                                                if text.1 {
+                                                    Level::Info
+                                                } else {
+                                                    Level::Error
+                                                },
+                                            );
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Pin(pinned)) => {
+                                        match set_session_pin(&link, &core.model.session_id, pinned) {
+                                            Ok(()) => core.model.notice(
+                                                if pinned { "Session pinned." } else { "Session unpinned." },
+                                                Level::Info,
+                                            ),
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Archive(archived)) => {
+                                        match set_session_archive(
+                                            &link,
+                                            &core.model.session_id,
+                                            archived,
+                                        ) {
+                                            Ok(()) => core.model.notice(
+                                                if archived {
+                                                    "Session archived."
+                                                } else {
+                                                    "Session restored from the archive."
+                                                },
+                                                Level::Info,
+                                            ),
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Files(args)) => {
+                                        if args.is_empty() {
+                                            if let Err(message) = open_files_picker(
+                                                &link,
+                                                &mut core.model,
+                                                ".",
+                                                PickerKind::Files,
+                                            ) {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        } else {
+                                            match run_files_command(
+                                                &link,
+                                                &mut core.model,
+                                                &args,
+                                            ) {
+                                                Ok(Some(notice)) => core
+                                                    .model
+                                                    .notice(notice, Level::Info),
+                                                Ok(None) => {}
+                                                Err(message) => core
+                                                    .model
+                                                    .notice(message, Level::Error),
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Jobs(args)) => {
+                                        match run_jobs_command(&link, &mut core.model, &args) {
+                                            Ok(Some(notice)) => core
+                                                .model
+                                                .notice(notice, Level::Info),
+                                            Ok(None) => {}
+                                            Err(message) => core
+                                                .model
+                                                .notice(message, Level::Error),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::PlanShow) => {
+                                        match core.model.latest_plan() {
+                                            Some(preview) => {
+                                                core.model.plan_preview = Some(preview);
+                                            }
+                                            None => core.model.notice(
+                                                "No submitted plan is in this session.",
+                                                Level::Info,
+                                            ),
+                                        }
+                                        dirty = true;
+                                    }
                                     Some(LocalEffect::Preset(_)) | None => {}
                                 }
                             }
@@ -2355,6 +4533,444 @@ async fn ui_loop(
                                 // display face; a transcript notice would
                                 // fake a conversation event.
                                 cycle_preset(&link, &mut core.model, &session_id);
+                            }
+                            KeyAction::SubagentOpen(target) => {
+                                match open_subagent_preview(&link, &mut core.model, &target) {
+                                    Ok(()) => {}
+                                    Err(message) => {
+                                        core.model.notice(message, Level::Error);
+                                    }
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::SubagentInterrupt(target) => {
+                                match interrupt_subagent(&link, &core.model, &target) {
+                                    Ok(()) => core.model.notice(
+                                        format!("Subagent {target} interrupted."),
+                                        Level::Info,
+                                    ),
+                                    Err(message) => {
+                                        core.model.notice(
+                                            format!("Subagent interrupt failed: {message}"),
+                                            Level::Error,
+                                        );
+                                    }
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::SubagentSend { target, text } => {
+                                match send_subagent_message(&link, &core.model, &target, &text) {
+                                    Ok(()) => core.model.notice(
+                                        format!("Message queued for {target}."),
+                                        Level::Info,
+                                    ),
+                                    Err(message) => {
+                                        core.model.notice(
+                                            format!("Subagent message failed: {message}"),
+                                            Level::Error,
+                                        );
+                                    }
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::JobShow(id) => {
+                                match fetch_job_output(&link, &mut core.model, &id) {
+                                    Ok(()) => {}
+                                    Err(message) => core.model.notice(message, Level::Error),
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::JobKill(id) => {
+                                match kill_job(&link, &core.model, &id) {
+                                    Ok(()) => {
+                                        let _ = fetch_jobs(&link, &mut core.model);
+                                        core.model
+                                            .notice(format!("Job {id} kill requested."), Level::Info);
+                                    }
+                                    Err(message) => core.model.notice(
+                                        format!("Job kill failed: {message}"),
+                                        Level::Error,
+                                    ),
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::PickerPreview(choice) => {
+                                if choice.kind == PickerKind::Resume
+                                    && let Err(message) = open_session_preview(
+                                        &link,
+                                        &mut core.model,
+                                        &choice.value,
+                                    )
+                                {
+                                    let title = choice.value.chars().take(8).collect::<String>();
+                                    core.model.subagent_preview =
+                                        Some(crate::model::SubagentPreview {
+                                            heading: "Session".to_owned(),
+                                            id: choice.value.clone(),
+                                            title,
+                                            lines: vec![format!(
+                                                "preview unavailable: {message}"
+                                            )],
+                                            scroll: 0,
+                                        });
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::PickerConfirm(choice) => {
+                                match choice.kind {
+                                    PickerKind::Resume => {
+                                        if core.model.running {
+                                            core.model.notice(
+                                                "Cannot switch sessions while a turn is running; cancel it first.",
+                                                Level::Warn,
+                                            );
+                                        } else {
+                                            match switch_session(
+                                                &link,
+                                                &mut core.model,
+                                                &choice.value,
+                                                &cwd,
+                                                provider.as_deref(),
+                                                model_name.as_deref(),
+                                                effort.as_deref(),
+                                            ) {
+                                                Ok(()) => {
+                                                    session_id.clone_from(&choice.value);
+                                                    core.abandon_session_interactions(
+                                                        &mut deferred,
+                                                    );
+                                                    core.model.notice(
+                                                        resumed_notice(&core.model),
+                                                        Level::Info,
+                                                    );
+                                                }
+                                                Err(message) => {
+                                                    core.model.notice(message, Level::Error);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    PickerKind::Fork => {
+                                        let boundary = match choice.value.as_str() {
+                                            "end" => Some(None),
+                                            other => other.parse::<u64>().ok().map(Some),
+                                        };
+                                        if let Some(boundary) = boundary {
+                                            match fork_session(
+                                                &link,
+                                                &mut core.model,
+                                                boundary,
+                                                &cwd,
+                                                provider.as_deref(),
+                                                model_name.as_deref(),
+                                                effort.as_deref(),
+                                            ) {
+                                                Ok(child) => {
+                                                    session_id.clone_from(&child);
+                                                    core.abandon_session_interactions(
+                                                        &mut deferred,
+                                                    );
+                                                    core.model.notice(
+                                                        format!("Forked to session {child}."),
+                                                        Level::Info,
+                                                    );
+                                                }
+                                                Err(message) => {
+                                                    core.model.notice(message, Level::Error);
+                                                }
+                                            }
+                                        } else {
+                                            core.model.notice(
+                                                format!(
+                                                    "Invalid fork point \"{}\".",
+                                                    choice.value
+                                                ),
+                                                Level::Error,
+                                            );
+                                        }
+                                    }
+                                    PickerKind::Model => {
+                                        if let Some((route_provider, route_model)) =
+                                            choice.value.split_once('/')
+                                        {
+                                            let route_provider = route_provider.to_owned();
+                                            let route_model = route_model.to_owned();
+                                            let running = core.model.running;
+                                            match effort_picker(
+                                                &link,
+                                                &core.model,
+                                                &route_provider,
+                                                &route_model,
+                                            ) {
+                                                Ok(Some(picker)) => {
+                                                    core.model.open_picker(picker);
+                                                }
+                                                Ok(None) => {
+                                                    let selection = ModelChoice {
+                                                        provider: route_provider,
+                                                        model: route_model,
+                                                        reasoning_effort: None,
+                                                    };
+                                                    match select_model(
+                                                        &link,
+                                                        &mut core.model,
+                                                        &selection,
+                                                        running,
+                                                    ) {
+                                                        Ok(notice) => {
+                                                            provider.clone_from(
+                                                                &core.model.provider,
+                                                            );
+                                                            model_name.clone_from(
+                                                                &core.model.model,
+                                                            );
+                                                            effort.clone_from(
+                                                                &core.model.reasoning_effort,
+                                                            );
+                                                            core.model
+                                                                .notice(notice, Level::Info);
+                                                        }
+                                                        Err(message) => {
+                                                            core.model
+                                                                .notice(message, Level::Error);
+                                                        }
+                                                    }
+                                                }
+                                                Err(message) => {
+                                                    // The route came from the
+                                                    // catalog, so it is still
+                                                    // selectable; only the
+                                                    // effort metadata is
+                                                    // unknown.
+                                                    core.model.notice(
+                                                        format!(
+                                                            "Reasoning metadata unavailable: {message}"
+                                                        ),
+                                                        Level::Warn,
+                                                    );
+                                                    let selection = ModelChoice {
+                                                        provider: route_provider,
+                                                        model: route_model,
+                                                        reasoning_effort: None,
+                                                    };
+                                                    match select_model(
+                                                        &link,
+                                                        &mut core.model,
+                                                        &selection,
+                                                        running,
+                                                    ) {
+                                                        Ok(notice) => {
+                                                            provider.clone_from(
+                                                                &core.model.provider,
+                                                            );
+                                                            model_name.clone_from(
+                                                                &core.model.model,
+                                                            );
+                                                            effort.clone_from(
+                                                                &core.model.reasoning_effort,
+                                                            );
+                                                            core.model
+                                                                .notice(notice, Level::Info);
+                                                        }
+                                                        Err(message) => {
+                                                            core.model
+                                                                .notice(message, Level::Error);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            core.model.notice(
+                                                format!(
+                                                    "Model route \"{}\" is not spelled <provider>/<model>.",
+                                                    choice.value
+                                                ),
+                                                Level::Error,
+                                            );
+                                        }
+                                    }
+                                    PickerKind::Effort => {
+                                        if let Some((route_provider, route_model)) = choice.target
+                                        {
+                                            let running = core.model.running;
+                                            let selection = ModelChoice {
+                                                provider: route_provider,
+                                                model: route_model,
+                                                reasoning_effort: Some(choice.value),
+                                            };
+                                            match select_model(
+                                                &link,
+                                                &mut core.model,
+                                                &selection,
+                                                running,
+                                            ) {
+                                                Ok(notice) => {
+                                                    provider.clone_from(&core.model.provider);
+                                                    model_name.clone_from(&core.model.model);
+                                                    effort.clone_from(
+                                                        &core.model.reasoning_effort,
+                                                    );
+                                                    core.model.notice(notice, Level::Info);
+                                                }
+                                                Err(message) => {
+                                                    core.model.notice(message, Level::Error);
+                                                }
+                                            }
+                                        } else {
+                                            core.model.notice(
+                                                "The effort picker lost its pending route.",
+                                                Level::Error,
+                                            );
+                                        }
+                                    }
+                                    PickerKind::Preset => {
+                                        match select_agent_preset(
+                                            &link,
+                                            &session_id,
+                                            &choice.value,
+                                        ) {
+                                            Ok(committed) => {
+                                                core.model.agent_preset =
+                                                    Some(committed.clone());
+                                                core.model.notice(
+                                                    format!("Agent preset: {committed}"),
+                                                    Level::Info,
+                                                );
+                                            }
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                    }
+                                    PickerKind::ScheduleDelete => {
+                                        let args =
+                                            vec!["delete".to_owned(), choice.value.clone()];
+                                        let (text, ok) =
+                                            schedule_notice(&link, &core.model, &args);
+                                        core.model.notice(
+                                            text,
+                                            if ok { Level::Info } else { Level::Error },
+                                        );
+                                    }
+                                    PickerKind::ScheduleHistory => {
+                                        let args =
+                                            vec!["history".to_owned(), choice.value.clone()];
+                                        let (text, ok) =
+                                            schedule_notice(&link, &core.model, &args);
+                                        core.model.notice(
+                                            text,
+                                            if ok { Level::Info } else { Level::Error },
+                                        );
+                                    }
+                                    PickerKind::QueueEdit => {
+                                        match queue_edit_draft(&mut core.model, &choice.value) {
+                                            Ok(()) => core.model.notice(
+                                                "Edit the queued prompt and press Enter to apply.",
+                                                Level::Info,
+                                            ),
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Warn);
+                                            }
+                                        }
+                                    }
+                                    PickerKind::QueueDrop | PickerKind::QueueSteer => {
+                                        if let Some(position) = core
+                                            .model
+                                            .queue
+                                            .iter()
+                                            .position(|queued| queued.id == choice.value)
+                                        {
+                                            let verb = if choice.kind
+                                                == PickerKind::QueueDrop
+                                            {
+                                                "drop"
+                                            } else {
+                                                "steer"
+                                            };
+                                            let args = vec![
+                                                verb.to_owned(),
+                                                (position + 1).to_string(),
+                                            ];
+                                            let (text, ok) = queue_notice(
+                                                &link,
+                                                &mut core.model,
+                                                &args,
+                                            );
+                                            core.model.notice(
+                                                text,
+                                                if ok { Level::Info } else { Level::Error },
+                                            );
+                                        } else {
+                                            core.model.notice(
+                                                "That queued prompt is no longer pending.",
+                                                Level::Warn,
+                                            );
+                                        }
+                                    }
+                                    PickerKind::Files => {
+                                        if let Some(path) = choice.value.strip_prefix("d:") {
+                                            if let Err(message) = open_files_picker(
+                                                &link,
+                                                &mut core.model,
+                                                path,
+                                                PickerKind::Files,
+                                            ) {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        } else if let Some(path) =
+                                            choice.value.strip_prefix("f:")
+                                        {
+                                            if let Err(message) = read_file_preview(
+                                                &link,
+                                                &mut core.model,
+                                                path,
+                                            ) {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        } else {
+                                            core.model.notice(
+                                                format!(
+                                                    "Unknown file-picker entry \"{}\".",
+                                                    choice.value
+                                                ),
+                                                Level::Error,
+                                            );
+                                        }
+                                    }
+                                    PickerKind::Attach => {
+                                        if let Some(path) = choice.value.strip_prefix("d:") {
+                                            if let Err(message) = open_files_picker(
+                                                &link,
+                                                &mut core.model,
+                                                path,
+                                                PickerKind::Attach,
+                                            ) {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        } else if let Some(path) =
+                                            choice.value.strip_prefix("f:")
+                                        {
+                                            let text = attach_path(&mut core.model, path);
+                                            core.model.notice(
+                                                text.0,
+                                                if text.1 {
+                                                    Level::Info
+                                                } else {
+                                                    Level::Error
+                                                },
+                                            );
+                                        } else {
+                                            core.model.notice(
+                                                format!(
+                                                    "Unknown file-picker entry \"{}\".",
+                                                    choice.value
+                                                ),
+                                                Level::Error,
+                                            );
+                                        }
+                                    }
+                                }
+                                dirty = true;
                             }
                         }
                     }
@@ -2852,6 +5468,29 @@ fn user_content_blocks(link: &HostLink, cwd: &str, text: &str) -> Vec<serde_json
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
+        // A raster mention goes through the image admission pipeline (the
+        // dsh `saveImage`), so the model receives an `image` block with the
+        // normalized dimensions. A refused image falls back to the verbatim
+        // file block (the model can still read the path through a tool).
+        if let Some(media_type) = image_media_type(&path) {
+            let payload = json!({
+                "data": fr_wire::base64::encode_base64(&data),
+                "mediaType": media_type,
+                "name": name,
+            });
+            if let Ok(bytes) = serde_json::to_vec(&payload)
+                && let Ok(reply) = link.require(
+                    fr_wire::services::attachments::SERVICE_NAME,
+                    fr_wire::services::attachments::METHOD_SAVE_IMAGE,
+                    &bytes,
+                )
+                && let Ok(reference) = serde_json::from_slice::<serde_json::Value>(&reply)
+                && reference.get("attachmentId").is_some()
+            {
+                blocks.push(json!({ "type": "image", "attachment": reference }));
+                continue;
+            }
+        }
         let payload = json!({
             "data": fr_wire::base64::encode_base64(&data),
             "name": name,
@@ -2874,7 +5513,101 @@ fn user_content_blocks(link: &HostLink, cwd: &str, text: &str) -> Vec<serde_json
             blocks.push(json!({ "type": "file", "attachment": reference }));
         }
     }
+    // `@session:<id>` references ride one additive text block each: the
+    // referenced conversation's tail, bounded, so the request stays small.
+    for id in session_references(text) {
+        if let Some(reference) = session_reference_text(link, &id) {
+            blocks.push(json!({ "type": "text", "text": reference }));
+        }
+    }
     blocks
+}
+
+/// The media type of one raster file by extension (the admission pipeline
+/// verifies the actual bytes; this only picks the service arm).
+fn image_media_type(path: &std::path::Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// The `@session:<id>` ids named in one prompt (deduplicated, in first
+/// appearance order).
+fn session_references(text: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for token in text.split_whitespace() {
+        let Some(id) = token.strip_prefix("@session:") else {
+            continue;
+        };
+        let id: String = id
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            .collect();
+        if !id.is_empty() && !ids.iter().any(|seen| seen == &id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Renders one referenced session's bounded tail as an additive text block
+/// body (the dsh `SessionReferenceResolver` context projection; fr carries
+/// the last message texts, never the whole log).
+fn session_reference_text(link: &HostLink, id: &str) -> Option<String> {
+    use fr_wire::event::{SessionEvent, SessionEventData};
+    let reply = link
+        .require(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            &json!({ "id": id }).to_string().into_bytes(),
+        )
+        .ok()?;
+    let value: Value = serde_json::from_slice(&reply).ok()?;
+    let header = value.get("header").filter(|header| !header.is_null())?;
+    let cwd = header
+        .get("cwd")
+        .and_then(Value::as_str)
+        .unwrap_or("(unknown)");
+    let events = value.get("events").and_then(Value::as_array)?;
+    let mut lines: Vec<String> = Vec::new();
+    for event in events {
+        let Ok(event) = serde_json::from_value::<SessionEvent>(event.clone()) else {
+            continue;
+        };
+        let (role, message) = match &event.data {
+            SessionEventData::UserMessage(message) => ("user", message),
+            SessionEventData::AssistantMessage(data) => ("assistant", &data.message),
+            _ => continue,
+        };
+        let text = crate::model::message_text(message);
+        if text.is_empty() {
+            continue;
+        }
+        let mut entry = format!("{role}: {}", text.replace('\n', " "));
+        if entry.chars().count() > 400 {
+            entry = entry.chars().take(400).collect::<String>() + "…";
+        }
+        lines.push(entry);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(12);
+    let mut lines = lines.split_off(start);
+    // The byte cap keeps one reference from crowding out the prompt.
+    while lines.iter().map(String::len).sum::<usize>() > 4_000 {
+        lines.remove(0);
+    }
+    let cwd = cwd.replace('"', "'");
+    Some(format!(
+        "<session_reference id=\"{id}\" cwd=\"{cwd}\">\n{}\n</session_reference>",
+        lines.join("\n")
+    ))
 }
 
 /// Resolves one `@` mention path against the session directory.
@@ -2962,14 +5695,26 @@ fn cancel_turn(link: &HostLink, session: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
-/// Cycles the permission preset (read-only → workspace-write → danger-full-access).
+/// Cycles the permission preset in the catalog's declaration order (the
+/// dsh `permissionPresets.catalog` read; the built-in three are the
+/// fallback when the face is absent).
 fn cycle_preset(link: &HostLink, model: &mut Model, session: &str) -> Option<String> {
-    let presets = ["read-only", "workspace-write", "danger-full-access"];
+    let catalog = permission_catalog(link);
+    let fallback = [
+        "read-only".to_owned(),
+        "workspace-write".to_owned(),
+        "danger-full-access".to_owned(),
+    ];
+    let presets: &[String] = if catalog.is_empty() {
+        &fallback
+    } else {
+        &catalog
+    };
     let current = presets
         .iter()
-        .position(|preset| *preset == model.preset)
-        .unwrap_or(1);
-    let next = presets[(current + 1) % presets.len()];
+        .position(|preset| preset == &model.preset)
+        .unwrap_or_else(|| presets.len().saturating_sub(1));
+    let next = presets[(current + 1) % presets.len()].as_str();
     let payload = json!({ "agent": session, "rawInput": next });
     let bytes = serde_json::to_vec(&payload).ok()?;
     let reply = link
@@ -2985,6 +5730,33 @@ fn cycle_preset(link: &HostLink, model: &mut Model, session: &str) -> Option<Str
         next.clone_into(&mut model.preset);
     }
     success.then(|| next.to_owned())
+}
+
+/// The permission preset values from the catalog face (empty when the
+/// service is absent or declares no options).
+fn permission_catalog(link: &HostLink) -> Vec<String> {
+    use fr_wire::services::permission_presets;
+    let Ok(reply) = link.require(
+        permission_presets::SERVICE_NAME,
+        permission_presets::METHOD_CATALOG,
+        b"{}",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return Vec::new();
+    };
+    value
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|option| option.get("value").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Resolves the approval's command/operation text from the folded tool
@@ -3021,12 +5793,17 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, FRAME, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
-        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, clear_session, coalesce_bus,
-        collect_project_paths, command_completion_items, create_session_with_preset, cycle_preset,
-        decode_event, export_session, file_completion_items, frame_spacing, local_command_row,
-        parse_args, preset_roster, read_default_model, resolve_default_agent_preset,
-        resolve_show_reasoning, select_agent_preset, serve_interaction, setup, submit_prompt,
-        teardown,
+        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, clear_session,
+        coalesce_bus, collect_project_paths, command_completion_items, create_session_with_preset,
+        cycle_preset, decode_event, effort_picker, export_session, file_completion_items,
+        fork_picker, fork_session, frame_spacing, interrupt_subagent, local_command_row,
+        model_picker, open_files_picker, open_session_preview, open_subagent_preview, parse_args,
+        permission_catalog, preset_roster, queue_edit_draft, queue_notice, queue_picker,
+        read_default_model, read_file_preview, rename_session, resolve_default_agent_preset,
+        resolve_show_reasoning, resume_picker, run_files_command, run_jobs_command,
+        schedule_notice, schedule_picker, select_agent_preset, select_model, send_subagent_message,
+        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
+        status_notice, submit_prompt, switch_session, teardown, user_content_blocks,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
@@ -3818,7 +6595,17 @@ mod tests {
             json!({"header": header(json!({"origin": "subagent"}))}),
         );
         let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("subagent");
-        assert!(error.contains("subagent or forked"), "{error}");
+        assert!(error.contains("subagent session"), "{error}");
+
+        // A seeded fork is a user-visible conversation, not a subagent
+        // child: the web `session.fork` opens it for prompting, so the TUI
+        // preflight must admit it too (only a subagent origin is refused).
+        link.script(
+            observe.0,
+            observe.1,
+            json!({"header": header(json!({"parentSession": "s0", "isSeeded": true}))}),
+        );
+        adopt_session(&host, "s1", "/work", None, None, None).expect("fork adopts");
 
         let mut no_cwd = header(json!({}));
         no_cwd.as_object_mut().expect("object").remove("cwd");
@@ -4932,7 +7719,13 @@ mod tests {
         // discover it; the settle face is the authority on what is local, so
         // each table row must be consumed by it.
         for (name, description) in LOCAL_COMMANDS {
-            let line = format!("/{name}");
+            // `/attach` needs its path argument; every other advertised
+            // command settles a bare invocation locally.
+            let line = if *name == "attach" {
+                "/attach /tmp/example".to_owned()
+            } else {
+                format!("/{name}")
+            };
             let mut model = Model::new("s", "/tmp");
             let mut forwarded = 0;
             let (disposition, _) = settle_command_line(&mut model, &line, |_| forwarded += 1);
@@ -5472,5 +8265,1192 @@ mod tests {
         // SAFETY: the handle is the Box<ShellState> setup allocated;
         // reclaiming it drops the state once.
         drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    }
+
+    #[test]
+    fn model_picker_offers_every_route_and_selects_the_current_one() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+            json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+        );
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_MODELS,
+            json!({"models": [
+                {"id": "deepseek-flash", "name": "DeepSeek Flash"},
+                {"id": "deepseek-pro", "name": "DeepSeek Pro"},
+            ]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.provider = Some("deepseek-official".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        model.reasoning_effort = Some("high".to_owned());
+        let mut picker = model_picker(&host, &model).expect("picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Model);
+        assert_eq!(picker.rows.len(), 2);
+        let selected = picker
+            .selected_row()
+            .expect("the current route is selected");
+        assert_eq!(selected.value, "deepseek-official/deepseek-flash");
+        assert!(selected.current);
+        assert!(
+            selected.detail.contains("effort high"),
+            "the current row carries the active effort: {}",
+            selected.detail
+        );
+        assert!(
+            picker.rows.iter().any(|row| row.label == "DeepSeek Pro"
+                && row.detail.contains("deepseek-official/deepseek-pro")),
+            "{:?}",
+            picker.rows
+        );
+        // Typing narrows the list without the operator spelling the route.
+        for character in "pro".chars() {
+            picker.push_char(character);
+        }
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("deepseek-official/deepseek-pro".to_owned())
+        );
+    }
+
+    #[test]
+    fn effort_picker_offers_declared_efforts_with_the_default_current() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+            json!({"reasoning": {
+                "efforts": [
+                    {"id": "high", "name": "High"},
+                    {"id": "max", "name": "Max"},
+                ],
+                "defaultEffort": "high",
+            }}),
+        );
+        let model = Model::new("s1", "/work");
+        let mut picker = effort_picker(&host, &model, "deepseek-official", "deepseek-flash")
+            .expect("metadata resolves")
+            .expect("efforts exist");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Effort);
+        assert_eq!(
+            picker.target,
+            Some(("deepseek-official".to_owned(), "deepseek-flash".to_owned()))
+        );
+        assert_eq!(picker.rows.len(), 2);
+        assert_eq!(
+            picker.selected_row().map(|row| row.value.as_str()),
+            Some("high"),
+            "the declared default is preselected"
+        );
+        assert!(picker.selected_row().is_some_and(|row| row.current));
+        picker.move_down();
+        let choice = picker.confirm().expect("confirm");
+        assert_eq!(choice.value, "max");
+        assert_eq!(choice.target, picker.target);
+    }
+
+    #[test]
+    fn select_model_applies_the_live_options_and_durable_pick() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+            json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+        );
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_MODELS,
+            json!({"models": [{"id": "deepseek-pro", "name": "DeepSeek Pro"}]}),
+        );
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+            json!({"context": {"contextWindow": 128_000}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.ctx_window = 999;
+        let choice = crate::details::ModelChoice {
+            provider: "deepseek-official".to_owned(),
+            model: "deepseek-pro".to_owned(),
+            reasoning_effort: Some("max".to_owned()),
+        };
+        let notice = select_model(&host, &mut model, &choice, false).expect("selection applies");
+        assert!(notice.contains("Applies from the next request"), "{notice}");
+        assert_eq!(model.provider.as_deref(), Some("deepseek-official"));
+        assert_eq!(model.model.as_deref(), Some("deepseek-pro"));
+        assert_eq!(model.reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(model.ctx_window, 128_000);
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_SET_OPTIONS
+                && payload["provider"] == json!("deepseek-official")
+                && payload["reasoningEffort"] == json!("max")
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_APPEND
+                && payload["type"] == json!("model/selection")
+                && payload["data"]["model"] == json!("deepseek-pro")
+        }));
+        // An unregistered provider is refused BEFORE the live options write.
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+            json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+        );
+        let bogus = crate::details::ModelChoice {
+            provider: "nope".to_owned(),
+            model: "x".to_owned(),
+            reasoning_effort: None,
+        };
+        let error = select_model(&host, &mut model, &bogus, false).expect_err("unknown provider");
+        assert!(
+            error.contains("provider \"nope\" is not registered"),
+            "{error}"
+        );
+        assert!(!link.calls().iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_SET_OPTIONS
+                && payload["provider"] == json!("nope")
+        }));
+    }
+
+    #[test]
+    fn status_notice_reports_the_authoritative_status_and_usage() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_STATUS,
+            json!({"status": "idle", "provider": "deepseek-official", "model": "deepseek-flash"}),
+        );
+        link.script(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            json!({"state": {"breakdown": {
+                "systemTokens": 10, "toolsTokens": 20, "messageTokens": 30,
+            }}}),
+        );
+        link.script(
+            fr_wire::services::token_meter::SERVICE_NAME,
+            fr_wire::services::token_meter::METHOD_VIEW_CONTEXT_BREAKDOWN,
+            json!({"value": {"systemTokens": 10, "toolsTokens": 20, "messageTokens": 30}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.title = Some("A title".to_owned());
+        model.provider = Some("deepseek-official".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        model.reasoning_effort = Some("high".to_owned());
+        model.agent_preset = Some("standard".to_owned());
+        model.turn = 3;
+        model.usage_in = 100;
+        model.usage_out = 20;
+        model.usage_cache_read = 100;
+        model.ctx_used = 250;
+        model.ctx_window = 1_000;
+        model.plan_active = true;
+        model.goal_phase = Some("active".to_owned());
+        let text = status_notice(&host, &model);
+        assert!(text.contains("session      s1"), "{text}");
+        assert!(text.contains("title        A title"), "{text}");
+        assert!(
+            text.contains("route        deepseek-official/deepseek-flash"),
+            "{text}"
+        );
+        assert!(text.contains("effort high"), "{text}");
+        assert!(text.contains("status       idle · turn 3"), "{text}");
+        assert!(text.contains("tokens       in 100 · out 20"), "{text}");
+        assert!(text.contains("25%"), "{text}");
+        assert!(
+            text.contains("ctx split    system 10 · tools 20 · messages 30"),
+            "{text}"
+        );
+        assert!(text.contains("plan mode    active"), "{text}");
+        assert!(text.contains("goal         active"), "{text}");
+        // A route with no declared window renders the used count, never a
+        // fabricated percentage (and never the raw "{}" placeholder).
+        let mut no_window = model;
+        no_window.ctx_window = 0;
+        no_window.ctx_used = 42;
+        let text = status_notice(&host, &no_window);
+        assert!(text.contains("used 42 · window not declared"), "{text}");
+        assert!(!text.contains("{}"), "{text}");
+    }
+
+    #[test]
+    fn resume_picker_filters_subagents_and_titles_cold_rows_from_the_cache() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let header = |id: &str, created: i64, extra: Value| {
+            let mut value = json!({
+                "version": 4, "id": id, "createdAt": created,
+                "cwd": "/work", "isSeeded": false,
+            });
+            value
+                .as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            value
+        };
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+            json!({"sessions": [
+                {"header": header("s-current", 3000, json!({}))},
+                {"header": header("s-old", 2000, json!({"parentSession": "s-current"}))},
+                {"header": header("s-child", 1000, json!({"origin": "subagent"}))},
+                {"header": header("s-other", 4000, json!({"cwd": "/other"}))},
+            ]}),
+        );
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            json!({"live": {"s-current": true}}),
+        );
+        link.script(
+            super::PROJECTION_CACHE_SERVICE,
+            super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+            json!({"snapshot": {"values": {"title": "Old title"}}}),
+        );
+        let mut model = Model::new("s-current", "/work");
+        model.title = Some("Current title".to_owned());
+        let mut picker = resume_picker(&host, &model).expect("picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Resume);
+        // The current/live row is not adoptable and never appears.
+        assert_eq!(picker.rows.len(), 1);
+        let row = &picker.rows[0];
+        assert_eq!(row.value, "s-old");
+        assert_eq!(row.label, "Old title");
+        assert!(row.detail.contains("[fork]"), "{}", row.detail);
+        // Cwd scoping is a contract: another project's session is never
+        // listed (the current session and subagent children are excluded
+        // for their own reasons).
+        assert!(
+            picker.rows.iter().all(|row| row.value != "s-current"
+                && row.value != "s-child"
+                && row.value != "s-other"),
+            "{:?}",
+            picker.rows
+        );
+        // The id prefix is a filterable detail, not a required input.
+        picker.push_char('s');
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("s-old".to_owned())
+        );
+    }
+
+    #[test]
+    fn switch_session_replays_the_target_before_disposing_the_current_one() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": []}),
+        );
+        link.script(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_GET,
+            json!({"snapshot": {"title": "Target title"}}),
+        );
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({"header": {
+                "version": 4, "id": "s2", "createdAt": 1,
+                "cwd": "/work", "isSeeded": false, "agentPreset": "minimal",
+            }}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.show_reasoning = false;
+        model.provider = Some("deepseek-official".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        model.reasoning_effort = Some("high".to_owned());
+        model.agent_preset = Some("standard".to_owned());
+        switch_session(
+            &host,
+            &mut model,
+            "s2",
+            "/work",
+            Some("deepseek-official"),
+            Some("deepseek-flash"),
+            Some("high"),
+        )
+        .expect("switch succeeds");
+        assert_eq!(model.session_id, "s2");
+        assert_eq!(model.title.as_deref(), Some("Target title"));
+        assert_eq!(model.agent_preset.as_deref(), Some("minimal"));
+        assert!(!model.show_reasoning, "the UI gate survives the switch");
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_RESUME
+                && payload["sessionId"] == json!("s2")
+                && payload["provider"] == json!("deepseek-official")
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_DISPOSE
+                && payload["sessionId"] == json!("s1")
+        }));
+    }
+
+    #[test]
+    fn rename_updates_the_header_title() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_RENAME,
+            json!({"snapshot": {"title": "New title"}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        let title = rename_session(&host, &mut model, "New title").expect("rename");
+        assert_eq!(title, "New title");
+        assert_eq!(model.title.as_deref(), Some("New title"));
+    }
+
+    #[test]
+    fn schedule_notice_lists_and_deletes_reminders() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::schedule::SERVICE_NAME,
+            fr_wire::services::schedule::METHOD_LIST,
+            json!({"records": [{
+                "id": "r1", "title": "Standup", "kind": "daily",
+                "scheduledAt": "2100-01-01T09:00:00.000Z",
+            }]}),
+        );
+        let model = Model::new("s1", "/work");
+        let (text, ok) = schedule_notice(&host, &model, &[]);
+        assert!(ok, "{text}");
+        assert!(text.contains("r1 · Standup · daily"), "{text}");
+        link.script(
+            fr_wire::services::schedule::SERVICE_NAME,
+            fr_wire::services::schedule::METHOD_CATALOG,
+            json!({"entries": [{
+                "id": "r1", "title": "Standup", "kind": "daily",
+                "scheduledAt": "2100-01-01T09:00:00.000Z",
+                "sessionId": "s1", "status": "active",
+            }]}),
+        );
+        let (text, ok) = schedule_notice(&host, &model, &["catalog".to_owned()]);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains("Standup") && text.contains("[active]"),
+            "{text}"
+        );
+        link.script(
+            fr_wire::services::schedule::SERVICE_NAME,
+            fr_wire::services::schedule::METHOD_DELETE,
+            json!({"id": "r1", "deleted": true}),
+        );
+        let (text, ok) = schedule_notice(&host, &model, &["delete".to_owned(), "r1".to_owned()]);
+        assert!(ok, "{text}");
+        assert!(text.contains("Reminder deleted: r1"), "{text}");
+    }
+
+    #[test]
+    fn schedule_picker_offers_titles_instead_of_ids() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::schedule::SERVICE_NAME,
+            fr_wire::services::schedule::METHOD_LIST,
+            json!({"records": [
+                {
+                    "id": "r1", "title": "Standup", "kind": "daily",
+                    "scheduledAt": "2100-01-01T09:00:00.000Z",
+                },
+                {
+                    "id": "r2", "title": "Review", "kind": "cron",
+                    "scheduledAt": "2100-01-02T10:00:00.000Z",
+                },
+            ]}),
+        );
+        let model = Model::new("s1", "/work");
+        let picker = schedule_picker(&host, &model, crate::picker::PickerKind::ScheduleDelete)
+            .expect("schedule picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::ScheduleDelete);
+        assert_eq!(picker.rows.len(), 2);
+        assert_eq!(picker.rows[0].value, "r1");
+        assert_eq!(picker.rows[0].label, "Standup");
+        assert!(
+            picker.rows[0].detail.contains("r1"),
+            "{}",
+            picker.rows[0].detail
+        );
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("r1".to_owned())
+        );
+    }
+
+    #[test]
+    fn queue_notice_drops_edits_and_steers_by_position() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.enqueue("id-1", "first prompt");
+        model.enqueue("id-2", "second prompt");
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INBOX_MUTATE,
+            json!({"accepted": true, "found": true}),
+        );
+        let (text, ok) = queue_notice(&host, &mut model, &["drop".to_owned(), "1".to_owned()]);
+        assert!(ok, "{text}");
+        assert_eq!(model.queue.len(), 1);
+        assert_eq!(model.queue[0].id, "id-2");
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INBOX_MUTATE,
+            json!({"accepted": true, "found": true}),
+        );
+        let (text, ok) = queue_notice(
+            &host,
+            &mut model,
+            &["edit".to_owned(), "1".to_owned(), "reworded".to_owned()],
+        );
+        assert!(ok, "{text}");
+        assert_eq!(model.queue[0].text, "reworded");
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INBOX_MUTATE,
+            json!({"accepted": true, "found": true}),
+        );
+        let (text, ok) = queue_notice(&host, &mut model, &["steer".to_owned(), "1".to_owned()]);
+        assert!(ok, "{text}");
+        assert!(model.queue[0].claimed, "steer claims the preview row");
+        assert!(link.calls().iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_INBOX_MUTATE
+                && payload["action"]["kind"] == json!("edit")
+        }));
+    }
+
+    #[test]
+    fn queue_picker_carries_the_message_id_and_position() {
+        let mut model = Model::new("s1", "/work");
+        model.enqueue("id-1", "first prompt");
+        model.enqueue("id-2", "second prompt");
+        let mut picker = queue_picker(&model, crate::picker::PickerKind::QueueSteer);
+        assert_eq!(picker.kind, crate::picker::PickerKind::QueueSteer);
+        assert_eq!(picker.rows.len(), 2);
+        assert_eq!(picker.rows[0].label, "first prompt");
+        assert!(
+            picker.rows[0].detail.contains("#1"),
+            "{}",
+            picker.rows[0].detail
+        );
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("id-1".to_owned())
+        );
+        // Choosing the second row hands back its durable id, not a brittle
+        // position that may shift while the picker is open.
+        picker.move_down();
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("id-2".to_owned())
+        );
+    }
+
+    #[test]
+    fn queue_picker_disables_items_the_turn_already_claimed() {
+        let mut model = Model::new("s1", "/work");
+        model.enqueue("id-1", "first prompt");
+        model.enqueue("id-2", "second prompt");
+        model.queue[0].claimed = true;
+        let picker = queue_picker(&model, crate::picker::PickerKind::QueueDrop);
+        assert!(picker.rows[0].disabled);
+        assert_eq!(
+            picker.selected_row().map(|row| row.value.as_str()),
+            Some("id-2"),
+            "the cursor skips a claimed (no-longer-pending) item"
+        );
+    }
+
+    #[test]
+    fn queue_edit_draft_prefills_the_command_with_the_selected_item() {
+        let mut model = Model::new("s1", "/work");
+        model.enqueue("id-1", "first prompt");
+        model.enqueue("id-2", "second prompt");
+        queue_edit_draft(&mut model, "id-2").expect("the item is queued");
+        assert_eq!(model.input, "/queue edit 2 second prompt");
+        assert_eq!(model.caret, model.input.len());
+        let error = queue_edit_draft(&mut model, "gone").expect_err("missing item refuses");
+        assert_eq!(error, "That queued prompt is no longer pending.");
+    }
+
+    #[test]
+    fn attach_adds_the_mention_to_the_draft() {
+        let root = std::env::temp_dir().join(format!("fr-tui-attach-{}", uuid::Uuid::new_v4()));
+        let _root_guard = TempRoot(root.clone());
+        std::fs::create_dir_all(root.join("media")).expect("media dir");
+        std::fs::write(root.join("media/a.png"), b"png").expect("image file");
+        let mut model = Model::new("s1", root.to_string_lossy().as_ref());
+        let (text, ok) = attach_path(&mut model, "media/a.png");
+        assert!(ok, "{text}");
+        assert_eq!(model.input, "@media/a.png");
+        assert_eq!(model.caret, model.input.len());
+        let (text, ok) = attach_path(&mut model, "media/missing.png");
+        assert!(!ok, "{text}");
+        assert!(text.contains("not a readable regular file"), "{text}");
+    }
+
+    #[test]
+    fn permission_catalog_values_drive_the_shift_tab_cycle() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::permission_presets::SERVICE_NAME,
+            fr_wire::services::permission_presets::METHOD_CATALOG,
+            json!({"options": [
+                {"value": "custom", "name": "Custom"},
+                {"value": "read-only", "name": "Read-only"},
+            ]}),
+        );
+        assert_eq!(permission_catalog(&host), vec!["custom", "read-only"]);
+        let mut model = Model::new("s1", "/work");
+        model.preset = "custom".to_owned();
+        link.script(
+            fr_wire::services::permission_presets::SERVICE_NAME,
+            fr_wire::services::permission_presets::METHOD_COMMAND,
+            json!({"kind": "success", "text": "Permission preset: read-only"}),
+        );
+        let next = cycle_preset(&host, &mut model, "s1").expect("cycle");
+        assert_eq!(next, "read-only");
+        assert_eq!(model.preset, "read-only");
+    }
+
+    #[test]
+    fn image_mentions_and_session_references_enter_the_user_content() {
+        use fr_wire::content::{ContentBlock, KnownContentBlock};
+        use fr_wire::event::SessionEvent;
+        use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
+
+        let root = std::env::temp_dir().join(format!("fr-tui-content-{}", uuid::Uuid::new_v4()));
+        let _root_guard = TempRoot(root.clone());
+        std::fs::create_dir_all(&root).expect("root dir");
+        std::fs::write(root.join("pic.png"), b"png").expect("image file");
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_SAVE_IMAGE,
+            json!({
+                "attachmentId": "img-1", "mediaType": "image/png",
+                "bytes": 3, "width": 1, "height": 1, "name": "pic.png",
+            }),
+        );
+        let referenced = SessionEvent {
+            seq: SessionSeq::new(1).expect("seq"),
+            time: 1,
+            data: SessionEventData::UserMessage(Message::Known(Box::new(KnownMessage::User {
+                id: fr_wire::ids::MessageId::new("m-1"),
+                content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                    text: "the referenced prompt".to_owned(),
+                })],
+                source: MessageSource::Known(KnownMessageSource::User {
+                    extra: RawObject::new(),
+                }),
+                extra: RawObject::new(),
+            }))),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({
+                "header": {"version": 4, "id": "s2", "createdAt": 1, "cwd": "/work", "isSeeded": false},
+                "events": [serde_json::to_value(referenced).expect("event json")],
+            }),
+        );
+        assert_eq!(
+            session_references("see @session:s2 and @session:s2 again"),
+            vec!["s2".to_owned()]
+        );
+        let blocks = user_content_blocks(
+            &host,
+            root.to_string_lossy().as_ref(),
+            "@pic.png @session:s2",
+        );
+        assert_eq!(blocks[0]["type"], json!("text"));
+        assert!(
+            blocks.iter().any(|block| block["type"] == json!("image")
+                && block["attachment"]["attachmentId"] == json!("img-1")),
+            "the image mention rides an image block: {blocks:?}"
+        );
+        assert!(
+            blocks.iter().any(|block| {
+                block["type"] == json!("text")
+                    && block["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("<session_reference id=\"s2\""))
+            }),
+            "the session reference rides an additive text block: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn fork_creates_a_seeded_child_and_switches_to_it() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_FORK_SEED,
+            json!({
+                "seed": [],
+                "inheritedEventCount": 0,
+                "cwd": "/work",
+                "agentPreset": "minimal",
+            }),
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": []}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.provider = Some("deepseek-official".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        let child = fork_session(
+            &host,
+            &mut model,
+            Some(7),
+            "/work",
+            Some("deepseek-official"),
+            Some("deepseek-flash"),
+            Some("high"),
+        )
+        .expect("fork succeeds");
+        assert_eq!(model.session_id, child);
+        assert_eq!(model.agent_preset.as_deref(), Some("minimal"));
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_FORK_SEED
+                && payload["source"] == json!("s1")
+                && payload["boundary"] == json!(7)
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_CREATE
+                && payload["sessionId"] == json!(child)
+                && payload["meta"]["parentSession"] == json!("s1")
+                && payload["meta"]["isSeeded"] == json!(true)
+                && payload["inheritedEventCount"] == json!(0)
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_DISPOSE
+                && payload["sessionId"] == json!("s1")
+        }));
+    }
+
+    #[test]
+    fn pin_and_archive_call_the_workspace_registry() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        set_session_pin(&host, "s1", true).expect("pin");
+        set_session_pin(&host, "s1", false).expect("unpin");
+        set_session_archive(&host, "s1", true).expect("archive");
+        set_session_archive(&host, "s1", false).expect("unarchive");
+        let calls = link.calls();
+        for expected in [
+            fr_wire::services::workspace::METHOD_PIN_SESSION,
+            fr_wire::services::workspace::METHOD_UNPIN_SESSION,
+            fr_wire::services::workspace::METHOD_ARCHIVE_SESSION,
+            fr_wire::services::workspace::METHOD_UNARCHIVE_SESSION,
+        ] {
+            assert!(
+                calls.iter().any(|(service, method, payload)| {
+                    service == fr_wire::services::workspace::SERVICE_NAME
+                        && *method == expected
+                        && payload["sessionId"] == json!("s1")
+                }),
+                "missing workspace method {expected}: {calls:?}"
+            );
+        }
+        link.failures.lock().expect("failures").push((
+            fr_wire::services::workspace::SERVICE_NAME.to_owned(),
+            fr_wire::services::workspace::METHOD_PIN_SESSION,
+        ));
+        assert!(set_session_pin(&host, "s1", true).is_err());
+    }
+
+    #[test]
+    fn leaving_a_session_abandons_its_interaction_lanes() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (approval_tx, approval_rx) = channel();
+        core.pending_approval = Some(approval_tx);
+        let (question_tx, question_rx) = channel();
+        core.pending_question = Some(question_tx);
+        let (queued_tx, queued_rx) = channel();
+        let mut deferred = vec![Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: None,
+                subject: None,
+                reason: None,
+            },
+            reply: queued_tx,
+        }];
+        core.abandon_session_interactions(&mut deferred);
+        assert_eq!(
+            approval_rx.recv().expect("approval lane replies")["answer"],
+            json!("delegate")
+        );
+        assert_eq!(
+            question_rx.recv().expect("question lane replies")["delegate"],
+            json!(true)
+        );
+        assert!(
+            queued_rx.recv().is_err(),
+            "an unapplied ask is dropped so its parked serve arm delegates"
+        );
+        assert!(deferred.is_empty());
+    }
+
+    #[test]
+    fn subagent_actions_open_preview_interrupt_and_send() {
+        use fr_wire::content::{ContentBlock, KnownContentBlock};
+        use fr_wire::event::SessionEvent;
+        use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
+
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let message = |seq: u64, text: &str| SessionEvent {
+            seq: SessionSeq::new(seq).expect("seq"),
+            time: i64::try_from(seq).unwrap_or(0),
+            data: SessionEventData::UserMessage(Message::Known(Box::new(KnownMessage::User {
+                id: fr_wire::ids::MessageId::new(format!("m-{seq}")),
+                content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                    text: text.to_owned(),
+                })],
+                source: MessageSource::Known(KnownMessageSource::User {
+                    extra: RawObject::new(),
+                }),
+                extra: RawObject::new(),
+            }))),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({
+                "header": {"version": 4, "id": "child-1", "createdAt": 1, "cwd": "/work", "isSeeded": false},
+                "events": [serde_json::to_value(message(1, "child says hi")).expect("event")],
+            }),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.subagents.push(crate::model::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("first".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1,
+        });
+        open_subagent_preview(&host, &mut model, "child-1").expect("preview");
+        let preview = model.subagent_preview.as_ref().expect("open");
+        assert_eq!(preview.title, "first");
+        assert!(
+            preview
+                .lines
+                .iter()
+                .any(|line| line.contains("child says hi"))
+        );
+        interrupt_subagent(&host, &model, "child-1").expect("interrupt");
+        send_subagent_message(&host, &model, "child-1", "go on").expect("send");
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::subagents::SERVICE_NAME
+                && *method == fr_wire::services::subagents::METHOD_INTERRUPT
+                && payload["targetSessionId"] == json!("child-1")
+                && payload["authority"]["kind"] == json!("user")
+                && payload["authority"]["parentSessionId"] == json!("s1")
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::subagents::SERVICE_NAME
+                && *method == fr_wire::services::subagents::METHOD_SEND
+                && payload["sender"] == json!("s1")
+                && payload["targetId"] == json!("child-1")
+                && payload["content"][0]["text"] == json!("go on")
+        }));
+    }
+
+    #[test]
+    fn session_preview_renders_the_selected_session_tail() {
+        use fr_wire::content::{ContentBlock, KnownContentBlock};
+        use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
+
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let user = |seq: u64, text: &str| SessionEvent {
+            seq: SessionSeq::new(seq).expect("seq"),
+            time: i64::try_from(seq).unwrap_or(0),
+            data: SessionEventData::UserMessage(Message::Known(Box::new(KnownMessage::User {
+                id: fr_wire::ids::MessageId::new(format!("m-{seq}")),
+                content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                    text: text.to_owned(),
+                })],
+                source: MessageSource::Known(KnownMessageSource::User {
+                    extra: RawObject::new(),
+                }),
+                extra: RawObject::new(),
+            }))),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({
+                "header": {"version": 4, "id": "s-2", "createdAt": 1, "cwd": "/work", "isSeeded": false},
+                "events": [serde_json::to_value(user(1, "hello there")).expect("event")],
+            }),
+        );
+        link.script(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_GET,
+            json!({"snapshot": {"title": "Candidate title"}}),
+        );
+        let mut model = Model::new("current", "/work");
+        open_session_preview(&host, &mut model, "s-2").expect("preview opens");
+        let preview = model.subagent_preview.as_ref().expect("preview");
+        assert_eq!(preview.heading, "Session");
+        assert_eq!(preview.title, "Candidate title");
+        assert!(preview.lines.iter().any(|line| line == "user: hello there"));
+    }
+
+    #[test]
+    fn fork_picker_offers_the_end_and_each_user_prompt() {
+        use fr_wire::content::{ContentBlock, KnownContentBlock};
+        use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
+
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let user = |seq: u64, text: &str| SessionEvent {
+            seq: SessionSeq::new(seq).expect("seq"),
+            time: i64::try_from(seq).unwrap_or(0),
+            data: SessionEventData::UserMessage(Message::Known(Box::new(KnownMessage::User {
+                id: fr_wire::ids::MessageId::new(format!("m-{seq}")),
+                content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                    text: text.to_owned(),
+                })],
+                source: MessageSource::Known(KnownMessageSource::User {
+                    extra: RawObject::new(),
+                }),
+                extra: RawObject::new(),
+            }))),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({
+                "header": {"version": 4, "id": "s1", "createdAt": 1, "cwd": "/work", "isSeeded": false},
+                "events": [
+                    serde_json::to_value(user(1, "first prompt")).expect("event"),
+                    serde_json::to_value(user(3, "second prompt")).expect("event"),
+                ],
+            }),
+        );
+        let model = Model::new("s1", "/work");
+        let mut picker = fork_picker(&host, &model).expect("picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Fork);
+        assert_eq!(picker.rows.len(), 3);
+        assert_eq!(picker.rows[0].value, "end");
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("end".to_owned())
+        );
+        assert_eq!(picker.rows[1].value, "3");
+        assert_eq!(picker.rows[1].label, "second prompt");
+        assert_eq!(picker.rows[2].value, "1");
+        picker.move_down();
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("3".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_jobs_command_lists_previews_and_kills() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_LIST,
+            json!({"jobs": [{
+                "id": "bash-1", "kind": "bash", "label": "build",
+                "status": "running", "progress": "50%",
+            }]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        run_jobs_command(&host, &mut model, &[]).expect("list");
+        assert!(model.job_panel);
+        assert_eq!(model.jobs.len(), 1);
+        assert_eq!(model.jobs[0].status, "running");
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_READ_AT,
+            json!({
+                "job": {"label": "build"},
+                "chunks": [
+                    {"at": 0, "text": "line one\n"},
+                    {"at": 9, "text": "line two\n"},
+                ],
+            }),
+        );
+        run_jobs_command(&host, &mut model, &["show".to_owned(), "bash-1".to_owned()])
+            .expect("show");
+        let output = model.job_output.as_ref().expect("output");
+        assert_eq!(output.title, "build");
+        assert_eq!(output.lines, vec!["line one", "line two"]);
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_KILL,
+            json!({"result": "requested"}),
+        );
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_LIST,
+            json!({"jobs": []}),
+        );
+        let notice = run_jobs_command(&host, &mut model, &["kill".to_owned(), "bash-1".to_owned()])
+            .expect("kill");
+        assert!(notice.expect("notice").contains("kill requested"));
+        assert_eq!(model.jobs.len(), 0);
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::jobs::SERVICE_NAME
+                && *method == fr_wire::services::jobs::METHOD_KILL
+                && payload["id"] == json!("bash-1")
+                && payload["caller"] == json!("s1")
+                && payload["reason"] == json!("cancelled by the user")
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::jobs::SERVICE_NAME
+                && *method == fr_wire::services::jobs::METHOD_READ_AT
+                && payload["from"] == json!(0)
+                && payload["caller"] == json!("s1")
+        }));
+    }
+
+    #[test]
+    fn the_files_command_lists_and_previews_text() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work", "display_path": "/work"}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_LIST_DIR,
+            json!({"entries": [
+                {"name": "src", "kind": "Directory", "target": {"target_key": "/work/src", "display_path": "/work/src"}},
+                {"name": "README.md", "kind": "File", "target": {"target_key": "/work/README.md", "display_path": "/work/README.md"}},
+            ]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        let notice = run_files_command(&host, &mut model, &[])
+            .expect("list")
+            .expect("notice");
+        assert!(notice.contains("d/ src/"), "{notice}");
+        assert!(notice.contains("f  README.md"), "{notice}");
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work/src/main.rs", "display_path": "/work/src/main.rs"}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_READ_TEXT,
+            json!({"text": "fn main() {}\nsecond line\n"}),
+        );
+        run_files_command(
+            &host,
+            &mut model,
+            &["read".to_owned(), "src/main.rs".to_owned()],
+        )
+        .expect("read");
+        let preview = model.file_preview.as_ref().expect("preview");
+        assert_eq!(preview.path, "/work/src/main.rs");
+        assert_eq!(preview.lines, vec!["fn main() {}", "second line"]);
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::fs::SERVICE_NAME
+                && *method == fr_wire::services::fs::METHOD_RESOLVE
+                && payload["path"] == json!("src/main.rs")
+                && payload["cwd"] == json!("/work")
+        }));
+    }
+
+    #[test]
+    fn files_picker_browses_directories_and_opens_a_file_preview() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work", "display_path": "."}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_LIST_DIR,
+            json!({"entries": [
+                {"name": "src", "kind": "Directory", "target": {"target_key": "/work/src", "display_path": "src"}},
+                {"name": "README.md", "kind": "File", "target": {"target_key": "/work/README.md", "display_path": "README.md"}},
+            ]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        open_files_picker(&host, &mut model, ".", crate::picker::PickerKind::Files)
+            .expect("browse the root");
+        let picker = model.picker.as_ref().expect("files picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Files);
+        assert_eq!(picker.title, "Files · work");
+        assert_eq!(
+            picker
+                .rows
+                .iter()
+                .map(|row| row.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["d:src", "f:README.md"]
+        );
+        assert_eq!(picker.rows[0].label, "src/");
+        // Entering a directory re-opens the browser one level down.
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work/src", "display_path": "src"}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_LIST_DIR,
+            json!({"entries": [
+                {"name": "main.rs", "kind": "File", "target": {"target_key": "/work/src/main.rs", "display_path": "src/main.rs"}},
+            ]}),
+        );
+        open_files_picker(&host, &mut model, "src", crate::picker::PickerKind::Files)
+            .expect("browse the child");
+        let picker = model.picker.as_ref().expect("files picker");
+        assert_eq!(picker.title, "Files · src");
+        assert_eq!(
+            picker
+                .rows
+                .iter()
+                .map(|row| row.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["d:.", "f:src/main.rs"]
+        );
+        assert_eq!(picker.rows[0].label, "../");
+        assert_eq!(
+            picker.selected_row().map(|row| row.value.as_str()),
+            Some("f:src/main.rs"),
+            "the cursor starts on the first child, not the parent row"
+        );
+        // Selecting the file opens the read-only preview.
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work/src/main.rs", "display_path": "src/main.rs"}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_READ_TEXT,
+            json!({"text": "fn main() {}\n"}),
+        );
+        read_file_preview(&host, &mut model, "src/main.rs").expect("read");
+        let preview = model.file_preview.as_ref().expect("preview");
+        assert_eq!(preview.path, "src/main.rs");
+        assert_eq!(preview.lines, vec!["fn main() {}"]);
+    }
+
+    #[test]
+    fn files_picker_surfaces_an_fs_error_instead_of_an_empty_directory() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work", "display_path": "."}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_LIST_DIR,
+            json!({"error": {
+                "code": "sandbox-denied",
+                "message": "cannot list \".\": denied",
+                "name": "FsError",
+            }}),
+        );
+        let mut model = Model::new("s1", "/work");
+        let error = open_files_picker(&host, &mut model, ".", crate::picker::PickerKind::Files)
+            .expect_err("the body error is not an empty directory");
+        assert!(
+            error.contains("sandbox-denied") && error.contains("denied"),
+            "{error}"
+        );
+        assert!(model.picker.is_none(), "no picker opens on a refused read");
+    }
+
+    #[test]
+    fn attach_picker_uses_the_attach_kind_and_title() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_RESOLVE,
+            json!({"target": {"target_key": "/work", "display_path": "."}}),
+        );
+        link.script(
+            fr_wire::services::fs::SERVICE_NAME,
+            fr_wire::services::fs::METHOD_LIST_DIR,
+            json!({"entries": [
+                {"name": "media", "kind": "Directory", "target": {"target_key": "/work/media", "display_path": "media"}},
+                {"name": "a.png", "kind": "File", "target": {"target_key": "/work/media/a.png", "display_path": "media/a.png"}},
+            ]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        open_files_picker(&host, &mut model, ".", crate::picker::PickerKind::Attach)
+            .expect("attach browser");
+        let picker = model.picker.as_ref().expect("attach picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Attach);
+        assert_eq!(picker.title, "Attach a file · work");
+        assert_eq!(
+            picker
+                .rows
+                .iter()
+                .map(|row| row.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["d:media", "f:media/a.png"]
+        );
+        // The chosen file row reaches `attach_path`; the direct form is
+        // covered by `attach_adds_the_mention_to_the_draft`.
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("d:media".to_owned())
+        );
     }
 }

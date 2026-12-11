@@ -17,6 +17,7 @@ pub mod error;
 pub mod export;
 pub mod keys;
 pub mod model;
+pub mod picker;
 pub mod plugin_shell;
 pub mod render;
 pub mod theme;

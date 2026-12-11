@@ -434,3 +434,48 @@ fr: acp: frame delivery failed: the ACP connection is closed
 **guard 分类证据**：prompt 在 `--change-scope staged` + `FR_DSH_SOURCE` 下 48/49 passed，唯一失败为 `[boundaries]` 并逐文件列出 50 个 staged CLAUDE.md（/tmp/fr39-guard-prompt-with-src.json）；guard 的 prompt 3 failed 差额 2 为首次 guard 缺 `FR_DSH_SOURCE` 的钉测。guard 23 条=边界线+首次缺环境的额外失败，非代码失败。
 
 **Next Step:** 切片完成；变更未提交（用户未要求提交）。若提交：提交说明附本切片回执（/tmp/fr39-*），guard 的 staged 文档边界线在整理变更集后自然消失。
+
+### Phase 40 — minimal preset 的持久 shell 面（2026-12-10 用户裁决「方案2」）
+**Status:** implemented；四关与 e2e 回执见下，PTY/tmux 族受本会话沙箱限制未能实跑。
+
+**问题**：minimal preset 的 wire tools 只剩 `read_image`。dsh 的 `presets/minimal.patch.yml` 经 `persistent-shell` 组挂载 `dsh-tool-bash-persistent`（模型名 `bash`，跨调用持久），fr 把整个 terminal 家族 `BAKED_TERMINAL_TOOLS=false` 且 preset 只做 restrict 减法，于是基线工具与声明面都不符。
+
+**落地**：
+- `fr-wire::services::builtin` 增 `METHOD_PERSISTENT_SHELL_REGISTRATIONS=78`：只读，按 `{agent, tools:["bash"|"pwsh"]}` 返回带 agent 的持久注册文档。
+- `fr-tools-builtin` 增 method 78 处理（校验 agent/tools；文档来自 `persistent_bash_registration`/`persistent_pwsh_registration`）。写操作不下沉到 builtin：`builtin → tools` 的嵌套 require 在并发驱动挂载下触发 dougong `reentrancy_cycle`（首版 e2e 实测 cordis mount 拒绝），故由 preset 执行器平链完成。
+- `fr-agent-preset`：`PRESET_MOUNTS`（persistent-bash→bash / persistent-pwsh→pwsh）+ `ToolPlan.mounts`；`apply_plan` 先 `sync_persistent_shell`（清 bash/pwsh overlay → 取注册文档 → tools scoped register，失败回滚）再 restrict；descriptor 增 `session/disposed`，`on_event` 清该会话 overlay。
+- `fr-tools::available_tool_names` 改为只计继承全局层并排除被 scoped 遮蔽的名字：scoped 注册是挂载面、不携带全局 `requiresTool` section（dsh persistent-bash 不注入 section），故 minimal 不渲染普通 bash 指引。
+- 五入口 bundle 的 `fr-shell` 行统一开 `terminal-backend: true`（六件套 `terminal_*` 仍 bake-off，无模型面）。
+- 合同：TUI spec 的 preset 工具集场景改为 `minimal 恰 {read_image, bash}` + 新场景「minimal preset 的持久 shell 挂载面」；W3b spec 同改；PRD 19.2 条 86。tmux smoke 断言同步（`{read_image, bash}`）。
+
+**回执（本会话）**：
+- `cargo build --workspace` EXIT=0（/tmp/fr-build-ws-3.log）。
+- `cargo clippy --workspace --all-targets -- -D warnings` EXIT=0（/tmp/fr-clippy-4.log）。
+- `cargo test -p fr-agent-preset -p fr-tools -p fr-tools-builtin`（带 FR_DSH_SOURCE）EXIT=0：41 / 119 / 433（/tmp/fr-test-unit-6.log）。
+- `cargo test -p fr --test web_entry web_assembly_presents_each_preset_tool_set_in_one_process` EXIT=0：minimal = {read_image, bash}，bash 描述为 persistent，提示词不含普通 bash 指引（/tmp/fr-web-preset-e2e-3.log）。
+- `cargo test -p fr-config -p fr-system-prompt -p fr-wire` 全绿；`fr-tui` / `fr-web-api` 182+72+215、`fr --test tui_entry` 3 全绿；`fr-shell` 的 PTY 族在本会话沙箱 `failed to openpty: Permission denied`（环境限制，非本切片改动）；`scripts/tui-preset-tools-smoke.sh` 因 tmux `fork failed: Permission denied` 无法启动（同上），脚本断言已改为 `{read_image, bash}`。
+- `agent-spec lifecycle specs/generated/task-req-fr-web-w3b-config-batch.spec.md` passed=true / quality 0.9896 / 32 场景全过（/tmp/fr-lifecycle-w3b-1.json）。TUI 契约 lifecycle 在本会话被中断（~100 场景串行跑全量，本切片场景已由 `minimal_mounts_the_persistent_bash` 单测与 web e2e 覆盖）；tmux 场景受上述 fork 限制无法实跑。
+
+**残余**：持久 bash 的真实执行链（PTY spawn）未在本会话验证；需在允许 openpty/fork 的机器上跑 `cargo test -p fr-shell`、`scripts/tui-preset-tools-smoke.sh` 与 TUI 契约 lifecycle。Windows 的 minimal 清单未列 `persistent-pwsh`（既有省略，PRD 条 86 已记）。
+
+### Phase 41 — TUI 选择器交互根修（2026-12-11 用户裁「交互反思」）
+**Status:** implemented（本会话；fr-tui 单测 227 + scenarios 81 全绿；workspace check/clippy/fmt 全绿；TUI lifecycle 167/174，7 项均为宿主 tmux `fork failed: Permission denied` 环境族；Docker tmux 冒烟全绿）
+
+**批源**：用户实测 `/resume` 得输入 `/resume <36 位 session id>`、`/model` 得输入 `<provider>/<model> [effort]`——从 notice 复制 opaque id 的形态不可用；要求按 shadow TUI 的选择器形态重审上一批本地命令。
+
+**落地**：
+- 新 `picker.rs`（纯状态）：行携 `value`/`label`/`detail`；键入 fuzzy 过滤，↑/↓ 循环且跳过 disabled，Enter 返回 `PickerChoice` 并关闭，Esc/Ctrl+C 取消，Ctrl+U 清空过滤；空结果与退化尺寸安全。
+- `/resume` 裸命令：可过滤会话选择器（标题 · 相对时间 · id8 · [fork]），数据来自 PERSISTED_LIST + LIVE_SET；Enter 采纳；运行中直接拒绝打开。
+- `/model` 裸命令：模型路由选择器；选中声明 efforts 的模型后经 RESOLVE_MODEL_INFO 进入第二级 effort 选择器，再 SET_OPTIONS。
+- `/preset` 裸命令：名册选择器，当前 preset 选中并标 `*`。
+- `/resume` 选择器 Ctrl+V：经 `session-query OBSERVE` 打开候选会话尾部只读预览（标题 `Session · <title>`），picker 保持打开，Esc 关预览回到原选择器。
+- `/fork` 裸命令：打开 checkpoint 选择器（首行 `Fork at the end` = 旧行为，其后为本会话真实 user prompt 的 durable seq、最新在前）；有参 `/fork <seq>` 直接 fork。
+- `/schedule delete|history` 无 id：提醒选择器；`/queue drop|steer|edit` 无位置：队列选择器（确认回 durable message id，host 再解析当前位置；`edit` 选中后把 `/queue edit <n> <text>` 预填到输入行供就地修改；claimed 行 disabled，全部 claimed 时只发 “No pending queue items.”）；`/files` 与 `/attach` 裸命令：可导航 fs 浏览器（目录行重开、文件行预览或写入 `@path` 提及、500 条截断说明）。
+- 覆盖层渲染标题/过滤行/两行每行/当前标记/按键提示；选择器打开时隐藏输入光标；paste 与滚轮归选择器所有；审批/提问 modal 仍优先。
+- 显式参数形式全部保留。
+- 合同 decisions/scenarios、`scripts/bind-tui-tests.py`、`crates/fr-tui/CLAUDE.md` 同步；测试含 picker 纯逻辑、过滤/确认/Esc/渲染/paste 场景与 host 行构建（resume/model/effort/preset/schedule/queue/files）。
+
+**回执**：`cargo test -p fr-tui` 227 + 81 passed；`cargo build --workspace` EXIT=0（/tmp/fr41-build-ws.log）与 `cargo build -p fr-tui` EXIT=0（/tmp/fr41-build-tui5.log，cdylib 工件刷新后 Docker 冒烟才看到新选择器）；`cargo clippy -p fr-tui --all-targets -- -D warnings` EXIT=0；`cargo check --workspace --all-targets` EXIT=0（/tmp/fr41-check.log）；`cargo clippy --workspace --all-targets -- -D warnings` EXIT=0（/tmp/fr41-clippy-ws.log）；`cargo fmt --check` EXIT=0；`cargo test -p fr --test tui_entry` 3 passed；`python3 scripts/bind-tui-tests.py` bound 110+21；`agent-spec explain` EXIT=0（/tmp/fr41-explain-tui.md）；`agent-spec stamp --dry-run` EXIT=0 / Spec-Passing false（167/174，7 项为上述宿主 tmux 环境族；/tmp/fr41-stamp-tui3.log）。
+
+**Docker tmux 冒烟**：宿主 tmux 被沙箱拒绝（`fork failed: Permission denied`），改用 `fr-smoke:local` + 挂载宿主 glibc（`/hostlib`）与 `FR_PLUGIN_PATH=/work/target/debug` 运行 `scripts/tui-smoke.sh`：最终回执 `tui smoke: ok`（/tmp/fr41-docker-smoke8.log）。冒烟覆盖 `/model` 选择器、`/files` 浏览器 + 过滤、`/attach` 浏览器选文件、`/resume` 空态、以及原有审批/问题/流式/退出链。过程中根修了 `fs LIST_DIR` 真实条目形（`name` + `target.display_path` + `kind=Directory`）被旧假桩掩盖的缺陷——此前真实 fs 目录会在选择器里被误渲染为空目录；假桩已同步真实形状，并新增 `files_picker_surfaces_an_fs_error_instead_of_an_empty_directory` 钉住 in-band error body 不再被当作空目录。
+**Lifecycle**：`agent-spec lifecycle specs/generated/task-req-fr-tui-tui.spec.md --code .` → 167 passed / 7 failed / 174 scenarios（/tmp/fr41-lifecycle-tui3.json；第三次运行，含 `/resume` Ctrl+V 预览与 `/fork` checkpoint 选择器）。7 失败全部是 `tmux_smoke_*` 族，隔离复跑回执=`create window failed: fork failed: Permission denied`（本会话沙箱禁止 tmux fork，非本切片回归；与 Phase 40 残余同源）。本切片 14 个新场景（picker 过滤/确认/Esc/渲染、model、effort、resume、resume 预览、preset、fork、schedule、queue drop/steer、queue edit、attach、files）全部 pass。

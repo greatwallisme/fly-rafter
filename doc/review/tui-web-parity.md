@@ -3,7 +3,7 @@
 - 日期：2026-12-04
 - 范围：`fr-tui`（PRD 18.2）与 Web 入口（PRD 18.5、web bundle、`fr-web-api`、`web/src`）的用户可见能力对照
 - 性质：能力审计与优先级建议，不是实现承诺；量级为相对切片数（S/M/L/XL），不含具体工时
-- 结论：**TUI 缺的不是几条命令，而是 Web 的整层客户端能力**。先补 P0 的 `/model`、`/status`、`/resume` 与 schedule 服务面，再按 P1/P2 逐域推进；浏览器、文档预览、拖拽、分栏 dock 等终端结构性不适合的能力不做 1:1。
+- 结论：**TUI 缺的不是几条命令，而是 Web 的整层客户端能力**。P0 的 `/model`、`/status`、`/resume` 与 schedule 服务面已于 2026-12-11 落地，P1 的会话切换/重命名/fork、队列编辑、图片与 `@session` 引用、权限 catalog、plan/goal 状态段也已落地；剩余 P1/P2 按域推进。浏览器、文档预览、拖拽、分栏 dock 等终端结构性不适合的能力不做 1:1。
 
 ---
 
@@ -13,11 +13,11 @@
 
 | 维度 | TUI | Web |
 | --- | --- | --- |
-| 默认 bundle 行数 | 26 | 38 |
-| 入口注入 / RPC 面 | 15 个 inject | 26 个 RPC namespace / 109 个方法 |
+| 默认 bundle 行数 | 28 | 39 |
+| 入口注入 / RPC 面 | 21 个 inject | 26 个 RPC namespace / 109 个方法 |
 | 会话模型 | 单会话（boot 创建或 `--session-id` 采纳） | 多会话（列表、切换、fork、pin/archive） |
 | 界面骨架 | 单列 band-stack + overlay | 侧栏 + 主面板 + 右 dock + 设置页 |
-| 固定斜杠命令 | 10 条（5 内置 + 5 本地）+ 动态 skills | 8 项斜杠菜单 + 各面板动作 |
+| 固定斜杠命令 | 23 条（5 内置 + 18 本地）+ 动态 skills | 8 项斜杠菜单 + 各面板动作 |
 
 ### 0.2 最该先补的五项
 
@@ -30,6 +30,28 @@
 ### 0.3 不建议 1:1 的能力
 
 浏览器、PDF/Office 页面预览、拖拽上传、图片灯箱、分栏 dock、账户/远程访问、插件市场。终端做不出等价物，也不符合 PRD 18.2 对 TUI 的定位。
+
+### 0.4 2026-12-11 落地记录（P0 全批 + P1 主要项）
+
+| 能力 | 落地面 | 状态 |
+| --- | --- | --- |
+| `/model` | `llm LIST_PROVIDERS/LIST_MODELS` 列目录；`agent SET_OPTIONS` 切换 + `model/selection` 追加 | ✅ |
+| `/status` | `agent STATUS` + 投影诊断（route/usage/context/plan/goal/subagents） | ✅ |
+| `/resume` | `PERSISTED_LIST` + live 批量探测 + cold 标题 projection-cache；`RESUME`/`DISPOSE` 切换 | ✅（命令面） |
+| schedule | tui bundle 挂 `fr-schedule`；`/schedule list/catalog/history/delete` | ✅ |
+| `/new` | `/clear` 本地别名 | ✅ |
+| `/quit` | 合同删去，仅 `/exit` | ✅（合同） |
+| 会话重命名 / fork | `session-title RENAME`；`SESSION_FORK_SEED` + `agent CREATE` + 视图切换 | ✅ |
+| 队列编辑 | `/queue drop|edit|steer` picker（或显式 `<n>`）走 `agent INBOX_MUTATE`；edit 预填编辑行 | ✅ |
+| 图片附件 | `@image` → `SAVE_IMAGE` image 块；`[image: name WxH]` 占位 | ✅（不内联图形） |
+| `@` 会话引用 | `session-query OBSERVE` → 有界 `<session_reference>` 文本块 | ✅ |
+| 权限选择器 | Shift+Tab 读 `permission-presets CATALOG` | ✅ |
+| plan / goal 状态 | footer `plan on` / `goal <phase>`；`/plan show` + plan-review `Ctrl+P` 全屏只读 overlay | ✅ |
+| pin / archive | tui bundle 挂 `fr-workspace`；`/pin` `/unpin` `/archive` `/unarchive` | ✅ |
+
+P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均落地）。剩余 P2：terminal 交互页、changes/交付物、设置页、凭证 UI、插件/MCP 只读面；文件树已提供命令/预览面（无 dock 树）。
+
+**验证回执（2026-12-11，含 P1/P2 续片）**：`cargo test -p fr-tui` 208 + 77 全绿；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --workspace --no-deps` 全绿；TUI 合同 lifecycle 150+ 场景中仅 7 个宿主沙箱 tmux 场景失败（其余全绿）。宿主 tmux 直接运行被拒（`create window failed: fork failed: Permission denied`；`pty.openpty()` 报 `out of pty devices`），故在 Docker（`fr-smoke:local`，挂载宿主 workspace 与 glibc，容器内 tmux）重跑四个脚本：`tui-smoke.sh`、`tui-skill-smoke.sh`、`tui-preset-smoke.sh`、`tui-preset-tools-smoke.sh` 全部 ok（日志 `/tmp/fr-tui-docker-smokes-final2.log`）。新 `/status` `/model` `/resume` `/schedule` `/queue` `/plan show` `/files` `/rename` `/pin` `/archive` `/attach` 探点已包含在 `tui-smoke.sh`。宿主 `fr-shell` 的 22 个 pty 单测与 `web_entry` 的 preset 工具集 e2e 在同一 Docker 环境分别 113/113、1/1 通过，确认宿主失败仅为 pty 权限。
 
 ---
 
@@ -71,15 +93,15 @@
 
 | # | 能力 | Web | TUI | 状态 | 优先级 | 量级 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 会话列表 | 左侧栏 `SessionList` + 工作区分组 | 无 | ✗ | P1 | M–L |
-| 2 | 会话切换 | 点选即切换 | 只能重启或 `--session-id` | ✗ | P1 | M |
-| 3 | 新建会话 | 侧栏 New / `session.create` | `/clear` 已能开新会话 | ◐ | P0 | S |
-| 4 | 会话重命名 | 行菜单 Rename / `session.rename` | 无 | ✗ | P1 | S |
-| 5 | 会话 pin / archive | 行菜单 + `workspace` 十法 | 无 | ✗ | P1 | M |
-| 6 | 会话 fork | 行菜单 Fork / `session.fork` | 无 | ✗ | P1 | M |
+| 1 | 会话列表 | 左侧栏 `SessionList` + 工作区分组 | `/resume` 选择器（标题 · 相对时间 · id8 · fork 标记；键入过滤；Ctrl+V 预览尾部） | ✅ | P1 | M–L |
+| 2 | 会话切换 | 点选即切换 | `/resume` 选择器 Enter（显式 `/resume <id>` 保留） | ✅ | P1 | M |
+| 3 | 新建会话 | 侧栏 New / `session.create` | `/clear`，`/new` 别名 | ✅ | P0 | S |
+| 4 | 会话重命名 | 行菜单 Rename / `session.rename` | `/rename <title>` | ✅ | P1 | S |
+| 5 | 会话 pin / archive | 行菜单 + `workspace` 十法 | `/pin` `/unpin` `/archive` `/unarchive` | ✅ | P1 | M |
+| 6 | 会话 fork | 行菜单 Fork / `session.fork` | 裸 `/fork` checkpoint 选择器（end + user prompt seq）或显式 `/fork <seq>` | ✅ | P1 | M |
 | 7 | 会话搜索 | `session/search` RPC 有，侧栏 `onSearch` 未接 | 无 | ◐ | P1 | S–M |
 | 8 | 会话标题 | `SessionHeader` + title 投影 | header 副标题行 | ✅ | — | — |
-| 9 | 子代理血缘 | `SubagentLineage` + 子会话打开 | Ctrl+R 只列直接子代理 | ◐ | P1 | M |
+| 9 | 子代理血缘 | `SubagentLineage` + 子会话打开 | Ctrl+R 选择 + Enter 只读预览 + i 中断 + p 发消息 | ✅ | P1 | M |
 | 10 | 轨迹视图 | `TrajectoryPane`（turn-aware ledger） | 无 | ✗ | P3 | L |
 | 11 | 历史分页 | `session.page` + `session.follow` | boot 期全量回填，无分页 | ◐ | P2 | M |
 
@@ -94,17 +116,17 @@
 | 16 | 审批 | `ApprovalPanel` / `ApprovalSeat` | 审批 modal（y/a/n） | ✅ | — | — |
 | 17 | ask_user_question | `QuestionSeat` / `QuestionComposer` | 问题 modal（1–9、Space、review） | ✅ | — | — |
 | 18 | plan-review intent | `PlanReviewPanel` | 问题 modal 支持 intent | ✅ | — | — |
-| 19 | plan 文档预览 | 右 dock `PlanPreview` | 无 | ✗ | P1 | M |
-| 20 | plan 模式控件 | `PlanModeControl` + `PlanChip` | `/plan` + `plan_active` 标志 | ◐ | P1 | M |
-| 21 | goal 条 | `GoalBar` | `/goal` 状态块 | ◐ | P1 | M |
-| 22 | 图片附件（上传/拖拽/粘贴） | `AttachmentRail` + 拖拽 + 灯箱 | 无；图片渲染 `[image]` 占位 | ✗ | P1 | M–L |
+| 19 | plan 文档预览 | 右 dock `PlanPreview` | `/plan show` 与 plan-review `Ctrl+P` 全屏 overlay | ✅ | P1 | M |
+| 20 | plan 模式控件 | `PlanModeControl` + `PlanChip` | `/plan` + footer `plan on` | ◐ | P1 | M |
+| 21 | goal 条 | `GoalBar` | `/goal` + footer `goal <phase>` | ◐ | P1 | M |
+| 22 | 图片附件（上传/拖拽/粘贴） | `AttachmentRail` + 拖拽 + 灯箱 | `@image` → image 块 + `[image: name WxH]`；无拖拽/内联图形 | ◐ | P1 | M–L |
 | 23 | `@` 文件引用 | ✅ | ✅（补全 + file block） | ✅ | — | — |
-| 24 | `@` 会话引用 | `SessionReferenceResolver` + 引用菜单 | 只有文件，无会话 | ✗ | P1 | M |
-| 25 | 斜杠菜单 | 8 项（file/goal/plan/feedback/compact/permission/model/export） | 10 条固定命令 + skills；无 file/model | ◐ | P0 | S |
-| 26 | 模型选择器 | `ModelSelect` + `session.selectModel` | 无 | ✗ | P0 | S–M |
-| 27 | 权限选择器 | `permissionPresets.catalog` + popup | Shift+Tab 硬编码三档 + `/permission` | ◐ | P1 | S–M |
-| 28 | 队列编辑 | `session.updateQueue` | 只显示 `N queued · latest` | ✗ | P1 | S |
-| 29 | 统计 / 上下文 meter | Pills + `ContextMeter` + breakdown | footer usage/ctx/hit | ◐ | P1 | S–M |
+| 24 | `@` 会话引用 | `SessionReferenceResolver` + 引用菜单 | `@session:<id>` → 有界文本引用 | ✅ | P1 | M |
+| 25 | 斜杠菜单 | 8 项（file/goal/plan/feedback/compact/permission/model/export） | 固定命令 + skills + model/status/resume/schedule/queue/attach/pin/archive | ✅ | P0 | S |
+| 26 | 模型选择器 | `ModelSelect` + `session.selectModel` | `/model` 目录 + route 切换 | ✅ | P0 | S–M |
+| 27 | 权限选择器 | `permissionPresets.catalog` + popup | Shift+Tab 读 catalog + `/permission` | ✅ | P1 | S–M |
+| 28 | 队列编辑 | `session.updateQueue` | `/queue drop|edit|steer` picker（或显式 `<n>`） | ✅ | P1 | S |
+| 29 | 统计 / 上下文 meter | Pills + `ContextMeter` + breakdown | footer usage/ctx/hit + `/status` 摘要（含 ctx split system/tools/messages） | ✅ | P1 | S–M |
 | 30 | 消息级反馈 | `FeedbackActions` / `FeedbackDialog` | 只有 `/feedback` 会话级 | ◐ | P2 | M |
 | 31 | 导出 | HTTP 下载 ZIP | 本地目录 `/export` | ✅/◐ | — | — |
 
@@ -112,11 +134,11 @@
 
 | # | 能力 | Web | TUI | 状态 | 优先级 | 量级 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 32 | 定时任务面板 | `AutomationPanel` + `ScheduleCatalog` + 5 RPC | 无；四个 schedule 工具断链 | ✗ | P0 | S–M |
-| 33 | Job 菜单 | `JobMenu`（list/follow/kill） | 只有 `job_*` 工具 | ◐ | P2 | M |
+| 32 | 定时任务面板 | `AutomationPanel` + `ScheduleCatalog` + 5 RPC | `/schedule` 命令面；服务已挂，无面板 | ◐ | P0 | S–M |
+| 33 | Job 菜单 | `JobMenu`（list/follow/kill） | `/jobs` docked 面板 + 输出 overlay + k kill | ✅ | P2 | M |
 | 34 | Terminal 页 | `TerminalPage`（create/rename/close/attach） | 无；只有 shell 工具卡 | ✗ | P2 | L |
 | 35 | 工作区管理 | 创建/重命名/删除/排序/pin/archive | 无 | ✗ | P2 | L |
-| 36 | 文件树 / 文件预览 | 右 dock Files | 只有 `@` 补全 | ✗ | P2 | L |
+| 36 | 文件树 / 文件预览 | 右 dock Files | `/files [path]` 列目录 + `/files read` 只读文本 overlay；无 dock 文件树 | ◐ | P2 | L |
 | 37 | 文档预览（PDF/Office） | 右 dock Document | 无 | N/A | P3 | — |
 | 38 | 浏览器 | 右 dock Browser | 无 | N/A | P3 | — |
 | 39 | 变更 / 交付物 | `DeliverablesCard` + `workspaceChanges` | 无 | ✗ | P2 | M–L |
@@ -154,13 +176,13 @@
 
 **建议**
 
-- 本地命令 `/model`：无参列出 provider/model 目录；`/model <provider>/<model> [effort]` 直接切换；`/model` 打开选择器 overlay 作为增强。
+- 本地命令 `/model`：无参打开可过滤模型选择器（当前路由选中并标 `*`）；`/model <provider>/<model> [effort]` 直接切换作为熟练用户快捷路径；选中声明 efforts 的模型后进入第二级 effort 选择器。
 - 切换后更新 `Model.provider/model` 与 footer；提示“从下一次请求生效”（`SET_OPTIONS` 对已 pin 的 turn 不回溯）。
 - 失败面：未知 provider/model、无适配器、turn 运行中——给出明确 notice，不静默。
 
 **验收**
 
-- `/model` 列表包含当前路由并标记；
+- `/model` 选择器包含当前路由并标记（detail 携带当前 effort）；键入过滤后 Enter 返回 provider/model，操作者无需拼写完整 route；
 - 切换后下一次 `request/header` 的 `config.provider/model` 改变；
 - 运行中切换不破坏当前 turn，下一 turn 生效；
 - 无适配器时文案与 ACP/SDK 同族。
@@ -202,8 +224,8 @@
 
 **建议**
 
-- `/resume` 无参：列出可恢复会话（id、title、cwd、createdAt、live 标记），过滤子代理/fork/活跃会话。
-- `/resume <id>`：处置当前会话 → `RESUME` 新会话（携 provider/model/reasoningEffort）→ 重放日志 → 清 UI 局部态 → 换 session id。
+- `/resume` 无参：打开可恢复会话选择器（标题、相对时间、id8、fork 标记；键入过滤，↑/↓，Enter 采纳，Esc 取消；Ctrl+V 经 `session-query OBSERVE` 预览候选尾部，Esc 回选择器），过滤子代理、无 cwd、当前/活跃会话；seeded fork 保留（可采纳）。
+- `/resume <id>`：显式 id 仍处置当前会话 → `RESUME` 新会话（携 provider/model/reasoningEffort）→ 重放日志 → 清 UI 局部态 → 换 session id。
 - 运行中拒绝或先 cancel；失败 fail-closed，保留当前会话。
 - 与 `/new` 的边界：`/new` 新建，`/resume` 采纳已有。
 
@@ -219,13 +241,11 @@
 - TUI 的 `/clear` 已创建新会话并清 UI；`/new` 可作为别名，避免用户从 Web 迁移时找不到。
 - 若要严格对齐 Web 的“新建但不一定清空输入”，需先定义草稿保留语义；否则保持 `/clear` 即可。
 
-### 3.5 `/quit` 合同修正
+### 3.5 `/quit` 合同修正（2026-12-11 已落地）
 
-- 合同 `specs/generated/task-req-fr-tui-tui.spec.md:31` 仍写“本地 `/quit`/`/exit`”。
-- 实现只有 `/exit`（`crates/fr-tui/src/details.rs:188`）。
-- 用户已裁定不需要 `/quit`；应改合同为 `/exit`，不改代码。
+- 合同已删去 `/quit`，只保留 `/exit`；实现不注册 `/quit`（用户裁定）。
 
-### 3.6 schedule 服务面
+### 3.6 schedule 服务面（2026-12-11 已落地：TUI 挂载 `fr-schedule` + `/schedule` 命令）
 
 **断链事实**
 
@@ -249,19 +269,19 @@
 
 | 能力 | 依赖 | 设计要点 |
 | --- | --- | --- |
-| 列表 | `PERSISTED_LIST`(1002) | 过滤 subagent/fork/无 cwd；显示 title/cwd/createdAt/live |
+| 列表 | `PERSISTED_LIST`(1002) | 过滤 subagent/无 cwd/当前或 live；fork 保留并标 `[fork]`；显示 title/createdAt |
 | 切换 | `agent RESUME/DISPOSE` | 与 `/resume` 共用切换器 |
 | 重命名 | `session-title RENAME`(1703) | 输入框或 `/rename <title>` |
-| pin/archive | `fr-workspace` 十法 | TUI 目前未挂 workspace；需先挂服务 |
+| pin/archive | `fr-workspace` 十法 | 已挂 workspace；`/pin` `/unpin` `/archive` `/unarchive` |
 | fork | `session-fork`(5) + `agent CREATE`(10) | fork 后是否自动切换，需要产品裁决 |
 | 搜索 | `session/search` | Web 侧栏都未接 UI；TUI 可后置 |
 
 ### 4.2 子代理血缘
 
 - Web：`SubagentLineage` 可打开子会话（只读），并显示父子关系。
-- TUI：Ctrl+R 只列直接子代理，固定卡片显示运行中委派；不能跳转、不能 prompt/interrupt。
+- TUI：Ctrl+R 选择行；Enter 只读预览（末 80 行 message）、`i` 中断、`p` 发消息；固定卡片仍显示运行中委派。
 - 依赖：`subagents` 服务已有 `LIST_DESCENDANTS`、`PROMPT`、`INTERRUPT`。
-- 建议：子代理面板内 Enter 打开只读子会话；`i` 中断、`p` 发送消息（需确认权限/父子策略）。
+- 已按建议落地：Enter 只读 overlay（不切父会话），`i` 用 user/parent authority 中断，`p` 走 `subagents SEND`。
 
 ### 4.3 图片附件
 
@@ -293,9 +313,9 @@
 
 ### 4.7 plan / goal 面板
 
-- plan：Web 有 PlanChip、PlanCards、PlanModeControl、PlanPreview；TUI 只有 `/plan` 与 `plan_active`。
+- plan：Web 有 PlanChip、PlanCards、PlanModeControl、PlanPreview；TUI 有 `/plan`、footer `plan on`、`/plan show` 与 plan-review `Ctrl+P` 全屏 overlay。
 - goal：Web 有 GoalBar；TUI 只有 `/goal` 文本块。
-- 建议：先做 footer/header 的小状态条，再做面板；plan 文档预览可放 overlay。
+- 已落地 footer 状态段与 plan overlay；富卡片/PlanChip 仍属右 dock，不在终端复刻。
 
 ### 4.8 plan review 文档
 
@@ -315,7 +335,7 @@
 
 - 服务：`schedule` 六法（`list/catalog/history/delete/update/create`，`fr-wire/src/services.rs:2653-2686`）。
 - Web：`AutomationPanel`（catalog + filter/search + New）+ `ScheduleCatalog`（header 菜单）+ `schedule/changed` 订阅；创建没有表单，New 只是开新会话让模型调用 `schedule_create`。
-- TUI：无服务、无面板、无命令。
+- TUI：已挂 `fr-schedule` 并有 `/schedule list|catalog|history|delete`；无面板/表单（创建仍走 `schedule_create` 工具）。
 - 建议：
   - 先挂 `fr-schedule`；
   - `/schedule` 无参列出当前会话任务，`/schedule all` 列 catalog；
@@ -473,30 +493,31 @@
 
 ## 9. 建议路线图
 
-### P0（先做）
+### P0（2026-12-11 全部落地）
 
-1. `/model`（S–M）
-2. `/status`（S）
-3. `/resume`（M–L）
-4. schedule 服务面：TUI 挂 `fr-schedule`，修四个工具断链（S–M）
-5. `/quit` 合同修正（S）
+1. `/model` ✅
+2. `/status` ✅
+3. `/resume` ✅（命令面；无侧栏）
+4. schedule 服务面 ✅（TUI 挂 `fr-schedule` + `/schedule`）
+5. `/quit` 合同修正 ✅
 
-### P1（日常体验）
+### P1（日常体验，2026-12-11 主要项已落地）
 
-1. 会话列表/切换（与 `/resume` 共用切换器）
-2. 重命名 / fork / pin / archive
-3. 图片附件与预览占位
-4. `@` 会话引用
-5. 模型/权限选择器
-6. 队列编辑
-7. plan/goal 状态条与 plan 文档 overlay
-8. `/status` 的上下文分解
+1. 会话列表/切换 ✅（`/resume` 命令面；无侧栏）
+2. 重命名 / fork / pin / archive ✅
+3. 图片附件与预览占位 ✅（image 块 + `[image: name WxH]`；无内联图形）
+4. `@` 会话引用 ✅
+5. 模型/权限选择器 ✅（`/model`；Shift+Tab 读 catalog）
+6. 队列编辑 ✅（`/queue drop|edit|steer` picker；edit 预填 `/queue edit <n> <text>`）
+7. plan/goal 状态条 ✅（footer 状态段 + plan overlay）
+8. `/status` 的上下文分解 ✅（ctx split）
+9. 子代理血缘跳转/prompt/interrupt ✅（Enter/i/p）
 
 ### P2（面板/管理）
 
 1. schedule 面板或 `/schedule` 命令
-2. job 面板
-3. 工作区/文件树
+2. job 面板 ✅（`/jobs`）
+3. 工作区/文件树 ◐（`/files` 命令面）
 4. changes/交付物
 5. 设置页（先只读 `/config`）
 6. 凭证/API key
@@ -518,9 +539,9 @@
 
 | 事实 | 证据 |
 | --- | --- |
-| TUI bundle 26 行 | `crates/fr-config/src/bundles/tui/fr.patch.yml` |
-| Web bundle 38 行 | `crates/fr-config/src/bundles/web/fr.patch.yml` |
-| TUI inject 15 项 | `crates/fr-tui/src/plugin_shell.rs:87-97` |
+| TUI bundle 28 行 | `crates/fr-config/src/bundles/tui/fr.patch.yml` |
+| Web bundle 39 行 | `crates/fr-config/src/bundles/web/fr.patch.yml` |
+| TUI inject 21 项 | `crates/fr-tui/src/plugin_shell.rs:87-97` |
 | TUI 本地命令 5 条 | `crates/fr-tui/src/plugin_shell.rs:1917`、`details.rs:188` |
 | 未知斜杠回落消息 | `crates/fr-tui/src/plugin_shell.rs:2363-2368` |
 | TUI 帮助行 | `crates/fr-tui/src/ui.rs:27-38` |
@@ -533,6 +554,10 @@
 | Web 侧栏搜索未接 | `web/src/App.tsx` 的 `onSearch={undefined}` |
 | dsh 历史 TUI 命令 | `7248b5ec8f:packages/ui/tui/src/index.ts:1357-1415` |
 | dsh tool-schedule 只挂 web preset | `packages/bundle/web-app/presets/*.patch.yml` |
+| `/model`/`/status`/`/resume`/`/fork` 落地面 | `fr-tui/src/plugin_shell.rs`（`model_picker`/`effort_picker`/`select_model`/`status_notice`/`resume_picker`/`open_session_preview`/`switch_session`/`fork_picker`/`fork_session`）、`fr-tui/src/picker.rs`（选择器纯状态）与 `fr-tui/src/details.rs` |
+| schedule/workspace TUI 挂载 | `fr-config/src/bundles/tui/fr.patch.yml`（`workspace`/`schedule` 行）与 `fr-config/src/stack.rs` 的 bundle 断言 |
+| 图片/`@session` 内容块 | `fr-tui/src/plugin_shell.rs`（`user_content_blocks`/`image_media_type`/`session_reference_text`）与 `image_mentions_and_session_references_enter_the_user_content` |
+| pin/archive | `set_session_pin`/`set_session_archive` 与 `pin_and_archive_call_the_workspace_registry` |
 
 ---
 
@@ -578,11 +603,11 @@
 
 ### B.1 TUI（26）
 
-`llm-primary`, `agent-default-model`, `llm-openai`, `llm-anthropic`, `approval-policy`, `sandbox`, `permission-presets`, `session-persistence`, `session-projections`, `session-projection-cache`, `session-title`, `session-title-llm`, `agent-loop`, `agent-preset-registry`, `system-prompt`, `tools`, `tools-builtin`, `shell`, `compaction`, `mcp-resources`, `ptc`, `time-context`, `subagent`, `commands`, `credentials-local`, `tui-entry`
+`llm-primary`, `agent-default-model`, `llm-openai`, `llm-anthropic`, `approval-policy`, `sandbox`, `permission-presets`, `session-persistence`, `session-projections`, `session-projection-cache`, `session-title`, `session-title-llm`, `session-stats`, `agent-loop`, `agent-preset-registry`, `system-prompt`, `tools`, `tools-builtin`, `shell`, `compaction`, `mcp-resources`, `ptc`, `time-context`, `subagent`, `commands`, `credentials-local`, `tui-entry`
 
-### B.2 Web（38）
+### B.2 Web（39）
 
-`llm-primary`, `agent-default-model`, `llm-openai`, `llm-anthropic`, `approval-policy`, `sandbox`, `permission-presets`, `session-persistence`, `session-projections`, `session-projection-cache`, `session-title`, `session-title-llm`, `agent-loop`, `system-prompt`, `tools`, `tools-builtin`, `shell`, `compaction`, `mcp-resources`, `ptc`, `time-context`, `subagent`, `commands`, `credentials-local`, `web-connection`, `web-gateway`, `web-api`, `web-answerer`, `remote-access`, `settings`, `workspace`, `schedule`, `agent-preset-registry`, `feedback`, `office-to-pdf`, `workspace-changes`, `plugin-inventory`, `web-entry`
+`llm-primary`, `agent-default-model`, `llm-openai`, `llm-anthropic`, `approval-policy`, `sandbox`, `permission-presets`, `session-persistence`, `session-projections`, `session-projection-cache`, `session-title`, `session-title-llm`, `session-stats`, `agent-loop`, `system-prompt`, `tools`, `tools-builtin`, `shell`, `compaction`, `mcp-resources`, `ptc`, `time-context`, `subagent`, `commands`, `credentials-local`, `web-connection`, `web-gateway`, `web-api`, `web-answerer`, `remote-access`, `settings`, `workspace`, `schedule`, `agent-preset-registry`, `feedback`, `office-to-pdf`, `workspace-changes`, `plugin-inventory`, `web-entry`
 
 ### B.3 差集（Web 独有 12 行）
 

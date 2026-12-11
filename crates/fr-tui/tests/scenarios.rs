@@ -13,9 +13,10 @@ use fr_tui::env::{
 };
 use fr_tui::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use fr_tui::model::{
-    ApprovalDialog, Block, CompletionKind, Level, Model, QuestionDialog, QuestionOptionView,
-    QuestionView, StreamBuffer, ToolCard, ToolStatus,
+    ApprovalDialog, Block, CompletionKind, Level, Model, PlanPreview, QuestionDialog,
+    QuestionOptionView, QuestionView, StreamBuffer, ToolCard, ToolStatus,
 };
+use fr_tui::picker::{Picker, PickerKind, PickerRow};
 use fr_tui::plugin_shell::file_completion_items_for_tests;
 use fr_tui::theme::Palette;
 use fr_tui::ui;
@@ -307,6 +308,86 @@ fn footer_packs_segments_greedily_into_rows() {
 }
 
 #[test]
+fn the_jobs_panel_and_output_preview_render() {
+    let mut model = Model::new("s1", "/work");
+    model.jobs = vec![
+        fr_tui::model::JobRow {
+            id: "bash-1".to_owned(),
+            kind: "bash".to_owned(),
+            label: "build".to_owned(),
+            status: "running".to_owned(),
+            progress: Some("50%".to_owned()),
+            detail: None,
+        },
+        fr_tui::model::JobRow {
+            id: "bash-2".to_owned(),
+            kind: "bash".to_owned(),
+            label: "test".to_owned(),
+            status: "completed".to_owned(),
+            progress: None,
+            detail: Some("exit 0".to_owned()),
+        },
+    ];
+    model.job_selected = 1;
+    model.job_panel = true;
+    let frame = screen(&mut model, 70, 30, ColorMode::None, 0);
+    assert!(frame.contains("jobs (2)"), "{frame}");
+    assert!(frame.contains("> bash-2"), "{frame}");
+    assert!(frame.contains("enter output"), "{frame}");
+    model.job_output = Some(fr_tui::model::JobOutputPreview {
+        id: "bash-2".to_owned(),
+        title: "test".to_owned(),
+        lines: vec!["compiled".to_owned(), "tests passed".to_owned()],
+        scroll: 0,
+    });
+    let frame = screen(&mut model, 70, 24, ColorMode::None, 0);
+    assert!(frame.contains("Job · test"), "{frame}");
+    assert!(frame.contains("tests passed"), "{frame}");
+    let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
+}
+
+#[test]
+fn the_file_preview_renders_text_and_clips_degenerate_frames() {
+    let mut model = Model::new("s1", "/work");
+    model.file_preview = Some(fr_tui::model::FilePreview {
+        path: "/work/README.md".to_owned(),
+        lines: vec!["# Readme".to_owned(), "body line".to_owned()],
+        scroll: 0,
+    });
+    let frame = screen(&mut model, 70, 24, ColorMode::None, 0);
+    assert!(frame.contains("File · /work/README.md"), "{frame}");
+    assert!(frame.contains("body line"), "{frame}");
+    assert!(frame.contains("esc close"), "{frame}");
+    let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
+}
+
+#[test]
+fn plan_overlay_renders_markdown_and_scrolls() {
+    let mut model = Model::new("s1", "/work");
+    model.plan_preview = Some(PlanPreview {
+        title: "A plan".to_owned(),
+        markdown: "# A plan\n\nfirst paragraph\nsecond paragraph".to_owned(),
+        scroll: 1,
+    });
+    let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
+    assert!(frame.contains("Plan · A plan"), "{frame}");
+    assert!(frame.contains("first paragraph"), "{frame}");
+    assert!(frame.contains("esc close"), "{frame}");
+    // A degenerate frame must not panic with the overlay open.
+    let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
+}
+
+#[test]
+fn footer_shows_plan_and_goal_state() {
+    let mut model = Model::new("s1", "/work");
+    model.plan_active = true;
+    model.goal_phase = Some("active".to_owned());
+    let frame = screen(&mut model, 120, 30, ColorMode::None, 0);
+    assert!(frame.contains("plan on"), "{frame}");
+    assert!(frame.contains("goal active"), "{frame}");
+}
+
+#[test]
 fn footer_shows_only_the_project_folder_name() {
     let mut model = Model::new("s1", "/home/me/projects/fly-rafter/");
     model.model = Some("deepseek-flash".to_owned());
@@ -497,6 +578,47 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
     assert!(frame.contains("subagents"));
     assert!(frame.contains("child-1"));
     assert!(frame.contains("continuable"));
+    assert!(frame.contains("enter open"), "{frame}");
+    assert!(
+        frame.contains("> child-1"),
+        "the selected row is marked: {frame}"
+    );
+}
+
+#[test]
+fn subagent_preview_and_message_overlays_render() {
+    let mut model = Model::new("s1", "/work");
+    model.subagent_preview = Some(fr_tui::model::SubagentPreview {
+        heading: "Subagent".to_owned(),
+        id: "child-1".to_owned(),
+        title: "research".to_owned(),
+        lines: vec!["user: go".to_owned(), "assistant: working".to_owned()],
+        scroll: 0,
+    });
+    let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
+    assert!(frame.contains("Subagent · research"), "{frame}");
+    assert!(frame.contains("assistant: working"), "{frame}");
+    assert!(frame.contains("esc close"), "{frame}");
+    let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
+    model.subagent_preview = Some(fr_tui::model::SubagentPreview {
+        heading: "Session".to_owned(),
+        id: "session-2".to_owned(),
+        title: "candidate".to_owned(),
+        lines: vec!["user: resume me".to_owned()],
+        scroll: 0,
+    });
+    let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
+    assert!(frame.contains("Session · candidate"), "{frame}");
+    assert!(frame.contains("user: resume me"), "{frame}");
+    model.subagent_preview = None;
+    model.subagent_prompt = Some(fr_tui::model::SubagentPrompt {
+        target: "child-1".to_owned(),
+        text: "hello child".to_owned(),
+    });
+    let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
+    assert!(frame.contains("message child-1"), "{frame}");
+    assert!(frame.contains("hello child"), "{frame}");
+    let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
 }
 
 #[test]
@@ -1842,7 +1964,22 @@ fn help_panel_carries_the_local_command_hints() {
     // The one help row that names the local slash commands: it must keep
     // mentioning every command the menu advertises, or an operator reading
     // the help panel cannot discover them.
-    for command in ["/details", "/clear", "/export", "/exit", "/preset"] {
+    for command in [
+        "/details",
+        "/clear",
+        "/export",
+        "/exit",
+        "/preset",
+        "/model",
+        "/status",
+        "/resume",
+        "/rename",
+        "/schedule",
+        "/queue",
+        "/attach",
+        "/pin",
+        "/archive",
+    ] {
         assert!(
             rendered.contains(command),
             "help row must name {command}: {rendered}"
@@ -2010,4 +2147,110 @@ fn a_bare_query_hides_hidden_segments_unless_it_opts_in() {
         opted.iter().any(|item| item.label == ".secret/keys.env"),
         "a dot-prefixed query opts into hidden segments: {opted:?}"
     );
+}
+
+/// The opaque-id interaction: a picker is filtered and confirmed with
+/// ordinary typing and Enter, never by retyping a session UUID.
+#[test]
+fn a_picker_filters_and_confirms_without_typing_an_id() {
+    let mut model = Model::new("s1", "/work");
+    model.open_picker(Picker::new(
+        PickerKind::Resume,
+        "Resume a session",
+        vec![
+            PickerRow::new("session-a", "Fix the parser", "2m ago · session-a"),
+            PickerRow::new("session-b", "Write the docs", "3h ago · session-b"),
+        ],
+    ));
+    for character in "docs".chars() {
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Char(character)), 0),
+            KeyAction::None
+        );
+    }
+    assert_eq!(
+        model.picker.as_ref().map(|picker| picker.rows.len()),
+        Some(1)
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter), 0),
+        KeyAction::PickerConfirm(fr_tui::picker::PickerChoice {
+            kind: PickerKind::Resume,
+            value: "session-b".to_owned(),
+            target: None,
+        })
+    );
+    assert!(model.picker.is_none(), "confirmation closes the overlay");
+}
+
+/// Esc cancels the picker without touching the editor behind it.
+#[test]
+fn esc_cancels_the_picker_and_keeps_the_draft() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "draft".to_owned();
+    model.caret = model.input.len();
+    model.open_picker(Picker::new(
+        PickerKind::Model,
+        "Select a model route",
+        vec![PickerRow::new("p/m", "Model", "provider p")],
+    ));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc), 0),
+        KeyAction::None
+    );
+    assert!(model.picker.is_none());
+    assert_eq!(model.input, "draft");
+}
+
+/// A paste while a picker owns the keyboard never leaks into the editor
+/// behind it.
+#[test]
+fn a_paste_while_the_picker_is_open_is_swallowed() {
+    let mut model = Model::new("s1", "/work");
+    model.open_picker(Picker::new(
+        PickerKind::Resume,
+        "Resume a session",
+        vec![PickerRow::new("session-a", "Fix the parser", "session-a")],
+    ));
+    handle_paste(&mut model, "pasted text", 0);
+    assert_eq!(model.input, "");
+    assert_eq!(
+        model.picker.as_ref().map(|picker| picker.rows.len()),
+        Some(1)
+    );
+}
+
+/// The picker renders its title, rows, filter line, and key hint; a
+/// degenerate frame still renders without unwinding.
+#[test]
+fn the_picker_overlay_renders_rows_filter_and_hint() {
+    let mut model = Model::new("s1", "/work");
+    model.open_picker(Picker::new(
+        PickerKind::Resume,
+        "Resume a session",
+        vec![
+            PickerRow::new("session-a", "Fix the parser", "2m ago · session-a"),
+            PickerRow::new("session-b", "Write the docs", "3h ago · session-b").current(),
+        ],
+    ));
+    let frame = screen(&mut model, 80, 24, ColorMode::None, 0);
+    assert!(frame.contains("Resume a session"), "{frame}");
+    assert!(frame.contains("Fix the parser"), "{frame}");
+    assert!(frame.contains("Write the docs *"), "{frame}");
+    assert!(frame.contains("(type to narrow)"), "{frame}");
+    assert!(frame.contains("enter confirm"), "{frame}");
+    // The filter narrows the visible rows.
+    for character in "docs".chars() {
+        let _ = handle_key(&mut model, key(KeyCode::Char(character)), 0);
+    }
+    let frame = screen(&mut model, 80, 24, ColorMode::None, 0);
+    assert!(frame.contains("Write the docs"), "{frame}");
+    assert!(!frame.contains("Fix the parser"), "{frame}");
+    assert!(
+        frame.contains("1 of 2"),
+        "the match count is visible: {frame}"
+    );
+    // A frame smaller than the overlay must neither panic nor leave the
+    // cursor in the editor.
+    let _ = screen(&mut model, 2, 2, ColorMode::None, 0);
 }

@@ -21,15 +21,15 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 终端生命周期 MUST：TerminalGuard RAII（raw mode + alternate screen + bracketed paste + kitty 探测）；信号处理；SSH/tmux/CI 降级。
 - 四搬运模块 MUST 保留出处头注释：自 ~/project/shadow/crates/shadow-tui 拷入 src/render/markdown.rs（1440 行）、src/render/diff.rs（289 行）、src/complete.rs（725 行：fuzzy 补全与 @ mention 语法）、src/env/（1639 行：TermContext/TerminalGuard/kitty/信号）；其余按规格重写，禁止依赖 shadow-tui crate 本体。
 - 斜杠与补全 MUST：`/` 命令补全与 `@` 文件补全，fuzzy 评分 + 120ms debounce；键位表逐项有 TestBackend 测试；tmux capture-pane 实机验证脚本入库。
-- 入口与 CLI（2026-11-09 用户裁 Q1A/Q2A）：`fr tui` 等价 `--profile tui`；`EntryKind` 增 `Tui`（bundle `tui`，entry row `tui-entry`，entry service `tui-startup`，required rows `agent-loop`+`tui-entry`）；boot 与 dump 均由 profile 名选入口（`headless`→Headless、`tui`→Tui、其余→Headless）。CLI MUST 为 `fr tui [TASK] [--session-id <id>] [--help]`；TASK 原样作为首条 followup（trim 后空报错；不读 stdin、不解析命令）；`--help` 打印用法到 stdout 并 exit 0（不建会话、不进 raw mode）；`--session-id` 采纳持久会话（TUI 预检四拒 subagent-or-fork/missing-cwd/cwd-mismatch/not-found + live 拒 + 复查；preset 拒绝面已删——2026-11-29 用户裁 9f：五入口 bundle 携带注册表行后该拒绝守卫的旧事实不成立，dsh terminal 本就采纳带 preset 的会话，headless one-shot 的 `preset_mismatch` 拒绝保留（条 52(d)）；不存在回 `session "<id>" does not exist; omit --session-id to start a new Session`；文案以 `the TUI runner` 指代）。
+- 入口与 CLI（2026-11-09 用户裁 Q1A/Q2A）：`fr tui` 等价 `--profile tui`；`EntryKind` 增 `Tui`（bundle `tui`，entry row `tui-entry`，entry service `tui-startup`，required rows `agent-loop`+`tui-entry`）；boot 与 dump 均由 profile 名选入口（`headless`→Headless、`tui`→Tui、其余→Headless）。CLI MUST 为 `fr tui [TASK] [--session-id <id>] [--help]`；TASK 原样作为首条 followup（trim 后空报错；不读 stdin、不解析命令）；`--help` 打印用法到 stdout 并 exit 0（不建会话、不进 raw mode）；`--session-id` 采纳持久会话（TUI 预检四拒 subagent-origin/missing-cwd/cwd-mismatch/not-found + live 拒 + 复查；forked（parentSession 且非 subagent origin）会话可采纳；preset 拒绝面已删——2026-11-29 用户裁 9f：五入口 bundle 携带注册表行后该拒绝守卫的旧事实不成立，dsh terminal 本就采纳带 preset 的会话，headless one-shot 的 `preset_mismatch` 拒绝保留（条 52(d)）；不存在回 `session "<id>" does not exist; omit --session-id to start a new Session`；文案以 `the TUI runner` 指代）。
 - 采纳路由（2026-11-14 用户裁 Q1=a）：`--session-id` 的 agent `METHOD_RESUME`(11) 载荷 MUST 携带当前模型 facts 的 `provider`/`model`/`reasoning-effort`（与 headless runner 的 resume 载荷同形；dsh 语义=恢复方提供 route，driver 的 seed 只取 AgentOptions、不回退持久 header）。facts 缺键时省略该键：driver 按 dsh 失败文案 `agent "<id>" has no provider/model: …` 在首个请求发出前失败，且该失败经 agent/error 原样呈现——不得静默吞掉消息。
-- 运行形态（同上）：fr-tui 为 cdylib 入口插件；provide `tui-startup` 与 `tui-interaction`；inject `agent,session-persistence,session-query,session-projections,subagents,approval,user-questions,permission-presets,commands,attachments`；listen `agent/status,agent/error,agent/assistant-stream,session/event,session/created,commands/change,command/executed`。setup MUST：复制 HostExports；`grant("approval","tui-interaction")` 与 `grant("user-questions","tui-interaction")`；require 两个 register-answerer（endpoint `{service:"tui-interaction",method:1|2}`）；teardown 反向 unregister 并 join UI 线程。
+- 运行形态（同上）：fr-tui 为 cdylib 入口插件；provide `tui-startup` 与 `tui-interaction`；inject `agent,session-persistence,session-query,session-projections,subagents,approval,user-questions,permission-presets,commands,attachments,session-title,llm,skills,agent-default-model,agentPresets,schedule,workspace,session-projection-cache`；listen `agent/status,agent/error,agent/assistant-stream,session/event,session/created,commands/change,command/executed`。setup MUST：复制 HostExports；`grant("approval","tui-interaction")` 与 `grant("user-questions","tui-interaction")`；require 两个 register-answerer（endpoint `{service:"tui-interaction",method:1|2}`）；teardown 反向 unregister 并 join UI 线程。
 - answerer 契面（同上）：approval-ask 回 `{answer:"allowed-once"|"rejected"|"delegate"}`；question-ask 回 `{answers:[{id,selected,custom?}]}` 或 `{delegate:true}`，匿名问题 Esc 回 `{cancelled:true}`（映射 ASK_CANCELLED）。UI 线程为 current_thread tokio runtime；crossterm 轮询线程经 tokio mpsc；主循环 `tokio::select!`（键/事件/审批 ask/问题 ask/补全 debounce/重绘 ticker/shutdown watch）；answerer serve 端点 park 到 UI 线程取答案，不在 serve 内 require 自身。渲染目标 stderr，stdout 运行期零字节。
 - 审批卡（2026-11-09 用户裁 Q3A）：浮动 modal 独占键盘；标题 `"{tool} ({kind})"`；`tool:`/`kind:` 元信息 + 命令全文手动 wrap、尾部必须可见、超长 `… +N more lines`；选项逐字 `Yes, proceed (y)` / `Yes, and don't ask again this session (a)` / `No, don't run it (n)`；选中 `> ` 前缀 + user_bg；Up/Down 循环 + Enter 确认；Esc=deny；Ctrl+C=cancel request（不中断 turn）。`a` MUST 把该 ask 对应工具调用的命令/操作文本（bash/pwsh 取 `command`，edit/write 取 `file_path`，缺失回退工具名）trim 后加入会话 allowlist；后续 ask 精确或「前缀+空格」命中即直接回 allowed-once 不弹卡；allowlist 仅内存，TUI 退出清除。
 - 命令与提交（会话语义对齐 dsh，2026-11-18 修根因 B）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，**未命中回落为普通消息发送**（dsh 输入机 `machine.ts:174-176` 的 `outcome === undefined` 分支：未知 `/name` 是普通文本，经 `agent.followup`/`steer` 送出，使 agent-loop pre-step 的 `/name` gesture 能识别并注入 skill body），`command/executed` 仅作提交方 ack。本地命令（`/details` `/clear` `/export` `/exit`）仍为三值结算，绝不落到回落分支。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
 - 队列预览消减（2026-11-14 用户裁 Q2=b）：预览行携提交的 message id；Model 折叠有序的 `agent/inbox/spliced` session 事件并维护按 target 的 id 镜像（splice 的 removal 只给位置与计数，镜像把位置还原为 id）——`outcome:canceled`（丢弃）即时移除对应预览行，缺省 outcome（claim）把行标记 claimed；`user/message` 按 message id 消减（外来消息无对应行，不得按文本/位置猜测消减）；`turn/end` 移除仍 claimed 的行（claim 必在本 turn 内被 admission 消费或随 turn 终结）。bus `agent/inbox/discarded` 监听退役：无序 best-effort 事件由上述有序日志路径取代。
-- 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/quit`/`/exit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
-- 结构说明：TUI 不提供附件输入（PRD 18.2 无附件面）；commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
+- 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/exit`；用户已裁定不注册 `/quit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
+- 结构说明：TUI 的附件输入走 `@path` 提及（`/attach <path>` 把提及写入草稿）；图片扩展名（png/jpg/jpeg/webp/gif）经 `attachments SAVE_IMAGE` 进 `image` 块，其余文件经 `SAVE_FILE` 进 `file` 块；`@session:<id>` 经 `session-query OBSERVE` 投影为有界 `<session_reference>` 文本块。commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
 - 审批 ask DTO 的 subject（2026-11-09 用户裁 A）：answerer 的 serve 端点 park 期间持有 fr-tui 实例锁，该实例的入站事件派发（含 tool/call 会话事件）被冻结，命令文本不可能先于 ask 到达。因此 approval.request 与 answerer 端点载荷 MUST 携带 additive `subject`：fr-tools-builtin 以工具调用的求值文本填充（bash/pwsh 取 `command`，edit/write 取 `file_path`，无则缺省），fr-approval 原样透传，TUI 优先以 subject 作为审批卡命令全文与 `a` 的会话 allowlist 键；subject 缺省时回退折叠卡片，再回退工具名。
 - 思考（reasoning）渲染（2026-11-12 用户裁 方案 2+Q-A=a）：落定 `assistant/message` 的 reasoning 块投影为 `Block::Reasoning`（全部 reasoning 块合一段、相邻位于 `Block::Assistant` 之前；纯 reasoning 消息也产块，dsh hasVisibleBody 对位）；流式缓冲与落定块统一暗灰斜体「Reasoning」小标题 + 暗灰斜体正文（dsh transcript.ts:210-213 形态；`… ` 行首前缀退役）；丢弃尝试（`assistant/attempt`）保持 fold 忽略、永不渲染。
 - 思考显隐门控（同裁）：会话态 `show_reasoning` 渲染期过滤（切换即时影响已落定块与流式行，无需重建块）；初值 = TUI 行 config 键 `show-reasoning`（缺省回退 `true`，dsh `resolveTuiConfig ?? true` 对位），fr-schema `fr-tui` rail 声明该键（boolean 默认 true；dump-config-schema 面可见）。
@@ -41,6 +41,22 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - route 预检（同裁 Q3=c）：回填事件上 findLast `request/header` 取 `{provider, model}`，缺则回退最后 `assistant/message` source；路由存在且 llm `METHOD_LIST_PROVIDERS`(10) 注册表不含该 provider → 启动失败，文案逐字 `session is complete, but route is currently unavailable (provider/model)`（dsh resume.ts 同文）；无路由记录跳过检查。
 - header 标题副标题（同裁 Q3=c）：boot 经 `session-title` METHOD_GET(1702) `{id}` 读快照；快照含 title → header 品牌行与 session id 行之间插 dim 副标题行（dsh HeaderComponent subtitle 形态）；空快照（`{}`）→ 维持现两行形态。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
 - goal 恢复 dormant 缝（同裁 Q3=c）：回填事件上严格折 goal-source `user/message` 源内嵌的 `goal/change` 变更记录（dsh `decodeGoalEvent` 语义：round 0 的 goal-source 消息在 `source.change` 携完整变更；版本/操作六种/相位四种/块原因/转换链严格解码，非法形状按 dsh 诊断拒绝=启动失败）；折出目标存在且 phase≠complete → notice 逐字 `Goal restored (phase) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.`；fr 无 goal 提供方 → 日志无 goal-source 消息，notice 不可达（dormant；goal 功能面属 19.2 条 45 M2+ backlog，同日志同行为即 1:1）。
+
+- 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：仅当前 cwd——`header.cwd == model.cwd`，2026-12-11 用户明确不跨项目；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-query OBSERVE` 打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n> <text>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；edit 选中后把 `/queue edit <n> <text>` 预填到输入行供就地修改；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
+- 选择器交互（2026-12-11 用户裁「交互反思」，替代“把 id 复制回输入行”的旧形态）：凡目标是不可记忆的 opaque id（会话 UUID、provider/model 路由、preset id、reminder id、队列位置、文件路径）的本地命令，裸命令打开可过滤选择器，绝不要求操作者从 notice 复制 id 再输入。选择器纯状态在 `picker.rs`：行携 `value`（opaque 载荷）与 `label`/`detail`（显示），键入对 label/detail/value 做 fuzzy 过滤，↑/↓ 循环且跳过 disabled 行，PageUp/PageDown 步进 5，Home/End 首尾，Enter 确认（关闭覆盖层并交 host 执行），Esc/Ctrl+C 取消，Ctrl+U 清空过滤；Resume 选择器的 Ctrl+V 打开候选会话尾部只读预览（picker 保持打开，预览 Esc 关闭后回来）。覆盖层渲染标题、过滤行、每行 label + detail、当前 `*` 标记与按键提示（按 kind 点名动作：confirm/open/attach/apply/show/delete/drop/steer/edit/fork）；选择器打开时隐藏输入光标；审批/问题 modal 仍优先于选择器。空结果渲染 `No matches.`；文件浏览器超过 500 条截断并给出 disabled 行说明；任何退化尺寸不得 panic。显式参数形式保留给脚本/熟练用户。
+- TUI 服务装配（同裁）：tui bundle 增 `workspace` 与 `schedule` 行（`workspace` 的 `fs` 来自 tools-builtin、`storage-domain` 来自宿主 manifest；`schedule` 恢复四个 `schedule_*` 工具的服务面，消除非 web 入口的 `internal_error` 断链）；descriptor 静态 inject 增 `schedule`、`workspace`、`session-projection-cache`（会话列表的零 I/O 标题来源）、`token-meter`（`/status` 的 contextBreakdown 读面）。forked 会话（`parentSession` 且 `origin` 非 subagent）可被 `--session-id` 采纳；subagent origin 仍拒绝。
+- 会话列表与标题（同裁）：`/resume` 选择器按 `createdAt` 降序，标题来源按 dsh `projectionsFor` 分裂——live 行读 `session-title GET`，cold 行读 `session-projection-cache` 的 `cached-snapshot {header, keys:["title"]}`，绝不为了标题折叠整份冷日志；cache 缺失只让该行无标题，不失败整个列表。选择器行 detail 为 `相对时间 · id8 · [fork]`，操作者按标题与年龄选择，UUID 只作为 payload 不要求输入。
+- 图片附件与会话引用（同裁）：`@image` 提及按扩展名选 `SAVE_IMAGE`，时间线占位渲染 `[image: name WxH]`；`@session:<id>` 经 `session-query OBSERVE` 取最多 12 条 message 文本（单条 400 字符、总 4000 字节帽），包在 `<session_reference id cwd>` 文本块中，不注入整份日志。
+- 权限循环目录化（同裁）：Shift+Tab 的循环集合来自 `permission-presets CATALOG` 的 `options[].value`（按声明序），catalog 缺席时回退内置三档；`/permission` 命令面不变。
+- plan/goal 状态段（同裁）：footer 在 `plan_active` 时增 `plan on`，在回填折出目标时增 `goal <phase>`；帮助面板列出 `/model` `/status` `/resume` `/rename` `/schedule` `/queue` `/attach` `/pin` `/archive` 的发现入口。
+
+- `/status` 上下文分解（2026-12-11 P1 续片）：`session-projections STATE_OF {id, key:"contextBreakdown"}` 取当前会话的投影状态，再经 `token-meter VIEW_CONTEXT_BREAKDOWN {state}` 物化为 `{systemTokens, toolsTokens, messageTokens}`；notice 增 `ctx split` 行。单元未发布（或任一面拒绝）时省略该行，不以 0 伪造。TUI descriptor inject 增 `token-meter`（宿主 manifest 设施行）。
+- Plan 文档预览（同裁）：`/plan show` 为本地命令（仅 `show` 子命令拦截，`/plan`/`/plan off` 仍走 commands 服务），从时间线最近一张 `exit_plan_mode` 工具卡的 `arguments.plan` 提取一级标题与完整 Markdown，打开全屏只读 overlay（↑/↓/PageUp/PageDown/Home/End 滚动，Esc/q 关闭）。plan-review 问题 modal 内 `Ctrl+P` 用问题的 `detail`（同一 plan Markdown）打开同一 overlay；modal 底部提示该键。overlay 用 markdown 渲染器，不修改会话状态。
+- 子代理血缘动作（同裁）：Ctrl+R 面板获得选中行（↑/↓ 移动）。`Enter` 经 `session-query OBSERVE` 打开子会话只读 overlay（末 80 行 message 文本，↑/↓/PageUp/PageDown/Home/End 滚动，Esc/q 关闭；不切换父会话 id）；`i` 经 `subagents INTERRUPT {targetSessionId, authority:{kind:"user", parentSessionId}}` 中断；`p` 打开消息编辑器（Enter 经 `subagents SEND {sender, targetId, content:[TextBlock]}` 发送，Esc 取消）。服务拒绝以 notice 点名失败，绝不静默。
+
+- 后台 Job 面板（2026-12-11 P2 首片）：TUI descriptor inject 增 `jobs`；`/jobs` 无参经 `jobs LIST {caller}` 填充并打开 docked 面板（↑/↓ 选择，Enter 经 `jobs READ_AT {id, caller, from:0}` 打开只读输出 overlay，`k` 经 `jobs KILL {id, caller, reason:"cancelled by the user"}` 后刷新，Esc 关闭）；`/jobs show <id>`/`/jobs kill <id>` 为命令等价面。输出只读、可滚动，不消费模型 cursor（READ_AT 非 READ）。服务拒绝以 notice 点名失败。
+
+- 只读文件面板（2026-12-11 P2 续片）：TUI descriptor inject 增 `fs`；`/files [<path>]` 经 `fs RESOLVE {path,cwd}` + `fs LIST_DIR {target}` 列目录（d/ 目录、f 文件）；`/files read <path>` 经 `fs READ_TEXT {target}` 打开只读文本 overlay（最多 2000 行，↑/↓/PageUp/PageDown/Home/End 滚动，Esc/q 关闭）。不提供写面、工作区管理或文件树 dock。
 
 ## Boundaries
 
@@ -406,7 +422,7 @@ Scenario: fr tui --session-id 采纳持久会话
   Test: adopt_session_preflight_rejections
   假设 已持久化一个可采纳的根会话
   当 运行 fr tui --session-id <id>
-  那么 通过 TUI 预检（subagent-or-fork/missing-cwd/cwd-mismatch/live/not-found 五拒；preset 拒绝面已按 2026-11-29 裁决删除）后采纳；被拒时不进 raw mode 且 stderr 输出对应文案
+  那么 通过 TUI 预检（subagent-origin/missing-cwd/cwd-mismatch/live/not-found 五拒；preset 拒绝面已按 2026-11-29 裁决删除；seeded fork 可采纳）后采纳；被拒时不进 raw mode 且 stderr 输出对应文案
 
 Scenario: 采纳后 boot 回填渲染持久时间线
   Test: tmux_smoke_covers_approvals_questions_holdback_and_exit
@@ -610,11 +626,11 @@ Scenario: /preset <id> 请求会话级 preset 选择
   当 输入路径本地结算时
   那么 返回 loop-owned 的 Preset(minimal) 效果（本地模块不执行注册表写），命令绝不进入 commands 服务；/preset a b 以 Usage 错误保留草稿
 
-Scenario: 裸 /preset 列名册并标注当前 preset
-  Test: bare_preset_lists_the_roster_and_marks_the_current
+Scenario: 裸 /preset 打开名册选择器并选中当前 preset
+  Test: bare_preset_opens_the_roster_picker_on_the_current_row
   假设 名册服务答出 standard/ptc，当前会话投影为 ptc
   当 输入裸 /preset
-  那么 notice 逐行列出 id — name，当前行带 * 标注，并以 /preset <id> 收尾
+  那么 Model.picker 为 Preset 选择器（kind=Preset），行携带 id/name，当前 preset 行带 current 标记并被选中，Enter 确认值为当前 id；拒绝或缺失名册只发 notice，不打开空选择器
 
 Scenario: 未设 FR_HOME 的激活仍解析到四份 preset 声明
   Test: shell_state_new_resolves_the_registry_without_fr_home
@@ -916,6 +932,252 @@ Scenario: 总线滞后后从日志重同步而不双计
   假设 本地视图已折叠部分事件，其后总线报告 Lagged
   当 以全量 durable 日志重同步时
   那么 时间线与 token 计数由日志整体重建（不重复累加/追加），而输入、历史、滚动等 UI 局部态保留
+
+Scenario: 裸 /model 打开可过滤模型选择器并标当前路由
+  Test: model_picker_offers_every_route_and_selects_the_current_one
+  假设 llm LIST_PROVIDERS 答 deepseek-official，LIST_MODELS 答 flash/pro，当前路由为 deepseek-official/deepseek-flash
+  当 输入裸 /model
+  那么 picker 行覆盖每个 provider/model（当前行带 current 并被选中），键入 “pro” 只留匹配行，Enter 确认的 payload 为 deepseek-official/deepseek-pro——操作者不需要拼写完整 route；未读出的 provider 以 disabled 行点名原因而不是静默缺失
+
+Scenario: /model <route> 切换当前模型路由
+  Test: select_model_applies_the_live_options_and_durable_pick
+  假设 agent SET_OPTIONS 接受新 route，llm RESOLVE_MODEL_INFO 答 contextWindow
+  当 输入 /model deepseek-official/deepseek-pro max
+  那么 SET_OPTIONS 载荷携 provider/model/reasoningEffort，Model 的 provider/model/effort 与 ctx_window 更新，`model/selection` best-effort 追加；运行中提示下一 turn 生效
+
+Scenario: /status 输出只读诊断摘要
+  Test: status_notice_reports_the_authoritative_status_and_usage
+  假设 会话有 title/route/usage/context/plan/goal，agent STATUS 答 idle
+  当 输入 /status
+  那么 notice 含 session/title/directory/route/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；contextBreakdown 可读时增 ctx split（system/tools/messages），且不触发模型请求
+
+Scenario: 裸 /resume 打开可过滤会话选择器
+  Test: resume_picker_filters_subagents_and_titles_cold_rows_from_the_cache
+  假设 存储列表含当前会话、seeded fork、subagent 子会话与另一 cwd 的会话
+  当 输入裸 /resume
+  那么 picker 按 createdAt 降序只含当前 cwd、非 subagent 且非 live/当前会话的可采纳行，行 label=标题、detail=相对时间 · id8 · [fork]；cold 行标题读 projection-cache，cache miss 只留无标题行；键入 id 前缀或标题片段可过滤，Enter 交回完整 session id
+
+Scenario: /resume <id> 切换并处置旧会话
+  Test: switch_session_replays_the_target_before_disposing_the_current_one
+  假设 目标会话可读且非 live，当前 turn 空闲
+  当 输入 /resume <id>
+  那么 先读目标日志并重放，再 RESUME（携当前 provider/model/effort）并 dispose 旧会话；失败（busy/日志坏/route 拒）保留当前会话与时间线
+
+Scenario: /resume 选择器 Ctrl+V 预览候选会话
+  Test: session_preview_renders_the_selected_session_tail
+  假设 /resume 选择器已选中一行，session-query OBSERVE 答该会话事件且 session-title 答标题
+  当 按 Ctrl+V
+  那么 host 打开只读预览 overlay（标题 `Session · <title>`，末 80 行 user/assistant 文本），picker 保持打开；Esc 关预览回到同一选择器，不切换当前会话
+
+Scenario: 裸 /fork 打开 checkpoint 选择器
+  Test: fork_picker_offers_the_end_and_each_user_prompt
+  假设 当前会话有两个真实 user prompt（seq 1/3）
+  当 输入裸 /fork
+  那么 picker 首行 `Fork at the end`（选中，保持旧裸 /fork 行为），其余为最新在前的 user prompt 行（value=durable seq）；Enter 在 end 行等价于旧行为，选中 prompt 行则以该 seq 为 boundary；`/fork <seq>` 显式形式不变
+
+Scenario: 选择器用键入过滤与 Enter 确认，无需输入 id
+  Test: a_picker_filters_and_confirms_without_typing_an_id
+  假设 /resume 选择器已打开且含两行会话
+  当 键入标题片段 “docs” 后按 Enter
+  那么 只保留匹配行，返回 PickerConfirm {kind:Resume, value:<完整 session id>}，覆盖层随即关闭——操作者从未输入 UUID
+
+Scenario: Esc 取消选择器且保留草稿
+  Test: esc_cancels_the_picker_and_keeps_the_draft
+  假设 选择器已打开且输入行仍有一份草稿
+  当 按 Esc
+  那么 选择器关闭、草稿与光标原样保留，不触发任何 host 动作
+
+Scenario: 选择器覆盖层渲染标题、行、过滤行与按键提示
+  Test: the_picker_overlay_renders_rows_filter_and_hint
+  假设 选择器含标题、两行会话与当前标记
+  当 draw 渲染 80x24 帧时
+  那么 帧内含选择器标题、label + detail（当前行带 *）、过滤行占位与 “enter confirm” 提示；键入 “docs” 后未匹配行消失且过滤行显示 “1 of 2” 匹配计数；2x2 退化帧不 panic
+
+Scenario: /model 选中声明 efforts 的模型后进入第二级 effort 选择器
+  Test: effort_picker_offers_declared_efforts_with_the_default_current
+  假设 llm RESOLVE_MODEL_INFO 答 reasoning.efforts=[high,max] 与 defaultEffort=high
+  当 在模型选择器确认一个 model 行
+  那么 host 打开 Effort 选择器（target=provider/model，default 行标 current），确认后 SET_OPTIONS 载荷携该 effort；Esc 取消则模型不切换
+
+Scenario: /schedule 无 id 的 delete/history 打开提醒选择器
+  Test: schedule_picker_offers_titles_instead_of_ids
+  假设 schedule LIST 答两条 active reminders
+  当 输入 /schedule delete 或 /schedule history（不带 id）
+  那么 打开 kind 对应的选择器，行 label=title、detail=kind · scheduledAt · id；确认值回服务调用，操作者不需要复制 reminder id
+
+Scenario: /queue 无位置的 drop/steer 打开队列选择器
+  Test: queue_picker_carries_the_message_id_and_position
+  假设 预览队列有两行
+  当 输入 /queue drop 或 /queue steer（不带位置）
+  那么 打开 kind 对应的选择器，行 detail 带 #位置 与 message id；确认回 durable id（host 再解析当前位置），队列变化时不会误删别的行
+
+Scenario: /queue edit 无位置时预填编辑行
+  Test: queue_edit_draft_prefills_the_command_with_the_selected_item
+  假设 预览队列有两行
+  当 输入 /queue edit（不带位置）并在选择器确认第二行
+  那么 输入行变为 `/queue edit 2 <原文>` 且光标在末尾，操作者就地修改后 Enter 才提交；缺失 id 时 warn 且不改输入行
+
+Scenario: 裸 /attach 打开文件浏览器并把选中文件写入草稿
+  Test: attach_picker_uses_the_attach_kind_and_title
+  假设 fs LIST_DIR 答目录项与文件项
+  当 输入裸 /attach
+  那么 打开 kind=Attach 的浏览器（标题 `Attach a file · <dir>`），目录行重进、文件行把 `@path` 提及写入草稿；有参 `/attach <path>` 仍直接写入
+
+Scenario: 裸 /files 打开可导航文件浏览器
+  Test: files_picker_browses_directories_and_opens_a_file_preview
+  假设 fs RESOLVE/LIST_DIR 答目录项与文件项
+  当 输入裸 /files，随后确认目录行与文件行
+  那么 目录行重开选择器到该目录（含 ../ 父目录行），文件行打开只读预览；超过 500 条时追加 disabled 截断说明；条目按真实 `FsDirEntry` 形解析（`name` + `target.display_path` + `kind=Directory|File`），in-band `{error}` 上报为失败 notice 而不是渲染为空目录
+
+Scenario: /new 是 /clear 的本地别名
+  Test: session_commands_are_local_effects
+  假设 输入 /new
+  当 本地 settle 时
+  那么 返回 Clear 效果并消费输入行，绝不进入 commands 服务
+
+Scenario: /rename <title> 重命名会话
+  Test: rename_updates_the_header_title
+  假设 session-title RENAME 接受标题
+  当 输入 /rename New title
+  那么 RENAME 载荷为 {id,title}，Model.title 与 header 副标题更新；无参只报当前标题
+
+Scenario: /fork 建立 seeded 子会话并切换
+  Test: fork_creates_a_seeded_child_and_switches_to_it
+  假设 SESSION_FORK_SEED 答 seed/inheritedEventCount/cwd/agentPreset
+  当 输入 /fork 7
+  那么 生成新 session id，CREATE 载荷携 seed/inheritedEventCount/meta.parentSession/isSeeded 与当前 route，视图切到子会话并 dispose 旧会话
+
+Scenario: 裸 /fork 打开 checkpoint 选择器
+  Test: fork_picker_offers_the_end_and_each_user_prompt
+  假设 当前会话有两个真实 user prompt（seq 1/3）
+  当 输入裸 /fork
+  那么 picker 首行 `Fork at the end`（选中，保持旧裸 /fork 行为），其余为最新在前的 user prompt 行（value=durable seq）；Enter 在 end 行等价于旧行为，选中 prompt 行则以该 seq 为 boundary；`/fork <seq>` 显式形式不变
+
+Scenario: 采纳预检允许 seeded fork、拒绝 subagent
+  Test: adopt_session_preflight_rejections
+  假设 持久会话 header 分别带 parentSession+isSeeded 与 origin=subagent
+  当 --session-id 预检
+  那么 seeded fork 通过并 RESUME；subagent origin 拒绝且 stderr 说 subagent session 不能直接驱动
+
+Scenario: TUI 挂载 schedule 后 /schedule 管理提醒
+  Test: schedule_notice_lists_and_deletes_reminders
+  假设 tui bundle 已挂 fr-schedule，schedule LIST/CATALOG/DELETE 答记录
+  当 输入 /schedule、/schedule catalog、/schedule delete <id>
+  那么 四个 schedule_* 工具不再回 internal_error；列表/目录/删除结果按 id/title/kind/scheduledAt 渲染，未知子命令给 Usage
+
+Scenario: /queue 按位置删除、编辑或 steer 排队消息
+  Test: queue_notice_drops_edits_and_steers_by_position
+  假设 预览队列有两行且 agent INBOX_MUTATE 接受
+  当 输入 /queue drop 1、/queue edit 1 reworded、/queue steer 1
+  那么 MUTATE 的 itemId 为对应 message id、action.kind 为 remove/edit/steer；接受后删除行、替换预览文本或标 claimed；未接受如实报错
+
+Scenario: @图片提及进入 image 内容块
+  Test: image_mentions_and_session_references_enter_the_user_content
+  假设 提示含 @pic.png，attachments SAVE_IMAGE 接受
+  当 提交该提示时
+  那么 user/message 的 content 含 {type:"image", attachment}，时间线占位显示 name 与 WxH；图片准入拒绝时回退 verbatim file 块
+
+Scenario: @session 引用注入有界上下文
+  Test: image_mentions_and_session_references_enter_the_user_content
+  假设 提示含 @session:<id>，session-query OBSERVE 答 header/events
+  当 提交该提示时
+  那么 content 追加一个 `<session_reference id cwd>` 文本块，只含末尾至多 12 条 message 文本（单条 400 字符、总 4000 字节），不注入整份日志
+
+Scenario: /pin 与 /archive 走 workspace 注册表
+  Test: pin_and_archive_call_the_workspace_registry
+  假设 tui bundle 已挂 fr-workspace
+  当 输入 /pin、/unpin、/archive、/unarchive
+  那么 分别调用 workspace PIN/UNPIN/ARCHIVE/UNARCHIVE 且载荷携当前 sessionId；服务拒绝时 notice 点名失败
+
+Scenario: Shift+Tab 的权限循环读取 catalog
+  Test: permission_catalog_values_drive_the_shift_tab_cycle
+  假设 permission-presets CATALOG 答 [custom, read-only]
+  当 当前 preset 为 custom 并按 Shift+Tab
+  那么 下一档为 read-only（按 catalog 声明序），COMMAND 载荷携 read-only；catalog 缺席时回退内置三档
+
+Scenario: footer 呈现 plan 与 goal 状态
+  Test: footer_shows_plan_and_goal_state
+  假设 plan_active 为真且回填折出 goal phase=active
+  当 渲染 footer 时
+  那么 footer 出现 `plan on` 与 `goal active` 两段
+
+Scenario: /plan show 打开最近提交的计划
+  Test: the_latest_submitted_plan_wins_and_malformed_cards_are_ignored
+  假设 时间线含多张 exit_plan_mode 工具卡，最后一张带一级标题与完整 plan Markdown
+  当 输入 /plan show
+  那么 打开全屏只读 overlay，标题取一级标题、正文为完整 Markdown；畸形/无标题的更新卡被忽略，仍显示最后一张有效计划；无计划时 notice 说明
+
+Scenario: plan-review 问题内 Ctrl+P 打开完整计划
+  Test: a_plan_review_question_opens_and_scrolls_the_full_plan_overlay
+  假设 plan-review 问题打开且 detail 携完整 plan Markdown
+  当 按 Ctrl+P
+  那么 打开同一 plan overlay，标题取问题 header；↑/↓ 滚动；Esc 关闭后问题 modal 仍在
+
+Scenario: plan overlay 渲染 Markdown 且退化帧不 panic
+  Test: plan_overlay_renders_markdown_and_scrolls
+  假设 模型有 plan_preview
+  当 以正常与 1x1 尺寸渲染
+  那么 标题、正文与滚动提示可见，退化帧不 unwind
+
+Scenario: Ctrl+R 子代理面板的打开/中断/发消息
+  Test: the_subagent_panel_opens_interrupts_and_composes_messages
+  假设 面板有两行子代理
+  当 ↑/↓ 选择、Enter、i、p 后键入并 Enter
+  那么 Enter 返回 SubagentOpen(target)，i 返回 SubagentInterrupt(target)，p 打开 composer，Enter 返回 SubagentSend{target,text}，Esc 关闭面板
+
+Scenario: 子代理只读预览滚动且不切父会话
+  Test: a_child_preview_closes_and_scrolls_without_changing_the_session
+  假设 子代理预览打开且行数超过视口
+  当 ↓/PageDown 后 Esc
+  那么 scroll 增加、Esc 关闭，model.session_id 保持不变
+
+Scenario: 子代理动作走真实服务面
+  Test: subagent_actions_open_preview_interrupt_and_send
+  假设 OBSERVE 答子会话消息、subagents 服务接受
+  当 打开预览、中断并发送消息
+  那么 INTERRUPT 载荷携 targetSessionId 与 user/parentSessionId authority；SEND 载荷携 sender/targetId/TextBlock；预览只含 message 文本
+
+Scenario: 子代理预览与消息编辑器渲染
+  Test: subagent_preview_and_message_overlays_render
+  假设 subagent_preview/subagent_prompt 存在
+  当 渲染正常与退化帧
+  那么 标题、消息行、编辑器文本与提示可见且不 panic
+
+Scenario: /jobs 列出、预览并 kill 后台任务
+  Test: the_jobs_command_lists_previews_and_kills
+  假设 jobs LIST 答 bash-1 running、READ_AT 答 chunks、KILL 答 requested
+  当 输入 /jobs、/jobs show bash-1、/jobs kill bash-1
+  那么 面板填充并打开；输出 overlay 拼接 chunks；KILL 载荷携 id/caller/reason 并刷新列表
+
+Scenario: jobs 面板的 Enter 与 k 键
+  Test: the_jobs_panel_opens_output_and_kills_without_the_input_line
+  假设 面板有两行且选中第二行
+  当 Enter、k、Esc，再打开 output 并 PageDown/Esc
+  那么 Enter 返回 JobShow(bash-2)、k 返回 JobKill(bash-2)、Esc 关面板；output scroll 增加后 Esc 关闭
+
+Scenario: jobs 面板与输出 overlay 渲染
+  Test: the_jobs_panel_and_output_preview_render
+  假设 jobs 两行、job_output 有内容
+  当 渲染正常与 1x1 帧
+  那么 面板标题/选中行/提示与输出标题/内容可见，退化帧不 panic
+
+Scenario: /files 列目录并预览文本
+  Test: the_files_command_lists_and_previews_text
+  假设 fs RESOLVE/LIST_DIR/READ_TEXT 答目录条目与文本
+  当 输入 /files、/files read src/main.rs
+  那么 notice 列出 d//f 行；read 打开 overlay，路径与文本行正确，RESOLVE 载荷携 path/cwd
+
+Scenario: 文件预览滚动与关闭
+  Test: a_file_preview_scrolls_and_closes
+  假设 file_preview 有 30 行
+  当 PageDown 后 Esc
+  那么 scroll 增加 10，Esc 关闭
+
+Scenario: 文件预览渲染与退化帧
+  Test: the_file_preview_renders_text_and_clips_degenerate_frames
+  假设 file_preview 有文本
+  当 渲染正常与 1x1 帧
+  那么 标题/正文/提示可见且不 panic
 
 ## Questions
 

@@ -101,7 +101,7 @@ fn registered_providers(link: &HostLink) -> Result<Vec<String>, String> {
 
 /// The folded session title, when the title service holds one (`{id}` →
 /// `{snapshot}` or `{}`; the snapshot's `title` is the normalized text).
-fn fetch_title(link: &HostLink, session_id: &str) -> Result<Option<String>, String> {
+pub(crate) fn fetch_title(link: &HostLink, session_id: &str) -> Result<Option<String>, String> {
     let reply = link.require(
         session_title::SERVICE_NAME,
         session_title::METHOD_GET,
@@ -238,17 +238,18 @@ pub(crate) fn replay(model: &mut Model, events: &[SessionEvent]) -> Result<(), S
         }
         model.apply_event(event);
     }
-    if let Some(goal) = fold_goal(events)?
-        && goal.phase != GoalPhase::Complete
-    {
-        model.blocks.push(Block::Notice(Notice {
-            text: format!(
-                "Goal restored ({}) with automatic continuation disarmed. \
-                 Human confirmation is required; send “继续” or run /goal resume.",
-                goal.phase.as_str(),
-            ),
-            level: Level::Info,
-        }));
+    if let Some(goal) = fold_goal(events)? {
+        model.goal_phase = Some(goal.phase.as_str().to_owned());
+        if goal.phase != GoalPhase::Complete {
+            model.blocks.push(Block::Notice(Notice {
+                text: format!(
+                    "Goal restored ({}) with automatic continuation disarmed. \
+                     Human confirmation is required; send “继续” or run /goal resume.",
+                    goal.phase.as_str(),
+                ),
+                level: Level::Info,
+            }));
+        }
     }
     Ok(())
 }
@@ -1410,6 +1411,11 @@ mod tests {
                 .iter()
                 .any(|block| matches!(block, Block::Notice(_))),
             "a live goal after an admitted round restores the notice"
+        );
+        assert_eq!(
+            model.goal_phase.as_deref(),
+            Some("active"),
+            "the restored phase feeds the footer segment"
         );
     }
 

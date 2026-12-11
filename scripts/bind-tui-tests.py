@@ -118,6 +118,148 @@ TUI_PAIRS = [
         "request_forwards_the_subject_to_the_answerer",
     ),
     ("失败 /details 不进入 commands 分支", "failed_details_stay_local"),
+    (
+        "裸 /model 打开可过滤模型选择器并标当前路由",
+        "model_picker_offers_every_route_and_selects_the_current_one",
+    ),
+    (
+        "/model <route> 切换当前模型路由",
+        "select_model_applies_the_live_options_and_durable_pick",
+    ),
+    (
+        "/model 选中声明 efforts 的模型后进入第二级 effort 选择器",
+        "effort_picker_offers_declared_efforts_with_the_default_current",
+    ),
+    ("/status 输出只读诊断摘要", "status_notice_reports_the_authoritative_status_and_usage"),
+    (
+        "裸 /resume 打开可过滤会话选择器",
+        "resume_picker_filters_subagents_and_titles_cold_rows_from_the_cache",
+    ),
+    (
+        "/resume <id> 切换并处置旧会话",
+        "switch_session_replays_the_target_before_disposing_the_current_one",
+    ),
+    (
+        "/resume 选择器 Ctrl+V 预览候选会话",
+        "session_preview_renders_the_selected_session_tail",
+    ),
+    (
+        "选择器用键入过滤与 Enter 确认，无需输入 id",
+        "a_picker_filters_and_confirms_without_typing_an_id",
+    ),
+    (
+        "Esc 取消选择器且保留草稿",
+        "esc_cancels_the_picker_and_keeps_the_draft",
+    ),
+    (
+        "选择器覆盖层渲染标题、行、过滤行与按键提示",
+        "the_picker_overlay_renders_rows_filter_and_hint",
+    ),
+    (
+        "/schedule 无 id 的 delete/history 打开提醒选择器",
+        "schedule_picker_offers_titles_instead_of_ids",
+    ),
+    (
+        "/queue 无位置的 drop/steer 打开队列选择器",
+        "queue_picker_carries_the_message_id_and_position",
+    ),
+    (
+        "/queue edit 无位置时预填编辑行",
+        "queue_edit_draft_prefills_the_command_with_the_selected_item",
+    ),
+    (
+        "裸 /attach 打开文件浏览器并把选中文件写入草稿",
+        "attach_picker_uses_the_attach_kind_and_title",
+    ),
+    (
+        "裸 /fork 打开 checkpoint 选择器",
+        "fork_picker_offers_the_end_and_each_user_prompt",
+    ),
+    (
+        "裸 /files 打开可导航文件浏览器",
+        "files_picker_browses_directories_and_opens_a_file_preview",
+    ),
+    ("/new 是 /clear 的本地别名", "session_commands_are_local_effects"),
+    ("/rename <title> 重命名会话", "rename_updates_the_header_title"),
+    (
+        "/fork 建立 seeded 子会话并切换",
+        "fork_creates_a_seeded_child_and_switches_to_it",
+    ),
+    ("采纳预检允许 seeded fork、拒绝 subagent", "adopt_session_preflight_rejections"),
+    (
+        "TUI 挂载 schedule 后 /schedule 管理提醒",
+        "schedule_notice_lists_and_deletes_reminders",
+    ),
+    (
+        "/queue 按位置删除、编辑或 steer 排队消息",
+        "queue_notice_drops_edits_and_steers_by_position",
+    ),
+    (
+        "@图片提及进入 image 内容块",
+        "image_mentions_and_session_references_enter_the_user_content",
+    ),
+    (
+        "@session 引用注入有界上下文",
+        "image_mentions_and_session_references_enter_the_user_content",
+    ),
+    (
+        "/pin 与 /archive 走 workspace 注册表",
+        "pin_and_archive_call_the_workspace_registry",
+    ),
+    (
+        "Shift+Tab 的权限循环读取 catalog",
+        "permission_catalog_values_drive_the_shift_tab_cycle",
+    ),
+    ("footer 呈现 plan 与 goal 状态", "footer_shows_plan_and_goal_state"),
+    (
+        "/plan show 打开最近提交的计划",
+        "the_latest_submitted_plan_wins_and_malformed_cards_are_ignored",
+    ),
+    (
+        "plan-review 问题内 Ctrl+P 打开完整计划",
+        "a_plan_review_question_opens_and_scrolls_the_full_plan_overlay",
+    ),
+    (
+        "plan overlay 渲染 Markdown 且退化帧不 panic",
+        "plan_overlay_renders_markdown_and_scrolls",
+    ),
+    (
+        "Ctrl+R 子代理面板的打开/中断/发消息",
+        "the_subagent_panel_opens_interrupts_and_composes_messages",
+    ),
+    (
+        "子代理只读预览滚动且不切父会话",
+        "a_child_preview_closes_and_scrolls_without_changing_the_session",
+    ),
+    (
+        "子代理动作走真实服务面",
+        "subagent_actions_open_preview_interrupt_and_send",
+    ),
+    (
+        "子代理预览与消息编辑器渲染",
+        "subagent_preview_and_message_overlays_render",
+    ),
+    (
+        "/jobs 列出、预览并 kill 后台任务",
+        "the_jobs_command_lists_previews_and_kills",
+    ),
+    (
+        "jobs 面板的 Enter 与 k 键",
+        "the_jobs_panel_opens_output_and_kills_without_the_input_line",
+    ),
+    (
+        "jobs 面板与输出 overlay 渲染",
+        "the_jobs_panel_and_output_preview_render",
+    ),
+    (
+        "/files 列目录并预览文本",
+        "the_files_command_lists_and_previews_text",
+    ),
+    ("文件预览滚动与关闭", "a_file_preview_scrolls_and_closes"),
+    (
+        "文件预览渲染与退化帧",
+        "the_file_preview_renders_text_and_clips_degenerate_frames",
+    ),
 ]
 
 COMMANDS_PAIRS = [

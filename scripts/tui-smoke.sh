@@ -175,6 +175,112 @@ sleep 0.3
 tmux send-keys -t "$SESSION" Enter
 wait_for "Reasoning blocks shown."
 
+# 5d-bis. The P0/P1 command face (2026-12-11 TUI gaps):
+#     /status, /model, /resume, /schedule, /queue, /rename, /pin and
+#     /attach all settle locally against the real composed services.
+#     Each probe starts from a clean line (Ctrl+U).
+printf 'attach me\n' >"$WORK/ws/smoke.txt"
+wait_for "idle"
+for probe in \
+    "/status|plan mode" \
+    "/model deepseek-official/deepseek-flash|Model route: deepseek-official/deepseek-flash" \
+    "/schedule|No active reminders for this session." \
+    "/queue|The queue is empty." \
+    "/plan show|No submitted plan is in this session." \
+    "/rename smoke title|Session title: smoke title" \
+    "/pin|Session pinned." \
+    "/archive|Session archived." \
+    "/unarchive|Session restored from the archive."
+do
+    line=${probe%%|*}
+    expected=${probe#*|}
+    tmux send-keys -t "$SESSION" C-u
+    sleep 0.2
+    tmux send-keys -t "$SESSION" "$line"
+    sleep 0.3
+    tmux send-keys -t "$SESSION" Enter
+    wait_for "$expected"
+done
+
+# 5d-ter. The picker face: bare commands must open a navigable overlay,
+#     never ask the operator to type an opaque id. Escape cancels, Enter
+#     applies, and the editor is never polluted by picker keystrokes.
+#     `/resume` with only the current live session is the honest empty
+#     notice (the current session is deliberately not resumable).
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/resume"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "No stored sessions in"
+
+# `/model` opens the model picker; Esc cancels without changing the route.
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/model"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Select a model route"
+wait_for "enter confirm"
+tmux send-keys -t "$SESSION" Escape
+sleep 0.2
+expect_absent "Select a model route"
+
+# `/fork` opens the checkpoint picker; the end row is the pre-selected
+# default (Enter would fork at the end, Esc cancels without forking).
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/fork"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Fork at a durable point"
+wait_for "Fork at the end"
+tmux send-keys -t "$SESSION" Escape
+sleep 0.2
+expect_absent "Fork at a durable point"
+
+# `/files` opens the browser; typing filters the row list, Esc closes.
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/files"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Files ·"
+wait_for "smoke.txt"
+tmux send-keys -t "$SESSION" "smoke"
+wait_for "1 of 1"
+tmux send-keys -t "$SESSION" Escape
+sleep 0.2
+expect_absent "Files ·"
+
+# `/attach` uses the same browser; Enter writes the `@` mention to the
+# draft (not a send). The direct `/attach <path>` form still works.
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/attach"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Attach a file ·"
+tmux send-keys -t "$SESSION" "smoke"
+wait_for "1 of 1"
+tmux send-keys -t "$SESSION" Enter
+wait_for "Added @smoke.txt to the prompt"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/attach smoke.txt"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Added @smoke.txt to the prompt"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/files read smoke.txt"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "File ·"
+wait_for "attach me"
+tmux send-keys -t "$SESSION" q
+sleep 0.2
+
 # 5e. The adopted-session backfill probe (2026-11-13 session restore): two
 #     headless runs persist a session log; a third TUI run adopts it via
 #     --session-id and must render the persisted transcript on the first

@@ -137,6 +137,16 @@
         provider: spawn
     - id: commands
       name: fr-commands
+    # The workspace registry backs `/pin` / `/archive` (the web bundle's
+    # row): `fs` comes from tools-builtin, `storage-domain` from the
+    # projection-cache manifest.
+    - id: workspace
+      name: fr-workspace
+    # Reminders: the four schedule tools are registered on every entry by
+    # tools-builtin, so the service face must exist here too or those
+    # tools answer `internal_error` (the 2026-12-04 parity audit).
+    - id: schedule
+      name: fr-schedule
     - id: credentials-local
       name: fr-credentials-local
     - id: tui-entry

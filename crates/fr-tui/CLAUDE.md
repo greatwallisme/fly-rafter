@@ -6,18 +6,19 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`tui-startup`（facts 中继）、`tui-interaction`（审批/提问 answerer 端点）。
-- inject：`agent`, `session-persistence`, `session-query`, `session-projections`, `subagents`, `approval`, `user-questions`, `permission-presets`, `commands`, `attachments`, `session-title`, `llm`, `skills`（`/` 菜单的 skill 目录面，`METHOD_LIST`=1501）, `agentPresets`（`/preset` 名册/resolve/select 与会话建期的默认 preset 解析，`METHOD_RESOLVE`=6）。
+- inject：`agent`, `session-persistence`, `session-query`, `session-projections`, `subagents`, `approval`, `user-questions`, `permission-presets`, `commands`, `attachments`, `session-title`, `llm`, `skills`（`/` 菜单的 skill 目录面，`METHOD_LIST`=1501）, `agentPresets`（`/preset` 名册/resolve/select 与会话建期的默认 preset 解析，`METHOD_RESOLVE`=6）, `schedule`（`/schedule` 与四个 schedule 工具的服务面）, `workspace`（`/pin` `/archive`）, `session-projection-cache`（`/resume` cold 行标题的零 I/O 读面）, `token-meter`（`/status` 的 contextBreakdown 读面）, `jobs`（`/jobs` 面板的 list/readAt/kill 面）, `fs`（只读 `/files` 的 resolve/listDir/readText 面）。
 - listen：`agent/assistant-stream`, `agent/error`, `agent/status`, `command/executed`, `commands/change`, `session/created`, `session/event`, `subagent/end`, `subagent/start`。
 
 ## 关键文件
 
 - `src/bus.rs` — 有界、可合并的事件队列（`BoundedQueue` + `Notify`）：生产端永不阻塞（FFI 事件通道持实例锁），超容量丢最旧并置 `lagged`，UI 侧据此从 durable log 重同步。
 - `src/plugin_shell.rs` — dylib 壳与入口循环：facts 中继、answerer 端点注册（D31 grant `tui-interaction`）、crossterm 轮询线程、持有终端的 tokio select 循环；总线 `BUS_CAPACITY=256`，只合并同会话相邻流帧。
-- `src/model.rs` — 投影模型：`apply_event`/`apply_frames`/`apply_status` 分别折叠会话事件/流帧/agent 状态；折叠对未知事件保持全函数。
-- `src/ui.rs` — band-stack 渲染：header/timeline/任务面板/活动行/输入/queued 预览/help/footer + 审批与提问覆盖层；退化尺寸不得 panic。
-- `src/keys.rs` — 单一键路由：模态优先级（question → approval → 全局键 → readline 编辑/历史）。
+- `src/model.rs` — 投影模型：`apply_event`/`apply_frames`/`apply_status` 分别折叠会话事件/流帧/agent 状态；折叠对未知事件保持全函数。`picker` 字段保存当前打开的选择器覆盖层。
+- `src/picker.rs` — 选择器纯状态（无 I/O）：`PickerKind`/`PickerRow`/`Picker`/`PickerChoice`。行携 `value`（opaque 载荷）与 `label`/`detail`（显示），键入对三者做 fuzzy 过滤，↑/↓ 循环跳过 disabled 行，Enter 返回 `PickerChoice` 并关闭覆盖层，Esc/Ctrl+C 取消，Ctrl+U 清空过滤；Resume 选择器 Ctrl+V 返回 `PickerPreview`（picker 保持打开）。行集在打开时快照，过滤不重读服务。
+- `src/ui.rs` — band-stack 渲染：header/timeline/任务面板/活动行/输入/queued 预览/help/footer + 选择器/审批/提问覆盖层；选择器为居中两行/行列表（标题/过滤行/按键提示），退化尺寸不得 panic。
+- `src/keys.rs` — 单一键路由：模态优先级（plan preview → question → approval → picker → 全局键 → readline 编辑/历史）。选择器独占键盘，未列键被吞掉，不泄漏到编辑器。
 - `src/complete.rs` — 补全匹配与菜单状态（纯逻辑，无 I/O）。
-- `src/details.rs` — `/details` `/preset` 本地命令三值结算：`Applied` 清输入入历史、`Failed` 保留草稿（notice 已发）、`NotLocal` 才回落 commands 服务（`settle_command_line`）；`/preset` 无 id 经注入的 `PresetLister` 列名册（标当前），`/preset <id>` 返回 loop-owned `LocalEffect::Preset`。
+- `src/details.rs` — 本地命令三值结算：`Applied` 清输入入历史、`Failed` 保留草稿（notice 已发）、`NotLocal` 才回落 commands 服务（`settle_command_line`）。命令面：`/details` `/preset`（裸命令打开名册选择器；有 id 返回 loop-owned `Preset`）、`/model`（裸命令打开模型选择器）、`/status`、`/resume`（裸命令打开会话语义选择器；Ctrl+V 预览候选会话尾部）、`/new`（`/clear` 别名）、`/rename`、`/fork`（裸命令打开 checkpoint 选择器；有 seq 直接 fork）、`/schedule`、`/queue`（裸 `drop|steer|edit` 打开队列选择器；`edit` 选中后预填编辑行）、`/attach`（裸命令打开文件浏览器；有参直接写入）、`/pin` `/unpin` `/archive` `/unarchive`、`/plan show`、`/jobs [kill|show] <id>`、`/files [<path>|read <path>]`；除 `/details` 外都返回 loop-owned `LocalEffect`，纯模块只做参数校验。`/plan` 的 `show` 子命令本地拦截，其余 `/plan` 仍走 commands 服务。
 - `src/backfill.rs` — 采纳会话的 boot 期时间线回填（重放 durable timeline）。
 - `src/export.rs` — `/export` 的归档布局与附件收集（纯逻辑）：`session.v4.jsonl` / `subagents/<id>/` / `media/<attachmentId>.<ext>` / `files/<prefix>/<digest>/<name>` 四类条目的路径派生，以及按事件载体（`user/message`、`tool/result`、`agent/inbox/spliced`、`compaction/summary`、`assistant/message` 的 settled `block-end`）逐条收集 `image`/`file` 引用并去重。
 - `src/diagnostics.rs` — 终端归属：foreign stderr 写入重定向，避免与 alternate screen 交错。
@@ -27,17 +28,24 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 ## 数据流与状态机
 
 - 事件总线 → `UiCore::apply_bus` 分派 `apply_event`/`apply_frames`/`apply_status` → `ui.draw`；渲染不读取服务。`apply_bus` 对每个事件按 `sessionId` 过滤（`agent/assistant-stream` 批同样携带会话名），异会话帧（如 in-process 子代理）绝不折入父视图。
-- 键输入 → `keys` 路由 → 本地状态变更（滚动/输入/模态）或服务调用（followup/steer/approval/command/cancel/preset）。
+- 键输入 → `keys` 路由 → 本地状态变更（滚动/输入/模态/选择器）或服务调用（followup/steer/approval/command/cancel/preset）。本地命令效果由 `ui_loop` 执行：`/model` 裸命令经 `llm LIST_*` 建行并打开模型选择器，确认后经 `llm RESOLVE_MODEL_INFO` 决定是否进入 effort 选择器，最终走 `agent SET_OPTIONS`；`/status` 读 `agent STATUS`；`/resume` 裸命令经 `session-persistence PERSISTED_LIST` + `agent LIVE_SET` 建会话选择器，Ctrl+V 经 `session-query OBSERVE` 打开候选尾部只读预览，确认后先读日志重放再 `agent RESUME`/`DISPOSE`；`/fork` 裸命令经 `session-query OBSERVE` 建 checkpoint 选择器（首行 end），有 boundary 走 `SESSION_FORK_SEED` + `agent CREATE`；`/schedule delete|history` 无 id 时打开提醒选择器，其余走 schedule 六法；`/queue drop|steer|edit` 无位置时打开队列选择器，确认回 durable message id 再由 host 解析当前位置（`edit` 把 `/queue edit <n> <text>` 预填到输入行）；`/pin` `/archive` 走 workspace 注册表；`/files` 与 `/attach` 裸命令打开 fs 浏览器（目录行重开、文件行 `READ_TEXT` 或写入 `@` 提及）；Shift+Tab 的权限循环读 `permission-presets CATALOG`。`/status` 的 `ctx split` 先读 `session-projections STATE_OF` 的 `contextBreakdown`，再经 `token-meter VIEW_CONTEXT_BREAKDOWN` 物化。
 - 审批与提问：`tui-interaction` 端点挂在 UI 线程上 park，用户决定后回包；审批服务侧对缺席/失败的 answerer fail-closed。answerer 等待有界（PRD 19.2 条 58）：`stop` 闸（teardown/UI 退出）+ 200ms 切片 + 600s 预算兜底，任一非应答出口回 fail-closed delegate。
 - 采纳会话：`--session-id` → backfill 重放 → 标题/目标/route 预检 → resume 携 route → followup 起 turn。
-- Agent preset：新建会话前经 `agentPresets#RESOLVE` 解析默认（`selected-default ?? default`）并写 `meta.agentPreset`（解析拒绝只出 stderr，会话仍 plain native）；`/preset <id>` 经 `agentPresets#SELECT` 落库（blank 守卫在注册表侧）；footer 的 `agent <id>` 段由 `agentPreset` 投影折入 model（fr-subagent 的 fold 为 header-init）。footer 项目段只渲染叶子目录名，完整 cwd 仅供 `@` mention 解析。
+- Agent preset：新建会话前经 `agentPresets#RESOLVE` 解析默认（`selected-default ?? default`）并写 `meta.agentPreset`（解析拒绝只出 stderr，会话仍 plain native）；裸 `/preset` 打开名册选择器，确认后经 `agentPresets#SELECT` 落库（blank 守卫在注册表侧）；footer 的 `agent <id>` 段由 `agentPreset` 投影折入 model（fr-subagent 的 fold 为 header-init）。footer 项目段只渲染叶子目录名，完整 cwd 仅供 `@` mention 解析。
 - 总线滞后：`Pop::Lagged` → `UiCore::resync_from_log`（`Model::resync` 清日志派生态后重放全量 log，保留 UI 局部态与 bus 独有的子代理面板）。
 
 ## 失败路径与不变量
 
-- 模态优先级固定：question 高于 approval，高于全局键；不得让审批覆盖未答问题。
+- 模态优先级固定：plan preview（问题内打开）→ question → approval → picker → 全局键；不得让审批覆盖未答问题，也不得让选择器截走审批/提问的按键。
 - `draw` 对退化尺寸/空模型必须安全；渲染缓存失效不得导致状态漂移。
-- `/details` 与 `/preset` 三值结算：`Failed` 与 `Applied` 都不触 commands 桥，仅 `NotLocal` 发 EXECUTE（spec 36 的“不经 commands 服务往返”）。
+- 本地命令三值结算：`Failed` 与 `Applied` 都不触 commands 桥，仅 `NotLocal` 发 EXECUTE（spec 36 的“不经 commands 服务往返”）。
+- 选择器不要求操作者输入 opaque id：`/resume` 的行是“标题 + 相对时间 + id8 + [fork]”且**只列当前 cwd**（`header.cwd == model.cwd`，不跨项目），`/model` 的行是 provider/model 目录，`/preset` 是名册，`/schedule` 是提醒标题，`/queue` 是提示文本，`/fork` 是 end + 本会话 user prompt seq，`/files` 是目录项，`/attach` 是目录项（文件行写入 `@` 提及）；显式 id/route/位置参数仅为脚本与熟练用户的快捷路径。空结果渲染 `No matches.`，确认只关闭覆盖层并返回 `PickerChoice`，host 失败时发 notice。
+- `/resume <id>` 先读目标日志并重放成功后才 RESUME/处置旧会话；运行中或目标不可读时保留当前会话（裸 `/resume` 在运行中直接拒绝打开选择器）。forked 会话（`parentSession` 且非 subagent origin）可采纳，subagent origin 仍拒绝。
+- `@image` 提及经 `SAVE_IMAGE` 进 `image` 块（拒绝时回退 file 块）；`@session:<id>` 经 `session-query OBSERVE` 只注入末尾至多 12 条、总 4000 字节的文本引用；两种引用都不改变提示词正文。
+- Plan overlay：`/plan show` 从最近一张 `exit_plan_mode` 工具卡的 `arguments.plan` 提取一级标题与完整 Markdown；plan-review 问题内 `Ctrl+P` 用 `detail` 打开同一 overlay。overlay 只读、可滚动、Esc/q 关闭，绝不修改会话。
+- 子代理面板（Ctrl+R）：↑/↓ 选择；Enter 经 `session-query OBSERVE` 打开只读预览（末 80 行 message，不切父会话）；`i` 经 `subagents INTERRUPT`（user/parent authority）中断；`p` 打开 composer，Enter 经 `subagents SEND` 发送。
+- Job 面板（`/jobs`）：LIST 填充并打开 docked 面板；Enter 经 `jobs READ_AT` 打开只读输出 overlay（不消费模型 cursor）；`k` 经 `jobs KILL` 后刷新；`/jobs show|kill <id>` 为命令等价面。
+- 文件面（`/files` / `/attach`）：裸命令打开可导航浏览器（`fs RESOLVE` + `LIST_DIR`；条目按真实 `FsDirEntry` 形解析——`name` + `target.display_path` + `kind=Directory|File`；in-band `{error}` 必须上报，绝不渲染为空目录；目录行重开选择器、`../` 父目录行、文件行 `READ_TEXT` 打开最多 2000 行只读 overlay，或 `/attach` 时把 `@path` 写入草稿；超过 500 条截断并给 disabled 说明）；`/files <path>` 仍列目录、`/files read <path>` 仍直接预览、`/attach <path>` 仍直接写入。无写面/文件树 dock。
 - 终端所有权：TUI 运行期间 foreign stderr（插件告警）不得直接写屏。
 - 采纳会话的 resume 必须携带 route；followup 必须真正起 turn（Phase 38 判例）。
 - `/export` 是目录而非 ZIP（PRD 19.2 既定裁决）：条目路径逐条对齐 dsh ZIP 内路径，便于人工比对；根日志经 `PERSISTED_EXPORT_TEXT`(1010) 取回，子代理经 `subagents::LIST_DESCENDANTS`(6) 按血缘枚举后逐个冷读，图片/文件经 `attachments::READ_IMAGE`(6)/`READ_FILE`(8) 读取；任一条目不可读都整体失败（点名到具体子代理或附件），绝不写出缺条目的归档。
@@ -45,6 +53,6 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 ## 测试与合约
 
-- `cargo test -p fr-tui`（model/ui/keys/scenarios 单测）。
+- `cargo test -p fr-tui`（model/ui/keys/scenarios 单测；新命令面在 `details.rs` 与 `plugin_shell.rs::tests` 各有一组钉测）。
 - e2e：`cargo test -p fr --test tui_entry`；tmux 冒烟 `cargo test -p fr --test tui_smoke`。
 - 主合约：`task-req-fr-tui-tui.spec.md`（REQ-FR-TUI）。

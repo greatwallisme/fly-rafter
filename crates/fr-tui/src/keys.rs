@@ -9,6 +9,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::model::{Model, QuestionDialog};
+use crate::picker::{PickerChoice, PickerKind};
 
 /// One approval decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,27 @@ pub enum KeyAction {
     AnswerQuestion(serde_json::Value),
     /// Decline the pending question (the `ASK_CANCELLED` arm).
     CancelQuestion,
+    /// Open the highlighted child session in the read-only preview.
+    SubagentOpen(String),
+    /// Interrupt the highlighted child session.
+    SubagentInterrupt(String),
+    /// Send one parent-to-child message.
+    SubagentSend {
+        /// The target child session.
+        target: String,
+        /// The message text.
+        text: String,
+    },
+    /// Open one job's retained output preview.
+    JobShow(String),
+    /// Kill one background job.
+    JobKill(String),
+    /// Confirm the open picker's selected row (the host performs the
+    /// action the picker kind names).
+    PickerConfirm(PickerChoice),
+    /// Preview the open picker's selected session (Ctrl+V; the host
+    /// opens the read-only preview overlay and leaves the picker open).
+    PickerPreview(PickerChoice),
 }
 
 /// Routes one key press.
@@ -65,11 +87,35 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if key.kind == crossterm::event::KeyEventKind::Release {
         return KeyAction::None;
     }
+    if model.plan_preview.is_some() {
+        return handle_plan_preview_key(model, key);
+    }
     if model.question.is_some() {
         return handle_question_key(model, key);
     }
     if model.approval.is_some() {
         return handle_approval_key(model, key);
+    }
+    if model.picker.is_some() {
+        return handle_picker_key(model, key);
+    }
+    if model.file_preview.is_some() {
+        return handle_file_preview_key(model, key);
+    }
+    if model.subagent_prompt.is_some() {
+        return handle_subagent_prompt_key(model, key);
+    }
+    if model.subagent_preview.is_some() {
+        return handle_subagent_preview_key(model, key);
+    }
+    if model.subagent_panel {
+        return handle_subagent_panel_key(model, key);
+    }
+    if model.job_output.is_some() {
+        return handle_job_output_key(model, key);
+    }
+    if model.job_panel {
+        return handle_job_panel_key(model, key);
     }
     if model.completion.is_some() {
         match key.code {
@@ -222,7 +268,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
 
 /// Inserts one plain-text paste chunk.
 pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) {
-    if model.question.is_some() || model.approval.is_some() {
+    if model.question.is_some() || model.approval.is_some() || model.picker.is_some() {
         return;
     }
     model.input.insert_str(model.caret, text);
@@ -352,6 +398,286 @@ fn toggle_latest_tool(model: &mut Model) {
     }
 }
 
+/// Routes one key inside the `/jobs` panel.
+fn handle_job_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    match key.code {
+        KeyCode::Esc => {
+            model.job_panel = false;
+            KeyAction::None
+        }
+        KeyCode::Up => {
+            model.job_selected = model.job_selected.saturating_sub(1);
+            KeyAction::None
+        }
+        KeyCode::Down => {
+            if !model.jobs.is_empty() {
+                model.job_selected = (model.job_selected + 1).min(model.jobs.len() - 1);
+            }
+            KeyAction::None
+        }
+        KeyCode::Enter => model
+            .jobs
+            .get(model.job_selected)
+            .map_or_else(|| KeyAction::None, |row| KeyAction::JobShow(row.id.clone())),
+        KeyCode::Char('k') => model
+            .jobs
+            .get(model.job_selected)
+            .map_or_else(|| KeyAction::None, |row| KeyAction::JobKill(row.id.clone())),
+        _ => KeyAction::None,
+    }
+}
+
+/// Routes one key inside the read-only text-file preview.
+fn handle_file_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let Some(preview) = model.file_preview.as_mut() else {
+        return KeyAction::None;
+    };
+    let delta: i32 = match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            model.file_preview = None;
+            return KeyAction::None;
+        }
+        KeyCode::Up => -1,
+        KeyCode::Down => 1,
+        KeyCode::PageUp => -10,
+        KeyCode::PageDown => 10,
+        KeyCode::Home => -i32::from(u16::MAX),
+        KeyCode::End => i32::from(u16::MAX),
+        _ => return KeyAction::None,
+    };
+    let next = i32::from(preview.scroll).saturating_add(delta).max(0);
+    preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    KeyAction::None
+}
+
+/// Routes one key inside the read-only job-output preview.
+fn handle_job_output_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let Some(preview) = model.job_output.as_mut() else {
+        return KeyAction::None;
+    };
+    let delta: i32 = match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            model.job_output = None;
+            return KeyAction::None;
+        }
+        KeyCode::Up => -1,
+        KeyCode::Down => 1,
+        KeyCode::PageUp => -10,
+        KeyCode::PageDown => 10,
+        KeyCode::Home => -i32::from(u16::MAX),
+        KeyCode::End => i32::from(u16::MAX),
+        _ => return KeyAction::None,
+    };
+    let next = i32::from(preview.scroll).saturating_add(delta).max(0);
+    preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    KeyAction::None
+}
+
+/// Routes one key inside the Ctrl+R subagent catalog (docked, not modal:
+/// Esc closes it; the rest of the panel vocabulary is local).
+fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    match key.code {
+        KeyCode::Esc => {
+            model.subagent_panel = false;
+            KeyAction::None
+        }
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            model.subagent_panel = false;
+            KeyAction::None
+        }
+        KeyCode::Up => {
+            model.subagent_selected = model.subagent_selected.saturating_sub(1);
+            KeyAction::None
+        }
+        KeyCode::Down => {
+            if !model.subagents.is_empty() {
+                model.subagent_selected =
+                    (model.subagent_selected + 1).min(model.subagents.len() - 1);
+            }
+            KeyAction::None
+        }
+        KeyCode::Enter => model.subagents.get(model.subagent_selected).map_or_else(
+            || KeyAction::None,
+            |row| KeyAction::SubagentOpen(row.id.clone()),
+        ),
+        KeyCode::Char('i') => model.subagents.get(model.subagent_selected).map_or_else(
+            || KeyAction::None,
+            |row| KeyAction::SubagentInterrupt(row.id.clone()),
+        ),
+        KeyCode::Char('p') => {
+            if let Some(row) = model.subagents.get(model.subagent_selected) {
+                model.subagent_prompt = Some(crate::model::SubagentPrompt {
+                    target: row.id.clone(),
+                    text: String::new(),
+                });
+            }
+            KeyAction::None
+        }
+        _ => KeyAction::None,
+    }
+}
+
+/// Routes one key inside the parent-to-child message composer.
+fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    match key.code {
+        KeyCode::Esc => {
+            model.subagent_prompt = None;
+            KeyAction::None
+        }
+        KeyCode::Enter => {
+            let Some(prompt) = model.subagent_prompt.take() else {
+                return KeyAction::None;
+            };
+            if prompt.text.trim().is_empty() {
+                return KeyAction::None;
+            }
+            KeyAction::SubagentSend {
+                target: prompt.target,
+                text: prompt.text,
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(prompt) = model.subagent_prompt.as_mut() {
+                prompt.text.pop();
+            }
+            KeyAction::None
+        }
+        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if let Some(prompt) = model.subagent_prompt.as_mut() {
+                prompt.text.push(ch);
+            }
+            KeyAction::None
+        }
+        _ => KeyAction::None,
+    }
+}
+
+/// Routes one key inside the read-only child-session preview.
+fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let Some(preview) = model.subagent_preview.as_mut() else {
+        return KeyAction::None;
+    };
+    let delta: i32 = match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            model.subagent_preview = None;
+            return KeyAction::None;
+        }
+        KeyCode::Up => -1,
+        KeyCode::Down => 1,
+        KeyCode::PageUp => -10,
+        KeyCode::PageDown => 10,
+        KeyCode::Home => -i32::from(u16::MAX),
+        KeyCode::End => i32::from(u16::MAX),
+        _ => return KeyAction::None,
+    };
+    let next = i32::from(preview.scroll).saturating_add(delta).max(0);
+    preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    KeyAction::None
+}
+
+/// Routes one key inside an open picker (keyboard-exclusive).
+///
+/// Type-to-filter uses plain printable characters; Up/Down and
+/// PageUp/PageDown move the cursor, Enter confirms, Esc/Ctrl+C cancel.
+/// Ctrl+U clears the filter. Unlisted keys are swallowed so a picker never
+/// leaks keystrokes into the editor behind it.
+fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let closes = key.code == KeyCode::Esc
+        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
+    if closes {
+        model.close_picker();
+        return KeyAction::None;
+    }
+    let Some(picker) = model.picker.as_mut() else {
+        return KeyAction::None;
+    };
+    match key.code {
+        KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            match picker.confirm() {
+                Some(choice) if choice.kind == PickerKind::Resume => {
+                    KeyAction::PickerPreview(choice)
+                }
+                _ => KeyAction::None,
+            }
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            picker.clear_filter();
+            KeyAction::None
+        }
+        KeyCode::Up => {
+            picker.move_up();
+            KeyAction::None
+        }
+        KeyCode::Down => {
+            picker.move_down();
+            KeyAction::None
+        }
+        KeyCode::PageUp => {
+            for _ in 0..5 {
+                picker.move_up();
+            }
+            KeyAction::None
+        }
+        KeyCode::PageDown => {
+            for _ in 0..5 {
+                picker.move_down();
+            }
+            KeyAction::None
+        }
+        KeyCode::Home => {
+            picker.select_first();
+            KeyAction::None
+        }
+        KeyCode::End => {
+            picker.select_last();
+            KeyAction::None
+        }
+        KeyCode::Backspace => {
+            picker.pop_char();
+            KeyAction::None
+        }
+        KeyCode::Enter => {
+            let choice = picker.confirm();
+            choice.map_or_else(
+                || KeyAction::None,
+                |choice| {
+                    model.close_picker();
+                    KeyAction::PickerConfirm(choice)
+                },
+            )
+        }
+        KeyCode::Char(character)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && !key.modifiers.contains(KeyModifiers::META) =>
+        {
+            picker.push_char(character);
+            KeyAction::None
+        }
+        _ => KeyAction::None,
+    }
+}
+
+/// Routes one key inside the read-only plan preview overlay.
+fn handle_plan_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            model.plan_preview = None;
+        }
+        KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            model.plan_preview = None;
+        }
+        KeyCode::Up => model.scroll_plan_preview(-1),
+        KeyCode::Down => model.scroll_plan_preview(1),
+        KeyCode::PageUp => model.scroll_plan_preview(-10),
+        KeyCode::PageDown => model.scroll_plan_preview(10),
+        KeyCode::Home => model.scroll_plan_preview(-i32::from(u16::MAX)),
+        KeyCode::End => model.scroll_plan_preview(i32::from(u16::MAX)),
+        _ => {}
+    }
+    KeyAction::None
+}
+
 /// Routes one key inside the approval modal (keyboard-exclusive).
 fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     let Some(dialog) = model.approval.as_ref() else {
@@ -406,6 +732,25 @@ fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     reason = "the question dialog state machine mirrors PRD 18.2"
 )]
 fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    // A plan-review question carries the complete plan in its detail; the
+    // overlay is the full document, not the dialog's clipped preview.
+    if key.code == KeyCode::Char('p')
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && let Some(dialog) = model.question.as_ref()
+        && !dialog.on_review()
+    {
+        let question = &dialog.questions[dialog.page];
+        if question.plan_review
+            && let Some(detail) = question.detail.clone()
+        {
+            model.plan_preview = Some(crate::model::PlanPreview {
+                title: question.header.clone().unwrap_or_else(|| "Plan".to_owned()),
+                markdown: detail,
+                scroll: 0,
+            });
+            return KeyAction::None;
+        }
+    }
     let Some(dialog) = model.question.as_mut() else {
         return KeyAction::None;
     };
@@ -640,6 +985,7 @@ fn advance_after_other(model: &mut Model) -> Option<QuestionOutcome> {
 mod tests {
     use super::{ApprovalChoice, KeyAction, handle_key};
     use crate::model::{ApprovalDialog, Model};
+    use crate::picker::{Picker, PickerChoice, PickerKind, PickerRow};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -706,5 +1052,249 @@ mod tests {
         handle_key(&mut model, key(KeyCode::Down), 0);
         handle_key(&mut model, key(KeyCode::Down), 0);
         assert_eq!(model.input, "draft");
+    }
+
+    #[test]
+    fn a_plan_review_question_opens_and_scrolls_the_full_plan_overlay() {
+        let mut model = Model::new("s", "/w");
+        model.question = Some(crate::model::QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "plan-review".to_owned(),
+                header: Some("Plan review".to_owned()),
+                question: "Approve this plan?".to_owned(),
+                detail: Some("# Plan\n\nline one\nline two".to_owned()),
+                options: vec![
+                    crate::model::QuestionOptionView {
+                        label: "Approve".to_owned(),
+                        description: None,
+                    },
+                    crate::model::QuestionOptionView {
+                        label: "Keep planning".to_owned(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                approve: Some("Approve".to_owned()),
+                plan_review: true,
+            }],
+            page: 0,
+            cursor: 0,
+            selected: vec![vec![false, false]],
+            other: vec![String::new()],
+            editing_other: false,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_p, 0), KeyAction::None);
+        let preview = model.plan_preview.as_ref().expect("overlay opens");
+        assert_eq!(preview.title, "Plan review");
+        assert!(preview.markdown.contains("line two"));
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.plan_preview.as_ref().expect("still open").scroll, 1);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(model.plan_preview.is_none(), "esc closes the overlay");
+        assert!(
+            model.question.is_some(),
+            "the question survives the overlay"
+        );
+    }
+
+    #[test]
+    fn the_subagent_panel_opens_interrupts_and_composes_messages() {
+        let mut model = Model::new("s", "/w");
+        model.subagents = vec![
+            crate::model::SubagentRow {
+                id: "child-1".to_owned(),
+                label: Some("first".to_owned()),
+                mode: "continuable".to_owned(),
+                created_at: 1,
+            },
+            crate::model::SubagentRow {
+                id: "child-2".to_owned(),
+                label: Some("second".to_owned()),
+                mode: "one-shot".to_owned(),
+                created_at: 2,
+            },
+        ];
+        model.subagent_panel = true;
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.subagent_selected, 1);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::SubagentOpen("child-2".to_owned())
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Char('i')), 0),
+            KeyAction::SubagentInterrupt("child-2".to_owned())
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Char('p')), 0),
+            KeyAction::None
+        );
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("composer").target,
+            "child-2"
+        );
+        for ch in "hello".chars() {
+            handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::SubagentSend {
+                target: "child-2".to_owned(),
+                text: "hello".to_owned(),
+            }
+        );
+        assert!(model.subagent_prompt.is_none());
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(!model.subagent_panel);
+    }
+
+    #[test]
+    fn a_child_preview_closes_and_scrolls_without_changing_the_session() {
+        let mut model = Model::new("s", "/w");
+        model.subagent_preview = Some(crate::model::SubagentPreview {
+            heading: "Subagent".to_owned(),
+            id: "child-1".to_owned(),
+            title: "first".to_owned(),
+            lines: (0..30).map(|index| format!("line {index}")).collect(),
+            scroll: 0,
+        });
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.subagent_preview.as_ref().expect("open").scroll, 1);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::PageDown), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.subagent_preview.as_ref().expect("open").scroll, 11);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(model.subagent_preview.is_none());
+        assert_eq!(model.session_id, "s");
+    }
+
+    #[test]
+    fn the_jobs_panel_opens_output_and_kills_without_the_input_line() {
+        let mut model = Model::new("s", "/w");
+        model.jobs = vec![
+            crate::model::JobRow {
+                id: "bash-1".to_owned(),
+                kind: "bash".to_owned(),
+                label: "build".to_owned(),
+                status: "running".to_owned(),
+                progress: Some("50%".to_owned()),
+                detail: None,
+            },
+            crate::model::JobRow {
+                id: "bash-2".to_owned(),
+                kind: "bash".to_owned(),
+                label: "test".to_owned(),
+                status: "completed".to_owned(),
+                progress: None,
+                detail: Some("exit 0".to_owned()),
+            },
+        ];
+        model.job_panel = true;
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.job_selected, 1);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::JobShow("bash-2".to_owned())
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Char('k')), 0),
+            KeyAction::JobKill("bash-2".to_owned())
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(!model.job_panel);
+        model.job_output = Some(crate::model::JobOutputPreview {
+            id: "bash-2".to_owned(),
+            title: "test".to_owned(),
+            lines: (0..30).map(|index| format!("line {index}")).collect(),
+            scroll: 0,
+        });
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::PageDown), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.job_output.as_ref().expect("open").scroll, 10);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(model.job_output.is_none());
+    }
+
+    #[test]
+    fn a_file_preview_scrolls_and_closes() {
+        let mut model = Model::new("s", "/w");
+        model.file_preview = Some(crate::model::FilePreview {
+            path: "/w/README.md".to_owned(),
+            lines: (0..30).map(|index| format!("line {index}")).collect(),
+            scroll: 0,
+        });
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::PageDown), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.file_preview.as_ref().expect("open").scroll, 10);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(model.file_preview.is_none());
+    }
+
+    #[test]
+    fn ctrl_v_in_the_resume_picker_requests_a_preview_and_keeps_the_picker() {
+        let mut model = Model::new("s", "/w");
+        model.open_picker(Picker::new(
+            PickerKind::Resume,
+            "Resume",
+            vec![PickerRow::new("session-1", "One", "2m ago")],
+        ));
+        let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_v, 0),
+            KeyAction::PickerPreview(PickerChoice {
+                kind: PickerKind::Resume,
+                value: "session-1".to_owned(),
+                target: None,
+            })
+        );
+        assert!(model.picker.is_some(), "preview leaves the picker open");
+
+        let mut other = Model::new("s", "/w");
+        other.open_picker(Picker::new(
+            PickerKind::Model,
+            "Models",
+            vec![PickerRow::new("p/m", "Model", "")],
+        ));
+        assert_eq!(handle_key(&mut other, ctrl_v, 0), KeyAction::None);
     }
 }

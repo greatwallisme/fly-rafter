@@ -24,16 +24,18 @@ use crate::theme::{Palette, tool_color};
 /// The maximum input editor rows.
 pub const MAX_INPUT_ROWS: u16 = 5;
 
-/// The seven help rows (the PRD key table digest; the trailing command hints
-/// are the adjudicated reasoning-toggle and Agent-preset pointers, PRD 19.2
-/// item 52).
-pub const HELP_ROWS: [&str; 7] = [
-    "↑/↓  history · PageUp/PageDown  page · wheel  scroll",
+/// The help rows (the PRD key table digest; the trailing command hints
+/// include the reasoning toggle, Agent preset, model/status/resume and
+/// schedule/queue pointers, PRD 19.2 item 52).
+pub const HELP_ROWS: [&str; 9] = [
+    "↑/↓  history / picker · PageUp/PageDown  page · wheel  scroll",
     "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
-    "Ctrl+C  interrupt · double to exit · Esc  interrupt / close",
-    "Shift+Tab  permission mode · Ctrl+O/T/R  card/task/subagent",
-    "/details · /clear new chat · /export log · /exit quit",
-    "/preset list · /preset <id> switch agent preset",
+    "Ctrl+C  interrupt · double to exit · Esc  interrupt / close / cancel",
+    "Shift+Tab  permission · Ctrl+O/T/R card/task/subagent · panel enter/i/p",
+    "/model · /status · /resume · /rename <title>  (bare = picker)",
+    "/schedule · /jobs · /queue · /attach · /pin · /archive",
+    "/details · /plan show · /files · /clear or /new · /export · /exit",
+    "/preset  picker · /preset <id> switch agent preset",
     "?  close this help",
 ];
 
@@ -89,7 +91,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let subagent_height = if short || !model.subagent_panel || model.subagents.is_empty() {
         0
     } else {
-        u16::try_from(model.subagents.len().min(6) + 2).unwrap_or(0)
+        u16::try_from(model.subagents.len().min(6) + 3).unwrap_or(0)
+    };
+    // The `/jobs` panel is a docked band, sibling to the subagent panel.
+    let job_height = if short || !model.job_panel || model.jobs.is_empty() {
+        0
+    } else {
+        u16::try_from(model.jobs.len().min(6) + 3).unwrap_or(0)
     };
     // The fixed subagent card rides above the input while delegations
     // are in flight; it hides itself the moment none run.
@@ -108,6 +116,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let chrome = 2
         + dock_height
         + subagent_height
+        + job_height
         + delegation_height
         + activity_height
         + rule_height
@@ -123,6 +132,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         Constraint::Length(content_height),
         Constraint::Length(dock_height),
         Constraint::Length(subagent_height),
+        Constraint::Length(job_height),
         Constraint::Length(delegation_height),
         Constraint::Length(activity_height),
         Constraint::Length(rule_height),
@@ -136,12 +146,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let content_area = sections[2];
     let dock_area = sections[3];
     let subagent_area = sections[4];
-    let delegation_area = sections[5];
-    let activity_area = sections[6];
-    let input_area = sections[8];
-    let queue_area = sections[10];
-    let help_area = sections[11];
-    let footer_area = sections[12];
+    let job_area = sections[5];
+    let delegation_area = sections[6];
+    let activity_area = sections[7];
+    let input_area = sections[9];
+    let queue_area = sections[11];
+    let help_area = sections[12];
+    let footer_area = sections[13];
 
     // Header. The folded session title renders as the dim subtitle segment
     // between the brand and the session id (the dsh HeaderComponent
@@ -187,6 +198,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         render_subagent_panel(frame, subagent_area, model, palette, mode);
     }
 
+    // Docked background jobs (`/jobs`).
+    if job_height > 0 {
+        render_job_panel(frame, job_area, model, palette, mode);
+    }
+
     // Activity row.
     if activity_height > 0 {
         let (text, style) = if model.running {
@@ -208,11 +224,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
                 rule.clone(),
                 fg(palette.dim, mode),
             ))),
-            sections[7],
+            sections[8],
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(rule, fg(palette.dim, mode)))),
-            sections[9],
+            sections[10],
         );
     }
     if input_height > 0 {
@@ -220,10 +236,12 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             .style(fg(palette.accent, mode))
             .wrap(Wrap { trim: false });
         frame.render_widget(input, input_area);
-        let (row, column) = caret_position(&model.input, model.caret, input_area.width);
-        let row = row.min(input_area.height.saturating_sub(1));
-        let column = column.min(input_area.width.saturating_sub(1));
-        frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
+        if model.picker.is_none() {
+            let (row, column) = caret_position(&model.input, model.caret, input_area.width);
+            let row = row.min(input_area.height.saturating_sub(1));
+            let column = column.min(input_area.width.saturating_sub(1));
+            frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
+        }
     }
 
     // Completion menu (the `/` and `@` candidates) as an overlay directly
@@ -296,11 +314,31 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     // Footer.
     frame.render_widget(Paragraph::new(footer_lines), footer_area);
 
-    // Overlays (the dialogs own the keyboard while open).
+    // Overlays (the dialogs own the keyboard while open). The picker sits
+    // below the approval/question dialogs: those must always win the
+    // keyboard, even when an async ask lands while a picker is open.
+    if let Some(picker) = &model.picker {
+        draw_picker(frame, area, picker, palette, mode);
+    }
     if let Some(question) = &model.question {
         draw_question(frame, area, question, palette, mode);
     } else if let Some(approval) = &model.approval {
         draw_approval(frame, area, approval, palette, mode);
+    }
+    if let Some(prompt) = &model.subagent_prompt {
+        draw_subagent_prompt(frame, area, prompt, palette, mode);
+    }
+    if let Some(preview) = &model.subagent_preview {
+        draw_subagent_preview(frame, area, preview, palette, mode);
+    }
+    if let Some(preview) = &model.job_output {
+        draw_job_output(frame, area, preview, palette, mode);
+    }
+    if let Some(preview) = &model.file_preview {
+        draw_file_preview(frame, area, preview, palette, mode);
+    }
+    if let Some(preview) = &model.plan_preview {
+        draw_plan_preview(frame, area, preview, palette, mode);
     }
 }
 
@@ -1171,6 +1209,12 @@ fn footer_lines(
     if let Some(agent_preset) = &model.agent_preset {
         segments.push(format!("agent {agent_preset}"));
     }
+    if model.plan_active {
+        segments.push("plan on".to_owned());
+    }
+    if let Some(phase) = &model.goal_phase {
+        segments.push(format!("goal {phase}"));
+    }
     segments.push(format!("↑{} ↓{}", model.usage_in, model.usage_out));
     if let Some(rate) = model.tok_per_sec(now_ms) {
         segments.push(format_rate_segment(rate));
@@ -1299,23 +1343,265 @@ fn render_subagent_panel(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let lines: Vec<Line> = model
+    let start = model.subagent_selected.saturating_sub(5);
+    let mut lines: Vec<Line> = model
         .subagents
         .iter()
+        .enumerate()
+        .skip(start)
         .take(6)
-        .map(|row| {
+        .map(|(index, row)| {
+            let selected = index == model.subagent_selected;
             let label = row.label.as_deref().unwrap_or("");
+            let marker = if selected { "> " } else { "  " };
+            let style = if selected {
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else {
+                fg(palette.dim, mode)
+            };
             Line::from(Span::styled(
-                format!("{} · {} {}", row.id, row.mode, label),
-                fg(palette.dim, mode),
+                format!("{marker}{} · {} {label}", row.id, row.mode),
+                style,
             ))
         })
         .collect();
+    lines.push(Line::from(Span::styled(
+        "↑/↓ select · enter open · i interrupt · p message · esc close",
+        fg(palette.dim, mode),
+    )));
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(" subagents ", fg(palette.accent, mode)));
+        .title(Span::styled(
+            format!(" subagents ({}) ", model.subagents.len()),
+            fg(palette.accent, mode),
+        ));
     frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The docked `/jobs` panel: selected row plus the panel vocabulary.
+fn render_job_panel(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let start = model.job_selected.saturating_sub(5);
+    let mut lines: Vec<Line> = model
+        .jobs
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(6)
+        .map(|(index, row)| {
+            let selected = index == model.job_selected;
+            let marker = if selected { "> " } else { "  " };
+            let style = if selected {
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else {
+                fg(palette.dim, mode)
+            };
+            let progress = row
+                .progress
+                .as_deref()
+                .or(row.detail.as_deref())
+                .unwrap_or("");
+            Line::from(Span::styled(
+                format!(
+                    "{marker}{} · {} · {} {progress}",
+                    row.id, row.status, row.label
+                ),
+                style,
+            ))
+        })
+        .collect();
+    lines.push(Line::from(Span::styled(
+        "↑/↓ select · enter output · k kill · esc close",
+        fg(palette.dim, mode),
+    )));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" jobs ({}) ", model.jobs.len()),
+            fg(palette.accent, mode),
+        ));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The read-only job-output preview overlay.
+fn draw_job_output(
+    frame: &mut Frame,
+    area: Rect,
+    preview: &crate::model::JobOutputPreview,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" Job · {} ", preview.title),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let lines: Vec<Line> = preview
+        .lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), body);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "↑/↓ scroll · page up/down · esc close",
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
+}
+
+/// The read-only text-file preview overlay.
+fn draw_file_preview(
+    frame: &mut Frame,
+    area: Rect,
+    preview: &crate::model::FilePreview,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" File · {} ", preview.path),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let lines: Vec<Line> = preview
+        .lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), body);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "↑/↓ scroll · page up/down · esc close",
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
+}
+
+/// The read-only child-session preview overlay.
+fn draw_subagent_preview(
+    frame: &mut Frame,
+    area: Rect,
+    preview: &crate::model::SubagentPreview,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" {} · {} ", preview.heading, preview.title),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let lines: Vec<Line> = preview
+        .lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), body);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "↑/↓ scroll · page up/down · esc close",
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
+}
+
+/// The parent-to-child message composer (bottom-anchored overlay).
+fn draw_subagent_prompt(
+    frame: &mut Frame,
+    area: Rect,
+    prompt: &crate::model::SubagentPrompt,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let height = 3_u16.min(area.height);
+    let rect = Rect {
+        y: area.y + area.height.saturating_sub(height),
+        height,
+        ..area
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" message {} · enter send · esc cancel ", prompt.target),
+            fg(palette.accent, mode),
+        ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(
+        Paragraph::new(prompt.text.clone()).style(fg(palette.accent, mode)),
+        inner,
+    );
 }
 
 /// The approval modal (bottom-anchored floating card, keyboard-exclusive).
@@ -1403,6 +1689,189 @@ fn draw_approval(
         fg(palette.dim, mode),
     )));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The filterable picker overlay (the opaque-id commands).
+///
+/// Every row is two display lines: the host-computed label and detail.
+/// The cursor follows the selection; the viewport scrolls so the selected
+/// row stays visible. Degenerate frames render an empty bordered box
+/// rather than panicking.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the picker overlay draws its search, viewport and footer in one frame pass"
+)]
+fn draw_picker(
+    frame: &mut Frame,
+    area: Rect,
+    picker: &crate::picker::Picker,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = area.width.saturating_sub(4).clamp(1, 100).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(1, 24).min(area.height);
+    let overlay = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" {} ", picker.title),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let search_style = if picker.filter.is_empty() {
+        fg(palette.dim, mode)
+    } else {
+        fg(palette.accent, mode)
+    };
+    let mut search = vec![
+        Span::styled("filter ", fg(palette.dim, mode)),
+        Span::styled(
+            if picker.filter.is_empty() {
+                "(type to narrow)".to_owned()
+            } else {
+                picker.filter.clone()
+            },
+            search_style,
+        ),
+    ];
+    if !picker.filter.is_empty() {
+        search.push(Span::styled(
+            format!("  ({} of {})", picker.rows.len(), picker.total_rows()),
+            fg(palette.dim, mode),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(search)),
+        Rect {
+            y: inner.y,
+            height: 1,
+            ..inner
+        },
+    );
+    let footer_height = u16::from(inner.height >= 2);
+    let body = Rect {
+        y: inner.y.saturating_add(1),
+        height: inner.height.saturating_sub(1 + footer_height),
+        ..inner
+    };
+    if body.height > 0 {
+        let visible = usize::from(body.height / 2).max(1);
+        let first = if picker.selected >= visible {
+            picker.selected + 1 - visible
+        } else {
+            0
+        };
+        let mut lines: Vec<Line> = Vec::new();
+        if picker.rows.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  No matches.",
+                fg(palette.dim, mode),
+            )));
+        }
+        for (index, row) in picker.rows.iter().enumerate().skip(first).take(visible) {
+            let selected = index == picker.selected;
+            let marker = if selected { "> " } else { "  " };
+            let current = if row.current { " *" } else { "" };
+            let label_style = if row.disabled {
+                fg(palette.dim, mode)
+            } else if selected {
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let detail_style = if row.disabled {
+                fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
+            } else {
+                fg(palette.dim, mode)
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{marker}{}{current}", row.label),
+                label_style,
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("  {}", row.detail),
+                detail_style,
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+    }
+    if footer_height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                picker.kind.hint(),
+                fg(palette.dim, mode),
+            ))),
+            Rect {
+                y: inner.y + inner.height.saturating_sub(1),
+                height: 1,
+                ..inner
+            },
+        );
+    }
+}
+
+/// The read-only plan preview overlay (the complete submitted plan or the
+/// plan-review document). The renderer clamps the stored scroll to the
+/// wrapped extent, so a resize cannot leave the view past the end.
+fn draw_plan_preview(
+    frame: &mut Frame,
+    area: Rect,
+    preview: &crate::model::PlanPreview,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            format!(" Plan · {} ", preview.title),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let lines =
+        render_markdown_with(&preview.markdown, md_colors(palette, mode), inner.width).lines;
+    let max_scroll = lines.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let visible: Vec<Line> = lines
+        .into_iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .collect();
+    frame.render_widget(Paragraph::new(visible), body);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "↑/↓ scroll · page up/down · esc close",
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
 }
 
 /// The full-screen question dialog.
@@ -1524,7 +1993,11 @@ fn draw_question(
             fg(palette.dim, mode),
         )));
         lines.push(Line::from(Span::styled(
-            "1-9 select · space toggle · enter activate · tab pages · esc reject",
+            if question.plan_review {
+                "1-9 select · space toggle · enter activate · tab pages · esc reject · ctrl+p full plan"
+            } else {
+                "1-9 select · space toggle · enter activate · tab pages · esc reject"
+            },
             fg(palette.dim, mode),
         )));
     }

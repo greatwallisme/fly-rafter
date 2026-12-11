@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::complete::{
     CompletionItem, CompletionState, at_mention_at, mention_escape, slash_query,
 };
+use crate::picker::Picker;
 
 /// The completion debounce from PRD 18.2 (milliseconds).
 pub const COMPLETION_DEBOUNCE_MS: i64 = 120;
@@ -117,6 +118,18 @@ pub struct ContextCard {
     pub text: String,
     /// Whether the body text is visible (Ctrl+O toggles).
     pub expanded: bool,
+}
+
+/// One full-screen read-only plan preview (the logged `exit_plan_mode`
+/// document or the plan-review question's detail).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanPreview {
+    /// The heading shown in the overlay title.
+    pub title: String,
+    /// The complete Markdown document.
+    pub markdown: String,
+    /// The vertical scroll offset (rows; the renderer clamps it).
+    pub scroll: u16,
 }
 
 /// One timeline block.
@@ -349,6 +362,72 @@ pub struct DelegationRow {
     pub started_ms: i64,
 }
 
+/// One read-only session preview (a child session from Ctrl+R, or a
+/// candidate session from the `/resume` picker's Ctrl+V).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentPreview {
+    /// The overlay heading (`Subagent` or `Session`).
+    pub heading: String,
+    /// The previewed session identity.
+    pub id: String,
+    /// The display title (`label`, else the id).
+    pub title: String,
+    /// The rendered message lines.
+    pub lines: Vec<String>,
+    /// The vertical scroll offset (rows; the renderer clamps it).
+    pub scroll: u16,
+}
+
+/// One parent-to-child message being composed from the Ctrl+R panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentPrompt {
+    /// The target child session.
+    pub target: String,
+    /// The draft text.
+    pub text: String,
+}
+
+/// One background job row (the `jobs` service listing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRow {
+    /// The registry-issued id.
+    pub id: String,
+    /// The producer kind.
+    pub kind: String,
+    /// The producer label.
+    pub label: String,
+    /// The lifecycle state.
+    pub status: String,
+    /// The live progress line, when any.
+    pub progress: Option<String>,
+    /// The terminal reason, when settled.
+    pub detail: Option<String>,
+}
+
+/// One read-only job-output preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobOutputPreview {
+    /// The job id.
+    pub id: String,
+    /// The display title (label, else id).
+    pub title: String,
+    /// The assembled output text lines.
+    pub lines: Vec<String>,
+    /// The vertical scroll offset.
+    pub scroll: u16,
+}
+
+/// One read-only text-file preview (`/files read`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePreview {
+    /// The display path.
+    pub path: String,
+    /// The file's text lines (bounded).
+    pub lines: Vec<String>,
+    /// The vertical scroll offset.
+    pub scroll: u16,
+}
+
 /// The rendered-timeline cache: one entry per non-empty block, each paired
 /// with the source block it was rendered from so a structure change reuses
 /// every unchanged block's lines instead of re-rendering the whole
@@ -497,6 +576,11 @@ pub struct Model {
     pub model: Option<String>,
     /// The provider id.
     pub provider: Option<String>,
+    /// The selected reasoning effort id, when the route declares one.
+    pub reasoning_effort: Option<String>,
+    /// The restored goal phase (`active`/`paused`/`blocked`/`complete`),
+    /// when the session log carries a goal.
+    pub goal_phase: Option<String>,
     /// The folded session title (the `session-title` boot read; rendered as
     /// the dim subtitle segment between the brand and the session id).
     pub title: Option<String>,
@@ -558,6 +642,22 @@ pub struct Model {
     delegations: Vec<DelegationRow>,
     /// Whether the subagent panel is open.
     pub subagent_panel: bool,
+    /// The highlighted Ctrl+R row.
+    pub subagent_selected: usize,
+    /// The open read-only child preview, when any.
+    pub subagent_preview: Option<SubagentPreview>,
+    /// The open parent-to-child message composer, when any.
+    pub subagent_prompt: Option<SubagentPrompt>,
+    /// The background-job rows (the `/jobs` panel).
+    pub jobs: Vec<JobRow>,
+    /// Whether the job panel is open.
+    pub job_panel: bool,
+    /// The highlighted job row.
+    pub job_selected: usize,
+    /// The open read-only job-output preview, when any.
+    pub job_output: Option<JobOutputPreview>,
+    /// The open read-only text-file preview, when any.
+    pub file_preview: Option<FilePreview>,
     /// The open completion menu, when candidates are offered.
     pub completion: Option<CompletionState>,
     /// The active completion query and its replacement range.
@@ -604,6 +704,11 @@ pub struct Model {
     pub approval: Option<ApprovalDialog>,
     /// The pending question dialog.
     pub question: Option<QuestionDialog>,
+    /// The open filterable picker overlay, when any (the opaque-id
+    /// commands: `/resume`, `/model`, `/preset`, …).
+    pub picker: Option<Picker>,
+    /// The open read-only plan preview overlay, when any.
+    pub plan_preview: Option<PlanPreview>,
 }
 
 impl Model {
@@ -615,6 +720,8 @@ impl Model {
             cwd: cwd.to_owned(),
             model: None,
             provider: None,
+            reasoning_effort: None,
+            goal_phase: None,
             title: None,
             preset: "workspace-write".to_owned(),
             agent_preset: None,
@@ -641,6 +748,14 @@ impl Model {
             subagents: Vec::new(),
             delegations: Vec::new(),
             subagent_panel: false,
+            subagent_selected: 0,
+            subagent_preview: None,
+            subagent_prompt: None,
+            jobs: Vec::new(),
+            job_panel: false,
+            job_selected: 0,
+            job_output: None,
+            file_preview: None,
             completion: None,
             completion_query: None,
             completion_stale: false,
@@ -661,6 +776,8 @@ impl Model {
             allow_session: Vec::new(),
             approval: None,
             question: None,
+            picker: None,
+            plan_preview: None,
         }
     }
 
@@ -710,6 +827,8 @@ impl Model {
         self.failure = None;
         self.todos.clear();
         self.plan_active = false;
+        self.goal_phase = None;
+        self.plan_preview = None;
     }
 
     /// Folds one session event.
@@ -835,6 +954,10 @@ impl Model {
     }
 
     /// Folds the plugin-recorded event types the timeline cares about.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the unknown-event fold is one match over the session event vocabulary"
+    )]
     fn apply_unknown(&mut self, type_name: &str, data: &serde_json::Map<String, Value>) {
         match type_name {
             "command/run" => {
@@ -897,6 +1020,20 @@ impl Model {
             "permission/preset" => {
                 if let Some(preset) = data.get("preset").and_then(Value::as_str) {
                     preset.clone_into(&mut self.preset);
+                }
+            }
+            "model/selection" => {
+                // The durable pick (the web `selectModel` append): last
+                // wins, so a resumed session's footer names the route the
+                // operator last selected rather than the boot default.
+                if let Some(provider) = data.get("provider").and_then(Value::as_str) {
+                    self.provider = Some(provider.to_owned());
+                }
+                if let Some(model) = data.get("model").and_then(Value::as_str) {
+                    self.model = Some(model.to_owned());
+                }
+                if let Some(effort) = data.get("reasoningEffort").and_then(Value::as_str) {
+                    self.reasoning_effort = Some(effort.to_owned());
                 }
             }
             "agent-preset/selected" => {
@@ -983,6 +1120,9 @@ impl Model {
             Some(entry) => *entry = row,
             None => self.subagents.push(row),
         }
+        self.subagent_selected = self
+            .subagent_selected
+            .min(self.subagents.len().saturating_sub(1));
         if let Some(delegation) = self.delegations.iter_mut().find(|entry| entry.id == id) {
             if delegation.label.is_empty() {
                 delegation.label = label;
@@ -1226,6 +1366,59 @@ impl Model {
         self.stream = None;
     }
 
+    /// The latest submitted plan in this session's timeline: the newest
+    /// `exit_plan_mode` tool card whose arguments carry a non-empty
+    /// Markdown `plan` with a level-one heading (the dsh `submittedPlan`
+    /// projection).
+    #[must_use]
+    pub fn latest_plan(&self) -> Option<PlanPreview> {
+        for block in self.blocks.iter().rev() {
+            let Block::Tool(card) = block else {
+                continue;
+            };
+            if card.name != "exit_plan_mode" {
+                continue;
+            }
+            let Ok(arguments) = serde_json::from_str::<Value>(&card.arguments) else {
+                continue;
+            };
+            let Some(markdown) = arguments
+                .get("plan")
+                .and_then(Value::as_str)
+                .filter(|plan| !plan.trim().is_empty())
+            else {
+                continue;
+            };
+            let title = markdown.lines().find_map(|line| {
+                let trimmed = line.trim_start();
+                let rest = trimmed.strip_prefix('#')?;
+                if rest.starts_with('#') {
+                    return None;
+                }
+                let title = rest.trim_start();
+                (!title.is_empty()).then(|| title.to_owned())
+            });
+            let Some(title) = title else {
+                continue;
+            };
+            return Some(PlanPreview {
+                title,
+                markdown: markdown.to_owned(),
+                scroll: 0,
+            });
+        }
+        None
+    }
+
+    /// Scrolls the open plan preview by `delta` rows (saturating).
+    pub fn scroll_plan_preview(&mut self, delta: i32) {
+        let Some(preview) = self.plan_preview.as_mut() else {
+            return;
+        };
+        let next = i32::from(preview.scroll).saturating_add(delta).max(0);
+        preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    }
+
     /// Adds one notice.
     pub fn notice(&mut self, text: impl Into<String>, level: Level) {
         self.blocks.push(Block::Notice(Notice {
@@ -1234,6 +1427,21 @@ impl Model {
         }));
         self.scroll_to_bottom_if_following();
         self.mark_blocks_dirty();
+    }
+
+    /// Opens a picker overlay and retires the completion menu (the menu
+    /// was a consequence of the editor text the command just consumed).
+    pub fn open_picker(&mut self, picker: Picker) {
+        self.completion = None;
+        self.completion_query = None;
+        self.completion_stale = false;
+        self.completion_due_ms = None;
+        self.picker = Some(picker);
+    }
+
+    /// Closes the open picker, if any.
+    pub fn close_picker(&mut self) {
+        self.picker = None;
     }
 
     /// Adds one steer notice (the dsh `Steer: {instruction}` row).
@@ -1530,11 +1738,15 @@ pub fn message_text(message: &Message) -> String {
             ContentBlock::Known(KnownContentBlock::Reasoning { text }) => {
                 parts.push(text.clone());
             }
-            ContentBlock::Known(KnownContentBlock::Image { .. }) => {
-                parts.push("[image]".to_owned());
+            ContentBlock::Known(KnownContentBlock::Image { attachment, .. }) => {
+                let name = attachment.name.as_deref().unwrap_or("image");
+                parts.push(format!(
+                    "[image: {name} {}x{}]",
+                    attachment.width, attachment.height
+                ));
             }
-            ContentBlock::Known(KnownContentBlock::File { .. }) => {
-                parts.push("[file]".to_owned());
+            ContentBlock::Known(KnownContentBlock::File { attachment }) => {
+                parts.push(format!("[file: {}]", attachment.name));
             }
             ContentBlock::Known(KnownContentBlock::ToolCall { name, .. }) => {
                 parts.push(format!("[tool call: {name}]"));
@@ -1543,6 +1755,19 @@ pub fn message_text(message: &Message) -> String {
         }
     }
     parts.join("\n")
+}
+
+/// The visible prompt text of one user message, or `None` for context
+/// messages (goal/plugin/system) and empty prompts.
+///
+/// The `/fork` checkpoint picker lists only real operator prompts; a
+/// goal/context injection is not a fork point a human recognizes.
+#[must_use]
+pub fn user_prompt_text(message: &Message) -> Option<String> {
+    match split_user_message(message) {
+        UserSplit::Prompt(text) if !text.trim().is_empty() => Some(text),
+        _ => None,
+    }
 }
 
 /// The visible prose of one assistant message: its text blocks only.
@@ -1700,7 +1925,7 @@ pub fn tool_call_id_of(message: &Message) -> Option<&ToolCallId> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Level, Model};
+    use super::{Block, Level, Model, ToolCard};
     use fr_wire::content::RawObject;
     use fr_wire::event::{SessionEvent, SessionEventData, ToolCallData, event_type};
     use fr_wire::ids::ToolCallId;
@@ -2093,5 +2318,64 @@ mod tests {
         ));
         assert_eq!(model.agent_preset.as_deref(), Some("ptc"));
         assert_eq!(model.preset, "workspace-write");
+    }
+
+    #[test]
+    fn the_latest_submitted_plan_wins_and_malformed_cards_are_ignored() {
+        let mut model = Model::new("s", "/tmp");
+        model.blocks.push(Block::Tool(ToolCard {
+            call_id: "c1".to_owned(),
+            name: "exit_plan_mode".to_owned(),
+            arguments: serde_json::json!({
+                "plan": "# First plan\n\n- step one",
+            })
+            .to_string(),
+            created_ms: 1,
+            started_ms: None,
+            finished_ms: None,
+            error: None,
+            result: None,
+            expanded: false,
+        }));
+        let first = model.latest_plan().expect("first plan");
+        assert_eq!(first.title, "First plan");
+        assert!(first.markdown.contains("- step one"));
+        // A newer malformed call (no level-one heading, no plan string, or
+        // invalid JSON) never shadows the last valid plan.
+        for arguments in [
+            serde_json::json!({"plan": "no heading"}).to_string(),
+            serde_json::json!({"plan": "## second level"}).to_string(),
+            serde_json::json!({"plan": 3}).to_string(),
+            "not json".to_owned(),
+        ] {
+            model.blocks.push(Block::Tool(ToolCard {
+                call_id: "c2".to_owned(),
+                name: "exit_plan_mode".to_owned(),
+                arguments,
+                created_ms: 2,
+                started_ms: None,
+                finished_ms: None,
+                error: None,
+                result: None,
+                expanded: false,
+            }));
+            assert_eq!(
+                model.latest_plan().expect("the valid plan survives").title,
+                "First plan"
+            );
+        }
+        // A newer valid plan replaces it.
+        model.blocks.push(Block::Tool(ToolCard {
+            call_id: "c3".to_owned(),
+            name: "exit_plan_mode".to_owned(),
+            arguments: serde_json::json!({"plan": "# Second plan\ntext"}).to_string(),
+            created_ms: 3,
+            started_ms: None,
+            finished_ms: None,
+            error: None,
+            result: None,
+            expanded: false,
+        }));
+        assert_eq!(model.latest_plan().expect("latest").title, "Second plan");
     }
 }

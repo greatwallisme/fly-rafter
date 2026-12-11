@@ -16,6 +16,13 @@ use std::sync::Arc;
 /// The dsh usage line, verbatim (`index.ts:1182`).
 const USAGE: &str = "Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]";
 
+/// Renders one local usage error and returns the failed outcome (the
+/// draft stays in the editor for correction).
+fn local_usage(model: &mut Model, text: &str) -> DetailsOutcome {
+    model.notice(text.to_owned(), Level::Error);
+    DetailsOutcome::Failed(text.to_owned())
+}
+
 /// What the local pass decided about one `/`-command line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DetailsOutcome {
@@ -34,10 +41,21 @@ pub enum DetailsOutcome {
     NotLocal,
 }
 
+/// One `/model` selection request (the pre-validated route half).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelChoice {
+    /// The provider route key.
+    pub provider: String,
+    /// The model id inside that route.
+    pub model: String,
+    /// The optional reasoning-effort id (validated by the agent service).
+    pub reasoning_effort: Option<String>,
+}
+
 /// The loop-owned action one local command requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalEffect {
-    /// Start a fresh session and reset the view (`/clear`).
+    /// Start a fresh session and reset the view (`/clear` / `/new`).
     Clear,
     /// Write the session's canonical JSONL log and report the path
     /// (`/export`).
@@ -48,6 +66,33 @@ pub enum LocalEffect {
     /// resolution (roster read, registry write) belongs to the loop, so
     /// the pure module carries only the requested id.
     Preset(String),
+    /// List the provider/model catalog, or select one route
+    /// (`/model [<provider>/<model> [effort]]`).
+    Model(Option<ModelChoice>),
+    /// Render the session diagnostics notice (`/status`).
+    Status,
+    /// List persisted sessions, or adopt one (`/resume [<id>]`).
+    Resume(Option<String>),
+    /// Show the current title, or rename the session (`/rename [<title>]`).
+    Rename(Option<String>),
+    /// Fork this session, optionally at a durable sequence (`/fork [<seq>]`).
+    Fork(Option<u64>),
+    /// Inspect or mutate reminders (`/schedule ...`).
+    Schedule(Vec<String>),
+    /// Inspect or mutate the pending-prompt queue (`/queue ...`).
+    Queue(Vec<String>),
+    /// Attach one file by adding its `@` mention to the draft (`/attach`).
+    Attach(String),
+    /// Pin or unpin the current session (`/pin` / `/unpin`).
+    Pin(bool),
+    /// Archive or unarchive the current session (`/archive` / `/unarchive`).
+    Archive(bool),
+    /// Open the latest submitted plan document (`/plan show`).
+    PlanShow,
+    /// Inspect, preview, or kill one background job (`/jobs ...`).
+    Jobs(Vec<String>),
+    /// List a directory or preview a text file (`/files ...`).
+    Files(Vec<String>),
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -133,48 +178,81 @@ where
 /// unit tests hermetic.
 pub type PresetLister = Arc<dyn Fn() -> Result<Vec<(String, String)>, String> + Send + Sync>;
 
-/// The notice a bare `/preset` renders: the roster with the current row
-/// marked, or the reason it could not be read. Never swallowed — an
-/// absent face and a refused read both say so.
-fn preset_roster_notice(model: &Model, presets: Option<&PresetLister>) -> String {
-    let mut lines = vec!["Agent presets (the current session runs one):".to_owned()];
-    match presets {
-        Some(list) => match list() {
-            Ok(rows) => {
-                for (id, name) in rows {
-                    let marker = if model.agent_preset.as_deref() == Some(id.as_str()) {
-                        " *"
+/// Opens the Agent-preset picker over the injected roster.
+///
+/// A bare `/preset` is a discovery command: the operator should not have
+/// to type an id they have never seen. A refused or absent roster still
+/// says so in a notice (never swallowed), and no empty picker is opened.
+fn open_preset_picker(model: &mut Model, presets: Option<&PresetLister>) {
+    let Some(list) = presets else {
+        model.notice(
+            format!(
+                "the preset roster is unavailable: this build composes no {}.{} face",
+                agent_presets::SERVICE_NAME,
+                agent_presets::METHOD_ROSTER
+            ),
+            Level::Info,
+        );
+        return;
+    };
+    match list() {
+        Ok(rows) if rows.is_empty() => {
+            model.notice("No agent presets are registered.", Level::Info);
+        }
+        Ok(rows) => {
+            let current = model.agent_preset.clone();
+            let rows = rows
+                .into_iter()
+                .map(|(id, name)| {
+                    let label = if name.trim().is_empty() || name == id {
+                        id.clone()
                     } else {
-                        ""
+                        name
                     };
-                    lines.push(format!("  {id} — {name}{marker}"));
-                }
-                lines.push("Select one with /preset <id>.".to_owned());
+                    let row = crate::picker::PickerRow::new(id.clone(), label, id.clone());
+                    if current.as_deref() == Some(id.as_str()) {
+                        row.current()
+                    } else {
+                        row
+                    }
+                })
+                .collect();
+            let mut picker = crate::picker::Picker::new(
+                crate::picker::PickerKind::Preset,
+                "Agent presets",
+                rows,
+            );
+            if let Some(current) = current {
+                let _ = picker.select_value(&current);
             }
-            Err(error) => lines.push(format!("the preset roster is unavailable: {error}")),
-        },
-        None => lines.push(format!(
-            "the preset roster is unavailable: this build composes no {}.{} face",
-            agent_presets::SERVICE_NAME,
-            agent_presets::METHOD_ROSTER
-        )),
+            model.open_picker(picker);
+        }
+        Err(error) => {
+            model.notice(
+                format!("the preset roster is unavailable: {error}"),
+                Level::Info,
+            );
+        }
     }
-    lines.join("\n")
 }
 
 /// Applies one local command line to the model.
 ///
-/// `/details` is applied in place; `/clear`, `/exit` and `/preset` are
-/// loop-owned effects. Anything else is [`DetailsOutcome::NotLocal`] and
-/// reaches the commands service.
+/// `/details` is applied in place; the session, model, schedule and queue
+/// commands are loop-owned effects. Anything else is
+/// [`DetailsOutcome::NotLocal`] and reaches the commands service.
 pub fn run_local(model: &mut Model, line: &str) -> DetailsOutcome {
     run_local_with_presets(model, line, None)
 }
 
 /// The link-free rung behind [`run_local`].
 ///
-/// `/preset` with no id lists the roster through the injected
+/// `/preset` with no id opens the roster picker through the injected
 /// [`PresetLister`]; every other arm is identical to [`run_local`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "the local-command dispatch mirrors the dsh enter decision table in one ordered pass"
+)]
 pub fn run_local_with_presets(
     model: &mut Model,
     line: &str,
@@ -185,7 +263,8 @@ pub fn run_local_with_presets(
         return DetailsOutcome::NotLocal;
     };
     match word {
-        "/clear" | "/export" | "/exit" => {
+        "/clear" | "/new" | "/export" | "/exit" | "/status" | "/pin" | "/unpin" | "/archive"
+        | "/unarchive" => {
             // These take no arguments, so the argument check must not consume
             // a token the `/details` arm still has to read.
             if let Some(token) = tokens.next() {
@@ -195,17 +274,126 @@ pub fn run_local_with_presets(
                 return DetailsOutcome::Failed(text);
             }
             return match word {
-                "/clear" => DetailsOutcome::Effect(LocalEffect::Clear),
+                "/clear" | "/new" => DetailsOutcome::Effect(LocalEffect::Clear),
                 "/export" => DetailsOutcome::Effect(LocalEffect::Export),
+                "/status" => DetailsOutcome::Effect(LocalEffect::Status),
+                "/pin" => DetailsOutcome::Effect(LocalEffect::Pin(true)),
+                "/unpin" => DetailsOutcome::Effect(LocalEffect::Pin(false)),
+                "/archive" => DetailsOutcome::Effect(LocalEffect::Archive(true)),
+                "/unarchive" => DetailsOutcome::Effect(LocalEffect::Archive(false)),
                 _ => DetailsOutcome::Effect(LocalEffect::Exit(0)),
             };
         }
+        "/model" => {
+            let route = tokens.next().map(str::to_owned);
+            let effort = tokens.next().map(str::to_owned);
+            if tokens.next().is_some() {
+                return local_usage(
+                    model,
+                    "/model takes at most a <provider>/<model> route and one reasoning effort.",
+                );
+            }
+            let Some(route) = route else {
+                return DetailsOutcome::Effect(LocalEffect::Model(None));
+            };
+            let Some((provider, model_id)) = route.split_once('/') else {
+                return local_usage(model, "/model route must be spelled <provider>/<model>.");
+            };
+            if provider.is_empty() || model_id.is_empty() {
+                return local_usage(model, "/model route must be spelled <provider>/<model>.");
+            }
+            return DetailsOutcome::Effect(LocalEffect::Model(Some(ModelChoice {
+                provider: provider.to_owned(),
+                model: model_id.to_owned(),
+                reasoning_effort: effort,
+            })));
+        }
+        "/resume" => {
+            let id = tokens.next().map(str::to_owned);
+            if tokens.next().is_some() {
+                return local_usage(model, "/resume takes at most one session id.");
+            }
+            return DetailsOutcome::Effect(LocalEffect::Resume(id));
+        }
+        "/rename" => {
+            // The title is the rest of the line, so spaces are preserved
+            // (the command word is the first whitespace-separated token).
+            let title = line
+                .trim_start()
+                .strip_prefix("/rename")
+                .unwrap_or("")
+                .trim();
+            return DetailsOutcome::Effect(LocalEffect::Rename(
+                (!title.is_empty()).then(|| title.to_owned()),
+            ));
+        }
+        "/fork" => {
+            let boundary = tokens.next().map(str::to_owned);
+            if tokens.next().is_some() {
+                return local_usage(model, "/fork takes at most one durable sequence number.");
+            }
+            let Some(boundary) = boundary else {
+                return DetailsOutcome::Effect(LocalEffect::Fork(None));
+            };
+            let Ok(sequence) = boundary.parse::<u64>() else {
+                return local_usage(model, "/fork sequence must be a non-negative integer.");
+            };
+            return DetailsOutcome::Effect(LocalEffect::Fork(Some(sequence)));
+        }
+        "/schedule" => {
+            return DetailsOutcome::Effect(LocalEffect::Schedule(
+                tokens.map(str::to_owned).collect(),
+            ));
+        }
+        "/queue" => {
+            return DetailsOutcome::Effect(LocalEffect::Queue(tokens.map(str::to_owned).collect()));
+        }
+        "/files" => {
+            // The path is the rest of the line, so spaces survive (one
+            // reserved `read` verb; every other spelling is a path).
+            let args: Vec<String> = tokens.map(str::to_owned).collect();
+            return DetailsOutcome::Effect(LocalEffect::Files(args));
+        }
+        "/jobs" => {
+            let args: Vec<String> = tokens.map(str::to_owned).collect();
+            if args.len() > 2 {
+                return local_usage(model, "/jobs takes [kill|show] <id> only.");
+            }
+            return DetailsOutcome::Effect(LocalEffect::Jobs(args));
+        }
+        "/plan" => {
+            // `/plan` itself is the commands-service planner; only the
+            // read-only `show` subcommand is a TUI-local overlay.
+            if tokens.next() != Some("show") {
+                return DetailsOutcome::NotLocal;
+            }
+            if tokens.next().is_some() {
+                return local_usage(model, "/plan show takes no arguments.");
+            }
+            return DetailsOutcome::Effect(LocalEffect::PlanShow);
+        }
+        "/attach" => {
+            let path = line
+                .trim_start()
+                .strip_prefix("/attach")
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_owned();
+            if path.is_empty() {
+                // Bare `/attach` opens the file browser; the operator
+                // should not have to type a path from memory.
+                return DetailsOutcome::Effect(LocalEffect::Attach(String::new()));
+            }
+            return DetailsOutcome::Effect(LocalEffect::Attach(path));
+        }
         "/details" => {}
         "/preset" => {
-            // The Agent-preset selector: `/preset` alone lists the roster
-            // (a notice), `/preset <id>` selects. Like `/clear`, the work
-            // is the loop's, so an id becomes an effect; more than one id
-            // is a usage error.
+            // The Agent-preset selector: `/preset` alone opens the roster
+            // picker, `/preset <id>` selects directly. Like `/clear`, the
+            // write is the loop's, so an id becomes an effect; more than
+            // one id is a usage error.
             let id = tokens.next().map(str::to_owned);
             if tokens.next().is_some() {
                 let text = "/preset takes at most one preset id.".to_owned();
@@ -213,7 +401,7 @@ pub fn run_local_with_presets(
                 return DetailsOutcome::Failed(text);
             }
             let Some(id) = id else {
-                model.notice(preset_roster_notice(model, presets), Level::Info);
+                open_preset_picker(model, presets);
                 return DetailsOutcome::Applied;
             };
             return DetailsOutcome::Effect(LocalEffect::Preset(id));
@@ -405,6 +593,7 @@ mod tests {
         for line in [
             "/compact",
             "/plan",
+            "/plan off",
             "/detailsx",
             "plain text",
             "/details-on",
@@ -437,11 +626,11 @@ mod tests {
         assert_eq!(text, "/preset takes at most one preset id.");
     }
 
-    /// A bare `/preset` lists the roster the injected lister answers,
-    /// marking the session's current preset; the list is a notice, not a
-    /// forward to the commands service.
+    /// A bare `/preset` opens the roster picker over the injected lister,
+    /// with the session's current preset selected; it never forwards to
+    /// the commands service.
     #[test]
-    fn bare_preset_lists_the_roster_and_marks_the_current() {
+    fn bare_preset_opens_the_roster_picker_on_the_current_row() {
         let mut model = model();
         model.agent_preset = Some("ptc".to_owned());
         let lister: PresetLister = std::sync::Arc::new(|| {
@@ -452,18 +641,21 @@ mod tests {
         });
         let outcome = run_local_with_presets(&mut model, "/preset", Some(&lister));
         assert!(matches!(outcome, DetailsOutcome::Applied));
-        let notice = last_notice(&model);
-        assert!(notice.contains("standard — Standard"), "{notice}");
-        assert!(
-            notice.contains("ptc — PTC *"),
-            "the current row is marked: {notice}"
+        let picker = model.picker.as_ref().expect("the roster picker opens");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Preset);
+        assert_eq!(picker.rows.len(), 2);
+        let selected = picker.selected_row().expect("the current row is selected");
+        assert_eq!(selected.value, "ptc");
+        assert!(selected.current, "the current preset is marked");
+        assert_eq!(
+            picker.confirm().map(|choice| choice.value),
+            Some("ptc".to_owned())
         );
-        assert!(notice.contains("/preset <id>"), "{notice}");
     }
 
     /// A bare `/preset` with a refused lister reports the failure in the
     /// notice rather than swallowing it, and one with no lister says the
-    /// face is absent.
+    /// face is absent; neither opens an empty picker.
     #[test]
     fn bare_preset_reports_a_refused_or_absent_lister() {
         let mut model = model();
@@ -474,11 +666,139 @@ mod tests {
             DetailsOutcome::Applied
         ));
         assert!(last_notice(&model).contains("agentPresets not composed"));
+        assert!(model.picker.is_none());
         assert!(matches!(
             run_local_with_presets(&mut model, "/preset", None),
             DetailsOutcome::Applied
         ));
         assert!(last_notice(&model).contains("roster is unavailable"));
+        assert!(model.picker.is_none());
+    }
+
+    /// The model command: a bare call lists, a route selects, and a
+    /// malformed route stays in the editor with a usage notice.
+    #[test]
+    fn model_lists_selects_and_rejects_malformed_routes() {
+        let mut model = model();
+        assert_eq!(
+            run_local(&mut model, "/model"),
+            DetailsOutcome::Effect(LocalEffect::Model(None))
+        );
+        let choice = ModelChoice {
+            provider: "deepseek-official".to_owned(),
+            model: "deepseek-flash".to_owned(),
+            reasoning_effort: Some("high".to_owned()),
+        };
+        assert_eq!(
+            run_local(&mut model, "/model deepseek-official/deepseek-flash high"),
+            DetailsOutcome::Effect(LocalEffect::Model(Some(choice.clone())))
+        );
+        assert_eq!(
+            run_local(&mut model, "/model deepseek-official/deepseek-flash"),
+            DetailsOutcome::Effect(LocalEffect::Model(Some(ModelChoice {
+                reasoning_effort: None,
+                ..choice
+            })))
+        );
+        for line in [
+            "/model deepseek-flash",
+            "/model /deepseek-flash",
+            "/model deepseek-official/ high extra",
+        ] {
+            assert!(
+                matches!(run_local(&mut model, line), DetailsOutcome::Failed(_)),
+                "{line} must fail locally"
+            );
+        }
+    }
+
+    /// The session commands are all local effects, never commands-service
+    /// forwards.
+    #[test]
+    fn session_commands_are_local_effects() {
+        let mut model = model();
+        for (line, expected) in [
+            ("/status", LocalEffect::Status),
+            ("/resume", LocalEffect::Resume(None)),
+            (
+                "/resume session-1",
+                LocalEffect::Resume(Some("session-1".to_owned())),
+            ),
+            ("/new", LocalEffect::Clear),
+            ("/rename", LocalEffect::Rename(None)),
+            (
+                "/rename a new title",
+                LocalEffect::Rename(Some("a new title".to_owned())),
+            ),
+            ("/fork", LocalEffect::Fork(None)),
+            ("/fork 42", LocalEffect::Fork(Some(42))),
+            ("/pin", LocalEffect::Pin(true)),
+            ("/unpin", LocalEffect::Pin(false)),
+            ("/archive", LocalEffect::Archive(true)),
+            ("/unarchive", LocalEffect::Archive(false)),
+            ("/attach", LocalEffect::Attach(String::new())),
+            (
+                "/attach /tmp/a.png",
+                LocalEffect::Attach("/tmp/a.png".to_owned()),
+            ),
+            ("/schedule", LocalEffect::Schedule(Vec::new())),
+            (
+                "/schedule delete schedule-1",
+                LocalEffect::Schedule(vec!["delete".to_owned(), "schedule-1".to_owned()]),
+            ),
+            ("/plan show", LocalEffect::PlanShow),
+            ("/files", LocalEffect::Files(Vec::new())),
+            ("/jobs", LocalEffect::Jobs(Vec::new())),
+            (
+                "/jobs kill job-1",
+                LocalEffect::Jobs(vec!["kill".to_owned(), "job-1".to_owned()]),
+            ),
+            (
+                "/files read src/main.rs",
+                LocalEffect::Files(vec!["read".to_owned(), "src/main.rs".to_owned()]),
+            ),
+            (
+                "/files read src/my file.rs",
+                LocalEffect::Files(vec![
+                    "read".to_owned(),
+                    "src/my".to_owned(),
+                    "file.rs".to_owned(),
+                ]),
+            ),
+            ("/queue", LocalEffect::Queue(Vec::new())),
+            (
+                "/queue drop 2",
+                LocalEffect::Queue(vec!["drop".to_owned(), "2".to_owned()]),
+            ),
+        ] {
+            let mut forwarded = 0;
+            let (disposition, effect) = settle_command_line(&mut model, line, |_| forwarded += 1);
+            assert_eq!(disposition, CommandDisposition::Consumed, "{line}");
+            assert_eq!(effect, Some(expected), "{line}");
+            assert_eq!(forwarded, 0, "{line} must not forward");
+        }
+    }
+
+    /// Usage errors for the new commands keep the draft and name the
+    /// offending argument.
+    #[test]
+    fn new_command_usage_errors_stay_local() {
+        let mut model = model();
+        for line in [
+            "/status now",
+            "/new later",
+            "/pin maybe",
+            "/resume one two",
+            "/fork -1",
+            "/fork 1 2",
+            "/plan show now",
+        ] {
+            let mut forwarded = 0;
+            let (disposition, effect) = settle_command_line(&mut model, line, |_| forwarded += 1);
+            assert_eq!(disposition, CommandDisposition::Rejected, "{line}");
+            assert_eq!(effect, None, "{line}");
+            assert_eq!(forwarded, 0, "{line} must not forward");
+        }
     }
 
     /// `/preset` is a local command: it never reaches the commands

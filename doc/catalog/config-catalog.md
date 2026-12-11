@@ -279,7 +279,7 @@ Plugins: 44.
 ## `fr-schedule`
 
 - 配置行 id：`schedule`
-- 出现于 profile：`web`
+- 出现于 profile：`tui`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
@@ -631,7 +631,7 @@ Plugins: 44.
 ## `fr-workspace`
 
 - 配置行 id：`workspace`
-- 出现于 profile：`web`
+- 出现于 profile：`tui`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。

@@ -1517,6 +1517,13 @@ mod tests {
         let tui = builtin_bundle_yaml("tui").expect("tui bundle");
         assert!(tui.contains("id: tui-entry"));
         assert!(tui.contains("id: commands"));
+        // The 2026-12-11 gap slice: reminders and the workspace registry
+        // mount on the TUI entry too (the schedule tools are registered on
+        // every entry, so the service face must exist there).
+        assert!(tui.contains("id: workspace"));
+        assert!(tui.contains("name: fr-workspace"));
+        assert!(tui.contains("id: schedule"));
+        assert!(tui.contains("name: fr-schedule"));
         assert!(!tui.contains("headless-entry"));
         let sdk = builtin_bundle_yaml("sdk").expect("sdk bundle");
         assert!(sdk.contains("id: sdk-entry"));
