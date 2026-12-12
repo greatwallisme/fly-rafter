@@ -310,6 +310,40 @@ impl Session {
         self.log.push(event);
         Ok(())
     }
+    /// Appends log-only rows under one store append. Any failed validation or
+    /// fold rejects the whole batch before the log changes.
+    ///
+    /// # Errors
+    /// Returns the first event's owning-surface validation failure without committing a suffix.
+    pub fn append_log_only_batch(
+        &mut self,
+        time: i64,
+        rows: Vec<SessionEventData>,
+    ) -> Result<Vec<SessionEvent>, SessionError> {
+        let mut events = Vec::with_capacity(rows.len());
+        for data in rows {
+            let event = SessionEvent {
+                seq: SessionSeq::new((self.log.len() + events.len()) as u64)
+                    .map_err(|error| SessionError::Other(error.to_string()))?,
+                time,
+                data,
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            };
+            if crate::surface::is_surface_eligible(&event) {
+                return Err(SessionError::Other(format!(
+                    "session event \"{}\" is surface-eligible and requires a surfaceOp marker",
+                    event.event_type()
+                )));
+            }
+            validate_event_data(&event)?;
+            self.fold_in(&event)?;
+            events.push(event);
+        }
+        self.log.extend(events.iter().cloned());
+        Ok(events)
+    }
 
     /// Commits one experimental plugin record: an event marked `ignorable`
     /// whose type follows the `plugin:` grammar (PRD 7.1, Q33A). A reader

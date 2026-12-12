@@ -30,6 +30,12 @@ use crate::session_client::{SessionClient, SessionClientError};
 /// The durable inbox mutation event type.
 pub const EVENT_INBOX_SPLICED: &str = "agent/inbox/spliced";
 
+/// The atomic move reply: the removal and insertion, both already committed.
+#[derive(serde::Deserialize)]
+struct SteerReply {
+    events: Vec<fr_wire::event::SessionEvent>,
+}
+
 /// One failed inbox mutation.
 #[derive(Debug)]
 pub enum InboxError {
@@ -159,6 +165,29 @@ impl LoopInbox {
     pub fn set_pending_sink(&mut self, sink: Arc<std::sync::atomic::AtomicUsize>) {
         self.pending_sink = Some(sink);
         self.publish_pending();
+    }
+
+    /// Publishes the freshly committed fold and its identity wire view in
+    /// owner-thread order. There is no cross-plugin read or listener reentry.
+    fn publish_projection(&self, seq: u64) -> Result<(), InboxError> {
+        let payload = serde_json::json!({
+            "id": self.session_id(), "key": crate::inbox::PROJECTION_KEY,
+            "state": self.state, "view": self.state, "seq": seq,
+        });
+        let request = serde_json::to_vec(&payload).map_err(|error| {
+            InboxError::SpliceDecode(format!("inbox projection request encode: {error}"))
+        })?;
+        self.client
+            .outbound()
+            .require(
+                fr_wire::services::session_projections::SERVICE_NAME,
+                fr_wire::services::session_projections::METHOD_UPDATE,
+                &request,
+            )
+            .map_err(|error| {
+                InboxError::SpliceDecode(format!("inbox projection publish failed: {error}"))
+            })?;
+        Ok(())
     }
 
     /// Republishes the total pending count after a committed mutation.
@@ -313,6 +342,81 @@ impl LoopInbox {
         self.mutate(target, start, delete_count, inserted, true)
     }
 
+    /// Atomically moves one row via the persistence owner's single append.
+    /// Both durable events return before the fold or any view changes.
+    /// # Errors
+    /// Returns the owning session's splice validation or transport failure.
+    pub fn steer(
+        &mut self,
+        item_id: &MessageId,
+        message: &Message,
+    ) -> Result<Vec<fr_wire::event::SessionEvent>, InboxError> {
+        let request = serde_json::to_vec(&serde_json::json!({
+            "id": self.session_id(), "type": "agent/inbox/spliced", "itemId": item_id,
+            "message": message,
+        }))
+        .map_err(|error| InboxError::SpliceDecode(error.to_string()))?;
+        let reply = self
+            .client
+            .outbound()
+            .require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_SESSION_APPEND,
+                &request,
+            )
+            .map_err(|error| InboxError::Session(SessionClientError::Transport(error)))?;
+        let reply: SteerReply = serde_json::from_slice(&reply)
+            .map_err(|error| InboxError::SpliceDecode(error.to_string()))?;
+        Ok(reply.events)
+    }
+
+    /// Folds an already-committed batch, publishes once, and emits its
+    /// lifecycle edges in event order. A steer carries no discarded flags.
+    ///
+    /// # Errors
+    /// Returns the first splice decode, fold or projection-publishing failure.
+    pub fn apply_committed(
+        &mut self,
+        events: &[fr_wire::event::SessionEvent],
+    ) -> Result<(), InboxError> {
+        let Some(last) = events.last() else {
+            return Ok(());
+        };
+        for event in events {
+            let committed = committed_splice(event).map_err(InboxError::SpliceDecode)?;
+            self.last_seq = self.last_seq.max(event.seq.get());
+            let before = self.state.clone();
+            self.state =
+                fold_inbox(&self.state, event.seq.get(), &committed).map_err(InboxError::Fold)?;
+            if events.len() == 2 && committed.removed_count.is_some() {
+                if committed.removed_count != Some(1) {
+                    return Err(InboxError::SpliceDecode(
+                        "atomic steer must move exactly one message".to_owned(),
+                    ));
+                }
+                let start = usize::try_from(committed.start)
+                    .map_err(|error| InboxError::SpliceDecode(error.to_string()))?;
+                let message = before
+                    .list(committed.target)
+                    .get(start)
+                    .cloned()
+                    .ok_or_else(|| {
+                        InboxError::SpliceDecode("atomic steer removed no message".to_owned())
+                    })?;
+                self.events
+                    .emit_inbox_discarded(&InboxMessagePayload { message });
+            }
+            for message in &committed.inserted {
+                self.events.emit_inbox_inserted(&InboxMessagePayload {
+                    message: message.clone(),
+                });
+            }
+        }
+        self.publish_projection(last.seq.get())?;
+        self.publish_pending();
+        Ok(())
+    }
+
     /// Commits one normalized mutation and publishes its live events (dsh
     /// `mutate`): plan, append, fold the committed event, emit.
     ///
@@ -349,6 +453,7 @@ impl LoopInbox {
         let committed = committed_splice(&event).map_err(InboxError::SpliceDecode)?;
         self.state =
             fold_inbox(&self.state, event.seq.get(), &committed).map_err(InboxError::Fold)?;
+        self.publish_projection(event.seq.get())?;
         self.publish_pending();
         if discard_removed {
             for message in &removed {
@@ -411,14 +516,14 @@ mod tests {
     /// inbox's own).
     struct FakeSession {
         next_seq: u64,
-        requests: Vec<serde_json::Value>,
+        requests: Vec<(u32, serde_json::Value)>,
     }
 
     unsafe extern "C" fn serving_require(
         host: *mut c_void,
         _service: *const u8,
         _service_len: usize,
-        _method: u32,
+        method: u32,
         in_data: *const u8,
         in_len: usize,
         out_buf: *mut u8,
@@ -432,17 +537,40 @@ mod tests {
         let payload: serde_json::Value =
             serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
                 .expect("request is JSON");
-        fake.requests.push(payload.clone());
-        let seq = fake.next_seq;
-        fake.next_seq += 1;
-        let reply = serde_json::json!({
-            "event": {
-                "type": payload["type"],
-                "seq": seq,
-                "time": 1_700_000_000_000_i64,
-                "data": payload["data"],
-            }
-        });
+        fake.requests.push((method, payload.clone()));
+        if method == fr_wire::services::session_persistence::METHOD_SESSION_APPEND
+            && payload.get("itemId").is_some()
+        {
+            let seq = fake.next_seq;
+            fake.next_seq += 2;
+            let reply = serde_json::json!({"events": [
+                {"type": "agent/inbox/spliced", "seq": seq, "time": 1,
+                    "data": {"target": "next-turn", "start": 0, "removedCount": 1, "inserted": []}},
+                {"type": "agent/inbox/spliced", "seq": seq + 1, "time": 1,
+                    "data": {"target": "next-step", "start": 0, "inserted": [payload["message"]]}},
+            ]});
+            let bytes = serde_json::to_vec(&reply).expect("steering fake reply");
+            // SAFETY: the vtable contract specifies the caller's out buffer.
+            return if unsafe { dougong_abi::write_out(&bytes, out_buf, cap, out_len) } {
+                dougong_abi::STATUS_OK
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            };
+        }
+        let reply = if method == fr_wire::services::session_projections::METHOD_UPDATE {
+            serde_json::Value::Null
+        } else {
+            let seq = fake.next_seq;
+            fake.next_seq += 1;
+            serde_json::json!({
+                "event": {
+                    "type": payload["type"],
+                    "seq": seq,
+                    "time": 1_700_000_000_000_i64,
+                    "data": payload["data"],
+                }
+            })
+        };
         let bytes = serde_json::to_vec(&reply).expect("reply serializes");
         // SAFETY: the vtable contract guarantees the caller-owned buffer.
         let written = unsafe { dougong_abi::write_out(&bytes, out_buf, cap, out_len) };
@@ -658,8 +786,9 @@ mod tests {
         harness.inbox.clear().expect("clear");
         assert!(!harness.inbox.has_pending());
         assert_eq!(*harness.discarded.lock().expect("test lock"), ["s1", "t1"]);
-        // Two durable splices: next-step first, then next-turn.
-        assert_eq!(request_count(harness.fake) - requests_before, 2);
+        // Two durable splices in next-step/next-turn order, each followed by
+        // its own fold publication to keep event-delivery free of reentry.
+        assert_eq!(request_count(harness.fake) - requests_before, 4);
     }
 
     #[test]
@@ -744,6 +873,70 @@ mod tests {
             .expect("no-op splice");
         assert_eq!(removed, []);
         assert_eq!(request_count(harness.fake), requests_before);
+    }
+
+    #[test]
+    fn every_splice_publishes_its_committed_fold_and_seq() {
+        let mut harness = harness();
+        harness
+            .inbox
+            .splice(InboxTarget::NextTurn, 0, 0, vec![user_message("m1")])
+            .expect("splice");
+        harness
+            .inbox
+            .remove(&fr_wire::ids::MessageId::new("m1"))
+            .expect("remove");
+        // SAFETY: harness owns this fixture for the full test.
+        let requests = unsafe { &(*harness.fake).requests };
+        let updates: Vec<_> = requests
+            .iter()
+            .filter(|(method, _)| *method == fr_wire::services::session_projections::METHOD_UPDATE)
+            .collect();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].1["seq"], 1);
+        assert_eq!(updates[0].1["state"]["next-turn"][0]["id"], "m1");
+        assert_eq!(updates[0].1["view"], updates[0].1["state"]);
+        assert_eq!(updates[1].1["seq"], 2);
+        assert_eq!(
+            updates[1].1["state"]["next-turn"]
+                .as_array()
+                .map_or(0, Vec::len),
+            0
+        );
+    }
+
+    #[test]
+    fn steer_emits_discard_then_insert_and_publishes_the_final_fold_once() {
+        let mut harness = harness();
+        harness
+            .inbox
+            .splice(InboxTarget::NextTurn, 0, 0, vec![user_message("m1")])
+            .expect("seed next-turn");
+        let events = harness
+            .inbox
+            .steer(&fr_wire::ids::MessageId::new("m1"), &user_message("m1"))
+            .expect("atomic steer");
+        // SAFETY: harness owns the fixture through the complete test.
+        let rooted = unsafe { &(*harness.fake).requests }
+            .iter()
+            .filter(|(method, _)| *method == fr_wire::services::session_projections::METHOD_UPDATE)
+            .count();
+
+        harness.inserted.lock().expect("test lock").clear();
+        harness
+            .inbox
+            .apply_committed(&events)
+            .expect("driver folds the committed pair");
+        assert_eq!(harness.inbox.next_turn(), []);
+        assert_eq!(harness.inbox.next_step(), &[user_message("m1")]);
+        assert_eq!(*harness.discarded.lock().expect("test lock"), ["m1"]);
+        assert_eq!(*harness.inserted.lock().expect("test lock"), ["m1"]);
+        // SAFETY: harness owns the fake for the full test.
+        let updates = unsafe { &(*harness.fake).requests }
+            .iter()
+            .filter(|(method, _)| *method == fr_wire::services::session_projections::METHOD_UPDATE)
+            .count();
+        assert_eq!(updates - rooted, 1);
     }
 
     fn request_count(fake: *mut FakeSession) -> usize {

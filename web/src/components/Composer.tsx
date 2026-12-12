@@ -38,9 +38,9 @@ export interface ComposerProps {
   readonly sessionId: string | undefined
   readonly connection: ConnectionState
   readonly busyError: string | undefined
-  /** Whether a prompt call is in flight (the double-submit gate). */
+  /** Whether a draft's local preparation (image encoding/upload admission) is in flight. */
   readonly prompting: boolean
-  readonly onPrompt: (text: string) => void
+  readonly onPrompt: (text: string) => Promise<boolean>
   readonly onCancel: () => void
   readonly running: boolean
   /** The session's `plan` client view (the chip's value source; W3-c). */
@@ -139,21 +139,27 @@ export function Composer(props: ComposerProps): JSX.Element {
   actions.current = { props, disabled, track }
   function submitDraft(): void {
     const live = actions.current.props
+    const owner = live.sessionId
     const value = draft.refresh().text
+    const restore = (accepted: boolean): void => {
+      if (accepted || actions.current.props.sessionId !== owner || draft.refresh().text !== '') return
+      draft.setText(value)
+    }
     if (live.menu === undefined) {
-      live.onPrompt(value)
+      void live.onPrompt(value).then(restore, () => { restore(false) })
       clearDraft()
       return
     }
     void live.menu.session.adjudicateEnter(value, live.attachments?.drafts.length ?? 0).then((consumed) => {
       clearDraft()
-      if (!consumed) live.onPrompt(value)
+      if (!consumed) void live.onPrompt(value).then(restore, () => { restore(false) })
     }, (error: unknown) => {
       live.menu?.onRefused(error instanceof Error ? error.message : String(error))
     })
   }
   function clearDraft(): void {
     draft.editor.update(() => { $getRoot().clear() }, { discrete: true, tag: HISTORY_MERGE_TAG })
+    setText('')
   }
   // Replace one trigger span in the draft and put the caret at its end
   // (dsh `slash/input-insert-text` / `insert-reference`; the span CAS is the

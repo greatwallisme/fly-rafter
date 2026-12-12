@@ -25,6 +25,7 @@ pub mod content;
 pub mod context;
 pub mod event;
 pub mod ids;
+pub mod inbox;
 pub mod mcp;
 pub mod message;
 pub mod outbound;

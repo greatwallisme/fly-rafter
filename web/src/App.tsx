@@ -85,6 +85,9 @@ import {
 } from './api/prompt-attachments.ts'
 import { attachmentFailureText, copyOf } from './api/attachment-copy.ts'
 import { callApi } from './api/rpc.ts'
+import { updateSessionQueue, steerAll } from './api/queue.ts'
+import { usePendingSubmissions, replacePendingSubmission, type PendingSubmission } from './state/submissions.ts'
+import { QueueDock } from './components/queue/QueueDock.tsx'
 import { useAttachmentIntake } from './components/attachment-intake.ts'
 import { createFileUploadApi } from './api/upload.ts'
 import { DropOverlay } from './components/AttachmentRail.tsx'
@@ -285,7 +288,7 @@ export function App(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [created])
   const [prompting, setPrompting] = useState(false)
-  const promptingRef = useRef(false)
+  const promptingRef = useRef(0)
   // The draft image preview (the sample's zoom-in thumbnail; W6-a).
   const [previewImage, setPreviewImage] = useState<string | undefined>(undefined)
 
@@ -338,6 +341,17 @@ export function App(): JSX.Element {
   }, [selectedId])
   const connected = state.connection.state === 'connected'
   const imageResolver = useImageResolver(scheduleRpc, selectedId)
+  const running = state.sessions.rows.find((row) => row.sessionId === selectedId)?.running === true
+  const selectedRow = state.sessions.rows.find((row) => row.sessionId === selectedId)
+  const subagentIdentity = useProjection(selectedRow?.origin === 'subagent' ? selectedId : undefined, 'subagent')
+  const queueMutable = selectedRow?.origin !== 'subagent'
+    || (typeof subagentIdentity === 'object' && subagentIdentity !== null
+      && Reflect.get(subagentIdentity, 'mode') === 'continuable')
+  const inboxProjection = useProjection(selectedId, 'inbox')
+  const pendingSubmissions = usePendingSubmissions(selectedId)
+  useEffect(() => {
+    setDrafts(registryRef.current?.drafts(selectedId ?? '') ?? [])
+  }, [selectedId])
 
   // The preset roster for the staged new-session seat (9g): one read on
   // connect; a refusal leaves the seat absent (capability honesty — the
@@ -527,13 +541,30 @@ export function App(): JSX.Element {
   // visually.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!isNewSessionShortcut(event)) return
+      if (isNewSessionShortcut(event)) {
+        event.preventDefault()
+        void newSession()
+        return
+      }
+      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+      const owner = event.target instanceof Node ? appStore.getSnapshot().sessions.selectedId : undefined
+      if (owner === undefined || !(event.target instanceof HTMLElement)
+        || event.target.closest('#composerInput') === null) return
+      const input = composerInputRef.current
+      if (input !== null && input.innerText.trim() !== '') return
+      if (!running || !queueMutable) return
       event.preventDefault()
-      void newSession()
+      void (async () => {
+        const inbox = projectionStores.store(owner).get('inbox') as { 'next-turn'?: readonly { id: string }[] } | undefined
+        const queued = inbox?.['next-turn'] ?? []
+        await steerAll(scheduleRpc, owner, queued.map((item) => item.id)).catch(() => {
+          appStore.toast('插话发送失败，请重试。')
+        })
+      })()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [newSession])
+  }, [newSession, scheduleRpc, running, queueMutable])
 
   // ---- session row actions (W6-c) -------------------------------------
   // Every row verb raises through the row-notice hook so a refused or failed
@@ -647,7 +678,7 @@ export function App(): JSX.Element {
       // `drafts()` answers a fresh array every notification, so this one
       // state set both refreshes the rail and re-reads each upload's live
       // state through the seat below.
-      () => { setDrafts(registry.drafts()) },
+      () => { setDrafts(registry.drafts(appStore.getSnapshot().sessions.selectedId ?? '')) },
     )
     registryRef.current = registry
     setRegistry(registry)
@@ -684,62 +715,68 @@ export function App(): JSX.Element {
     const sessionId = appStore.getSnapshot().sessions.selectedId
     if (registry === undefined || sessionId === undefined) return
     const added = registry.addFiles(sessionId, files)
-    setDrafts(registry.drafts())
+    setDrafts(registry.drafts(sessionId))
     void added
   }, [])
 
-  const submitPrompt = useCallback(async (text: string) => {
+  const submitPrompt = useCallback(async (text: string): Promise<boolean> => {
     const client = clientRef.current
     const sessionId = appStore.getSnapshot().sessions.selectedId
-    if (client === undefined || sessionId === undefined) return
-    if (promptingRef.current) return
-    promptingRef.current = true
+    if (client === undefined || sessionId === undefined || text.trim() === '') {
+      if (registryRef.current?.drafts(sessionId ?? '').length !== 0) return false
+    }
+    if (client === undefined || sessionId === undefined) return false
     const registry = registryRef.current
-    if (registry === undefined) return
-    setBusyError(undefined)
-    setPrompting(true)
+    if (registry === undefined) return false
+    const requestId = randomUuid()
+    const owned = registry.claim(sessionId)
+    const attachments = owned.map((draft) => draft.kind === 'image'
+      ? { type: 'image' as const, value: { previewUrl: draft.previewUrl } }
+      : (() => {
+          const upload = registry.upload(draft.id)
+          return upload?.status === 'ready'
+            ? { type: 'file' as const, value: upload.file }
+          : undefined
+        })()).filter((item) => item !== undefined)
+    const submission: PendingSubmission = {
+      sessionId, requestId, text,
+      placement: running ? 'queued' : 'transcript', attachments, drafts: owned,
+    }
+    replacePendingSubmission(submission, submission)
+    promptingRef.current += 1
+    setPrompting(owned.length > 0)
     try {
       const outcome = await submitDrafts(
-        registry.drafts(),
-        text,
-        registry,
-        imageLimits,
-        browserImageEncoder,
+        owned, text, registry, imageLimits, browserImageEncoder,
         (content) => client.sessions.prompt({
-          requestId: randomUuid(),
-          sessionId,
-          mode: 'queue',
-          // The serializer's parts are the dsh content union; the prompt
-          // request type narrows `text` today, so the union rides through
-          // the one place that knows the wire accepts all three arms.
-          content: content as never,
-          clientTimeZone: clientTimeZone(),
+          requestId, sessionId, mode: 'queue',
+          content: content as never, clientTimeZone: clientTimeZone(),
         }),
       )
-      if (outcome.kind === 'refused') {
-        setBusyError(attachmentFailureText({ kind: 'refusal', refusal: outcome.refusal }, imageLimits))
-      } else if (outcome.kind === 'error') {
-        // A structured backend refusal goes through the dsh reason table (the
-        // user-solvable arm); anything else shows the raw text unchanged.
-        setBusyError(outcome.backend === undefined
+      if (outcome.kind === 'success') return true
+      registry.restore(owned)
+      const message = outcome.kind === 'refused'
+        ? attachmentFailureText({ kind: 'refusal', refusal: outcome.refusal }, imageLimits)
+        : outcome.backend === undefined
           ? outcome.reason
           : attachmentFailureText(
-              { kind: 'backend', code: outcome.backend.code, reason: outcome.backend.reason },
-              imageLimits,
-            ))
-      }
-      setDrafts(registry.drafts())
+              { kind: 'backend', code: outcome.backend.code, reason: outcome.backend.reason }, imageLimits,
+            )
+      if (appStore.getSnapshot().sessions.selectedId === sessionId) setBusyError(message)
+      return false
     } catch (error) {
-      if (error instanceof ApiError) {
-        setBusyError(`${error.code}: ${error.message}`)
-      } else {
-        setBusyError(String(error))
+      registry.restore(owned)
+      if (appStore.getSnapshot().sessions.selectedId === sessionId) {
+        setBusyError(error instanceof ApiError ? `${error.code}: ${error.message}` : String(error))
       }
+      return false
     } finally {
-      promptingRef.current = false
-      setPrompting(false)
+      replacePendingSubmission(submission, undefined)
+      promptingRef.current = Math.max(0, promptingRef.current - 1)
+      setPrompting(promptingRef.current > 0)
+      setDrafts(registry.drafts(appStore.getSnapshot().sessions.selectedId ?? ''))
     }
-  }, [prompting, imageLimits])
+  }, [imageLimits, running])
 
   const cancelRun = useCallback(async () => {
     const client = clientRef.current
@@ -964,11 +1001,11 @@ export function App(): JSX.Element {
         onAddFiles: addFiles,
         onRemove: (id: string) => {
           registry.remove(id)
-          setDrafts(registry.drafts())
+          setDrafts(registry.drafts(selectedId))
         },
         onRetry: (id: string) => {
           registry.retry(id)
-          setDrafts(registry.drafts())
+          setDrafts(registry.drafts(selectedId))
         },
         onDirectoryRefused: () => { appStore.toast(copyOf('attachment.directoryDesktopOnly')) },
         onPreview: (url: string) => { setPreviewImage(url) },
@@ -1126,8 +1163,6 @@ export function App(): JSX.Element {
           />
         ),
   }), [feedbackController, feedback.openDialog])
-  const selectedRow = state.sessions.rows.find((row) => row.sessionId === selectedId)
-  const running = selectedRow?.running === true
   // The live folded title (the `title` projection's view half, a string). It
   // outranks the list row's snapshot so an auto-titled session (the title
   // service folds `session/title` after the first turn) updates the header and
@@ -1155,6 +1190,15 @@ export function App(): JSX.Element {
     selectedRow,
     useProjection(selectedRow?.origin === 'subagent' ? selectedId : undefined, 'subagent'),
   )
+  const loadQueueImage = useCallback(async (attachment: import('./components/AssistantMarkdown.tsx').ImageAttachment) => {
+    const deadline = Date.now() + 30_000
+    while (Date.now() < deadline) {
+      const url = imageResolver.loadImage(attachment)
+      if (url !== undefined) return url
+      await new Promise((resolve) => { setTimeout(resolve, 50) })
+    }
+    throw new Error('排队图片读取失败')
+  }, [imageResolver])
   // The slash surfaces (W6-b): the trigger menu over the cached command
   // catalogue plus the `@` reference source, and the `/model` popupSelect.
   const composerInputRef = useRef<HTMLDivElement | null>(null)
@@ -1451,6 +1495,19 @@ export function App(): JSX.Element {
                             setPendingDockTab({ kind: PLAN_KIND, contentId: 'plan:review', title: document.title })
                           }}
                         />
+                        {selectedId !== undefined && (
+                          <QueueDock
+                            inbox={inboxProjection as import('./components/queue/QueueDock.tsx').InboxState | undefined}
+                            running={running}
+                            queueMutable={queueMutable}
+                            pending={pendingSubmissions}
+                            updateQueue={async (itemId, action) => {
+                              await updateSessionQueue(scheduleRpc, selectedId, itemId, action)
+                            }}
+                            notify={(_level, text) => { appStore.toast(text) }}
+                            loadImage={loadQueueImage}
+                          />
+                        )}
                         <GoalBarSlot
                           sessionId={selectedId}
                           goal={goalLive.goal}
@@ -1469,7 +1526,7 @@ export function App(): JSX.Element {
                                 running={running}
                                 plan={planProjection}
                                 onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
-                                onPrompt={(text) => { void submitPrompt(text) }}
+                                onPrompt={(text) => submitPrompt(text)}
                                 onCancel={() => { void cancelRun() }}
                                 attachments={attachmentSeat}
                                 inputRef={composerInputRef}

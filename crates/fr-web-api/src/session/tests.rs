@@ -1281,11 +1281,18 @@ fn cancel_forwards_keep_inbox_when_live() {
 
 #[test]
 fn update_queue_maps_found_and_not_found() {
-    let found = Scripted::default().with(
-        agent::SERVICE_NAME,
-        agent::METHOD_INBOX_MUTATE,
-        Ok(json!({ "accepted": true, "found": true })),
-    );
+    let found = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({"live": false})),
+        )
+        .with(agent::SERVICE_NAME, agent::METHOD_RESUME, Ok(json!({})))
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_MUTATE,
+            Ok(json!({ "accepted": true, "found": true })),
+        );
     assert_eq!(
         value(run(
             &found,
@@ -1299,11 +1306,18 @@ fn update_queue_maps_found_and_not_found() {
         true
     );
 
-    let gone = Scripted::default().with(
-        agent::SERVICE_NAME,
-        agent::METHOD_INBOX_MUTATE,
-        Ok(json!({ "accepted": false, "found": false })),
-    );
+    let gone = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({"live": false})),
+        )
+        .with(agent::SERVICE_NAME, agent::METHOD_RESUME, Ok(json!({})))
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_MUTATE,
+            Ok(json!({ "accepted": false, "found": false })),
+        );
     assert_eq!(
         code(&run(
             &gone,
@@ -1315,7 +1329,83 @@ fn update_queue_maps_found_and_not_found() {
 }
 
 #[test]
-fn update_queue_rejects_non_text_edits_and_steering() {
+fn update_queue_resumes_an_ordinary_cold_session_and_fences_children() {
+    let ordinary = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({"live": false})),
+        )
+        .with(agent::SERVICE_NAME, agent::METHOD_RESUME, Ok(json!({})))
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_MUTATE,
+            Ok(json!({"accepted": true, "found": true})),
+        );
+    assert_eq!(
+        value(run(
+            &ordinary,
+            "updateQueue",
+            &json!({
+                "sessionId": "s1", "itemId": "m1", "action": {"kind": "remove"},
+            })
+        ))["accepted"],
+        true
+    );
+    assert!(
+        ordinary
+            .calls()
+            .iter()
+            .any(|(_, method, _)| *method == agent::METHOD_RESUME),
+        "queue mutation uses the ordinary resumable-write path"
+    );
+
+    for mode in ["one-shot", "unknown"] {
+        let child = Scripted::default()
+            .with(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_LIST,
+                Ok(json!({"sessions": [{"header": {"id": "c1", "origin": "subagent"}}]})),
+            )
+            .with(
+                session_projections::SERVICE_NAME,
+                session_projections::METHOD_STATE_OF,
+                Ok(json!({"state": {"mode": mode}})),
+            )
+            .with(
+                agent::SERVICE_NAME,
+                agent::METHOD_LIVE,
+                Ok(json!({"live": true})),
+            );
+        assert_eq!(
+            code(&run(
+                &child,
+                "updateQueue",
+                &json!({
+                    "sessionId": "c1", "itemId": "m1", "action": {"kind": "remove"},
+                })
+            )),
+            "session/agent-busy"
+        );
+        assert!(
+            !child
+                .calls()
+                .iter()
+                .any(|(_, method, _)| *method == agent::METHOD_INBOX_MUTATE),
+            "{mode} child queue mutations never reach the child realm"
+        );
+        assert!(
+            !child
+                .calls()
+                .iter()
+                .any(|(_, method, _)| *method == agent::METHOD_RESUME),
+            "a child is never resumed through the generic face"
+        );
+    }
+}
+
+#[test]
+fn update_queue_rejects_non_text_edits_and_maps_steer_unavailability() {
     let services = Scripted::default();
     assert_eq!(
         code(&run(
@@ -1329,13 +1419,45 @@ fn update_queue_rejects_non_text_edits_and_steering() {
         )),
         "session/attachment-invalid"
     );
+    let unavailable = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": false })),
+        )
+        .with(agent::SERVICE_NAME, agent::METHOD_RESUME, Ok(json!({})))
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_MUTATE,
+            Ok(json!({ "accepted": false, "found": true, "steerUnavailable": true })),
+        );
     assert_eq!(
         code(&run(
-            &services,
+            &unavailable,
             "updateQueue",
             &json!({ "sessionId": "s1", "itemId": "m1", "action": { "kind": "steer" } })
         )),
         "session/steer-unavailable"
+    );
+    let steered = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": false })),
+        )
+        .with(agent::SERVICE_NAME, agent::METHOD_RESUME, Ok(json!({})))
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_INBOX_MUTATE,
+            Ok(json!({ "accepted": true, "found": true })),
+        );
+    assert_eq!(
+        value(run(
+            &steered,
+            "updateQueue",
+            &json!({ "sessionId": "s1", "itemId": "m1", "action": { "kind": "steer" } })
+        ))["accepted"],
+        true
     );
 }
 

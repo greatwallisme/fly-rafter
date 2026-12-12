@@ -208,7 +208,7 @@ export async function submitDrafts(
       ? { kind: 'error', reason: message }
       : { kind: 'error', reason: message, backend }
   }
-  registry.release(drafts.map((draft) => draft.id))
+  registry.releaseClaimed(drafts)
   return { kind: 'success' }
 }
 

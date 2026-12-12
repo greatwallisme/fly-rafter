@@ -21,6 +21,7 @@ pub mod configured_agents;
 pub mod driver;
 pub mod driver_factory;
 pub mod fold_endpoint;
+/// The durable inbox fold and planner, re-exported from the shared wire layer.
 pub mod inbox;
 pub mod llm_client;
 pub mod loop_inbox;

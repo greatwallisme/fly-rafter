@@ -549,6 +549,28 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Atomically commits two adjacent log-only events, then feeds both in
+    /// sequence through the existing mirror path instead of dropping the second.
+    ///
+    /// # Errors
+    /// Returns the validation, fold or not-live error before the log suffix commits.
+    pub fn append_log_only_batch(
+        &mut self,
+        id: &SessionId,
+        time: i64,
+        rows: Vec<SessionEventData>,
+    ) -> Result<Vec<SessionEvent>, SessionError> {
+        let listeners: Vec<EventListener> = self.event.iter().map(|(_, l)| Arc::clone(l)).collect();
+        let start = self.live_entry_mut(id)?.session.events().len();
+        self.append_entry(id, |session| {
+            session.append_log_only_batch(time, rows).map(|_| ())
+        })?;
+        let committed = self.live_entry_mut(id)?.session.events()[start..].to_vec();
+        self.feed_events(id, &listeners, start);
+        self.finish_append(id);
+        Ok(committed)
+    }
+
     /// Commits one experimental plugin record through the store.
     ///
     /// # Errors
@@ -585,6 +607,23 @@ impl SessionStore {
         let result = append(&mut entry.session);
         entry.appending = false;
         result
+    }
+
+    /// Feeds the just-committed suffix, preserving each listener's event order
+    /// while containing a listener failure against that listener alone.
+    fn feed_events(&self, id: &SessionId, listeners: &[EventListener], start: usize) {
+        let Some(session) = self.entries.get(id).map(|entry| &entry.session) else {
+            return;
+        };
+        for listener in listeners {
+            for event in &session.events()[start..] {
+                if let Err(err) = listener(id, event) {
+                    (self.warn)(format!(
+                        "session \"{id}\": session/event listener threw: {err}"
+                    ));
+                }
+            }
+        }
     }
 
     /// Feeds one committed event to the pre-snapshot listener list with

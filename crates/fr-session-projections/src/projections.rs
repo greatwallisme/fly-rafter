@@ -437,6 +437,8 @@ impl Projections {
                 quote(&key)
             ));
         }
+        // Owner-published fold units and ordinary push units share this
+        // face; the former's registration keeps replay authority explicit.
         // The watermark only advances (the cell contract every fold
         // consumer assumes): a late out-of-order push must not rewind it,
         // or the next checkpoint writes {seq: 30} after seq 50 folded and
@@ -625,9 +627,9 @@ folded watermark {existing}",
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
         if registration.fold.is_none() {
-            // A push registration: its cell is authoritative (its registrant
-            // owns the tail). Without a cell yet it has not observed this
-            // session, so the wire form omits the state.
+            // A push-only registration: its cell is authoritative (the
+            // registrant owns the tail). Without a cell yet it has not
+            // observed this session, so the wire form omits the state.
             return Ok(self
                 .cells
                 .get(&id)
@@ -635,7 +637,7 @@ folded watermark {existing}",
                 .map_or_else(
                     || serde_json::to_vec(&serde_json::json!({})).unwrap_or_default(),
                     |cell| {
-                        serde_json::to_vec(&serde_json::json!({ "state": cell.state }))
+                        serde_json::to_vec(&serde_json::json!({"state": cell.state}))
                             .unwrap_or_default()
                     },
                 ));
@@ -1105,7 +1107,6 @@ mod tests {
         });
         service.serve(METHOD_REGISTER, payload.to_string().as_bytes())
     }
-
     #[test]
     fn wire_constants_match_the_fr_wire_table() {
         assert_eq!(

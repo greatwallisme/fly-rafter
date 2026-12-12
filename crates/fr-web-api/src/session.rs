@@ -1687,19 +1687,16 @@ fn update_queue(services: &dyn Services, args: &Value) -> RpcResult {
             json!({ "kind": "edit", "content": content })
         }
         "remove" => json!({ "kind": "remove" }),
-        "steer" => {
-            // fr steers through a fresh `agent#steer` of the same message; the
-            // endpoint reports the current turn does not accept steering when
-            // the occurrence is not a next-turn row (the shell answers
-            // `found:false` for a claimed id).
-            return failure(
-                "session/steer-unavailable",
-                "current turn no longer accepts steering",
-                json!({ "itemId": item_id }),
-            );
-        }
+        "steer" => json!({ "kind": "steer" }),
         other => return bad_request(format!("unknown queue action {other:?}")),
     };
+    let child = header_origin(services, &session_id).as_deref() == Some("subagent");
+    if child && let Err(error) = queue_subagent_admission(services, &session_id) {
+        return error;
+    }
+    if !child && let Err(error) = ensure_live(services, &session_id) {
+        return error;
+    }
     match services.call(
         agent::SERVICE_NAME,
         agent::METHOD_INBOX_MUTATE,
@@ -1707,6 +1704,17 @@ fn update_queue(services: &dyn Services, args: &Value) -> RpcResult {
     ) {
         Ok(reply) => {
             let found = reply.get("found").and_then(Value::as_bool).unwrap_or(false);
+            if reply
+                .get("steerUnavailable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return failure(
+                    "session/steer-unavailable",
+                    "current turn no longer accepts steering",
+                    json!({ "itemId": item_id }),
+                );
+            }
             if found {
                 RpcResult::value(json!({ "accepted": true }))
             } else {
@@ -1719,6 +1727,42 @@ fn update_queue(services: &dyn Services, args: &Value) -> RpcResult {
         }
         Err(error) => internal(format!("queue mutation failed: {error}")),
     }
+}
+
+/// Admits only a live, continuable child (never activates cold child state).
+#[expect(
+    clippy::result_large_err,
+    reason = "the adapter's structured transport refusal is intentional"
+)]
+fn queue_subagent_admission(services: &dyn Services, session_id: &str) -> Result<(), RpcResult> {
+    let identity = services.call(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        &json!({"id": session_id, "key": "subagent"}),
+    );
+    let continuable = identity
+        .ok()
+        .and_then(|reply| reply.get("state").and_then(Value::as_object).cloned())
+        .and_then(|state| state.get("mode").and_then(Value::as_str).map(str::to_owned))
+        .as_deref()
+        == Some("continuable");
+    let live = services
+        .call(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            &json!({"sessionId": session_id}),
+        )
+        .ok()
+        .and_then(|reply| reply.get("live").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if continuable && live {
+        return Ok(());
+    }
+    Err(failure(
+        "session/agent-busy",
+        format!("session \"{session_id}\" is owned by subagent routing"),
+        json!({"reason": "subagent continuation is unavailable"}),
+    ))
 }
 
 /// Installs one session-local model selection (the dsh `selectModel`).

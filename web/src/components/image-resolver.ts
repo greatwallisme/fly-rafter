@@ -53,7 +53,6 @@ export function useImageResolver(
     if (sessionId === undefined) return undefined
     const cached = cache.current.get(attachment.attachmentId)
     if (cached !== undefined) return cached
-    if (inflight.current.has(attachment.attachmentId)) return undefined
     inflight.current.add(attachment.attachmentId)
     void callApi<AttachmentReply>(rpc, 'session/attachment', {
       sessionId,

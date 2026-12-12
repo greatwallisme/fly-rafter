@@ -711,6 +711,14 @@ fn service_append(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
+    if request.get("type").and_then(serde_json::Value::as_str) == Some("agent/inbox/spliced")
+        && request
+            .get("itemId")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    {
+        return service_inbox_steer(service, request);
+    }
     let (type_name, data_value, surface_op, source_event_seqs) = decode_append(request)?;
     let time = (service.clock)();
     if crate::admission::is_plugin_record_type(&type_name) {
@@ -765,6 +773,74 @@ fn service_append(
     reply_bytes(&serde_json::json!({ "event": committed }), "session append")
 }
 
+fn service_inbox_steer(
+    service: &mut SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let id = require_id(request, "id")?;
+    let item_id = require_str(request, "itemId")?;
+    let message: fr_wire::message::Message = serde_json::from_value(
+        request
+            .get("message")
+            .cloned()
+            .ok_or_else(|| "inbox steer requires a message".to_owned())?,
+    )
+    .map_err(|error| format!("inbox steer message decode: {error}"))?;
+    let time = (service.clock)();
+    let mut state = fr_wire::inbox::InboxState::default();
+    let Some(session) = service.store.get(&id) else {
+        return Err(format!("session \"{id}\" not live"));
+    };
+    for event in session.events() {
+        let SessionEventData::Unknown(unknown) = &event.data else {
+            continue;
+        };
+        if unknown.type_name != "agent/inbox/spliced" {
+            continue;
+        }
+        let splice: fr_wire::inbox::InboxSplice =
+            serde_json::from_value(serde_json::Value::Object(unknown.data.clone()))
+                .map_err(|error| format!("inbox steer splice decode: {error}"))?;
+        state = fr_wire::inbox::fold_inbox(&state, event.seq.get(), &splice)
+            .map_err(|error| error.to_string())?;
+    }
+    let index = state
+        .next_turn
+        .iter()
+        .position(|row| fr_wire::inbox::message_id(row).is_some_and(|id| id.as_str() == item_id))
+        .ok_or_else(|| format!("inbox occurrence \"{item_id}\" not found"))?;
+    if state.next_turn[index] != message {
+        return Err("inbox steer message differs from the pending occurrence".to_owned());
+    }
+    let remove = fr_wire::inbox::InboxSplice {
+        target: fr_wire::inbox::InboxTarget::NextTurn,
+        start: u64::try_from(index).map_err(|error| error.to_string())?,
+        removed_count: Some(1),
+        inserted: Vec::new(),
+        outcome: None,
+    };
+    state = fr_wire::inbox::fold_inbox(&state, 0, &remove).map_err(|error| error.to_string())?;
+    let insert = fr_wire::inbox::InboxSplice {
+        target: fr_wire::inbox::InboxTarget::NextStep,
+        start: u64::try_from(state.next_step.len()).map_err(|error| error.to_string())?,
+        removed_count: None,
+        inserted: vec![message],
+        outcome: None,
+    };
+    fr_wire::inbox::fold_inbox(&state, 0, &insert).map_err(|error| error.to_string())?;
+    let rows = vec![remove, insert]
+        .into_iter()
+        .map(|row| {
+            let data = serde_json::to_value(row).map_err(|error| error.to_string())?;
+            SessionEventData::from_parts("agent/inbox/spliced", data)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let committed = service
+        .store
+        .append_log_only_batch(&id, time, rows)
+        .map_err(|error| error.to_string())?;
+    reply_bytes(&serde_json::json!({ "events": committed }), "inbox steer")
+}
 fn service_flush(
     service: &mut SessionService,
     request: &serde_json::Value,
@@ -1649,6 +1725,7 @@ pub fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const ALL: u64 = fr_wire::ids::SAFE_INTEGER_MAX;
 
@@ -1707,6 +1784,70 @@ mod tests {
         })
     }
 
+    #[test]
+    fn inbox_steer_atomically_moves_the_original_and_feeds_both_splices() {
+        let root = temp_root("inbox-steer");
+        let mut service = make_service_at(root.path());
+        service
+            .declare_types(&["agent/inbox/spliced".to_owned()])
+            .expect("declare inbox");
+        call(&mut service, METHOD_SESSION_CREATE, &json!({"id": "s1"})).expect("create");
+        let first = json!({
+            "role": "user", "id": "m1",
+            "content": [{"type": "text", "text": "one"}],
+            "source": {"kind": "user", "rpcId": "request-1"},
+        });
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &json!({
+                "id": "s1", "type": "agent/inbox/spliced",
+                "data": {"target": "next-turn", "start": 0, "inserted": [first]}
+            }),
+        )
+        .expect("queue row");
+        let cheating = json!({
+            "id": "s1", "type": "agent/inbox/spliced", "itemId": "m1", "message": {
+                "role": "user", "id": "m1",
+                "content": [{"type": "text", "text": "different"}],
+                "source": {"kind": "user", "rpcId": "request-2"},
+            },
+        });
+        let error = call(&mut service, METHOD_SESSION_APPEND, &cheating)
+            .expect_err("the caller cannot substitute the occurrence");
+        assert!(error.contains("differs"), "{error}");
+        assert_eq!(
+            service
+                .store
+                .get(&SessionId::new("s1"))
+                .map_or(0, |session| session.events().len()),
+            1
+        );
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &json!({"id": "s1", "type": "agent/inbox/spliced", "itemId": "m1", "message": first}),
+        )
+        .expect("steer");
+        assert_eq!(reply["events"].as_array().map_or(0, Vec::len), 2);
+        assert_eq!(reply["events"][0]["data"]["target"], "next-turn");
+        assert_eq!(reply["events"][0]["data"]["removedCount"], 1);
+        assert_eq!(reply["events"][1]["data"]["target"], "next-step");
+        assert_eq!(
+            reply["events"][1]["data"]["inserted"][0]["source"]["rpcId"],
+            "request-1"
+        );
+        let drained = call(&mut service, METHOD_SESSION_DRAIN, &json!({})).expect("drain");
+        assert_eq!(drained["records"].as_array().map_or(0, Vec::len), 4);
+        assert_eq!(
+            drained["records"][2]["payload"]["event"]["data"]["target"],
+            "next-turn"
+        );
+        assert_eq!(
+            drained["records"][3]["payload"]["event"]["data"]["target"],
+            "next-step"
+        );
+    }
     #[test]
     fn create_append_flush_mirror_round_trip() {
         let root = temp_root("round-trip");

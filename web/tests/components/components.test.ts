@@ -306,12 +306,12 @@ describe('component rendering (renderToStaticMarkup)', () => {
   it('disables send when disconnected or empty (the ladder drives the chrome)', () => {
     const markup = renderToStaticMarkup(createElement(Composer, {
       sessionId: 's1', connection: 'disconnected', busyError: undefined, prompting: false,
-      running: false, onPrompt: () => {}, onCancel: () => {},
+      running: false, onPrompt: async () => true, onCancel: () => {},
     }))
     expect(markup).toContain('disabled')
     const busy = renderToStaticMarkup(createElement(Composer, {
       sessionId: 's1', connection: 'connected', busyError: 'session/agent-busy: prompt rejected',
-      prompting: false, running: true, onPrompt: () => {}, onCancel: () => {},
+      prompting: false, running: true, onPrompt: async () => true, onCancel: () => {},
     }))
     expect(busy).toContain('session/agent-busy')
     expect(busy).toContain('取消')

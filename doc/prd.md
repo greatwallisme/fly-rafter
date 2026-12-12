@@ -774,8 +774,9 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 与 DeepSeek 官方 API 的交互仅使用标准 Anthropic Messages 协议。不实现 `dsh_session_log` 会话日志回传、`dsh_plugin_packages` 上报与 `x-deepseek-harness-*` 头。官方 API 在无这些扩展时正常工作，仅无 DeepSeek 服务端会话持久化。
 
 ---
+89. 队列 Steer 的 owning-session 原子 append（2026-12-12 用户裁决「扩展现有 append」）：dsh 在同一进程 `agent` 对象内先移除 next-turn occurrence、再把原消息插入 next-step，两个操作没有跨插件边界；fr 若把这两步分别发给 `session-persistence`，第二次 append 失败会产生「原消息已永久删除但没有 next-step 副本」的丢消息中间态。裁定为在既有 owning-session `SESSION_APPEND` 事务承载下一对相邻的原生 `agent/inbox/spliced`（next-turn remove → next-step append，保持原消息 id、rpcId 与附件），一次校验整批、一次 owning-store append、按序 feed 两条既有事件，之后才由 agent-loop fold 并发布投影；请求携 `type:'agent/inbox/spliced'` 与 occurrence/message identity，拒绝将 occurrence 替换成另一份内容。**不新增 service selector、事件类型或外部 RPC vocabulary**；普通 append 的 `event` 返回保持不变，该内部原子路径按 `events` 返回两帧给 agent-loop。纯 inbox fold/planner 归入 fr-wire 共享，避免 fr-session 反向依赖 fr-agent-loop；inbox 仍在 owner driver 线程就地折后 `update` 推送实时 view，registry 的读时冷恢复/push hydration 语义不变。
 
-## 20. 里程碑与验收
+与验收
 
 | 里程碑 | 范围 | 验收标准 |
 |---|---|---|

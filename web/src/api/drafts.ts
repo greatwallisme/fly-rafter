@@ -90,8 +90,12 @@ export const browserDraftHost: DraftHost = {
 export interface DraftRegistry {
   /** Register one intake batch for a session; answers the ordered drafts. */
   addFiles(sessionId: string, files: readonly File[]): readonly DraftAttachment[]
-  /** Current drafts in intake order. */
-  drafts(): readonly DraftAttachment[]
+  /** Current drafts for this session in intake order. */
+  drafts(sessionId: string): readonly DraftAttachment[]
+  /** Claim one submission's owned drafts; later claims/current additions cannot consume it. */
+  claim(sessionId: string): readonly DraftAttachment[]
+  /** Drop one successful submission's claim, by identity, without touching later drafts. */
+  releaseClaimed(drafts: readonly DraftAttachment[]): void
   /** One draft's upload state, when it is a file draft. */
   upload(id: string): DraftFileUpload | undefined
   /** Restart one failed upload for its last-bound session. */
@@ -100,6 +104,8 @@ export interface DraftRegistry {
   remove(id: string): void
   /** Drop the drafts one accepted submission consumed. */
   release(ids: readonly string[]): void
+  /** Restore one rejected submission's claim beside its original session. */
+  restore(drafts: readonly DraftAttachment[]): void
   /** Drop every draft and abort every upload (service teardown). */
   dispose(): void
 }
@@ -118,6 +124,7 @@ export function createDraftRegistry(
 ): DraftRegistry {
   const drafts = new Map<string, DraftAttachment>()
   const uploads = new Map<string, DraftFileUpload>()
+  const submissions = new Map<string, DraftAttachment>()
   const operations = new Map<string, AbortController>()
   /** The session each file draft was last bound to (the retry arm). */
   const sessions = new Map<string, string>()
@@ -144,8 +151,9 @@ export function createDraftRegistry(
     const operation = operations.get(id)
     operations.delete(id)
     operation?.abort()
-    const draft = drafts.get(id)
+    const draft = drafts.get(id) ?? submissions.get(id)
     drafts.delete(id)
+    submissions.delete(id)
     if (draft?.kind === 'image') host.revokePreviewUrl(draft.previewUrl)
     uploads.delete(id)
     sessions.delete(id)
@@ -208,6 +216,7 @@ export function createDraftRegistry(
             previewUrl: host.createPreviewUrl(file),
           }
           drafts.set(id, draft)
+          sessions.set(id, sessionId)
           added.push(draft)
           void host.probeSize?.(draft.previewUrl).then((size) => {
             if (size === undefined) return
@@ -226,7 +235,24 @@ export function createDraftRegistry(
       notify()
       return added
     },
-    drafts: () => [...drafts.values()],
+    drafts: (sessionId) => [...drafts.values()].filter((draft) => sessions.get(draft.id) === sessionId),
+    claim(sessionId) {
+      const owned: DraftAttachment[] = []
+      for (const [id, draft] of drafts) {
+        if (sessions.get(id) !== sessionId) continue
+        drafts.delete(id)
+        submissions.set(id, draft)
+        owned.push(draft)
+      }
+      notify()
+      return owned
+    },
+    releaseClaimed(owned) {
+      // Claims removed from the current rail are the only ones released here;
+      // an awaited transmission never deletes a later attachment.
+      for (const draft of owned) forget(draft.id)
+      notify()
+    },
     upload: (id) => uploads.get(id),
     retry(id) {
       const draft = drafts.get(id)
@@ -242,15 +268,30 @@ export function createDraftRegistry(
       for (const id of ids) forget(id)
       notify()
     },
+    restore(owned) {
+      for (const draft of owned) {
+        drafts.set(draft.id, draft)
+        submissions.delete(draft.id)
+      }
+      // Continue restoring entries created after the submission without
+      // relocating them ahead of newer user attachments.
+      // Restore in FIFO order, preserving a claim's original relative order.
+      for (const draft of owned) {
+        drafts.delete(draft.id)
+        drafts.set(draft.id, draft)
+      }
+      notify()
+    },
     dispose() {
       for (const operation of operations.values()) operation.abort()
       operations.clear()
       queue.length = 0
-      for (const draft of drafts.values()) {
+      for (const draft of [...drafts.values(), ...submissions.values()]) {
         if (draft.kind === 'image') host.revokePreviewUrl(draft.previewUrl)
       }
       drafts.clear()
       uploads.clear()
+      submissions.clear()
       sessions.clear()
       notify()
     },

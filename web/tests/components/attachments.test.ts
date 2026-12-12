@@ -183,7 +183,7 @@ describe('draft registry', () => {
     await new Promise((resolve) => { setTimeout(resolve, 80) })
     expect(peak).toBe(2)
     expect(order).toEqual(['1.txt', '2.txt', '3.txt', '4.txt', '5.txt'])
-    for (const draft of registry.drafts()) {
+    for (const draft of registry.drafts('s1')) {
       expect(registry.upload(draft.id)?.status).toBe('ready')
     }
   })
@@ -211,7 +211,7 @@ describe('draft registry', () => {
     registry.dispose()
     // The image draft's preview is revoked on dispose.
     expect(revoked).toContain('blob:shot.png')
-    expect(registry.drafts()).toHaveLength(0)
+    expect(registry.drafts('s1')).toHaveLength(0)
   })
 
   it('retries only an errored upload', async () => {
@@ -244,6 +244,33 @@ describe('draft registry', () => {
     for (const type of ['image/svg+xml', 'image/bmp', 'application/pdf', '']) {
       expect(isImageMediaType(type)).toBe(false)
     }
+  })
+})
+
+describe('session-owned submission claims', () => {
+  it('keeps B attachments out of A and releases only the claimed submission', () => {
+    const registry = createDraftRegistry({ upload: () => new Promise<never>(() => {}) }, fakeHost())
+    registry.addFiles('a', [fakeFile('a.png', 'image/png', 1)])
+    registry.addFiles('b', [fakeFile('b.png', 'image/png', 1)])
+    const a = registry.claim('a')
+    registry.addFiles('b', [fakeFile('later.png', 'image/png', 1)])
+    registry.releaseClaimed(a)
+    expect(registry.drafts('a')).toHaveLength(0)
+    expect(registry.drafts('b').map((draft) => draft.file.name)).toEqual(['b.png', 'later.png'])
+  })
+
+  it('a refusal restores the claim to its own session and disposal covers pending claims', () => {
+    const revoked: string[] = []
+    const registry = createDraftRegistry({ upload: () => new Promise<never>(() => {}) }, fakeHost({
+      revokePreviewUrl: (url) => { revoked.push(url) },
+    }))
+    registry.addFiles('a', [fakeFile('a.png', 'image/png', 1)])
+    const claimed = registry.claim('a')
+    expect(registry.drafts('a')).toHaveLength(0)
+    registry.restore(claimed)
+    expect(registry.drafts('a')).toEqual(claimed)
+    registry.dispose()
+    expect(revoked).toContain('blob:a.png')
   })
 })
 
@@ -289,7 +316,7 @@ describe('prompt assembly', () => {
     const encode = () => Promise.resolve({ data: 'AAAA', mediaType: 'image/png' })
     const accepted = await submitDrafts(drafts, 'hi', registry, LIMITS, encode, () => Promise.resolve({ accepted: true }))
     expect(accepted.kind).toBe('success')
-    expect(registry.drafts()).toHaveLength(0)
+    expect(registry.drafts('s1')).toHaveLength(0)
   })
 
   it('keeps drafts when the backend refuses', async () => {
@@ -298,7 +325,7 @@ describe('prompt assembly', () => {
     const encode = () => Promise.resolve({ data: 'AAAA', mediaType: 'image/png' })
     const refused = await submitDrafts(drafts, 'hi', registry, LIMITS, encode, () => Promise.reject(new Error('busy')))
     expect(refused.kind).toBe('error')
-    expect(registry.drafts()).toHaveLength(1)
+    expect(registry.drafts('s1')).toHaveLength(1)
   })
 })
 

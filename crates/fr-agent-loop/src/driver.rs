@@ -1128,6 +1128,25 @@ impl LoopDriver {
             InboxMutateAction::Remove => {
                 self.inbox.remove(item_id).map_err(DriverError::Inbox)?;
             }
+            InboxMutateAction::Steer => {
+                let Some(existing) = self.pending_message(item_id).cloned() else {
+                    return Ok(());
+                };
+                if self.machine.status() != crate::phase::AgentStatus::Running
+                    || !self
+                        .inbox
+                        .next_turn()
+                        .iter()
+                        .any(|message| crate::inbox::message_id(message) == Some(item_id))
+                {
+                    return Ok(());
+                }
+                let events = self
+                    .inbox
+                    .steer(item_id, &existing)
+                    .map_err(DriverError::Inbox)?;
+                self.inbox.apply_committed(&events)?;
+            }
         }
         Ok(())
     }
@@ -3521,7 +3540,7 @@ mod tests {
         host: *mut c_void,
         _service: *const u8,
         _service_len: usize,
-        _method: u32,
+        method: u32,
         in_data: *const u8,
         in_len: usize,
         out_buf: *mut u8,
@@ -3537,15 +3556,19 @@ mod tests {
             serde_json::from_slice(std::slice::from_raw_parts(in_data, in_len))
                 .expect("append request is JSON")
         };
-        let event = session.lock().expect("test session lock").append(&payload);
-        let reply = serde_json::json!({
-            "event": {
-                "type": payload["type"],
-                "seq": event.seq.get(),
-                "time": event.time,
-                "data": payload["data"],
-            }
-        });
+        let reply = if method == fr_wire::services::session_projections::METHOD_UPDATE {
+            serde_json::Value::Null
+        } else {
+            let event = session.lock().expect("test session lock").append(&payload);
+            serde_json::json!({
+                "event": {
+                    "type": payload["type"],
+                    "seq": event.seq.get(),
+                    "time": event.time,
+                    "data": payload["data"],
+                }
+            })
+        };
         let bytes = serde_json::to_vec(&reply).expect("reply serializes");
         // SAFETY: the vtable contract guarantees the caller-owned buffer.
         let written = unsafe { dougong_abi::write_out(&bytes, out_buf, cap, out_len) };
@@ -6511,7 +6534,7 @@ mod tests {
         host: *mut c_void,
         _service: *const u8,
         _service_len: usize,
-        _method: u32,
+        method: u32,
         in_data: *const u8,
         in_len: usize,
         out_buf: *mut u8,
@@ -6527,19 +6550,23 @@ mod tests {
             serde_json::from_slice(std::slice::from_raw_parts(in_data, in_len))
                 .expect("append request is JSON")
         };
-        let event = state
-            .session
-            .lock()
-            .expect("test session lock")
-            .append(&payload);
-        let reply = serde_json::json!({
-            "event": {
-                "type": payload["type"],
-                "seq": event.seq.get(),
-                "time": event.time,
-                "data": payload["data"],
-            }
-        });
+        let reply = if method == fr_wire::services::session_projections::METHOD_UPDATE {
+            serde_json::Value::Null
+        } else {
+            let event = state
+                .session
+                .lock()
+                .expect("test session lock")
+                .append(&payload);
+            serde_json::json!({
+                "event": {
+                    "type": payload["type"],
+                    "seq": event.seq.get(),
+                    "time": event.time,
+                    "data": payload["data"],
+                }
+            })
+        };
         let bytes = serde_json::to_vec(&reply).expect("reply serializes");
         // SAFETY: the caller-owned buffer per the buffer protocol.
         let written = unsafe { dougong_abi::write_out(&bytes, out_buf, cap, out_len) };

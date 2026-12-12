@@ -958,6 +958,8 @@ pub enum InboxMutateAction {
     },
     /// Drop the occurrence out of the queue.
     Remove,
+    /// Move one next-turn occurrence to the running turn's next-step queue.
+    Steer,
 }
 
 /// `create` payload (the dsh `agents.create` wire projection; the route
@@ -1189,6 +1191,18 @@ fn inbox_mutate(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String
         return serde_json::to_vec(&serde_json::json!({ "accepted": false, "found": false }))
             .map_err(|error| format!("inbox-mutate reply encode: {error}"));
     }
+    if request.action == InboxMutateAction::Steer {
+        let in_next_turn =
+            inbox_queue_holds(sessions, &request.session_id, &request.item_id, "next-turn");
+        let running = session_mailbox(sessions, &request.session_id).status()
+            == crate::phase::AgentStatus::Running;
+        if !in_next_turn || !running {
+            return serde_json::to_vec(&serde_json::json!({
+                "accepted": false, "found": true, "steerUnavailable": true,
+            }))
+            .map_err(|error| format!("inbox-mutate reply encode: {error}"));
+        }
+    }
     let mailbox = session_mailbox(sessions, &request.session_id);
     mailbox.enqueue(InboundCommand::Mutate {
         item_id: request.item_id,
@@ -1198,15 +1212,12 @@ fn inbox_mutate(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String
         .map_err(|error| format!("inbox-mutate reply encode: {error}"))
 }
 
-/// Whether one message id still pends in the folded `inbox` projection.
-///
-/// The projection is the durable truth (it folds every committed splice),
-/// so a mutation the caller retried after the occurrence was claimed or
-/// removed answers `found:false` instead of enqueuing a no-op splice. A
-/// projection read failure is treated as "not pending" (the caller's
-/// `session/queue-item-not-found` is the safer answer than a silent
-/// enqueue).
-fn inbox_holds(sessions: &SessionMap, session_id: &str, item_id: &fr_wire::ids::MessageId) -> bool {
+fn inbox_queue_holds(
+    sessions: &SessionMap,
+    session_id: &str,
+    item_id: &fr_wire::ids::MessageId,
+    queue: &str,
+) -> bool {
     let Ok(bytes) = serde_json::to_vec(&serde_json::json!({
         "id": session_id,
         "key": crate::inbox::PROJECTION_KEY,
@@ -1223,23 +1234,29 @@ fn inbox_holds(sessions: &SessionMap, session_id: &str, item_id: &fr_wire::ids::
     let Ok(document) = serde_json::from_slice::<serde_json::Value>(&reply) else {
         return false;
     };
-    let Some(state) = document.get("state") else {
-        return false;
-    };
-    let target = item_id.as_str();
-    ["next-turn", "next-step"].iter().any(|queue| {
-        state
-            .get(queue)
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|messages| {
-                messages.iter().any(|message| {
-                    message
-                        .get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|id| id == target)
-                })
+    document
+        .get("state")
+        .and_then(|state| state.get(queue))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message.get("id").and_then(serde_json::Value::as_str) == Some(item_id.as_str())
             })
-    })
+        })
+}
+
+/// Whether one message id still pends in the folded `inbox` projection.
+///
+/// The projection is the durable truth (it folds every committed splice),
+/// so a mutation the caller retried after the occurrence was claimed or
+/// removed answers `found:false` instead of enqueuing a no-op splice. A
+/// projection read failure is treated as "not pending" (the caller's
+/// `session/queue-item-not-found` is the safer answer than a silent
+/// enqueue).
+fn inbox_holds(sessions: &SessionMap, session_id: &str, item_id: &fr_wire::ids::MessageId) -> bool {
+    ["next-turn", "next-step"]
+        .iter()
+        .any(|queue| inbox_queue_holds(sessions, session_id, item_id, queue))
 }
 
 /// Serves the lifecycle arms (`CREATE`/`RESUME`/`LIVE`/`REALM_ADOPT`).

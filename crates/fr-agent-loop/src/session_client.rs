@@ -85,6 +85,13 @@ pub struct SessionClient {
 }
 
 impl SessionClient {
+    /// The activation's outbound calls (the loop publishes its own fold to
+    /// the registry from this same thread, never from an event listener).
+    #[must_use]
+    pub const fn outbound(&self) -> &Outbound {
+        &self.outbound
+    }
+
     /// Builds the client over the activation's outbound seam.
     #[must_use]
     pub fn new(outbound: Outbound, session_id: &str) -> Self {
