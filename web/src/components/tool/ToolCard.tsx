@@ -5,7 +5,7 @@
  * still render as their text metadata. */
 
 import type { ReactNode } from 'react'
-import type { ImageAttachmentRef, MessageImageLoader, ToolCallBlock, ToolCallViewProps } from '../ui-primitives/dsh-deps.ts'
+import type { ImageAttachmentRef, MessageImageLoader, ToolCallBlock, ToolCallViewProps, UseTodoHistory } from '../ui-primitives/dsh-deps.ts'
 import { ToolCallTree } from './ToolCallTree.tsx'
 import { conversationT } from '../conversation-locale.ts'
 import { messageImageLoader, toolRowFor, useToolDisclosure } from './registry.ts'
@@ -17,6 +17,9 @@ export interface ToolCardChrome {
   /** Synchronous attachment resolver; absent = no inline images. */
   readonly resolveImage?: ((attachment: ImageAttachmentRef) => string | undefined) | undefined
   readonly inspectCall?: ((callId: string) => void) | undefined
+  /** Durable predecessor lookup for todo_write calls (root and nested). */
+  readonly useTodoHistory?: UseTodoHistory | undefined
+  readonly hasMore?: boolean | undefined
 }
 
 const NO_IMAGE_LOADER: MessageImageLoader = Object.assign(
@@ -45,7 +48,11 @@ export function ToolCard({ block, chrome }: { readonly block: ToolCallBlock; rea
           // phase block; add the locale seat and the empty image child slot.
           const view = owner as unknown as ToolCallViewProps
           const Row = toolRowFor(view.toolName)
-          return <Row {...view} renderSlot={() => null} />
+          return <Row {...view} renderSlot={() => null}
+            useTodoHistory={chrome.useTodoHistory}
+            useSession={(selector: (snapshot: { readonly hasMore: boolean }) => unknown) =>
+              selector({ hasMore: chrome.hasMore ?? false })}
+          />
         }}
       />
     </div>

@@ -88,6 +88,8 @@ import { callApi } from './api/rpc.ts'
 import { updateSessionQueue, steerAll } from './api/queue.ts'
 import { usePendingSubmissions, replacePendingSubmission, type PendingSubmission } from './state/submissions.ts'
 import { QueueDock } from './components/queue/QueueDock.tsx'
+import { TodoPanel, type TodoItem } from './components/TodoPanel.tsx'
+import { conversationT } from './components/conversation-locale.ts'
 import { useAttachmentIntake } from './components/attachment-intake.ts'
 import { createFileUploadApi } from './api/upload.ts'
 import { DropOverlay } from './components/AttachmentRail.tsx'
@@ -224,6 +226,7 @@ export function App(): JSX.Element {
   // The sidebar collapse rail (A10): the hook owns the collapsed target and
   // the frame's discrete animation window (kept out of the mount effect's way).
   const sidebarCollapse = useSidebarCollapse()
+  const { dockOpen, setDockOpen } = sidebarCollapse
   // The conversation header tab (Chat / Trajectory; only meaningful while the
   // conversation panel is the active face).
   const [conversationTab, setConversationTab] = useState('chat')
@@ -234,9 +237,6 @@ export function App(): JSX.Element {
     setTrajectoryFocus(callId)
     setConversationTab('trajectory')
   }, [])
-  // The right dock's open flag (the dsh right column hosting the terminal,
-  // LEDGER I). It renders only while a conversation is open.
-  const [dockOpen, setDockOpen] = useState(false)
   // Sessions whose dock was opened, in open order: each keeps its RightDock
   // mounted (hidden) across session switches — the dsh off-screen retention.
   const [dockSessions, setDockSessions] = useState<readonly string[]>([])
@@ -348,6 +348,7 @@ export function App(): JSX.Element {
     || (typeof subagentIdentity === 'object' && subagentIdentity !== null
       && Reflect.get(subagentIdentity, 'mode') === 'continuable')
   const inboxProjection = useProjection(selectedId, 'inbox')
+  const todosProjection = useProjection(selectedId, 'todos') as readonly TodoItem[] | null | undefined
   const pendingSubmissions = usePendingSubmissions(selectedId)
   useEffect(() => {
     setDrafts(registryRef.current?.drafts(selectedId ?? '') ?? [])
@@ -1325,6 +1326,7 @@ export function App(): JSX.Element {
     <div
       className="frame"
       id="frame"
+      ref={sidebarCollapse.frameRef}
       data-animating={sidebarCollapse.animating ? '' : undefined}
       style={{ gridTemplateColumns: dockOpen && panel === 'chat'
         ? `${sidebarCollapse.collapsed ? '56px' : '280px'} minmax(400px, 1fr) minmax(0px, 0.45fr)`
@@ -1508,6 +1510,9 @@ export function App(): JSX.Element {
                             loadImage={loadQueueImage}
                           />
                         )}
+                        {selectedId !== undefined
+                          ? <TodoPanel todos={todosProjection ?? []} t={conversationT} />
+                          : null}
                         <GoalBarSlot
                           sessionId={selectedId}
                           goal={goalLive.goal}

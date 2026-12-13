@@ -109,7 +109,7 @@ fn the_app_assembly_starts_the_mux_before_the_ladder() {
     );
     // The prompt gate: an in-flight prompt blocks re-submission.
     assert!(
-        app.contains("prompting") && app.contains("setPrompting(false)"),
+        app.contains("prompting") && app.contains("setPrompting(promptingRef.current > 0)"),
         "the prompt path must carry the in-flight double-submit gate"
     );
     // An answerer replacement (dispose) fails open waterfall cards closed.
@@ -412,6 +412,29 @@ fn assert_waterfall_card_anchors() {
             "the approval panel must carry the dsh anchor {anchor}"
         );
     }
+}
+
+/// H6 consumes the durable todos projection, and old tool calls retain their
+/// recorded list. The frame collapses to the rail below dsh's 1024 breakpoint.
+#[test]
+fn the_todo_panel_and_responsive_sidebar_anchor_to_live_session_state() {
+    let app = read_web("src/App.tsx");
+    assert!(app.contains("useProjection(selectedId, 'todos')"));
+    assert!(app.contains("ref={sidebarCollapse.frameRef}"));
+    assert!(app.contains("<TodoPanel todos={todosProjection ?? []}"));
+    let panel = read_web("src/components/TodoPanel.tsx");
+    assert!(panel.contains("if (todos.length === 0) return null"));
+    assert!(panel.contains("item.status === 'in_progress'"));
+    assert!(panel.contains("css.list"));
+    let flow = read_web("src/components/ChatFlow.tsx");
+    assert!(flow.contains("todoHistoryOf(props.timeline.events)"));
+    assert!(flow.contains("hasMore: props.timeline.hasMore"));
+    let history = read_web("src/components/tool/models/todo-history.ts");
+    assert!(history.contains("scalarOf(data, 'subCallId')"));
+    let collapse = read_web("src/components/use-sidebar-collapse.ts");
+    assert!(collapse.contains("const SIDEBAR_AUTO_COLLAPSE = 1024"));
+    assert!(collapse.contains("new ResizeObserver(measure)"));
+    assert!(collapse.contains("if (open && viewport < SIDEBAR_AUTO_COLLAPSE)"));
 }
 
 #[test]
@@ -1660,7 +1683,7 @@ fn the_prompt_serialization_orders_attachments_before_text() {
         "an unready file draft refuses the submission"
     );
     assert!(
-        assembly.contains("registry.release(drafts.map((draft) => draft.id))"),
+        assembly.contains("registry.releaseClaimed(drafts)"),
         "drafts release only on success"
     );
 }

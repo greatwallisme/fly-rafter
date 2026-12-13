@@ -16,6 +16,7 @@ import { AssistantMarkdown, type ImageAttachment } from './AssistantMarkdown.tsx
 import { pathImagesFor, producedFileMentions } from './chat-file-media.ts'
 import { UserText } from './secret/UserText.tsx'
 import { ToolCard } from './tool/ToolCard.tsx'
+import { todoHistoryOf } from './tool/models/todo-history.ts'
 import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
 import { JsonBlock } from './ui-primitives/markdown/JsonBlock.tsx'
 import { MARKDOWN_LABELS } from './markdown-labels.ts'
@@ -534,11 +535,13 @@ function TurnTailRow({ node, onBranch, branchUnavailable }: {
 
 /** One tool-call card (the dsh `ToolCallTree` port): the keyed toolview for the
  * call's wire name, with its dispatched child calls nested underneath. */
-function ToolNodeRow({ node, cwd, loadImage, inspectCall }: {
+function ToolNodeRow({ node, cwd, loadImage, inspectCall, history, hasMore }: {
   readonly node: Extract<TimelineNode, { kind: 'tool' }>
   readonly cwd: string | undefined
   readonly loadImage: ChatFlowProps['loadImage']
   readonly inspectCall: ChatFlowProps['onInspectCall']
+  readonly history: ReturnType<typeof todoHistoryOf>
+  readonly hasMore: boolean
 }): JSX.Element {
   return (
     <div className="flowItem toolRoot">
@@ -547,6 +550,8 @@ function ToolNodeRow({ node, cwd, loadImage, inspectCall }: {
         chrome={{
           cwd,
           inspectCall,
+          useTodoHistory: selector => selector(history),
+          hasMore,
           resolveImage: loadImage === undefined
             ? undefined
             : (attachment) => loadImage(attachment),
@@ -574,6 +579,8 @@ function renderNode(node: TimelineNode, ctx: {
   readonly onInspectCall: ChatFlowProps['onInspectCall']
   readonly openFile: ChatFlowProps['onOpenFile']
   readonly producedPaths: readonly string[] | undefined
+  readonly history: ReturnType<typeof todoHistoryOf>
+  readonly hasMore: boolean
   readonly isClosingAnswer: boolean
   readonly hideReasoning: boolean
   readonly branchUnavailable: boolean
@@ -588,7 +595,7 @@ function renderNode(node: TimelineNode, ctx: {
     case 'system-prompt': return <SystemPromptRow node={node} />
     case 'assistant-step':
       return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} openFile={ctx.openFile} producedPaths={ctx.producedPaths} />
-    case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} inspectCall={ctx.onInspectCall} />
+    case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} inspectCall={ctx.onInspectCall} history={ctx.history} hasMore={ctx.hasMore} />
     case 'command': return <CommandRow node={node} />
     case 'manual-compaction': return <CompactionRow node={node} />
     case 'compaction': return <CompactionRow node={node} />
@@ -667,6 +674,7 @@ function visibleInChat(node: TimelineNode): boolean {
 
 /** The chat flow column. */
 export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Element {
+  const history = useMemo(() => todoHistoryOf(props.timeline.events), [props.timeline.events])
   const rows = deriveTimeline(props.timeline.events, props.timeline.assistant)
     .filter((row) => visibleInChat(row.node))
   // Per-turn process open state. A foldable turn starts collapsed (absent from
@@ -719,6 +727,8 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
                   onInspectCall: props.onInspectCall,
                   openFile: props.onOpenFile,
                   producedPaths: row.turn === undefined ? undefined : props.turnProducedPaths?.get(row.turn),
+                  history,
+                  hasMore: props.timeline.hasMore,
                   isClosingAnswer: closingAnswers.has(node.key),
                   hideReasoning: row.turn !== undefined && foldableTurns.has(row.turn)
                     && !openTurns.has(row.turn) && closingAnswers.has(node.key),
