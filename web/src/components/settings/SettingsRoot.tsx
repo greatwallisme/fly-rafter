@@ -12,8 +12,10 @@
  * than hiding it.
  */
 
-import { useEffect, useState, type JSX, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type JSX, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { elevateModalRoot } from '../menu/elevate-modal.ts'
+import { useModalLayer } from '../menu/useModalLayer.ts'
 
 /** One registered section. */
 export interface SettingsSectionRow {
@@ -45,34 +47,26 @@ export function SettingsOverlay(props: SettingsOverlayProps): JSX.Element | null
   // projection falls back to the first row when the id is gone.
   const active = rows.find(row => row.id === props.activeId)?.id ?? rows[0]?.id
   const current = rows.find(row => row.id === active)
-
-  useEffect(() => {
-    if (!props.open) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      // Escape closes the modal — the dsh dialog dismissal.
-      if (event.key === 'Escape' && event.target instanceof HTMLElement
-        && event.target.closest('input, textarea') === null) {
-        props.onClose()
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [props.open, props.onClose])
+  const dialog = useRef<HTMLDivElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  useModalLayer(dialog, props.open, props.onClose)
+  useEffect(() => elevateModalRoot(backdrop.current, props.open), [props.open])
 
   if (!props.open) return null
   return createPortal(
-    <div className="settingsOverlayMask" onPointerDown={(event) => {
+    <div ref={backdrop} data-fr-modal-root className="settingsOverlayMask" onPointerDown={(event) => {
       // Mask click closes; a press inside the dialog never bubbles here
       // (the panel stops its own pointerdown).
       if (event.target === event.currentTarget) props.onClose()
     }}>
       <div
+        ref={dialog}
+        tabIndex={-1}
         className="settingsOverlayPanel"
         role="dialog"
         aria-modal="true"
         aria-label="设置"
+        data-shortcut-modal="settings"
         data-testid="settings-overlay"
         onPointerDown={(event) => { event.stopPropagation() }}
       >
@@ -146,7 +140,8 @@ export const SECTION_ORDER = {
   subagent: 70,
   webTools: 80,
   appearance: 90,
-  plugins: 100,
+  shortcuts: 100,
+  plugins: 110,
 } as const
 
 /** The overlay's shell state (open flag, active section). */

@@ -1,9 +1,10 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import type { KeyboardEventHandler, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import { IconCloseOutlineRegular } from './icons/index.tsx'
 import { useModalLayer } from '../menu/useModalLayer.ts'
+import { elevateModalRoot } from '../menu/elevate-modal.ts'
 import css from './Modal.module.css'
 
 interface ModalBaseProps {
@@ -50,12 +51,14 @@ export function Modal({
   onKeyDownCapture, headless = false, backdropBlur = true, shortcutModal,
 }: ModalProps) {
   const dialog = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLDivElement>(null)
   useModalLayer(dialog, open, onClose)
+  useEffect(() => elevateModalRoot(root.current, open), [open])
 
   if (!open) return null
 
   return createPortal((
-    <div className={css.root} role="presentation" onKeyDownCapture={onKeyDownCapture}>
+    <div ref={root} data-fr-modal-root className={css.root} role="presentation" onKeyDownCapture={onKeyDownCapture}>
       <div className={css.mask} style={backdropBlur ? undefined : { backdropFilter: 'none' }} aria-hidden="true" onClick={onClose} />
       <div
         ref={dialog}

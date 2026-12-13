@@ -37,6 +37,7 @@ import { AppearanceSection } from './sections/AppearanceSection.tsx'
 import { AgentPresetSection } from './sections/AgentPresetSection.tsx'
 import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
 import { isOwnerPage, SECTION_ORDER, SettingsOverlay, type SettingsSectionRow } from './SettingsRoot.tsx'
+import { ShortcutShell, type WebShortcuts } from '../shortcuts/ShortcutShell.tsx'
 
 /** The page's presentation inputs. */
 export interface SettingsPageProps {
@@ -51,6 +52,7 @@ export interface SettingsPageProps {
   readonly onClose: () => void
   /** Live invalidation subscriptions (the four forwarded events). */
   readonly invalidations?: SettingsInvalidations
+  readonly shortcuts: WebShortcuts
 }
 
 /** The invalidation face the page subscribes to (injected so the transport
@@ -80,6 +82,7 @@ const SECTION_SPECS = [
   { id: 'subagent', ns: 'subagent', label: '子代理', order: SECTION_ORDER.subagent },
   { id: 'web-tools', ns: 'tools-builtin', label: 'Web 工具', order: SECTION_ORDER.webTools },
   { id: 'appearance', ns: undefined, label: '外观', order: SECTION_ORDER.appearance },
+  { id: 'shortcuts', ns: undefined, label: '快捷键', order: SECTION_ORDER.shortcuts },
   { id: 'plugins', ns: undefined, label: '插件', order: SECTION_ORDER.plugins },
 ] as const
 
@@ -144,6 +147,15 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
         rows.push({ id: spec.id, order: spec.order, label: spec.label, render: () => <AppearanceSection /> })
         continue
       }
+      if (spec.id === 'shortcuts') {
+        rows.push({
+          id: spec.id,
+          order: spec.order,
+          label: spec.label,
+          render: () => <ShortcutShell service={props.shortcuts} settings />,
+        })
+        continue
+      }
       if (spec.id === 'agent-preset') {
         rows.push({
           id: spec.id,
@@ -167,6 +179,9 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
   }
 
   const owner = isOwnerPage()
+  if (mirror === undefined && props.open) {
+    rows.push({ id: 'shortcuts', order: SECTION_ORDER.shortcuts, label: '快捷键', render: () => <ShortcutShell service={props.shortcuts} settings /> })
+  }
   const actions = owner && rpc !== undefined
     ? <DocumentAction rpc={rpc} />
     : null

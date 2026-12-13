@@ -13,6 +13,7 @@
 
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
+import type { ShortcutCatalogEntry } from './shortcuts/types.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
 import { createWebConnectionRpc } from '../api/index.ts'
@@ -87,6 +88,8 @@ export interface SidebarProps {
   readonly onPanel?: (panel: SidebarPanel) => void
   /** Opens the floating settings overlay (the `More` account menu's Settings
    * row; the overlay owns the open flag, this only raises the intent). */
+  /** Effective new-session keys; absent means Linux's fixed legacy chord. */
+  readonly newSessionShortcut?: ShortcutCatalogEntry
   readonly onOpenSettings: () => void
   /** Opens the feedback surface (the `More` account menu's Feedback row). */
   readonly onOpenFeedback: () => void
@@ -265,8 +268,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             </svg>
             <span className="newSessionLabel newSessionLabelWide">新会话</span>
           </span></span>
-          {wide && (
-            <span className="newSessionShortcut" aria-hidden="true"><kbd className="keyCap">⌘</kbd><kbd className="keyCap">N</kbd></span>
+          {wide && props.newSessionShortcut?.keys.length !== 0 && (
+            <span className="newSessionShortcut" aria-hidden={(props.newSessionShortcut !== undefined) ? 'true' : undefined}>
+              {(props.newSessionShortcut?.keys ?? ['⌘', 'N']).map(key => <kbd className="keyCap" key={key}>{key}</kbd>)}
+            </span>
           )}
         </button>
 

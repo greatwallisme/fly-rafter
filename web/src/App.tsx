@@ -117,6 +117,9 @@ import { SessionRenameDialog } from './components/session-actions/rows.tsx'
 import type { RowActions } from './components/session-actions/rows.tsx'
 import type { SessionSummaryRow } from './api/rpc.ts'
 import type { WaterfallDelivery } from './transport/index.ts'
+import { ShortcutShell, WebShortcuts, shortcutT } from './components/shortcuts/ShortcutShell.tsx'
+import type { ShortcutCommand } from './components/shortcuts/types.ts'
+import { useSyncExternalStore } from 'react'
 
 /** The conversation header tab pair (the dsh `conversation.session.view`
  * tabs). `Trajectory` is the turn-aware ledger (dsh `ui-trajectory`, LEDGER
@@ -183,6 +186,9 @@ export function App(): JSX.Element {
   const state = useAppState()
   const clientRef = useRef<WebClient | undefined>(undefined)
   const scheduleRpc = useMemo(() => createWebConnectionRpc(), [])
+  const shortcuts = useMemo(() => new WebShortcuts(), [])
+  const shortcutCatalog = useSyncExternalStore(shortcuts.catalog.subscribe, shortcuts.catalog.getSnapshot, shortcuts.catalog.getSnapshot)
+  const newSessionShortcut = shortcutCatalog.find(row => row.id === 'session.new')
   // The W4-c stream faces ride the app mux (the typed adapters; the
   // mux client's open is the transport face both panels consume).
   const jobStreams = useMemo<JobStreams | undefined>(() => {
@@ -535,6 +541,32 @@ export function App(): JSX.Element {
     }
   }, [refreshSessions, stagedPreset])
 
+  useEffect(() => shortcuts.install(), [shortcuts])
+
+  // Configurable commands share the catalog, conflict validation and keyboard dispatcher.
+  useEffect(() => {
+    const commands: ShortcutCommand[] = [
+      {
+        id: 'shortcuts.open' as ShortcutCommand['id'],
+        label: () => shortcutT('open'), aliases: ['shortcuts', 'keyboard shortcuts'],
+        defaults: { 'web:linux': { code: 'Slash', modifiers: ['primary'] }, 'web:macos': { code: 'Slash', modifiers: ['primary'] }, 'web:windows': { code: 'Slash', modifiers: ['primary'] } },
+        regions: ['page', 'editable', 'terminal'], modals: ['settings', 'shortcuts'],
+        resolve: ({ modal }) => modal !== null && modal !== 'settings' && modal !== 'shortcuts'
+          ? { status: 'blocked', reason: 'modal' }
+          : { status: 'handled', run: () => { shortcuts.store.actions.open() } },
+      },
+      {
+        id: 'session.new' as ShortcutCommand['id'],
+        label: () => '新会话', aliases: ['new session'],
+        defaults: { 'web:macos': { code: 'KeyN', modifiers: ['primary', 'alt'] }, 'web:windows': { code: 'KeyN', modifiers: ['primary', 'alt'] } },
+        regions: ['page', 'editable'], modals: [],
+        resolve: () => ({ status: 'handled', run: () => { void newSession() } }),
+      },
+    ]
+    const disposals = commands.map(command => shortcuts.register(command))
+    return () => { for (const dispose of disposals) dispose() }
+  }, [shortcuts, newSession])
+
   // The ⌘N / Ctrl+N global shortcut (A2, the dsh `session.new` command,
   // `KeyN` + primary — web adds alt but the plain chord is the documented
   // one). Fires only outside a text field so typing "n" with a modifier into
@@ -542,7 +574,7 @@ export function App(): JSX.Element {
   // visually.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (isNewSessionShortcut(event)) {
+      if (isNewSessionShortcut(event) && newSessionShortcut === undefined) {
         event.preventDefault()
         void newSession()
         return
@@ -565,7 +597,7 @@ export function App(): JSX.Element {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [newSession, scheduleRpc, running, queueMutable])
+  }, [newSession, scheduleRpc, running, queueMutable, newSessionShortcut])
 
   // ---- session row actions (W6-c) -------------------------------------
   // Every row verb raises through the row-notice hook so a refused or failed
@@ -1334,6 +1366,7 @@ export function App(): JSX.Element {
       data-rightbar-collapsed={!(dockOpen && panel === 'chat') || undefined}
     >
       <Sidebar
+        newSessionShortcut={newSessionShortcut}
         collapsed={sidebarCollapse.collapsed}
         onToggleCollapsed={sidebarCollapse.toggle}
         rows={state.sessions.rows}
@@ -1578,8 +1611,10 @@ export function App(): JSX.Element {
           onOpenSettings={() => { setGetStartedDismissed(true); dismissGetStarted(); settingsShell.openPanel('models') }}
           onClose={() => { setGetStartedDismissed(true); dismissGetStarted() }}
         />
+        <ShortcutShell service={shortcuts} />
         <SettingsPage
           rpc={created ? scheduleRpc : undefined}
+          shortcuts={shortcuts}
           open={settingsShell.open}
           activeId={settingsShell.activeId}
           onSelect={settingsShell.select}

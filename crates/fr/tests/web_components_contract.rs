@@ -2560,7 +2560,7 @@ fn the_settings_shell_gates_the_document_action_on_owner() {
     for anchor in [
         "export function isOwnerPage(): boolean",
         "snapshot?.owner === true",
-        "if (event.key === 'Escape'",
+        "useModalLayer(dialog, props.open, props.onClose)",
         // The modal overlay (LEDGER C1): a portalled dialog with a mask, a
         // left navigation tablist and a close control — no longer a center
         // page (`viewArea settingsView`).
@@ -2586,6 +2586,30 @@ fn the_settings_shell_gates_the_document_action_on_owner() {
         page.contains("<SettingsOverlay"),
         "the page composes the overlay shell"
     );
+}
+
+/// C9 keeps one editable command catalog across settings, keycaps and dispatch.
+#[test]
+fn the_shortcut_catalog_drives_local_preferences_and_global_commands() {
+    let app = read_web("src/App.tsx");
+    for anchor in [
+        "shortcuts.register(command)",
+        "'shortcuts.open' as ShortcutCommand['id']",
+        "'session.new' as ShortcutCommand['id']",
+        "newSessionShortcut === undefined",
+    ] {
+        assert!(
+            app.contains(anchor),
+            "shortcut catalog wiring carries {anchor:?}"
+        );
+    }
+    let editor = read_web("src/components/shortcuts/Editor.tsx");
+    let storage = read_web("src/components/shortcuts/persistence.ts");
+    assert!(editor.contains("document.addEventListener('keyup', up, true)"));
+    assert!(storage.contains("await this.storage.write(raw)"));
+    assert!(storage.contains("revision !== this.snapshot.revision"));
+    let elevation = read_web("src/components/menu/elevate-modal.ts");
+    assert!(elevation.contains("Math.max(1000, ...used) + 1"));
 }
 
 /// The invalidation subscriptions are exactly the four forwarded notifications
