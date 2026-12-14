@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-SDK
 title: "SDK JSON-RPC 服务器入口"
-status: accepted
+status: proposed
 liveness: auto
 tags: [sdk, entry, protocol]
 ---

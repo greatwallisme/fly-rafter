@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-LSP
 title: "LSP 服务与 stdio 提供者"
-status: accepted
+status: proposed
 liveness: auto
 tags: [lsp, provider]
 ---

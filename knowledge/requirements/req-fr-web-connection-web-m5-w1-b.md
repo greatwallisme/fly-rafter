@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-CONNECTION
 title: "Web 连接安全面（M5 W1-b 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, connection]
 ---

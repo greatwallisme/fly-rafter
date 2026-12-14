@@ -1149,6 +1149,23 @@ fn the_web_components_contract_pins_the_subagent_face_anchors() {
         "saTrigger",
         "saTriggerOpen",
         "saMenu",
+        "subagentComposer",
+        "subagentBadge",
+        "子智能体会话",
+        "切换子智能体：",
+        "个子智能体",
+        "一次性任务不支持后续消息",
+        "读取子会话后才能确定是否可继续",
+        "父会话当前不在线",
+        "subagentCatalog",
+    ] {
+        assert!(
+            lineage.contains(anchor),
+            "the subagent shell anchor {anchor}"
+        );
+    }
+    let tree = read_web("src/state/subagent-tree.tsx");
+    for anchor in [
         "saMenuBody",
         "saNode",
         "saRow",
@@ -1159,21 +1176,10 @@ fn the_web_components_contract_pins_the_subagent_face_anchors() {
         "saLabel",
         "saCurrentLabel",
         "saSummary",
-        "subagentComposer",
-        "subagentBadge",
-        "子智能体会话",
-        "切换子智能体：",
-        "个子智能体",
         "正在加载子智能体…",
-        "一次性任务不支持后续消息",
-        "读取子会话后才能确定是否可继续",
-        "父会话当前不在线",
         "subagentCatalog",
     ] {
-        assert!(
-            lineage.contains(anchor),
-            "the subagent lineage component carries the sample anchor {anchor}"
-        );
+        assert!(tree.contains(anchor), "the subagent tree anchor {anchor}");
     }
     let api = read_web("src/api/subagents.ts");
     for anchor in [
@@ -1183,10 +1189,7 @@ fn the_web_components_contract_pins_the_subagent_face_anchors() {
         "SubagentCatalogEntry",
         "continuable",
     ] {
-        assert!(
-            api.contains(anchor),
-            "the subagents api names the wire face {anchor}"
-        );
+        assert!(api.contains(anchor), "subagent wire face {anchor}");
     }
     // The catalogue projection wire shape (one entry per direct child), which
     // only exists because the registry now serves the owner-side view.
@@ -2528,7 +2531,52 @@ fn the_schema_field_tree_reads_the_json_schema_projection() {
     );
 }
 
-/// The appearance section is a browser-local preference: it persists through
+/// The admitted expansion: live subagent catalogue is projected without a
+/// guessed timestamp, refresh cannot downgrade live state, and its aside reuses
+/// one durable session/address owner.
+#[test]
+fn the_web_subagent_activity_derives_from_durable_projections() {
+    let activity = read_web("src/components/subagent-activity.ts");
+    for anchor in [
+        "subagentTimingOf",
+        "tokenUsageOf",
+        "usage.cacheReadTokens ?? 0",
+        "usage.cacheWriteTokens ?? 0",
+        "const end = timing.active.through",
+        "timing.settledMs + Math.max(0, end - timing.active.since)",
+    ] {
+        assert!(
+            activity.contains(anchor),
+            "durable subagent metric {anchor}"
+        );
+    }
+    let refresh = read_web("src/api/projection-refresh.ts");
+    assert!(refresh.contains("applyCached(value.values)"));
+    assert!(!refresh.contains(".asOfSeq"));
+    let chat = read_web("src/components/SubagentSidebarChat.tsx");
+    for anchor in [
+        "sessionAddressOf(props.row)",
+        "props.parentSessionId",
+        "promptSubagent(",
+        "interruptSubagent(",
+        "const addressKey = JSON.stringify(address)",
+        "...current",
+        "appStore.appendAssistant(id, frame.frame)",
+        "controller.abort()",
+    ] {
+        assert!(chat.contains(anchor), "retained sidebar stream {anchor}");
+    }
+    assert!(
+        read_web("src/api/subagents.ts").contains("subagents/interruptByParent"),
+        "the sidebar interrupt wire face"
+    );
+    let lineage = read_web("src/components/SubagentLineage.tsx");
+    assert!(lineage.contains("refreshSessionProjections"));
+    let dock = read_web("src/components/rightdock/RightDock.tsx");
+    assert!(dock.contains("SUBAGENT_CHAT_KIND"));
+    assert!(dock.contains("parseSubagentChatAddress(tab.contentId)"));
+}
+
 /// localStorage and applies to the document, and never calls `settings.*`.
 #[test]
 fn the_appearance_section_stays_a_local_preference() {
@@ -2545,10 +2593,20 @@ fn the_appearance_section_stays_a_local_preference() {
             "the theme module carries {anchor:?}"
         );
     }
-    let section = read_web("src/components/settings/sections/AppearanceSection.tsx");
+    let general = read_web("src/components/chat-preferences.ts");
+    assert!(general.contains("export function shouldFoldTurn("));
+    assert!(general.contains("preferences.collapseTiming === 'completion' || newerInput"));
+    let flow = read_web("src/components/ChatFlow.tsx");
     assert!(
-        !section.contains("settings/") && !section.contains("settingsMutate"),
-        "the appearance section never calls a settings endpoint"
+        flow.contains("shouldFoldTurn(preferences")
+            && flow.contains("shouldFoldTurn(preferences, foldableTurns.has(turn)")
+    );
+    let local = read_web("src/components/settings/sections/GeneralConversationSection.tsx");
+    assert!(local.contains("role=\"switch\"") && local.contains("writeChatPreferences"));
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("setActiveDockSessionId")
+            && app.contains("onInspectCall={preferences.codingView ? onInspectCall : undefined}")
     );
 }
 

@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6G
 title: "M5 验收取证：§13 九条逐条落测 + web 时间线 reasoning 行 + roster inject 缺口根修（M5 W6-g 收口切片）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, acceptance, roster, reasoning, m5]
 ---

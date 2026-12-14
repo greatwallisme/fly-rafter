@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-COMMANDS
 title: "斜杠命令框架"
-status: accepted
+status: proposed
 liveness: auto
 tags: [commands, interaction]
 ---

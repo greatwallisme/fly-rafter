@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-TUI
 title: "TUI 入口"
-status: accepted
+status: proposed
 liveness: auto
 tags: [tui, entry, ratatui]
 ---

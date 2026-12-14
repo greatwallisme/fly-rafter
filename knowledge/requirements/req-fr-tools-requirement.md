@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-TOOLS
 title: "工具系统与调度"
-status: accepted
+status: proposed
 liveness: auto
 tags: [tools, pipeline]
 ---

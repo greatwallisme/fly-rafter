@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-SANDBOX
 title: "沙箱策略"
-status: accepted
+status: proposed
 liveness: auto
 tags: [sandbox, security]
 ---

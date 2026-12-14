@@ -23,6 +23,7 @@ import { IconPanelLeftOutlineRegular } from '../ui-primitives/icons/index.tsx'
 import { TerminalPage } from '../TerminalPage.tsx'
 import type { TerminalStreams } from '../../api/terminal.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
+import type { WebClient } from '../../api/connection.ts'
 import { GuideBody } from './guide-body.tsx'
 import { FilesBody } from './files-body.tsx'
 import { DocumentBody, newPdfStoreInstance } from './document-body.tsx'
@@ -30,6 +31,8 @@ import { TabLifetime } from '../documentpreview/tab-lifetime.ts'
 import { PlanPreview, type PlanPreviewDocument } from '../plan/PlanPreview.tsx'
 import { BrowserBody } from './browser-body.tsx'
 import { dockZh, pageTitles } from './dock-labels.ts'
+import { SubagentSidebarChat } from '../SubagentSidebarChat.tsx'
+import { parseSubagentChatAddress } from '../subagent-chat-address.ts'
 import { readSidebarLayout, writeSidebarLayout } from './persistence.ts'
 
 /** The kind strings the dock dispatches on (opaque to the kit). */
@@ -40,6 +43,7 @@ export const DOCUMENT_KIND = 'document'
 export const BROWSER_KIND = 'browser'
 /** The plan preview kind: contentId `plan:<callId>` opens a submitted plan. */
 export const PLAN_KIND = 'plan'
+export const SUBAGENT_CHAT_KIND = 'subagentchat'
 
 /** The kit's label contract from the product dictionary. */
 const DOCK_LABELS: DockLabels = {
@@ -78,13 +82,16 @@ function viewportIsNarrow(): boolean {
 export interface RightDockProps {
   readonly rpc: RpcCaller
   readonly streams: TerminalStreams | undefined
+  readonly client: WebClient
   readonly sessionId: string | undefined
   /** The session's working directory; the file tree's root. */
   readonly cwd: string | undefined
   /** The application's own origin, blocked by the browser allowlist. */
   readonly applicationOrigin?: string
-  /** Collapses the column back to its closed state. */
+  readonly subagentRows?: readonly import('../../api/rpc.ts').SessionSummaryRow[]
+  onActivate(ownerSessionId: string): void
   readonly onClose: () => void
+
   /** The current session's submitted plans, keyed by callId (the right dock's
    * `plan:*` document source). */
   readonly plans?: readonly PlanPreviewDocument[]
@@ -238,6 +245,12 @@ export function RightDock(props: RightDockProps): JSX.Element {
             tabId={tab.id} lifetime={tabLifetime(tab.id)} pdfStore={pdfStore} />
       case PLAN_KIND:
         return <PlanPreview document={planOf(tab.contentId)} />
+      case SUBAGENT_CHAT_KIND: {
+        const address = parseSubagentChatAddress(tab.contentId)
+        const child = props.subagentRows?.find(row => row.sessionId === address?.childSessionId)
+        return child === undefined ? <div className="rdStatusNote">正在读取子智能体会话…</div>
+          : <SubagentSidebarChat client={props.client} rpc={rpc} row={child} parentSessionId={address?.parentSessionId ?? sessionId ?? ''} />
+      }
       case BROWSER_KIND:
         return <BrowserBody applicationOrigin={applicationOrigin} />
       default:

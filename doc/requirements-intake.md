@@ -10764,9 +10764,33 @@ Web 端必须能看见并进入子会话：会话头要在子会话上给出谱�
 
 - [REQ-FR-WEB-SUBAGENT-5] 前端子代理面 MUST（样本几何/令牌不偏离）：(a) 侧栏 MUST 隐藏 `origin === 'subagent'` 的行（dsh `sessionVisible`），子会话只经会话头目录进入；(b) 会话头在选中子会话时必须渲染谱系切换器（当前标题 + 目录下拉，几何取自 dsh `SubagentHeaderLineage.module.css` 逐值：`saRoot` 等 331 行样式表），目录树每个直接子级一行（label/id、模式、活动状态点、次级信息）；根会话在有子级时渲染计数触发器（`N 个子智能体` / 运行中时带活动点与 `N 个子智能体，正在运行`）；空/未加载目录渲染「正在加载子智能体…」，绝不伪造叶子；(c) 选中子会话时 composer 位 MUST 换成只读接管面（样本 `.subagentComposer`）：一次性子会话 → 「一次性任务不支持后续消息…」、身份缺失 → 「读取子会话后才能确定是否可继续。」、continuable 且父会话在线 → 保持正常 composer（可经 `subagents.prompt` 续聊）。
 
+- [REQ-FR-WEB-SUBAGENT-6] Web 子代理活动流 MUST（dsh `SubagentHeaderLineage` 与 `sidebar-chat`）：目录行 MUST 从子会话真实 `subagentTiming` 与 `tokenUsage` 投影派生活跃耗时、完成态和四桶 token 合计，绝不以浏览器时间或摘要 running 伪造；递归展开按 `session/projections` 读请求该级目录，读取失败给重试行，聚合 `asOfSeq` 是多 key 最低水位，只作 cached 填充而不覆盖高 seq 的控制帧。右栏 `subagentchat` tab MUST 使用 durable 直接 parent 子会话地址、复用共享 Conversation 的持续 follow 和 composer/subagents prompt/interrupt 面；session list 行刷新不得重启该流，同一子会话主视图与右栏 MUST NOT 各自跟随同一日志。
+
 ## Scenarios
 
-Rule: REQ-FR-WEB-SUBAGENT-1 — 注册协议 view 端点
+Rule: REQ-FR-WEB-SUBAGENT-6 — 活动指标与右栏 Conversation
+
+场景: 指标从真实投影派生且不伪造
+  假设 子会话 `subagentTiming={settledMs:60000,active:{since:100000,through:250000},lastTurnCompleted:true}` 及 `tokenUsage` 四桶 100/23/7/2
+  当 渲染目录行
+  那么 耗时冻结在 210000ms、完成态为已完成、token 为 132，不依赖摘要 running
+
+场景: 聚合水位不覆盖实时投影
+  假设 子会话控制帧已把 `subagentTiming` 推进 seq=4，随后 `session/projections` 返回聚合 `asOfSeq=5` 的旧值
+  当 刷新目录
+  那么 保留 seq=4 的值，不把聚合最低水位误当该 key 的版本
+
+场景: 右栏 durable 地址和消息操作
+  假设 当前目录的 parent 是 P、子是 C，带 `subagentchat` 资源地址
+  当 打开右栏并发送/停止消息
+  那么 follow、`subagents.prompt`、`subagents.interruptByParent` 都以 P/C 为直接父子地址，不丢失嵌套关系
+
+场景: 会话列表刷新不重启单一跟随
+  假设 右栏子会话正在跟随，session/list 产生同 id 的新 summary 行 / 主视图选中同一子会话
+  当 任一边发生
+  那么 保持同一个长留 follow 写入一份 timeline，snapshot 继承 assistant 缓冲，无重复帧
+
+ — 注册协议 view 端点
 
 场景: 有 view 的单元经 owner 端点裁剪
   假设 单元 `todos` 注册时带 `view:{service,method}`

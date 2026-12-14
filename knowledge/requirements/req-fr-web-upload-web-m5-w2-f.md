@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-UPLOAD
 title: "Web 附件上传链（M5 W2-f 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, upload, attachment]
 ---

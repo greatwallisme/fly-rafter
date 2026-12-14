@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-SESSION-CONTROL
 title: "Web session control/attachment 面（M5 W2-c2 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, session, stream, multipart]
 ---

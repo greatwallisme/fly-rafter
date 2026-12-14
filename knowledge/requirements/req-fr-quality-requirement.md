@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-QUALITY
 title: "质量门与命名硬约束"
-status: accepted
+status: proposed
 liveness: auto
 tags: [quality, naming, ci]
 ---

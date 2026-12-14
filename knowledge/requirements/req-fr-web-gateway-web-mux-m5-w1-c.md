@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-GATEWAY
 title: "Web 网关 mux 协议面（M5 W1-c 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, gateway]
 ---

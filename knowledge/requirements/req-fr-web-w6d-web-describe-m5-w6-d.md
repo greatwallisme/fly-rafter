@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6D
 title: "Web 设置页真数据面：describe 镜像 + 配置表单族 + 逐行设置节 + 外观本地偏好（M5 W6-d 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, settings, form, m5]
 ---

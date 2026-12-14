@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-REMOTE-ACCESS
 title: "Web remote-access 策略机制（M5 W1-c 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, access]
 ---

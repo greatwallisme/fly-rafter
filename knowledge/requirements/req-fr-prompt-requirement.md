@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-PROMPT
 title: "系统提示词组装"
-status: accepted
+status: proposed
 liveness: auto
 tags: [prompt, system-prompt]
 ---

@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-APPROVAL
 title: "权限审批服务"
-status: accepted
+status: proposed
 liveness: auto
 tags: [approval, permissions]
 ---

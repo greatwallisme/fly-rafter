@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-SESSION-PROJECTIONS
 title: "投影激活拆分"
-status: accepted
+status: proposed
 liveness: auto
 tags: [session, projections, assembly]
 ---

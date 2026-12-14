@@ -39,7 +39,7 @@ export function installKeyboard(window: Window, shortcuts: Pick<ShortcutRegistry
   let dialogs: HTMLElement[] | undefined
   const blur = (): void => { deadKey = false; reset() }
   const containsModal = (node: Node): boolean => node instanceof Element
-    && (node.matches(modalSelector) || node.dataset.shortcutModal !== undefined
+    && (node.matches(modalSelector) || (node instanceof HTMLElement && node.dataset.shortcutModal !== undefined)
       || node.querySelector(modalSelector) !== null || node.querySelector('[data-shortcut-modal]') !== null)
   const changedModals = (records: MutationRecord[]): void => {
     if (records.length > 0) dialogs = undefined

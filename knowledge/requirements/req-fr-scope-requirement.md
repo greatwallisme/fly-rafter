@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-SCOPE
 title: "范围排除与偏差治理"
-status: accepted
+status: proposed
 liveness: auto
 tags: [scope, exclusions]
 ---

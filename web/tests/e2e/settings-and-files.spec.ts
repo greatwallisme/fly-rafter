@@ -7,7 +7,7 @@ async function openAppearance(page: Page): Promise<void> {
   await page.getByRole('menuitem', { name: '设置' }).click()
   const overlay = page.getByTestId('settings-overlay')
   await expect(overlay).toBeVisible({ timeout: 30_000 })
-  await overlay.getByRole('tab', { name: '外观' }).click()
+  await overlay.getByRole('tab', { name: '通用' }).click()
 }
 
 test('settings: appearance changes take effect and persist over reload', async ({ page }) => {

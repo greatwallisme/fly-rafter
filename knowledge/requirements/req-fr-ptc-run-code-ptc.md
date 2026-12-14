@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-PTC
 title: "run_code / PTC"
-status: accepted
+status: proposed
 liveness: auto
 tags: [ptc, tools]
 ---

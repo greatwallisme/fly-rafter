@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-INTERACTION
 title: "Web interaction/aux RPC 命名空间（M5 W2-e 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, interaction]
 ---

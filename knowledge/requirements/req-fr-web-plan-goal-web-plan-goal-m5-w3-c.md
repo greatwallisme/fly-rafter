@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-PLAN-GOAL
 title: "Web plan/goal 面板与导出（M5 W3-c 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, projection, goal]
 ---

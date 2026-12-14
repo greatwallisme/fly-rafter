@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-TRANSPORT
 title: "Web 传输客户端（M5 W1-e-2 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, frontend, transport, ws, rpc]
 ---

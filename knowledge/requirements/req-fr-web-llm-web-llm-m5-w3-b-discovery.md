@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-LLM
 title: "Web llm 面（M5 W3-b 切片模型：目录+discovery 全量）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, llm]
 ---

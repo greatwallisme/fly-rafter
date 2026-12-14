@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-EVENTS
 title: "Web $events 转发事件桥与 answerer 转发（M5 W2-d 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, events, waterfall, rpc]
 ---

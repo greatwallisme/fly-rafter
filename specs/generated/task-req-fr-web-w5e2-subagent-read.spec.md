@@ -57,8 +57,7 @@ tags: [web, entry, rpc, subagent, projections, m5]
 ## 排除范围
 
 - dsh `subagent.parentAvailable` 的宿主 summary（fr 无该字段，PRD 19.2 条 61）
-- 目录树的多级递归展开（dsh 逐级请求各自的 catalogue；fr 一次投影一个会话，树按已持有会话渲染）
-- 侧边栏右栏的子会话聊天页签（dsh `sidebar.chat.conversation`，本片不含）
+- dsh `parentAvailable` 无宿主摘要时继续不推断离线父会话；一次性与 identity 未知读面保持。
 - Playwright e2e（W6）
 
 ## 完成条件
@@ -253,7 +252,39 @@ tags: [web, entry, rpc, subagent, projections, m5]
   当 跑锚点钉测
   那么 谱系类名族、只读 composer 类名、四个端点名与 zh 文案全在
 
-## 约束
+### Rule: activity-sidebar — 真实活动指标、递归目录与右栏 Conversation（用户批准扩展原排除面）
+
+场景: 指标来自真实投影并冻结正确活跃耗时（critical）
+  测试:
+    Package: fr
+    Filter: the_web_subagent_activity_derives_from_durable_projections
+  假设 子会话折叠出 settledMs=60000、active.since=100000、active.through=250000 与四类 token 100/23/7/2
+  当 渲染目录活动行
+  那么 non-running 和 running 都冻结已提交耗时 210000ms，token 总数为 132，completed 只由 lastTurnCompleted 决定
+
+场景: 聚合刷新不覆盖实时高水位（critical）
+  测试:
+    Package: fr
+    Filter: the_web_subagent_activity_derives_from_durable_projections
+  假设 控制流已经交付某 key 的 seq=4 实时投影
+  当 session/projections 返回聚合 asOfSeq 不同的旧 snapshot
+  那么 仅作 cached 补齐，不覆盖 seq=4，避免把多 key 最低水位误当逐 key 版本
+
+场景: 右栏 durable 地址与嵌套真实 parent（critical）
+  测试:
+    Package: fr
+    Filter: the_web_subagent_activity_derives_from_durable_projections
+  假设 parent=P、child=C 的 canonical subagentchat 资源地址
+  当 打开右栏发送或停止
+  那么 follow、subagents/prompt 与 interruptByParent 保持 P+C 实际 parent，不猜成根会话
+
+场景: 单一流不因 session list 刷新重复（critical）
+  测试:
+    Package: fr
+    Filter: the_web_subagent_activity_derives_from_durable_projections
+  假设 右栏子会话已有 retained follow
+  当 session/list 生成同 id 新 summary 或主视图选中此子会话
+  那么 只保持宿主 follow，snapshot 继承 assistant 帧，无第二 writer
 
 - MUST 零警告零错误：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` / `cargo doc` 四关全绿；web 门 `scripts/check-web.sh`（tsc + vitest + build）同判。
   <!-- lint-ack: coverage — the web gate is a build gate, not a behavior scenario -->

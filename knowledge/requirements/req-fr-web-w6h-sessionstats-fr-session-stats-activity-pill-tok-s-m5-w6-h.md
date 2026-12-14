@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6H
 title: "会话统计投影单元 sessionStats：fr-session-stats 插件 + Activity pill 的 tok/s 与时间弹层（M5 W6-h 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, projection, stats, m5]
 ---

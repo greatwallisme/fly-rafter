@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-SESSION-STREAM
 title: "Web session stream 面（M5 W2-c1 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, session, stream]
 ---

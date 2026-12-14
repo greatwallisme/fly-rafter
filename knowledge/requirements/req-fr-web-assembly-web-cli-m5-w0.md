@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-ASSEMBLY
 title: "Web 入口装配与 CLI（M5 W0 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, assembly]
 ---

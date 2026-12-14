@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-SUBAGENT
 title: "子代理系统"
-status: accepted
+status: proposed
 liveness: auto
 tags: [subagent, agents]
 ---

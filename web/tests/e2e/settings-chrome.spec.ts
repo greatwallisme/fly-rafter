@@ -23,7 +23,7 @@ const KNOWN_SECTIONS = [
   'Shell',
   '子代理',
   'Web 工具',
-  '外观',
+  '通用',
   '插件',
 ]
 
@@ -46,7 +46,7 @@ test('settings chrome: every declared section is a tab and drives its panel; Esc
     // Each tab selection flips the active marker and re-labels the panel: the
     // panel's aria-labelledby must track the chosen tab id. Pick three spread
     // sections (models / approval / appearance) to prove the swap is real.
-    for (const [label, id] of [['模型', 'models'], ['审批', 'approval'], ['外观', 'appearance']] as const) {
+    for (const [label, id] of [['模型', 'models'], ['审批', 'approval'], ['通用', 'appearance']] as const) {
       const tab = tablist.getByRole('tab', { name: label })
       await tab.click()
       await expect(tab).toHaveAttribute('aria-selected', 'true')

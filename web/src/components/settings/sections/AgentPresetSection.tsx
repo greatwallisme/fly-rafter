@@ -38,10 +38,12 @@ export interface AgentPresetSectionProps {
   /** The rpc face (absent renders the loading state forever — honest:
    * no client, no read). */
   readonly rpc: RpcCaller | undefined
+  /** Filters the coding presets (dsh ui-agent-preset/presentation). */
+  readonly codingView: boolean
 }
 
 /** Render the preset roster section. */
-export function AgentPresetSection({ rpc }: AgentPresetSectionProps): JSX.Element {
+export function AgentPresetSection({ rpc, codingView }: AgentPresetSectionProps): JSX.Element {
   const [state, setState] = useState<ViewState>({ status: 'loading' })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
@@ -115,7 +117,7 @@ export function AgentPresetSection({ rpc }: AgentPresetSectionProps): JSX.Elemen
                   ? <p className="settingsUnavailable" role="alert">{notice}</p>
                   : null}
                 <div className="invCards" style={{ display: 'grid', gap: '8px' }}>
-                  {state.presets.map((preset) => {
+                  {state.presets.filter(preset => codingView || !['ptc', 'minimal'].includes(preset.id)).map((preset) => {
                     const composition = state.compositions.find((row) => row.id === preset.id)
                     const rows = composition?.rows ?? []
                     const enabledRows = rows.filter((row) => row.enabled).length

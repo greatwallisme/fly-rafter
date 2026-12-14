@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-WORKSPACE
 title: "Web workspace 工作区注册表与文件面（M5 W4-a 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, workspace, storage]
 ---

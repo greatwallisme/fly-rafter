@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-API
 title: "Web RPC 适配层 exact routes（M5 W1-d 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, api]
 ---

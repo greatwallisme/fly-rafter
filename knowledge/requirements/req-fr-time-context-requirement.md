@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-TIME-CONTEXT
 title: "时间上下文"
-status: accepted
+status: proposed
 liveness: auto
 tags: [context, time, time-context, prompt]
 ---

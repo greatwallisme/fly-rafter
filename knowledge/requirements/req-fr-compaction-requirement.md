@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-COMPACTION
 title: "上下文管理与压缩"
-status: accepted
+status: proposed
 liveness: auto
 tags: [compaction, context]
 ---

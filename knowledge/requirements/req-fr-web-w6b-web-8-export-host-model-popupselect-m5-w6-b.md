@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6B
 title: "Web 斜杠命令面 + 引用菜单：/ 菜单 8 项 + @ 文件/会话引用 + /export host 命令 + /model popupSelect（M5 W6-b 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, frontend, commands, references, export, model]
 ---

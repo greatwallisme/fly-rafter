@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-ACP
 title: "ACP 服务器入口"
-status: accepted
+status: proposed
 liveness: auto
 tags: [acp, entry, protocol]
 ---

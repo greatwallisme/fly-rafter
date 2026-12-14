@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-CREDENTIALS
 title: "凭证服务与本地存储"
-status: accepted
+status: proposed
 liveness: auto
 tags: [credentials, config]
 ---

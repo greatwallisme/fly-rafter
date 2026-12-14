@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-AGENT-LOOP
 title: "Agent 主循环插件"
-status: accepted
+status: proposed
 liveness: auto
 tags: [agent-loop, core]
 ---

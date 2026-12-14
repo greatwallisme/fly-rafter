@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-LLM
 title: "模型接入层与三 provider"
-status: accepted
+status: proposed
 liveness: auto
 tags: [llm, provider]
 ---

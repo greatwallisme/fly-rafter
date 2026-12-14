@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6F
 title: "Web 下 turn 不驱动根修：agent-default-model 服务 + 入口迁移 + 会话 realm 路由补齐 + adapter 目录 + $events 源 + 活读快照（M5 W6-f 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, agent-loop, llm, defect, m5]
 ---

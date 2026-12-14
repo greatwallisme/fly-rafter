@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-TERMINAL
 title: "Web terminal/jobs 面：fr-shell browser band + terminal/job 适配器 + 终端页/任务菜单（M5 W4-c 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, terminal, jobs, stream]
 ---

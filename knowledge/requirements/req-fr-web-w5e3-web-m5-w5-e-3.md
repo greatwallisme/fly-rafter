@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W5E3
 title: "Web 四面组件：插件清单卡 + 交付物卡 + 反馈面 + 子代理徽标核实（M5 W5-e-3 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, frontend, components, deliverables, feedback, plugins]
 ---

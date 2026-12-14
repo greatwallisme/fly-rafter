@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-CREDENTIALS
 title: "Web credentials 面（M5 W3-b 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, credentials]
 ---

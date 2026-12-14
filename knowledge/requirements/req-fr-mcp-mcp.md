@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-MCP
 title: "MCP 客户端"
-status: accepted
+status: proposed
 liveness: auto
 tags: [mcp, tools]
 ---

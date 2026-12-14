@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-SCHEDULE
 title: "Web 定时任务面：fr-schedule 服务插件平移与 schedule 五法（M5 W4-b 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, schedule, storage]
 ---

@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-SESSION
 title: "Web session RPC 命名空间（M5 W2-b 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, session]
 ---

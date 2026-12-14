@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6E
 title: "Web runtime 旗标面 + URL 行 + 静态 dist 面真装配认领（M5 W6-e 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, runtime, static, m5]
 ---

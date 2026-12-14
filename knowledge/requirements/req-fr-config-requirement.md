@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-CONFIG
 title: "装配与配置系统"
-status: accepted
+status: proposed
 liveness: auto
 tags: [config, assembly]
 ---

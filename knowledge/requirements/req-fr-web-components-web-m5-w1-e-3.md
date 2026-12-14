@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-COMPONENTS
 title: "Web 核心面组件（M5 W1-e-3 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, frontend, components]
 ---

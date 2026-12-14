@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-AGENT-PRESETS
 title: "Web agentPresets 面（M5 W3-b 切片模型：registry 全量）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, agent-preset]
 ---

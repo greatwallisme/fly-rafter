@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB
 title: "Web 入口（M5：httpd 载体 + 静态面 + RPC/事件/前端）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry]
 ---

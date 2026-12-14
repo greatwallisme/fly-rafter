@@ -34,10 +34,12 @@ import {
 } from './NamespaceFormCard.tsx'
 import { ModelsSection, apiKeyRefOf, joinProviderDirectory, type ProviderRow } from './sections/ModelsSection.tsx'
 import { AppearanceSection } from './sections/AppearanceSection.tsx'
+import { GeneralConversationSection } from './sections/GeneralConversationSection.tsx'
 import { AgentPresetSection } from './sections/AgentPresetSection.tsx'
 import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
 import { isOwnerPage, SECTION_ORDER, SettingsOverlay, type SettingsSectionRow } from './SettingsRoot.tsx'
 import { ShortcutShell, type WebShortcuts } from '../shortcuts/ShortcutShell.tsx'
+import { useChatPreferences } from '../chat-preferences.ts'
 
 /** The page's presentation inputs. */
 export interface SettingsPageProps {
@@ -81,7 +83,7 @@ const SECTION_SPECS = [
   { id: 'shell', ns: 'shell', label: 'Shell', order: SECTION_ORDER.shell },
   { id: 'subagent', ns: 'subagent', label: '子代理', order: SECTION_ORDER.subagent },
   { id: 'web-tools', ns: 'tools-builtin', label: 'Web 工具', order: SECTION_ORDER.webTools },
-  { id: 'appearance', ns: undefined, label: '外观', order: SECTION_ORDER.appearance },
+  { id: 'appearance', ns: undefined, label: '通用', order: SECTION_ORDER.appearance },
   { id: 'shortcuts', ns: undefined, label: '快捷键', order: SECTION_ORDER.shortcuts },
   { id: 'plugins', ns: undefined, label: '插件', order: SECTION_ORDER.plugins },
 ] as const
@@ -89,6 +91,7 @@ const SECTION_SPECS = [
 /** The settings page. */
 export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
   const rpc = props.rpc
+  const preferences = useChatPreferences()
   const mirror = useMemo(() => {
     if (rpc === undefined) return undefined
     return new SettingsDescribeMirror(() => settingsDescribe(rpc))
@@ -144,7 +147,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
         continue
       }
       if (spec.id === 'appearance') {
-        rows.push({ id: spec.id, order: spec.order, label: spec.label, render: () => <AppearanceSection /> })
+        rows.push({ id: spec.id, order: spec.order, label: spec.label, render: () => <><AppearanceSection /><GeneralConversationSection /></> })
         continue
       }
       if (spec.id === 'shortcuts') {
@@ -163,7 +166,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
           label: spec.label,
           render: () => (rpc === undefined
             ? <p className="settingsUnavailable" role="status">没有可用的连接</p>
-            : <AgentPresetSection rpc={rpc} />),
+            : <AgentPresetSection rpc={rpc} codingView={preferences.codingView} />),
         })
         continue
       }

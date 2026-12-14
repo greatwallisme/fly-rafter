@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6A
 title: "Web 附件上传面：拖拽/粘贴/草稿轨道 + 两路上传 + imageLimits 投影（M5 W6-a 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, frontend, attachment, upload, projections]
 ---

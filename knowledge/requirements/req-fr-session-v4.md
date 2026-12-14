@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-SESSION
 title: "会话系统（v4）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [session, persistence]
 ---

@@ -5,6 +5,22 @@
  * 不与基础样式表既有类名冲突。（注：此形态与 dsh 不一致，列为下次对齐项。）
  */
 
+.settingsPreferenceRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.settingsPreferenceText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-right: 48px; }
+.settingsPreferenceTitle { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
+.settingsPreferenceDescription { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.settingsPreferenceSelector { min-width: 128px; height: 36px; padding: 0 12px; border: 0; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-primary); cursor: pointer; }
+.settingsCodingSwitch { position: relative; flex: none; width: 28px; height: 16px; padding: 0; border: 0; border-radius: 8px; background: var(--dsw-alias-border-l1); cursor: pointer; }
+.settingsCodingSwitch[aria-checked='true'] { background: var(--dsw-alias-label-primary); }
+.settingsCodingSwitchThumb { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--dsw-alias-bg-content); }
+.settingsCodingSwitch[aria-checked='true'] .settingsCodingSwitchThumb { transform: translateX(12px); }
+
 .settingsView {
   overflow-y: auto;
 }

@@ -25,6 +25,7 @@ import { formatExactTokens, formatMessageClock, formatRunDuration } from './time
 import { deriveTimeline, type TimelineNode, type TimelineRow, type UsageTotals } from './timeline.ts'
 import type { TimelineState } from '../state/app-store.ts'
 import { IconThinkOutlineRegular } from './icons.tsx'
+import { shouldFoldTurn, useChatPreferences } from './chat-preferences.ts'
 
 /** The per-message action seat (copy plus the feedback controls). */
 export interface MessageActions {
@@ -33,7 +34,6 @@ export interface MessageActions {
   readonly feedback?: (messageId: string) => JSX.Element | null
 }
 
-/** The chat flow column's presentation inputs. */
 export interface ChatFlowProps {
   readonly sessionId: string | undefined
   readonly timeline: TimelineState
@@ -129,10 +129,10 @@ function TurnProcessRow({ node, open, setOpen }: {
  * (the dsh `data-preview` gate, the settled `settledReasoningPreview` policy):
  * with an empty first line the row shows the title alone, never a dangling
  * separator dot. */
-function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
+function ReasoningRow({ text, previewEnabled }: { readonly text: string, readonly previewEnabled: boolean }): JSX.Element {
   const [open, setOpen] = useState(false)
   const summary = firstLineOf(text).replaceAll('**', '')
-  const preview = !open && summary !== ''
+  const preview = previewEnabled && !open && summary !== ''
   return (
     <div className="disclosureRoot reasoningRoot" data-expanded={open ? '' : undefined} data-preview={preview ? '' : undefined}>
       <div className="disclosureHeader">
@@ -356,7 +356,7 @@ function SystemPromptRow({ node }: { readonly node: Extract<TimelineNode, { kind
  * action row (when it is the closing answer and the seat is wired). The
  * reasoning of a closing answer is process content, so it hides when its turn is
  * folded (the answer text stays visible). */
-function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning, openFile, producedPaths }: {
+function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning, openFile, producedPaths, previewReasoning }: {
   readonly node: Extract<TimelineNode, { kind: 'assistant-step' }>
   readonly actions: MessageActions | undefined
   readonly loadImage: ChatFlowProps['loadImage']
@@ -364,6 +364,7 @@ function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning
   readonly hideReasoning: boolean
   readonly openFile: ChatFlowProps['onOpenFile']
   readonly producedPaths: readonly string[] | undefined
+  readonly previewReasoning: boolean
 }): JSX.Element {
   const reasoning = node.blocks.flatMap((block) => block.kind === 'reasoning' ? [block.text] : []).join('')
   const bodyBlocks = node.blocks.filter((block) => block.kind !== 'reasoning')
@@ -380,7 +381,7 @@ function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning
   const showReasoning = reasoning.trim() !== '' && !hideReasoning
   return (
     <div className="flowItem flowItemResponse" data-chat-group-part="response">
-      {showReasoning ? <ReasoningRow text={reasoning} /> : null}
+      {showReasoning ? <ReasoningRow text={reasoning} previewEnabled={previewReasoning} /> : null}
       <AssistantMarkdown blocks={bodyBlocks} streaming={node.streaming} loadImage={loadImage} fileMentions={fileMentions} pathImages={pathImages} />
       {showActions
         ? (
@@ -586,6 +587,7 @@ function renderNode(node: TimelineNode, ctx: {
   readonly branchUnavailable: boolean
   readonly processOpen: boolean
   readonly setProcessOpen: (open: boolean) => void
+  readonly previewReasoning: boolean
 }): JSX.Element {
   switch (node.kind) {
     case 'user': return <UserBubble text={node.text} time={node.time} variant="user" actions={ctx.actions} />
@@ -594,7 +596,7 @@ function renderNode(node: TimelineNode, ctx: {
     case 'turn-trigger': return <TurnTriggerRow node={node} />
     case 'system-prompt': return <SystemPromptRow node={node} />
     case 'assistant-step':
-      return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} openFile={ctx.openFile} producedPaths={ctx.producedPaths} />
+      return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} openFile={ctx.openFile} producedPaths={ctx.producedPaths} previewReasoning={ctx.previewReasoning} />
     case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} inspectCall={ctx.onInspectCall} history={ctx.history} hasMore={ctx.hasMore} />
     case 'command': return <CommandRow node={node} />
     case 'manual-compaction': return <CompactionRow node={node} />
@@ -674,6 +676,7 @@ function visibleInChat(node: TimelineNode): boolean {
 
 /** The chat flow column. */
 export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Element {
+  const preferences = useChatPreferences()
   const history = useMemo(() => todoHistoryOf(props.timeline.events), [props.timeline.events])
   const rows = deriveTimeline(props.timeline.events, props.timeline.assistant)
     .filter((row) => visibleInChat(row.node))
@@ -705,6 +708,17 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
     }
   }
   for (const key of lastAssistantByTurn.values()) closingAnswers.add(key)
+  const completed = new Map<number, number>()
+  for (const row of rows) {
+    if (row.turn !== undefined && (row.node.kind === 'turn-tail' || (row.node.kind === 'turn-process' && (row.node.stopped || row.node.failed)))) completed.set(row.turn, row.node.seq)
+  }
+  for (const turn of foldableTurns) {
+    const endSeq = completed.get(turn)
+    if (endSeq === undefined || !shouldFoldTurn(preferences, foldableTurns.has(turn), rows.some(row =>
+      row.turn !== undefined && row.turn > turn && (row.node.kind === 'user' || row.node.kind === 'steering' || row.node.kind === 'turn-trigger') && row.node.seq > endSeq))) {
+      foldableTurns.delete(turn)
+    }
+  }
 
   return (
     <div className="chatRoot">
@@ -734,6 +748,7 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
                     && !openTurns.has(row.turn) && closingAnswers.has(node.key),
                   branchUnavailable: rows.some((later) => later.node.seq > node.seq),
                   processOpen: row.turn !== undefined && openTurns.has(row.turn),
+                  previewReasoning: preferences.transcriptView !== 'compact',
                   setProcessOpen: (open) => { if (row.turn !== undefined) setProcessOpen(row.turn, open) },
                 })}
                 {node.kind === 'turn-tail' && props.turnFoot !== undefined

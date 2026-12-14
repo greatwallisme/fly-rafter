@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-SETTINGS
 title: "Web settings 面（M5 W3-a 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc, settings]
 ---

@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-HEADLESS
 title: "headless 入口"
-status: accepted
+status: proposed
 liveness: auto
 tags: [headless, entry, cli]
 ---

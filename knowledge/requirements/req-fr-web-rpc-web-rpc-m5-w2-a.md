@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-RPC
 title: "Web RPC 派发桥（M5 W2-a 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, rpc]
 ---

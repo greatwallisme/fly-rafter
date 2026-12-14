@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-FRONTEND
 title: "Web 前端工程（M5 W1-e-1 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, frontend, build]
 ---

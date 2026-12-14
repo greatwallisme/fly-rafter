@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-BUILTIN-TOOLS
 title: "内置工具集"
-status: accepted
+status: proposed
 liveness: auto
 tags: [builtin-tools, tools]
 ---

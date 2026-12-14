@@ -33,7 +33,7 @@ import { JobMenu } from './components/JobMenu.tsx'
 import { PluginsMainPanel } from './components/plugins/PluginsMainPanel.tsx'
 import { AutomationPanel } from './components/automation/AutomationPanel.tsx'
 import { DOCUMENT_KIND, PLAN_KIND, RightDock } from './components/rightdock/RightDock.tsx'
-import { clearSidebarLayout, readSidebarLayout } from './components/rightdock/persistence.ts'
+import { readSidebarLayout } from './components/rightdock/persistence.ts'
 import { PlanCards, submittedPlansOf, type SubmittedPlan } from './components/plan/PlanCards.tsx'
 import {
   useComposerBase,
@@ -89,7 +89,10 @@ import { updateSessionQueue, steerAll } from './api/queue.ts'
 import { usePendingSubmissions, replacePendingSubmission, type PendingSubmission } from './state/submissions.ts'
 import { QueueDock } from './components/queue/QueueDock.tsx'
 import { TodoPanel, type TodoItem } from './components/TodoPanel.tsx'
+import { subagentChatAddress } from './components/subagent-chat-address.ts'
+import { SubagentSidebarChat } from './components/SubagentSidebarChat.tsx'
 import { conversationT } from './components/conversation-locale.ts'
+import { useChatPreferences } from './components/chat-preferences.ts'
 import { useAttachmentIntake } from './components/attachment-intake.ts'
 import { createFileUploadApi } from './api/upload.ts'
 import { DropOverlay } from './components/AttachmentRail.tsx'
@@ -235,7 +238,10 @@ export function App(): JSX.Element {
   const { dockOpen, setDockOpen } = sidebarCollapse
   // The conversation header tab (Chat / Trajectory; only meaningful while the
   // conversation panel is the active face).
-  const [conversationTab, setConversationTab] = useState('chat')
+  const [conversationTabState, setConversationTabState] = useState('chat')
+  const codingPreferences = useChatPreferences()
+  const conversationTab = codingPreferences.codingView ? conversationTabState : 'chat'
+  const setConversationTab = setConversationTabState
   // A one-shot trajectory focus request from a tool card's inspect action (the
   // dsh `openView('trajectory', callId)`).
   const [trajectoryFocus, setTrajectoryFocus] = useState<string | null>(null)
@@ -246,6 +252,7 @@ export function App(): JSX.Element {
   // Sessions whose dock was opened, in open order: each keeps its RightDock
   // mounted (hidden) across session switches — the dsh off-screen retention.
   const [dockSessions, setDockSessions] = useState<readonly string[]>([])
+  const [activeDockSessionId, setActiveDockSessionId] = useState<string | undefined>(undefined)
   // Opening the dock enrolls the session in the off-screen retention list;
   // closing the dock removes it (its surface and terminals end with it).
   const openDock = (): void => {
@@ -257,12 +264,17 @@ export function App(): JSX.Element {
       return
     }
     setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
+    setActiveDockSessionId(selectedId)
+    setDockOpen(true)
+  }
+  const activateDockSession = (sessionId: string): void => {
+    setDockSessions(sessions => sessions.includes(sessionId) ? sessions : [...sessions, sessionId])
+    setActiveDockSessionId(sessionId)
     setDockOpen(true)
   }
   const closeDock = (): void => {
     setDockOpen(false)
-    setDockSessions((sessions) => sessions.filter((id) => id !== selectedId))
-    if (selectedId !== undefined) clearSidebarLayout(selectedId)
+    setActiveDockSessionId(undefined)
   }
   // A tab a caller asks the right dock to claim (the plan card / review opener);
   // the dock consumes it on mount.
@@ -272,7 +284,7 @@ export function App(): JSX.Element {
   const [temporaryPlan, setTemporaryPlan] = useState<{ title: string; markdown: string } | undefined>(undefined)
   // The settings panel's own shell state (open flag, active section) and the
   // invalidation face its describe mirror subscribes to (W6-d).
-  const settingsShell = useSettingsShell('web')
+  const settingsShell = useSettingsShell('appearance')
   // First-run surfaces (L1/L2): the versioned Preview Notice shows once until
   // acknowledged; the Get started dialog shows once when no model provider is
   // configured (fr keeps everything local, so it offers Add API Key → settings).
@@ -405,9 +417,10 @@ export function App(): JSX.Element {
     if (!connected) return
     const controller = new AbortController()
     const sessionId = selectedId
-    // A subagent child must be addressed through its durable parent (the dsh
-    // `sessionAddress()`); a plain address on a child is `session/agent-busy`.
+    // A subagent child with a retained dock streams from RightDock, its only
+    // long-lived owner; the selected view reads the same app-store timeline.
     const selectedRow = state.sessions.rows.find((row) => row.sessionId === sessionId)
+    if (selectedRow?.origin === 'subagent' && dockSessions.includes(sessionId)) return
     const address = selectedRow === undefined
       ? { kind: 'session' as const, sessionId }
       : sessionAddressOf(selectedRow)
@@ -421,7 +434,7 @@ export function App(): JSX.Element {
             const current = appStore.timeline(sessionId)
             appStore.setTimeline(sessionId, {
               ...current,
-              events: frame.records.map((record) => record.event),
+              events: frame.records.map(record => record.event),
               cursor: frame.cursor,
               hasMore: frame.hasMore,
             })
@@ -445,7 +458,7 @@ export function App(): JSX.Element {
       }
     })()
     return () => { controller.abort() }
-  }, [created, selectedId, connected, state.sessions.rows])
+  }, [created, selectedId, connected, dockSessions])
 
   // The control stream: opened per connection so projection replacement
   // frames keep flowing. The baseline seeds each session's projection store
@@ -498,6 +511,11 @@ export function App(): JSX.Element {
   // (or the composer send over no session) rides. Picking clears when a
   // session composes with it (newSession consumed the staged value).
   const [stagedPreset, setStagedPreset] = useState<string | undefined>(undefined)
+  const preferences = useChatPreferences()
+  useEffect(() => {
+    if (!preferences.codingView && ['ptc', 'minimal'].includes(stagedPreset ?? '')) setStagedPreset(undefined)
+  }, [preferences.codingView, stagedPreset])
+  const visiblePresetOptions = useMemo(() => presetOptions?.filter(preset => preferences.codingView || !['ptc', 'minimal'].includes(preset.id)), [presetOptions, preferences.codingView])
   const pickStagedPreset = useCallback((presetId: string) => {
     // The dsh seat-store applies the pick to the selected blank session
     // (agentPresets.select); with no session selected it stages the next
@@ -1377,7 +1395,7 @@ export function App(): JSX.Element {
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
-        onOpenSettings={() => { settingsShell.openPanel('general') }}
+        onOpenSettings={() => { settingsShell.openPanel('appearance') }}
         onOpenFeedback={() => { appStore.toast('反馈：请通过 composer 的 /feedback 对具体回复评分') }}
         rowActions={rowActions}
         rowMenu={(row, membership) => rowMenu(row, membership)}
@@ -1417,21 +1435,26 @@ export function App(): JSX.Element {
                     parentTitle={headerParentTitle}
                     subagent={selectedRow?.origin === 'subagent'}
                     agentPreset={sessionPreset}
-                    lineage={selectedId === undefined || selectedRow?.origin !== 'subagent'
+                    lineage={selectedId === undefined
                       ? undefined
                       : (
                           <SubagentLineage
                             sessionId={selectedId}
                             displayTitle={headerTitle}
-                            parentSessionId={selectedRow.parentSessionId}
+                            parentSessionId={selectedRow?.parentSessionId}
                             rows={state.sessions.rows}
+                            rpc={scheduleRpc}
                             onOpenChild={(childSessionId) => {
                               void selectSession(childSessionId)
                               setPanel('chat')
                             }}
+                            onActivate={(parentSessionId, childSessionId) => {
+                              activateDockSession(parentSessionId)
+                              setPendingDockTab({ kind: 'subagentchat', contentId: subagentChatAddress(parentSessionId, childSessionId), title: '聊天' })
+                            }}
                           />
                         )}
-                    views={CENTER_VIEWS}
+                    views={preferences.codingView ? CENTER_VIEWS : CENTER_VIEWS.filter(view => view.id === 'chat')}
                     view={conversationTab}
                     onView={setConversationTab}
                     modeLabel={headerMode}
@@ -1478,7 +1501,7 @@ export function App(): JSX.Element {
                         ? (
                             <div className="composerStack composerHero">
                               <HeroShell />
-                              <HeroWorkspaceRow cwd={selectedRow?.cwd} modeLabel={headerMode} presetOptions={presetOptions} stagedPreset={stagedPreset} onPickPreset={pickStagedPreset} />
+                              <HeroWorkspaceRow cwd={selectedRow?.cwd} modeLabel={headerMode} presetOptions={visiblePresetOptions} stagedPreset={stagedPreset} onPickPreset={pickStagedPreset} />
                             </div>
                           )
                         : null}
@@ -1493,7 +1516,7 @@ export function App(): JSX.Element {
                                 actions={messageActions}
                                 loadImage={imageResolver.loadImage}
                                 turnFoot={turnFoot}
-                                onInspectCall={onInspectCall}
+                                onInspectCall={preferences.codingView ? onInspectCall : undefined}
                                 onOpenFile={openFile}
                                 turnProducedPaths={turnProducedPaths}
                               />
@@ -1629,7 +1652,7 @@ export function App(): JSX.Element {
          * only the selected view renders live. */}
         {panel === 'chat'
           ? dockSessions.map((dockSessionId) => {
-              const active = dockSessionId === selectedId
+              const active = dockSessionId === activeDockSessionId
               const row = state.sessions.rows.find((candidate) => candidate.sessionId === dockSessionId)
               return (
                 <div
@@ -1639,22 +1662,29 @@ export function App(): JSX.Element {
                   hidden={active ? undefined : true}
                   style={active ? undefined : { display: 'none' }}
                 >
-                  {active || dockOpen
-                    ? (
-                        <RightDock
+                  {clientRef.current === undefined
+                    ? null
+                    : row?.origin === 'subagent'
+                      ? <div hidden={active ? undefined : true} style={active ? undefined : { display: 'none' }}><SubagentSidebarChat client={clientRef.current} rpc={scheduleRpc} row={row} parentSessionId={row.parentSessionId ?? ''} /></div>
+                      : <RightDock
+                          client={clientRef.current}
                           rpc={scheduleRpc}
+                          subagentRows={state.sessions.rows}
                           streams={terminalStreams}
                           sessionId={dockSessionId}
-                          cwd={active ? selectedRow?.cwd : row?.cwd}
+                          cwd={row?.cwd}
                           applicationOrigin={window.location.origin}
                           plans={active ? submittedPlans : undefined}
                           temporaryPlan={active ? temporaryPlan : undefined}
                           openTab={active ? pendingDockTab : undefined}
                           onOpenTabConsumed={() => { setPendingDockTab(undefined) }}
+                          onActivate={(ownerSessionId) => {
+                            setDockSessions(sessions => sessions.includes(ownerSessionId) ? sessions : [...sessions, ownerSessionId])
+                            setActiveDockSessionId(ownerSessionId)
+                            setDockOpen(true)
+                          }}
                           onClose={closeDock}
-                        />
-                      )
-                    : null}
+                        />}
                 </div>
               )
             })

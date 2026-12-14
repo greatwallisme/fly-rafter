@@ -24,10 +24,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import { createPortal } from 'react-dom'
-import { catalogueOf, joinActivity, rowLabel, type SubagentCatalogEntry, type SubagentRow } from '../api/subagents.ts'
+import { catalogueOf, joinActivity, type SubagentRow } from '../api/subagents.ts'
+import { refreshSessionProjections } from '../api/projection-refresh.ts'
+import { SubagentTree } from '../state/subagent-tree.tsx'
+import type { RpcCaller } from '../transport/rpc.ts'
 import { useProjection } from '../state/hooks.ts'
-import { projectionStores } from '../state/projections.ts'
-import { displayTitleOf } from './presentation.ts'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 
 /** One catalogue snapshot per session, as the manager sees it. */
@@ -48,6 +49,9 @@ export interface SubagentLineageProps {
   readonly rows: readonly SessionSummaryRow[]
   /** Navigate to a child (the dsh `openChild`). */
   readonly onOpenChild: (childSessionId: string) => void
+  readonly rpc: RpcCaller
+
+  readonly onActivate: (parentSessionId: string, childSessionId: string) => void
 }
 
 /** The dsh `SubagentSwitcherIcon` (two chevrons facing each other). */
@@ -69,14 +73,7 @@ function ChevronDown(): JSX.Element {
   )
 }
 
-/** The dsh `IconChevronRightOutlineRegular`. */
-function ChevronRight(): JSX.Element {
-  return (
-    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="m4.5 3 3 3-3 3" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
+
 
 /** The state dot (the sample's `.stateDot` + `dotRunning`/`dotIdle`). */
 function ActivityDot(props: { readonly running: boolean }): JSX.Element {
@@ -127,13 +124,13 @@ export function SubagentLineage(props: SubagentLineageProps): JSX.Element | null
   const rows = rootCatalogue.entries
   const runningCount = rows.filter((row) => row.activity === 'running').length
 
-  // Each expanded row's own catalogue: one subscription per listed child, so a
-  // child that gains grandchildren updates its disclosure state too.
-  const childCatalogueOf = useCallback(
-    (sessionId: string): readonly SubagentCatalogEntry[] | undefined =>
-      catalogueOf(projectionStores.store(sessionId).get('subagentCatalog')),
-    [],
-  )
+  const requestRefresh = useCallback((sessionId: string): void => {
+    void refreshSessionProjections(props.rpc, sessionId).catch(() => {})
+  }, [props.rpc])
+  useEffect(() => {
+    if (rootRaw === undefined) requestRefresh(rootSessionId)
+  }, [rootRaw, rootSessionId, requestRefresh])
+
 
   useEffect(() => {
     if (!open) return
@@ -172,10 +169,6 @@ export function SubagentLineage(props: SubagentLineageProps): JSX.Element | null
   // (the dsh `visible` rule: an empty loading catalogue is not evidence).
   if (!isChild && rows.length === 0) return null
 
-  const titleOf = (sessionId: string): string => {
-    const row = props.rows.find((candidate) => candidate.sessionId === sessionId)
-    return displayTitleOf(undefined, row?.cwd, sessionId)
-  }
 
   const toggle = (): void => {
     const trigger = triggerRef.current
@@ -203,67 +196,9 @@ export function SubagentLineage(props: SubagentLineageProps): JSX.Element | null
           role="tree"
           aria-label="子智能体会话"
         >
-          <div className="saMenuBody">
-            {rows.length === 0
-              ? <div className="saNotice">正在加载子智能体…</div>
-              : rows.map((entry) => {
-                const current = entry.id === props.sessionId
-                const child = childCatalogueOf(entry.id)
-                const knownLeaf = entry.mode === 'external'
-                  || (child !== undefined && child.length === 0)
-                const secondary = [
-                  titleOf(entry.id),
-                  entry.mode === 'external'
-                    ? '外部任务'
-                    : entry.mode === 'unknown'
-                      ? '模式未知'
-                      : entry.mode === 'one-shot'
-                        ? '一次性'
-                        : '可继续',
-                  entry.activity === 'running' ? '正在运行' : '当前未运行',
-                ].filter((part) => part !== '').join(' · ')
-                return (
-                  <div key={entry.id} className="saNode">
-                    <div
-                      role="treeitem"
-                      tabIndex={entry.mode === 'external' ? -1 : 0}
-                      aria-disabled={entry.mode === 'external' || undefined}
-                      aria-level={1}
-                      aria-current={current || undefined}
-                      aria-expanded={knownLeaf ? undefined : false}
-                      className="saRow"
-                      onClick={() => {
-                        if (entry.mode === 'external') return
-                        props.onOpenChild(entry.id)
-                        setOpen(false)
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return
-                        event.preventDefault()
-                        if (entry.mode === 'external') return
-                        props.onOpenChild(entry.id)
-                        setOpen(false)
-                      }}
-                    >
-                      {knownLeaf
-                        ? <span className="saDisclosureSpace" />
-                        : <span className="saDisclosure"><ChevronRight /></span>}
-                      <div className="saClickarea">
-                        <span className="saRowActivitySlot">
-                          <ActivityDot running={entry.activity === 'running'} />
-                        </span>
-                        <span className="saContent">
-                          <span className={current ? 'saLabel saCurrentLabel' : 'saLabel'}>
-                            {rowLabel(entry)}
-                          </span>
-                          <span className="saSummary">{secondary}</span>
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
-          </div>
+          <SubagentTree rootSessionId={rootSessionId} currentSessionId={props.sessionId}
+                                        rows={props.rows} rpc={props.rpc} onOpenChild={id => { props.onOpenChild(id); setOpen(false) }}
+            onOpenAside={id => { props.onActivate(props.sessionId, id); setOpen(false) }} />
         </div>,
         document.body,
       )

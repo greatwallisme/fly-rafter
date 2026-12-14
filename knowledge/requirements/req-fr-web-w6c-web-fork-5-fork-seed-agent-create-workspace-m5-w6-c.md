@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6C
 title: "Web 会话 fork 面 + 会话行菜单 5 项：fork-seed 端口 + agent#create 编排 + workspace 挂靠 + 行菜单/分支钮（M5 W6-c 切片模型）"
-status: accepted
+status: proposed
 liveness: auto
 tags: [web, entry, session, fork, menu, m5]
 ---
