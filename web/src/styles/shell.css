@@ -576,6 +576,9 @@
 }
 
 .rdRootFullscreen {
+  /* The narrow parent track can be zero: fullscreen is viewport-relative,
+     not a percentage of that track. The root already anchors all four edges. */
+  position: fixed;
   width: 100vw;
   z-index: 40;
 }

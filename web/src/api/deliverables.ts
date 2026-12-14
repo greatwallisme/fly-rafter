@@ -53,9 +53,70 @@ export interface ChangesSummary {
   readonly deleted: number
 }
 
+/** One hunk of a text comparison, served by `/api/changes.diff`. */
+export interface DiffHunk {
+  readonly oldStart: number
+  readonly oldLines: number
+  readonly newStart: number
+  readonly newLines: number
+  readonly lines: readonly string[]
+}
+
+/** A comparison, or a reason no textual comparison can be drawn. */
+export type ChangesDiff =
+  | { readonly kind: 'binary'; readonly path: string; readonly display: string }
+  | { readonly kind: 'oversized'; readonly path: string; readonly display: string }
+  | { readonly kind: 'text'; readonly path: string; readonly display: string; readonly before: boolean; readonly after: boolean; readonly coarse: boolean; readonly hunks: readonly DiffHunk[] }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function safeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Strictly validate a Host comparison; malformed and unsafe rows never render. */
+export function decodeChangesDiff(value: unknown): ChangesDiff | undefined {
+  if (!isRecord(value) || typeof value.path !== 'string' || value.path === '' || typeof value.display !== 'string' || value.display === '') return undefined
+  const base = { path: value.path, display: value.display }
+  if (value.kind === 'binary' || value.kind === 'oversized') return { kind: value.kind, ...base }
+  if (value.kind !== 'text' || typeof value.before !== 'boolean' || typeof value.after !== 'boolean' || typeof value.coarse !== 'boolean' || !Array.isArray(value.hunks)) return undefined
+  const hunks: DiffHunk[] = []
+  for (const entry of value.hunks) {
+    if (!isRecord(entry) || !safeInteger(entry.oldStart) || !safeInteger(entry.oldLines) || !safeInteger(entry.newStart) || !safeInteger(entry.newLines)
+      || !Array.isArray(entry.lines) || !entry.lines.every(line => typeof line === 'string' && /^[+ -]/.test(line))) return undefined
+    const oldCount = entry.lines.filter(line => !line.startsWith('-')).length
+    const newCount = entry.lines.filter(line => !line.startsWith('+')).length
+    if (oldCount !== entry.oldLines || newCount !== entry.newLines) return undefined
+    hunks.push({ oldStart: entry.oldStart, oldLines: entry.oldLines, newStart: entry.newStart, newLines: entry.newLines, lines: entry.lines })
+  }
+  return { kind: 'text', ...base, before: value.before, after: value.after, coarse: value.coarse, hunks }
+}
+
+/** The comparison URL for a file's original index in the summary. */
+export function changesDiffUrl(sessionId: string, seq: number, index: number): string {
+  const query = new URLSearchParams({ sessionId, seq: String(seq), index: String(index) })
+  return `/api/changes.diff?${query.toString()}`
+}
+
+/** Read the comparison with explicit missing and error semantics. */
+export async function fetchChangesDiff(
+  sessionId: string,
+  seq: number,
+  index: number,
+  fetchImpl: (input: string, init?: { credentials?: 'include' }) => Promise<Response> = fetch,
+): Promise<ChangesDiff | 'missing'> {
+  const response = await fetchImpl(changesDiffUrl(sessionId, seq, index), { credentials: 'include' })
+  if (response.status === 404) return 'missing'
+  if (!response.ok) throw new Error(`changes.diff ${String(response.status)}`)
+  const diff = decodeChangesDiff(await response.json())
+  if (diff === undefined) throw new Error('changes.diff: malformed body')
+  return diff
+}
+
 /** One delivered row carrying its announcing event's sequence (the dsh
- * `PresentedPath`: the coordinates the open route needs). */
-export interface PresentedRow extends PresentedFile {
+ * `PresentedPath`: the coordinates the open route needs). */export interface PresentedRow extends PresentedFile {
   readonly seq: number
   /** The original index inside the event's `files` array. */
   readonly index: number

@@ -33,6 +33,10 @@ import { BrowserBody } from './browser-body.tsx'
 import { dockZh, pageTitles } from './dock-labels.ts'
 import { SubagentSidebarChat } from '../SubagentSidebarChat.tsx'
 import { parseSubagentChatAddress } from '../subagent-chat-address.ts'
+import { resolveWorkspacePath } from '../ui-primitives/dsh-deps.ts'
+import { ReviewTab } from '../deliverables/ReviewTab.tsx'
+import { CHANGES_REVIEW_KIND } from '../deliverables/review-definition.ts'
+import { forgetReviewView, reviewViewStore } from '../deliverables/review-state.ts'
 import { readSidebarLayout, writeSidebarLayout } from './persistence.ts'
 
 /** The kind strings the dock dispatches on (opaque to the kit). */
@@ -98,7 +102,7 @@ export interface RightDockProps {
   /** A review-only plan document whose tab is `plan:review`. */
   readonly temporaryPlan?: PlanPreviewDocument | undefined
   /** A tab a caller asks the dock to claim on mount (the plan card opener). */
-  readonly openTab?: { readonly kind: string; readonly contentId: string; readonly title: string } | undefined
+  readonly openTab?: { readonly kind: string; readonly contentId: string; readonly title: string; readonly initialIndex?: number } | undefined
   /** Notified once the requested tab has been claimed. */
   readonly onOpenTabConsumed?: () => void
 }
@@ -152,6 +156,10 @@ export function RightDock(props: RightDockProps): JSX.Element {
     if (!seenTabIds.current.has(tabId)) {
       seenTabIds.current.add(tabId)
       tabLifetimes.current.set(tabId, new TabLifetime())
+      if (state.tabs[tabId]?.kind === CHANGES_REVIEW_KIND) {
+        const signal = tabLifetimes.current.get(tabId)?.signal
+        signal?.addEventListener('abort', () => { forgetReviewView(`${sessionId ?? ''}:${tabId}`) }, { once: true })
+      }
     }
   }
   const tabLifetime = (tabId: TabId): TabLifetime => {
@@ -210,9 +218,15 @@ export function RightDock(props: RightDockProps): JSX.Element {
   // The opener: claim a caller-requested tab once on mount, then report it.
   useEffect(() => {
     if (openTab === undefined) return
-    dock.openContent({ kind: openTab.kind, contentId: openTab.contentId, title: openTab.title })
+    const rawIndex = openTab.initialIndex ?? Number(new URLSearchParams(openTab.contentId.split('?')[1] ?? '').get('index') ?? 0)
+    const index = Number.isSafeInteger(rawIndex) && rawIndex >= 0 ? rawIndex : 0
+    const contentId = openTab.contentId.split('?')[0] ?? openTab.contentId
+    const tabId = dock.openContent({ ...openTab, contentId })
+    if (openTab.kind === CHANGES_REVIEW_KIND) {
+      reviewViewStore(`${sessionId ?? ''}:${tabId}`, index).update({ index })
+    }
     onOpenTabConsumed?.()
-  }, [dock, openTab, onOpenTabConsumed])
+  }, [dock, openTab, onOpenTabConsumed, sessionId])
   const renderTab = (tab: TabRecord): ReactNode => {
     switch (tab.kind) {
       case GUIDE_KIND:
@@ -251,6 +265,9 @@ export function RightDock(props: RightDockProps): JSX.Element {
         return child === undefined ? <div className="rdStatusNote">正在读取子智能体会话…</div>
           : <SubagentSidebarChat client={props.client} rpc={rpc} row={child} parentSessionId={address?.parentSessionId ?? sessionId ?? ''} />
       }
+      case CHANGES_REVIEW_KIND:
+        return <ReviewTab contentId={tab.contentId} initialIndex={0} reviewKey={`${sessionId ?? ''}:${tab.id}`}
+          onOpenFile={path => { openPage(DOCUMENT_KIND, `file:${resolveWorkspacePath(cwd, path)}`, baseName(path)) }} />
       case BROWSER_KIND:
         return <BrowserBody applicationOrigin={applicationOrigin} />
       default:

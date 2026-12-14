@@ -14,7 +14,8 @@ tags: [web, entry, frontend, components, deliverables, feedback, plugins, m5]
 - **engine 不动**：`put(..., if_version: Option<&str>)` 的 `None` 折叠与 dsh `request.ifVersion !== (existing?.version ?? null)` 同构——显式 `null` 与缺失在此语义下等价（`existing?.version ?? null` 在无项时就是 `null`）。plugin_shell 的 `optional_str` 折 null 为 `None` 因此正确，无需改。
 - **插件清单卡不提供安装入口**：`pluginManager.installBundle`/`removeBundle` 按 PRD 19.2 条 26/31 结构性拒绝（无 npm 载体、无 registry、无 HMR），卡片只读 `pluginInventory.list` 的快照。「启用/停用」文案对 enabled 行显示为装配事实；重启生效这一收敛已在 PRD 19.2 条 48 登记，卡片文案「重启生效」如实说明。
 - **交付物卡挂 `turn/end` 之后**（dsh `conversation.chat.turnTail` 对位）：ChatFlow 增 `turnTail` 座位，在 `turn/end` 事件后渲染该 turn 的交付物；presented 与 changed-files 两源在 `turnDeliverablesOf` 里按 turn 分组，presented 按 path 去重保首见序（dsh `presentedForClosing` 语义）。
-- **打开按钮如实失败**（2026-11-26 用户裁决）：fr 无桌面打开器，`/api/present.open` 结构性返回 `409 Host desktop unavailable.`（PRD 19.2 条 59(7)）。卡片保留样本的「打开」按钮，点击后把后端的拒绝文本经 toast 如实呈现；不伪造成功，也不实现无载体的「侧边栏预览」文案。
+- **K7 真实装配链**：durable 公告与 recorder map 存在，但 `fr-web-api` 缺 `workspaceChanges` 静态 inject 会在到达 recorder 之前被内核拒绝。消费者补该边；不能用 condvar 轮询或前端等待掩盖装配缺口。既有 W5-e-3 排除时右栏载体尚未实现，Phase 5 交付后排除条件消失。完整移植 dsh `ChangedFiles` / `FileDiff` / `ReviewTab`，挂 turn 的真实 summary/diff；禁止仅静态卡片或伪造 diff。
+- **打开按钮如实失败**（2026-11-26 用户裁决）：fr 无桌面打开器，`/api/present.open` 结构性返回 `409 Host desktop unavailable.`（PRD 19.2 条 59(7)）。卡片保留样本的「打开」按钮，点击后把后端的拒绝文本经 toast 如实呈现；不伪造成功。改动文件的「侧边栏预览」由 K7 真实 `changes-review` 实现。
 - **反馈分类 chip 用 dsh 7 类真实 durable id**（2026-11-26 用户裁决）：样本 `app.js` 的 6 个示意标签（回答不准确/遗漏上下文/工具使用不当/过度冗长/风格不符/其它）无法映射到 7 个 durable id（`task-result`/`instruction-following`/`product-interaction`/`service-stability`/`resource-cost`/`security-privacy-permission`/`other`）。wire 词表胜出，zh 标签用 dsh 字典原文；几何沿用样本 `fbDialog`/`fbCategories`/`fbChip`。
 - **反馈 controller 按 dsh `controller.ts` 转写**：single-seed（一次 `list` 播种所有控件）、`operationTail` 串行（排队操作总看到已提交版本）、`version-conflict` 用 `error.current` 对账（不重取全量）、dispose 双闸（进行中的播种读与 mutation 各自复查）、畸形失败信封兜底 `'carrier'`（不 dereference undefined）。
 - **14 份样本样式表保持逐字节一致**：`.fbFailure` 这类样本没有的规则落独立表 `web/src/styles/feedback.css`（与 `subagent.css` 同判例），不内联改动 17 份逐字节钉测表；`main.tsx` 的导入序把它排在已转写表之后。
@@ -26,6 +27,8 @@ tags: [web, entry, frontend, components, deliverables, feedback, plugins, m5]
 - crates/fr-web-api/src/descriptors.rs
 - crates/fr-web-api/src/roster/feedback.rs
 - crates/fr-web-api/src/roster/tests.rs
+- crates/fr-web-api/src/plugin_shell.rs
+- crates/fr-web-api/src/routes.rs
 - crates/fr-feedback/src/engine.rs
 - crates/fr/tests/web_components_contract.rs
 - web/src/**
@@ -37,18 +40,15 @@ tags: [web, entry, frontend, components, deliverables, feedback, plugins, m5]
 
 ### Forbidden
 - 不引入 jsdom 或任何 DOM 测试依赖（W1-e-1 判据，web 门保持 node-only）
-- 不修改 17 份样本转写样式表的字节（`web/tests/sample-source.test.ts` 钉死）
+- 使用 dsh 源 `ChangedFiles` / `FileDiff` / `ReviewTab` 的 CSS 与交互，不恢复已删除的静态样本锁。
 - 不为 `pluginManager` 提供安装/移除入口（无 npm 载体，PRD 19.2 条 26/31）
-- 不实现 `/api/changes.diff` 查看器与右栏 review tab（无右栏载体）
+- 不实现 K7 之外的 provider 编辑入口（C4 待下一批）
 - 不伪造 `fiberPhase`、display meta、`parentAvailable` 或任何缺失能力的值
 - 不改 engine 的版本比较语义（`None` 折叠与 dsh 同构）
 
 ## 排除范围
 
-- `/api/changes.diff` 的差异查看器与右栏 review tab（无右栏载体）
-- 交付物卡的「侧边栏预览」主操作（同上）
-- 反馈的 session-level 弹窗入口（`/feedback` 命令面，W6 前置片）
-- Playwright e2e（W6）
+- 本批 K7 之外的 provider 编辑（C4）
 
 ## 完成条件
 
@@ -176,12 +176,64 @@ tags: [web, entry, frontend, components, deliverables, feedback, plugins, m5]
   当 跑已有锚点钉测
   那么 会话头与只读 composer 两处 `.subagentBadge` 齐备（本片不新增第三处）
 
+### Rule: changes-review — K7 改动卡与右栏审阅
+
+场景: 卡片按原索引打开真实比较（critical）
+  标签: critical
+  测试:
+    Package: fr
+    Filter: the_web_components_contract_pins_the_changes_review_face
+  假设 summary 列出多个改动文件且 diff 路由可用
+  当 用户点击标题或某个文件行
+  那么 打开 `changes-review` 右栏 tab，保留文件原索引并读取 `/api/changes.diff`
+
+场景: 行号、配对、截断与语法高亮锚齐备
+  测试:
+    Package: fr
+    Filter: the_web_components_contract_pins_the_changes_review_face
+  假设 diff 有删除、添加和上下文 hunk
+  当 渲染 unified 或 split
+  那么 复用真实 hunk 行号，按删除后随添加配对，语法高亮不虚造；超过 5000 行明确提示
+
+场景: 文件选择、换行、布局与原文件预览
+  测试:
+    Package: fr
+    Filter: the_web_components_contract_pins_the_changes_review_face
+  假设 一个 review tab 已载入多文件
+  当 切换文件、split/wrap 或打开整个文件
+  那么 请求新文件对应 diff，工具状态翻转；原文件走 `document` tab
+
+场景: 不可用、读取失败与重试臂
+  测试:
+    Package: fr
+    Filter: the_web_components_contract_pins_the_changes_review_face
+  假设 summary/diff 404、失败，或二进制/过大文件
+  当 渲染对应状态
+  那么 诚实显示不可用或对应原因；错误可重试，不把错答画成空 diff
+
+场景: 悬停按需预览与单侧文本比较
+  测试:
+    Package: fr
+    Filter: the_web_components_contract_pins_the_changes_review_face
+  假设 改动卡行尚未悬停
+  当 用户悬停标题或行，或查看纯新增/纯删除文件
+  那么 悬停时才请求 diff；纯单侧用单栏，不绘制虚假的另一半
+
+场景: changes 路由的消费者存在且激活期已注册（critical）
+  标签: critical
+  测试:
+    Package: fr-web-api
+    Filter: exact_route_changes_service_is_injected
+  假设 `/api/changes.summary` 与 `/api/changes.diff` 属于 `webApi` exact 路由
+  当 `fr-changes` 已提供并 grant workspaceChanges
+  那么 `fr-web-api` descriptor 静态 inject `workspaceChanges`，跨插件 require 不被 undeclared_dependency 拒绝
+
 ## 约束
 
 - MUST 零警告零错误：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` / `cargo doc` 四关全绿；web 门 `scripts/check-web.sh`（tsc + vitest + build）同判。
   <!-- lint-ack: coverage — the web gate is a build gate, not a behavior scenario -->
 - MUST dsh 文案逐字：反馈六码描述（`this session is no longer persisted` / `this message is not a persisted assistant message` / `feedback changed elsewhere` / `a note must contain a non-whitespace character` / `the note is too long`）与 7 类 zh 标签。
-- MUST 不修改 17 份样本转写样式表的字节（逐字节钉测）。
+- MUST 使用 dsh 源 `ChangedFiles` / `FileDiff` / `ReviewTab` 的 CSS 与交互，不恢复已删除的静态样本锁。
 - MUST 不在插件清单卡提供安装/移除入口（无 npm 载体）。
 
 ## 问题

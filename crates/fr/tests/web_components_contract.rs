@@ -1354,17 +1354,7 @@ fn the_web_components_contract_pins_the_deliverables_cards() {
         "presentedFileName",
         "presentedFileDesc",
         "presentedCardActions",
-        "changedFilesCard",
-        "changedFilesHeader",
-        "changedFilesTile",
-        "changedFilesTitles",
-        "changedFilesTitle",
-        "changedFilesStat",
-        "changedFilesList",
-        "changedFileRow",
-        "changedFilePath",
-        "changedFileCounts",
-        "changedFilesToggle",
+        "ChangedFiles",
     ] {
         assert!(
             card.contains(anchor),
@@ -1378,6 +1368,67 @@ fn the_web_components_contract_pins_the_deliverables_cards() {
         flow.contains("turnTail") && flow.contains("turn/end"),
         "the chat flow renders the turn tail after a turn/end"
     );
+}
+
+/// K7 mounts the delivered dsh comparison components with real routes and an open-file dock action.
+#[test]
+fn the_web_components_contract_pins_the_changes_review_face() {
+    let api = read_web("src/api/deliverables.ts");
+    for anchor in [
+        "changesDiffUrl",
+        "fetchChangesDiff",
+        "decodeChangesDiff",
+        "/api/changes.diff",
+        "DiffHunk",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "changes comparison api carries {anchor}"
+        );
+    }
+    let diff = read_web("src/components/deliverables/FileDiff.tsx");
+    for anchor in [
+        "hunkRows",
+        "splitRows",
+        "renderedHunks",
+        "MAX_RENDERED_LINES = 5000",
+        "useCodeHighlighter",
+        "data-review-view",
+        "data-diff-note",
+    ] {
+        assert!(
+            diff.contains(anchor),
+            "comparison renderer carries {anchor}"
+        );
+    }
+    let card = read_web("src/components/deliverables/ChangedFiles.tsx");
+    for anchor in [
+        "HoverCard",
+        "ChangedFilePreview",
+        "openReview(index)",
+        "openReview(0)",
+        "useChangesDiff",
+    ] {
+        assert!(card.contains(anchor), "changed-file card carries {anchor}");
+    }
+    let review = read_web("src/components/deliverables/ReviewTab.tsx");
+    for anchor in [
+        "parseChangesReviewAddress",
+        "loadChangesSummary",
+        "data-review-tool=\"split\"",
+        "data-review-tool=\"wrap\"",
+        "data-review-tool=\"open-file\"",
+        "retry={diff.retry}",
+    ] {
+        assert!(review.contains(anchor), "review tab carries {anchor}");
+    }
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("changesReviewTab") && app.contains("openReview"),
+        "the turn card opens a review through App"
+    );
+    let dock = read_web("src/components/rightdock/RightDock.tsx");
+    assert!(dock.contains("case CHANGES_REVIEW_KIND") && dock.contains("DOCUMENT_KIND"));
 }
 
 /// The message-feedback controls and dialog carry the sample's

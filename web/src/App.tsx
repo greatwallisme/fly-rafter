@@ -34,6 +34,7 @@ import { PluginsMainPanel } from './components/plugins/PluginsMainPanel.tsx'
 import { AutomationPanel } from './components/automation/AutomationPanel.tsx'
 import { DOCUMENT_KIND, PLAN_KIND, RightDock } from './components/rightdock/RightDock.tsx'
 import { readSidebarLayout } from './components/rightdock/persistence.ts'
+import { changesReviewTab } from './components/deliverables/review-definition.ts'
 import { PlanCards, submittedPlansOf, type SubmittedPlan } from './components/plan/PlanCards.tsx'
 import {
   useComposerBase,
@@ -278,7 +279,7 @@ export function App(): JSX.Element {
   }
   // A tab a caller asks the right dock to claim (the plan card / review opener);
   // the dock consumes it on mount.
-  const [pendingDockTab, setPendingDockTab] = useState<{ kind: string; contentId: string; title: string } | undefined>(undefined)
+  const [pendingDockTab, setPendingDockTab] = useState<{ kind: string; contentId: string; title: string; initialIndex?: number } | undefined>(undefined)
   // A review-only plan document (a plan-review request without a logged call);
   // the dock's `plan:review` tab renders it.
   const [temporaryPlan, setTemporaryPlan] = useState<{ title: string; markdown: string } | undefined>(undefined)
@@ -1123,10 +1124,7 @@ export function App(): JSX.Element {
   // Open one produced file in the right dock (the dsh `chatFileMentions` opener:
   // a `file:<path>` document tab).
   const openFile = useCallback((path: string) => {
-    if (selectedId !== undefined) {
-      setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
-    }
-    setDockOpen(true)
+    if (selectedId !== undefined) activateDockSession(selectedId)
     setPendingDockTab({ kind: DOCUMENT_KIND, contentId: `file:${path}`, title: path.split('/').at(-1) ?? path })
   }, [selectedId])
   // The turn-footer plan seat (K4): submitted `exit_plan_mode` plans grouped by
@@ -1168,11 +1166,13 @@ export function App(): JSX.Element {
     return groups
   }, [submittedPlans])
   const openPlan = useCallback((callId: string) => {
-    if (selectedId !== undefined) {
-      setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
-    }
-    setDockOpen(true)
+    if (selectedId !== undefined) activateDockSession(selectedId)
     setPendingDockTab({ kind: PLAN_KIND, contentId: `plan:${callId}`, title: '计划' })
+  }, [selectedId])
+  const openReview = useCallback((changesSeq: number, turn: number, index: number) => {
+    if (selectedId === undefined) return
+    activateDockSession(selectedId)
+    setPendingDockTab(changesReviewTab(selectedId, changesSeq, turn, index))
   }, [selectedId])
   const turnFoot = useCallback((turn: number): JSX.Element | null => {
     if (selectedId === undefined) return null
@@ -1182,10 +1182,10 @@ export function App(): JSX.Element {
     return (
       <>
         {plans === undefined ? null : <PlanCards plans={plans} openPlan={openPlan} />}
-        {deliverables === undefined ? null : <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />}
+        {deliverables === undefined ? null : <TurnDeliverablesCards sessionId={selectedId} cwd={state.sessions.rows.find(row => row.sessionId === selectedId)?.cwd} openReview={openReview} deliverables={deliverables} />}
       </>
     )
-  }, [selectedId, turnDeliverables, plansByTurn, openPlan])
+  }, [selectedId, turnDeliverables, plansByTurn, openPlan, openReview, state.sessions.rows])
   // The message-feedback surface (W5-e-3): one controller per session binds
   // every assistant message's rating controls, and the surface owns the one
   // dialog. The rpc face is the same connection caller the other slices use.

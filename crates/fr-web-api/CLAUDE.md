@@ -6,7 +6,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：webApi（marker）。
-- inject（descriptor 静态边，附录 §9.1 行 4 逐字）：connection、typertGateway、fs、attachments、session-persistence；`webServer` 经 attach 的惰性 grant（不新增静态边）。
+- inject（descriptor 静态边）：connection、typertGateway、fs、attachments、session-persistence、workspaceChanges，以及各 roster adapter 所用的服务（`webServer` 经 attach 的惰性 grant，不新增静态边）。`workspaceChanges` 是 exact `/api/changes.summary|diff` 的必要消费者边（2026-12-12 K7 真机判例）：fr-changes 的 grant 只完成授权，不能代替调用方 inject，缺边即 undeclared_dependency；fr-changes 不反向声明 webApi。
 - listen：`web/api/attach`（`fr-web` 在全部行 committed 后 emit；收到后先 grant `webApi`→`webServer`/`typertGateway` 再注册 exact 路由）。
 
 ## 关键文件

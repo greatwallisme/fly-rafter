@@ -52,6 +52,9 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "fs",
     "attachments",
     "session-persistence",
+    // The exact changes summary/diff routes forward to fr-changes. The
+    // provider's grant is not sufficient: this static edge enables require.
+    "workspaceChanges",
     // The settings namespace adapter forwards every call to the engine (W3-a);
     // the dougong undeclared-dependency gate refuses an un-injected require.
     "settings",
@@ -1733,6 +1736,13 @@ mod tests {
             ROUTES.len(),
             "every owned exact route is registered on the carrier exactly once"
         );
+    }
+
+    #[test]
+    fn exact_route_changes_service_is_injected() {
+        assert!(INJECTED_SERVICES.contains(&fr_wire::services::workspace_changes::SERVICE_NAME));
+        assert!(ROUTES.iter().any(|route| route.0 == "/api/changes.summary"));
+        assert!(ROUTES.iter().any(|route| route.0 == "/api/changes.diff"));
     }
 
     #[test]
