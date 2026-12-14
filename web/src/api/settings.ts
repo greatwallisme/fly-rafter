@@ -155,6 +155,11 @@ export interface LlmConfigurableProvider {
   readonly error?: string
 }
 
+export interface LlmNativeAuth {
+  readonly env: readonly string[]
+  readonly oauth?: boolean
+}
+
 /** The registered provider routes. */
 export async function llmListProviders(rpc: RpcCaller, signal?: AbortSignal): Promise<readonly LlmProviderInfo[]> {
   const value = await callApi<{ readonly providers?: readonly LlmProviderInfo[] }>(rpc, 'llm/listProviders', {}, signal)
@@ -180,6 +185,17 @@ export interface LlmDiscoveredModel {
   readonly id: string
   readonly name?: string
   readonly description?: string
+  readonly contextWindow?: number
+  readonly maxTokens?: number
+  readonly inputModalities?: readonly string[]
+}
+
+export interface LlmModelDiscoveryRequest {
+  readonly provider?: string
+  readonly baseURL?: string
+  readonly api?: string
+  readonly apiKey?: string
+  readonly apiKeyEnv?: string
 }
 
 /** Interrogate one draft provider endpoint (the dsh `llm.remoteDiscoverModels`). */

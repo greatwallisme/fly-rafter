@@ -59,14 +59,19 @@ pub const METHOD_OPEN_DOCUMENT: u32 = wire::METHOD_OPEN_DOCUMENT;
 static ENGINE: OnceLock<crate::document::SettingsEngine> = OnceLock::new();
 
 /// Resolves the fr home the document lives under (the fr-config judgment
-/// chain: `FR_HOME` > `~/.fly-rafter`; an unresolvable home degrades to the
-/// relative path fr-storage's baked root also uses).
+/// chain: `FR_HOME` > `~/.fly-rafter`). `FR_PROFILE_DIR` is the active
+/// profile directory, not the home root: `AssemblySnapshot::load` needs the
+/// root to find both the profile patch and the higher home patch.
 fn baked_home() -> PathBuf {
     if let Ok(home) = std::env::var("FR_HOME")
         && !home.trim().is_empty()
     {
         return PathBuf::from(home);
     }
+    default_home()
+}
+
+fn default_home() -> PathBuf {
     match std::env::var("HOME") {
         Ok(os_home) if !os_home.trim().is_empty() => PathBuf::from(os_home).join(".fly-rafter"),
         _ => PathBuf::from(".fly-rafter"),

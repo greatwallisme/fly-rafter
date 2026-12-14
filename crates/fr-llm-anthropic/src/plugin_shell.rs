@@ -70,6 +70,36 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             }))
             .unwrap_or_default())
         }
+        fr_wire::services::llm::METHOD_DISCOVER_MODELS => {
+            let mut request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| ShellFailure::Text(format!("discovery decode failed: {error}")))?;
+            if request
+                .get("apiKey")
+                .and_then(serde_json::Value::as_str)
+                .is_none()
+                && let Some(host) = state.host
+                && let Some(reference) =
+                    request.get("apiKeyEnv").and_then(serde_json::Value::as_str)
+            {
+                let link = AccessLink { host };
+                if let Some(key) = fr_credentials::resolve_credential(
+                    |service, method, payload| link.require(service, method, payload),
+                    reference,
+                ) {
+                    request["apiKey"] = serde_json::Value::String(key);
+                }
+            }
+            match fr_llm::discovery::discover_listing(&request, &fr_net::http::UreqFetch::new()) {
+                Ok(models) => serde_json::to_vec(&models)
+                    .map_err(|error| ShellFailure::Text(error.to_string())),
+                Err(error) => {
+                    let body =
+                        serde_json::to_vec(&serde_json::json!({"llmError": error.failure()}))
+                            .map_err(|e| ShellFailure::Text(e.to_string()))?;
+                    Err(ShellFailure::Llm(body))
+                }
+            }
+        }
         METHOD_PREPARE_CALL
         | METHOD_BEGIN
         | METHOD_DRAIN
@@ -102,6 +132,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
 /// its notification seam publishes `llm/chunk-ready` through.
 pub struct ShellState {
     service: fr_llm::generation::GenerationService,
+    host: Option<HostExports>,
 }
 
 impl ShellState {
@@ -117,6 +148,7 @@ impl ShellState {
         });
         Self {
             service: fr_llm::generation::GenerationService::new(notify),
+            host: None,
         }
     }
 
@@ -136,6 +168,18 @@ impl ShellState {
         config: &[u8],
     ) -> Result<bool, String> {
         let profiles = production_profiles(config)?;
+        let ns = "llm-anthropic";
+        let discovery =
+            serde_json::json!({"providers": [], "discoveryNamespaces": {ns: FACE_SERVICE}});
+        let discovery_bytes = serde_json::to_vec(&discovery)
+            .map_err(|error| format!("discovery namespace encode failed: {error}"))?;
+        let link = AccessLink { host };
+        link.require(
+            INJECTED_SERVICE,
+            fr_wire::services::llm::METHOD_REGISTER_DIRECTORY,
+            &discovery_bytes,
+        )?;
+        link.grant(INJECTED_SERVICE, FACE_SERVICE)?;
         if profiles.is_empty() {
             return Ok(false);
         }
@@ -182,11 +226,20 @@ impl ShellState {
                 Arc::new(fr_llm::generation::AdapterSource::new(Arc::clone(&adapter))),
             );
         }
-        let link = AccessLink { host };
         for provider in profiles.keys() {
             require_route(&link, provider)?;
         }
-        link.grant(INJECTED_SERVICE, FACE_SERVICE)?;
+        let (directory, _discoveries) = crate::directory::directory_projection(&profiles, ns);
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "providers": directory,
+            "discoveryNamespaces": { ns: FACE_SERVICE }
+        }))
+        .map_err(|error| format!("directory encode failed: {error}"))?;
+        link.require(
+            INJECTED_SERVICE,
+            fr_wire::services::llm::METHOD_REGISTER_DIRECTORY,
+            &payload,
+        )?;
         Ok(true)
     }
 }
@@ -401,6 +454,7 @@ impl std::fmt::Debug for ShellState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShellState")
             .field("service", &self.service)
+            .field("host", &self.host.is_some())
             .finish()
     }
 }
@@ -451,7 +505,11 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(fr_llm::generation::EmitVtable::new(unsafe { *host }))
     };
-    let state = ShellState::new(emit);
+    let mut state = ShellState::new(emit);
+    if !host.is_null() {
+        // SAFETY: the setup contract supplies a valid vtable copy.
+        state.host = Some(unsafe { *host });
+    }
     if host.is_null() {
         // No host: no runtime to register into (the unit-test shell).
         return Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
@@ -680,7 +738,7 @@ mod tests {
             handle: *mut std::ffi::c_void,
             service: *const u8,
             service_len: usize,
-            _method: u32,
+            method: u32,
             in_data: *const u8,
             in_len: usize,
             out: *mut u8,
@@ -692,6 +750,16 @@ mod tests {
             // SAFETY: the host contract supplies the declared bytes.
             let service = unsafe { std::slice::from_raw_parts(service, service_len) };
             let service = String::from_utf8_lossy(service);
+            if service == fr_wire::services::llm::SERVICE_NAME
+                && method == fr_wire::services::llm::METHOD_REGISTER_DIRECTORY
+            {
+                let body = b"{}";
+                // SAFETY: the host contract supplies the out buffer.
+                if unsafe { write_out(body, out, cap, out_len) } {
+                    return STATUS_OK;
+                }
+                return dougong_abi::STATUS_CAPACITY;
+            }
             if service == fr_wire::services::llm::SERVICE_NAME {
                 // SAFETY: the host contract supplies `in_len` readable bytes.
                 let payload: serde_json::Value =

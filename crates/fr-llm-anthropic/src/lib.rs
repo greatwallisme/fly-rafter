@@ -16,6 +16,7 @@ pub mod codes;
 pub mod compat;
 pub mod config;
 pub mod convert;
+pub mod directory;
 pub mod estimate;
 pub mod hash;
 pub mod history_transform;

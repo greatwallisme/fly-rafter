@@ -8,31 +8,22 @@
  * never fabricates a namespace.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
-import {
-  credentialsDescribe,
-  credentialsSet,
-  credentialsUnset,
-  llmDiscoverModels,
-  llmListConfigurableProviders,
-  llmListProviders,
-  settingsDescribe,
-  settingsOpenDocument,
-  type CredentialInfo,
-  type LlmDiscoveredModel,
-  type SettingsNamespaceView,
-} from '../../api/settings.ts'
+import { useCallback, useEffect, useMemo, useState, type JSX } from 'react'
+import { settingsDescribe, settingsOpenDocument } from '../../api/settings.ts'
 import { ApiError } from '../../api/rpc.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
 import { SettingsDescribeMirror } from '../../state/settings-mirror.ts'
 import type { MutateWrite } from '../../state/config-form.ts'
-import { getPath } from './schema-form.ts'
+import { useSyncExternalStore } from 'react'
 import {
   SchemaCard,
   makeMutate,
-  useMirrorView,
 } from './NamespaceFormCard.tsx'
-import { ModelsSection, apiKeyRefOf, joinProviderDirectory, type ProviderRow } from './sections/ModelsSection.tsx'
+import { ModelsSection } from './models/ModelsSection.tsx'
+import { ModelsSettingsStore } from './models/store.ts'
+import { createModelsOperations } from './models/operations.ts'
+import { schemaOperations } from './schema-operations.ts'
+import { zh as modelsZh, type ModelsKey } from './models/locales.ts'
 import { AppearanceSection } from './sections/AppearanceSection.tsx'
 import { GeneralConversationSection } from './sections/GeneralConversationSection.tsx'
 import { AgentPresetSection } from './sections/AgentPresetSection.tsx'
@@ -110,7 +101,6 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
     }
   }, [mirror, props.invalidations])
 
-  const describeView = useMirrorView(mirror)
   const mutate = useMemo<MutateWrite>(() => makeMutate(rpc), [rpc])
   const rows: SettingsSectionRow[] = []
   if (mirror !== undefined) {
@@ -142,7 +132,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
           label: spec.label,
           render: () => (rpc === undefined
             ? <p className="settingsUnavailable" role="status">没有可用的连接，无法读取提供方目录</p>
-            : <ModelsCard rpc={rpc} mirror={mirror} namespaces={describeView?.namespaces ?? []} writable={describeView?.writable === true} />),
+            : <ModelsCard rpc={rpc} mirror={mirror} />),
         })
         continue
       }
@@ -201,108 +191,24 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
   )
 }
 
-/** The models card: the directory join plus credentials. */
+/** The live dsh editor surface, fed by fr's read/write faces. */
 function ModelsCard(props: {
   readonly rpc: RpcCaller
   readonly mirror: SettingsDescribeMirror
-  readonly namespaces: readonly SettingsNamespaceView[]
-  readonly writable: boolean
 }): JSX.Element {
-  const [rows, setRows] = useState<readonly ProviderRow[]>([])
-  const [discovery, setDiscovery] = useState<Readonly<Record<string, readonly LlmDiscoveredModel[]>>>({})
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({})
-  const [credentialError, setCredentialError] = useState<string | null>(null)
-  const loaded = useRef(false)
-  const load = useCallback(async () => {
-    const [registered, directory] = await Promise.all([
-      llmListProviders(props.rpc),
-      llmListConfigurableProviders(props.rpc),
-    ])
-    const joined = joinProviderDirectory(registered, directory)
-    const refs = joined.map(entry => {
-      const nsRow = props.namespaces.find(row => row.ns === entry.settingsNs)
-      return apiKeyRefOf(entry, nsRow?.value)
-    })
-    let credentials: Readonly<Record<string, CredentialInfo>> = {}
-    let failure: string | null = null
-    try {
-      const unique = [...new Set(refs)].filter(ref => ref !== '')
-      credentials = unique.length === 0 ? {} : await credentialsDescribe(props.rpc, unique)
-    } catch (error) {
-      failure = error instanceof ApiError ? error.message : String(error)
-    }
-    setCredentialError(failure)
-    setRows(joined.map((entry, index) => ({
-      entry,
-      apiKeyEnv: refs[index] as string,
-      credential: credentials[refs[index] as string],
-    })))
-    loaded.current = true
-  }, [props.rpc, props.namespaces])
-  useEffect(() => {
-    // Fetch only after the card first opens: an unopened Models page must not
-    // fetch on background invalidations.
-    if (!loaded.current) void load()
-  }, [load])
-
-  const storeCredential = (ref: string, value: string): void => {
-    void (async () => {
-      try {
-        await credentialsSet(props.rpc, ref, value)
-        setDrafts(current => ({ ...current, [ref]: '' }))
-        await load()
-      } catch (error) {
-        setCredentialError(error instanceof ApiError ? error.message : String(error))
-      }
-    })()
-  }
-  const removeCredential = (ref: string): void => {
-    void (async () => {
-      try {
-        await credentialsUnset(props.rpc, ref)
-        await load()
-      } catch (error) {
-        setCredentialError(error instanceof ApiError ? error.message : String(error))
-      }
-    })()
-  }
-  const discover = (provider: string, settingsNs: string): void => {
-    void (async () => {
-      try {
-        // The draft request carries the provider route and, when the row's
-        // profile declares one, its baseURL: fr's discovery answers the catalog
-        // route directly and otherwise needs an endpoint to interrogate (a
-        // provider alone refuses with "set a baseURL").
-        const namespace = props.namespaces.find(row => row.ns === settingsNs)
-        const profile = getPath(namespace?.value, ['providers', provider])
-        const request: Record<string, unknown> = { provider }
-        if (typeof profile === 'object' && profile !== null && !Array.isArray(profile)) {
-          const baseUrl = (profile as Record<string, unknown>)['base-url']
-          if (typeof baseUrl === 'string' && baseUrl !== '') request.baseURL = baseUrl
-        }
-        const found = await llmDiscoverModels(props.rpc, settingsNs, request)
-        setDiscovery(current => ({ ...current, [provider]: found }))
-      } catch (error) {
-        setCredentialError(error instanceof ApiError ? error.message : String(error))
-      }
-    })()
-  }
-
-  return (
-    <ModelsSection
-      rows={rows}
-      writable={props.writable}
-      credentialError={credentialError}
-      discovery={discovery}
-      credentialDrafts={drafts}
-      onStoreCredential={storeCredential}
-      onRemoveCredential={removeCredential}
-      onDiscover={discover}
-      onCredentialDraft={(ref, text) => {
-        setDrafts(current => ({ ...current, [ref]: text }))
-      }}
-    />
-  )
+  const [controller] = useState(() => new ModelsSettingsStore(props.rpc, schemaOperations, props.mirror))
+  const [operations] = useState(() => createModelsOperations(props.rpc, props.mirror))
+  const useSnapshot = useCallback(<T,>(select: (state: import('./models/store.ts').ModelsSettingsState) => T): T => (
+    useSyncExternalStore(controller.store.subscribe, () => select(controller.store.getSnapshot()))
+  ), [controller])
+  return <ModelsSection
+    controller={controller}
+    useSnapshot={useSnapshot}
+    operations={operations}
+    schema={schemaOperations}
+    t={key => modelsZh[key as ModelsKey]}
+    renderSlot={() => null}
+  />
 }
 
 /** The plugins card: the inventory tab plus the configure tab list. */

@@ -1419,10 +1419,97 @@ fn llm_deepseek_row() -> Schema {
 /// `providers` dict, LLM contract D10b); the rail validates the outer
 /// shape and keeps unknown profile keys to the provider's own parser so
 /// the diagnostic text stays single-sourced.
+fn provider_models_property() -> Property {
+    Property {
+        name: "models".to_owned(),
+        required: false,
+        schema: Schema::Array {
+            items: Box::new(Schema::Object {
+                properties: Properties::try_from(vec![
+                    required_string_property("id", "Model identifier sent on the wire."),
+                    optional_string_property("name", "Human-facing model name."),
+                    optional_integer_property("context-window", 1, "Context window token count."),
+                    optional_integer_property("max-tokens", 1, "Maximum output tokens."),
+                    optional_string_array_property("input", "Accepted input modalities."),
+                    Property {
+                        name: "reasoning-efforts".to_owned(),
+                        required: false,
+                        schema: Schema::Union {
+                            alternatives: vec![
+                                Schema::Boolean {
+                                    default: None,
+                                    description: None,
+                                },
+                                Schema::Dict {
+                                    values: Box::new(Schema::Union {
+                                        alternatives: vec![
+                                            Schema::String {
+                                                candidates: Vec::new(),
+                                                default: None,
+                                                description: None,
+                                            },
+                                            Schema::Any {
+                                                description: Some(
+                                                    "Null disables a level's wire override."
+                                                        .to_owned(),
+                                                ),
+                                            },
+                                        ],
+                                        default: None,
+                                        description: None,
+                                    }),
+                                    description: Some("Level name to wire spelling.".to_owned()),
+                                },
+                            ],
+                            default: None,
+                            description: Some(
+                                "Off, or a mapping of reasoning level names to wire values."
+                                    .to_owned(),
+                            ),
+                        },
+                    },
+                ])
+                .expect("model rows own unique properties"),
+                additional_properties: true,
+                description: Some("One hand-declared model entry.".to_owned()),
+            }),
+            default: None,
+            description: Some("Explicit model catalog for this hand-declared provider.".to_owned()),
+        },
+    }
+}
+
 fn llm_provider_row(plugin: &str) -> Schema {
+    let protocols: &[&str] = if plugin == "fr-llm-openai" {
+        &["openai-completions", "openai-responses"]
+    } else {
+        &["anthropic-messages"]
+    };
+    let profile_properties = vec![
+        optional_string_property("display-name", "Human-facing provider name."),
+        optional_string_property("api-key-env", "Credential reference used by this provider."),
+        optional_enum_property(
+            "api",
+            protocols,
+            "Wire protocol for this hand-declared provider.",
+        ),
+        optional_string_property("base-url", "Provider endpoint base URL."),
+        provider_models_property(),
+        optional_integer_property(
+            "default-context-window",
+            1,
+            "Default context capacity for models.",
+        ),
+        optional_integer_property(
+            "default-max-tokens",
+            1,
+            "Default output capacity for models.",
+        ),
+        optional_string_array_property("default-input", "Default request modalities."),
+    ];
     let profile = Schema::Object {
-        properties: Properties::try_from(Vec::new())
-            .expect("the provider profile rail declares no fixed keys"),
+        properties: Properties::try_from(profile_properties)
+            .expect("provider profile owns unique properties"),
         additional_properties: true,
         description: Some(
             "One hand-declared provider route profile (api/base-url/models/api-key-env/compat/retry-policy; provider-owned keys, LLM contract D10b)."

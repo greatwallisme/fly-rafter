@@ -65,6 +65,7 @@ export interface WebHost {
   /** The listener's own origin (independent of any advertised root). */
   readonly origin: string
   readonly token: string
+  readonly home?: string
   stderr(): string
   stop(): Promise<void>
 }
@@ -76,6 +77,8 @@ export interface BootOptions {
   budgetMs?: number
   /** The host process's working directory (a new session's default cwd). */
   cwd?: string
+  retainHome?: boolean
+  home?: string
   /**
    * Seeds the freshly-minted `FR_HOME` before the host starts (so a case can
    * pre-place durable state the host reads at boot — e.g. a schedule unit).
@@ -181,7 +184,7 @@ function readSmallFile(path: string): string {
  * @returns the live host handle.
  */
 export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
-  const home = mkdtempSync(join(tmpdir(), 'fr-web-e2e-'))
+  const home = options.home ?? mkdtempSync(join(tmpdir(), 'fr-web-e2e-'))
   // Seed durable state before the host opens its domains (the storage unit
   // reader reads a missing file as empty and materializes on first write, so
   // a pre-placed `storages/<domain>.json` is honored).
@@ -243,7 +246,7 @@ export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
         })
       })
     }
-    rmSync(home, { recursive: true, force: true })
+    if (options.retainHome !== true) rmSync(home, { recursive: true, force: true })
   }
 
   try {
@@ -270,6 +273,7 @@ export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
       authenticatedUrl,
       origin: `${protocol}//127.0.0.1:${port}`,
       token: url.searchParams.get('token') ?? '',
+      home: options.retainHome === true ? home : undefined,
       stderr: () => stderrText,
       stop,
     }

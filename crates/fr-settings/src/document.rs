@@ -573,42 +573,41 @@ impl SettingsEngine {
     }
 
     /// The settings-document section of one namespace (the `user` layer
-    /// face). The document composes as an override layer **over the
-    /// snapshot's composed row** — a lone user layer composes to nothing
-    /// (`compose` treats unmatched ids as warn-skip overrides) — so the read
-    /// pairs the document against a synthetic base row carrying the
-    /// snapshot's composed config. That makes the document line a matched
-    /// override for the id, which is exactly the literal user-layer fact.
+    /// face). Read the document line directly: after restart the snapshot's
+    /// value already includes this user layer, so comparing composed values
+    /// would falsely report no user section and reset revisions to zero.
     fn user_section_of(&self, ns: &str) -> Result<Option<Value>, SettingsError> {
         let user = read_user_layer(&self.home, &self.eval)
             .map_err(|error| SettingsError::rejected(ns, error))?;
         if user.is_empty() {
             return Ok(None);
         }
-        let snapshot_row = self.snapshot.row(ns).ok_or_else(|| {
-            SettingsError::rejected(ns, format!("no configurable plugin entry \"{ns}\""))
-        })?;
-        let synthetic_base = vec![PatchLine {
-            id: Some(ns.to_owned()),
-            name: Some(snapshot_row.name.clone()),
-            config: Some(snapshot_row.config.clone()),
-            disabled: None,
-            insert: None,
-        }];
-        let outcome = compose(&[synthetic_base, user]);
-        let config = outcome
-            .rows
-            .iter()
-            .find(|candidate| candidate.id == ns)
-            .map(|candidate| candidate.config.clone())
-            .filter(|config| !config.is_null());
-        // A document row the composition skipped (name matcher mismatch) or
-        // one whose override changed nothing composes back to the base
-        // itself: that is NOT a user face (the boot would load the bundle
-        // values), so report no user section rather than echoing the bundle
-        // config as if user-authored.
-        if config.as_ref() == Some(&snapshot_row.config) {
+        let Some(snapshot_row) = self.snapshot.row(ns) else {
             return Ok(None);
+        };
+        let mut config = None;
+        for line in &user {
+            if let Some(inserted) = &line.insert {
+                for inner in inserted.iter().filter(|inner| {
+                    inner.id.as_deref() == Some(ns)
+                        && inner
+                            .name
+                            .as_deref()
+                            .is_none_or(|name| name == snapshot_row.name)
+                }) {
+                    if inner.config.as_ref().is_some_and(|value| !value.is_null()) {
+                        config.clone_from(&inner.config);
+                    }
+                }
+            } else if line.id.as_deref() == Some(ns)
+                && line
+                    .name
+                    .as_deref()
+                    .is_none_or(|name| name == snapshot_row.name)
+                && line.config.as_ref().is_some_and(|value| !value.is_null())
+            {
+                config.clone_from(&line.config);
+            }
         }
         Ok(config)
     }
@@ -784,6 +783,47 @@ impl SettingsEngine {
 ///
 /// A parse failure of the existing document or an encode failure of the
 /// rewritten one (the write fails before anything lands).
+/// Whether YAML content contains a tag token at a value position. Comments
+/// and quoted strings mentioning `!!js` are prose, not expressions.
+fn has_js_tag(raw: &str) -> bool {
+    for raw_line in raw.lines() {
+        let mut quote: Option<char> = None;
+        let bytes = raw_line.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let ch = raw_line[index..].chars().next().unwrap_or(' ');
+            if let Some(current) = quote {
+                if ch == '\\' {
+                    index += 2;
+                    continue;
+                }
+                if ch == current {
+                    quote = None;
+                }
+            } else if ch == '\'' || ch == '"' {
+                quote = Some(ch);
+            } else if ch == '#' {
+                break;
+            } else if raw_line[index..].starts_with("!!js")
+                || (raw_line[index..].starts_with("!js")
+                    && (index == 0 || raw_line.as_bytes()[index - 1] != b'!'))
+            {
+                let after = raw_line[index..].chars().skip(1).collect::<String>();
+                let rest = if after.starts_with("!js") {
+                    &raw_line[index + 4..]
+                } else {
+                    &raw_line[index + 3..]
+                };
+                if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                    return true;
+                }
+            }
+            index += ch.len_utf8();
+        }
+    }
+    false
+}
+
 fn rewrite_user_layer(
     home: &Path,
     eval: &EvalContext,
@@ -798,9 +838,9 @@ fn rewrite_user_layer(
     // value the boot saw). Such a document refuses instead of destroying
     // the user's conditional rows (PRD 19.2 条 50).
     let raw = std::fs::read_to_string(&path).unwrap_or_default();
-    // Both tag spellings evaluate at parse time (patch.rs accepts `!!js` and
-    // the single-bang `!js` alias), so the guard must cover both.
-    if raw.contains("!!js") || raw.contains("!js") {
+    // Only YAML content is an expression; the stock template's comment also
+    // mentions `!!js` and must not make a new profile permanently unwritable.
+    if has_js_tag(&raw) {
         return Err(
             "the settings document carries unevaluated !!js rows; a settings write would \
              replace them with evaluated literals — edit fr.patch.yml by hand instead"
@@ -811,39 +851,51 @@ fn rewrite_user_layer(
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
     let mut rows: Vec<PatchLine> = existing;
-    // A previously written row for this id lives either inside an insert
-    // group (the append path this module uses) or as a bare override line
-    // (a hand-edited document). The first hit across both shapes wins.
-    let in_group = rows.iter_mut().find_map(|line| {
-        line.insert.as_mut().and_then(|group| {
-            group
+    // The last matching user line is the effective one (same last-wins
+    // ordering as compose); updating an earlier stale repeat would make the
+    // write reply disagree with both describe and boot.
+    let mut updated = false;
+    for line in rows.iter_mut().rev() {
+        if let Some(group) = line.insert.as_mut() {
+            if let Some(inner) = group
                 .iter_mut()
+                .rev()
                 .find(|inner| inner.id.as_deref() == Some(ns))
-        })
-    });
-    if let Some(inner) = in_group {
-        inner.config = Some(section.clone());
-    } else if let Some(slot) = rows
-        .iter_mut()
-        .find(|line| line.id.as_deref() == Some(ns) && line.insert.is_none())
-    {
-        slot.config = Some(section.clone());
-    } else {
-        rows.push(PatchLine {
-            id: None,
-            name: None,
-            config: None,
-            disabled: None,
-            insert: Some(vec![PatchLine {
+            {
+                inner.config = Some(section.clone());
+                updated = true;
+                break;
+            }
+        } else if line.id.as_deref() == Some(ns) {
+            line.config = Some(section.clone());
+            updated = true;
+            break;
+        }
+    }
+    if !updated {
+        if snapshot.row(ns).is_some() {
+            rows.push(PatchLine {
                 id: Some(ns.to_owned()),
-                // Inserted rows carry the plugin name too (the parse gate
-                // refuses an insert without both); the snapshot has it.
-                name: Some(snapshot.name_of(ns).unwrap_or_default()),
+                name: None,
                 config: Some(section.clone()),
                 disabled: None,
                 insert: None,
-            }]),
-        });
+            });
+        } else {
+            rows.push(PatchLine {
+                id: None,
+                name: None,
+                config: None,
+                disabled: None,
+                insert: Some(vec![PatchLine {
+                    id: Some(ns.to_owned()),
+                    name: Some(snapshot.name_of(ns).unwrap_or_default()),
+                    config: Some(section.clone()),
+                    disabled: None,
+                    insert: None,
+                }]),
+            });
+        }
     }
     let document = to_yaml(&rows)?;
     let rendered = serde_yaml_ng::to_string(&document)

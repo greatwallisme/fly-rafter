@@ -36,6 +36,12 @@ pub struct DirectoryEntry {
     /// Configuration diagnostic for repair; unaffected models may remain
     /// serviceable.
     pub error: Option<String>,
+    /// Hand-declared route without an installed catalog; UI edits its complete profile.
+    pub declared: bool,
+    /// Optional route endpoint default.
+    pub default_base_url: Option<String>,
+    /// Optional environment endpoint fallbacks.
+    pub base_url_env: Option<Vec<String>>,
 }
 
 impl DirectoryEntry {
@@ -64,6 +70,15 @@ impl DirectoryEntry {
         );
         if let Some(error) = &self.error {
             map.insert("error".to_owned(), Value::from(error.as_str()));
+        }
+        if self.declared {
+            map.insert("declared".to_owned(), Value::from(true));
+        }
+        if let Some(url) = &self.default_base_url {
+            map.insert("defaultBaseURL".to_owned(), Value::from(url.as_str()));
+        }
+        if let Some(env) = &self.base_url_env {
+            map.insert("baseURLEnv".to_owned(), Value::from(env.clone()));
         }
         Value::Object(map)
     }
@@ -141,12 +156,32 @@ impl DirectoryEntry {
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty())
             .map(str::to_owned);
+        let declared = object
+            .get("declared")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let default_base_url = object
+            .get("defaultBaseURL")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let base_url_env = object
+            .get("baseURLEnv")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
         Ok(Self {
             provider: provider.to_owned(),
             display_name: display_name.to_owned(),
             settings_ns: settings_ns.to_owned(),
             settings_path,
             error,
+            declared,
+            default_base_url,
+            base_url_env,
         })
     }
 }
@@ -159,6 +194,8 @@ impl DirectoryEntry {
 pub struct Directory {
     /// The declared entries by provider key (the dsh `directory` map).
     entries: Mutex<BTreeMap<String, DirectoryEntry>>,
+    /// The namespace-bound discovery face independent of configured routes.
+    discovery_faces: Mutex<BTreeMap<String, String>>,
     /// The provider-route bindings: provider key → the face service the
     /// route registration named (the fr discovery routing table; a
     /// namespace whose entry's provider carries a binding routes its
@@ -168,6 +205,7 @@ pub struct Directory {
 
 impl Directory {
     /// Registers one plugin's candidate slice, all-or-nothing: the whole
+    /// set validates against everything already declared (the dsh
     /// set validates against everything already declared (the dsh
     /// `commit`), and a refused candidate leaves the current entries
     /// serving.
@@ -219,6 +257,32 @@ impl Directory {
         })();
         drop(entries);
         outcome
+    }
+
+    /// Binds a settings namespace to the adapter face that can interrogate
+    /// draft profiles, including before a route is configured.
+    ///
+    /// # Errors
+    ///
+    /// The discovery namespace lock being poisoned.
+    pub fn bind_discovery_namespace(
+        &self,
+        settings_ns: &str,
+        face_service: &str,
+    ) -> Result<(), String> {
+        let mut faces = self
+            .discovery_faces
+            .lock()
+            .map_err(|error| format!("discovery namespace lock poisoned: {error}"))?;
+        faces.insert(settings_ns.to_owned(), face_service.to_owned());
+        drop(faces);
+        Ok(())
+    }
+
+    /// The bound discovery face for a namespace, regardless of active routes.
+    #[must_use]
+    pub fn discovery_face_for(&self, settings_ns: &str) -> Option<String> {
+        self.discovery_faces.lock().ok()?.get(settings_ns).cloned()
     }
 
     /// Records the route binding (provider key → face service) the
@@ -427,6 +491,17 @@ mod tests {
     }
 
     #[test]
+    fn declared_routes_round_trip_optional_directory_metadata() {
+        let value = json!({
+            "provider": "acme", "displayName": "Acme", "settingsNs": "llm-openai",
+            "settingsPath": ["providers", "acme"], "declared": true
+        });
+        let entry = super::DirectoryEntry::from_value(&value).expect("valid declared route");
+        assert!(entry.declared);
+        assert_eq!(entry.to_value(), value);
+    }
+
+    #[test]
     fn the_wire_document_carries_exactly_the_declared_fields() {
         let value = DirectoryEntry {
             provider: "deepseek".to_owned(),
@@ -434,6 +509,9 @@ mod tests {
             settings_ns: "llm-primary".to_owned(),
             settings_path: vec![],
             error: None,
+            declared: false,
+            default_base_url: None,
+            base_url_env: None,
         }
         .to_value();
         let object = value.as_object().expect("object");

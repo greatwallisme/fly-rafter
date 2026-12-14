@@ -5,6 +5,9 @@
 
 export { Button } from './Button.tsx'
 export type { ButtonVariant } from './Button.tsx'
+export { Checkbox } from './Checkbox.tsx'
+export { Switch } from './Switch.tsx'
+export { SegmentedControl } from './SegmentedControl.tsx'
 export { CodeBlock } from './markdown/CodeBlock.tsx'
 export type { CodeToolbarLabels } from './CodeToolbar.tsx'
 export { CommandText } from './CommandText.tsx'

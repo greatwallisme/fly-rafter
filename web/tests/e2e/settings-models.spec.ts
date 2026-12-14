@@ -1,98 +1,156 @@
-/**
- * The models provider card's compact shape (LEDGER D22/D31/D32/D33/D34): the
- * credential row must read as one compact line — a small secondary label with
- * a placeholder inside the input, a 32–34px input that fills the card, and a
- * single right-aligned primary/secondary action row. The tags share one
- * capsule geometry.
- *
- * Each assertion names the user-visible fact it fails on; none is an
- * element-existence check.
- */
-
+/** C4: real settings/credentials/provider wiring, driven through the dsh
+ * editor. Every assertion describes an outcome the user can observe or a
+ * persisted document a subsequent host can consume. */
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { expect, test } from './fixtures/shell'
 import { bootWebHost } from './fixtures/host'
+import { rmSync } from 'node:fs'
 
-/** Open Settings → 模型 and return the overlay locator. */
+async function fillCustomProvider(overlay: import('@playwright/test').Locator, id: string, name: string, url: string, protocol?: string) {
+  await overlay.getByRole('button', { name: '添加模型提供商' }).click()
+  await overlay.getByLabel('Provider ID').fill(id)
+  await overlay.getByLabel('显示名称').fill(name)
+  await overlay.getByLabel('API 地址').fill(url)
+  if (protocol !== undefined) await overlay.getByLabel('API 协议').selectOption(protocol)
+  await overlay.getByLabel('API 密钥').fill('sk-c4-real-secret')
+}
+
 async function openModels(page: import('@playwright/test').Page) {
   await page.getByRole('button', { name: '更多' }).click()
   await page.getByRole('menuitem', { name: '设置' }).click()
   const overlay = page.getByTestId('settings-overlay')
-  await expect(overlay).toBeVisible({ timeout: 30_000 })
   await overlay.getByRole('tab', { name: '模型' }).click()
-  await expect(overlay.locator('.settingsProviderCard')).toBeVisible({ timeout: 30_000 })
+  await expect(overlay.getByRole('button', { name: '编辑 DeepSeek (deepseek-official)' })).toBeVisible({ timeout: 30_000 })
   return overlay
 }
 
-test('the models provider card reads as one compact credential row', async ({ page }) => {
-  const host = await bootWebHost()
+test('creates, edits and removes a custom provider with a real credential', async ({ page }) => {
+  const host = await bootWebHost({ retainHome: true })
+  const home = host.home
   try {
     await page.goto(host.authenticatedUrl)
-    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     const overlay = await openModels(page)
+    await overlay.getByRole('button', { name: '添加模型提供商' }).click()
+    await overlay.getByLabel('Provider ID').fill('acme-gateway')
+    await overlay.getByLabel('显示名称').fill('Acme Gateway')
+    await overlay.getByLabel('API 地址').fill('http://127.0.0.1:4319/v1')
+    await overlay.getByLabel('API 密钥').fill('sk-c4-real-secret')
+    await overlay.getByRole('button', { name: '添加模型', exact: true }).click()
+    await overlay.getByLabel('模型 ID').fill('acme-large')
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/llm/listProviders') && response.status() === 200),
+      overlay.getByRole('button', { name: '创建提供商' }).click(),
+    ])
+    await host.stop()
+    const restarted = await bootWebHost({ retainHome: true, home })
+    try {
+      await page.goto(restarted.authenticatedUrl)
+      const overlay = await openModels(page)
+    await overlay.getByRole('button', { name: '编辑 Acme Gateway (acme-gateway)' }).click()
+    await overlay.getByText('自定义设置', { exact: true }).click()
+    await expect(overlay.getByLabel('模型 ID')).toHaveValue('acme-large')
+    await overlay.getByLabel('模型 ID').fill('acme-xl')
+    await overlay.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(overlay.getByRole('status').filter({ hasText: '已保存 Acme Gateway' })).toBeVisible()
+    await expect(overlay.getByRole('button', { name: '编辑 Acme Gateway (acme-gateway)' })).toBeVisible()
+    await overlay.getByRole('button', { name: '删除 Acme Gateway (acme-gateway)' }).click()
+    const confirmation = page.getByRole('dialog', { name: '删除 Acme Gateway (acme-gateway)？' })
+    await confirmation.getByRole('button', { name: '删除 Acme Gateway (acme-gateway)', exact: true }).click()
+    await expect(overlay.getByRole('button', { name: '编辑 Acme Gateway (acme-gateway)' })).toBeHidden()
+    expect(restarted.stderr()).not.toContain('unknown fr-llm-openai method')
+    expect(restarted.stderr()).not.toContain('undeclared_dependency')
+    await page.screenshot({ path: 'tmp/fr-shots/c4-provider.png' })
+    } finally {
+      await restarted.stop()
+    }
+  } finally {
+    await host.stop()
+    if (home !== undefined) rmSync(home, { recursive: true, force: true })
+  }
+})
 
-    // D31: the label names the field quietly; the env reference moved into the
-    // input hint and help copy instead of riding the visible title.
-    const label = overlay.locator('.settingsKeyLabel')
-    await expect(label).toHaveText('API 密钥')
-    const labelStyle = await label.evaluate((el) => {
-      const style = getComputedStyle(el)
-      return { fontSize: style.fontSize, fontWeight: style.fontWeight }
+test('creates an Anthropic provider from the endpoint listing and survives restart', async ({ page }) => {
+  let seenKey = ''
+  const server = createServer((request, response) => {
+    seenKey = String(request.headers['x-api-key'] ?? '')
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ data: [{ id: 'claude-c4', display_name: 'Claude C4', context_length: 200000, max_output_tokens: 8192 }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('server address')
+  const host = await bootWebHost({ retainHome: true })
+  const home = host.home
+  try {
+    await page.goto(host.authenticatedUrl)
+    const overlay = await openModels(page)
+    await fillCustomProvider(overlay, 'claude-c4-gateway', 'Claude C4 Gateway', `http://127.0.0.1:${address.port}/v1`, 'anthropic-messages')
+    await overlay.getByRole('button', { name: '获取可用模型' }).click()
+    const picker = page.getByRole('dialog', { name: '选择要添加的模型' })
+    await expect(picker.getByText('claude-c4', { exact: true })).toBeVisible()
+    await expect(picker.getByRole('checkbox')).toBeChecked()
+    expect(seenKey).toBe('sk-c4-real-secret')
+    await picker.getByRole('button', { name: '添加所选' }).click()
+    await expect(overlay.getByLabel('模型 ID')).toHaveValue('claude-c4')
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/llm/listProviders') && response.status() === 200),
+      overlay.getByRole('button', { name: '创建提供商' }).click(),
+    ])
+    await host.stop()
+    const restarted = await bootWebHost({ retainHome: true, home })
+    try {
+      await page.goto(restarted.authenticatedUrl)
+      const next = await openModels(page)
+      await next.getByRole('button', { name: '编辑 Claude C4 Gateway (claude-c4-gateway)' }).click()
+      await next.getByText('自定义设置', { exact: true }).click()
+      await expect(next.getByLabel('模型 ID')).toHaveValue('claude-c4')
+    } finally {
+      await restarted.stop()
+    }
+  } finally {
+    await host.stop()
+    server.close()
+    if (home !== undefined) rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a credential failure retries only the credential after the profile committed', async ({ page }) => {
+  const host = await bootWebHost()
+  try {
+    let credentialCalls = 0
+    let mutateCalls = 0
+    page.on('request', request => {
+      if (request.url().endsWith('/api/settings/mutate')) mutateCalls += 1
     })
-    expect(labelStyle.fontSize).toBe('12px')
-    expect(Number(labelStyle.fontWeight)).toBeLessThanOrEqual(500)
-
-    // D22/D32: one compact input whose empty state states the env fallback —
-    // not a 40px+ empty white bar.
-    const input = overlay.locator('.settingsKeyInput input')
-    await expect(input).toHaveAttribute('placeholder', /留空使用环境认证/)
-    const inputBox = await input.boundingBox()
-    const cardBox = await overlay.locator('.settingsProviderCard').first().boundingBox()
-    expect(inputBox).not.toBeNull()
-    expect(cardBox).not.toBeNull()
-    expect(inputBox!.height).toBeGreaterThanOrEqual(30)
-    expect(inputBox!.height).toBeLessThanOrEqual(36)
-    // The input spans the card's content box (the card's own padding is 12px
-    // a side), so the row fills the panel instead of shrinking to an inset bar.
-    expect(inputBox!.width).toBeGreaterThanOrEqual(cardBox!.width - 26)
-
-    // D33: the action row is one right-aligned line, 8px apart, with the
-    // primary commit at the right edge.
-    const save = overlay.getByRole('button', { name: '保存凭据' })
-    const discover = overlay.getByRole('button', { name: '发现模型' })
-    const remove = overlay.getByRole('button', { name: '移除凭据' })
-    const [saveBox, discoverBox, removeBox] = await Promise.all([
-      save.boundingBox(), discover.boundingBox(), remove.boundingBox(),
+    await page.route('**/api/credentials/set', async route => {
+      credentialCalls += 1
+      if (credentialCalls > 1) {
+        await route.continue()
+        return
+      }
+      const body = route.request().postDataJSON() as { rpcId: string }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ type: 'server-response', rpcId: body.rpcId, result: { ok: false, error: { code: 'credentials/rejected', message: 'credential rejected', details: {} } } }),
+      })
+    })
+    await page.goto(host.authenticatedUrl)
+    const overlay = await openModels(page)
+    await fillCustomProvider(overlay, 'retry-gateway', 'Retry Gateway', 'http://127.0.0.1:4319/v1')
+    await overlay.getByRole('button', { name: '添加模型', exact: true }).click()
+    await overlay.getByLabel('模型 ID').fill('retry-model')
+    await overlay.getByRole('button', { name: '创建提供商' }).click()
+    await expect(overlay.getByText('credential rejected', { exact: true })).toBeVisible()
+    expect(mutateCalls).toBe(1)
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/llm/listProviders') && response.status() === 200),
+      overlay.getByRole('button', { name: '创建提供商' }).click(),
     ])
-    expect(saveBox).not.toBeNull()
-    expect(discoverBox).not.toBeNull()
-    expect(removeBox).not.toBeNull()
-    // One row: every button shares the baseline.
-    expect(Math.abs(saveBox!.y - discoverBox!.y)).toBeLessThanOrEqual(1)
-    expect(Math.abs(saveBox!.y - removeBox!.y)).toBeLessThanOrEqual(1)
-    // 8px rhythm, primary rightmost.
-    expect(saveBox!.x - (discoverBox!.x + discoverBox!.width)).toBeGreaterThanOrEqual(6)
-    expect(saveBox!.x - (discoverBox!.x + discoverBox!.width)).toBeLessThanOrEqual(10)
-    expect(saveBox!.x).toBeGreaterThan(removeBox!.x)
-
-    // D34: the two state tags are one capsule system (same geometry), only
-    // their palette differs.
-    const activeTag = overlay.locator('.settingsProviderHead .settingsTag')
-    const quietTag = overlay.locator('.settingsProviderCard .settingsTagQuiet')
-    await expect(activeTag).toHaveText('已启用')
-    await expect(quietTag).toHaveText(/已配置|未配置/)
-    const [activeGeom, quietGeom] = await Promise.all([
-      activeTag.evaluate((el) => {
-        const style = getComputedStyle(el)
-        return { height: (el as HTMLElement).getBoundingClientRect().height, radius: style.borderRadius, fontSize: style.fontSize }
-      }),
-      quietTag.evaluate((el) => {
-        const style = getComputedStyle(el)
-        return { height: (el as HTMLElement).getBoundingClientRect().height, radius: style.borderRadius, fontSize: style.fontSize }
-      }),
-    ])
-    expect(Math.abs(activeGeom.height - quietGeom.height)).toBeLessThanOrEqual(1)
-    expect(activeGeom.radius).toBe(quietGeom.radius)
-    expect(activeGeom.fontSize).toBe(quietGeom.fontSize)
+    expect(credentialCalls).toBe(2)
+    expect(mutateCalls).toBe(1)
   } finally {
     await host.stop()
   }

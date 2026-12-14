@@ -315,6 +315,42 @@ fn update_merges_into_the_stored_section_instead_of_replacing_it() {
 }
 
 #[test]
+fn an_existing_user_row_survives_a_restart_without_becoming_the_default() {
+    let (engine, home) = engine("restart");
+    engine
+        .write("web-entry", &update_change(json!({ "port": 3090 })), None)
+        .expect("write");
+    let eval = eval();
+    let snapshot = AssemblySnapshot::load(&home.dir, Some("web"), &eval).expect("snapshot");
+    let restarted = SettingsEngine::new(snapshot, home.dir.clone(), eval);
+    let view = restarted
+        .describe()
+        .expect("describe")
+        .into_iter()
+        .find(|view| view.ns == "web-entry")
+        .expect("row");
+    assert_eq!(view.to_value()["user"], json!({ "port": 3090 }));
+}
+
+#[test]
+fn the_stock_profile_patch_comment_does_not_refuse_a_write() {
+    let (engine, home) = engine("new-profile-template");
+    let profile = fr_config::load_profile("fr", &home.dir, "web", true, &crate::tests::eval())
+        .expect("stock profile loads");
+    let template = std::fs::read_to_string(profile.dir.join("fr.patch.yml")).expect("template");
+    std::fs::write(home.dir.join("fr.patch.yml"), template).expect("seed");
+    engine
+        .write("web-entry", &update_change(json!({ "port": 3090 })), None)
+        .expect("write");
+    let raw = std::fs::read_to_string(home.dir.join("fr.patch.yml")).expect("written document");
+    assert_eq!(
+        user_config_of(&engine, "web-entry"),
+        json!({ "port": 3090 })
+    );
+    assert!(raw.contains("port: 3090"), "write omitted config: {raw}");
+}
+
+#[test]
 fn a_document_with_unevaluated_js_rows_refuses_instead_of_literalizing() {
     let (engine, home) = engine("js-guard");
     let document = "- insert:\n  - id: web-entry\n    name: fr-web\n    config:\n      mode: !!js \"env.FR_X ?? 'y'\"\n";
@@ -580,5 +616,37 @@ fn open_document_refuses_without_a_desktop_and_on_spawn_failure() {
     assert_eq!(
         error,
         "settings document open failed: no desktop environment"
+    );
+}
+
+#[test]
+fn settings_user_view_matches_the_document_without_rewriting_mismatched_insert_rows() {
+    let (engine, home) = engine("restart");
+    engine
+        .write("web-entry", &update_change(json!({ "port": 3090 })), None)
+        .expect("write");
+    let raw = std::fs::read_to_string(home.dir.join("fr.patch.yml")).expect("patch");
+    assert!(raw.contains("id: web-entry"), "{raw}");
+    assert!(
+        !raw.contains("insert:"),
+        "existing slot uses override: {raw}"
+    );
+}
+
+#[test]
+fn a_comment_only_js_mention_does_not_block_a_write() {
+    let (engine, home) = engine("comment-js");
+    std::fs::write(
+        home.dir.join("fr.patch.yml"),
+        "- id: web-entry\n  config:\n    note: 'avoid !json here'\n",
+    )
+    .expect("seed");
+    engine
+        .write("web-entry", &update_change(json!({ "port": 3091 })), None)
+        .expect("write");
+    assert!(
+        std::fs::read_to_string(home.dir.join("fr.patch.yml"))
+            .expect("patch")
+            .contains("port: 3091")
     );
 }

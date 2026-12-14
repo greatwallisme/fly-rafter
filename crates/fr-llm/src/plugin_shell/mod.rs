@@ -256,27 +256,58 @@ fn llm_failure_body(message: &str, code: &str) -> ShellFailure {
 fn serve_register_directory(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
     let request: Value = serde_json::from_slice(payload)
         .map_err(|error| ShellFailure::Text(format!("register-directory payload: {error}")))?;
-    let Some(Value::Array(candidates)) = request.get("providers") else {
+    let Some(providers) = request.get("providers") else {
         return Err(ShellFailure::Text(
             "register-directory payload requires providers".to_owned(),
         ));
     };
-    // The dsh commit is all-or-nothing; an empty slice is a declarant
-    // defect (the dsh INVALID_DIRECTORY arm — the fr declarants register
-    // at setup with their full slice).
-    if candidates.is_empty() {
+    let Value::Array(candidates) = providers else {
+        return Err(ShellFailure::Text(
+            "register-directory payload requires providers".to_owned(),
+        ));
+    };
+    let namespaces = match request.get("discoveryNamespaces") {
+        None => None,
+        Some(Value::Object(map)) => {
+            let mut pairs = Vec::with_capacity(map.len());
+            for (namespace, face) in map {
+                let Some(face) = face.as_str() else {
+                    return Err(ShellFailure::Text(
+                        "discovery face must be a string".to_owned(),
+                    ));
+                };
+                pairs.push((namespace.clone(), face.to_owned()));
+            }
+            Some(pairs)
+        }
+        Some(_) => {
+            return Err(ShellFailure::Text(
+                "discoveryNamespaces must be an object".to_owned(),
+            ));
+        }
+    };
+    if candidates.is_empty() && namespaces.is_none() {
         return Err(llm_failure_body(
             "a configurable-provider registration must declare at least one provider",
             "INVALID_DIRECTORY",
         ));
     }
-    match state.directory.register(candidates) {
-        Ok(()) => {
-            state.emit_adapters_updated();
-            Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
-        }
-        Err((message, code)) => Err(llm_failure_body(&message, code)),
+    if !candidates.is_empty() {
+        state
+            .directory
+            .register(candidates)
+            .map_err(|(message, code)| llm_failure_body(&message, code))?;
     }
+    if let Some(pairs) = namespaces {
+        for (namespace, face) in pairs {
+            state
+                .directory
+                .bind_discovery_namespace(&namespace, &face)
+                .map_err(ShellFailure::Text)?;
+        }
+    }
+    state.emit_adapters_updated();
+    Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
 }
 
 /// Serves one draft interrogation: the guard chain, then the route back
@@ -302,9 +333,10 @@ fn serve_discover_models(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             // which face serves the namespace. A route the directory does
             // not bind keeps the NO_DISCOVERY refusal.
             let provider = draft.get("provider").and_then(Value::as_str);
-            if let Some(face_service) =
-                provider.and_then(|provider| state.directory.face_for(provider, settings_ns))
-            {
+            let bound = provider
+                .and_then(|provider| state.directory.face_for(provider, settings_ns))
+                .or_else(|| state.directory.discovery_face_for(settings_ns));
+            if let Some(face_service) = bound {
                 let face_payload = serde_json::to_vec(&draft)
                     .map_err(|error| ShellFailure::Text(error.to_string()))?;
                 return state
@@ -314,7 +346,15 @@ fn serve_discover_models(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
                         fr_wire::services::llm::METHOD_DISCOVER_MODELS,
                         &face_payload,
                     )
-                    .map_err(|(_status, detail)| ShellFailure::Text(detail));
+                    .map_err(|(_status, detail)| {
+                        if serde_json::from_str::<Value>(&detail)
+                            .is_ok_and(|value| value.get("llmError").is_some())
+                        {
+                            ShellFailure::Llm(detail.into_bytes())
+                        } else {
+                            ShellFailure::Text(detail)
+                        }
+                    });
             }
             let refused = failure.failure();
             Err(llm_failure_body(&refused.message, &refused.code))
@@ -697,6 +737,20 @@ mod tests {
             "model discovery needs a provider route or a baseURL"
         );
         assert_eq!(parsed["llmError"]["code"], "INVALID_DISCOVERY");
+    }
+
+    #[test]
+    fn a_settings_namespace_binds_discovery_before_any_route_exists() {
+        let directory = super::directory::Directory::default();
+        directory
+            .bind_discovery_namespace("llm-anthropic", "llm-anthropic")
+            .expect("bind");
+        assert_eq!(
+            directory.discovery_face_for("llm-anthropic"),
+            Some("llm-anthropic".to_owned())
+        );
+        assert_eq!(directory.discovery_face_for("missing"), None);
+        assert_eq!(directory.list().expect("list").len(), 0);
     }
 
     /// A draft naming a provider the directory binds routes back to the
