@@ -250,7 +250,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
                 }
                 return KeyAction::None;
             }
-            KeyCode::Tab | KeyCode::Enter => {
+            KeyCode::Tab => {
                 // A stale menu answers an older query: applying one of its
                 // rows would splice text from a query the operator already
                 // left behind. Up/Down still browse, Esc still closes.
@@ -258,6 +258,29 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
                     let _applied = model.apply_completion();
                 }
                 return KeyAction::None;
+            }
+            KeyCode::Enter => {
+                if model.completion.is_some() {
+                    if model.completion_stale {
+                        // The stale rows answer a newer edit; consume the
+                        // Enter rather than splicing them into the buffer.
+                        return KeyAction::None;
+                    }
+                    // Enter confirms the selected completion. A slash-command
+                    // name completion then falls through to submit the command
+                    // (pi's `confirmAutocomplete` -> `submit` contract); file
+                    // and path completions only insert the candidate.
+                    let command = model
+                        .completion_query
+                        .as_ref()
+                        .is_some_and(|query| query.kind == crate::model::CompletionKind::Command);
+                    let _applied = model.apply_completion();
+                    if !command {
+                        return KeyAction::None;
+                    }
+                }
+                // Loading/empty menu states have no candidate to confirm;
+                // Enter still submits the current line.
             }
             KeyCode::Esc => {
                 model.close_completion();

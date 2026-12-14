@@ -1857,7 +1857,9 @@ fn tool_lines(
         lines.extend(result_body(result, palette, mode, 3, " · ctrl+o expand"));
     } else if let Some(result) = &card.result {
         let lines_count = result.lines().count();
-        if lines_count > 0 {
+        // A one-line result has nothing hidden worth a second row; keeping the
+        // hint for genuinely multi-line output preserves the compact timeline.
+        if lines_count > 1 {
             lines.push(Line::from(Span::styled(
                 format!("  … {lines_count} lines · ctrl+o expand"),
                 fg(palette.dim, mode),

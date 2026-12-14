@@ -6438,10 +6438,23 @@ async fn ui_loop(
         }
         dirty = false;
         let draw_started = std::time::Instant::now();
-        let drawn = crate::sync_output::synchronized_update(&mut std::io::stdout(), || {
-            terminal.draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
-        })
-        .map_err(|error| format!("draw failed: {error}"))?;
+        let drawn = (|| -> std::io::Result<()> {
+            // The TUI renders to the stderr TTY handle (stdout stays data-only).
+            // Bracket that same backend writer so the sync markers land on the
+            // terminal and never contaminate the stdout stream.
+            let writer = terminal.backend_mut().writer_mut();
+            writer.write_all(crate::sync_output::BEGIN)?;
+            writer.flush()?;
+            let draw_result = terminal
+                .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
+                .map(|_| ());
+            let writer = terminal.backend_mut().writer_mut();
+            let end_result = writer
+                .write_all(crate::sync_output::END)
+                .and_then(|()| writer.flush());
+            end_result?;
+            draw_result
+        })();
         drawn.map_err(|error| format!("draw failed: {error}"))?;
         // Keep the renderer's duty cycle bounded when a frame is expensive
         // (a huge uninterrupted markdown block, a wide terminal). Normal
