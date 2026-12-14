@@ -95,6 +95,7 @@ export function nodeAtPath(root: unknown, path: readonly string[]): SchemaNode |
     if (declared !== undefined) current = branch(declared) as Record<string, unknown> | undefined
     else if (current.additionalProperties !== undefined) current = branch(current.additionalProperties) as Record<string, unknown> | undefined
     else if (current.items !== undefined && /^\d+$/.test(key)) current = branch(current.items) as Record<string, unknown> | undefined
+    else current = undefined
   }
   if (current === undefined) return undefined
   return current as unknown as SchemaNode

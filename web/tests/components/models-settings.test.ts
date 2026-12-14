@@ -28,6 +28,7 @@ describe('Models settings adapter', () => {
     const namespace = view('llm-openai')
     expect(protocolChoices(namespace, schemaOperations)).toEqual(['openai-completions', 'openai-responses'])
     expect(reasoningLevelChoices(namespace, schemaOperations)).toEqual([])
+    expect(reasoningLevelChoices({ ...namespace, schema: { ...schema, anyOf: [{ type: ['object','null'], properties: { providers: { anyOf: [{ type: ['object','null'], additionalProperties: { anyOf: [{ type: ['object','null'], properties: { models: { anyOf: [{ type: ['array','null'], items: { anyOf: [{ type: ['object','null'], properties: { 'reasoning-efforts': { anyOf: [{ type: ['object','null'] }] } } }] } }] } } }] } }] } } }] } }, schemaOperations)).toEqual(['off','minimal','low','medium','high','xhigh','max'])
   })
 
   it('refreshes the models snapshot when the describe mirror changes', async () => {

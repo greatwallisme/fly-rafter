@@ -74,9 +74,14 @@ export function protocolChoices(namespace: SettingsNamespaceView | undefined, sc
 
 export function reasoningLevelChoices(namespace: SettingsNamespaceView | undefined, schema: SettingsSchemaOperations): string[] {
   if (namespace === undefined) return []
-  const node = schema.nodeAtPath(schema.rehydrate(namespace.schema), ['providers', PROBE_ROUTE, 'models', '0', 'reasoning-efforts'])
-    ?? schema.nodeAtPath(schema.rehydrate(namespace.schema), ['providers', PROBE_ROUTE, 'models', '0', 'reasoningEfforts'])
-  return node?.enum?.filter((value): value is string => typeof value === 'string') ?? []
+  const root = schema.rehydrate(namespace.schema)
+  const node = schema.nodeAtPath(root, ['providers', PROBE_ROUTE, 'models', '0', 'reasoning-efforts'])
+    ?? schema.nodeAtPath(root, ['providers', PROBE_ROUTE, 'models', '0', 'reasoningEfforts'])
+  const declared = node?.enum?.filter((value): value is string => typeof value === 'string')
+  if (declared !== undefined && declared.length > 0) return declared
+  // fr's schema declares the reasoning-efforts union but not dict keys; both
+  // provider parsers accept exactly ThinkingLevel::ALL in escalation order.
+  return node === undefined ? [] : ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 }
 
 function apiKeyEnvOf(namespace: SettingsNamespaceView | undefined, path: readonly string[], schema: SettingsSchemaOperations): string | undefined {
