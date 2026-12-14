@@ -533,32 +533,37 @@ fn register_projections(outbound: &Outbound) -> Result<(), String> {
             6_u32,
             wire::METHOD_FOLD_CATALOG,
             wire::METHOD_VIEW_CATALOG,
+            vec![wire::CATALOG_EVENT],
         ),
         (
             "subagentTiming",
             3,
             wire::METHOD_FOLD_TIMING,
             wire::METHOD_VIEW_TIMING,
+            vec!["turn/start", "turn/end", wire::DESCRIPTOR_EVENT],
         ),
         (
             "subagent",
             2,
             wire::METHOD_FOLD_IDENTITY,
             wire::METHOD_VIEW_IDENTITY,
+            vec![wire::DESCRIPTOR_EVENT],
         ),
         (
             "agentPreset",
             1,
             wire::METHOD_FOLD_AGENT_PRESET,
             wire::METHOD_VIEW_AGENT_PRESET,
+            vec![wire::PRESET_SELECTED_EVENT],
         ),
     ];
-    for (key, state_version, method, view) in folds {
+    for (key, state_version, method, view, event_types) in folds {
         let bytes = serde_json::to_vec(&json!({
             "key": key,
             "stateVersion": state_version,
             "fold": { "service": wire::SERVICE_NAME, "method": method },
             "view": { "service": wire::SERVICE_NAME, "method": view },
+            "eventTypes": event_types,
         }))
         .map_err(|error| format!("projection encode failed: {error}"))?;
         outbound

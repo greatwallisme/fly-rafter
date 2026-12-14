@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 fr-config.workspace = true
 fr-schema.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 dougong.workspace = true
 dougong-dylib.workspace = true

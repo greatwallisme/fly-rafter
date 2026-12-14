@@ -568,6 +568,12 @@ impl ShellState {
             "stateVersion": PROJECTION_STATE_VERSION,
             "fold": { "service": service::SERVICE_NAME, "method": service::METHOD_FOLD },
             "view": { "service": service::SERVICE_NAME, "method": service::METHOD_VIEW },
+            "eventTypes": [
+                "permission/preset",
+                "sandbox/mode",
+                "approval/policy",
+                "session/end-seed",
+            ],
         });
         let bytes = serde_json::to_vec(&registration).ok()?;
         link.require(
@@ -629,6 +635,12 @@ impl ShellState {
             // wire visibility is refused outright (the relay's consistency
             // gate), so a divergence here would break every inline-bench test.
             "view": { "service": service::SERVICE_NAME, "method": service::METHOD_VIEW },
+            "eventTypes": [
+                "permission/preset",
+                "sandbox/mode",
+                "approval/policy",
+                "session/end-seed",
+            ],
         });
         let bytes = serde_json::to_vec(&registration).ok()?;
         link.require(
@@ -1162,6 +1174,12 @@ mod tests {
                 "stateVersion": 2,
                 "fold": { "service": "permission-presets", "method": 2 },
                 "view": { "service": "permission-presets", "method": 4 },
+                "eventTypes": [
+                    "permission/preset",
+                    "sandbox/mode",
+                    "approval/policy",
+                    "session/end-seed",
+                ],
             })
         );
     }

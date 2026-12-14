@@ -1755,6 +1755,11 @@ pub mod events {
     /// Emit: one session event landed (the dsh `session/event`; the
     /// fr-session store feed's kernel mirror).
     pub const EVENT_SESSION: &str = "session/event";
+    /// The slim `session/event` mirror for metadata observers.
+    ///
+    /// The host pump emits it next to the full event so huge assistant
+    /// messages are not cloned and re-serialized for every listener.
+    pub const EVENT_SESSION_SUMMARY: &str = "session/event-summary";
     /// Emit: one session was created (the fr-session store feed's
     /// `created` edge; the per-session projection-cell reset point).
     pub const EVENT_SESSION_CREATED: &str = "session/created";

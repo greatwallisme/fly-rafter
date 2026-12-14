@@ -103,7 +103,7 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"compaction\",\"spill-store\"],\"inject\":[\"llm\",",
     "\"token-meter\",\"session-persistence\",\"agent\",\"tools\"],",
-    "\"listen\":{\"agent/pre-step\":1,\"agent/status\":2,\"session/event\":3,",
+    "\"listen\":{\"agent/pre-step\":1,\"agent/status\":2,\"session/event-summary\":3,",
     "\"agent/request-error\":4,\"session/disposed\":5}}"
 )
 .as_bytes();
@@ -130,7 +130,16 @@ struct StatusMirror {
 #[serde(rename_all = "camelCase")]
 struct SessionEventMirror {
     session_id: String,
-    event: serde_json::Value,
+    event: EventKindMirror,
+}
+
+/// Only the event type is needed by this listener; the rest of the event
+/// (assistant messages can be hundreds of KiB) is skipped without allocating
+/// a `Value` tree.
+#[derive(Deserialize)]
+struct EventKindMirror {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
 }
 
 /// The consumer-side wire mirror of the `session/disposed` payload: the
@@ -1381,11 +1390,7 @@ pub fn handle_status(state: &mut ShellState, payload: &[u8]) -> Result<(), Strin
 pub fn handle_session_event(state: &mut ShellState, payload: &[u8]) -> Result<(), String> {
     let event: SessionEventMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("session/event payload is invalid: {error}"))?;
-    let event_type = event
-        .event
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let event_type = event.event.kind.as_deref().unwrap_or_default();
     if event_type == "assistant/message" && state.overflow_sessions.contains(&event.session_id) {
         state.overflow_retries.remove(&event.session_id);
     }
@@ -4417,7 +4422,7 @@ mod tests {
             serde_json::json!({
                 "agent/pre-step": 1,
                 "agent/status": 2,
-                "session/event": 3,
+                "session/event-summary": 3,
                 "agent/request-error": 4,
                 "session/disposed": 5,
             })

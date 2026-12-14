@@ -238,12 +238,24 @@ impl ShellState {
         )
         .ok()?;
         for (key, state_version, method, view) in REGISTRATIONS {
-            let registration = json!({
+            let mut registration = json!({
                 "key": key,
                 "stateVersion": state_version,
                 "fold": { "service": SERVICE_NAME, "method": method },
                 "view": { "service": SERVICE_NAME, "method": view },
             });
+            if key == "tokenUsage" {
+                registration["eventTypes"] = json!([
+                    "assistant/message",
+                    "assistant/attempt",
+                    "llm/retry-started",
+                ]);
+                registration["dataFields"] = json!({
+                    // `message` is not read by the tokenUsage fold, but the
+                    // typed `SessionEvent` decoder requires it to be present.
+                    "assistant/message": ["turn", "step", "message", "usage", "stream"],
+                });
+            }
             let bytes = serde_json::to_vec(&registration).ok()?;
             link.require(
                 fr_wire::services::session_projections::SERVICE_NAME,

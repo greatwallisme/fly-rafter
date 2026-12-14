@@ -71,7 +71,7 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5,\"session/disposed\":6}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event-summary\":3,\"session/created\":4,\"agent/pre-step\":5,\"session/disposed\":6}}";
 
 /// One copied host vtable with the require+grant arms (the approval
 /// `HostLink` judgment shape widened by the v4 grant entry).
@@ -4444,12 +4444,47 @@ fn handle_inbox_claimed(state: &BuiltinState, payload: &[u8]) -> Result<(), Stri
 /// (dsh per-session cells; the Phase-11 fix replaced the old
 /// single-active-session map).
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SessionEventMirror {
-    /// The session the mirrored event belongs to.
-    session_id: String,
     /// The mirrored log event (the `{type, seq, time, data}` shape).
     event: Value,
+}
+
+/// The minimal session-event envelope: the listener needs the session id and
+/// event type before deciding whether the four projected folds consume the
+/// event at all. Skipping the full `Value` tree for unrelated events avoids
+/// allocating hundreds of KiB for every assistant/tool event.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEventHeaderMirror {
+    session_id: String,
+    event: EventTypeMirror,
+}
+
+/// The event type only (the rest of `event` is skipped by serde without
+/// allocation).
+#[derive(serde::Deserialize)]
+struct EventTypeMirror {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+}
+
+/// Whether any of this activation's four projection folds consumes an event
+/// of this type (todo/goal/user-questions/plan mode).
+fn projection_relevant_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        crate::todo::CHANGE_EVENT
+            | fr_wire::event::event_type::TURN_START
+            | crate::goal::CHANGE_EVENT
+            | fr_wire::event::event_type::USER_MESSAGE
+            | fr_wire::event::event_type::REQUEST_HEADER
+            | fr_wire::event::event_type::TOOL_CALL
+            | fr_wire::event::event_type::TOOL_RESULT
+            | "tool/ptc-dispatch"
+            | "command/run"
+            | "command/done"
+            | "plan/mode"
+    )
 }
 
 /// Handles one `session/event` mirror crossing (the 3A push ruling,
@@ -4469,16 +4504,17 @@ fn handle_session_event(
     state: &std::sync::Mutex<ProjectionState>,
     payload: &[u8],
 ) -> Result<(), String> {
-    let mirror: SessionEventMirror = serde_json::from_slice(payload)
+    let header: SessionEventHeaderMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
+    let kind = header.event.kind.as_deref().unwrap_or_default();
     let needs_seed = {
         let mut guard = state
             .lock()
             .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
-        guard.cells_for(&mirror.session_id).is_none()
+        guard.cells_for(&header.session_id).is_none()
     };
     let seeded = if needs_seed {
-        seed_cells(link, &mirror.session_id)
+        seed_cells(link, &header.session_id)
     } else {
         None
     };
@@ -4490,33 +4526,37 @@ fn handle_session_event(
         let mut guard = state
             .lock()
             .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
-        let seeded_rows = if guard.cells_for(&mirror.session_id).is_none() {
+        let seeded_rows = if guard.cells_for(&header.session_id).is_none() {
             // The first event of this session under this activation: adopt
             // the seeded checkpoint (or an empty set) as its cell entry (the
             // per-session map keeps alternating sessions from re-seeding —
             // session.md item 11).
             if let Some((cells, rows)) = seeded {
-                guard.insert_cells(mirror.session_id.clone(), cells);
+                guard.insert_cells(header.session_id.clone(), cells);
                 Some(rows)
             } else {
-                guard.insert_cells(mirror.session_id.clone(), ProjectionCells::default());
+                guard.insert_cells(header.session_id.clone(), ProjectionCells::default());
                 None
             }
         } else {
             None
         };
         let cells = guard
-            .cells_for(&mirror.session_id)
+            .cells_for(&header.session_id)
             .expect("inserted or present above");
         let outcome = if let Some(rows) = seeded_rows {
             Some((cells.clone(), -1, Some(rows)))
-        } else if cells.apply(&mirror.event) {
-            let seq = mirror
-                .event
-                .get("seq")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1);
-            Some((cells.clone(), seq, None))
+        } else if projection_relevant_event(kind) {
+            let mirror: SessionEventMirror = serde_json::from_slice(payload)
+                .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
+            cells.apply(&mirror.event).then(|| {
+                let seq = mirror
+                    .event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(-1);
+                (cells.clone(), seq, None)
+            })
         } else {
             None
         };
@@ -4529,15 +4569,15 @@ fn handle_session_event(
         outcome
     };
     if let Some((cells, seq, rows)) = push {
-        push_projection_states(link, &cells, &mirror.session_id, seq, rows.as_ref())
+        push_projection_states(link, &cells, &header.session_id, seq, rows.as_ref())
             .ok_or_else(|| "projection state push failed".to_owned())?;
     }
-    let is_turn_end = mirror.event.get("type").and_then(Value::as_str) == Some("turn/end");
+    let is_turn_end = kind == fr_wire::event::event_type::TURN_END;
     // The turn/end checkpoint runs after this registrant's fold: the cache
     // reads the pushed cells, so the producer orders the write instead of
     // racing the cache's own listener on the same event.
     if is_turn_end {
-        let payload = serde_json::to_vec(&json!({ "id": mirror.session_id })).unwrap_or_default();
+        let payload = serde_json::to_vec(&json!({ "id": header.session_id })).unwrap_or_default();
         let _ = link.require("session-projection-cache", 3, &payload);
     }
     Ok(())
@@ -6764,7 +6804,7 @@ mod tests {
             serde_json::json!({
                 "job/settled": 1,
                 "agent/inbox/claimed": 2,
-                "session/event": 3,
+                "session/event-summary": 3,
                 "session/created": 4,
                 "agent/pre-step": 5,
                 "session/disposed": 6,

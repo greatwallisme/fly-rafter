@@ -233,6 +233,9 @@ PROJECTIONS_PAIRS = [
     # acp_delegate binary serially and fails on any non-green run or
     # pump-lane/reentrancy failure signature.
     ("serial 反环连绿", "serial_streak_runs_acp_delegate_six_times_green"),
+    ("checkpoint 从已折叠水位续读并只折新事件", "checkpoint_resumes_from_the_folded_watermark_and_only_folds_new_rows"),
+    ("fold 请求只携 fromSeq 之后的行", "wire_fold_caller_sends_only_rows_past_from_seq"),
+    ("state-of 复用覆盖 cell 并只请求尾部", "state_of_reuses_the_folded_cell_and_requests_only_the_tail"),
 ]
 
 

@@ -22,7 +22,7 @@ use crate::core::{
     COMPATIBLE_VERSIONS, Cache, DOMAIN, DOMAIN_VERSION, ProjectionsSeam, SessionSeam, SessionView,
     StorageSeam, TABLE,
 };
-use crate::worker::{Msg, Worker, classify_event};
+use crate::worker::{Msg, Worker, classify_event_fields};
 
 /// The provided service name.
 pub const SERVICE_NAME: &str = "session-projection-cache";
@@ -50,7 +50,7 @@ const DESCRIPTOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"session-projection-cache\"],\"inject\":[\"storage-domain\",",
     "\"session-projections\",\"session-persistence\"],",
-    "\"listen\":{\"session/created\":1,\"session/event\":2,\"session/disposed\":3}}"
+    "\"listen\":{\"session/created\":1,\"session/event-summary\":2,\"session/disposed\":3}}"
 );
 
 /// One copied host vtable with the outbound arms this shell uses.
@@ -498,9 +498,30 @@ impl ShellState {
     }
 
     fn on_event(&self, event: u32, payload: &[u8]) -> Result<(), String> {
-        let request: Value = serde_json::from_slice(payload)
+        // Minimal typed envelope: large session event bodies (assistant
+        // messages/tool results) are skipped without a `Value` allocation.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct EventEnvelope {
+            session_id: Option<String>,
+            #[serde(default)]
+            event: Option<EventKind>,
+        }
+        #[derive(serde::Deserialize)]
+        struct EventKind {
+            #[serde(rename = "type", default)]
+            kind: Option<String>,
+        }
+        let envelope: EventEnvelope = serde_json::from_slice(payload)
             .map_err(|error| format!("event payload must be JSON: {error}"))?;
-        let message = classify_event(event, &request)?;
+        let id = envelope
+            .session_id
+            .ok_or_else(|| "sessionId must be a string".to_owned())?;
+        let kind = envelope
+            .event
+            .as_ref()
+            .and_then(|event| event.kind.as_deref());
+        let message = classify_event_fields(event, id, kind)?;
         if let Msg::Event { id, .. } = &message
             && let Ok(mut known) = self.known.lock()
         {

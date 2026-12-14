@@ -356,6 +356,7 @@ impl ShellState {
             "key": "sandboxMode",
             "stateVersion": PROJECTION_STATE_VERSION,
             "fold": { "service": SERVICE_NAME, "method": METHOD_FOLD },
+            "eventTypes": ["sandbox/mode"],
         });
         let bytes = serde_json::to_vec(&registration).ok()?;
         link.require(
@@ -849,6 +850,7 @@ mod tests {
                 "key": "sandboxMode",
                 "stateVersion": 1,
                 "fold": { "service": SERVICE_NAME, "method": METHOD_FOLD },
+                "eventTypes": ["sandbox/mode"],
             })
         );
         // The context rides the owner-keyed release: the kernel delivers

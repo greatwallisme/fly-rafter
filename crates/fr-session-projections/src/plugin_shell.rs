@@ -19,6 +19,7 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 use fr_wire::services::session_persistence;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::projections::{
@@ -184,18 +185,55 @@ struct SpColdRead {
     link: HostLink,
 }
 
-impl ColdLogRead for SpColdRead {
-    fn cold_read(&self, id: &str) -> Result<Option<ColdLog>, String> {
+/// Typed live session read reply (the exact wire members the relay uses).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveReadReply {
+    #[serde(default)]
+    header: Option<Value>,
+    #[serde(default)]
+    inherited_event_count: Option<u64>,
+    #[serde(default)]
+    events: Option<Vec<Value>>,
+}
+
+/// Typed detached persisted-log reply.
+#[derive(Deserialize)]
+struct PersistedColdReadReply {
+    #[serde(default)]
+    log: Option<PersistedLog>,
+}
+
+/// One detached persisted log.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedLog {
+    #[serde(default)]
+    header: Option<Value>,
+    #[serde(default)]
+    inherited_event_count: Option<u64>,
+    #[serde(default)]
+    events: Option<Vec<Value>>,
+}
+
+impl SpColdRead {
+    /// Reads the live log (or the detached persisted log when the session is
+    /// not live), optionally only the tail starting at `from_seq`.
+    fn read(&self, id: &str, from_seq: Option<i64>) -> Result<Option<ColdLog>, String> {
         // Live-first (the dsh fold reads the live in-memory Session): an
         // attached session's log is read through `SESSION_READ`, whose reply
-        // carries every committed event. A stored (detached) session refuses
-        // that face with `not live`, which falls through to the durable
-        // `PERSISTED_COLD_READ`. Reading disk first would fold a log the
-        // persistence write buffer has not yet flushed, so a checkpoint taken
-        // right after a commit could cite a seq the tail has already moved
-        // past (the stale-title shape this drive exists to prevent).
-        let payload = serde_json::to_vec(&json!({ "id": id }))
-            .map_err(|error| format!("projection cold read encode failed: {error}"))?;
+        // carries the requested event slice. A stored (detached) session
+        // refuses that face with `not live`, which falls through to the
+        // durable `PERSISTED_COLD_READ`. Reading disk first would fold a log
+        // the persistence write buffer has not yet flushed, so a checkpoint
+        // taken right after a commit could cite a seq the tail has already
+        // moved past (the stale-title shape this drive exists to prevent).
+        let payload = match from_seq.filter(|from| *from > 0) {
+            Some(from) => serde_json::to_vec(&json!({ "id": id, "from": from }))
+                .map_err(|error| format!("projection cold read encode failed: {error}"))?,
+            None => serde_json::to_vec(&json!({ "id": id }))
+                .map_err(|error| format!("projection cold read encode failed: {error}"))?,
+        };
         // Only the liveness refusal reads as "detached -> fall through"; every
         // other failure (a transient busy, an unreachable service, a decode
         // refusal) is a genuine error and MUST propagate. Swallowing it would
@@ -208,46 +246,44 @@ impl ColdLogRead for SpColdRead {
             &payload,
         ) {
             Ok(reply) => {
-                let parsed: Value = serde_json::from_slice(&reply)
+                let parsed: LiveReadReply = serde_json::from_slice(&reply)
                     .map_err(|error| format!("projection live read decode failed: {error}"))?;
                 return Ok(Some(ColdLog {
-                    header: parsed.get("header").cloned().unwrap_or(Value::Null),
-                    inherited_event_count: parsed
-                        .get("inheritedEventCount")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                    events: parsed
-                        .get("events")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default(),
+                    header: parsed.header.unwrap_or(Value::Null),
+                    inherited_event_count: parsed.inherited_event_count.unwrap_or(0),
+                    events: parsed.events.unwrap_or_default(),
                 }));
             }
             Err(reason) if reason.contains("is not live in this store") => {}
             Err(reason) => return Err(format!("projection live read failed: {reason}")),
         }
+        let cold_payload = serde_json::to_vec(&json!({ "id": id }))
+            .map_err(|error| format!("projection cold read encode failed: {error}"))?;
         let reply = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_PERSISTED_COLD_READ,
-            &payload,
+            &cold_payload,
         )?;
-        let parsed: Value = serde_json::from_slice(&reply)
+        let parsed: PersistedColdReadReply = serde_json::from_slice(&reply)
             .map_err(|error| format!("projection cold read decode failed: {error}"))?;
-        let Some(log) = parsed.get("log") else {
+        let Some(log) = parsed.log else {
             return Ok(None);
         };
         Ok(Some(ColdLog {
-            header: log.get("header").cloned().unwrap_or(Value::Null),
-            inherited_event_count: log
-                .get("inheritedEventCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            events: log
-                .get("events")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count.unwrap_or(0),
+            events: log.events.unwrap_or_default(),
         }))
+    }
+}
+
+impl ColdLogRead for SpColdRead {
+    fn cold_read(&self, id: &str) -> Result<Option<ColdLog>, String> {
+        self.read(id, None)
+    }
+
+    fn cold_read_from(&self, id: &str, from_seq: i64) -> Result<Option<ColdLog>, String> {
+        self.read(id, Some(from_seq))
     }
 }
 
@@ -257,21 +293,124 @@ struct WireFoldCaller {
     link: HostLink,
 }
 
-impl FoldCaller for WireFoldCaller {
-    fn call_fold(
+/// One event in a fold request: borrowed when unmodified, owned when the
+/// registrant's data-field allowlist trims it.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum FoldEvent<'a> {
+    Borrowed(&'a Value),
+    Owned(Value),
+}
+
+/// The borrowed fold request. The events are the tail past `fromSeq` when a
+/// seed is present: endpoints skip rows at or below `fromSeq`, so sending the
+/// already-folded prefix only burns JSON encode/decode CPU and memory.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FoldRequest<'a> {
+    header: &'a Value,
+    inherited_event_count: u64,
+    events: Vec<FoldEvent<'a>>,
+    seed: Option<&'a Value>,
+    from_seq: Option<i64>,
+}
+
+/// Filters a read log down to the rows the fold endpoint still needs.
+///
+/// Every endpoint skips rows at or below `fromSeq` (they are already folded
+/// into `seed`), so the already-folded prefix never crosses the wire.
+fn fold_request_events(log: &ColdLog, from_seq: Option<i64>) -> Vec<&Value> {
+    from_seq.map_or_else(
+        || log.events.iter().collect(),
+        |from| {
+            log.events
+                .iter()
+                .filter(|event| {
+                    event
+                        .get("seq")
+                        .and_then(Value::as_i64)
+                        .is_none_or(|seq| seq > from)
+                })
+                .collect()
+        },
+    )
+}
+
+/// Builds one event with its `data` object trimmed to the allowed keys (the
+/// top-level envelope is kept verbatim).
+fn trim_event_data(event: &Value, allowed: &[String]) -> Value {
+    let Some(object) = event.as_object() else {
+        return event.clone();
+    };
+    let mut trimmed = serde_json::Map::with_capacity(object.len());
+    for (key, value) in object {
+        if key == "data" {
+            let data = value
+                .as_object()
+                .map(|data| {
+                    data.iter()
+                        .filter(|(field, _)| {
+                            allowed
+                                .iter()
+                                .any(|allowed| allowed.as_str() == field.as_str())
+                        })
+                        .map(|(field, value)| (field.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            trimmed.insert("data".to_owned(), Value::Object(data));
+        } else {
+            trimmed.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(trimmed)
+}
+
+/// Filtered variant used by the wire caller: applies the optional event-type
+/// allowlist and per-type data-field allowlist before JSON encoding.
+fn fold_request_events_filtered<'a>(
+    log: &'a ColdLog,
+    from_seq: Option<i64>,
+    event_types: Option<&[String]>,
+    data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+) -> Vec<FoldEvent<'a>> {
+    fold_request_events(log, from_seq)
+        .into_iter()
+        .filter_map(|event| {
+            let kind = event.get("type").and_then(Value::as_str);
+            if let Some(types) = event_types
+                && !kind.is_some_and(|kind| types.iter().any(|allowed| allowed == kind))
+            {
+                return None;
+            }
+            if let (Some(fields), Some(kind)) = (data_fields, kind)
+                && let Some(allowed) = fields.get(kind)
+            {
+                return Some(FoldEvent::Owned(trim_event_data(event, allowed)));
+            }
+            Some(FoldEvent::Borrowed(event))
+        })
+        .collect()
+}
+
+impl WireFoldCaller {
+    fn send_fold(
         &self,
         endpoint: &FoldEndpoint,
         log: &ColdLog,
-        seed: Option<&serde_json::Value>,
+        seed: Option<&Value>,
         from_seq: Option<i64>,
-    ) -> Result<serde_json::Value, String> {
-        let payload = serde_json::json!({
-            "header": log.header,
-            "inheritedEventCount": log.inherited_event_count,
-            "events": log.events,
-            "seed": seed,
-            "fromSeq": from_seq,
-        });
+        event_types: Option<&[String]>,
+        data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+    ) -> Result<Value, String> {
+        let events = fold_request_events_filtered(log, from_seq, event_types, data_fields);
+        let payload = FoldRequest {
+            header: &log.header,
+            inherited_event_count: log.inherited_event_count,
+            events,
+            seed,
+            from_seq,
+        };
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("projection fold encode failed: {error}"))?;
         let reply = self
@@ -283,6 +422,30 @@ impl FoldCaller for WireFoldCaller {
             .get("state")
             .cloned()
             .ok_or_else(|| "projection fold reply requires a state".to_owned())
+    }
+}
+
+impl FoldCaller for WireFoldCaller {
+    fn call_fold(
+        &self,
+        endpoint: &FoldEndpoint,
+        log: &ColdLog,
+        seed: Option<&Value>,
+        from_seq: Option<i64>,
+    ) -> Result<Value, String> {
+        self.send_fold(endpoint, log, seed, from_seq, None, None)
+    }
+
+    fn call_fold_filtered(
+        &self,
+        endpoint: &FoldEndpoint,
+        log: &ColdLog,
+        seed: Option<&Value>,
+        from_seq: Option<i64>,
+        event_types: Option<&[String]>,
+        data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+    ) -> Result<Value, String> {
+        self.send_fold(endpoint, log, seed, from_seq, event_types, data_fields)
     }
 }
 
@@ -512,7 +675,9 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{DESCRIPTOR, HostLink, ShellState};
-    use crate::projections::{METHOD_REGISTER, METHOD_STATE_OF, SERVICE_NAME};
+    use crate::projections::{
+        ColdLog, FoldEndpoint, METHOD_REGISTER, METHOD_STATE_OF, SERVICE_NAME,
+    };
     use dougong_abi::HostExports;
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -926,6 +1091,113 @@ mod tests {
     #[test]
     fn a_null_host_declines_the_activation() {
         assert!(ShellState::try_new(None).is_none());
+    }
+    #[test]
+    fn fold_request_events_drops_the_seeded_prefix() {
+        let log = ColdLog {
+            header: json!({ "id": "s1" }),
+            inherited_event_count: 0,
+            events: vec![
+                json!({ "seq": 0, "type": "a" }),
+                json!({ "seq": 1, "type": "b" }),
+                json!({ "seq": 2, "type": "c" }),
+            ],
+        };
+        let tail: Vec<i64> = super::fold_request_events(&log, Some(1))
+            .into_iter()
+            .filter_map(|event| event.get("seq").and_then(Value::as_i64))
+            .collect();
+        assert_eq!(tail, vec![2]);
+        assert_eq!(super::fold_request_events(&log, None).len(), 3);
+        assert_eq!(super::fold_request_events(&log, Some(2)).len(), 0);
+    }
+
+    #[test]
+    fn state_of_reuses_the_folded_cell_and_requests_only_the_tail() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            log: json!({
+                "header": { "id": "s1" },
+                "inheritedEventCount": 0,
+                "events": [
+                    { "type": "permission/preset", "seq": 0, "data": { "preset": "read-only" } },
+                    { "type": "permission/preset", "seq": 1, "data": { "preset": "workspace-write" } },
+                ],
+            }),
+            state: json!({ "preset": "workspace-write" }),
+            live: true,
+            ..ScriptedHost::default()
+        })) as &'static ScriptedHost;
+        let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
+            .expect("activation over the scripted vtable");
+        let registration = json!({
+            "key": "permissions",
+            "stateVersion": 2,
+            "fold": { "service": "permission-presets", "method": 2 },
+        });
+        state
+            .serve(METHOD_REGISTER, registration.to_string().as_bytes())
+            .expect("register");
+        for _ in 0..2 {
+            state
+                .serve(
+                    METHOD_STATE_OF,
+                    json!({ "id": "s1", "key": "permissions" })
+                        .to_string()
+                        .as_bytes(),
+                )
+                .expect("relay");
+        }
+        let requires = host.requires.lock().expect("lock").clone();
+        let live_reads: Vec<Value> = requires
+            .iter()
+            .filter(|(service, method, _)| service == "session-persistence" && *method == 9)
+            .map(|(_, _, payload)| payload.clone())
+            .collect();
+        assert_eq!(live_reads.len(), 2);
+        assert_eq!(live_reads[0].get("from"), None, "first read is full");
+        assert_eq!(
+            live_reads[1].get("from"),
+            Some(&json!(2)),
+            "second read resumes after the folded watermark"
+        );
+        let folds = requires
+            .iter()
+            .filter(|(service, _, _)| service == "permission-presets")
+            .count();
+        assert_eq!(folds, 1, "a covering cell skips the fold endpoint");
+    }
+
+    #[test]
+    fn wire_fold_caller_sends_only_rows_past_from_seq() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            state: json!({ "preset": "workspace-write" }),
+            ..ScriptedHost::default()
+        })) as &'static ScriptedHost;
+        let caller = super::WireFoldCaller {
+            link: HostLink::new(scripted_exports(host)),
+        };
+        let log = ColdLog {
+            header: json!({ "id": "s1" }),
+            inherited_event_count: 0,
+            events: (0..3)
+                .map(|seq| json!({ "seq": seq, "type": "permission/preset", "data": { "preset": "x" } }))
+                .collect(),
+        };
+        let endpoint = FoldEndpoint {
+            service: "permission-presets".to_owned(),
+            method: 2,
+        };
+        let seed = json!({ "preset": "old" });
+        super::FoldCaller::call_fold(&caller, &endpoint, &log, Some(&seed), Some(1))
+            .expect("fold reply");
+        let requires = host.requires.lock().expect("lock");
+        let payload = requires[0].2.clone();
+        drop(requires);
+        assert_eq!(payload["fromSeq"], 1);
+        assert_eq!(payload["events"].as_array().map(Vec::len), Some(1));
+        assert_eq!(payload["events"][0]["seq"], 2);
     }
 }
 

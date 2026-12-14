@@ -37,7 +37,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"ptc\"],\"inject\":[",
     "\"tools\",\"system-prompt\",\"approval\",\"sandbox\",\"sandbox-policy\",",
     "\"working-directory\",\"session-persistence\",\"agent\"],",
-    "\"listen\":{\"session/event\":1}}"
+    "\"listen\":{\"session/event-summary\":1}}"
 )
 .as_bytes();
 
@@ -339,16 +339,48 @@ impl ShellState {
 
     /// The `session/event` listener entry (the listen map's id 1).
     pub fn on_session_event(&self, payload: &[u8]) {
-        let Ok(value) = serde_json::from_slice::<Value>(payload) else {
+        // Every consumer below observes only `sandbox/mode`; decode a
+        // minimal envelope and skip large assistant/tool event payloads
+        // instead of building a full `Value` tree for each event.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct EventEnvelope {
+            session_id: String,
+            event: EventBody,
+        }
+        #[derive(serde::Deserialize)]
+        struct EventBody {
+            #[serde(rename = "type", default)]
+            kind: Option<String>,
+            #[serde(default)]
+            data: EventData,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct EventData {
+            #[serde(default)]
+            mode: Option<String>,
+        }
+        let Ok(envelope) = serde_json::from_slice::<EventEnvelope>(payload) else {
             return;
         };
+        if envelope.event.kind.as_deref() != Some("sandbox/mode") {
+            return;
+        }
+        let Some(mode) = envelope.event.data.mode else {
+            return;
+        };
+        let value = json!({
+            "type": "sandbox/mode",
+            "sessionId": envelope.session_id,
+            "data": { "mode": mode },
+        });
         if let Ok(mut watch) = self.mode_watch.lock() {
             watch.observe(&value);
         }
         self.calls.on_session_event(&value);
-        if let Some((session_id, mode)) = sandbox_mode_of(&value) {
-            self.in_memory.watch().on_mode_event(&session_id, &mode);
-        }
+        self.in_memory
+            .watch()
+            .on_mode_event(&envelope.session_id, &mode);
     }
 
     /// The activation-time installation sequence: the event vocabulary
@@ -1041,7 +1073,7 @@ mod tests {
             );
         }
         assert!(
-            descriptor.contains("\"listen\":{\"session/event\":1}"),
+            descriptor.contains("\"listen\":{\"session/event-summary\":1}"),
             "{descriptor}"
         );
     }

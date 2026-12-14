@@ -340,6 +340,7 @@ pub fn projection_registration_spec() -> Value {
             "service": SERVICE_NAME,
             "method": crate::core::METHOD_VIEW,
         },
+        "eventTypes": [CHANGE_EVENT],
     })
 }
 

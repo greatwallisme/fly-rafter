@@ -39,7 +39,7 @@ const DESCRIPTOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"session-title\"],\"inject\":[\"session-persistence\",",
     "\"session-projections\"],\"listen\":{\"session/created\":1,",
-    "\"session/event\":2,\"session/disposed\":3}}"
+    "\"session/event-summary\":2,\"session/disposed\":3}}"
 );
 
 /// One copied host vtable with the outbound arms this shell uses (the
@@ -284,6 +284,7 @@ impl ShellState {
                     "service": session_title::SERVICE_NAME,
                     "method": session_title::METHOD_VIEW_TITLE,
                 },
+                "eventTypes": ["session/title"],
             }),
         )
         .map_err(|error| format!("session-title projection register failed: {error}"))?;
@@ -297,6 +298,7 @@ impl ShellState {
                     "service": session_title::SERVICE_NAME,
                     "method": session_title::METHOD_FOLD_TITLE_INPUT,
                 },
+                "eventTypes": ["user/message"],
             }),
         )
         .map_err(|error| format!("session-title projection register failed: {error}"))?;
@@ -467,13 +469,23 @@ impl ShellState {
     /// The event marshal: created notes liveness, event/disposed jobs go
     /// to the service worker (the fast path never requires).
     fn on_event(&self, event: u32, payload: &[u8]) -> Result<(), String> {
-        let request: Value = serde_json::from_slice(payload)
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct EventEnvelope {
+            session_id: Option<String>,
+            #[serde(default)]
+            event: Option<EventKind>,
+        }
+        #[derive(serde::Deserialize)]
+        struct EventKind {
+            #[serde(rename = "type", default)]
+            kind: Option<String>,
+        }
+        let envelope: EventEnvelope = serde_json::from_slice(payload)
             .map_err(|error| format!("event payload must be JSON: {error}"))?;
-        let session = request
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "sessionId must be a string".to_owned())?
-            .to_owned();
+        let Some(session) = envelope.session_id else {
+            return Err("sessionId must be a string".to_owned());
+        };
         match event {
             EV_CREATED => {
                 self.service.note_session_created(&session);
@@ -481,6 +493,17 @@ impl ShellState {
             }
             EV_DISPOSED => self.service.enqueue(EventJob::Disposed { session }),
             EV_EVENT => {
+                let kind = envelope
+                    .event
+                    .as_ref()
+                    .and_then(|event| event.kind.as_deref());
+                if !matches!(kind, Some("user/message" | "request/header")) {
+                    // The worker only consumes these two event kinds; skip the
+                    // full row (and its huge assistant/tool payload) entirely.
+                    return Ok(());
+                }
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("event payload must be JSON: {error}"))?;
                 let row = request
                     .get("event")
                     .cloned()

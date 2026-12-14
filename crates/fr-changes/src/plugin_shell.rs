@@ -298,7 +298,7 @@ fn descriptor_json() -> String {
 /// descriptor reads them before the wire module is frozen).
 mod session_persistence_events {
     /// The session event edge.
-    pub const EVENT_SESSION: &str = fr_wire::services::events::EVENT_SESSION;
+    pub const EVENT_SESSION: &str = fr_wire::services::events::EVENT_SESSION_SUMMARY;
     /// The disposal edge.
     pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
 }
@@ -495,39 +495,69 @@ fn recorder_for_header_cwd(
     Ok(state.recorder_for(session_id, &cwd))
 }
 
+/// One `session/event` envelope reduced to the turn edges this listener
+/// consumes. Unknown event data is skipped by serde without building a
+/// `Value` tree (large assistant/tool events are the common case).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangesEventEnvelope {
+    session_id: String,
+    event: ChangesEventBody,
+}
+
+/// The event fields the recorder needs (only `turn/start`/`turn/end`).
+#[derive(serde::Deserialize)]
+struct ChangesEventBody {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    data: Option<ChangesTurnData>,
+}
+
+/// The turn number carried by a turn edge.
+#[derive(serde::Deserialize)]
+struct ChangesTurnData {
+    #[serde(default)]
+    turn: Option<u64>,
+}
+
+/// One `session/disposed` envelope (session id only).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangesDisposedEnvelope {
+    session_id: String,
+}
+
 /// Serves one session event (the `session/event` listener): the
 /// `turn/start`/`turn/end` arms drive the record loop; a malformed
 /// payload is a warning-only diagnostic (one bad event must not end
 /// the activation).
-fn serve_session_event(state: &ShellState, payload: &Value) {
-    let Some(session_id) = payload.get("sessionId").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(event) = payload.get("event") else {
-        return;
-    };
-    let event_type = event
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+fn serve_session_event(state: &ShellState, envelope: &ChangesEventEnvelope) {
+    let event_type = envelope.event.kind.as_deref().unwrap_or_default();
     match event_type {
         // `turn/start`: resolve the recorder (the header's cwd read
         // happens here — the recorder exists from the turn's start, so
         // the waterfall captures of the turn land on it) and open the
         // turn.
         "turn/start" => {
-            let turn = event
-                .pointer("/data/turn")
-                .and_then(Value::as_u64)
+            let turn = envelope
+                .event
+                .data
+                .as_ref()
+                .and_then(|data| data.turn)
                 .unwrap_or(0);
             let recorder = state
                 .recorders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(session_id)
+                .get(&envelope.session_id)
                 .cloned();
             let recorder = recorder.map_or_else(
-                || recorder_for_header_cwd(state, session_id).ok().flatten(),
+                || {
+                    recorder_for_header_cwd(state, &envelope.session_id)
+                        .ok()
+                        .flatten()
+                },
                 Some,
             );
             if let Some(recorder) = recorder {
@@ -536,15 +566,17 @@ fn serve_session_event(state: &ShellState, payload: &Value) {
         }
         // `turn/end`: record the turn's changes.
         "turn/end" => {
-            let turn = event
-                .pointer("/data/turn")
-                .and_then(Value::as_u64)
+            let turn = envelope
+                .event
+                .data
+                .as_ref()
+                .and_then(|data| data.turn)
                 .unwrap_or(0);
             let recorder = state
                 .recorders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(session_id)
+                .get(&envelope.session_id)
                 .cloned();
             if let Some(recorder) = recorder {
                 recorder.end(turn);
@@ -724,20 +756,21 @@ unsafe extern "C" fn on_event(
     // `teardown`; the host serializes calls per the export-table
     // contract.
     let state = unsafe { &*(handle.cast::<ShellState>()) };
-    let payload: Value = if in_len == 0 || in_data.is_null() {
-        Value::Null
+    let bytes: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
     } else {
         // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
-            .unwrap_or(Value::Null)
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
     match event {
         EVENT_SESSION_EVENT => {
-            serve_session_event(state, &payload);
+            if let Ok(envelope) = serde_json::from_slice::<ChangesEventEnvelope>(bytes) {
+                serve_session_event(state, &envelope);
+            }
         }
         EVENT_SESSION_DISPOSED => {
-            if let Some(session_id) = payload.get("sessionId").and_then(Value::as_str) {
-                state.forget(session_id);
+            if let Ok(envelope) = serde_json::from_slice::<ChangesDisposedEnvelope>(bytes) {
+                state.forget(&envelope.session_id);
             }
         }
         _ => return STATUS_FAILED,

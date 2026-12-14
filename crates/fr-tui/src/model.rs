@@ -1402,6 +1402,28 @@ impl Model {
             "plan/mode" => {
                 self.plan_active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
             }
+            "goal/change" => {
+                // The durable goal mutation drives the footer phase live and
+                // through resync replay; a clear removes the goal, while a
+                // snapshot operation adopts its post-change phase.
+                match data.get("operation").and_then(Value::as_str) {
+                    Some("clear") => self.goal_phase = None,
+                    Some("create" | "edit" | "pause" | "resume" | "complete" | "block") => {
+                        let phase = data
+                            .get("goal")
+                            .and_then(Value::as_object)
+                            .and_then(|goal| goal.get("phase"))
+                            .and_then(Value::as_str)
+                            .filter(|phase| {
+                                matches!(*phase, "active" | "paused" | "blocked" | "complete")
+                            });
+                        if let Some(phase) = phase {
+                            self.goal_phase = Some(phase.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
             "todo/write" => self.apply_todos(data),
             "subagent/catalog" => self.apply_catalog_row(data),
             "agent/inbox/spliced" => self.apply_inbox_splice(data),
@@ -2471,6 +2493,70 @@ mod tests {
                     if notice.text == "No compactable history yet."
             ),
             "the success text lands in the command row"
+        );
+    }
+
+    #[test]
+    fn goal_change_events_drive_the_footer_phase() {
+        fn goal_change(seq: u64, operation: &str, phase: Option<&str>) -> SessionEvent {
+            let data = phase.map_or_else(
+                || {
+                    json!({
+                        "kind": "goal/change",
+                        "version": 1,
+                        "operation": operation,
+                        "cleared": { "id": "g1", "revision": seq },
+                        "clearedAt": seq,
+                    })
+                },
+                |phase| {
+                    json!({
+                        "kind": "goal/change",
+                        "version": 1,
+                        "operation": operation,
+                        "goal": {
+                            "id": "g1",
+                            "revision": seq,
+                            "objective": "ship",
+                            "phase": phase,
+                            "maxGoalRounds": 5,
+                        },
+                        "roundsStarted": 0,
+                        "createdAt": 1,
+                        "updatedAt": seq,
+                    })
+                },
+            );
+            event(
+                seq,
+                SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                    type_name: "goal/change".to_owned(),
+                    data: data.as_object().expect("change payload").clone(),
+                }),
+            )
+        }
+
+        let mut model = Model::new("s", "/w");
+        model.apply_event(&goal_change(1, "create", Some("active")));
+        assert_eq!(model.goal_phase.as_deref(), Some("active"));
+        model.apply_event(&goal_change(2, "pause", Some("paused")));
+        assert_eq!(model.goal_phase.as_deref(), Some("paused"));
+        model.apply_event(&goal_change(3, "resume", Some("active")));
+        assert_eq!(model.goal_phase.as_deref(), Some("active"));
+        model.apply_event(&goal_change(4, "complete", Some("complete")));
+        assert_eq!(model.goal_phase.as_deref(), Some("complete"));
+        model.apply_event(&goal_change(5, "clear", None));
+        assert_eq!(model.goal_phase, None, "clear removes the footer phase");
+
+        let events = [
+            goal_change(1, "create", Some("active")),
+            goal_change(2, "pause", Some("paused")),
+        ];
+        model.resync(&events).expect("resync");
+        assert_eq!(
+            model.goal_phase.as_deref(),
+            Some("paused"),
+            "a log replay re-derives the footer phase"
         );
     }
 

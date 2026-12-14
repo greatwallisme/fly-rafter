@@ -121,11 +121,24 @@ pub trait ColdLogRead: Send + Sync {
     ///
     /// Returns the persistence-layer refusal text.
     fn cold_read(&self, id: &str) -> Result<Option<ColdLog>, String>;
+
+    /// Reads the log tail starting at the inclusive sequence `from_seq`
+    /// when the read source can range-read. The default falls back to the
+    /// full log so read-only seams keep working unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the persistence-layer refusal text.
+    fn cold_read_from(&self, id: &str, from_seq: i64) -> Result<Option<ColdLog>, String> {
+        let _ = from_seq;
+        self.cold_read(id)
+    }
 }
 
 /// The fold-call seam: invokes one registrant's pure folding endpoint.
 pub trait FoldCaller: Send + Sync {
-    /// Calls the endpoint with the full log and returns its state value.
+    /// Calls the endpoint with the log window (events after `fromSeq` when
+    /// seeded) and returns its state value.
     ///
     /// # Errors
     ///
@@ -137,6 +150,28 @@ pub trait FoldCaller: Send + Sync {
         seed: Option<&Value>,
         from_seq: Option<i64>,
     ) -> Result<Value, String>;
+
+    /// Calls the endpoint with the registered event-type/data filters applied
+    /// (the default ignores the filters and preserves all callers).
+    /// The filtered face lets a unit skip event kinds it cannot consume and
+    /// drops bulky data fields no unit reads, avoiding repeated MiB-scale JSON
+    /// encoding on checkpoint flushes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal text.
+    fn call_fold_filtered(
+        &self,
+        endpoint: &FoldEndpoint,
+        log: &ColdLog,
+        seed: Option<&Value>,
+        from_seq: Option<i64>,
+        event_types: Option<&[String]>,
+        data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+    ) -> Result<Value, String> {
+        let _ = (event_types, data_fields);
+        self.call_fold(endpoint, log, seed, from_seq)
+    }
 }
 
 /// The view-call seam: invokes one registrant's pure client-view endpoint.
@@ -173,6 +208,14 @@ struct Registration {
     state_version: u64,
     fold: Option<FoldEndpoint>,
     view: Option<ViewEndpoint>,
+    /// Optional event-type allowlist for the fold endpoint (a unit that only
+    /// folds a handful of event types must not cross the wire with a huge
+    /// unrelated assistant/tool event). `None` preserves the all-events face.
+    event_types: Option<Vec<String>>,
+    /// Optional per-event-type `data` field allowlist; listed events keep only
+    /// these data keys (their top-level envelope is preserved). `None` keeps
+    /// the full data object.
+    data_fields: Option<std::collections::BTreeMap<String, Vec<String>>>,
     refs: u64,
 }
 
@@ -316,6 +359,20 @@ impl Projections {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|error| format!("register view endpoint decode: {error}"))?;
+        let event_types: Option<Vec<String>> = request
+            .get("eventTypes")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("register eventTypes decode: {error}"))?;
+        let data_fields: Option<std::collections::BTreeMap<String, Vec<String>>> = request
+            .get("dataFields")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("register dataFields decode: {error}"))?;
         match self.registrations.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let existing = entry.get_mut();
@@ -350,6 +407,8 @@ impl Projections {
                     state_version,
                     fold,
                     view,
+                    event_types,
+                    data_fields,
                     refs: 1,
                 });
             }
@@ -555,7 +614,14 @@ folded watermark {existing}",
     ///
     /// Returns the fold-call or cold-read refusal text.
     fn advance(&mut self, id: &str, key: &str) -> Result<Option<Cell>, String> {
-        let Some(log) = self.read.cold_read(id)? else {
+        let from = self
+            .cells
+            .get(id)
+            .and_then(|cells| cells.get(key))
+            .map(|cell| cell.observed_seq)
+            .filter(|seq| *seq >= 0)
+            .map_or(0, |seq| seq.saturating_add(1));
+        let Some(log) = self.read.cold_read_from(id, from)? else {
             // No log: answer whatever cell already exists (a fresh-log arm
             // for a session persistence has not handed a log for).
             return Ok(self.cells.get(id).and_then(|cells| cells.get(key)).cloned());
@@ -600,7 +666,14 @@ folded watermark {existing}",
             .as_ref()
             .map(|cell| cell.observed_seq)
             .filter(|seq| *seq >= 0);
-        let state = self.fold.call_fold(&fold, log, seed, from_seq)?;
+        let state = self.fold.call_fold_filtered(
+            &fold,
+            log,
+            seed,
+            from_seq,
+            registration.event_types.as_deref(),
+            registration.data_fields.as_ref(),
+        )?;
         let cell = Cell {
             state,
             observed_seq: end_seq,
@@ -666,9 +739,41 @@ folded watermark {existing}",
             .map_err(|error| format!("checkpoint payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
         let keys: Vec<String> = self.registrations.keys().cloned().collect();
-        // Read the log once for the whole checkpoint (each unit's advance would
-        // otherwise re-serialize the whole log).
-        let log = self.read.cold_read(&id)?;
+        // Read the log once for the whole checkpoint, starting at the
+        // earliest unfolded sequence across the fold units. A missing cell
+        // needs the full log; every existing cell resumes at its watermark,
+        // so steady-state checkpoints only read the new tail instead of
+        // re-transferring the whole session log on every flush.
+        let mut has_fold = false;
+        let mut needs_full = false;
+        let mut tail_start = i64::MAX;
+        for (key, registration) in &self.registrations {
+            if registration.fold.is_none() {
+                continue;
+            }
+            has_fold = true;
+            match self
+                .cells
+                .get(&id)
+                .and_then(|cells| cells.get(key))
+                .map(|cell| cell.observed_seq)
+            {
+                Some(seq) if seq >= 0 => {
+                    tail_start = tail_start.min(seq.saturating_add(1));
+                }
+                _ => needs_full = true,
+            }
+        }
+        let log = if has_fold {
+            let from = if needs_full || tail_start == i64::MAX {
+                0
+            } else {
+                tail_start
+            };
+            self.read.cold_read_from(&id, from)?
+        } else {
+            None
+        };
         let mut rows = serde_json::Map::new();
         for key in keys {
             let cell = match &log {
@@ -870,7 +975,14 @@ folded watermark {existing}",
         let Some(fold) = &registration.fold else {
             return Ok(None);
         };
-        let state = self.fold.call_fold(fold, log, seed, from_seq)?;
+        let state = self.fold.call_fold_filtered(
+            fold,
+            log,
+            seed,
+            from_seq,
+            registration.event_types.as_deref(),
+            registration.data_fields.as_ref(),
+        )?;
         Ok(Some(Cell {
             state,
             observed_seq: last_event_seq(log),
@@ -2280,5 +2392,111 @@ mod tests {
             1,
             "three units, one log read"
         );
+    }
+    /// A tail-aware read source: records every requested start offset and
+    /// returns only events at or after it (the live `SESSION_READ {from}` shape).
+    struct TailRead {
+        header: Value,
+        events: std::sync::Mutex<Vec<Value>>,
+        starts: std::sync::Mutex<Vec<i64>>,
+    }
+
+    impl ColdLogRead for TailRead {
+        fn cold_read(&self, _id: &str) -> Result<Option<ColdLog>, String> {
+            Ok(Some(ColdLog {
+                header: self.header.clone(),
+                inherited_event_count: 0,
+                events: self.events.lock().expect("lock").clone(),
+            }))
+        }
+
+        fn cold_read_from(&self, _id: &str, from_seq: i64) -> Result<Option<ColdLog>, String> {
+            self.starts.lock().expect("lock").push(from_seq);
+            let events = self
+                .events
+                .lock()
+                .expect("lock")
+                .iter()
+                .filter(|event| {
+                    event
+                        .get("seq")
+                        .and_then(Value::as_i64)
+                        .is_none_or(|seq| seq >= from_seq)
+                })
+                .cloned()
+                .collect();
+            Ok(Some(ColdLog {
+                header: self.header.clone(),
+                inherited_event_count: 0,
+                events,
+            }))
+        }
+    }
+
+    #[test]
+    fn checkpoint_resumes_from_the_folded_watermark_and_only_folds_new_rows() {
+        let read = Arc::new(TailRead {
+            header: json!({ "id": "s1" }),
+            events: std::sync::Mutex::new(vec![
+                json!({ "seq": 0, "type": "permission/preset", "data": {} }),
+                json!({ "seq": 1, "type": "permission/preset", "data": {} }),
+            ]),
+            starts: std::sync::Mutex::new(Vec::new()),
+        });
+        let fold = Arc::new(RecordingFold {
+            state: json!({ "preset": "workspace-write" }),
+            seen: std::sync::Mutex::new(Vec::new()),
+            seeds: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut service = Projections::new(
+            Arc::clone(&read) as Arc<dyn ColdLogRead>,
+            Arc::clone(&fold) as Arc<dyn FoldCaller>,
+        );
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"permissions","stateVersion":2,"fold":{"service":"permission-presets","method":2}}"#,
+            )
+            .expect("register fold unit");
+        let payload = json!({ "id": "s1" }).to_string();
+        service
+            .serve(METHOD_CHECKPOINT, payload.as_bytes())
+            .expect("first checkpoint");
+        assert_eq!(*read.starts.lock().expect("lock"), vec![0]);
+        assert_eq!(fold.seen.lock().expect("lock").len(), 1);
+        assert_eq!(fold.seen.lock().expect("lock")[0].1.events.len(), 2);
+
+        // No new events: resume at the watermark, no fold call, no full read.
+        service
+            .serve(METHOD_CHECKPOINT, payload.as_bytes())
+            .expect("idle checkpoint");
+        assert_eq!(*read.starts.lock().expect("lock"), vec![0, 2]);
+        assert_eq!(fold.seen.lock().expect("lock").len(), 1);
+
+        // Two new events: only those two cross the fold call.
+        read.events.lock().expect("lock").extend([
+            json!({ "seq": 2, "type": "permission/preset", "data": {} }),
+            json!({ "seq": 3, "type": "permission/preset", "data": {} }),
+        ]);
+        let reply = service
+            .serve(METHOD_CHECKPOINT, payload.as_bytes())
+            .expect("incremental checkpoint");
+        assert_eq!(*read.starts.lock().expect("lock"), vec![0, 2, 2]);
+        let seen = fold.seen.lock().expect("lock");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].1.events.len(), 2);
+        assert_eq!(
+            seen[1]
+                .1
+                .events
+                .iter()
+                .filter_map(|event| event.get("seq").and_then(Value::as_i64))
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        let seeds = fold.seeds.lock().expect("lock");
+        assert_eq!(seeds[1].1, Some(1));
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["rows"]["permissions"]["seq"], 3);
     }
 }

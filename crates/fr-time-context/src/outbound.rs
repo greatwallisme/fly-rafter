@@ -153,6 +153,17 @@ impl Outbound {
                 "service": fr_wire::services::time_context::SERVICE_NAME,
                 "method": fr_wire::services::time_context::METHOD_FOLD,
             },
+            "eventTypes": [
+                "turn/start",
+                "turn/end",
+                "user/message",
+                "assistant/message",
+                "tool/result",
+            ],
+            "dataFields": {
+                "assistant/message": [],
+                "tool/result": [],
+            },
         }))
         .map_err(|error| format!("projection registration encode failed: {error}"))?;
         self.require(

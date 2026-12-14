@@ -71,6 +71,14 @@ pub fn registrations(
                 "method": view,
             });
         }
+        let event_types = match key {
+            turn_boundary::PROJECTION_KEY => {
+                json!(["turn/start", "turn/end", "step/start", "step/end"])
+            }
+            inbox::PROJECTION_KEY => json!([EVENT_INBOX_SPLICED]),
+            _ => json!(["model/selection", "request/header"]),
+        };
+        row["eventTypes"] = event_types;
         row
     })
     .collect()

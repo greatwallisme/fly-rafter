@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use serde_json::Value;
 
 use crate::config::CacheConfig;
@@ -98,24 +99,30 @@ impl Worker {
 /// Maps one kernel event onto the worker message: the created/disposed
 /// edges and turn/end are mandatory (immediate flush); every other
 /// committed event rides the count/interval throttle.
+#[cfg(test)]
 pub(crate) fn classify_event(event: u32, request: &Value) -> Result<Msg, String> {
     let id = request
         .get("sessionId")
         .and_then(Value::as_str)
         .ok_or_else(|| "sessionId must be a string".to_owned())?
         .to_owned();
+    let kind = request.pointer("/event/type").and_then(Value::as_str);
+    classify_event_fields(event, id, kind)
+}
+
+/// The typed-envelope classifier shared by the shell's event entry (no
+/// `Value` tree for large event bodies) and the compatibility wrapper.
+pub(crate) fn classify_event_fields(
+    event: u32,
+    id: String,
+    kind: Option<&str>,
+) -> Result<Msg, String> {
     match event {
         EV_SESSION_CREATED | EV_SESSION_DISPOSED => Ok(Msg::Event { id, lenient: true }),
-        EV_SESSION_EVENT => {
-            let kind = request
-                .pointer("/event/type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            Ok(Msg::Event {
-                id,
-                lenient: kind == "turn/end",
-            })
-        }
+        EV_SESSION_EVENT => Ok(Msg::Event {
+            id,
+            lenient: kind == Some("turn/end"),
+        }),
         other => Err(format!("unknown event id {other}")),
     }
 }

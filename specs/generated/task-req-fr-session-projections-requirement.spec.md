@@ -19,6 +19,8 @@ dougong 0.9.0 lane 根修后等待图全盲区消失，正确拒绝一类真死�
 
 - 2026-11-15 用户裁 F3=C（内核 effect 化）：投影注册记录入站 `caller_activation` 为 owner；新增 `RELEASE_BY_OWNER {owner}` 作为 ABI v8 `watch` 交付目标，按引用计数递减（共享 key 仍由其它 owner 持有），最后一个引用释放时移除 key 与其 per-session cells。
 
+- 投影 checkpoint/state-of 增量续读与尾折（2026-12-14 性能根修）：checkpoint 先取全部 fold unit 的最小未折叠水位，经 `SESSION_READ {id, from}` 只读该水位之后的事件（无 cell 或首次冷载才从 0 读全量；persisted 冷读仍走全量回落）；`advance` 对已有 cell 同样从 observedSeq+1 续读。fold 端点请求在 `fromSeq` 存在时只携 `seq > fromSeq` 的事件（`seed` 已含此前状态，所有端点本就跳过 `seq <= fromSeq`），不再每次把整份会话日志（当前会话约 7MB/2000+ 事件）向每个 fold 单元重复 JSON 编码/解码 15 次。可观察状态（checkpoint rows、state-of 值、wire 方法面/字段面）保持不变；host `SESSION_READ` 本已支持 `from`/`to` 切片，不新增选择子或事件。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -78,6 +80,25 @@ Scenario: 投影注册按 owner 释放且尊重共享引用
   假设 两个激活以同版本注册同一投影 key
   当 其中一个 owner 被释放
   那么 只递减该 owner 的引用，key 仍由另一 owner 持有；最后一个引用释放后 key 与 cells 一并移除，未知 owner 幂等 no-op
+
+
+Scenario: checkpoint 从已折叠水位续读并只折新事件
+  Test: checkpoint_resumes_from_the_folded_watermark_and_only_folds_new_rows
+  假设 会话已有 fold 单元 cell 且之后追加了新事件
+  当 再次执行 checkpoint
+  那么 冷读从最小 observedSeq+1 开始，已有 cell 已覆盖日志末尾时不调 fold，新事件只以尾部行进入 fold 请求
+
+Scenario: fold 请求只携 fromSeq 之后的行
+  Test: wire_fold_caller_sends_only_rows_past_from_seq
+  假设 带 seed 与 fromSeq 的 fold 调用面对一份完整冷日志
+  当 WireFoldCaller 发起 fold 请求
+  那么 请求 events 数组只含 seq > fromSeq 的行，种子与 fromSeq 字段保持不变
+
+Scenario: state-of 复用覆盖 cell 并只请求尾部
+  Test: state_of_reuses_the_folded_cell_and_requests_only_the_tail
+  假设 同一 (session, key) 已由前一次 STATE_OF 折叠并缓存 cell
+  当 再次执行 STATE_OF
+  那么 第二次 SESSION_READ 携 from=observedSeq+1 的尾部起点，覆盖 cell 时不再调用 fold 端点
 
 ## Questions
 

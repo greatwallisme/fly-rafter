@@ -35,6 +35,11 @@ const PUMP_TICK: Duration = Duration::from_millis(50);
 /// own test pins it against `fr_wire::services::session_persistence`.
 const METHOD_SESSION_DRAIN: u32 = 8;
 
+/// The full durable event mirror (consumed by the transcript/TUI face) and
+/// its slim sibling (metadata for observers that do not need large bodies).
+const EVENT_SESSION: &str = "session/event";
+const EVENT_SESSION_SUMMARY: &str = "session/event-summary";
+
 /// The pump lane's stop flag: shutdown flips it and joins the thread.
 #[derive(Clone, Debug, Default)]
 pub struct PumpStop(Arc<AtomicBool>);
@@ -116,10 +121,61 @@ pub async fn final_drain(ctx: &Context) {
 fn relay(rt: &tokio::runtime::Handle, ctx: &Context, records: Vec<(String, serde_json::Value)>) {
     let _runtime = rt.enter();
     for (name, payload) in records {
-        // Re-emit verbatim: the record payload crosses unchanged (the
-        // fr-session Q43-A contract names the pump as the relay).
-        ctx.emit(&name, payload);
+        if name == EVENT_SESSION {
+            let summary = session_event_summary(&payload);
+            // The full transcript mirror stays verbatim for the TUI face; the
+            // slim mirror strips the bulky event body from types none of the
+            // metadata observers consume, so a huge assistant message is not
+            // deep-cloned and re-serialized across six plugin lanes.
+            ctx.emit(&name, payload);
+            ctx.emit(EVENT_SESSION_SUMMARY, summary);
+        } else {
+            // Re-emit verbatim: the record payload crosses unchanged (the
+            // fr-session Q43-A contract names the pump as the relay).
+            ctx.emit(&name, payload);
+        }
     }
+}
+
+/// Builds the slim session-event mirror: full event data is retained only for
+/// the event types the metadata observers actually fold; every other event
+/// carries its identity fields and omits the data object.
+fn session_event_summary(payload: &serde_json::Value) -> serde_json::Value {
+    let Some(event) = payload.get("event").filter(|event| event.is_object()) else {
+        return payload.clone();
+    };
+    let kind = event
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if matches!(
+        kind,
+        "turn/start"
+            | "turn/end"
+            | "sandbox/mode"
+            | "user/message"
+            | "request/header"
+            | "todo/write"
+            | "goal/change"
+            | "tool/call"
+            | "tool/result"
+            | "tool/ptc-dispatch"
+            | "command/run"
+            | "command/done"
+            | "plan/mode"
+    ) {
+        return payload.clone();
+    }
+    let mut slim = serde_json::Map::new();
+    for key in ["type", "seq", "time"] {
+        if let Some(value) = event.get(key) {
+            slim.insert(key.to_owned(), value.clone());
+        }
+    }
+    serde_json::json!({
+        "sessionId": payload.get("sessionId").cloned().unwrap_or(serde_json::Value::Null),
+        "event": serde_json::Value::Object(slim),
+    })
 }
 
 /// Drains the session mirror lane into `(event name, payload)` pairs (the
@@ -137,24 +193,24 @@ fn drain_records(rt: &tokio::runtime::Handle, ctx: &Context) -> Vec<(String, ser
 /// Decodes one drain reply into `(event name, payload)` pairs: the record
 /// kind names the `session/*` bus event, and the payload crosses verbatim.
 fn decode_records(reply: &[u8]) -> Vec<(String, serde_json::Value)> {
-    let Ok(envelopes) = serde_json::from_slice::<serde_json::Value>(reply) else {
+    #[derive(serde::Deserialize)]
+    struct DrainEnvelope {
+        #[serde(default)]
+        records: Vec<DrainRecord>,
+    }
+    #[derive(serde::Deserialize)]
+    struct DrainRecord {
+        kind: String,
+        #[serde(default)]
+        payload: serde_json::Value,
+    }
+    let Ok(envelope) = serde_json::from_slice::<DrainEnvelope>(reply) else {
         return Vec::new();
     };
-    envelopes
-        .get("records")
-        .and_then(serde_json::Value::as_array)
+    envelope
+        .records
         .into_iter()
-        .flatten()
-        .filter_map(|record| {
-            let kind = record.get("kind").and_then(serde_json::Value::as_str)?;
-            Some((
-                format!("session/{kind}"),
-                record
-                    .get("payload")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null),
-            ))
-        })
+        .map(|record| (format!("session/{}", record.kind), record.payload))
         .collect()
 }
 
