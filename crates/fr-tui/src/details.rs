@@ -168,9 +168,7 @@ where
     };
     match disposition {
         CommandDisposition::Consumed => {
-            model.input.clear();
-            model.caret = 0;
-            model.invalidate_completion();
+            model.clear_input();
             model.history.push(line.to_owned());
         }
         CommandDisposition::Rejected => {}
@@ -181,9 +179,7 @@ where
             // the command runs. History is recorded at the reply boundary
             // (a matched command) or by the prompt submit (an unknown
             // `/name`), and a failed execute restores the line.
-            model.input.clear();
-            model.caret = 0;
-            model.invalidate_completion();
+            model.clear_input();
             forward(line);
         }
     }

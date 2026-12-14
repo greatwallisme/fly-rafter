@@ -1,0 +1,418 @@
+// Rust guideline compliant 2026-12-14
+//! Pointer routing for the TUI.
+//!
+//! Wheel events are hit-tested against the topmost open overlay (or the
+//! transcript when no overlay is under the pointer); clicks place the editor
+//! caret or activate the overlay row under the pointer by synthesizing the
+//! same Enter key the keyboard router already owns.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+use crate::input_layout;
+use crate::model::{EditAction, FrameGeometry, Model, QuestionHit};
+
+/// The result of routing one pointer event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MouseOutcome {
+    /// A synthetic key the loop feeds through the normal key router.
+    Key(KeyEvent),
+    /// An action the loop executes directly (terminal mouse forwarding).
+    Action(crate::keys::KeyAction),
+    /// Nothing to do.
+    None,
+}
+
+/// Routes one crossterm mouse event. Returns a synthetic key when a click
+/// activates a row (the event loop feeds it through the normal key router).
+pub fn handle_mouse(model: &mut Model, mouse: MouseEvent) -> Option<KeyEvent> {
+    match handle_mouse_outcome(model, mouse) {
+        MouseOutcome::Key(key) => Some(key),
+        _ => None,
+    }
+}
+
+/// Routes one pointer event, including terminal attach mouse forwarding.
+pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
+    if let Some(view) = model.terminal.as_ref() {
+        let writable = view.writable;
+        if writable
+            && !matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            return MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
+                terminal_mouse_sequence(mouse),
+            ));
+        }
+    }
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            scroll_at(model, -1, mouse.column, mouse.row);
+            MouseOutcome::None
+        }
+        MouseEventKind::ScrollDown => {
+            scroll_at(model, 1, mouse.column, mouse.row);
+            MouseOutcome::None
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            click_at(model, mouse.column, mouse.row).map_or(MouseOutcome::None, MouseOutcome::Key)
+        }
+        MouseEventKind::Moved => {
+            if model.completion.is_some()
+                && let Some(index) = model
+                    .completion_hits
+                    .iter()
+                    .find(|&&(hit_row, _)| hit_row == mouse.row)
+                    .map(|&(_, index)| index)
+                && let Some(menu) = model.completion.as_mut()
+                && index < menu.items.len()
+            {
+                menu.selected = index;
+            }
+            MouseOutcome::None
+        }
+        _ => MouseOutcome::None,
+    }
+}
+
+/// Encodes one crossterm mouse event as an SGR 1006 terminal mouse report.
+fn terminal_mouse_sequence(mouse: MouseEvent) -> String {
+    use crossterm::event::MouseEventKind as Kind;
+    let (button, release) = match mouse.kind {
+        Kind::Down(MouseButton::Left) => (0, false),
+        Kind::Up(MouseButton::Left) => (0, true),
+        Kind::Down(MouseButton::Middle) => (1, false),
+        Kind::Up(MouseButton::Middle) => (1, true),
+        Kind::Down(MouseButton::Right) => (2, false),
+        Kind::Up(MouseButton::Right) => (2, true),
+        Kind::Drag(MouseButton::Left) => (32, false),
+        Kind::Drag(MouseButton::Middle) => (33, false),
+        Kind::Drag(MouseButton::Right) => (34, false),
+        Kind::Moved => (35, false),
+        Kind::ScrollUp => (64, false),
+        Kind::ScrollDown => (65, false),
+        Kind::ScrollLeft => (66, false),
+        Kind::ScrollRight => (67, false),
+    };
+    let mut code = button;
+    if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+        code += 4;
+    }
+    if mouse.modifiers.contains(KeyModifiers::ALT) {
+        code += 8;
+    }
+    if mouse.modifiers.contains(KeyModifiers::CONTROL) {
+        code += 16;
+    }
+    let column = mouse.column.saturating_add(1);
+    let row = mouse.row.saturating_add(1);
+    let suffix = if release { 'm' } else { 'M' };
+    format!("\u{1b}[<{code};{column};{row}{suffix}")
+}
+
+const fn press_enter() -> KeyEvent {
+    KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+}
+
+fn adjust_u16(value: u16, delta: i32) -> u16 {
+    let next = i32::from(value).saturating_add(delta).max(0);
+    u16::try_from(next).unwrap_or(u16::MAX)
+}
+
+fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
+    let frame = model.frame;
+    if model.terminal.is_some() {
+        if frame.full.contains(column, row)
+            && let Some(view) = model.terminal.as_mut()
+        {
+            // Terminal scroll is measured back from the bottom: a wheel up
+            // moves one line into history, a wheel down toward the newest row.
+            view.scroll = adjust_u16(view.scroll, -delta);
+        }
+        return;
+    }
+    if model.plan_preview.is_some() {
+        if frame.full.contains(column, row) {
+            model.scroll_plan_preview(delta);
+        }
+        return;
+    }
+    if model.file_preview.is_some() {
+        if frame.full.contains(column, row)
+            && let Some(preview) = model.file_preview.as_mut()
+        {
+            preview.scroll = adjust_u16(preview.scroll, delta);
+        }
+        return;
+    }
+    if model.job_output.is_some() {
+        if frame.full.contains(column, row)
+            && let Some(preview) = model.job_output.as_mut()
+        {
+            preview.scroll = adjust_u16(preview.scroll, delta);
+        }
+        return;
+    }
+    if model.subagent_preview.is_some() {
+        if frame.full.contains(column, row)
+            && let Some(preview) = model.subagent_preview.as_mut()
+        {
+            preview.scroll = adjust_u16(preview.scroll, delta);
+        }
+        return;
+    }
+    if model.subagent_prompt.is_some() {
+        return;
+    }
+    if model.secret_prompt.is_some() {
+        return;
+    }
+    if model.question.is_some() {
+        if frame.full.contains(column, row) {
+            model.question_scroll = adjust_u16(model.question_scroll, delta);
+        }
+        return;
+    }
+    if model.approval.is_some() {
+        if frame.approval.contains(column, row) {
+            model.approval_scroll = if delta < 0 {
+                model
+                    .approval_scroll
+                    .saturating_add(u16::try_from(delta.unsigned_abs()).unwrap_or(u16::MAX))
+            } else {
+                model
+                    .approval_scroll
+                    .saturating_sub(u16::try_from(delta).unwrap_or(u16::MAX))
+            };
+        }
+        return;
+    }
+    if let Some(picker) = model.picker.as_mut() {
+        if frame.picker.contains(column, row) {
+            for _ in 0..delta.unsigned_abs().max(1) {
+                if delta < 0 {
+                    picker.move_up();
+                } else {
+                    picker.move_down();
+                }
+            }
+        }
+        return;
+    }
+    if model.info_panel.is_some() {
+        if frame.full.contains(column, row)
+            && let Some(panel) = model.info_panel.as_mut()
+        {
+            panel.scroll = adjust_u16(panel.scroll, delta);
+        }
+        return;
+    }
+    if frame.timeline.contains(column, row) {
+        model.scroll_by(delta);
+    }
+}
+
+fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
+    let frame = model.frame;
+    if model.terminal.is_some()
+        || model.plan_preview.is_some()
+        || model.file_preview.is_some()
+        || model.job_output.is_some()
+        || model.subagent_preview.is_some()
+        || model.info_panel.is_some()
+    {
+        return None;
+    }
+    if model.subagent_prompt.is_some() {
+        click_subagent_prompt(model, column, row, frame);
+        return None;
+    }
+    if model.secret_prompt.is_some() {
+        click_secret_prompt(model, column, row, frame);
+        return None;
+    }
+    if model.question.is_some() {
+        let hit = model
+            .question_hits
+            .iter()
+            .find(|entry| entry.row == row)
+            .map(|entry| entry.hit);
+        let hit = hit?;
+        let dialog = model.question.as_mut()?;
+        match hit {
+            QuestionHit::Option(index) => {
+                dialog.cursor = index;
+                dialog.editing_other = false;
+                return Some(press_enter());
+            }
+            QuestionHit::Other => {
+                let count = dialog
+                    .questions
+                    .get(dialog.page)
+                    .map_or(0, |question| question.options.len());
+                dialog.cursor = count;
+                if !dialog.editing_other {
+                    return Some(press_enter());
+                }
+            }
+            QuestionHit::Submit => {
+                dialog.review_selected = 0;
+                return Some(press_enter());
+            }
+            QuestionHit::Cancel => {
+                dialog.review_selected = 1;
+                return Some(press_enter());
+            }
+        }
+        return None;
+    }
+    if model.approval.is_some() {
+        let index = model
+            .approval_hits
+            .iter()
+            .find(|&&(hit_row, _)| hit_row == row)
+            .map(|&(_, index)| index);
+        if let Some(index) = index
+            && let Some(dialog) = model.approval.as_mut()
+        {
+            dialog.selected = index;
+            return Some(press_enter());
+        }
+        return None;
+    }
+    if model.picker.is_some() {
+        return click_picker(model, column, row, frame);
+    }
+    if let Some(index) = model
+        .completion_hits
+        .iter()
+        .find(|&&(hit_row, _)| hit_row == row)
+        .map(|&(_, index)| index)
+        && let Some(menu) = model.completion.as_mut()
+        && index < menu.items.len()
+    {
+        menu.selected = index;
+        return Some(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    if frame.input.contains(column, row) {
+        click_input(model, column, row, frame);
+    }
+    None
+}
+
+fn click_input(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {
+    let width = model.input_width;
+    let layout = input_layout::layout(&model.input, model.caret, width);
+    let visible = usize::from(frame.input.height);
+    let caret_row = usize::from(layout.caret_row);
+    let scroll = if caret_row >= visible {
+        caret_row + 1 - visible
+    } else {
+        0
+    };
+    let clicked_row = usize::from(row.saturating_sub(frame.input.y)) + scroll;
+    if let Some(visible_row) = layout.rows.get(clicked_row) {
+        let target_col = usize::from(column.saturating_sub(frame.input.x));
+        model.caret = input_layout::caret_for_row(&model.input, *visible_row, target_col);
+        model.preferred_visual_col = None;
+        model.last_edit_action = EditAction::None;
+        model.last_yank = None;
+    }
+}
+
+fn click_picker(
+    model: &mut Model,
+    column: u16,
+    row: u16,
+    frame: FrameGeometry,
+) -> Option<KeyEvent> {
+    let inner = frame.picker_inner;
+    if !inner.contains(column, row) {
+        return None;
+    }
+    let picker = model.picker.as_mut()?;
+    let relative_row = row.saturating_sub(inner.y);
+    let footer = u16::from(inner.height >= 2);
+    let body_height = inner.height.saturating_sub(1 + footer);
+    if relative_row == 0 || body_height == 0 {
+        return None;
+    }
+    if footer > 0 && relative_row > body_height {
+        return None;
+    }
+    let body_row = relative_row - 1;
+    if body_row >= body_height {
+        return None;
+    }
+    let visible = usize::from((body_height / 2).max(1));
+    let first = if picker.selected >= visible {
+        picker.selected + 1 - visible
+    } else {
+        0
+    };
+    let index = first + usize::from(body_row / 2);
+    let row_data = picker.rows.get(index)?;
+    if row_data.disabled {
+        return None;
+    }
+    picker.selected = index;
+    Some(press_enter())
+}
+
+fn click_subagent_prompt(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {
+    let inner = frame.subagent_prompt_inner;
+    if !inner.contains(column, row) {
+        return;
+    }
+    let Some(prompt) = model.subagent_prompt.as_ref() else {
+        return;
+    };
+    let caret = model
+        .subagent_prompt_caret
+        .unwrap_or(prompt.text.len())
+        .min(prompt.text.len());
+    let layout = input_layout::layout(&prompt.text, caret, inner.width);
+    let visible = usize::from(inner.height);
+    let caret_row = usize::from(layout.caret_row);
+    let scroll = if caret_row >= visible {
+        caret_row + 1 - visible
+    } else {
+        0
+    };
+    let clicked_row = usize::from(row.saturating_sub(inner.y)) + scroll;
+    if let Some(visible_row) = layout.rows.get(clicked_row) {
+        let target_col = usize::from(column.saturating_sub(inner.x));
+        model.subagent_prompt_caret = Some(input_layout::caret_for_row(
+            &prompt.text,
+            *visible_row,
+            target_col,
+        ));
+    }
+}
+
+fn click_secret_prompt(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {
+    let inner = frame.secret_inner;
+    if !inner.contains(column, row) || inner.height < 2 {
+        return;
+    }
+    let Some(prompt) = model.secret_prompt.as_ref() else {
+        return;
+    };
+    let total = prompt.value.chars().count();
+    let room = usize::from(inner.width.saturating_sub(1));
+    let start = if total <= room {
+        0
+    } else {
+        total.saturating_sub(room)
+    };
+    let relative_column = usize::from(column.saturating_sub(inner.x));
+    let target = start.saturating_add(relative_column.min(room));
+    let caret_chars = target.min(total);
+    let byte = prompt
+        .value
+        .char_indices()
+        .nth(caret_chars)
+        .map_or(prompt.value.len(), |(index, _)| index);
+    model.secret_caret = Some(byte);
+}

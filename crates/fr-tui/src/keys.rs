@@ -7,8 +7,11 @@
 //! need I/O (submit, command, interrupt, exit, answers, preset cycle).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::model::{Model, QuestionDialog};
+use crate::input_layout;
+use crate::model::{EditAction, InputSnapshot, JumpDirection, Model, QuestionDialog};
+use crate::paste;
 use crate::picker::{PickerChoice, PickerKind};
 
 /// One approval decision.
@@ -85,6 +88,64 @@ pub enum KeyAction {
     },
     /// Send bytes to the open terminal attach stream.
     TerminalSend(String),
+    /// Open the current composed text in `$VISUAL`/`$EDITOR`.
+    EditExternal(String),
+    /// Copy text to the system clipboard (Ctrl+X).
+    CopyText(String),
+    /// Paste a raster image from the system clipboard (Ctrl+V).
+    PasteClipboardImage,
+}
+
+/// Executes one configured key-binding action when the key is not consumed
+/// by a modal overlay or the completion menu.
+fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Option<KeyAction> {
+    match action {
+        "search" => {
+            model.search = Some(crate::search::SearchState::default());
+            Some(KeyAction::None)
+        }
+        "external-editor" => Some(KeyAction::EditExternal(model.expanded_input())),
+        "copy-assistant" => model
+            .blocks
+            .iter()
+            .rev()
+            .find_map(|block| match block {
+                crate::model::Block::Assistant(text) => Some(KeyAction::CopyText(text.clone())),
+                _ => None,
+            })
+            .or(Some(KeyAction::None)),
+        "paste-image" => Some(KeyAction::PasteClipboardImage),
+        "undo" => {
+            undo(model);
+            Some(KeyAction::None)
+        }
+        "redo" => {
+            redo(model);
+            Some(KeyAction::None)
+        }
+        "newline" => {
+            insert_newline(model, true, now_ms);
+            Some(KeyAction::None)
+        }
+        "submit" => Some(submit(model)),
+        "help" if model.input.is_empty() => {
+            model.help = !model.help;
+            Some(KeyAction::None)
+        }
+        "task-panel" => {
+            model.task_panel = !model.task_panel;
+            Some(KeyAction::None)
+        }
+        "subagent-panel" => {
+            model.subagent_panel = !model.subagent_panel;
+            Some(KeyAction::None)
+        }
+        "toggle-card" => {
+            toggle_latest_tool(model);
+            Some(KeyAction::None)
+        }
+        _ => None,
+    }
 }
 
 /// Routes one key press.
@@ -94,6 +155,16 @@ pub enum KeyAction {
 )]
 pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if key.kind == crossterm::event::KeyEventKind::Release {
+        return KeyAction::None;
+    }
+    if let Some(direction) = model.pending_jump.take() {
+        if let KeyCode::Char(target) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            jump_to_char(model, target, direction);
+        }
         return KeyAction::None;
     }
     if model.plan_preview.is_some() {
@@ -135,7 +206,21 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if model.job_panel {
         return handle_job_panel_key(model, key);
     }
-    if model.completion.is_some() {
+    if model.help
+        && !(key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+    {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
+            model.help = false;
+        }
+        return KeyAction::None;
+    }
+    if model.search.is_some() {
+        return handle_search_key(model, key);
+    }
+    let completion_visible = model.completion.is_some()
+        || ((model.completion_loading || model.completion_empty)
+            && model.completion_query.is_some());
+    if completion_visible {
         match key.code {
             KeyCode::Up => {
                 if let Some(menu) = model.completion.as_mut() {
@@ -149,11 +234,27 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
                 }
                 return KeyAction::None;
             }
-            KeyCode::Tab => {
+            KeyCode::PageUp => {
+                if let Some(menu) = model.completion.as_mut() {
+                    for _ in 0..8 {
+                        menu.move_up();
+                    }
+                }
+                return KeyAction::None;
+            }
+            KeyCode::PageDown => {
+                if let Some(menu) = model.completion.as_mut() {
+                    for _ in 0..8 {
+                        menu.move_down();
+                    }
+                }
+                return KeyAction::None;
+            }
+            KeyCode::Tab | KeyCode::Enter => {
                 // A stale menu answers an older query: applying one of its
                 // rows would splice text from a query the operator already
                 // left behind. Up/Down still browse, Esc still closes.
-                if !model.completion_stale {
+                if model.completion.is_some() && !model.completion_stale {
                     let _applied = model.apply_completion();
                 }
                 return KeyAction::None;
@@ -165,10 +266,44 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             _ => {}
         }
     }
+    if let Some(action) = crate::keymap::action_for(&model.keybindings, key)
+        && let Some(result) = dispatch_keymap_action(model, &action, now_ms)
+    {
+        return result;
+    }
     match key.code {
+        KeyCode::Char('f' | 'F')
+            if key
+                .modifiers
+                .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) =>
+        {
+            model.search = Some(crate::search::SearchState::default());
+            KeyAction::None
+        }
+        KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyAction::EditExternal(model.expanded_input())
+        }
+        KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyAction::PasteClipboardImage
+        }
+        KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => model
+            .blocks
+            .iter()
+            .rev()
+            .find_map(|block| match block {
+                crate::model::Block::Assistant(text) => Some(KeyAction::CopyText(text.clone())),
+                _ => None,
+            })
+            .unwrap_or(KeyAction::None),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if model.running {
                 KeyAction::Interrupt
+            } else if !model.input.is_empty() {
+                // A draft is never discarded by the exit gesture: the first
+                // idle Ctrl+C clears the composer instead of arming exit.
+                model.exit_armed = false;
+                model.clear_input();
+                KeyAction::None
             } else if model.exit_armed {
                 KeyAction::Exit(0)
             } else {
@@ -178,9 +313,19 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         KeyCode::Esc => {
             if model.running {
                 KeyAction::Interrupt
+            } else if !model.input.is_empty() {
+                model.clear_input();
+                KeyAction::None
             } else {
                 KeyAction::None
             }
+        }
+        KeyCode::Char('d')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && !model.running
+                && model.input.is_empty() =>
+        {
+            KeyAction::Exit(0)
         }
         KeyCode::BackTab if model.running => KeyAction::None,
         KeyCode::BackTab => KeyAction::CyclePreset,
@@ -209,71 +354,175 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Enter if is_newline_enter(key) => {
-            insert_newline(model, key.modifiers.contains(KeyModifiers::ALT), now_ms);
+            insert_newline(model, true, now_ms);
             KeyAction::None
         }
-        KeyCode::Enter if model.caret == model.input.len() && model.input.ends_with('\\') => {
+        KeyCode::Enter if model.caret > 0 && model.input[..model.caret].ends_with('\\') => {
             insert_newline(model, true, now_ms);
             KeyAction::None
         }
         KeyCode::Enter => submit(model),
         KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            insert(model, '\n', now_ms);
+            insert_newline(model, true, now_ms);
+            KeyAction::None
+        }
+        KeyCode::Char('-' | '_' | 'z')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            redo(model);
+            KeyAction::None
+        }
+        KeyCode::Char('-' | '_' | 'z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            undo(model);
             KeyAction::None
         }
         KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            model.caret = 0;
+            move_to_line_edge(model, false);
             KeyAction::None
         }
         KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            model.caret = model.input.len();
+            move_to_line_edge(model, true);
+            KeyAction::None
+        }
+        KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let caret = previous_boundary(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
+        KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let caret = next_boundary(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            delete_at(model, now_ms);
             KeyAction::None
         }
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let line_start = model.input[..model.caret]
-                .rfind('\n')
-                .map_or(0, |index| index + 1);
-            model.input.replace_range(line_start..model.caret, "");
-            model.caret = line_start;
-            model.edit_invalidated_completion(now_ms);
+            kill_to_line_start(model, now_ms);
+            KeyAction::None
+        }
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            kill_to_line_end(model, now_ms);
+            KeyAction::None
+        }
+        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            delete_word_backward(model, now_ms);
+            KeyAction::None
+        }
+        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            yank(model, now_ms);
+            KeyAction::None
+        }
+        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::ALT) => {
+            yank_pop(model, now_ms);
+            KeyAction::None
+        }
+        KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::ALT) => {
+            let caret = word_left(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
+        KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::ALT) => {
+            let caret = word_right(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
+        KeyCode::Char(']')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            model.pending_jump = Some(JumpDirection::Backward);
+            KeyAction::None
+        }
+        KeyCode::Char(']') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            model.pending_jump = Some(JumpDirection::Forward);
+            KeyAction::None
+        }
+        KeyCode::Backspace
+            if key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) =>
+        {
+            delete_word_backward(model, now_ms);
             KeyAction::None
         }
         KeyCode::Backspace => {
             delete_before(model, now_ms);
             KeyAction::None
         }
+        KeyCode::Char('d') | KeyCode::Delete if key.modifiers.contains(KeyModifiers::ALT) => {
+            delete_word_forward(model, now_ms);
+            KeyAction::None
+        }
         KeyCode::Delete => {
             delete_at(model, now_ms);
             KeyAction::None
         }
+        KeyCode::Left
+            if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            let caret = word_left(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
         KeyCode::Left => {
-            model.caret = previous_boundary(&model.input, model.caret);
+            let caret = previous_boundary(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
+        KeyCode::Right
+            if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            let caret = word_right(&model.input, model.caret);
+            move_caret(model, caret);
             KeyAction::None
         }
         KeyCode::Right => {
-            model.caret = next_boundary(&model.input, model.caret);
+            let caret = next_boundary(&model.input, model.caret);
+            move_caret(model, caret);
+            KeyAction::None
+        }
+        KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            move_caret(model, 0);
             KeyAction::None
         }
         KeyCode::Home => {
-            model.caret = model.input[..model.caret]
-                .rfind('\n')
-                .map_or(0, |index| index + 1);
+            move_to_line_edge(model, false);
+            KeyAction::None
+        }
+        KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let end = model.input.len();
+            move_caret(model, end);
             KeyAction::None
         }
         KeyCode::End => {
-            model.caret = model.input[model.caret..]
-                .find('\n')
-                .map_or(model.input.len(), |index| model.caret + index);
+            move_to_line_edge(model, true);
             KeyAction::None
         }
-        KeyCode::Up if model.input[..model.caret].contains('\n') => KeyAction::None,
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => {
+            jump_user_prompt(model, -1);
+            KeyAction::None
+        }
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => {
+            jump_user_prompt(model, 1);
+            KeyAction::None
+        }
         KeyCode::Up => {
-            history_previous(model);
+            if !move_vertical(model, -1) {
+                history_previous(model);
+            }
             KeyAction::None
         }
-        KeyCode::Down if model.input[model.caret..].contains('\n') => KeyAction::None,
         KeyCode::Down => {
-            history_next(model);
+            if !move_vertical(model, 1) {
+                history_next(model);
+            }
             KeyAction::None
         }
         KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -284,38 +533,117 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     }
 }
 
-/// Inserts one plain-text paste chunk.
-pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) {
-    if let Some(prompt) = model.secret_prompt.as_mut() {
-        prompt.value.push_str(text);
-        return;
+/// Normalizes pasted text (line endings, tabs, control bytes).
+fn normalize_paste(text: &str) -> String {
+    paste::normalize(text)
+}
+
+/// Routes one plain-text paste chunk to the focused text input (or the
+/// attached terminal). Returns an action for the loop when the paste is not
+/// a pure local edit.
+pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
+    let text = normalize_paste(text);
+    // Read-only / modal overlays never leak a paste into the hidden editor.
+    if model.plan_preview.is_some() {
+        return KeyAction::None;
     }
-    if model.question.is_some()
-        || model.approval.is_some()
-        || model.picker.is_some()
-        || model.info_panel.is_some()
-        || model.terminal.is_some()
+    if model.search.is_some() {
+        if let Some(state) = model.search.as_mut() {
+            let mut caret = state.caret.min(state.query.len());
+            while caret > 0 && !state.query.is_char_boundary(caret) {
+                caret -= 1;
+            }
+            let insert = text.replace('\n', " ");
+            state.query.insert_str(caret, &insert);
+            state.caret = caret + insert.len();
+            state.selected = 0;
+            state.invalidate();
+        }
+        crate::search::refresh(model);
+        crate::search::reveal_selected(model);
+        return KeyAction::None;
+    }
+    if let Some(view) = model.terminal.as_ref() {
+        if view.writable && !text.is_empty() {
+            return KeyAction::TerminalSend(text);
+        }
+        return KeyAction::None;
+    }
+    if let Some(dialog) = model.question.as_mut() {
+        if !dialog.on_review()
+            && dialog.editing_other
+            && let Some(other) = dialog.other.get_mut(dialog.page)
+        {
+            other.push_str(&text);
+        }
+        return KeyAction::None;
+    }
+    if model.approval.is_some() {
+        return KeyAction::None;
+    }
+    if model.secret_prompt.is_some() {
+        secret_insert(model, &text);
+        return KeyAction::None;
+    }
+    if let Some(picker) = model.picker.as_mut() {
+        picker.insert_filter(&text.replace('\n', " "));
+        return KeyAction::None;
+    }
+    if model.info_panel.is_some() || model.file_preview.is_some() {
+        return KeyAction::None;
+    }
+    if model.subagent_prompt.is_some() {
+        subagent_prompt_insert(model, &text);
+        return KeyAction::None;
+    }
+    if model.subagent_preview.is_some()
+        || model.subagent_panel
+        || model.job_output.is_some()
+        || model.job_panel
     {
-        return;
+        return KeyAction::None;
     }
-    model.input.insert_str(model.caret, text);
-    model.caret += text.len();
+    if text.is_empty() {
+        return KeyAction::None;
+    }
+    push_undo(model);
+    if paste::should_fold(&text) {
+        model.paste_counter = model.paste_counter.saturating_add(1);
+        let id = model.paste_counter;
+        let marker = paste::marker_text(id, &text);
+        model.pastes.insert(id, text);
+        model.input.insert_str(model.caret, &marker);
+        model.caret += marker.len();
+    } else {
+        model.input.insert_str(model.caret, &text);
+        model.caret += text.len();
+    }
+    model.preferred_visual_col = None;
+    model.last_edit_action = EditAction::None;
+    model.last_yank = None;
     model.edit_invalidated_completion(now_ms);
+    KeyAction::None
 }
 
 /// Whether this Enter variant means a newline.
 fn is_newline_enter(key: KeyEvent) -> bool {
     key.modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
 }
 
 /// Inserts a newline (a trailing backslash is consumed with it).
 fn insert_newline(model: &mut Model, eat_backslash: bool, now_ms: i64) {
-    if eat_backslash && model.input[..model.caret].ends_with('\\') {
+    push_undo(model);
+    if eat_backslash && model.caret > 0 && model.input[..model.caret].ends_with('\\') {
         model.input.remove(model.caret - 1);
         model.caret -= 1;
     }
-    insert(model, '\n', now_ms);
+    model.input.insert(model.caret, '\n');
+    model.caret += 1;
+    model.preferred_visual_col = None;
+    model.last_edit_action = EditAction::None;
+    model.last_yank = None;
+    model.edit_invalidated_completion(now_ms);
 }
 
 /// Submits the buffer: a slash line becomes a command, plain text a prompt.
@@ -323,7 +651,7 @@ fn submit(model: &Model) -> KeyAction {
     if model.input.trim().is_empty() {
         return KeyAction::None;
     }
-    let line = model.input.clone();
+    let line = model.expanded_input();
     if line.starts_with('/') {
         KeyAction::Command(line)
     } else {
@@ -331,49 +659,390 @@ fn submit(model: &Model) -> KeyAction {
     }
 }
 
+/// Clears the sticky column and last-action state after a non-vertical move.
+const fn reset_edit_state(model: &mut Model) {
+    model.preferred_visual_col = None;
+    model.last_edit_action = EditAction::None;
+    model.last_yank = None;
+}
+
+/// Moves the caret and drops the vertical-navigation state.
+fn move_caret(model: &mut Model, caret: usize) {
+    model.caret = caret.min(model.input.len());
+    reset_edit_state(model);
+}
+
+/// Pushes one undo snapshot (bounded stack, clears the redo stack).
+fn push_undo(model: &mut Model) {
+    const UNDO_LIMIT: usize = 1000;
+    if model.undo_stack.len() >= UNDO_LIMIT {
+        model.undo_stack.remove(0);
+    }
+    model.undo_stack.push(InputSnapshot {
+        input: model.input.clone(),
+        caret: model.caret,
+        pastes: model.pastes.clone(),
+        paste_counter: model.paste_counter,
+    });
+    model.redo_stack.clear();
+}
+
+/// Restores the most recent undo snapshot.
+fn undo(model: &mut Model) {
+    const UNDO_LIMIT: usize = 1000;
+    let Some(snapshot) = model.undo_stack.pop() else {
+        return;
+    };
+    if model.redo_stack.len() >= UNDO_LIMIT {
+        model.redo_stack.remove(0);
+    }
+    model.redo_stack.push(InputSnapshot {
+        input: model.input.clone(),
+        caret: model.caret,
+        pastes: model.pastes.clone(),
+        paste_counter: model.paste_counter,
+    });
+    model.input = snapshot.input;
+    model.caret = snapshot.caret.min(model.input.len());
+    model.pastes = snapshot.pastes;
+    model.paste_counter = snapshot.paste_counter;
+    model.invalidate_completion();
+    reset_edit_state(model);
+}
+
+/// Re-applies the most recently undone snapshot.
+fn redo(model: &mut Model) {
+    const UNDO_LIMIT: usize = 1000;
+    let Some(snapshot) = model.redo_stack.pop() else {
+        return;
+    };
+    if model.undo_stack.len() >= UNDO_LIMIT {
+        model.undo_stack.remove(0);
+    }
+    model.undo_stack.push(InputSnapshot {
+        input: model.input.clone(),
+        caret: model.caret,
+        pastes: model.pastes.clone(),
+        paste_counter: model.paste_counter,
+    });
+    model.input = snapshot.input;
+    model.caret = snapshot.caret.min(model.input.len());
+    model.pastes = snapshot.pastes;
+    model.paste_counter = snapshot.paste_counter;
+    model.invalidate_completion();
+    reset_edit_state(model);
+}
+
+/// Moves the caret to the start or end of its current visual row.
+///
+/// A caret sitting on a soft-wrap boundary renders at the end of the earlier
+/// row; pressing End there advances to the end of the following continuation
+/// row so repeated End presses walk to the logical line's end.
+fn move_to_line_edge(model: &mut Model, end: bool) {
+    let layout = input_layout::layout(&model.input, model.caret, model.input_width);
+    let row_index = usize::from(layout.caret_row);
+    let Some(row) = layout.rows.get(row_index).copied() else {
+        return;
+    };
+    let caret = if end {
+        let continuation = layout
+            .rows
+            .get(row_index + 1)
+            .filter(|next| row.end == next.start);
+        match continuation {
+            Some(next) if model.caret == row.end => next.end,
+            _ => row.end,
+        }
+    } else {
+        row.start
+    };
+    move_caret(model, caret);
+}
+
+/// Moves the caret one visual row up or down, keeping a sticky column.
+fn move_vertical(model: &mut Model, delta: i8) -> bool {
+    let layout = input_layout::layout(&model.input, model.caret, model.input_width);
+    let current = usize::from(layout.caret_row);
+    let target_row = if delta < 0 {
+        current.checked_sub(1)
+    } else {
+        let next = current + 1;
+        (next < layout.rows.len()).then_some(next)
+    };
+    let Some(target_row) = target_row else {
+        return false;
+    };
+    let Some(row) = layout.rows.get(target_row).copied() else {
+        return false;
+    };
+    let target_col = if let Some(col) = model.preferred_visual_col {
+        col
+    } else {
+        let col = layout.caret_col;
+        model.preferred_visual_col = Some(col);
+        col
+    };
+    model.caret = input_layout::caret_for_row(&model.input, row, usize::from(target_col));
+    model.last_edit_action = EditAction::None;
+    model.last_yank = None;
+    true
+}
+
+/// Jumps to the next/previous occurrence of `target`, skipping the caret cell.
+fn jump_to_char(model: &mut Model, target: char, direction: JumpDirection) {
+    let caret = model.caret.min(model.input.len());
+    let found = match direction {
+        JumpDirection::Forward => {
+            let start = next_boundary(&model.input, caret);
+            model.input[start..]
+                .char_indices()
+                .find(|(_, ch)| *ch == target)
+                .map(|(offset, _)| start + offset)
+        }
+        JumpDirection::Backward => {
+            let end = previous_boundary(&model.input, caret);
+            model.input[..end]
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| *ch == target)
+                .map(|(index, _)| index)
+        }
+    };
+    if let Some(index) = found {
+        move_caret(model, index);
+    }
+}
+
 /// Inserts one character at the caret.
 fn insert(model: &mut Model, ch: char, now_ms: i64) {
+    if ch.is_whitespace() || model.last_edit_action != EditAction::TypeWord {
+        push_undo(model);
+    }
     model.input.insert(model.caret, ch);
     model.caret += ch.len_utf8();
+    model.last_edit_action = EditAction::TypeWord;
+    model.preferred_visual_col = None;
+    model.last_yank = None;
     model.edit_invalidated_completion(now_ms);
 }
 
-/// Deletes the character before the caret (a grapheme boundary is enough).
+/// Deletes the grapheme before the caret.
 fn delete_before(model: &mut Model, now_ms: i64) {
     let previous = previous_boundary(&model.input, model.caret);
     if previous < model.caret {
+        push_undo(model);
         model.input.replace_range(previous..model.caret, "");
         model.caret = previous;
+        reset_edit_state(model);
         model.edit_invalidated_completion(now_ms);
     }
 }
 
-/// Deletes the character at the caret.
+/// Deletes the grapheme at the caret.
 fn delete_at(model: &mut Model, now_ms: i64) {
     let next = next_boundary(&model.input, model.caret);
     if next > model.caret {
+        push_undo(model);
         model.input.replace_range(model.caret..next, "");
+        reset_edit_state(model);
         model.edit_invalidated_completion(now_ms);
     }
 }
 
-/// The previous char boundary.
+/// Kills `start..end`, recording it on the kill ring.
+fn kill_range(model: &mut Model, start: usize, end: usize, prepend: bool, now_ms: i64) {
+    if start >= end {
+        return;
+    }
+    push_undo(model);
+    let killed = model.input[start..end].to_owned();
+    model.input.replace_range(start..end, "");
+    model.caret = start;
+    push_kill(model, &killed, prepend);
+    model.preferred_visual_col = None;
+    model.last_yank = None;
+    model.edit_invalidated_completion(now_ms);
+}
+
+/// Adds killed text to the ring (merging consecutive kills).
+fn push_kill(model: &mut Model, text: &str, prepend: bool) {
+    if text.is_empty() {
+        return;
+    }
+    let accumulate = model.last_edit_action == EditAction::Kill;
+    if accumulate && let Some(last) = model.kill_ring.pop() {
+        let merged = if prepend {
+            format!("{text}{last}")
+        } else {
+            format!("{last}{text}")
+        };
+        model.kill_ring.push(merged);
+    } else {
+        model.kill_ring.push(text.to_owned());
+    }
+    model.last_edit_action = EditAction::Kill;
+}
+
+/// Ctrl+U: kills from the careted logical line's start to the caret.
+fn kill_to_line_start(model: &mut Model, now_ms: i64) {
+    let start = model.input[..model.caret]
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
+    kill_range(model, start, model.caret, true, now_ms);
+}
+
+/// Ctrl+K: kills from the caret to the end of the logical line.
+fn kill_to_line_end(model: &mut Model, now_ms: i64) {
+    let end = model.input[model.caret..]
+        .find('\n')
+        .map_or(model.input.len(), |offset| model.caret + offset);
+    kill_range(model, model.caret, end, false, now_ms);
+}
+
+/// Ctrl+W / Alt+Backspace: kills the word before the caret.
+fn delete_word_backward(model: &mut Model, now_ms: i64) {
+    let start = word_left(&model.input, model.caret);
+    kill_range(model, start, model.caret, true, now_ms);
+}
+
+/// Alt+D / Alt+Delete: kills the word after the caret.
+fn delete_word_forward(model: &mut Model, now_ms: i64) {
+    let end = word_right(&model.input, model.caret);
+    kill_range(model, model.caret, end, false, now_ms);
+}
+
+/// Ctrl+Y: inserts the most recent kill at the caret.
+fn yank(model: &mut Model, now_ms: i64) {
+    let Some(text) = model.kill_ring.last().cloned() else {
+        return;
+    };
+    push_undo(model);
+    let start = model.caret;
+    model.input.insert_str(start, &text);
+    model.caret += text.len();
+    model.last_yank = Some((start, model.caret));
+    model.last_edit_action = EditAction::Yank;
+    model.preferred_visual_col = None;
+    model.edit_invalidated_completion(now_ms);
+}
+
+/// Alt+Y: replaces the last yank with the previous kill-ring entry.
+fn yank_pop(model: &mut Model, now_ms: i64) {
+    if model.last_edit_action != EditAction::Yank {
+        return;
+    }
+    let Some((start, end)) = model.last_yank else {
+        return;
+    };
+    if model.kill_ring.len() <= 1 || end > model.input.len() || start > end {
+        return;
+    }
+    if let Some(last) = model.kill_ring.pop() {
+        model.kill_ring.insert(0, last);
+    }
+    let Some(text) = model.kill_ring.last().cloned() else {
+        return;
+    };
+    push_undo(model);
+    model.input.replace_range(start..end, &text);
+    let new_end = start + text.len();
+    model.caret = new_end;
+    model.last_yank = Some((start, new_end));
+    model.last_edit_action = EditAction::Yank;
+    model.preferred_visual_col = None;
+    model.edit_invalidated_completion(now_ms);
+}
+
+/// The previous grapheme boundary.
 fn previous_boundary(text: &str, caret: usize) -> usize {
+    if caret == 0 {
+        return 0;
+    }
+    if let Some((start, _)) = paste::marker_before(text, caret) {
+        return start;
+    }
     text[..caret]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map_or(0, |(index, _)| index)
 }
 
-/// The next char boundary.
+/// The next grapheme (or atomic paste-marker) boundary.
 fn next_boundary(text: &str, caret: usize) -> usize {
+    if caret >= text.len() {
+        return text.len();
+    }
+    if let Some((_, end)) = paste::marker_after(text, caret) {
+        return end;
+    }
     text[caret..]
-        .char_indices()
+        .grapheme_indices(true)
         .nth(1)
         .map_or(text.len(), |(index, _)| caret + index)
 }
 
-/// Moves to the previous history entry, saving the draft first.
+/// Whether one grapheme counts as a word character (letters/digits/`_`).
+fn is_word_grapheme(grapheme: &str) -> bool {
+    paste::is_marker(grapheme)
+        || grapheme
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
+/// Moves left to the start of the previous word.
+fn word_left(text: &str, caret: usize) -> usize {
+    let mut index = caret.min(text.len());
+    while index > 0 {
+        let previous = previous_boundary(text, index);
+        if !text[previous..index].chars().all(char::is_whitespace) {
+            break;
+        }
+        index = previous;
+    }
+    if index == 0 {
+        return 0;
+    }
+    let previous = previous_boundary(text, index);
+    let word = is_word_grapheme(&text[previous..index]);
+    while index > 0 {
+        let start = previous_boundary(text, index);
+        let grapheme = &text[start..index];
+        if grapheme.chars().all(char::is_whitespace) || is_word_grapheme(grapheme) != word {
+            break;
+        }
+        index = start;
+    }
+    index
+}
+
+/// Moves right to the end of the next word.
+fn word_right(text: &str, caret: usize) -> usize {
+    let mut index = caret.min(text.len());
+    while index < text.len() {
+        let next = next_boundary(text, index);
+        if !text[index..next].chars().all(char::is_whitespace) {
+            break;
+        }
+        index = next;
+    }
+    if index >= text.len() {
+        return text.len();
+    }
+    let next = next_boundary(text, index);
+    let word = is_word_grapheme(&text[index..next]);
+    while index < text.len() {
+        let end = next_boundary(text, index);
+        let grapheme = &text[index..end];
+        if grapheme.chars().all(char::is_whitespace) || is_word_grapheme(grapheme) != word {
+            break;
+        }
+        index = end;
+    }
+    index
+}
+
+/// Moves to the previous history entry, saving the full draft state first.
 fn history_previous(model: &mut Model) {
     if model.history.is_empty() {
         return;
@@ -381,15 +1050,25 @@ fn history_previous(model: &mut Model) {
     match model.history_cursor {
         None => {
             model.draft = model.input.clone();
+            model.draft_caret = model.caret;
+            model.draft_pastes = model.pastes.clone();
+            model.draft_paste_counter = model.paste_counter;
             model.history_cursor = Some(model.history.len() - 1);
         }
         Some(index) if index > 0 => model.history_cursor = Some(index - 1),
         Some(_) => {}
     }
     if let Some(index) = model.history_cursor {
-        model.input = model.history[index].clone();
+        let entry = model.history[index].clone();
+        if model.input != entry || !model.pastes.is_empty() {
+            push_undo(model);
+            model.input = entry;
+            model.pastes.clear();
+            model.paste_counter = 0;
+            model.invalidate_completion();
+            reset_edit_state(model);
+        }
         model.caret = model.input.len();
-        model.invalidate_completion();
     }
 }
 
@@ -399,29 +1078,97 @@ fn history_next(model: &mut Model) {
         None => {}
         Some(index) if index + 1 < model.history.len() => {
             model.history_cursor = Some(index + 1);
-            model.input = model.history[index + 1].clone();
+            let entry = model.history[index + 1].clone();
+            if model.input != entry || !model.pastes.is_empty() {
+                push_undo(model);
+                model.input = entry;
+                model.pastes.clear();
+                model.paste_counter = 0;
+                model.invalidate_completion();
+                reset_edit_state(model);
+            }
             model.caret = model.input.len();
-            model.invalidate_completion();
         }
         Some(_) => {
             model.history_cursor = None;
-            model.input = std::mem::take(&mut model.draft);
-            model.caret = model.input.len();
+            let draft = std::mem::take(&mut model.draft);
+            if model.input != draft || model.pastes != model.draft_pastes {
+                push_undo(model);
+            }
+            model.input = draft;
+            model.caret = model.draft_caret.min(model.input.len());
+            model.pastes = std::mem::take(&mut model.draft_pastes);
+            model.paste_counter = model.draft_paste_counter;
             model.invalidate_completion();
+            reset_edit_state(model);
         }
     }
 }
-/// Toggles the latest tool card's expansion.
-fn toggle_latest_tool(model: &mut Model) {
-    for block in model.blocks.iter_mut().rev() {
-        let expanded = match block {
-            crate::model::Block::Tool(card) => &mut card.expanded,
-            crate::model::Block::Context(card) => &mut card.expanded,
-            _ => continue,
-        };
-        *expanded = !*expanded;
-        model.mark_blocks_dirty();
+
+/// Jumps the timeline viewport to the previous/next user prompt block.
+fn jump_user_prompt(model: &mut Model, direction: i8) {
+    let prompts: Vec<(usize, u16)> = model
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| matches!(block, crate::model::Block::User(text) if !text.trim().is_empty()))
+        .map(|(index, _)| {
+            let offset = model
+                .timeline_cache
+                .blocks
+                .iter()
+                .filter(|entry| entry.block_index < index)
+                .fold(0_u16, |total, entry| total.saturating_add(entry.height));
+            (index, offset)
+        })
+        .collect();
+    if prompts.is_empty() {
         return;
+    }
+    let current = prompts
+        .iter()
+        .rposition(|&(_, offset)| offset <= model.scroll)
+        .unwrap_or(0);
+    let target = if direction < 0 {
+        current.saturating_sub(1)
+    } else {
+        (current + 1).min(prompts.len() - 1)
+    };
+    let offset = prompts[target].1;
+    model.scroll = offset.min(model.max_scroll);
+    model.follow = model.scroll >= model.max_scroll;
+}
+
+/// Toggles the latest expandable timeline block: a tool/context card or a
+/// reasoning block's per-block visibility override.
+fn toggle_latest_tool(model: &mut Model) {
+    for (index, block) in model.blocks.iter_mut().enumerate().rev() {
+        match block {
+            crate::model::Block::Tool(card) => {
+                card.expanded = !card.expanded;
+                model.mark_blocks_dirty();
+                return;
+            }
+            crate::model::Block::Context(card) => {
+                card.expanded = !card.expanded;
+                model.mark_blocks_dirty();
+                return;
+            }
+            crate::model::Block::Reasoning(_) => {
+                let current = model
+                    .reasoning_overrides
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(model.show_reasoning);
+                model.reasoning_overrides.insert(index, !current);
+                model.mark_blocks_dirty();
+                // The cache reuse path compares block sources, so force a
+                // rebuild when only the reasoning visibility changed.
+                model.timeline_cache.valid = false;
+                return;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -523,46 +1270,105 @@ fn handle_info_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     KeyAction::None
 }
 
+/// Current caret byte offset inside the secret prompt value.
+fn secret_caret(model: &Model) -> usize {
+    let Some(prompt) = model.secret_prompt.as_ref() else {
+        return 0;
+    };
+    let mut caret = model
+        .secret_caret
+        .unwrap_or(prompt.value.len())
+        .min(prompt.value.len());
+    while caret > 0 && !prompt.value.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    caret
+}
+
+/// Inserts text at the secret prompt's caret and advances it.
+fn secret_insert(model: &mut Model, text: &str) {
+    let caret = secret_caret(model);
+    let Some(prompt) = model.secret_prompt.as_mut() else {
+        return;
+    };
+    prompt.value.insert_str(caret, text);
+    model.secret_caret = Some(caret + text.len());
+}
+
 /// Routes one key inside the masked credential prompt.
 fn handle_secret_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     if key.code == KeyCode::Esc {
         model.secret_prompt = None;
+        model.secret_caret = None;
+        model.secret_reveal = false;
+        return KeyAction::None;
+    }
+    if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        model.secret_reveal = !model.secret_reveal;
         return KeyAction::None;
     }
     if key.code == KeyCode::Enter {
         let Some(prompt) = model.secret_prompt.take() else {
             return KeyAction::None;
         };
+        model.secret_caret = None;
+        model.secret_reveal = false;
         return KeyAction::SecretSubmit {
             reference: prompt.reference,
             value: prompt.value,
         };
     }
+    let mut caret = secret_caret(model);
     let Some(prompt) = model.secret_prompt.as_mut() else {
         return KeyAction::None;
     };
     match key.code {
         KeyCode::Backspace => {
-            prompt.value.pop();
-            KeyAction::None
+            let previous = previous_boundary(&prompt.value, caret);
+            if previous < caret {
+                prompt.value.replace_range(previous..caret, "");
+                caret = previous;
+            }
         }
+        KeyCode::Delete => {
+            let next = next_boundary(&prompt.value, caret);
+            if next > caret {
+                prompt.value.replace_range(caret..next, "");
+            }
+        }
+        KeyCode::Left => caret = previous_boundary(&prompt.value, caret),
+        KeyCode::Right => caret = next_boundary(&prompt.value, caret),
+        KeyCode::Home => caret = 0,
+        KeyCode::End => caret = prompt.value.len(),
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             prompt.value.clear();
-            KeyAction::None
+            caret = 0;
+        }
+        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let start = word_left(&prompt.value, caret);
+            if start < caret {
+                prompt.value.replace_range(start..caret, "");
+                caret = start;
+            }
         }
         KeyCode::Char(character)
             if !key.modifiers.contains(KeyModifiers::CONTROL)
                 && !key.modifiers.contains(KeyModifiers::ALT) =>
         {
-            prompt.value.push(character);
-            KeyAction::None
+            prompt.value.insert(caret, character);
+            caret += character.len_utf8();
         }
-        _ => KeyAction::None,
+        _ => {}
     }
+    model.secret_caret = Some(caret);
+    KeyAction::None
 }
 
-/// Routes one key inside the terminal attach overlay. The terminal owns
-/// printable/Ctrl bytes; `Esc` is the only detach key.
+/// Routes one key inside the terminal attach overlay.
+///
+/// Plain keys and arrows are forwarded to the PTY (vi/less/full-screen
+/// programs stay usable); Shift+arrows/PageUp/PageDown scroll the local
+/// view. `Esc` remains detach and `Ctrl+C` sends `0x03` per PRD 18.2.
 fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     if key.code == KeyCode::Esc {
         model.terminal = None;
@@ -571,41 +1377,74 @@ fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     let Some(view) = model.terminal.as_mut() else {
         return KeyAction::None;
     };
-    match key.code {
-        KeyCode::Up => {
-            view.scroll = view.scroll.saturating_sub(1);
-            KeyAction::None
+    if key.modifiers.contains(KeyModifiers::SHIFT) {
+        let delta: Option<i32> = match key.code {
+            KeyCode::Up => Some(1),
+            KeyCode::Down => Some(-1),
+            KeyCode::PageUp => Some(10),
+            KeyCode::PageDown => Some(-10),
+            KeyCode::Home => Some(i32::from(u16::MAX)),
+            KeyCode::End => Some(-i32::from(u16::MAX)),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            let next = i32::from(view.scroll).saturating_add(delta).max(0);
+            view.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+            return KeyAction::None;
         }
-        KeyCode::Down => {
-            view.scroll = view.scroll.saturating_add(1);
-            KeyAction::None
-        }
-        KeyCode::PageUp => {
-            view.scroll = view.scroll.saturating_sub(10);
-            KeyAction::None
-        }
-        KeyCode::PageDown => {
-            view.scroll = view.scroll.saturating_add(10);
-            KeyAction::None
-        }
-        _ if !view.writable => KeyAction::None,
-        KeyCode::Enter => KeyAction::TerminalSend("\r".to_owned()),
-        KeyCode::Backspace => KeyAction::TerminalSend("\u{7f}".to_owned()),
-        KeyCode::Tab => KeyAction::TerminalSend("\t".to_owned()),
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            KeyAction::TerminalSend("\u{3}".to_owned())
-        }
-        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            KeyAction::TerminalSend("\u{4}".to_owned())
-        }
-        KeyCode::Char(character)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
-            KeyAction::TerminalSend(character.to_string())
-        }
-        _ => KeyAction::None,
     }
+    if !view.writable {
+        let delta: Option<i32> = match key.code {
+            KeyCode::Up => Some(1),
+            KeyCode::Down => Some(-1),
+            KeyCode::PageUp => Some(10),
+            KeyCode::PageDown => Some(-10),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            let next = i32::from(view.scroll).saturating_add(delta).max(0);
+            view.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+        }
+        return KeyAction::None;
+    }
+    let bytes = match key.code {
+        KeyCode::Enter => Some("\r".to_owned()),
+        KeyCode::Backspace => Some("\u{7f}".to_owned()),
+        KeyCode::Tab => Some("\t".to_owned()),
+        KeyCode::BackTab => Some("\u{1b}[Z".to_owned()),
+        KeyCode::Up => Some("\u{1b}[A".to_owned()),
+        KeyCode::Down => Some("\u{1b}[B".to_owned()),
+        KeyCode::Right => Some("\u{1b}[C".to_owned()),
+        KeyCode::Left => Some("\u{1b}[D".to_owned()),
+        KeyCode::Home => Some("\u{1b}[H".to_owned()),
+        KeyCode::End => Some("\u{1b}[F".to_owned()),
+        KeyCode::Delete => Some("\u{1b}[3~".to_owned()),
+        KeyCode::Insert => Some("\u{1b}[2~".to_owned()),
+        KeyCode::PageUp => Some("\u{1b}[5~".to_owned()),
+        KeyCode::PageDown => Some("\u{1b}[6~".to_owned()),
+        KeyCode::F(number) => Some(format!("\u{1b}[{number}~")),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some("\u{3}".to_owned())
+        }
+        KeyCode::Char(character) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let lower = character.to_ascii_lowercase();
+            if lower.is_ascii_alphabetic() {
+                u8::try_from(u32::from(lower) - u32::from('a') + 1)
+                    .ok()
+                    .map(|code| char::from(code).to_string())
+            } else if character == '\\' {
+                Some("\u{1c}".to_owned())
+            } else {
+                None
+            }
+        }
+        KeyCode::Char(character) if key.modifiers.contains(KeyModifiers::ALT) => {
+            Some(format!("\u{1b}{character}"))
+        }
+        KeyCode::Char(character) => Some(character.to_string()),
+        _ => None,
+    };
+    bytes.map_or(KeyAction::None, KeyAction::TerminalSend)
 }
 
 /// Routes one key inside the Ctrl+R subagent catalog (docked, not modal:
@@ -645,6 +1484,7 @@ fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                     target: row.id.clone(),
                     text: String::new(),
                 });
+                model.subagent_prompt_caret = None;
             }
             KeyAction::None
         }
@@ -652,39 +1492,105 @@ fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     }
 }
 
+/// Current caret byte offset inside the subagent prompt text.
+fn subagent_prompt_caret(model: &Model) -> usize {
+    let Some(prompt) = model.subagent_prompt.as_ref() else {
+        return 0;
+    };
+    let mut caret = model
+        .subagent_prompt_caret
+        .unwrap_or(prompt.text.len())
+        .min(prompt.text.len());
+    while caret > 0 && !prompt.text.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    caret
+}
+
+/// Inserts text at the subagent prompt's caret and advances it.
+fn subagent_prompt_insert(model: &mut Model, text: &str) {
+    let caret = subagent_prompt_caret(model);
+    let Some(prompt) = model.subagent_prompt.as_mut() else {
+        return;
+    };
+    prompt.text.insert_str(caret, text);
+    model.subagent_prompt_caret = Some(caret + text.len());
+}
+
 /// Routes one key inside the parent-to-child message composer.
 fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     match key.code {
         KeyCode::Esc => {
             model.subagent_prompt = None;
-            KeyAction::None
+            model.subagent_prompt_caret = None;
+            return KeyAction::None;
+        }
+        KeyCode::Enter if is_newline_enter(key) => {
+            subagent_prompt_insert(model, "\n");
+            return KeyAction::None;
         }
         KeyCode::Enter => {
-            let Some(prompt) = model.subagent_prompt.take() else {
+            let Some(prompt) = model.subagent_prompt.as_ref() else {
                 return KeyAction::None;
             };
             if prompt.text.trim().is_empty() {
                 return KeyAction::None;
             }
-            KeyAction::SubagentSend {
+            let Some(prompt) = model.subagent_prompt.take() else {
+                return KeyAction::None;
+            };
+            model.subagent_prompt_caret = None;
+            return KeyAction::SubagentSend {
                 target: prompt.target,
                 text: prompt.text,
-            }
+            };
         }
-        KeyCode::Backspace => {
-            if let Some(prompt) = model.subagent_prompt.as_mut() {
-                prompt.text.pop();
-            }
-            KeyAction::None
-        }
-        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            if let Some(prompt) = model.subagent_prompt.as_mut() {
-                prompt.text.push(ch);
-            }
-            KeyAction::None
-        }
-        _ => KeyAction::None,
+        _ => {}
     }
+    let mut caret = subagent_prompt_caret(model);
+    let Some(prompt) = model.subagent_prompt.as_mut() else {
+        return KeyAction::None;
+    };
+    match key.code {
+        KeyCode::Backspace => {
+            let previous = previous_boundary(&prompt.text, caret);
+            if previous < caret {
+                prompt.text.replace_range(previous..caret, "");
+                caret = previous;
+            }
+        }
+        KeyCode::Delete => {
+            let next = next_boundary(&prompt.text, caret);
+            if next > caret {
+                prompt.text.replace_range(caret..next, "");
+            }
+        }
+        KeyCode::Left => caret = previous_boundary(&prompt.text, caret),
+        KeyCode::Right => caret = next_boundary(&prompt.text, caret),
+        KeyCode::Home => caret = 0,
+        KeyCode::End => caret = prompt.text.len(),
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            prompt.text.clear();
+            caret = 0;
+        }
+        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let start = word_left(&prompt.text, caret);
+            if start < caret {
+                prompt.text.replace_range(start..caret, "");
+                caret = start;
+            }
+        }
+        KeyCode::Char(ch)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            prompt.text.insert(caret, ch);
+            caret += ch.len_utf8();
+        }
+        _ => {}
+    }
+    model.subagent_prompt_caret = Some(caret);
+    KeyAction::None
 }
 
 /// Routes one key inside the read-only child-session preview.
@@ -760,15 +1666,27 @@ fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Home => {
-            picker.select_first();
+            picker.filter_home();
             KeyAction::None
         }
         KeyCode::End => {
-            picker.select_last();
+            picker.filter_end();
+            KeyAction::None
+        }
+        KeyCode::Left => {
+            picker.filter_left();
+            KeyAction::None
+        }
+        KeyCode::Right => {
+            picker.filter_right();
             KeyAction::None
         }
         KeyCode::Backspace => {
             picker.pop_char();
+            KeyAction::None
+        }
+        KeyCode::Delete => {
+            picker.delete_filter_at();
             KeyAction::None
         }
         KeyCode::Enter => {
@@ -793,6 +1711,100 @@ fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     }
 }
 
+/// Routes one key inside the transcript search overlay.
+fn handle_search_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let closes = key.code == KeyCode::Esc
+        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
+    if closes {
+        model.search = None;
+        return KeyAction::None;
+    }
+    crate::search::refresh(model);
+    let mut edited = false;
+    let mut enter = false;
+    let mut moved = false;
+    if let Some(state) = model.search.as_mut() {
+        let mut caret = state.caret.min(state.query.len());
+        while caret > 0 && !state.query.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        match key.code {
+            KeyCode::Up => {
+                let len = state.matches.len();
+                if len > 0 {
+                    state.selected = (state.selected + len - 1) % len;
+                    moved = true;
+                }
+            }
+            KeyCode::Down => {
+                let len = state.matches.len();
+                if len > 0 {
+                    state.selected = (state.selected + 1) % len;
+                    moved = true;
+                }
+            }
+            KeyCode::Enter => enter = true,
+            KeyCode::Left => {
+                state.caret = previous_boundary(&state.query, caret);
+            }
+            KeyCode::Right => {
+                state.caret = next_boundary(&state.query, caret);
+            }
+            KeyCode::Home => state.caret = 0,
+            KeyCode::End => state.caret = state.query.len(),
+            KeyCode::Backspace => {
+                let previous = previous_boundary(&state.query, caret);
+                if previous < caret {
+                    state.query.replace_range(previous..caret, "");
+                    state.caret = previous;
+                    state.selected = 0;
+                    state.invalidate();
+                    edited = true;
+                }
+            }
+            KeyCode::Delete => {
+                let next = next_boundary(&state.query, caret);
+                if next > caret {
+                    state.query.replace_range(caret..next, "");
+                    state.caret = caret;
+                    state.selected = 0;
+                    state.invalidate();
+                    edited = true;
+                }
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                state.query.clear();
+                state.caret = 0;
+                state.selected = 0;
+                state.invalidate();
+                edited = true;
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && !key.modifiers.contains(KeyModifiers::META) =>
+            {
+                state.query.insert(caret, ch);
+                state.caret = caret + ch.len_utf8();
+                state.selected = 0;
+                state.invalidate();
+                edited = true;
+            }
+            _ => {}
+        }
+    }
+    if edited {
+        crate::search::refresh(model);
+        crate::search::reveal_selected(model);
+    } else if enter {
+        crate::search::reveal_selected(model);
+        model.search = None;
+    } else if moved {
+        crate::search::reveal_selected(model);
+    }
+    KeyAction::None
+}
+
 /// Routes one key inside the read-only plan preview overlay.
 fn handle_plan_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     match key.code {
@@ -815,6 +1827,17 @@ fn handle_plan_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 
 /// Routes one key inside the approval modal (keyboard-exclusive).
 fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    match key.code {
+        KeyCode::PageUp => {
+            model.approval_scroll = model.approval_scroll.saturating_add(10);
+            return KeyAction::None;
+        }
+        KeyCode::PageDown => {
+            model.approval_scroll = model.approval_scroll.saturating_sub(10);
+            return KeyAction::None;
+        }
+        _ => {}
+    }
     let Some(dialog) = model.approval.as_ref() else {
         return KeyAction::None;
     };
@@ -886,6 +1909,17 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             return KeyAction::None;
         }
     }
+    match key.code {
+        KeyCode::PageUp => {
+            model.question_scroll = model.question_scroll.saturating_sub(10);
+            return KeyAction::None;
+        }
+        KeyCode::PageDown => {
+            model.question_scroll = model.question_scroll.saturating_add(10);
+            return KeyAction::None;
+        }
+        _ => {}
+    }
     let Some(dialog) = model.question.as_mut() else {
         return KeyAction::None;
     };
@@ -929,10 +1963,12 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             }
             KeyCode::Tab | KeyCode::Right => {
                 dialog.next_page();
+                model.question_scroll = 0;
                 KeyAction::None
             }
             KeyCode::BackTab | KeyCode::Left => {
                 dialog.prev_page();
+                model.question_scroll = 0;
                 KeyAction::None
             }
             KeyCode::Up => {
@@ -1118,13 +2154,18 @@ fn advance_after_other(model: &mut Model) -> Option<QuestionOutcome> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ApprovalChoice, KeyAction, handle_key};
-    use crate::model::{ApprovalDialog, Model};
+    use super::{ApprovalChoice, KeyAction, handle_key, handle_paste};
+    use crate::model::{ApprovalDialog, Model, SubagentPrompt};
+    use crate::paste;
     use crate::picker::{Picker, PickerChoice, PickerKind, PickerRow};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(ch: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
     }
 
     #[test]
@@ -1406,6 +2447,401 @@ mod tests {
     }
 
     #[test]
+    fn paste_routes_to_the_focused_input_and_normalizes_newlines() {
+        let mut model = Model::new("s", "/work");
+        model.input = "keep".to_owned();
+        model.caret = 4;
+
+        model.subagent_panel = true;
+        model.subagent_prompt = Some(SubagentPrompt {
+            target: "child".to_owned(),
+            text: String::new(),
+        });
+        handle_paste(&mut model, "one\r\ntwo\rthree", 0);
+        assert_eq!(model.input, "keep", "the hidden editor is untouched");
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("prompt").text,
+            "one\ntwo\nthree"
+        );
+        model.subagent_prompt = None;
+        model.subagent_panel = false;
+
+        model.info_panel = Some(crate::model::InfoPanel {
+            title: "Info".to_owned(),
+            lines: vec!["row".to_owned()],
+            scroll: 0,
+        });
+        handle_paste(&mut model, "ignored", 0);
+        assert_eq!(model.input, "keep", "read-only overlays swallow paste");
+        model.info_panel = None;
+
+        model.secret_prompt = Some(crate::model::SecretPrompt {
+            reference: "ref".to_owned(),
+            value: String::new(),
+        });
+        handle_paste(&mut model, "sec\r\nret", 0);
+        assert_eq!(
+            model.secret_prompt.as_ref().expect("secret").value,
+            "sec\nret"
+        );
+        assert_eq!(model.input, "keep");
+        model.secret_prompt = None;
+
+        model.question = Some(crate::model::QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q1".to_owned(),
+                header: None,
+                question: "Q".to_owned(),
+                detail: None,
+                options: vec![crate::model::QuestionOptionView {
+                    label: "A".to_owned(),
+                    description: None,
+                }],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 1,
+            selected: vec![vec![false]],
+            other: vec![String::new()],
+            editing_other: true,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        handle_paste(&mut model, "free\r\ntext", 0);
+        assert_eq!(
+            model.question.as_ref().expect("question").other[0],
+            "free\ntext"
+        );
+        assert_eq!(model.input, "keep");
+        if let Some(question) = model.question.as_mut() {
+            question.editing_other = false;
+        }
+        handle_paste(&mut model, "not the other field", 0);
+        assert_eq!(
+            model.question.as_ref().expect("question").other[0],
+            "free\ntext"
+        );
+        assert_eq!(model.input, "keep");
+        model.question = None;
+
+        model.plan_preview = Some(crate::model::PlanPreview {
+            title: "Plan".to_owned(),
+            markdown: "# plan".to_owned(),
+            scroll: 0,
+        });
+        handle_paste(&mut model, "ignored too", 0);
+        assert_eq!(model.input, "keep");
+        model.plan_preview = None;
+
+        model.input = "ac".to_owned();
+        model.caret = 1;
+        handle_paste(&mut model, "b\r\nd", 0);
+        assert_eq!(model.input, "ab\ndc");
+        assert_eq!(model.caret, 4);
+    }
+
+    #[test]
+    fn shift_enter_inserts_a_newline_instead_of_submitting() {
+        let mut model = Model::new("s", "/work");
+        model.input = "line".to_owned();
+        model.caret = 4;
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(handle_key(&mut model, shift_enter, 0), KeyAction::None);
+        assert_eq!(model.input, "line\n");
+    }
+
+    #[test]
+    fn vertical_moves_track_visual_rows_with_a_sticky_column() {
+        let mut model = Model::new("s", "/work");
+        model.input_width = 10;
+        model.input = "abcdefghij\nklmnopqrst".to_owned();
+        model.caret = 2;
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.caret, 10, "clamped on the short wrapped row");
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.caret, 13, "the preferred column is restored");
+        assert_eq!(handle_key(&mut model, key(KeyCode::Up), 0), KeyAction::None);
+        assert_eq!(model.caret, 10);
+        assert_eq!(handle_key(&mut model, key(KeyCode::Up), 0), KeyAction::None);
+        assert_eq!(model.caret, 2);
+        // A fresh horizontal move drops the sticky column.
+        handle_key(&mut model, key(KeyCode::Right), 0);
+        assert_eq!(model.preferred_visual_col, None);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(
+            model.caret, 10,
+            "row 1 with target column 3 clamps to its end"
+        );
+    }
+
+    #[test]
+    fn up_and_down_only_switch_history_at_the_visual_edges() {
+        let mut model = Model::new("s", "/work");
+        model.input_width = 10;
+        model.input = "abcdefghij".to_owned();
+        model.caret = 2;
+        model.history = vec!["old".to_owned()];
+        // Row 1 exists below, so Down moves the caret instead of history.
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.input, "abcdefghij");
+        // Back on the first row, Up switches to history.
+        handle_key(&mut model, key(KeyCode::Up), 0);
+        handle_key(&mut model, key(KeyCode::Up), 0);
+        assert_eq!(model.input, "old");
+    }
+
+    #[test]
+    fn home_and_end_use_the_visual_row() {
+        let mut model = Model::new("s", "/work");
+        model.input_width = 10;
+        model.input = "0123456789".to_owned();
+        model.caret = 10;
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        assert_eq!(model.caret, 9, "start of the second visual row");
+        handle_key(&mut model, key(KeyCode::End), 0);
+        assert_eq!(model.caret, 10);
+        handle_key(&mut model, ctrl('a'), 0);
+        assert_eq!(model.caret, 9);
+        handle_key(&mut model, ctrl('e'), 0);
+        assert_eq!(model.caret, 10);
+        let mut ctrl_home = key(KeyCode::Home);
+        ctrl_home.modifiers = KeyModifiers::CONTROL;
+        handle_key(&mut model, ctrl_home, 0);
+        assert_eq!(model.caret, 0);
+        let mut ctrl_end = key(KeyCode::End);
+        ctrl_end.modifiers = KeyModifiers::CONTROL;
+        handle_key(&mut model, ctrl_end, 0);
+        assert_eq!(model.caret, 10);
+    }
+
+    #[test]
+    fn left_right_and_delete_use_grapheme_boundaries() {
+        let mut model = Model::new("s", "/work");
+        // "a" + combining acute is one grapheme; the flag is one grapheme.
+        model.input = "a\u{301}x🇨🇳y".to_owned();
+        model.caret = 0;
+        handle_key(&mut model, key(KeyCode::Right), 0);
+        assert_eq!(model.caret, 3, "a + combining acute");
+        handle_key(&mut model, key(KeyCode::Right), 0);
+        assert_eq!(model.caret, 4);
+        handle_key(&mut model, key(KeyCode::Right), 0);
+        assert_eq!(model.caret, 12, "the flag is one grapheme");
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        assert_eq!(model.caret, 4);
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        assert_eq!(model.caret, 3);
+        handle_key(&mut model, key(KeyCode::Backspace), 0);
+        assert_eq!(model.input, "x🇨🇳y");
+        model.caret = 1;
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        assert_eq!(model.input, "xy");
+    }
+
+    #[test]
+    fn word_moves_kills_yank_and_yank_pop() {
+        let mut model = Model::new("s", "/work");
+        model.input = "hello world foo".to_owned();
+        model.caret = model.input.len();
+        let alt_left = KeyEvent::new(KeyCode::Left, KeyModifiers::ALT);
+        let alt_right = KeyEvent::new(KeyCode::Right, KeyModifiers::ALT);
+        let ctrl_left = KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL);
+        handle_key(&mut model, alt_left, 0);
+        assert_eq!(model.caret, 12);
+        handle_key(&mut model, ctrl_left, 0);
+        assert_eq!(model.caret, 6);
+        handle_key(&mut model, alt_right, 0);
+        assert_eq!(model.caret, 11);
+        handle_key(&mut model, ctrl('w'), 0);
+        assert_eq!(model.input, "hello  foo");
+        handle_key(&mut model, ctrl('y'), 0);
+        assert_eq!(model.input, "hello world foo");
+
+        let mut pop = Model::new("s", "/work");
+        pop.input = "aaa bbb ccc".to_owned();
+        pop.caret = pop.input.len();
+        handle_key(&mut pop, ctrl('w'), 0);
+        assert_eq!(pop.input, "aaa bbb ");
+        pop.caret = 0;
+        handle_key(&mut pop, key(KeyCode::End), 0);
+        // Home/End reset state, so the second kill is a fresh ring entry.
+        pop.caret = pop.input.len();
+        handle_key(&mut pop, ctrl('w'), 0);
+        assert_eq!(pop.input, "aaa ");
+        assert_eq!(pop.caret, 4);
+        handle_key(&mut pop, ctrl('y'), 0);
+        assert_eq!(pop.input, "aaa bbb ");
+        let alt_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT);
+        handle_key(&mut pop, alt_y, 0);
+        assert_eq!(pop.input, "aaa ccc");
+
+        let mut end = Model::new("s", "/work");
+        end.input = "first line\nsecond line".to_owned();
+        end.caret = 6;
+        handle_key(&mut end, ctrl('k'), 0);
+        assert_eq!(end.input, "first \nsecond line");
+        handle_key(&mut end, ctrl('y'), 0);
+        assert_eq!(end.input, "first line\nsecond line");
+    }
+
+    #[test]
+    fn undo_coalesces_words_and_redo_restores_them() {
+        let mut model = Model::new("s", "/work");
+        for ch in "abc".chars() {
+            handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        assert_eq!(model.input, "abc");
+        let ctrl_minus = KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_minus, 0);
+        assert_eq!(model.input, "", "the whole word is one undo unit");
+        let mut redo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        redo.modifiers.insert(KeyModifiers::SHIFT);
+        handle_key(&mut model, redo, 0);
+        assert_eq!(model.input, "abc");
+        for ch in " d".chars() {
+            handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        assert_eq!(model.input, "abc d");
+        handle_key(&mut model, ctrl_minus, 0);
+        assert_eq!(
+            model.input, "abc",
+            "space and the following word undo together"
+        );
+        handle_key(&mut model, key(KeyCode::Backspace), 0);
+        assert_eq!(model.input, "ab");
+        handle_key(&mut model, ctrl_minus, 0);
+        assert_eq!(model.input, "abc", "undo restores a deletion");
+    }
+
+    #[test]
+    fn ctrl_plus_bracket_jumps_to_the_typed_character() {
+        let mut model = Model::new("s", "/work");
+        model.input = "abcabc".to_owned();
+        model.caret = 0;
+        let ctrl_close = KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_close, 0);
+        assert_eq!(model.caret, 0);
+        handle_key(&mut model, key(KeyCode::Char('b')), 0);
+        assert_eq!(model.caret, 1);
+        handle_key(&mut model, ctrl_close, 0);
+        handle_key(&mut model, key(KeyCode::Char('b')), 0);
+        assert_eq!(model.caret, 4);
+        let mut backward = ctrl_close;
+        backward.modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        model.caret = 5;
+        handle_key(&mut model, backward, 0);
+        handle_key(&mut model, key(KeyCode::Char('a')), 0);
+        assert_eq!(model.caret, 3);
+    }
+
+    #[test]
+    fn secret_prompt_edits_at_its_caret_and_clears_on_submit() {
+        let mut model = Model::new("s", "/work");
+        model.secret_prompt = Some(crate::model::SecretPrompt {
+            reference: "openai".to_owned(),
+            value: "abc".to_owned(),
+        });
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        handle_key(&mut model, key(KeyCode::Char('X')), 0);
+        assert_eq!(model.secret_prompt.as_ref().expect("secret").value, "abXc");
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        assert_eq!(model.secret_prompt.as_ref().expect("secret").value, "abX");
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        handle_key(&mut model, key(KeyCode::Char('Z')), 0);
+        assert_eq!(model.secret_prompt.as_ref().expect("secret").value, "ZabX");
+        handle_key(&mut model, key(KeyCode::Backspace), 0);
+        assert_eq!(model.secret_prompt.as_ref().expect("secret").value, "abX");
+        handle_key(&mut model, ctrl('u'), 0);
+        assert_eq!(model.secret_prompt.as_ref().expect("secret").value, "");
+        let action = handle_key(&mut model, key(KeyCode::Enter), 0);
+        assert!(matches!(action, KeyAction::SecretSubmit { value, .. } if value.is_empty()));
+        assert!(model.secret_prompt.is_none());
+        assert_eq!(model.secret_caret, None);
+    }
+
+    #[test]
+    fn subagent_prompt_edits_at_its_caret_with_multiline_input() {
+        let mut model = Model::new("s", "/work");
+        model.subagent_panel = true;
+        model.subagent_prompt = Some(SubagentPrompt {
+            target: "child".to_owned(),
+            text: "hello".to_owned(),
+        });
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        handle_key(&mut model, key(KeyCode::Char('X')), 0);
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("prompt").text,
+            "Xhello"
+        );
+        handle_key(&mut model, key(KeyCode::End), 0);
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        handle_key(&mut model, shift_enter, 0);
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("prompt").text,
+            "Xhello\n"
+        );
+        handle_key(&mut model, key(KeyCode::Backspace), 0);
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("prompt").text,
+            "Xhell"
+        );
+        let action = handle_key(&mut model, key(KeyCode::Enter), 0);
+        assert_eq!(
+            action,
+            KeyAction::SubagentSend {
+                target: "child".to_owned(),
+                text: "Xhell".to_owned(),
+            }
+        );
+        assert!(model.subagent_prompt.is_none());
+        assert_eq!(model.subagent_prompt_caret, None);
+    }
+
+    #[test]
+    fn approval_page_keys_scroll_the_command_preview() {
+        let mut model = Model::new("s", "/work");
+        model.approval = Some(ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command: (1..=30)
+                .map(|index| format!("cmd-{index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::PageUp), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.approval_scroll, 10);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::PageDown), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.approval_scroll, 0);
+        handle_key(&mut model, key(KeyCode::PageDown), 0);
+        assert_eq!(model.approval_scroll, 0, "never underflows at the tail");
+    }
+
+    #[test]
     fn ctrl_v_in_the_resume_picker_requests_a_preview_and_keeps_the_picker() {
         let mut model = Model::new("s", "/w");
         model.open_picker(Picker::new(
@@ -1431,5 +2867,352 @@ mod tests {
             vec![PickerRow::new("p/m", "Model", "")],
         ));
         assert_eq!(handle_key(&mut other, ctrl_v, 0), KeyAction::None);
+    }
+    #[test]
+    fn large_paste_folds_into_an_atomic_marker_and_expands_on_submit() {
+        let mut model = Model::new("s", "/work");
+        let large = (1..=12)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        handle_paste(&mut model, &large, 0);
+        let marker = paste::marker_text(1, &large);
+        assert_eq!(model.input, marker);
+        assert_eq!(model.caret, marker.len());
+        assert_eq!(model.pastes.len(), 1);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::Submit(large)
+        );
+
+        let mut small = Model::new("s", "/work");
+        handle_paste(&mut small, "one\r\ntwo", 0);
+        assert_eq!(small.input, "one\ntwo");
+        assert!(small.pastes.is_empty(), "short pastes stay inline");
+    }
+
+    #[test]
+    fn paste_marker_moves_and_deletes_as_one_atom() {
+        let mut model = Model::new("s", "/work");
+        let large = (1..=12)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        handle_paste(&mut model, &large, 0);
+        let marker = paste::marker_text(1, &large);
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        assert_eq!(model.caret, 0, "left jumps over the whole marker");
+        handle_key(&mut model, key(KeyCode::Right), 0);
+        assert_eq!(model.caret, marker.len());
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        assert_eq!(model.input, "");
+        let ctrl_minus = KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_minus, 0);
+        assert_eq!(model.input, marker, "undo restores the marker");
+        assert_eq!(model.pastes.len(), 1, "undo restores the paste registry");
+        model.caret = model.input.len();
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::Submit(large)
+        );
+    }
+
+    #[test]
+    fn history_navigation_restores_draft_caret_and_paste_state() {
+        let mut model = Model::new("s", "/work");
+        model.history = vec!["older".to_owned()];
+        let large = (1..=12)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.input = "draft ".to_owned();
+        model.caret = 6;
+        handle_paste(&mut model, &large, 0);
+        let marker = paste::marker_text(1, &large);
+        let full = format!("draft {marker}");
+        assert_eq!(model.input, full);
+        model.caret = 6;
+        handle_key(&mut model, key(KeyCode::Up), 0);
+        assert_eq!(model.input, "older");
+        assert_eq!(model.pastes.len(), 0);
+        handle_key(&mut model, key(KeyCode::Down), 0);
+        assert_eq!(model.input, full);
+        assert_eq!(model.caret, 6, "the draft caret is restored");
+        assert_eq!(
+            model.pastes.len(),
+            1,
+            "the draft paste registry is restored"
+        );
+        let ctrl_minus = KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_minus, 0);
+        assert_eq!(model.input, "older", "history switching is undoable");
+    }
+
+    #[test]
+    fn picker_filter_edits_at_the_caret_and_accepts_paste() {
+        let mut model = Model::new("s", "/work");
+        model.input = "keep".to_owned();
+        model.caret = 4;
+        model.open_picker(Picker::new(
+            PickerKind::Resume,
+            "Resume",
+            vec![PickerRow::new("s-1", "abc", "")],
+        ));
+        for character in "ac".chars() {
+            handle_key(&mut model, key(KeyCode::Char(character)), 0);
+        }
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        handle_key(&mut model, key(KeyCode::Char('b')), 0);
+        let picker = model.picker.as_ref().expect("picker");
+        assert_eq!(picker.filter, "abc");
+        assert_eq!(picker.filter_caret(), 2);
+        assert_eq!(picker.rows.len(), 1);
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        handle_paste(&mut model, "XY", 0);
+        let picker = model.picker.as_ref().expect("picker");
+        assert_eq!(picker.filter, "abXY");
+        assert_eq!(picker.filter_caret(), 4);
+        assert_eq!(picker.rows.len(), 0);
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        handle_key(&mut model, key(KeyCode::Char('z')), 0);
+        let picker = model.picker.as_ref().expect("picker");
+        assert_eq!(picker.filter, "zbXY");
+        assert_eq!(model.input, "keep", "the hidden editor is untouched");
+    }
+    #[test]
+    fn terminal_overlay_forwards_paste_and_keys_while_shift_scrolls() {
+        let mut model = Model::new("s", "/work");
+        model.input = "keep".to_owned();
+        model.caret = 4;
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                    "sequence":1,"screen":"","writable":true
+                }}}),
+            )
+            .expect("view"),
+        );
+        assert_eq!(
+            handle_paste(&mut model, "ls\r\n", 0),
+            KeyAction::TerminalSend("ls\n".to_owned())
+        );
+        assert_eq!(
+            model.input, "keep",
+            "terminal paste never touches the editor"
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Up), 0),
+            KeyAction::TerminalSend("\u{1b}[A".to_owned())
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::PageUp), 0),
+            KeyAction::TerminalSend("\u{1b}[5~".to_owned())
+        );
+        let shift_up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
+        assert_eq!(handle_key(&mut model, shift_up, 0), KeyAction::None);
+        assert_eq!(
+            model.terminal.as_ref().expect("terminal").scroll,
+            1,
+            "shift+up scrolls the local view back"
+        );
+        let ctrl_x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_x, 0),
+            KeyAction::TerminalSend("\u{18}".to_owned())
+        );
+    }
+    #[test]
+    fn completion_pages_navigate_and_path_tokens_apply() {
+        let mut model = Model::new("s", "/work");
+        model.input = "/".to_owned();
+        model.caret = 1;
+        model.refresh_completion(0);
+        let _ = model.poll_completion(120).expect("query due");
+        let items = (0..10)
+            .map(|index| crate::complete::CompletionItem {
+                label: format!("/cmd{index}"),
+                description: String::new(),
+            })
+            .collect();
+        model.set_completion(items);
+        handle_key(&mut model, key(KeyCode::PageDown), 0);
+        assert_eq!(
+            model.completion.as_ref().expect("menu").selected,
+            8,
+            "PageDown moves one eight-row page"
+        );
+        handle_key(&mut model, key(KeyCode::PageUp), 0);
+        assert_eq!(model.completion.as_ref().expect("menu").selected, 0);
+
+        let mut path = Model::new("s", "/work");
+        path.input = "./".to_owned();
+        path.caret = 2;
+        path.refresh_completion(0);
+        let query = path.poll_completion(120).expect("path query due");
+        assert_eq!(query.kind, crate::model::CompletionKind::Path);
+        assert_eq!((query.start, query.end), (0, 2));
+        path.set_completion(vec![crate::complete::CompletionItem {
+            label: "./src/".to_owned(),
+            description: String::new(),
+        }]);
+        handle_key(&mut path, key(KeyCode::Tab), 0);
+        assert_eq!(path.input, "./src/", "a directory keeps the trailing slash");
+
+        path.input = "./src/ma".to_owned();
+        path.caret = path.input.len();
+        path.refresh_completion(200);
+        let _ = path.poll_completion(320).expect("path query due");
+        path.set_completion(vec![crate::complete::CompletionItem {
+            label: "./src/main.rs".to_owned(),
+            description: String::new(),
+        }]);
+        handle_key(&mut path, key(KeyCode::Tab), 0);
+        assert_eq!(path.input, "./src/main.rs ");
+    }
+    #[test]
+    fn backslash_enter_continues_at_the_caret_in_the_middle_of_a_line() {
+        let mut model = Model::new("s", "/work");
+        model.input = "ab\\cd".to_owned();
+        model.caret = 3;
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.input, "ab\ncd");
+        assert_eq!(model.caret, 3);
+    }
+    #[test]
+    fn idle_ctrl_c_and_esc_clear_a_draft_and_ctrl_d_exits_when_empty() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let mut model = Model::new("s", "/work");
+        model.input = "draft".to_owned();
+        model.caret = 5;
+        assert_eq!(handle_key(&mut model, ctrl_c, 0), KeyAction::None);
+        assert_eq!(model.input, "", "idle Ctrl+C clears the draft first");
+        assert!(!model.exit_armed);
+        assert_eq!(handle_key(&mut model, ctrl_c, 0), KeyAction::ArmExit);
+        let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_d, 0), KeyAction::Exit(0));
+
+        model.input = "draft".to_owned();
+        model.caret = 5;
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert_eq!(model.input, "", "idle Esc clears a non-empty draft");
+    }
+
+    #[test]
+    fn secret_prompt_reveal_toggles_and_resets_on_submit() {
+        let mut model = Model::new("s", "/work");
+        model.secret_prompt = Some(crate::model::SecretPrompt {
+            reference: "ref".to_owned(),
+            value: "hunter2".to_owned(),
+        });
+        assert!(!model.secret_reveal);
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_r, 0), KeyAction::None);
+        assert!(model.secret_reveal);
+        assert_eq!(handle_key(&mut model, ctrl_r, 0), KeyAction::None);
+        assert!(!model.secret_reveal);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::SecretSubmit {
+                reference: "ref".to_owned(),
+                value: "hunter2".to_owned(),
+            }
+        );
+        assert!(!model.secret_reveal);
+    }
+    #[test]
+    fn search_overlay_edits_query_and_selects_matches() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(crate::model::Block::User("needle one".to_owned()));
+        model
+            .blocks
+            .push(crate::model::Block::Assistant("other needle".to_owned()));
+        let open = KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(handle_key(&mut model, open, 0), KeyAction::None);
+        assert!(model.search.is_some());
+        for ch in "needle".chars() {
+            handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        assert_eq!(model.search.as_ref().expect("search").matches.len(), 2);
+        handle_key(&mut model, key(KeyCode::Down), 0);
+        assert_eq!(model.search.as_ref().expect("search").selected, 1);
+        handle_key(&mut model, key(KeyCode::Backspace), 0);
+        assert_eq!(
+            model.search.as_ref().expect("search").query,
+            "needl",
+            "backspace edits the query at the caret"
+        );
+        handle_paste(&mut model, "e", 0);
+        assert_eq!(model.search.as_ref().expect("search").query, "needle");
+        handle_key(&mut model, key(KeyCode::Enter), 0);
+        assert!(model.search.is_none(), "Enter jumps and closes search");
+    }
+    #[test]
+    fn external_editor_and_copy_assistant_actions() {
+        let mut model = Model::new("s", "/work");
+        model.input = "draft text".to_owned();
+        model.caret = model.input.len();
+        let ctrl_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_g, 0),
+            KeyAction::EditExternal("draft text".to_owned())
+        );
+        let ctrl_x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_x, 0), KeyAction::None);
+        model
+            .blocks
+            .push(crate::model::Block::Assistant("first answer".to_owned()));
+        model
+            .blocks
+            .push(crate::model::Block::Assistant("last answer".to_owned()));
+        assert_eq!(
+            handle_key(&mut model, ctrl_x, 0),
+            KeyAction::CopyText("last answer".to_owned())
+        );
+    }
+    #[test]
+    fn ctrl_v_requests_clipboard_image_paste() {
+        let mut model = Model::new("s", "/work");
+        let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_v, 0),
+            KeyAction::PasteClipboardImage
+        );
+    }
+    #[test]
+    fn configured_keybinding_triggers_search_and_external_editor() {
+        let mut model = Model::new("s", "/work");
+        model.input = "draft".to_owned();
+        model.caret = 5;
+        model.keybindings.insert(
+            "search".to_owned(),
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+        model.keybindings.insert(
+            "external-editor".to_owned(),
+            KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL),
+        );
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_s, 0), KeyAction::None);
+        assert!(model.search.is_some());
+        model.search = None;
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_e, 0),
+            KeyAction::EditExternal("draft".to_owned())
+        );
     }
 }

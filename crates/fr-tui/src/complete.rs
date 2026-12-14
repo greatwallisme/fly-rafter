@@ -323,6 +323,40 @@ pub fn slash_query(text: &str) -> Option<String> {
     Some(rest.to_owned())
 }
 
+/// The path token under `caret` when it looks like an ordinary file path
+/// (`./`, `../`, `~/`, or any relative/absolute token containing `/`).
+///
+/// Slash commands at the start of the buffer are excluded: `/model` is a
+/// command, while `/attach ./src/` carries a path token after the command.
+#[must_use]
+pub fn path_token_at(text: &str, caret: usize) -> Option<(String, usize, usize)> {
+    let mut caret = caret.min(text.len());
+    while caret > 0 && !text.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    let start = text[..caret]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    let end = text[caret..]
+        .char_indices()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(text.len(), |(offset, _)| caret + offset);
+    let token = &text[start..end];
+    if token.is_empty() || token.starts_with('@') {
+        return None;
+    }
+    if start == 0 && token.starts_with('/') {
+        return None;
+    }
+    let looks_like_path = token.starts_with("./")
+        || token.starts_with("../")
+        || token.starts_with("~/")
+        || token.contains('/');
+    looks_like_path.then(|| (token.to_owned(), start, end))
+}
+
 /// Case-insensitive subsequence fuzzy score (contract 142).
 ///
 /// Every query character must appear in order inside the name; lower is
@@ -931,5 +965,30 @@ mod tests {
         let mut empty = CompletionState::default();
         empty.move_down();
         assert!(empty.is_empty());
+    }
+    #[test]
+    fn path_tokens_cover_dot_tilde_and_plain_slash_paths() {
+        assert_eq!(
+            path_token_at("open ./sr", 10),
+            Some(("./sr".to_owned(), 5, 9))
+        );
+        assert_eq!(
+            path_token_at("cat ../x/", 9),
+            Some(("../x/".to_owned(), 4, 9))
+        );
+        assert_eq!(
+            path_token_at("look ~/doc", 10),
+            Some(("~/doc".to_owned(), 5, 10))
+        );
+        assert_eq!(
+            path_token_at("/attach src/", 12),
+            Some(("src/".to_owned(), 8, 12))
+        );
+        assert_eq!(
+            path_token_at("/model", 6),
+            None,
+            "slash command is not a path"
+        );
+        assert_eq!(path_token_at("plain word", 5), None);
     }
 }

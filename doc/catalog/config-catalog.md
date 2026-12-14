@@ -561,6 +561,10 @@ Plugins: 44.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `show-reasoning` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Render model reasoning blocks in the timeline (settled and streamed). |
+| `theme` | string 或 null 或 表达式（!!js） | 否 | auto | — | Terminal palette: dark, light, or auto-detect the reported background. |
+| `alternate-screen` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Use the alternate screen for the TUI; false keeps the session on the main screen. |
+| `exit-transcript` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Print the final transcript after the TUI restores the terminal. |
+| `keybindings` | object 或 null 或 表达式（!!js） | 否 | — | — | Action name to key chord overrides, e.g. {"search":"ctrl+shift+f"}. |
 
 ## `fr-web`
 

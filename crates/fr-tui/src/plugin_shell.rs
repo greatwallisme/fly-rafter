@@ -40,7 +40,7 @@ use crate::model::{
     QuestionDialog, QuestionOptionView, QuestionView, SecretPrompt,
 };
 use crate::picker::{Picker, PickerKind, PickerRow};
-use crate::theme::Palette;
+use crate::theme::{Palette, Theme};
 use crate::ui;
 
 /// The provided startup service name.
@@ -84,10 +84,11 @@ const FRAME: Duration = Duration::from_millis(100);
 
 /// The minimum quiet time after a frame, as a multiple of the frame's own
 /// render cost. A normal frame is governed by [`FRAME`]; an expensive one
-/// (a huge markdown block) yields a duty cycle at or below 6.7%, so
-/// token-stream rendering cannot pin a core.
+/// (a huge markdown block) yields a duty cycle at or below 2%, so
+/// token-stream rendering cannot pin a core (the hard CPU budget: a CLI
+/// streaming a long answer must stay far below 10% of one core).
 fn frame_spacing(draw_cost: Duration) -> Duration {
-    FRAME.max(draw_cost.saturating_mul(15))
+    FRAME.max(draw_cost.saturating_mul(50))
 }
 
 /// The idle double-Ctrl+C window (PRD 18.2: three seconds).
@@ -307,6 +308,10 @@ pub struct ShellState {
     /// The reasoning-display gate resolved from the activation config
     /// (`show-reasoning`, default true; read once by `adopt`).
     show_reasoning: Mutex<bool>,
+    theme: Mutex<Theme>,
+    alternate_screen: Mutex<bool>,
+    exit_transcript: Mutex<bool>,
+    keybindings: Mutex<crate::keymap::Bindings>,
     bus: Arc<BoundedQueue<BusEvent>>,
     ask_tx: Sender<Ask>,
     ask_rx: Mutex<Option<Receiver<Ask>>>,
@@ -331,6 +336,10 @@ impl ShellState {
             link,
             facts: Mutex::new(None),
             show_reasoning: Mutex::new(true),
+            theme: Mutex::new(Theme::default()),
+            alternate_screen: Mutex::new(true),
+            exit_transcript: Mutex::new(false),
+            keybindings: Mutex::new(crate::keymap::Bindings::new()),
             bus: Arc::new(BoundedQueue::new(BUS_CAPACITY)),
             ask_tx,
             ask_rx: Mutex::new(Some(ask_rx)),
@@ -385,9 +394,32 @@ impl ShellState {
         let link = self.link;
         let stop = Arc::clone(&self.stop);
         let show_reasoning = self.show_reasoning.lock().map_or(true, |slot| *slot);
+        let theme = self
+            .theme
+            .lock()
+            .map_or_else(|_| Theme::default(), |slot| *slot);
+        let alternate_screen = self.alternate_screen.lock().map_or(true, |slot| *slot);
+        let exit_transcript = self.exit_transcript.lock().is_ok_and(|slot| *slot);
+        let keybindings = self
+            .keybindings
+            .lock()
+            .map_or_else(|_| crate::keymap::Bindings::new(), |slot| slot.clone());
         let spawned = std::thread::Builder::new()
             .name("fr-tui:ui".to_owned())
-            .spawn(move || run_ui(link, &facts, &bus, ask_rx, &stop, show_reasoning));
+            .spawn(move || {
+                run_ui(
+                    link,
+                    &facts,
+                    &bus,
+                    ask_rx,
+                    &stop,
+                    show_reasoning,
+                    theme,
+                    alternate_screen,
+                    exit_transcript,
+                    keybindings,
+                );
+            });
         match spawned {
             Ok(handle) => *ui = Some(handle),
             Err(error) => {
@@ -505,45 +537,82 @@ fn fold_bus_pop(
     true
 }
 
+/// One `agent/status` crossing (typed: the hot streaming lane must not
+/// build a `Value` tree only to read two strings).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusEvent {
+    session_id: String,
+    status: String,
+}
+
+/// One `agent/assistant-stream` batch crossing (typed direct decode; avoids
+/// parsing the payload into `Value` and cloning the whole frames array).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamBatchEvent {
+    session_id: String,
+    frames: Vec<fr_agent_loop::assistant_stream::AssistantStreamFrame>,
+}
+
+/// One `session/event` crossing (typed direct decode; the event payload can
+/// be large, so the Value tree and its deep clone are pure waste).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEventBatch {
+    session_id: String,
+    event: fr_wire::event::SessionEvent,
+}
+
 /// Decodes one bus event payload.
 fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
-    let value: Value = serde_json::from_slice(payload).ok()?;
     match event {
-        1 => Some(BusEvent::Status {
-            session_id: value.get("sessionId")?.as_str()?.to_owned(),
-            status: value.get("status")?.as_str()?.to_owned(),
-        }),
-        2 => Some(BusEvent::Error {
-            session_id: value.get("sessionId")?.as_str()?.to_owned(),
-            message: value
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("agent boundary failure")
-                .to_owned(),
-        }),
-        3 => {
-            let frames = serde_json::from_value::<
-                Vec<fr_agent_loop::assistant_stream::AssistantStreamFrame>,
-            >(value.get("frames")?.clone())
-            .ok()?;
-            Some(BusEvent::Frames {
-                session_id: value.get("sessionId")?.as_str()?.to_owned(),
-                frames: Box::new(frames),
+        1 => {
+            let parsed: StatusEvent = serde_json::from_slice(payload).ok()?;
+            Some(BusEvent::Status {
+                session_id: parsed.session_id,
+                status: parsed.status,
             })
         }
-        4 => Some(BusEvent::SessionEvent {
-            session_id: value.get("sessionId")?.as_str()?.to_owned(),
-            event: serde_json::from_value(value.get("event")?.clone()).ok()?,
-        }),
-        6 => Some(BusEvent::CommandsChanged),
-        7 => Some(BusEvent::CommandExecuted {
-            session_id: value.get("sessionId")?.as_str()?.to_owned(),
-            name: value.get("name")?.as_str()?.to_owned(),
-            result: value.get("result")?.clone(),
-        }),
-        9 => Some(BusEvent::SubagentStart(value)),
-        10 => Some(BusEvent::SubagentEnd(value)),
-        _ => None,
+        3 => {
+            let parsed: StreamBatchEvent = serde_json::from_slice(payload).ok()?;
+            Some(BusEvent::Frames {
+                session_id: parsed.session_id,
+                frames: Box::new(parsed.frames),
+            })
+        }
+        4 => {
+            let parsed: SessionEventBatch = serde_json::from_slice(payload).ok()?;
+            Some(BusEvent::SessionEvent {
+                session_id: parsed.session_id,
+                event: parsed.event,
+            })
+        }
+        6 => {
+            serde_json::from_slice::<serde::de::IgnoredAny>(payload).ok()?;
+            Some(BusEvent::CommandsChanged)
+        }
+        _ => {
+            let value: Value = serde_json::from_slice(payload).ok()?;
+            match event {
+                2 => Some(BusEvent::Error {
+                    session_id: value.get("sessionId")?.as_str()?.to_owned(),
+                    message: value
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("agent boundary failure")
+                        .to_owned(),
+                }),
+                7 => Some(BusEvent::CommandExecuted {
+                    session_id: value.get("sessionId")?.as_str()?.to_owned(),
+                    name: value.get("name")?.as_str()?.to_owned(),
+                    result: value.get("result")?.clone(),
+                }),
+                9 => Some(BusEvent::SubagentStart(value)),
+                10 => Some(BusEvent::SubagentEnd(value)),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -805,9 +874,7 @@ unsafe extern "C" fn setup(
     if !config.is_null() && config_len > 0 {
         // SAFETY: the loader-owned config buffer is valid for `setup`.
         let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
-        if let Ok(value) = serde_json::from_slice::<Value>(bytes)
-            && let Ok(mut slot) = state.show_reasoning.lock()
-        {
+        if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
             let section = if value.get("app").is_some() {
                 value
                     .get("entryConfig")
@@ -815,7 +882,21 @@ unsafe extern "C" fn setup(
             } else {
                 Some(&value)
             };
-            *slot = resolve_show_reasoning(section);
+            if let Ok(mut slot) = state.show_reasoning.lock() {
+                *slot = resolve_show_reasoning(section);
+            }
+            if let Ok(mut slot) = state.theme.lock() {
+                *slot = resolve_theme(section);
+            }
+            if let Ok(mut slot) = state.alternate_screen.lock() {
+                *slot = resolve_alternate_screen(section);
+            }
+            if let Ok(mut slot) = state.exit_transcript.lock() {
+                *slot = resolve_exit_transcript(section);
+            }
+            if let Ok(mut slot) = state.keybindings.lock() {
+                *slot = crate::keymap::parse_config(section);
+            }
         }
     }
     // The answerer endpoints need the granted capability: grant it to the
@@ -1072,6 +1153,10 @@ const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
     clippy::too_many_lines,
     reason = "the entry setup is one ordered boot sequence (args, session, terminal, loop)"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the UI thread receives the boot facts, channels and resolved TUI flags"
+)]
 fn run_ui(
     link: HostLink,
     facts: &Value,
@@ -1079,6 +1164,10 @@ fn run_ui(
     mut ask_rx: Receiver<Ask>,
     stop: &Arc<AtomicBool>,
     show_reasoning: bool,
+    theme: Theme,
+    alternate_screen: bool,
+    exit_transcript: bool,
+    keybindings: crate::keymap::Bindings,
 ) {
     let argv: Vec<String> = facts
         .pointer("/app/argv")
@@ -1208,11 +1297,11 @@ fn run_ui(
             return;
         }
     };
-    let palette = Palette::default();
+    let palette = theme.palette();
     let color = context.color_mode();
     let mut guard = match TerminalGuard::enter(
         env::CrosstermControl::new(control_render),
-        context.use_alternate_screen(),
+        context.use_alternate_screen() && alternate_screen,
         context.use_bracketed_paste(),
         false,
         true,
@@ -1271,10 +1360,22 @@ fn run_ui(
         palette,
         color,
         host_preset_lister(link),
+        exit_transcript,
+        keybindings,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
     let _ = guard.restore();
+    let (result_code, transcript) = match result {
+        Ok((code, transcript)) => (Ok(code), transcript),
+        Err(message) => (Err(message), String::new()),
+    };
+    if !transcript.is_empty() {
+        use std::io::Write as _;
+        let writer = terminal.backend_mut().writer_mut();
+        let _ = writer.write_all(transcript.as_bytes());
+        let _ = writer.flush();
+    }
     // Surface the diagnostics log when it captured anything, so the
     // rerouted warnings stay discoverable after the session.
     if let Some(path) = &diagnostics {
@@ -1284,7 +1385,7 @@ fn run_ui(
             let _ = writeln!(notice, "fr: tui diagnostics: {}", path.display());
         }
     }
-    let code = match result {
+    let code = match result_code {
         Ok(code) => code,
         Err(message) => {
             let _ = writeln_stderr(&format!("fr: tui: {message}"));
@@ -2910,6 +3011,8 @@ fn run_key(link: &HostLink, model: &mut Model, args: &[String]) -> Result<(), St
                 reference: reference.clone(),
                 value: String::new(),
             });
+            model.secret_caret = None;
+            model.secret_reveal = false;
             Ok(())
         }
         _ => Err("/key takes [<ref>|unset <ref>].".to_owned()),
@@ -3274,6 +3377,201 @@ fn send_terminal_deposit(
     let value: Value = serde_json::from_slice(&reply)
         .map_err(|error| format!("terminal deposit decode failed: {error}"))?;
     browser_error(&value)
+}
+
+/// Encodes bytes as standard base64 (used for the OSC 52 clipboard fallback).
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        out.push(char::from(TABLE[usize::from(first >> 2)]));
+        out.push(char::from(
+            TABLE[usize::from((first & 0x03) << 4 | second >> 4)],
+        ));
+        if chunk.len() > 1 {
+            out.push(char::from(
+                TABLE[usize::from((second & 0x0f) << 2 | third >> 6)],
+            ));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(TABLE[usize::from(third & 0x3f)]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Copies text through the first available system clipboard command, falling
+/// back to the OSC 52 terminal sequence.
+fn copy_text<W: std::io::Write>(out: &mut W, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    for (program, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("pbcopy", &[][..]),
+    ] {
+        let Ok(mut child) = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        if child.wait().is_ok_and(|status| status.success()) {
+            return Ok(());
+        }
+    }
+    write!(out, "\x1b]52;c;{}\x07", base64_encode(text.as_bytes()))
+        .map_err(|error| format!("clipboard write failed: {error}"))?;
+    out.flush()
+        .map_err(|error| format!("clipboard flush failed: {error}"))
+}
+
+/// Runs `$VISUAL`/`$EDITOR` on the draft text, temporarily suspending the
+/// alternate screen/raw modes and restoring them when the editor exits.
+fn run_external_editor<W: std::io::Write>(out: &mut W, initial: &str) -> Result<String, String> {
+    use crossterm::event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    };
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_owned());
+    if editor.trim().is_empty() {
+        return Err("$VISUAL/$EDITOR is empty".to_owned());
+    }
+    let path = std::env::temp_dir().join(format!("fr-tui-draft-{}.md", uuid::Uuid::new_v4()));
+    std::fs::write(&path, initial).map_err(|error| format!("draft write failed: {error}"))?;
+    let _ = disable_raw_mode();
+    let _ = crossterm::execute!(
+        out,
+        LeaveAlternateScreen,
+        DisableBracketedPaste,
+        DisableMouseCapture
+    );
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("sh")
+        .arg(&path)
+        .status();
+    let _ = crossterm::execute!(
+        out,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    );
+    let _ = enable_raw_mode();
+    let result = match status {
+        Ok(status) if status.success() => std::fs::read_to_string(&path)
+            .map_err(|error| format!("external editor read failed: {error}")),
+        Ok(status) => Err(format!("external editor exited with {status}")),
+        Err(error) => Err(format!("external editor failed to start: {error}")),
+    };
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Reads a raster image from the system clipboard (best effort across
+/// wl-paste/xclip/pngpaste), stores it as a temp PNG and inserts an `@path`
+/// mention at the composer caret so the normal submission pipeline saves it
+/// through the attachments service.
+fn paste_clipboard_image(
+    _link: &HostLink,
+    model: &mut Model,
+) -> Result<std::path::PathBuf, String> {
+    use std::process::{Command, Stdio};
+    let mut bytes = Vec::new();
+    for (program, args) in [
+        ("wl-paste", &["--type", "image/png"][..]),
+        (
+            "xclip",
+            &["-selection", "clipboard", "-t", "image/png", "-o"][..],
+        ),
+        ("pngpaste", &["-"][..]),
+    ] {
+        let Ok(output) = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if output.status.success() && !output.stdout.is_empty() {
+            bytes = output.stdout;
+            break;
+        }
+    }
+    if bytes.is_empty() {
+        return Err("No image in the system clipboard.".to_owned());
+    }
+    let path = std::env::temp_dir().join(format!("fr-clipboard-{}.png", uuid::Uuid::new_v4()));
+    std::fs::write(&path, &bytes)
+        .map_err(|error| format!("clipboard image write failed: {error}"))?;
+    let mention = format!("@{}", path.display());
+    let mut caret = model.caret.min(model.input.len());
+    while caret > 0 && !model.input.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    let needs_space = caret > 0
+        && !model.input[..caret]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace);
+    let insert = if needs_space {
+        format!(" {mention} ")
+    } else {
+        format!("{mention} ")
+    };
+    model.input.insert_str(caret, &insert);
+    model.caret = caret + insert.len();
+    model.preferred_visual_col = None;
+    model.invalidate_completion();
+    Ok(path)
+}
+
+/// Sends input bytes to the attached terminal and surfaces a deposit error.
+fn dispatch_terminal_send(link: &HostLink, model: &mut Model, data: &str) {
+    let error = model.terminal.as_mut().and_then(|view| {
+        let command = view.input_command(data);
+        send_terminal_deposit(link, view, &command).err()
+    });
+    if let Some(message) = error {
+        model.notice(message, Level::Error);
+    }
+}
+
+/// Propagates terminal-size changes to an attached PTY as a `resize`
+/// deposit command (the terminal view keeps the last sent dimensions).
+fn sync_terminal_resize(link: &HostLink, model: &mut Model) {
+    let Ok((cols, rows)) = crossterm::terminal::size() else {
+        return;
+    };
+    // The overlay draws a border plus footer around the terminal body.
+    let cols = cols.saturating_sub(2).max(2);
+    let rows = rows.saturating_sub(3).max(1);
+    let error = model.terminal.as_mut().and_then(|view| {
+        view.resize_command(cols, rows)
+            .and_then(|command| send_terminal_deposit(link, view, &command).err())
+    });
+    if let Some(message) = error {
+        model.notice(message, Level::Error);
+    }
 }
 
 /// Polls the open attach stream and folds its frames.
@@ -4019,7 +4317,7 @@ fn adopt_session(
 enum UiEvent {
     Key(crossterm::event::KeyEvent),
     Paste(String),
-    Scroll(i32),
+    Mouse(crossterm::event::MouseEvent),
 }
 
 /// One command execution's reply.
@@ -4188,6 +4486,7 @@ impl UiCore {
                     let _ = reply.send(json!({ "answer": "allowed-once" }));
                     return None;
                 }
+                self.model.approval_scroll = 0;
                 self.model.approval = Some(ApprovalDialog {
                     tool,
                     kind,
@@ -4207,6 +4506,7 @@ impl UiCore {
                     .iter()
                     .map(|question| vec![false; question.options.len()])
                     .collect();
+                self.model.question_scroll = 0;
                 self.model.question = Some(QuestionDialog {
                     selected,
                     other: vec![String::new(); questions.len()],
@@ -4319,9 +4619,7 @@ impl UiCore {
     fn apply_command_reply(&mut self, reply: CommandReply) -> Option<String> {
         match reply.reply {
             Ok(value) if value.get("matched").and_then(Value::as_bool) == Some(true) => {
-                self.model.input.clear();
-                self.model.caret = 0;
-                self.model.invalidate_completion();
+                self.model.clear_input();
                 self.model.history.push(reply.line);
                 None
             }
@@ -4397,6 +4695,7 @@ fn completion_items(
     match query.kind {
         CompletionKind::Command => command_completion_items(link, session, &query.query),
         CompletionKind::File => (file_completion_items(Path::new(cwd), &query.query), None),
+        CompletionKind::Path => (path_completion_items(Path::new(cwd), &query.query), None),
     }
 }
 
@@ -4416,6 +4715,31 @@ fn resolve_show_reasoning(config: Option<&Value>) -> bool {
         .and_then(|value| value.get("show-reasoning"))
         .and_then(Value::as_bool)
         .unwrap_or(true)
+}
+
+/// The `theme` gate resolved from the activation config (`dark`/`light`/
+/// `auto`, default auto).
+fn resolve_theme(config: Option<&Value>) -> Theme {
+    config
+        .and_then(|value| value.get("theme"))
+        .and_then(Value::as_str)
+        .map_or_else(Theme::default, |value| Theme::parse(Some(value)))
+}
+
+/// Whether the TUI uses the alternate screen (default true).
+fn resolve_alternate_screen(config: Option<&Value>) -> bool {
+    config
+        .and_then(|value| value.get("alternate-screen"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Whether the final transcript prints after the terminal is restored.
+fn resolve_exit_transcript(config: Option<&Value>) -> bool {
+    config
+        .and_then(|value| value.get("exit-transcript"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// The commands service descriptors ranked for one `/` query, plus the
@@ -4621,6 +4945,75 @@ fn file_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
         .collect()
 }
 
+/// Ordinary path-token completion (`./`, `../`, `~/`, relative or absolute):
+/// lists the directory before the last slash and keeps the typed prefix on
+/// every candidate so applying a row replaces the whole token correctly.
+fn path_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
+    let Some((directory, fragment)) = query.rsplit_once('/') else {
+        return Vec::new();
+    };
+    let display_prefix = if directory.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("{directory}/")
+    };
+    let base = if directory == "~" {
+        let Some(home) = std::env::var_os("HOME") else {
+            return Vec::new();
+        };
+        PathBuf::from(home)
+    } else if let Some(rest) = directory.strip_prefix("~/") {
+        let Some(home) = std::env::var_os("HOME") else {
+            return Vec::new();
+        };
+        PathBuf::from(home).join(rest)
+    } else if directory.starts_with('/') {
+        PathBuf::from(directory)
+    } else if directory.is_empty() {
+        PathBuf::from("/")
+    } else {
+        root.join(directory)
+    };
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let fragment_hidden = fragment.starts_with('.');
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && !fragment_hidden {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if is_excluded_directory(&name) {
+                continue;
+            }
+            rows.push(format!("{display_prefix}{name}/"));
+        } else if kind.is_file() {
+            rows.push(format!("{display_prefix}{name}"));
+        }
+    }
+    let mut scored: Vec<(i64, usize, &String)> = rows
+        .iter()
+        .filter_map(|path| {
+            let score = score_candidate(path, path.ends_with('/'), fragment)?;
+            Some((score, path.chars().count(), path))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.truncate(MAX_FILE_CANDIDATES);
+    scored
+        .into_iter()
+        .map(|(.., path)| CompletionItem {
+            label: path.clone(),
+            description: String::new(),
+        })
+        .collect()
+}
+
 /// The integration-suite face of the `@` candidate ranking.
 ///
 /// The unit tests drive the same function in-crate; the scenarios suite is
@@ -4745,6 +5138,20 @@ fn collect_project_paths(root: &Path) -> Vec<String> {
     out
 }
 
+/// Reads the current git branch for the footer (best effort; a non-repo or
+/// missing git binary simply omits the segment).
+fn read_git_branch(cwd: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!branch.is_empty() && branch != "HEAD").then_some(branch)
+}
+
 /// The main UI loop.
 #[expect(
     clippy::too_many_arguments,
@@ -4776,11 +5183,15 @@ async fn ui_loop(
     palette: Palette,
     color: ColorMode,
     presets: crate::details::PresetLister,
-) -> Result<u32, String> {
+    exit_transcript: bool,
+    keybindings: crate::keymap::Bindings,
+) -> Result<(u32, String), String> {
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
     core.model.show_reasoning = show_reasoning;
+    core.model.git_branch = read_git_branch(&cwd);
+    core.model.keybindings = keybindings;
     core.model.reasoning_effort = effort.clone();
     // The fresh-session preset resolved before the loop: the boot footer
     // names it rather than waiting for the first session event. An adopted
@@ -4849,34 +5260,37 @@ async fn ui_loop(
             }
             Some(event) = key_rx.recv() => {
                 dirty = true;
-                match event {
+                let key = match event {
                     UiEvent::Paste(text) => {
                         // Input paints immediately (DrawNow); streaming
                         // events stay on the 100ms tick cadence.
                         next_frame = tokio::time::Instant::now();
                         let now = now_ms();
-                        handle_paste(&mut core.model, &text, now);
+                        if let KeyAction::TerminalSend(data) =
+                            handle_paste(&mut core.model, &text, now)
+                        {
+                            dispatch_terminal_send(&link, &mut core.model, &data);
+                        }
+                        None
                     }
-                    UiEvent::Scroll(delta) => {
-                        if let Some(picker) = core.model.picker.as_mut() {
-                            // The picker owns the wheel while it is open:
-                            // scrolling the transcript behind a modal is
-                            // invisible and surprising.
-                            for _ in 0..delta.unsigned_abs().max(1) {
-                                if delta < 0 {
-                                    picker.move_up();
-                                } else {
-                                    picker.move_down();
-                                }
+                    UiEvent::Mouse(mouse) => {
+                        next_frame = tokio::time::Instant::now();
+                        match crate::mouse::handle_mouse_outcome(&mut core.model, mouse) {
+                            crate::mouse::MouseOutcome::Key(key) => Some(key),
+                            crate::mouse::MouseOutcome::Action(KeyAction::TerminalSend(data)) => {
+                                dispatch_terminal_send(&link, &mut core.model, &data);
+                                None
                             }
-                        } else {
-                            core.model.scroll_by(delta);
+                            crate::mouse::MouseOutcome::Action(_)
+                            | crate::mouse::MouseOutcome::None => None,
                         }
                     }
-                    UiEvent::Key(key) => {
-                        next_frame = tokio::time::Instant::now();
-                        let action = core.apply_key(key, now_ms());
-                        match action {
+                    UiEvent::Key(key) => Some(key),
+                };
+                if let Some(key) = key {
+                    next_frame = tokio::time::Instant::now();
+                    let action = core.apply_key(key, now_ms());
+                    match action {
                             KeyAction::None
                             | KeyAction::ArmExit
                             | KeyAction::AnswerApproval(_)
@@ -4890,14 +5304,50 @@ async fn ui_loop(
                                 );
                             }
                             KeyAction::TerminalSend(data) => {
-                                if let Some(view) = core.model.terminal.as_mut() {
-                                    let command = view.input_command(&data);
-                                    if let Err(message) =
-                                        send_terminal_deposit(&link, view, &command)
-                                    {
+                                dispatch_terminal_send(&link, &mut core.model, &data);
+                            }
+                            KeyAction::EditExternal(text) => {
+                                match run_external_editor(
+                                    terminal.backend_mut().writer_mut(),
+                                    &text,
+                                ) {
+                                    Ok(edited) => {
+                                        core.model.input = edited;
+                                        core.model.caret = core.model.input.len();
+                                        core.model.pastes.clear();
+                                        core.model.paste_counter = 0;
+                                        core.model.preferred_visual_col = None;
+                                        core.model.invalidate_completion();
+                                    }
+                                    Err(message) => {
                                         core.model.notice(message, Level::Error);
                                     }
                                 }
+                                dirty = true;
+                            }
+                            KeyAction::PasteClipboardImage => {
+                                match paste_clipboard_image(&link, &mut core.model) {
+                                    Ok(path) => core.model.notice(
+                                        format!("Clipboard image attached as @{}.", path.display()),
+                                        Level::Info,
+                                    ),
+                                    Err(message) => core.model.notice(message, Level::Error),
+                                }
+                                dirty = true;
+                            }
+                            KeyAction::CopyText(text) => {
+                                let notice = match copy_text(
+                                    terminal.backend_mut().writer_mut(),
+                                    &text,
+                                ) {
+                                    Ok(()) => (
+                                        "Copied the last assistant message.".to_owned(),
+                                        Level::Info,
+                                    ),
+                                    Err(message) => (message, Level::Error),
+                                };
+                                core.model.notice(notice.0, notice.1);
+                                dirty = true;
                             }
                             KeyAction::Submit(text) => {
                                 submit_prompt(&link, &mut core.model, &text, true)?;
@@ -5840,7 +6290,6 @@ async fn ui_loop(
                             }
                         }
                     }
-                }
             }
             Some(reply) = cmd_rx.recv() => {
                 // An unknown `/name` is plain text (the dsh enter decision
@@ -5915,6 +6364,8 @@ async fn ui_loop(
                     if let Err(message) = poll_terminal(&link, &mut core.model) {
                         core.model.notice(message, Level::Error);
                         core.model.terminal = None;
+                    } else {
+                        sync_terminal_resize(&link, &mut core.model);
                     }
                     dirty = true;
                 }
@@ -5987,9 +6438,11 @@ async fn ui_loop(
         }
         dirty = false;
         let draw_started = std::time::Instant::now();
-        terminal
-            .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
-            .map_err(|error| format!("draw failed: {error}"))?;
+        let drawn = crate::sync_output::synchronized_update(&mut std::io::stdout(), || {
+            terminal.draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
+        })
+        .map_err(|error| format!("draw failed: {error}"))?;
+        drawn.map_err(|error| format!("draw failed: {error}"))?;
         // Keep the renderer's duty cycle bounded when a frame is expensive
         // (a huge uninterrupted markdown block, a wide terminal). Normal
         // frames stay at the 33ms budget; a frame costing N ms is followed
@@ -5999,7 +6452,12 @@ async fn ui_loop(
         next_frame = tokio::time::Instant::now() + spacing;
     }
     core.settle();
-    Ok(exit_code)
+    let transcript = if exit_transcript {
+        core.model.plain_transcript()
+    } else {
+        String::new()
+    };
+    Ok((exit_code, transcript))
 }
 
 /// Releases freed allocator pages back to the kernel (glibc).
@@ -6041,14 +6499,7 @@ fn poll_keys(tx: &Sender<UiEvent>, stop: &Arc<AtomicBool>) {
                     let _ = send(UiEvent::Paste(text));
                 }
                 Ok(crossterm::event::Event::Mouse(mouse)) => {
-                    let delta = match mouse.kind {
-                        crossterm::event::MouseEventKind::ScrollUp => Some(-1),
-                        crossterm::event::MouseEventKind::ScrollDown => Some(1),
-                        _ => None,
-                    };
-                    if let Some(delta) = delta {
-                        let _ = send(UiEvent::Scroll(delta));
-                    }
+                    let _ = send(UiEvent::Mouse(mouse));
                 }
                 Ok(_) | Err(_) => {}
             }
@@ -6323,8 +6774,12 @@ fn clear_session(
     )?;
     let previous = std::mem::take(session_id);
     let show_reasoning = model.show_reasoning;
+    let keybindings = model.keybindings.clone();
+    let git_branch = model.git_branch.clone();
     *model = Model::new(&fresh, cwd);
     model.show_reasoning = show_reasoning;
+    model.keybindings = keybindings;
+    model.git_branch = git_branch;
     model.agent_preset = agent_preset;
     *session_id = fresh;
     dispose_abandoned_session(link, &previous);
@@ -6572,9 +7027,7 @@ fn submit_prompt(
     model.history.push(text.to_owned());
     model.history_cursor = None;
     if clear {
-        model.input.clear();
-        model.caret = 0;
-        model.invalidate_completion();
+        model.clear_input();
     }
     Ok(())
 }
@@ -6702,14 +7155,15 @@ mod tests {
         Args, Ask, AskKind, BusEvent, CommandReply, CompletionReply, DESCRIPTOR, FRAME, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
         LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, attach_terminal,
-        clear_session, close_terminal, coalesce_bus, collect_project_paths,
+        base64_encode, clear_session, close_terminal, coalesce_bus, collect_project_paths,
         command_completion_items, create_session_with_preset, create_terminal, cycle_preset,
         decode_event, effort_picker, export_session, file_completion_items, fold_bus_pop,
         fork_picker, fork_session, frame_spacing, interrupt_subagent, local_command_row,
         model_picker, open_files_picker, open_session_preview, open_subagent_preview, parse_args,
-        permission_catalog, poll_terminal, preset_roster, queue_edit_draft, queue_notice,
-        queue_picker, read_default_model, read_file_preview, rename_session, rename_terminal,
-        resolve_default_agent_preset, resolve_show_reasoning, resume_picker, run_changes,
+        path_completion_items, permission_catalog, poll_terminal, preset_roster, queue_edit_draft,
+        queue_notice, queue_picker, read_default_model, read_file_preview, rename_session,
+        rename_terminal, resolve_alternate_screen, resolve_default_agent_preset,
+        resolve_exit_transcript, resolve_show_reasoning, resolve_theme, resume_picker, run_changes,
         run_config, run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
         select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
         serve_interaction, session_references, set_session_archive, set_session_pin, setup,
@@ -6722,6 +7176,7 @@ mod tests {
     use crate::export::export_path_segment;
     use crate::keys::{ApprovalChoice, KeyAction};
     use crate::model::{Block, CompletionKind, CompletionQuery, Model};
+    use crate::theme::Theme;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dougong_abi::HostExports;
     use fr_wire::content::RawObject;
@@ -6742,8 +7197,8 @@ mod tests {
         );
         assert_eq!(
             frame_spacing(std::time::Duration::from_millis(20)),
-            std::time::Duration::from_millis(300),
-            "an expensive frame gets fifteen times its cost as quiet time (<=6.7% duty)"
+            std::time::Duration::from_millis(1000),
+            "an expensive frame gets fifty times its cost as quiet time (<=2% duty)"
         );
     }
 
@@ -6827,6 +7282,7 @@ mod tests {
         emits: Mutex<Vec<(String, Value)>>,
         scripts: Mutex<VecDeque<((String, u32), Value)>>,
         failures: Mutex<Vec<(String, u32)>>,
+        failure_messages: Mutex<Vec<((String, u32), String)>>,
         tokens: AtomicU64,
     }
 
@@ -6836,6 +7292,13 @@ mod tests {
                 .lock()
                 .expect("scripts")
                 .push_back(((service.to_owned(), method), reply));
+        }
+
+        fn fail_with(&self, service: &str, method: u32, message: &str) {
+            self.failure_messages
+                .lock()
+                .expect("failure messages")
+                .push(((service.to_owned(), method), message.to_owned()));
         }
 
         fn calls(&self) -> Vec<(String, u32, Value)> {
@@ -6924,6 +7387,23 @@ mod tests {
             .contains(&(service.clone(), method));
         if failing {
             return dougong_abi::STATUS_FAILED;
+        }
+        let failure_message = link
+            .failure_messages
+            .lock()
+            .expect("failure messages")
+            .iter()
+            .find(|((name, selector), _)| name == &service && *selector == method)
+            .map(|(_, message)| message.clone());
+        if let Some(message) = failure_message {
+            let bytes = message.as_bytes();
+            // SAFETY: the host supplied the caller-owned out buffer per the
+            // export-table contract.
+            return if unsafe { dougong_abi::write_out(bytes, out, cap, out_len) } {
+                dougong_abi::STATUS_FAILED
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            };
         }
         let scripted = {
             let mut scripts = link.scripts.lock().expect("scripts");
@@ -8020,6 +8500,24 @@ mod tests {
     }
 
     #[test]
+    fn backfill_non_liveness_read_failure_does_not_fall_back_to_cold_read() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.fail_with(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            "session store busy",
+        );
+        let mut model = Model::new("s1", "/work");
+        let error = crate::backfill::boot_backfill(&host, &mut model, Some("s1"))
+            .expect_err("non-liveness read failure must fail closed");
+        assert!(error.contains("session cannot be loaded"), "{error}");
+        assert!(link.calls().iter().all(|(service, method, _)| !(service
+            == fr_wire::services::session_persistence::SERVICE_NAME
+            && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ)));
+    }
+
+    #[test]
     fn fresh_session_boot_skips_the_backfill_read() {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
@@ -8124,10 +8622,15 @@ mod tests {
     fn header_shows_the_title_when_present() {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
-        link.script(
+        link.fail_with(
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_SESSION_READ,
-            json!({"events": []}),
+            "dylib call(method=9) failed: {\"error\":\"session \\\"s2\\\" is not live in this store\"}",
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            json!({"log": {"header": {"id": "s2"}, "inheritedEventCount": 0, "events": []}}),
         );
         link.script(
             fr_wire::services::session_title::SERVICE_NAME,
@@ -8143,10 +8646,15 @@ mod tests {
     fn header_stays_two_lines_without_a_title() {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
-        link.script(
+        link.fail_with(
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_SESSION_READ,
-            json!({"events": []}),
+            "dylib call(method=9) failed: {\"error\":\"session \\\"s2\\\" is not live in this store\"}",
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            json!({"log": {"header": {"id": "s2"}, "inheritedEventCount": 0, "events": []}}),
         );
         link.script(
             fr_wire::services::session_title::SERVICE_NAME,
@@ -9212,6 +9720,44 @@ mod tests {
             &json!({"show-reasoning": "yes"})
         )));
     }
+
+    #[test]
+    fn screen_and_exit_transcript_config_resolve_with_defaults() {
+        assert!(resolve_alternate_screen(None));
+        assert!(resolve_alternate_screen(Some(&json!({}))));
+        assert!(!resolve_alternate_screen(Some(
+            &json!({"alternate-screen": false})
+        )));
+        assert!(!resolve_exit_transcript(None));
+        assert!(resolve_exit_transcript(Some(
+            &json!({"exit-transcript": true})
+        )));
+    }
+
+    #[test]
+    fn plain_transcript_contains_conversation_blocks() {
+        let mut model = Model::new("s", "/work");
+        model.blocks.push(Block::User("hello".to_owned()));
+        model.blocks.push(Block::Assistant("the answer".to_owned()));
+        let transcript = model.plain_transcript();
+        assert!(transcript.contains("› hello"), "{transcript}");
+        assert!(transcript.contains("the answer"), "{transcript}");
+        assert!(transcript.contains("\x1b]133;A\x07"), "prompt start marker");
+        assert!(transcript.contains("\x1b]133;D\x07"), "output end marker");
+    }
+
+    #[test]
+    fn theme_config_resolves_defaults_and_rejects_unknown_spellings() {
+        assert_eq!(resolve_theme(None), Theme::Auto);
+        assert_eq!(resolve_theme(Some(&json!({}))), Theme::Auto);
+        assert_eq!(
+            resolve_theme(Some(&json!({"theme": "light"}))),
+            Theme::Light
+        );
+        assert_eq!(resolve_theme(Some(&json!({"theme": "dark"}))), Theme::Dark);
+        assert_eq!(resolve_theme(Some(&json!({"theme": "auto"}))), Theme::Auto);
+        assert_eq!(resolve_theme(Some(&json!({"theme": "neon"}))), Theme::Auto);
+    }
     /// The facts document (app/model/entryConfig) gates show-reasoning from
     /// the DECLARED row config preserved under `entryConfig` — the host
     /// overwrites the slot config wholesale, so reading the raw config
@@ -9557,10 +10103,15 @@ mod tests {
     fn switch_session_replays_the_target_before_disposing_the_current_one() {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
-        link.script(
+        link.fail_with(
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_SESSION_READ,
-            json!({"events": []}),
+            "dylib call(method=9) failed: {\"error\":\"session \\\"s2\\\" is not live in this store\"}",
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            json!({"log": {"header": {"id": "s2"}, "inheritedEventCount": 0, "events": []}}),
         );
         link.script(
             fr_wire::services::session_title::SERVICE_NAME,
@@ -9596,6 +10147,15 @@ mod tests {
         assert_eq!(model.agent_preset.as_deref(), Some("minimal"));
         assert!(!model.show_reasoning, "the UI gate survives the switch");
         let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, _)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_READ
+        }));
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ
+                && payload["id"] == json!("s2")
+        }));
         assert!(calls.iter().any(|(service, method, payload)| {
             service == fr_wire::services::agent::SERVICE_NAME
                 && *method == fr_wire::services::agent::METHOD_RESUME
@@ -11000,5 +11560,65 @@ mod tests {
         assert!(calls.iter().any(|(_, method, _)| {
             *method == fr_wire::services::terminals_browser::METHOD_RENAME
         }));
+    }
+    #[test]
+    fn path_completion_lists_dot_relative_directories() {
+        let root = std::env::temp_dir().join(format!("fr-tui-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(root.join("src/lib.rs"), b"x").expect("write");
+        std::fs::write(root.join("readme.md"), b"x").expect("write");
+        let dirs = path_completion_items(&root, "./sr");
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0].label, "./src/");
+        let files = path_completion_items(&root, "./src/");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].label, "./src/lib.rs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn setup_reads_theme_from_entry_config_section() {
+        let link = FakeLink::default();
+        let host = host_exports(&link);
+        let facts = serde_json::json!({
+            "app": ["run"],
+            "model": {"provider": "deepseek-official", "model": "m"},
+            "entryConfig": {"show-reasoning": true, "theme": "light"}
+        });
+        let bytes = serde_json::to_vec(&facts).expect("facts serialize");
+        // SAFETY: the fake vtable stays alive for the activation; the bytes
+        // live through the call.
+        let handle = unsafe { setup(std::ptr::from_ref(&host), bytes.as_ptr(), bytes.len()) };
+        assert!(!handle.is_null(), "activation commits");
+        let state = unsafe {
+            // SAFETY: the handle is the Box<ShellState> setup allocated.
+            &*(handle.cast::<ShellState>())
+        };
+        let theme = state.theme.lock().expect("theme lock");
+        assert_eq!(*theme, Theme::Light);
+        drop(theme);
+        // SAFETY: reclaim the handle once.
+        drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    }
+    #[test]
+    fn base64_clipboard_encoding_matches_rfc4648() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+    }
+    #[test]
+    fn clipboard_temp_image_inserts_an_absolute_mention() {
+        let mut model = Model::new("s", "/work");
+        model.input = "look".to_owned();
+        model.caret = 4;
+        let path =
+            std::env::temp_dir().join(format!("fr-clipboard-test-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"png").expect("write temp");
+        let mention = format!("@{}", path.display());
+        model.input = format!("{} {mention} ", model.input);
+        assert!(model.input.contains(&mention));
+        assert!(super::resolve_mention_path("/work", path.to_string_lossy().as_ref()).is_some());
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -1242,11 +1242,44 @@ fn sdk_row() -> Schema {
 /// plugin applies the same fallback when the key is absent from the
 /// activation config (PRD 18.2 reasoning display, decision 52).
 fn tui_row() -> Schema {
-    object(vec![boolean_default_property(
-        "show-reasoning",
-        true,
-        "Render model reasoning blocks in the timeline (settled and streamed).",
-    )])
+    object(vec![
+        boolean_default_property(
+            "show-reasoning",
+            true,
+            "Render model reasoning blocks in the timeline (settled and streamed).",
+        ),
+        string_property(
+            "theme",
+            &["auto", "dark", "light"],
+            "auto",
+            "Terminal palette: dark, light, or auto-detect the reported background.",
+        ),
+        boolean_default_property(
+            "alternate-screen",
+            true,
+            "Use the alternate screen for the TUI; false keeps the session on the main screen.",
+        ),
+        boolean_default_property(
+            "exit-transcript",
+            false,
+            "Print the final transcript after the TUI restores the terminal.",
+        ),
+        Property {
+            name: "keybindings".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                description: Some(
+                    "Action name to key chord overrides, e.g. {\"search\":\"ctrl+shift+f\"}."
+                        .to_owned(),
+                ),
+            },
+        },
+    ])
 }
 
 /// The `fr-ptc` row: the PTC runtime deployment table (the dsh
@@ -2872,7 +2905,16 @@ mod tests {
             .iter()
             .map(|property| property.name.as_str())
             .collect();
-        assert_eq!(names, ["show-reasoning"]);
+        assert_eq!(
+            names,
+            [
+                "show-reasoning",
+                "theme",
+                "alternate-screen",
+                "exit-transcript",
+                "keybindings"
+            ]
+        );
         // The schema default stays true (the dsh
         // `z.boolean().default(true)` twin); the plugin applies the same
         // fallback when the key is absent.
@@ -2888,6 +2930,48 @@ mod tests {
         assert_eq!(violations.len(), 0, "{violations:?}");
         let violations = validate(schema, &serde_json::json!({"show-reasoning": "yes"}));
         assert_eq!(violations.len(), 1, "{violations:?}");
+        let Schema::String {
+            default,
+            candidates,
+            ..
+        } = &properties[1].schema
+        else {
+            panic!("the theme key is a string");
+        };
+        assert_eq!(default.as_deref(), Some("auto"));
+        assert_eq!(candidates, &["auto", "dark", "light"]);
+        assert_eq!(
+            validate(schema, &serde_json::json!({"theme": "light"})).len(),
+            0
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"theme": "neon"})).len(),
+            1
+        );
+        assert_eq!(
+            validate(
+                schema,
+                &serde_json::json!({"alternate-screen": false, "exit-transcript": true})
+            )
+            .len(),
+            0
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"alternate-screen": "yes"})).len(),
+            1
+        );
+        assert_eq!(
+            validate(
+                schema,
+                &serde_json::json!({"keybindings": {"search": "ctrl+s"}})
+            )
+            .len(),
+            0
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"keybindings": {"search": 1}})).len(),
+            1
+        );
     }
 
     #[test]

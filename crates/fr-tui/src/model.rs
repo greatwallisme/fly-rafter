@@ -6,7 +6,7 @@
 //! The fold is total by construction: malformed or out-of-order payloads
 //! degrade into a notice instead of panicking.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_wire::content::{ContentBlock, KnownContentBlock};
@@ -31,6 +31,8 @@ pub enum CompletionKind {
     Command,
     /// An `@` file-mention query.
     File,
+    /// An ordinary file-path token (`./`, `../`, `~/`, relative or absolute path).
+    Path,
 }
 
 /// One pending completion query and the byte range a candidate replaces.
@@ -465,6 +467,10 @@ pub struct FilePreview {
 /// reasoning gate) are stored beside the entries; a change to any of them
 /// forces a full rebuild.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the timeline cache carries independent render-state flags (validity, live clock, follow, windowing)"
+)]
 pub(crate) struct TimelineCache {
     /// The width the entries were wrapped at.
     pub(crate) width: u16,
@@ -486,6 +492,11 @@ pub(crate) struct TimelineCache {
     /// Whether any cached block is a live tool card (whose blink/duration
     /// depends on the 500ms clock bucket).
     pub(crate) has_live: bool,
+    /// Whether the cached entries were rendered in follow mode (huge
+    /// transcript blocks render only their bounded tail window there).
+    pub(crate) follow: bool,
+    /// Whether any cached block was rendered through the bounded tail window.
+    pub(crate) windowed_blocks: bool,
     /// The 500ms clock bucket the live entries were rendered under.
     pub(crate) live_bucket: i64,
     /// The cached block entries, in model order.
@@ -499,6 +510,8 @@ pub(crate) struct TimelineCache {
 /// the styled lines plus their wrapped height.
 #[derive(Debug, Clone)]
 pub(crate) struct TimelineCacheEntry {
+    /// Index of the source block in `Model::blocks`.
+    pub(crate) block_index: usize,
     /// The block value this entry was rendered from.
     pub(crate) source: crate::model::Block,
     /// The 500ms clock bucket the entry rendered under (live tool cards only).
@@ -519,6 +532,8 @@ impl Default for TimelineCache {
             blocks_rev: u64::MAX,
             blocks_len: usize::MAX,
             has_live: false,
+            follow: false,
+            windowed_blocks: false,
             live_bucket: 0,
             blocks: Vec::new(),
             total_height: 0,
@@ -569,6 +584,10 @@ pub(crate) struct StreamCache {
     /// cross-block state (`[a]: url` in one block resolves `[a]` in a later
     /// one), so a stream carrying them falls back to a full render.
     pub(crate) full_render: bool,
+    /// Whether this cache holds only a bounded suffix of a very long live
+    /// stream (follow-mode rendering: work per frame must not grow with the
+    /// whole answer's length).
+    pub(crate) windowed: bool,
 }
 
 /// The stream-tail cache validity key.
@@ -589,6 +608,123 @@ pub(crate) struct StreamKey {
     /// Whether settled blocks precede the tail (decides the leading
     /// separator).
     pub(crate) separator: bool,
+}
+
+/// One display-cell rectangle in the terminal frame (pointer hit-testing).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CellRect {
+    /// Left column.
+    pub x: u16,
+    /// Top row.
+    pub y: u16,
+    /// Width in cells.
+    pub width: u16,
+    /// Height in cells.
+    pub height: u16,
+}
+
+impl CellRect {
+    /// Whether the display cell lies inside this rectangle.
+    #[must_use]
+    pub(crate) const fn contains(self, column: u16, row: u16) -> bool {
+        column >= self.x
+            && column < self.x.saturating_add(self.width)
+            && row >= self.y
+            && row < self.y.saturating_add(self.height)
+    }
+}
+
+/// The interactive rectangles and effective scroll offsets of the last frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FrameGeometry {
+    /// The whole terminal frame.
+    pub full: CellRect,
+    /// The composer input band.
+    pub input: CellRect,
+    /// The transcript viewport.
+    pub timeline: CellRect,
+    /// Picker overlay (outer border).
+    pub picker: CellRect,
+    /// Picker overlay (inner content).
+    pub picker_inner: CellRect,
+    /// Question modal (full frame).
+    pub question: CellRect,
+    /// Question modal content.
+    pub question_inner: CellRect,
+    /// Approval card (outer border).
+    pub approval: CellRect,
+    /// Approval card content.
+    pub approval_inner: CellRect,
+    /// Secret prompt (outer border).
+    pub secret: CellRect,
+    /// Secret prompt content.
+    pub secret_inner: CellRect,
+    /// Subagent prompt composer (outer border).
+    pub subagent_prompt: CellRect,
+    /// Subagent prompt content.
+    pub subagent_prompt_inner: CellRect,
+    /// Effective question scroll of this frame.
+    pub question_scroll: u16,
+    /// Effective approval scroll of this frame.
+    pub approval_scroll: u16,
+}
+
+/// One interactive row in the question dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuestionHit {
+    /// One option row by index.
+    Option(usize),
+    /// The free-text Other row.
+    Other,
+    /// The review Submit button.
+    Submit,
+    /// The review Cancel button.
+    Cancel,
+}
+
+/// A question row mapped from its screen row to its action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QuestionHitRow {
+    /// Absolute screen row.
+    pub row: u16,
+    /// The action that row activates.
+    pub hit: QuestionHit,
+}
+
+/// One undo/redo snapshot of the composer buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InputSnapshot {
+    /// The buffer text.
+    pub input: String,
+    /// The caret byte offset.
+    pub caret: usize,
+    /// The paste registry referenced by markers in `input`.
+    pub pastes: BTreeMap<u32, String>,
+    /// The next paste id to allocate.
+    pub paste_counter: u32,
+}
+
+/// The editor's last edit class (drives undo coalescing and kill accumulation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum EditAction {
+    /// No edit since the last movement or unrelated action.
+    #[default]
+    None,
+    /// A run of word characters (one undo unit).
+    TypeWord,
+    /// A kill operation (consecutive kills accumulate in the kill ring).
+    Kill,
+    /// A yank operation.
+    Yank,
+}
+
+/// Which way a pending character jump searches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JumpDirection {
+    /// Search after the caret.
+    Forward,
+    /// Search before the caret.
+    Backward,
 }
 
 /// The TUI model.
@@ -634,6 +770,9 @@ pub struct Model {
     /// Whether reasoning lines render (the `show-reasoning` session gate;
     /// the dsh `showReasoning` twin).
     pub show_reasoning: bool,
+    /// Per-block reasoning overrides keyed by block index (`Some(true)` shows
+    /// even when the global gate is off; `Some(false)` hides when it is on).
+    pub(crate) reasoning_overrides: HashMap<usize, bool>,
     /// Whether the agent is running.
     pub running: bool,
     /// Whether a compaction transaction is open (between `compaction/start`
@@ -658,12 +797,56 @@ pub struct Model {
     pub input: String,
     /// The caret byte offset.
     pub caret: usize,
+    /// Folded large pastes referenced by `[paste #N …]` markers in `input`.
+    pub(crate) pastes: BTreeMap<u32, String>,
+    /// The next paste id to allocate.
+    pub(crate) paste_counter: u32,
+    /// The last measured input width (display cells; updated by `draw`).
+    pub input_width: u16,
+    /// The sticky display column while moving vertically through visual rows.
+    pub(crate) preferred_visual_col: Option<u16>,
+    /// Undo snapshots (oldest first).
+    pub(crate) undo_stack: Vec<InputSnapshot>,
+    /// Redo snapshots (oldest first).
+    pub(crate) redo_stack: Vec<InputSnapshot>,
+    /// The Emacs-style kill ring (oldest first).
+    pub(crate) kill_ring: Vec<String>,
+    /// The last editor action class.
+    pub(crate) last_edit_action: EditAction,
+    /// Last frame geometry for pointer hit-testing.
+    pub(crate) frame: FrameGeometry,
+    /// User scroll offset for the question dialog.
+    pub(crate) question_scroll: u16,
+    /// User scroll offset for the approval dialog.
+    pub(crate) approval_scroll: u16,
+    /// Question rows mapped to actions for pointer clicks.
+    pub(crate) question_hits: Vec<QuestionHitRow>,
+    /// Approval option rows mapped to their option index for pointer clicks.
+    pub(crate) approval_hits: Vec<(u16, usize)>,
+    /// Completion menu rows mapped to their item index for pointer clicks.
+    pub(crate) completion_hits: Vec<(u16, usize)>,
+    /// Caret byte offset in the secret prompt (None = end of value).
+    pub(crate) secret_caret: Option<usize>,
+    /// Whether the secret prompt currently reveals its value (Ctrl+R).
+    pub(crate) secret_reveal: bool,
+    /// Caret byte offset in the subagent prompt (None = end of text).
+    pub(crate) subagent_prompt_caret: Option<usize>,
+    /// The byte range of the most recent yank (for yank-pop).
+    pub(crate) last_yank: Option<(usize, usize)>,
+    /// A pending `Ctrl+]` / `Ctrl+Alt+]` character jump.
+    pub(crate) pending_jump: Option<JumpDirection>,
     /// The prompt history.
     pub history: Vec<String>,
     /// The history cursor (`None` while editing the draft).
     pub history_cursor: Option<usize>,
     /// The saved draft while browsing history.
     pub draft: String,
+    /// Caret byte offset saved with the draft.
+    pub(crate) draft_caret: usize,
+    /// Paste registry saved with the draft.
+    pub(crate) draft_pastes: BTreeMap<u32, String>,
+    /// Paste id counter saved with the draft.
+    pub(crate) draft_paste_counter: u32,
     /// Whether the help overlay is open (`?`).
     pub help: bool,
     /// The task-list snapshot (Ctrl+T task panel).
@@ -702,6 +885,10 @@ pub struct Model {
     /// but refuses to apply: the layout stays put while the universe
     /// recomputes.
     pub completion_stale: bool,
+    /// Whether a completion query is waiting for its debounced reply.
+    pub completion_loading: bool,
+    /// Whether the last completed query returned no candidates.
+    pub completion_empty: bool,
     /// The debounce deadline for the active query (epoch ms).
     completion_due_ms: Option<i64>,
     /// The plan-mode active flag.
@@ -753,6 +940,12 @@ pub struct Model {
     pub terminal: Option<crate::terminal_view::TerminalView>,
     /// The latest durable workspace-changes marker.
     pub changes: Option<ChangeMarker>,
+    /// The current git branch for the footer, when known.
+    pub git_branch: Option<String>,
+    /// Configured action-name → key-event bindings.
+    pub keybindings: crate::keymap::Bindings,
+    /// The open transcript search overlay, when any.
+    pub search: Option<crate::search::SearchState>,
 }
 
 impl Model {
@@ -779,14 +972,37 @@ impl Model {
             queue: Vec::new(),
             inbox_mirror: HashMap::new(),
             show_reasoning: true,
+            reasoning_overrides: HashMap::new(),
             scroll: 0,
             follow: true,
             max_scroll: 0,
             input: String::new(),
             caret: 0,
+            pastes: BTreeMap::new(),
+            paste_counter: 0,
+            input_width: 80,
+            preferred_visual_col: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            kill_ring: Vec::new(),
+            last_edit_action: EditAction::None,
+            frame: FrameGeometry::default(),
+            question_scroll: 0,
+            approval_scroll: 0,
+            question_hits: Vec::new(),
+            approval_hits: Vec::new(),
+            completion_hits: Vec::new(),
+            secret_caret: None,
+            secret_reveal: false,
+            subagent_prompt_caret: None,
+            last_yank: None,
+            pending_jump: None,
             history: Vec::new(),
             history_cursor: None,
             draft: String::new(),
+            draft_caret: 0,
+            draft_pastes: BTreeMap::new(),
+            draft_paste_counter: 0,
             help: false,
             todos: Vec::new(),
             task_panel: false,
@@ -804,6 +1020,8 @@ impl Model {
             completion: None,
             completion_query: None,
             completion_stale: false,
+            completion_loading: false,
+            completion_empty: false,
             completion_due_ms: None,
             plan_active: false,
             turn: 0,
@@ -827,7 +1045,101 @@ impl Model {
             secret_prompt: None,
             terminal: None,
             changes: None,
+            git_branch: None,
+            keybindings: crate::keymap::Bindings::new(),
+            search: None,
         }
+    }
+
+    /// Clears the composer buffer, its caret, paste registry and transient
+    /// editing state. History is untouched.
+    pub fn clear_input(&mut self) {
+        self.input.clear();
+        self.caret = 0;
+        self.pastes.clear();
+        self.paste_counter = 0;
+        self.preferred_visual_col = None;
+        self.last_yank = None;
+        self.last_edit_action = EditAction::None;
+        self.invalidate_completion();
+    }
+
+    /// The composer text with paste markers expanded to their full content.
+    #[must_use]
+    pub fn expanded_input(&self) -> String {
+        crate::paste::expand(&self.input, &self.pastes)
+    }
+
+    /// A plain-text rendering of the transcript for the optional exit dump.
+    #[must_use]
+    pub fn plain_transcript(&self) -> String {
+        let mut out = String::new();
+        for block in &self.blocks {
+            match block {
+                Block::User(text) => {
+                    out.push_str("\x1b]133;A\x07› ");
+                    out.push_str(text);
+                    out.push_str("\n\x1b]133;B\x07\n");
+                }
+                Block::Assistant(text) => {
+                    out.push_str("\x1b]133;C\x07");
+                    out.push_str(text);
+                    out.push_str("\n\x1b]133;D\x07\n");
+                }
+                Block::Reasoning(text) if self.show_reasoning => {
+                    out.push_str("Reasoning\n");
+                    out.push_str(text);
+                    out.push_str("\n\n");
+                }
+                Block::Reasoning(_) => {}
+                Block::Notice(notice) => {
+                    out.push_str(&notice.text);
+                    out.push('\n');
+                }
+                Block::Context(card) => {
+                    out.push_str("Context · ");
+                    out.push_str(&card.label);
+                    if card.expanded {
+                        out.push('\n');
+                        out.push_str(&card.text);
+                    }
+                    out.push('\n');
+                }
+                Block::Tool(card) => {
+                    out.push_str(&card.name);
+                    if !card.arguments.is_empty() {
+                        out.push(' ');
+                        out.push_str(&card.arguments);
+                    }
+                    out.push('\n');
+                    if let Some(result) = &card.result {
+                        out.push_str(result);
+                        if !result.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                }
+                Block::Command { name, done, .. } => {
+                    out.push('/');
+                    out.push_str(name);
+                    out.push('\n');
+                    if let Some(done) = done {
+                        out.push_str(&done.text);
+                        out.push('\n');
+                    }
+                }
+                Block::Compaction(text) => {
+                    out.push_str(text);
+                    out.push('\n');
+                }
+                Block::Steer(text) => {
+                    out.push_str("Steer: ");
+                    out.push_str(text);
+                    out.push('\n');
+                }
+            }
+        }
+        out
     }
 
     /// Rebuilds every log-derived field from the full durable log, then
@@ -1292,9 +1604,14 @@ impl Model {
         if next.is_none() {
             self.completion = None;
             self.completion_stale = false;
-        } else if self.completion.is_some() {
-            self.completion_stale = true;
+            self.completion_loading = false;
+        } else {
+            if self.completion.is_some() {
+                self.completion_stale = true;
+            }
+            self.completion_loading = true;
         }
+        self.completion_empty = false;
         self.completion_query = next;
         self.completion_due_ms = self
             .completion_query
@@ -1318,12 +1635,14 @@ impl Model {
 
     /// Installs the ranked candidates for the active query (empty closes).
     pub fn set_completion(&mut self, items: Vec<CompletionItem>) {
+        self.completion_empty = items.is_empty();
         self.completion = if items.is_empty() {
             None
         } else {
             Some(CompletionState::new(items))
         };
         self.completion_stale = false;
+        self.completion_loading = false;
         self.completion_due_ms = None;
     }
 
@@ -1334,6 +1653,8 @@ impl Model {
     pub fn defer_completion(&mut self, query: CompletionQuery, now_ms: i64) {
         self.completion_query = Some(query);
         self.completion_stale = self.completion.is_some();
+        self.completion_loading = false;
+        self.completion_empty = self.completion.is_none();
         self.completion_due_ms = Some(now_ms.saturating_add(COMPLETION_DEBOUNCE_MS));
     }
 
@@ -1342,6 +1663,8 @@ impl Model {
         self.completion = None;
         self.completion_query = None;
         self.completion_stale = false;
+        self.completion_loading = false;
+        self.completion_empty = false;
         self.completion_due_ms = None;
     }
 
@@ -1357,6 +1680,13 @@ impl Model {
         let replacement = match query.kind {
             CompletionKind::Command => format!("{selected} "),
             CompletionKind::File => format!("@{} ", mention_escape(&selected)),
+            CompletionKind::Path => {
+                if selected.ends_with('/') {
+                    selected.clone()
+                } else {
+                    format!("{selected} ")
+                }
+            }
         };
         self.input
             .replace_range(query.start..query.end, &replacement);
@@ -1377,6 +1707,10 @@ impl Model {
         if self.completion.is_some() {
             self.completion_stale = true;
         }
+        if self.completion_query.is_some() {
+            self.completion_loading = true;
+            self.completion_empty = false;
+        }
         self.completion_due_ms = Some(now_ms.saturating_add(COMPLETION_DEBOUNCE_MS));
     }
 
@@ -1385,6 +1719,8 @@ impl Model {
         self.completion = None;
         self.completion_query = None;
         self.completion_stale = false;
+        self.completion_loading = false;
+        self.completion_empty = false;
         self.completion_due_ms = None;
     }
 
@@ -1524,6 +1860,8 @@ impl Model {
         self.completion = None;
         self.completion_query = None;
         self.completion_stale = false;
+        self.completion_loading = false;
+        self.completion_empty = false;
         self.completion_due_ms = None;
         self.picker = Some(picker);
     }
@@ -1801,15 +2139,22 @@ fn current_completion_query(model: &Model) -> Option<CompletionQuery> {
             end: model.input.len(),
         });
     }
-    let mention = at_mention_at(&model.input, model.caret)?;
-    if !mention.looks_like_a_path() {
-        return None;
+    if let Some(mention) = at_mention_at(&model.input, model.caret)
+        && mention.looks_like_a_path()
+    {
+        return Some(CompletionQuery {
+            kind: CompletionKind::File,
+            query: mention.path.clone(),
+            start: mention.start,
+            end: mention.end,
+        });
     }
+    let (query, start, end) = crate::complete::path_token_at(&model.input, model.caret)?;
     Some(CompletionQuery {
-        kind: CompletionKind::File,
-        query: mention.path.clone(),
-        start: mention.start,
-        end: mention.end,
+        kind: CompletionKind::Path,
+        query,
+        start,
+        end,
     })
 }
 

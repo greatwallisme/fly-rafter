@@ -12,6 +12,8 @@
 //! (type-to-filter, wrapping cursor, current-row marker); the rendering
 //! lives in [`crate::ui`], the key routing in [`crate::keys`].
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::complete::fuzzy_score;
 
 /// What the picker selects. The host interprets the chosen row's value
@@ -173,6 +175,8 @@ pub struct Picker {
     pub rows: Vec<PickerRow>,
     /// The filter text shown in the search line.
     pub filter: String,
+    /// The caret byte offset inside `filter`.
+    pub filter_caret: usize,
     /// The cursor's index over `rows` (always an enabled row, when one
     /// exists).
     pub selected: usize,
@@ -194,6 +198,7 @@ impl Picker {
             title: title.into(),
             rows: Vec::new(),
             filter: String::new(),
+            filter_caret: 0,
             selected: 0,
             target: None,
             all: rows,
@@ -253,21 +258,100 @@ impl Picker {
         }
     }
 
-    /// Appends one printable character to the filter and re-applies it.
+    /// Clamps the filter caret to a UTF-8 boundary within `filter`.
+    #[must_use]
+    pub fn filter_caret(&self) -> usize {
+        let mut caret = self.filter_caret.min(self.filter.len());
+        while caret > 0 && !self.filter.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        caret
+    }
+
+    /// Inserts one printable character at the filter caret and re-applies.
     pub fn push_char(&mut self, character: char) {
-        self.filter.push(character);
+        let caret = self.filter_caret();
+        self.filter.insert(caret, character);
+        self.filter_caret = caret + character.len_utf8();
         self.refilter();
     }
 
-    /// Removes the filter's last character and re-applies it.
-    pub fn pop_char(&mut self) {
-        self.filter.pop();
+    /// Inserts pasted text at the filter caret and re-applies the filter.
+    pub fn insert_filter(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let caret = self.filter_caret();
+        self.filter.insert_str(caret, text);
+        self.filter_caret = caret + text.len();
         self.refilter();
+    }
+
+    /// Removes the grapheme before the filter caret and re-applies.
+    pub fn pop_char(&mut self) {
+        let caret = self.filter_caret();
+        if caret == 0 {
+            return;
+        }
+        let previous = self.filter[..caret]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(index, _)| index);
+        self.filter.replace_range(previous..caret, "");
+        self.filter_caret = previous;
+        self.refilter();
+    }
+
+    /// Removes the grapheme after the filter caret and re-applies.
+    pub fn delete_filter_at(&mut self) {
+        let caret = self.filter_caret();
+        if caret >= self.filter.len() {
+            return;
+        }
+        let next = self.filter[caret..]
+            .grapheme_indices(true)
+            .nth(1)
+            .map_or(self.filter.len(), |(index, _)| caret + index);
+        self.filter.replace_range(caret..next, "");
+        self.filter_caret = caret;
+        self.refilter();
+    }
+
+    /// Moves the filter caret one grapheme left.
+    pub fn filter_left(&mut self) {
+        let caret = self.filter_caret();
+        self.filter_caret = self.filter[..caret]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(index, _)| index);
+    }
+
+    /// Moves the filter caret one grapheme right.
+    pub fn filter_right(&mut self) {
+        let caret = self.filter_caret();
+        if caret >= self.filter.len() {
+            return;
+        }
+        self.filter_caret = self.filter[caret..]
+            .grapheme_indices(true)
+            .nth(1)
+            .map_or(self.filter.len(), |(index, _)| caret + index);
+    }
+
+    /// Moves the filter caret to the start of the filter line.
+    pub const fn filter_home(&mut self) {
+        self.filter_caret = 0;
+    }
+
+    /// Moves the filter caret to the end of the filter line.
+    pub const fn filter_end(&mut self) {
+        self.filter_caret = self.filter.len();
     }
 
     /// Clears the filter and restores the full row set.
     pub fn clear_filter(&mut self) {
         self.filter.clear();
+        self.filter_caret = 0;
         self.refilter();
     }
 

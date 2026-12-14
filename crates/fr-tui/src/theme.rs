@@ -60,6 +60,84 @@ impl Default for Palette {
     }
 }
 
+impl Palette {
+    /// A light-terminal palette with dark semantic colors and a pale user
+    /// block background.
+    #[must_use]
+    pub const fn light() -> Self {
+        Self {
+            accent: Color::Rgb(0x1d, 0x4e, 0xd8),
+            warn: Color::Rgb(0x9a, 0x5b, 0x00),
+            error: Color::Rgb(0xb0, 0x00, 0x20),
+            add: Color::Rgb(0x0a, 0x6b, 0x2e),
+            remove: Color::Rgb(0xb0, 0x00, 0x20),
+            user_bg: Color::Rgb(0xe8, 0xec, 0xf2),
+            ok: Color::Rgb(0x0a, 0x6b, 0x2e),
+            dim: Color::Rgb(0x5a, 0x62, 0x70),
+            footer: Color::Rgb(0x30, 0x38, 0x44),
+            tool_bash: Color::Rgb(0x9a, 0x5b, 0x00),
+            tool_read: Color::Rgb(0x1d, 0x4e, 0xd8),
+            tool_edit: Color::Rgb(0xa0, 0x2a, 0x6a),
+        }
+    }
+}
+
+/// The terminal theme selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    /// Dark terminal background (the original palette).
+    Dark,
+    /// Light terminal background.
+    Light,
+    /// Pick from the terminal's reported background (`COLORFGBG`), falling
+    /// back to dark when the terminal reports nothing.
+    #[default]
+    Auto,
+}
+
+impl Theme {
+    /// Parses the config spelling; unknown values keep the default.
+    #[must_use]
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("light") => Self::Light,
+            Some("dark") => Self::Dark,
+            Some("auto") | None => Self::Auto,
+            Some(_) => Self::default(),
+        }
+    }
+
+    /// Resolves the palette for this theme at startup.
+    #[must_use]
+    pub fn palette(self) -> Palette {
+        match self {
+            Self::Dark => Palette::default(),
+            Self::Light => Palette::light(),
+            Self::Auto => {
+                if terminal_reports_light_background() {
+                    Palette::light()
+                } else {
+                    Palette::default()
+                }
+            }
+        }
+    }
+}
+
+/// Whether the terminal's `COLORFGBG` advertises a light background
+/// (standard white index 7 or bright white 15).
+fn terminal_reports_light_background() -> bool {
+    std::env::var("COLORFGBG")
+        .ok()
+        .and_then(|value| {
+            value
+                .rsplit(';')
+                .next()
+                .and_then(|background| background.trim().parse::<u16>().ok())
+        })
+        .is_some_and(|background| matches!(background, 7 | 15))
+}
+
 /// The color for one tool name (the shadow family mapping).
 #[must_use]
 pub fn tool_color(palette: &Palette, name: &str) -> Color {
@@ -110,6 +188,24 @@ mod tests {
         assert!(
             luma(palette.footer) > luma(palette.dim),
             "the status row must stand out from secondary text"
+        );
+    }
+    #[test]
+    fn themes_parse_and_light_palette_is_readable() {
+        use super::Theme;
+        assert_eq!(Theme::parse(Some("light")), Theme::Light);
+        assert_eq!(Theme::parse(Some("dark")), Theme::Dark);
+        assert_eq!(Theme::parse(Some("auto")), Theme::Auto);
+        assert_eq!(Theme::parse(Some("bogus")), Theme::Auto);
+        assert_eq!(Theme::Light.palette().user_bg, Palette::light().user_bg);
+        let light = Palette::light();
+        let Color::Rgb(r, g, b) = light.dim else {
+            panic!("light dim must be RGB");
+        };
+        let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+        assert!(
+            luma < 140,
+            "light theme secondary text stays dark enough: {luma}"
         );
     }
 }

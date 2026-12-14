@@ -4,9 +4,13 @@
 //! replay, tui@7248b5ec8f index.ts:975-994).
 //!
 //! An adopted session boots with an empty timeline; this module reads the
-//! session's full durable log through the session-persistence `SESSION_READ`
-//! face (the Q107-A wire read face) and folds it into the model before any
-//! task submission or live event consumption. Every append-origin event
+//! session's full durable log through the live session-persistence
+//! `SESSION_READ` face (the Q107-A wire read face) and folds it into the
+//! model before any task submission or live event consumption. A stored
+//! session not attached to this process (the `/resume` picker's target)
+//! refuses the live face with `not live in this store`; that one refusal
+//! falls back to the durable `PERSISTED_COLD_READ` face, mirroring the
+//! session-title and session-query live-then-cold reads. Every append-origin event
 //! stays visible — messages shadowed by a compaction checkpoint included,
 //! the dsh `session.events` snapshot semantics — and replacement-surface
 //! events render nothing through the gate that lives in
@@ -44,27 +48,12 @@ const GOAL_STATE_TAG: &str = "<goal_state>";
 /// The closing marker wrapping the model-visible goal state payload.
 const GOAL_STATE_TAG_END: &str = "</goal_state>";
 
-/// Reads one live session's full log through the persistence read face
-/// (`{id}` → `{events, ...}`; the Q107-A read face). Every failure is
-/// fail-closed: the launch aborts instead of entering the loop.
-pub(crate) fn read_session_log(
-    link: &HostLink,
-    session_id: &str,
+/// Decodes the `events` array out of one read reply in place (a clone per
+/// event would double the largest transient tree on the replay path).
+fn decode_events(
+    fail: &impl Fn(String) -> String,
+    mut value: Value,
 ) -> Result<Vec<SessionEvent>, String> {
-    let fail = |error: String| format!("session cannot be loaded: {error}");
-    let reply = link
-        .require(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_READ,
-            &json!({ "id": session_id }).to_string().into_bytes(),
-        )
-        .map_err(fail)?;
-    let mut value: Value =
-        serde_json::from_slice(&reply).map_err(|error| fail(error.to_string()))?;
-    // Take the array out of the reply and deserialize it in place: a
-    // clone per event would double the largest transient tree on the
-    // boot path (the reply and the typed events both live until the
-    // replay ends).
     let Some(events) = value
         .as_object_mut()
         .and_then(|object| object.remove("events"))
@@ -72,6 +61,54 @@ pub(crate) fn read_session_log(
         return Err(fail("the read reply carries no events".to_owned()));
     };
     serde_json::from_value(events).map_err(|error| fail(error.to_string()))
+}
+
+/// Reads one session's full log through the persistence read faces.
+///
+/// The live `SESSION_READ` face answers a session attached to this process
+/// (`{id}` → `{events, ...}`; the Q107-A read face). A detached stored
+/// session (the `/resume` picker excludes live rows) refuses with the
+/// store's own `is not live in this store` wording; only that refusal falls
+/// back to the durable `PERSISTED_COLD_READ` face (`{log: {events, ...}}`).
+/// Every other failure is fail-closed: the launch aborts instead of
+/// entering the loop.
+///
+/// # Errors
+///
+/// Returns the `session cannot be loaded: ...` refusal text.
+pub(crate) fn read_session_log(
+    link: &HostLink,
+    session_id: &str,
+) -> Result<Vec<SessionEvent>, String> {
+    let fail = |error: String| format!("session cannot be loaded: {error}");
+    let payload = json!({ "id": session_id }).to_string().into_bytes();
+    let reply = match link.require(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_READ,
+        &payload,
+    ) {
+        Ok(reply) => reply,
+        Err(reason) if reason.contains("is not live in this store") => link
+            .require(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_COLD_READ,
+                &payload,
+            )
+            .map_err(fail)?,
+        Err(reason) => return Err(fail(reason)),
+    };
+    let mut value: Value =
+        serde_json::from_slice(&reply).map_err(|error| fail(error.to_string()))?;
+    // The live reply carries `events` at the top level; the cold reply nests
+    // it under `log` (`{log: {header, inheritedEventCount, events}}`). Pull
+    // the cold log out first so both parse through the same in-place fold.
+    if let Some(log) = value
+        .as_object_mut()
+        .and_then(|object| object.remove("log"))
+    {
+        return decode_events(&fail, log);
+    }
+    decode_events(&fail, value)
 }
 
 /// The registered provider route ids (the dsh `llm.listProviders` reply).

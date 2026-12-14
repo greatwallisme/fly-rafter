@@ -39,6 +39,167 @@ impl TerminalRow {
     }
 }
 
+/// A small VT-style screen buffer for terminal attach output: cursor
+/// movement, carriage return/newline, erase-display/line and wrapping are
+/// interpreted so cursor-addressed applications render as a screen instead of
+/// a growing raw byte log. ANSI colours are intentionally ignored (the TUI
+/// paints with its own palette).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnsiScreen {
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+    pending: String,
+}
+
+impl AnsiScreen {
+    fn new(cols: usize, rows: usize) -> Self {
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        Self {
+            cols,
+            rows,
+            cells: vec![vec![' '; cols]; rows],
+            row: 0,
+            col: 0,
+            pending: String::new(),
+        }
+    }
+
+    fn feed(&mut self, text: &str) {
+        for ch in text.chars() {
+            if !self.pending.is_empty() {
+                self.pending.push(ch);
+                if ch.is_ascii_alphabetic() || matches!(ch, '~' | '@') || self.pending.len() > 96 {
+                    let sequence = std::mem::take(&mut self.pending);
+                    self.apply_sequence(&sequence);
+                }
+                continue;
+            }
+            match ch {
+                '\x1b' => self.pending.push(ch),
+                '\r' => self.col = 0,
+                '\n' => self.newline(),
+                '\u{8}' => self.col = self.col.saturating_sub(1),
+                '\t' => {
+                    let next = (self.col / 8 + 1) * 8;
+                    self.col = next.min(self.cols.saturating_sub(1));
+                }
+                other if !other.is_control() => self.put(other),
+                _ => {}
+            }
+        }
+    }
+
+    fn put(&mut self, ch: char) {
+        if self.col >= self.cols {
+            self.col = 0;
+            self.newline();
+        }
+        if let Some(cell) = self
+            .cells
+            .get_mut(self.row)
+            .and_then(|row| row.get_mut(self.col))
+        {
+            *cell = ch;
+        }
+        self.col += 1;
+    }
+
+    fn newline(&mut self) {
+        self.col = 0;
+        if self.row + 1 < self.rows {
+            self.row += 1;
+        } else {
+            self.cells.remove(0);
+            self.cells.push(vec![' '; self.cols]);
+        }
+    }
+
+    fn apply_sequence(&mut self, sequence: &str) {
+        let Some(csi) = sequence.strip_prefix("\x1b[") else {
+            return;
+        };
+        let Some(final_byte) = csi.chars().last() else {
+            return;
+        };
+        let params = &csi[..csi.len().saturating_sub(final_byte.len_utf8())];
+        if params.starts_with('?') {
+            return;
+        }
+        let numbers: Vec<usize> = params
+            .split(';')
+            .map(|part| part.parse::<usize>().unwrap_or(0))
+            .collect();
+        let first = numbers.first().copied().unwrap_or(0);
+        let amount = first.max(1);
+        match final_byte {
+            'H' | 'f' => {
+                let row = numbers.first().copied().unwrap_or(1).max(1);
+                let col = numbers.get(1).copied().unwrap_or(1).max(1);
+                self.row = (row - 1).min(self.rows - 1);
+                self.col = (col - 1).min(self.cols - 1);
+            }
+            'A' => self.row = self.row.saturating_sub(amount),
+            'B' => self.row = (self.row + amount).min(self.rows - 1),
+            'C' => self.col = (self.col + amount).min(self.cols - 1),
+            'D' => self.col = self.col.saturating_sub(amount),
+            'G' => self.col = (amount - 1).min(self.cols - 1),
+            'J' => {
+                if first == 2 {
+                    for row in &mut self.cells {
+                        row.fill(' ');
+                    }
+                } else {
+                    if let Some(row) = self.cells.get_mut(self.row) {
+                        row[self.col..self.cols].fill(' ');
+                    }
+                    for row in &mut self.cells[self.row + 1..] {
+                        row.fill(' ');
+                    }
+                }
+            }
+            'K' => {
+                if let Some(row) = self.cells.get_mut(self.row) {
+                    match first {
+                        0 => row[self.col..].fill(' '),
+                        1 => row[..=self.col.min(self.cols - 1)].fill(' '),
+                        2 => row.fill(' '),
+                        _ => {}
+                    }
+                }
+            }
+            'X' => {
+                if let Some(row) = self.cells.get_mut(self.row) {
+                    let end = (self.col + amount).min(self.cols);
+                    row[self.col..end].fill(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .cells
+            .iter()
+            .map(|row| {
+                let mut text: String = row.iter().collect();
+                while text.ends_with(' ') {
+                    text.pop();
+                }
+                text
+            })
+            .collect();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines
+    }
+}
+
 /// One open terminal attach overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalView {
@@ -52,7 +213,7 @@ pub struct TerminalView {
     pub cursor: u64,
     /// The visible scrollback text.
     pub text: String,
-    /// The vertical scroll offset.
+    /// Scroll-back offset from the bottom (0 follows the newest output).
     pub scroll: u16,
     /// Whether the latest state frame says this stream may write.
     pub writable: bool,
@@ -60,6 +221,11 @@ pub struct TerminalView {
     pub closed: bool,
     /// The next input command sequence (starts at 1).
     pub input_sequence: u64,
+    /// Parsed screen when ANSI cursor addressing was observed.
+    screen: Option<AnsiScreen>,
+    /// The last cols/rows sent (or observed) for this attach stream.
+    cols: u16,
+    rows: u16,
 }
 
 impl TerminalView {
@@ -88,6 +254,22 @@ impl TerminalView {
             .and_then(Value::as_str)
             .unwrap_or(id)
             .to_owned();
+        let cols = open
+            .pointer("/info/cols")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(80);
+        let rows = open
+            .pointer("/info/rows")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(24);
+        let initial = trim_lines(screen);
+        let parsed_screen = initial.contains('\x1b').then(|| {
+            let mut parsed = AnsiScreen::new(cols, rows);
+            parsed.feed(&initial);
+            parsed
+        });
         Ok(Self {
             id: id.to_owned(),
             title,
@@ -96,7 +278,7 @@ impl TerminalView {
                 .get("sequence")
                 .and_then(Value::as_u64)
                 .unwrap_or_default(),
-            text: trim_lines(screen),
+            text: initial,
             scroll: 0,
             writable: open
                 .get("writable")
@@ -104,6 +286,9 @@ impl TerminalView {
                 .unwrap_or(false),
             closed: false,
             input_sequence: 1,
+            screen: parsed_screen,
+            cols: u16::try_from(cols).unwrap_or(u16::MAX),
+            rows: u16::try_from(rows).unwrap_or(u16::MAX),
         })
     }
 
@@ -129,6 +314,14 @@ impl TerminalView {
             match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                 "output" => {
                     if let Some(data) = frame.get("data").and_then(Value::as_str) {
+                        if let Some(screen) = self.screen.as_mut() {
+                            screen.feed(data);
+                        } else if data.contains('\x1b') {
+                            let mut screen = AnsiScreen::new(80, 24);
+                            screen.feed(&self.text);
+                            screen.feed(data);
+                            self.screen = Some(screen);
+                        }
                         self.text.push_str(data);
                         self.text = trim_lines(&self.text);
                     }
@@ -168,9 +361,36 @@ impl TerminalView {
         json!({ "type": "write", "sequence": sequence, "data": data })
     }
 
+    /// Builds a `resize` input command when the requested dimensions differ
+    /// from the last observed/sent values; advances the sequence.
+    #[must_use]
+    pub fn resize_command(&mut self, cols: u16, rows: u16) -> Option<Value> {
+        if self.closed {
+            return None;
+        }
+        let cols = cols.max(2);
+        let rows = rows.max(1);
+        if cols == self.cols && rows == self.rows {
+            return None;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        let sequence = self.input_sequence;
+        self.input_sequence = self.input_sequence.saturating_add(1);
+        Some(json!({
+            "type": "resize",
+            "sequence": sequence,
+            "cols": cols,
+            "rows": rows
+        }))
+    }
+
     /// The visible text lines (bounded by [`MAX_VIEW_LINES`]).
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
+        if let Some(screen) = &self.screen {
+            return screen.lines();
+        }
         self.text.lines().map(str::to_owned).collect()
     }
 }
@@ -290,5 +510,46 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].id, "term-2");
         assert_eq!(rows[1].detail(), "exited · 100x30 · /w");
+    }
+    #[test]
+    fn ansi_cursor_positioning_and_erase_render_a_true_screen() {
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"","writable":true,
+                "info":{"cols":20,"rows":5}
+            }}}),
+        )
+        .expect("open");
+        view.apply_poll(&json!({
+            "frames":[{"type":"output","sequence":2,"data":"hello\u{1b}[2;1Hworld"}],
+            "cursor":2,"closed":false
+        }))
+        .expect("poll");
+        assert_eq!(view.lines(), vec!["hello", "world"]);
+        view.apply_poll(&json!({
+            "frames":[{"type":"output","sequence":3,"data":"\u{1b}[1;1HX\u{1b}[2;2H!\u{1b}[1;2H\u{1b}[K"}],
+            "cursor":3,"closed":false
+        }))
+        .expect("poll");
+        assert_eq!(view.lines(), vec!["X", "w!rld"]);
+    }
+    #[test]
+    fn resize_command_changes_dimensions_and_advances_sequence() {
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"","writable":true,
+                "info":{"cols":80,"rows":24}
+            }}}),
+        )
+        .expect("open");
+        assert!(view.resize_command(80, 24).is_none());
+        let command = view.resize_command(40, 12).expect("resize command");
+        assert_eq!(command["type"], json!("resize"));
+        assert_eq!(command["sequence"], json!(1));
+        assert_eq!(command["cols"], json!(40));
+        assert_eq!(command["rows"], json!(12));
+        assert!(view.resize_command(40, 12).is_none());
     }
 }

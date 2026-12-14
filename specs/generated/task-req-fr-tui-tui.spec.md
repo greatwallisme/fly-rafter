@@ -17,7 +17,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 翻页 ±5 行 / 鼠标滚轮滚动；Shift+Tab 循环 permission mode；Ctrl+O/T/R 展开工具卡/任务面板/子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
-- 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；无语法高亮；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
+- 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；代码块按语言做基础语法高亮（关键词/字符串/注释/数字，2026-12-14 fr 扩展见决策 101）；链接文本后显示 `(url)`（OSC 8 超链接受 ratatui 缓冲限制未输出转义）；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
 - 终端生命周期 MUST：TerminalGuard RAII（raw mode + alternate screen + bracketed paste + kitty 探测）；信号处理；SSH/tmux/CI 降级。
 - 四搬运模块 MUST 保留出处头注释：自 ~/project/shadow/crates/shadow-tui 拷入 src/render/markdown.rs（1440 行）、src/render/diff.rs（289 行）、src/complete.rs（725 行：fuzzy 补全与 @ mention 语法）、src/env/（1639 行：TermContext/TerminalGuard/kitty/信号）；其余按规格重写，禁止依赖 shadow-tui crate 本体。
 - 斜杠与补全 MUST：`/` 命令补全与 `@` 文件补全，fuzzy 评分 + 120ms debounce；键位表逐项有 TestBackend 测试；tmux capture-pane 实机验证脚本入库。
@@ -60,6 +60,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - P2 管理面（2026-12-11 用户裁“先残余、再补 P2”）：descriptor inject 再增 `settings`、`pluginInventory`、`mcp-resources`、`credentials`、`terminals`、`workspaceChanges`。`/plugins` 只读 `pluginInventory LIST`(20)，info overlay 显示 `entryId · moduleName · enabled/disabled`；`/mcp` 只读 `mcp-resources LIST_SERVERS`(6) `{sessionId}`，显示当前会话 active server 名；`/config` 只读 `settings LIST_NAMESPACES`(1)，namespace 选择器 + info overlay（value/base/user/revision，服务端 secret redaction 原样）；`/key [<ref>|unset <ref>]` 经 `credentials DESCRIBE`(1)/`SET`(2)/`UNSET`(3)，masked prompt 的值不进 history/completion/transcript/notice；`/changes [<index>]` 折叠 durable `workspace/changes` 事件的 `seq` 后经 `workspaceChanges SUMMARY`(1)/`DIFF`(2) 查看最近 turn 的变更文件与 diff；`/terminal [list|new [<shell>]|close <id>|rename <id> <title>|<id>]` 经 `terminals` 浏览器面 LIST(4002)/SHELLS(4001)/CREATE(4003)/ATTACH_OPEN(4006)/ATTACH_POLL(4007)/RENAME(4008)/CLOSE(4009)，overlay 只轮询当前 attach 流，`Esc` detach，`Ctrl+C` 作为 `0x03` 发送给 shell。所有服务缺席/空表/拒绝点名 notice；列表有界；overlay 退化尺寸不 panic。设置写面、插件安装/启停、MCP 增删、桌面打开、多 tab/分栏/dock 均不实现。
 - 残余取消（2026-12-11）：`UiCore` 在 `turn/end`、`agent/error`、running→非 running、切会话、teardown 时向已 park 的 approval/question reply lane 回 `{"answer":"delegate"}` / `{"delegate":true}` 并清 modal/deferred；`ask_tx`/`key_tx`/`cmd_tx` 全部有界，满时 fail-closed（ask 回 delegate，key/command 丢弃并诊断），不再无界堆积。
+
+- TUI 编辑器/鼠标/覆盖层修复（2026-12-14，fr 自有 UX 增强）：输入绘制、行数测量、光标定位与鼠标命中共用 `src/input_layout.rs` 的视觉行布局（按显示宽度贪心折行，宽度预留 1 列给光标；CJK/组合字符/宽字符安全；超过 `MAX_INPUT_ROWS` 时输入区跟随光标滚动）；引入 `unicode-segmentation`（=1.13.3），移动/删除按字素簇；主编辑器支持视觉行 ↑/↓（粘性列）、词级移动/删除、kill-ring/yank/yank-pop、撤销/重做（Ctrl+-、Ctrl+Z，重做 Ctrl+Shift+Z）、Ctrl+] 字符跳转、Shift+Enter/Ctrl+J 换行（统一反斜杠续行语义）；粘贴按当前焦点路由并规范化 CRLF/CR；焦点模型隐藏覆盖层下的主输入光标，并在 picker 过滤行/question Other/secret/subagent prompt 显示自身光标；question/approval 支持 PageUp/PageDown 与滚轮滚动、长 detail/命令可达且 approval 固定选项可见；帮助层模态化（Esc/?/q 关闭，Ctrl+C 穿透）；鼠标滚轮按坐标命中覆盖层或时间线，点击输入放置光标、点击 picker/question/approval 行合成 Enter 走同一键路由；时间线上滚暂停跟随时活动行显示提示。可观察差异相对 dsh：这些键位/鼠标/滚动属于 fr 对 pi 参照的 TUI 交互补齐，不改变会话日志、协议 wire 或服务语义（PRD 19.2 条 90）。
 
 ## Boundaries
 
@@ -1310,6 +1312,498 @@ Scenario: /terminal overlay 独占按键与 Esc detach
   假设 TerminalView 打开
   当 输入字符后按 Esc
   那么 字符作为 write deposit 发送，Esc 关闭 overlay 且不泄漏到编辑器
+
+Scenario: 输入布局与光标共享折行规则
+  Test: rows_and_caret_share_one_wrapping_rule
+  假设 输入超过一行且宽度预留光标列
+  当 按显示宽度折行并定位 caret
+  那么 视觉行与 caret 坐标一致且不越出末列
+
+Scenario: 硬换行与空行占行
+  Test: hard_newlines_and_empty_lines_occupy_rows
+  假设 输入包含硬换行与空行
+  当 计算视觉行布局
+  那么 每个逻辑行至少占一视觉行，caret 落在正确行/列
+
+Scenario: 宽字符与组合字符按显示宽度折行
+  Test: wide_and_combining_characters_wrap_by_display_width
+  假设 输入含 CJK 宽字符与组合字符
+  当 按显示宽度折行
+  那么 宽字符与组合簇按显示列数折断，不拆分组合簇
+
+Scenario: 视觉行目标列映射到字素边界
+  Test: caret_for_row_lands_on_grapheme_boundaries
+  假设 目标视觉行含宽字符或组合字符
+  当 按目标显示列求 caret 字节偏移
+  那么 caret 落在不超过目标列的最近字素边界
+
+Scenario: 退化宽度不越界
+  Test: degenerate_widths_stay_in_bounds
+  假设 终端宽度为 0 或小于单个字符宽度
+  当 布局与折行输入
+  那么 仍产生合法行且 caret 列不越界
+
+Scenario: 输入渲染行与光标位置一致
+  Test: input_rows_and_caret_agree_with_the_rendered_buffer
+  假设 输入包含折行
+  当 绘制测试终端并读取光标位置
+  那么 光标所在行与渲染出的视觉行内容一致
+
+Scenario: 输入窗口跟随光标越过最大行数
+  Test: the_input_window_follows_the_caret_past_max_rows
+  假设 输入超过 MAX_INPUT_ROWS 且 caret 在末尾
+  当 绘制输入区
+  那么 可见窗口滚动到 caret 所在行；caret 回到首行时窗口回顶
+
+Scenario: 覆盖层抑制主输入光标并聚焦自身输入
+  Test: overlays_suppress_the_editor_caret_and_focus_their_own_input
+  假设 打开只读覆盖层、secret prompt 或 picker
+  当 绘制并查询焦点与光标位置
+  那么 底层编辑器光标隐藏，覆盖层自己的输入获得光标位置
+
+Scenario: question Other 编辑显示光标
+  Test: question_other_editing_draws_its_caret
+  假设 question 对话框处于 Other 编辑态
+  当 绘制对话框
+  那么 光标定位在 Other 文本末尾而不是底层输入
+
+Scenario: 信息面板滚动可达折行尾部
+  Test: info_panel_scroll_reaches_the_wrapped_tail
+  假设 信息面板含超宽长行
+  当 滚动到最大偏移并绘制
+  那么 折行后的末尾内容可见
+
+Scenario: 粘贴路由到焦点输入并规范化换行
+  Test: paste_routes_to_the_focused_input_and_normalizes_newlines
+  假设 subagent prompt、secret prompt 或 question Other 获得焦点
+  当 粘贴含 CRLF/CR 的文本
+  那么 文本写入焦点输入且换行规范化为 LF；只读覆盖层不污染底层编辑器
+
+Scenario: Shift+Enter 插入换行
+  Test: shift_enter_inserts_a_newline_instead_of_submitting
+  假设 主输入框有文本
+  当 按 Shift+Enter
+  那么 插入换行而不是提交
+
+Scenario: 视觉行上下移动保持粘性列
+  Test: vertical_moves_track_visual_rows_with_a_sticky_column
+  假设 折行输入跨越多个视觉行
+  当 按 Down/Up 穿越短行
+  那么 caret 按粘性显示列移动，越过短行截断后下一行恢复原列
+
+Scenario: 上下方向仅视觉边界切历史
+  Test: up_and_down_only_switch_history_at_the_visual_edges
+  假设 输入有多视觉行且有历史
+  当 在中间视觉行按上下，再在首行向上
+  那么 中间行只移动 caret，首行才切换历史
+
+Scenario: Home End 使用视觉行
+  Test: home_and_end_use_the_visual_row
+  假设 输入在宽度处自动折行
+  当 按 Home/End 与 Ctrl+A/E
+  那么 caret 定位到当前视觉行首尾；Ctrl+Home/End 定位文档首尾
+
+Scenario: 左右与删除按字素边界
+  Test: left_right_and_delete_use_grapheme_boundaries
+  假设 输入含组合音标与国旗 emoji
+  当 移动 caret 与 Backspace/Delete
+  那么 以字素簇为单位移动和删除，不拆散簇
+
+Scenario: 词移动 kill yank 与 yank-pop
+  Test: word_moves_kills_yank_and_yank_pop
+  假设 输入含多个词
+  当 按词移动、Ctrl+W kill、Ctrl+Y yank、Alt+Y yank-pop
+  那么 词边界正确，kill ring 累计并按轮换顺序替换 yank 文本
+
+Scenario: 撤销按词合并与重做
+  Test: undo_coalesces_words_and_redo_restores_them
+  假设 连续输入词、空白与删除
+  当 按 Ctrl+- 撤销、Ctrl+Shift+Z 重做
+  那么 连续词字符合并为一个撤销单元，删除可撤销，重做恢复
+
+Scenario: Ctrl+] 字符跳转
+  Test: ctrl_plus_bracket_jumps_to_the_typed_character
+  假设 主输入框有重复字符
+  当 按 Ctrl+] 后再按目标字符
+  那么 caret 跳到下一个匹配字符，支持 Ctrl+Alt+] 向后跳
+
+Scenario: secret prompt 光标编辑与提交清理
+  Test: secret_prompt_edits_at_its_caret_and_clears_on_submit
+  假设 secret prompt 有值
+  当 在 caret 处插入、删除、移到首尾后提交
+  那么 编辑按 caret 生效，提交后清空 prompt 与 caret 状态
+
+Scenario: subagent prompt 光标编辑与多行输入
+  Test: subagent_prompt_edits_at_its_caret_with_multiline_input
+  假设 subagent message 编辑器有值
+  当 按 Home/End/Shift+Enter/Delete 后按 Enter
+  那么 多行编辑按 caret 生效，Enter 发送当前文本
+
+Scenario: approval PageUp/PageDown 滚动命令预览
+  Test: approval_page_keys_scroll_the_command_preview
+  假设 审批卡命令超过可见高度
+  当 按 PageUp 再按 PageDown
+  那么 滚动偏移增减且不会下溢到负值
+
+Scenario: 滚轮按指针命中覆盖层
+  Test: mouse_wheel_scrolls_the_overlay_under_the_pointer
+  假设 info panel 或 picker 打开
+  当 在覆盖层内或外滚动滚轮
+  那么 指针在覆盖层内滚动其内容/选中项，在外不误动 picker 或隐藏时间线
+
+Scenario: 点击 picker 行经键路由确认
+  Test: clicking_a_picker_row_confirms_through_the_key_router
+  假设 picker 列出多行
+  当 点击第二行
+  那么 选中行更新并经合成 Enter 返回 PickerConfirm 且关闭选择器
+
+Scenario: 点击 question 选项激活
+  Test: clicking_a_question_option_activates_it
+  假设 question 对话框含选项
+  当 点击第二个选项
+  那么 选项被选中并提交答案批
+
+Scenario: 点击 approval 选项作答
+  Test: clicking_an_approval_option_answers_it
+  假设 审批卡含三个选项
+  当 点击 No 行
+  那么 选中 No 并返回 Rejected 审批动作
+
+Scenario: 点击输入放置光标
+  Test: clicking_the_input_places_the_caret
+  假设 主输入框含文本
+  当 点击输入区某列
+  那么 caret 移动到该显示位置的最近字素边界
+
+Scenario: question 滚动到长 detail 且翻页键移动
+  Test: question_scroll_reaches_long_detail_and_page_keys_move_it
+  假设 question detail 超过一屏
+  当 连续按 PageDown
+  那么 滚动偏移增加并最终显示 detail 末尾
+
+Scenario: 短终端 approval 保留选项可见
+  Test: short_approval_keeps_its_options_visible
+  假设 终端高度 12 行且审批命令很长
+  当 绘制审批卡
+  那么 选项行仍可见且不被命令内容挤出
+
+Scenario: 帮助覆盖层模态吞编辑键
+  Test: help_overlay_swallows_editing_keys_until_closed
+  假设 帮助覆盖层打开
+  当 按普通字符键再按 Esc
+  那么 普通字符不进入输入框，Esc 关闭帮助
+
+Scenario: approval 滚动到命令头并标注尾部
+  Test: approval_scroll_reaches_the_command_head_and_labels_the_tail
+  假设 审批命令超长且已显示尾部
+  当 按多次 PageUp 后重绘
+  那么 命令头可见并显示省略标注，选项保持可见
+
+Scenario: 上滚活动行显示跟随提示
+  Test: scrolled_up_activity_row_shows_the_follow_hint
+  假设 时间线内容超过视口，用户向上滚动暂停跟随
+  当 绘制活动行
+  那么 活动行显示 scrolled up 与回到底部提示
+
+
+Scenario: CJK 安全截断与窄 header/footer
+  Test: cjk_safe_truncation_and_narrow_header_footer_stay_in_bounds
+  假设 终端较窄且标题/model 含 CJK 长文本
+  当 绘制 header/footer 并计算各行显示宽度
+  那么 截断按显示列宽产生省略号，header/footer 行不越界，ctx≥90% 使用 error 色
+Scenario: 窄停靠面板与子代理卡片按显示宽度裁剪
+  Test: narrow_docked_panels_and_delegation_card_clip_by_display_width
+  假设 任务面板或子代理卡片含 CJK 长文本
+  当 在窄终端绘制
+  那么 行内容按内框显示宽度截断且不溢出
+
+Scenario: 同步输出包围帧更新
+  Test: frame_update_is_bracketed_by_the_sync_markers
+  假设 终端支持 CSI 2026 同步输出
+  当 绘制一帧
+  那么 帧操作被 ?2026h/?2026l 包围且出错也写出结束标记
+
+Scenario: 大段粘贴折叠为原子标记并在提交展开
+  Test: large_paste_folds_into_an_atomic_marker_and_expands_on_submit
+  假设 粘贴超过 10 行或 1000 字符
+  当 在主输入框粘贴并提交
+  那么 输入框只显示原子标记且在提交时展开为原文；短粘贴保持内联
+
+Scenario: 粘贴标记原子移动删除与撤销恢复
+  Test: paste_marker_moves_and_deletes_as_one_atom
+  假设 主输入框含粘贴标记
+  当 左右移动并删除该标记后撤销
+  那么 光标整段跳过标记，删除整段移除，撤销恢复标记与粘贴注册表
+
+Scenario: 粘贴标记按完整单元折行与点击吸附
+  Test: paste_markers_stay_atomic_when_they_fit_and_snap_clicks
+  假设 输入含可容纳的粘贴标记
+  当 布局折行并点击标记内部
+  那么 标记在可容纳时保持单行，点击吸附到标记起点；窄行可视觉拆分
+
+Scenario: picker 过滤行按光标编辑并接受粘贴
+  Test: picker_filter_edits_at_the_caret_and_accepts_paste
+  假设 picker 过滤行已有文本
+  当 移动光标、插入、删除并粘贴
+  那么 过滤文本按光标编辑并即时重过滤，底层编辑器不变
+
+Scenario: 窄 picker 过滤光标保持可见
+  Test: picker_filter_caret_stays_visible_in_a_narrow_overlay
+  假设 picker 过滤文本长于弹窗可用宽度
+  当 在窄终端绘制覆盖层
+  那么 过滤窗口横向滚动使光标与尾部文本保持可见
+
+Scenario: 历史导航恢复草稿光标与粘贴状态
+  Test: history_navigation_restores_draft_caret_and_paste_state
+  假设 草稿含粘贴标记且光标在中间
+  当 上翻历史再下翻回草稿
+  那么 草稿文本、光标与粘贴注册表恢复；历史切换可撤销
+
+Scenario: 预览覆盖层显示滚动范围与百分比
+  Test: preview_overlays_show_scroll_range_and_percent
+  假设 只读预览内容超过一屏
+  当 在顶部与底部绘制覆盖层
+  那么 页脚显示当前行范围、总数与 0%/100% 位置提示
+
+Scenario: 终端覆盖层转发粘贴与按键且 Shift 滚动
+  Test: terminal_overlay_forwards_paste_and_keys_while_shift_scrolls
+  假设 可写终端 attach 覆盖层打开
+  当 粘贴文本、按方向键/PageUp、Shift+Up 或 Ctrl 组合键
+  那么 普通按键与粘贴发往 PTY，Shift+滚动键调整本地历史视图且不污染编辑器
+
+Scenario: 终端输出默认跟随底部且回滚查看历史
+  Test: terminal_output_follows_the_bottom_and_scroll_back_shows_history
+  假设 终端输出超过一屏
+  当 以默认偏移绘制再设置回滚偏移绘制
+  那么 默认显示最新输出，回滚后显示更早历史行
+
+Scenario: 普通路径 token 识别与排除 slash 命令
+  Test: path_tokens_cover_dot_tilde_and_plain_slash_paths
+  假设 主输入框含 ./、../、~/ 或命令后的路径参数
+  当 在光标处提取补全 token
+  那么 返回路径 token 及替换范围；首 token 的 slash 命令与普通词不触发
+
+Scenario: 普通路径补全列出点相对目录
+  Test: path_completion_lists_dot_relative_directories
+  假设 工作区含 ./src/ 与文件
+  当 对 ./ 与 ./src/ 构建补全候选
+  那么 返回保留前缀的目录行（尾斜杠）与文件行
+
+Scenario: 补全菜单翻页与普通路径应用
+  Test: completion_pages_navigate_and_path_tokens_apply
+  假设 补全菜单超过一页或输入为普通路径 token
+  当 按 PageDown/PageUp 或 Tab 应用候选
+  那么 选中项按八行翻页；目录保留尾斜杠，文件追加空格
+
+Scenario: 补全覆盖层显示加载/空结果并截断长行
+  Test: completion_overlay_shows_status_and_truncates_long_rows
+  假设 补全查询等待结果、返回空结果或返回超宽候选
+  当 绘制补全覆盖层
+  那么 显示 searching/No matches. 状态，长候选按宽度截断带省略号且不溢出
+
+Scenario: 行中反斜杠续行
+  Test: backslash_enter_continues_at_the_caret_in_the_middle_of_a_line
+  假设 光标前一个字符是反斜杠且光标位于行中
+  当 按 Enter
+  那么 消耗反斜杠并在光标处插入换行
+
+Scenario: 空输入占位符与 token 高亮
+  Test: empty_input_shows_a_placeholder_and_highlights_tokens
+  假设 输入为空或包含 / 命令与 @ mention
+  当 绘制输入区
+  那么 空输入显示占位提示，命令与 mention 使用区分样式
+
+Scenario: footer 右对齐模型并显示 context 总量
+  Test: footer_right_aligns_model_and_shows_context_totals
+  假设 footer 宽度充足且有模型/context 信息
+  当 生成页脚行
+  那么 模型·provider 右对齐在末行，ctx 段显示百分比与 used/window 总量
+
+Scenario: 活动行显示运行中工具与耗时
+  Test: activity_row_names_the_running_tool_and_elapsed_time
+  假设 有运行中的工具卡
+  当 绘制活动行
+  那么 显示 running 以及当前工具名与耗时
+
+Scenario: 工具卡提取参数摘要并显示展开提示
+  Test: tool_cards_summarize_arguments_and_show_expand_hints
+  假设 tool 卡参数是 JSON 且结果有多行
+  当 tool 卡收起或展开绘制
+  那么 头部显示按工具提取的摘要而非原始 JSON，收起时提示行数与 ctrl+o expand
+
+Scenario: edit diff 显示文件头、行号与词级高亮
+  Test: edit_diff_shows_file_header_line_numbers_and_word_highlight
+  假设 edit 卡有 path 与 old/new 文本
+  当 渲染 diff 行
+  那么 显示 file 头与新旧行号，改动词使用反色高亮
+
+Scenario: 用户消息折行缩进与背景行
+  Test: user_message_wraps_with_indented_background_rows
+  假设 用户消息超过显示宽度
+  当 绘制用户消息
+  那么 续行以两空格缩进且每行不超过宽度
+
+Scenario: 双击退出等待态显示提示
+  Test: armed_exit_shows_a_second_ctrl_c_hint
+  假设 空闲时已按一次 Ctrl+C 进入退出等待
+  当 绘制活动行
+  那么 显示 press Ctrl+C again to exit 提示
+
+Scenario: 空闲 Ctrl+C/Esc 清草稿与空输入 Ctrl+D 退出
+  Test: idle_ctrl_c_and_esc_clear_a_draft_and_ctrl_d_exits_when_empty
+  假设 空闲且输入框有草稿或为空
+  当 按 Ctrl+C、Esc 或空输入 Ctrl+D
+  那么 非空草稿先被清空且不退出，空输入 Ctrl+C 进入双击退出窗口，空输入 Ctrl+D 直接退出
+
+Scenario: secret prompt Ctrl+R 显隐与提交重置
+  Test: secret_prompt_reveal_toggles_and_resets_on_submit
+  假设 凭证输入覆盖层打开
+  当 按 Ctrl+R 切换并提交
+  那么 显隐状态切换，提交后重置为隐藏
+
+Scenario: reasoning 隐藏提示与 secret 提示渲染
+  Test: reasoning_hidden_hint_and_secret_prompt_reveal
+  假设 reasoning 被隐藏或 secret prompt 打开
+  当 绘制界面并切换 reveal
+  那么 reasoning 内容不显示但活动行提示隐藏状态；secret 默认掩码、reveal 时显示原文与字符数
+
+Scenario: transcript 搜索大小写不敏感且有界
+  Test: search_matches_blocks_case_insensitively_and_caps_results
+  假设 时间线多个块包含同一词
+  当 用不同大小写查询或匹配超过上限
+  那么 返回所有匹配块的行内偏移，结果数封顶并标记 truncated
+
+Scenario: 搜索覆盖层编辑查询并选择匹配
+  Test: search_overlay_edits_query_and_selects_matches
+  假设 按 Ctrl+Shift+F 打开搜索
+  当 输入查询、Down、Backspace、粘贴并 Enter
+  那么 匹配数/选中项实时更新，查询可编辑粘贴，Enter 跳转并关闭
+
+Scenario: 搜索覆盖层渲染匹配并跳转时间线
+  Test: search_overlay_renders_matches_and_reveals_timeline
+  假设 长 transcript 中某块含查询词
+  当 绘制搜索覆盖层并按 Enter
+  那么 面板显示 Search/匹配计数/高亮片段，跳转后时间线滚动到匹配块
+
+Scenario: 预览覆盖层居中卡片与滚动条
+  Test: preview_overlays_are_centered_cards_with_scrollbars
+  假设 只读预览内容超过一屏
+  当 在终端绘制预览覆盖层
+  那么 覆盖层为居中浮动卡片（header 仍可见），右侧绘制滚动条轨道与滑块
+
+Scenario: 主题解析与亮色调色板可读性
+  Test: themes_parse_and_light_palette_is_readable
+  假设 配置主题为 dark/light/auto
+  当 解析 Theme 并构造调色板
+  那么 light 使用浅背景深色语义色且次要文本亮度足够低
+
+Scenario: theme 配置解析默认与非法值
+  Test: theme_config_resolves_defaults_and_rejects_unknown_spellings
+  假设 激活配置缺失或携带 theme
+  当 解析 theme 配置键
+  那么 缺省 auto，light/dark/auto 正确解析，未知拼写回退 auto
+
+Scenario: setup 从 entryConfig 读取 theme
+  Test: setup_reads_theme_from_entry_config_section
+  假设 激活 facts 的 entryConfig 声明 theme=light
+  当 setup 装配 TUI 插件
+  那么 ShellState 的 theme 初始化为 Light
+
+Scenario: 外部编辑器与复制最新 assistant 动作
+  Test: external_editor_and_copy_assistant_actions
+  假设 主编辑器有草稿且时间线有 assistant 消息
+  当 按 Ctrl+G 或 Ctrl+X
+  那么 Ctrl+G 返回展开草稿的外部编辑动作；Ctrl+X 返回最后一条 assistant 文本复制动作，无消息时无动作
+
+Scenario: 剪贴板 OSC 52 base64 编码
+  Test: base64_clipboard_encoding_matches_rfc4648
+  假设 需要编码剪贴板文本
+  当 使用 base64 编码器
+  那么 输出符合 RFC4648 标准编码
+
+Scenario: 任务面板显示计数与溢出摘要
+  Test: task_panel_shows_count_and_overflow_row
+  假设 待办任务超过六条
+  当 绘制停靠任务面板
+  那么 标题显示 tasks (N)，显示前五条并追加 … +N more tasks 摘要，不溢出
+
+Scenario: 终端鼠标转发 SGR 与补全菜单点击选择
+  Test: terminal_mouse_forwards_sgr_and_completion_rows_click_select
+  假设 terminal attach 可写或补全菜单打开
+  当 点击终端或点击/悬停补全行
+  那么 终端点击编码为 SGR 1006 鼠标报告发往 PTY；补全行点击选中并经合成 Tab 应用，悬停仅更新选中项
+
+Scenario: Markdown 代码块高亮与链接 URL 展示
+  Test: markdown_highlights_code_and_shows_link_urls
+  假设 Markdown 含 fenced rust 代码块和链接
+  当 渲染文档
+  那么 关键词/字符串/注释分 span 着色，链接文本后显示 URL
+
+Scenario: 主屏与退出转录配置解析
+  Test: screen_and_exit_transcript_config_resolve_with_defaults
+  假设 TUI 配置缺失或显式设置 alternate-screen/exit-transcript
+  当 解析配置
+  那么 alternate-screen 默认 true、exit-transcript 默认 false，布尔值按配置生效
+
+Scenario: 纯文本退出转录包含对话块
+  Test: plain_transcript_contains_conversation_blocks
+  假设 时间线有用户与 assistant 块
+  当 生成退出转录
+  那么 输出包含 › 用户消息与 assistant 正文
+
+Scenario: Alt 上下跳转用户提示
+  Test: alt_up_down_jump_between_user_prompts
+  假设 长 transcript 有多个用户 prompt 且视口在底部
+  当 按 Alt+Up / Alt+Down
+  那么 视口跳到上一个/下一个用户 prompt 块
+
+Scenario: footer 显示 git 分支与附件占位卡片
+  Test: footer_shows_git_branch_and_attachment_placeholders_become_cards
+  假设 model 有 git_branch 与用户消息含 [image: ...] 占位
+  当 绘制界面
+  那么 footer 显示 `项目 (分支)`，占位行显示为 `▣ [image: ...]` 卡片样式
+
+Scenario: 终端 ANSI 光标定位与擦除渲染真屏幕
+  Test: ansi_cursor_positioning_and_erase_render_a_true_screen
+  假设 终端输出含 CSI 光标定位/擦除序列
+  当 折叠 attach 输出并取行
+  那么 按光标坐标写入并擦除屏幕单元，而不是把转义序列写入原始文本行
+
+Scenario: Ctrl+V 请求剪贴板图片粘贴
+  Test: ctrl_v_requests_clipboard_image_paste
+  假设 主编辑器空闲
+  当 按 Ctrl+V
+  那么 返回 PasteClipboardImage 动作
+
+Scenario: 剪贴板临时图片插入绝对路径 mention
+  Test: clipboard_temp_image_inserts_an_absolute_mention
+  假设 剪贴板图片写入临时文件
+  当 作为 @路径 mention 插入输入
+  那么 输入包含绝对路径 mention 且路径可被 mention 解析
+
+Scenario: 键位配置解析与冲突保留首个
+  Test: keymap_parses_chords_and_keeps_first_on_conflict
+  假设 配置 keybindings 映射动作到键串
+  当 解析 chord 与配置
+  那么 支持 ctrl/shift/alt 组合与键名，未知动作/非法 chord 忽略，重复 chord 保留首个动作
+
+Scenario: 配置键位触发搜索与外部编辑器
+  Test: configured_keybinding_triggers_search_and_external_editor
+  假设 Model 配置了 search/external-editor 键位
+  当 按配置的 Ctrl+S / Ctrl+E
+  那么 分别打开搜索覆层与返回外部编辑动作
+
+Scenario: 终端 resize 命令随尺寸变化递增序列
+  Test: resize_command_changes_dimensions_and_advances_sequence
+  假设 终端 attach 视图记录上次 cols/rows
+  当 调用 resize_command 为新尺寸
+  那么 尺寸不变返回 None；变化时返回 type=resize/sequence/cols/rows 并推进输入序列
+
+Scenario: Ctrl+O 切换逐块 reasoning 可见性
+  Test: ctrl_o_toggles_per_block_reasoning_visibility
+  假设 reasoning 块全局隐藏
+  当 按 Ctrl+O
+  那么 当前块显示 reasoning 正文；再按一次恢复隐藏
 
 ## Questions
 

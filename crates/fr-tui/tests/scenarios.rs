@@ -848,6 +848,12 @@ fn ctrl_c_interrupts_while_running_and_double_tap_exits_idle() {
     assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::Interrupt);
     assert_eq!(model.input, "draft", "the draft survives the interrupt");
     model.running = false;
+    assert_eq!(
+        handle_key(&mut model, ctrl('c'), 0),
+        KeyAction::None,
+        "idle Ctrl+C clears the draft before arming exit"
+    );
+    assert_eq!(model.input, "");
     assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::ArmExit);
     model.exit_armed = true;
     assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::Exit(0));
@@ -2249,10 +2255,10 @@ fn esc_cancels_the_picker_and_keeps_the_draft() {
     assert_eq!(model.input, "draft");
 }
 
-/// A paste while a picker owns the keyboard never leaks into the editor
-/// behind it.
+/// A paste while a picker owns the keyboard filters the picker and never
+/// leaks into the editor behind it.
 #[test]
-fn a_paste_while_the_picker_is_open_is_swallowed() {
+fn a_paste_while_the_picker_is_open_routes_to_its_filter() {
     let mut model = Model::new("s1", "/work");
     model.open_picker(Picker::new(
         PickerKind::Resume,
@@ -2261,10 +2267,9 @@ fn a_paste_while_the_picker_is_open_is_swallowed() {
     ));
     handle_paste(&mut model, "pasted text", 0);
     assert_eq!(model.input, "");
-    assert_eq!(
-        model.picker.as_ref().map(|picker| picker.rows.len()),
-        Some(1)
-    );
+    let picker = model.picker.as_ref().expect("picker");
+    assert_eq!(picker.filter, "pasted text");
+    assert_eq!(picker.rows.len(), 0);
 }
 
 /// The picker renders its title, rows, filter line, and key hint; a

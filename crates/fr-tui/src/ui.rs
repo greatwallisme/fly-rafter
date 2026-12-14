@@ -14,9 +14,10 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use crate::env::ColorMode;
+use crate::input_layout;
 use crate::model::{
-    ApprovalDialog, Block as TimelineBlock, InfoPanel, Level, Model, QuestionDialog, SecretPrompt,
-    ToolStatus,
+    ApprovalDialog, Block as TimelineBlock, CellRect, FrameGeometry, InfoPanel, Level, Model,
+    QuestionDialog, QuestionHit, QuestionHitRow, SecretPrompt, ToolStatus,
 };
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
 use crate::render::markdown::{MdColors, render_markdown_with, top_level_block_ranges};
@@ -31,8 +32,8 @@ pub const MAX_INPUT_ROWS: u16 = 5;
 /// schedule/queue pointers, PRD 19.2 item 52).
 pub const HELP_ROWS: [&str; 11] = [
     "↑/↓  history / picker · PageUp/PageDown  page · wheel  scroll",
-    "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
-    "Ctrl+C  interrupt · double to exit · Esc  interrupt / close / cancel",
+    "Enter send · Shift/Alt/Ctrl+Enter · Ctrl+J newline · Ctrl+- undo · Ctrl+Shift+F search",
+    "Ctrl+C interrupt/clear · Esc close/clear · Ctrl+D exit · Ctrl+W/K/U/Y kill/yank",
     "Shift+Tab  permission · Ctrl+O/T/R card/task/subagent · panel enter/i/p",
     "/model · /status · /resume · /rename <title>  (bare = picker)",
     "/schedule · /jobs · /queue · /attach · /pin · /archive",
@@ -43,12 +44,237 @@ pub const HELP_ROWS: [&str; 11] = [
     "?  close this help",
 ];
 
+/// Bold accent style for a selected row.
+fn selected_style(selected: bool, palette: &Palette, mode: ColorMode) -> Style {
+    if selected {
+        fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+    } else {
+        fg(palette.dim, mode)
+    }
+}
+
 /// One styled text fragment.
 fn fg(palette_color: ratatui::style::Color, mode: ColorMode) -> Style {
     if mode == ColorMode::None {
         Style::default()
     } else {
         Style::new().fg(palette_color)
+    }
+}
+
+/// Display cells of one text fragment.
+fn display_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+/// Truncates `text` to at most `width` cells, reserving one cell for `…`.
+fn truncate_to_width(text: &str, width: usize) -> String {
+    if display_width(text) <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let limit = width.saturating_sub(1);
+    let mut out = String::new();
+    let mut used = 0_usize;
+    for ch in text.chars() {
+        let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cells > limit {
+            break;
+        }
+        out.push(ch);
+        used += cells;
+    }
+    out.push('…');
+    out
+}
+
+/// One input visual row's styled spans: a leading `/command` and `@mention`
+/// tokens get distinct visual weight while ordinary text stays in the accent
+/// colour.
+fn input_row_spans(
+    text: &str,
+    first_row: bool,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Span<'static>> {
+    let base = fg(palette.accent, mode);
+    let mut ranges: Vec<(usize, usize, Style)> = Vec::new();
+    if first_row && text.starts_with('/') {
+        let end = text
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(text.len(), |(index, _)| index);
+        if end > 0 {
+            ranges.push((
+                0,
+                end,
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+    for mention in crate::complete::mentions_in(text) {
+        ranges.push((
+            mention.start,
+            mention.end,
+            fg(palette.ok, mode).add_modifier(Modifier::BOLD),
+        ));
+    }
+    ranges.sort_by_key(|&(start, _, _)| start);
+    let mut spans = Vec::new();
+    let mut cursor = 0_usize;
+    for (start, end, style) in ranges {
+        if start < cursor || end <= start || end > text.len() {
+            continue;
+        }
+        if start > cursor {
+            spans.push(Span::styled(text[cursor..start].to_owned(), base));
+        }
+        spans.push(Span::styled(text[start..end].to_owned(), style));
+        cursor = end;
+    }
+    if cursor < text.len() {
+        spans.push(Span::styled(text[cursor..].to_owned(), base));
+    }
+    if spans.is_empty() {
+        spans.push(Span::styled(String::new(), base));
+    }
+    spans
+}
+
+/// Converts a ratatui rectangle into the model's plain cell rectangle.
+const fn cell(rect: Rect) -> CellRect {
+    CellRect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// The rectangle inside a one-cell border.
+const fn bordered_inner(rect: Rect) -> Rect {
+    Rect {
+        x: rect.x.saturating_add(1),
+        y: rect.y.saturating_add(1),
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
+    }
+}
+
+/// Centers a clipped rectangle inside the frame.
+fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// The picker overlay's outer rectangle.
+fn picker_overlay_rect(area: Rect) -> Rect {
+    if area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let width = area.width.saturating_sub(4).clamp(1, 100).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(1, 24).min(area.height);
+    centered_rect(area, width, height)
+}
+
+/// The approval card's outer rectangle.
+fn approval_overlay_rect(area: Rect) -> Rect {
+    if area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let width = area.width.saturating_sub(4).clamp(20, 90).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(8, 20).min(area.height);
+    centered_rect(area, width, height)
+}
+
+/// The credential prompt's outer rectangle.
+fn secret_overlay_rect(area: Rect) -> Rect {
+    if area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let width = area.width.saturating_sub(4).clamp(24, 72).min(area.width);
+    let height = 7.min(area.height);
+    centered_rect(area, width, height)
+}
+
+/// The shared read-only preview overlay rectangle: centered floating card
+/// with a bounded size instead of clearing the whole terminal.
+fn preview_overlay_rect(area: Rect) -> Rect {
+    if area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let width = area.width.saturating_sub(4).clamp(20, 100).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(8, 28).min(area.height);
+    centered_rect(area, width, height)
+}
+
+/// Draws a one-column vertical scrollbar over the right edge of `body`.
+fn render_scrollbar(
+    frame: &mut Frame,
+    body: Rect,
+    scroll: usize,
+    total: usize,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let height = usize::from(body.height);
+    if height == 0 || body.width == 0 || total <= height {
+        return;
+    }
+    let max_scroll = total.saturating_sub(height);
+    let thumb_len =
+        ((height.saturating_mul(height)).saturating_add(total - 1) / total).clamp(1, height);
+    let thumb_start = scroll
+        .min(max_scroll)
+        .saturating_mul(height.saturating_sub(thumb_len))
+        / max_scroll;
+    let column = body.x + body.width.saturating_sub(1);
+    for row in 0..height {
+        let is_thumb = row >= thumb_start && row < thumb_start + thumb_len;
+        let (symbol, color) = if is_thumb {
+            ("█", palette.accent)
+        } else {
+            ("│", palette.dim)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(symbol, fg(color, mode)))),
+            Rect {
+                x: column,
+                y: body.y + u16::try_from(row).unwrap_or(u16::MAX),
+                width: 1,
+                height: 1,
+            },
+        );
+    }
+}
+
+/// Maximum visible content rows of the subagent message composer.
+const MAX_SUBAGENT_PROMPT_ROWS: u16 = 5;
+
+/// The visual row count of the subagent prompt at one frame width.
+fn subagent_prompt_rows(text: &str, width: u16, caret: usize) -> u16 {
+    let inner_width = width.saturating_sub(2).max(1);
+    let rows = input_layout::layout(text, caret, inner_width).rows.len();
+    u16::try_from(rows.max(1))
+        .unwrap_or(u16::MAX)
+        .clamp(1, MAX_SUBAGENT_PROMPT_ROWS)
+}
+
+/// The bottom-anchored subagent message composer's outer rectangle.
+fn subagent_prompt_rect(area: Rect, height: u16) -> Rect {
+    let height = height.min(area.height);
+    Rect {
+        y: area.y + area.height.saturating_sub(height),
+        height,
+        ..area
     }
 }
 
@@ -59,6 +285,7 @@ fn fg(palette_color: ratatui::style::Color, mode: ColorMode) -> Style {
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
+    model.input_width = area.width;
     // No full-frame Clear: ratatui resets the incoming buffer each draw and
     // diffs it against the previous frame, so a band that shrinks already
     // repaints its vacated cells blank. Clearing the whole area first wrote
@@ -77,11 +304,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         0
     };
+    let input_layout = input_layout::layout(&model.input, model.caret, area.width);
     let input_height = if input_allowed {
-        measure_input_rows(&model.input, area.width).clamp(1, MAX_INPUT_ROWS)
+        u16::try_from(input_layout.rows.len())
+            .unwrap_or(u16::MAX)
+            .clamp(1, MAX_INPUT_ROWS)
     } else {
         0
     };
+    let focus = input_focus(model);
     let rule_height = u16::from(input_height > 0);
     let queue_height = u16::from(queue_allowed && !model.queue.is_empty());
     let activity_height = u16::from(activity_allowed);
@@ -157,21 +388,69 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let queue_area = sections[11];
     let help_area = sections[12];
     let footer_area = sections[13];
+    let picker_rect = picker_overlay_rect(area);
+    let approval_rect = approval_overlay_rect(area);
+    let secret_rect = secret_overlay_rect(area);
+    let subagent_prompt_height = model.subagent_prompt.as_ref().map_or(3, |prompt| {
+        let caret = model
+            .subagent_prompt_caret
+            .unwrap_or(prompt.text.len())
+            .min(prompt.text.len());
+        subagent_prompt_rows(&prompt.text, area.width, caret) + 2
+    });
+    let subagent_prompt_box = subagent_prompt_rect(area, subagent_prompt_height);
+    model.frame = FrameGeometry {
+        full: cell(area),
+        input: cell(input_area),
+        timeline: cell(content_area),
+        picker: cell(picker_rect),
+        picker_inner: cell(bordered_inner(picker_rect)),
+        question: cell(area),
+        question_inner: cell(bordered_inner(area)),
+        approval: cell(approval_rect),
+        approval_inner: cell(bordered_inner(approval_rect)),
+        secret: cell(secret_rect),
+        secret_inner: cell(bordered_inner(secret_rect)),
+        subagent_prompt: cell(subagent_prompt_box),
+        subagent_prompt_inner: cell(bordered_inner(subagent_prompt_box)),
+        question_scroll: 0,
+        approval_scroll: 0,
+    };
+    model.question_hits.clear();
+    model.approval_hits.clear();
 
     // Header. The folded session title renders as the dim subtitle segment
     // between the brand and the session id (the dsh HeaderComponent
     // subtitle slot, realized inside the fr one-row header band).
+    let brand = " fly-rafter";
     let mut header_spans = vec![Span::styled(
-        " fly-rafter",
+        brand,
         fg(palette.accent, mode).add_modifier(Modifier::BOLD),
     )];
-    if let Some(title) = &model.title {
-        header_spans.push(Span::styled(format!("  {title}"), fg(palette.dim, mode)));
+    let remaining = usize::from(area.width).saturating_sub(display_width(brand));
+    let id_text = format!("  {}", model.session_id);
+    let (title_shown, id_shown) = match &model.title {
+        Some(title) if remaining > 0 => {
+            let title_text = format!("  {title}");
+            let id_width = display_width(&id_text);
+            if remaining <= id_width {
+                (truncate_to_width(&title_text, remaining), String::new())
+            } else {
+                let title_budget = remaining.saturating_sub(id_width);
+                (
+                    truncate_to_width(&title_text, title_budget),
+                    truncate_to_width(&id_text, id_width),
+                )
+            }
+        }
+        _ => (String::new(), truncate_to_width(&id_text, remaining)),
+    };
+    if !title_shown.is_empty() {
+        header_spans.push(Span::styled(title_shown, fg(palette.dim, mode)));
     }
-    header_spans.push(Span::styled(
-        format!("  {}", model.session_id),
-        fg(palette.dim, mode),
-    ));
+    if !id_shown.is_empty() {
+        header_spans.push(Span::styled(id_shown, fg(palette.dim, mode)));
+    }
     let header = Line::from(header_spans);
     frame.render_widget(
         Paragraph::new(header),
@@ -220,10 +499,47 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             };
             (format!("{dot} compacting…"), fg(palette.accent, mode))
         } else if model.running {
-            ("● running".to_owned(), fg(palette.accent, mode))
+            let dot = if (now_ms / 500).rem_euclid(2) == 0 {
+                "●"
+            } else {
+                "◉"
+            };
+            let detail = model.blocks.iter().rev().find_map(|block| {
+                let TimelineBlock::Tool(card) = block else {
+                    return None;
+                };
+                if card.finished_ms.is_some() || card.started_ms.is_none() {
+                    return None;
+                }
+                let started = card.started_ms.unwrap_or(card.created_ms);
+                let elapsed =
+                    u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
+                Some(format!("{} · {}", card.name, format_elapsed(elapsed)))
+            });
+            let text = detail.map_or_else(
+                || format!("{dot} running"),
+                |detail| format!("{dot} running · {detail}"),
+            );
+            (text, fg(palette.accent, mode))
+        } else if model.exit_armed {
+            (
+                "· idle · press Ctrl+C again to exit".to_owned(),
+                fg(palette.warn, mode),
+            )
         } else {
             ("· idle".to_owned(), fg(palette.dim, mode))
         };
+        let text = if model.follow {
+            text
+        } else {
+            format!("{text} · scrolled up · PageDown to follow")
+        };
+        let text = if model.show_reasoning {
+            text
+        } else {
+            format!("{text} · reasoning hidden (/details reasoning on)")
+        };
+        let text = truncate_to_width(&text, usize::from(activity_area.width));
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(text, style))),
             activity_area,
@@ -246,56 +562,138 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
     }
     if input_height > 0 {
-        let input = Paragraph::new(model.input.clone())
-            .style(fg(palette.accent, mode))
-            .wrap(Wrap { trim: false });
-        frame.render_widget(input, input_area);
-        if model.picker.is_none() {
-            let (row, column) = caret_position(&model.input, model.caret, input_area.width);
-            let row = row.min(input_area.height.saturating_sub(1));
-            let column = column.min(input_area.width.saturating_sub(1));
+        let visible = usize::from(input_height);
+        let caret_row = usize::from(input_layout.caret_row);
+        // Follow the caret: when the caret moves past the visible window,
+        // slide the window so the caret row stays on screen (IN-02).
+        let scroll = if caret_row >= visible {
+            caret_row + 1 - visible
+        } else {
+            0
+        };
+        let lines: Vec<Line> = if model.input.is_empty() && focus == InputFocus::Main {
+            vec![Line::from(Span::styled(
+                truncate_to_width(
+                    "Type a message… (/ commands, @ files)",
+                    usize::from(input_area.width),
+                ),
+                fg(palette.dim, mode).add_modifier(Modifier::ITALIC),
+            ))]
+        } else {
+            input_layout
+                .rows
+                .iter()
+                .enumerate()
+                .skip(scroll)
+                .take(visible)
+                .map(|(index, row)| {
+                    Line::from(input_row_spans(
+                        &model.input[row.start..row.end],
+                        index == 0,
+                        palette,
+                        mode,
+                    ))
+                })
+                .collect()
+        };
+        frame.render_widget(Paragraph::new(lines), input_area);
+        if focus == InputFocus::Main {
+            let row = input_layout
+                .caret_row
+                .saturating_sub(u16::try_from(scroll).unwrap_or(u16::MAX))
+                .min(input_area.height.saturating_sub(1));
+            let column = input_layout
+                .caret_col
+                .min(input_area.width.saturating_sub(1));
             frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
         }
     }
 
-    // Completion menu (the `/` and `@` candidates) as an overlay directly
-    // above the input band: at most eight rows, cleared background so the
-    // timeline rows underneath do not bleed through, and the window follows
-    // the selection (the catalog can be wider than the menu). A stale menu
-    // keeps rendering — replacing its rows is what the debounce is for.
-    if let Some(menu) = &model.completion
-        && !short
-    {
-        let height = menu.items.len().min(8);
-        let (first, end) = menu.viewport(height);
-        let lines: Vec<Line> = menu.items[first..end]
-            .iter()
-            .enumerate()
-            .map(|(offset, item)| {
+    // Completion menu (the `/`, `@` and ordinary path candidates) as an
+    // overlay directly above the input band: at most eight rows, cleared
+    // background, width-truncated rows, and a loading / no-match status row.
+    // A stale menu keeps rendering — replacing its rows is what the debounce
+    // is for — with a searching status so the old rows are not deceptive.
+    let completion_visible = model.completion.is_some()
+        || ((model.completion_loading || model.completion_empty)
+            && model.completion_query.is_some());
+    let mut completion_hits: Vec<(u16, usize)> = Vec::new();
+    if completion_visible && !short && input_area.width > 0 {
+        let width = usize::from(input_area.width);
+        let searching = model.completion_loading || model.completion_stale;
+        let mut lines: Vec<Line> = Vec::new();
+        let mut hit_indices: Vec<usize> = Vec::new();
+        if let Some(menu) = &model.completion {
+            let extra = usize::from(searching);
+            let max_rows = 8usize.saturating_sub(extra).max(1);
+            let height = menu.items.len().min(max_rows);
+            let (first, end) = menu.viewport(height);
+            for (offset, item) in menu.items[first..end].iter().enumerate() {
                 let index = first + offset;
+                hit_indices.push(index);
                 let marker = if index == menu.selected { "> " } else { "  " };
                 let style = if index == menu.selected {
                     fg(palette.accent, mode).add_modifier(Modifier::BOLD)
                 } else {
                     fg(palette.dim, mode)
                 };
-                Line::from(vec![
-                    Span::styled(format!("{marker}{}", item.label), style),
-                    Span::styled(format!("  {}", item.description), fg(palette.dim, mode)),
-                ])
-            })
-            .collect();
-        let overlay_top = input_area
-            .y
-            .saturating_sub(u16::try_from(height).unwrap_or(8));
-        let completion_area = Rect {
-            y: overlay_top,
-            height: u16::try_from(height).unwrap_or(8),
-            ..input_area
-        };
-        frame.render_widget(Clear, completion_area);
-        frame.render_widget(Paragraph::new(lines), completion_area);
+                let label = format!("{marker}{}", item.label);
+                let label_shown = truncate_to_width(&label, width);
+                let label_width = display_width(&label_shown);
+                let truncated = display_width(&label) > width;
+                let desc_room = width.saturating_sub(label_width.saturating_add(2));
+                let mut spans = vec![Span::styled(label_shown, style)];
+                if !truncated && !item.description.is_empty() && desc_room > 0 {
+                    spans.push(Span::styled(
+                        format!("  {}", truncate_to_width(&item.description, desc_room)),
+                        fg(palette.dim, mode),
+                    ));
+                }
+                lines.push(Line::from(spans));
+            }
+            if searching {
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width("  … searching", width),
+                    fg(palette.dim, mode),
+                )));
+            }
+        } else if model.completion_loading {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width("  searching…", width),
+                fg(palette.dim, mode),
+            )));
+        } else {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width("  No matches.", width),
+                fg(palette.dim, mode),
+            )));
+        }
+        let available = input_area.y.saturating_sub(2);
+        let height = u16::try_from(lines.len())
+            .unwrap_or(u16::MAX)
+            .min(available);
+        if height > 0 {
+            lines.truncate(usize::from(height));
+            let completion_area = Rect {
+                y: input_area.y.saturating_sub(height),
+                height,
+                ..input_area
+            };
+            for (row, index) in hit_indices
+                .into_iter()
+                .take(usize::from(height))
+                .enumerate()
+            {
+                completion_hits.push((
+                    completion_area.y + u16::try_from(row).unwrap_or(u16::MAX),
+                    index,
+                ));
+            }
+            frame.render_widget(Clear, completion_area);
+            frame.render_widget(Paragraph::new(lines), completion_area);
+        }
     }
+    model.completion_hits = completion_hits;
 
     // The fixed subagent card (above the input, while delegations run).
     if delegation_height > 0 {
@@ -310,6 +708,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             model.queue.len(),
             latest.replace('\n', " | ")
         );
+        let text = truncate_to_width(&text, usize::from(queue_area.width));
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(text, fg(palette.dim, mode)))),
             queue_area,
@@ -320,7 +719,12 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     if help_height > 0 {
         let lines: Vec<Line> = HELP_ROWS
             .iter()
-            .map(|row| Line::from(Span::styled(*row, fg(palette.dim, mode))))
+            .map(|row| {
+                Line::from(Span::styled(
+                    truncate_to_width(row, usize::from(help_area.width)),
+                    fg(palette.dim, mode),
+                ))
+            })
             .collect();
         frame.render_widget(Paragraph::new(lines), help_area);
     }
@@ -335,18 +739,56 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         draw_info_panel(frame, area, panel, palette, mode);
     }
     if let Some(picker) = &model.picker {
-        draw_picker(frame, area, picker, palette, mode);
+        draw_picker(
+            frame,
+            area,
+            picker,
+            palette,
+            mode,
+            focus == InputFocus::Picker,
+        );
     }
     if let Some(question) = &model.question {
-        draw_question(frame, area, question, palette, mode);
+        let rendered = draw_question(
+            frame,
+            area,
+            question,
+            palette,
+            mode,
+            focus == InputFocus::QuestionOther,
+            model.question_scroll,
+        );
+        model.frame.question_scroll = rendered.scroll;
+        model.question_hits = rendered.hits;
     } else if let Some(approval) = &model.approval {
-        draw_approval(frame, area, approval, palette, mode);
+        let rendered = draw_approval(frame, area, approval, palette, mode, model.approval_scroll);
+        model.frame.approval_scroll = rendered.scroll;
+        model.approval_hits = rendered.hits;
     }
     if let Some(prompt) = &model.secret_prompt {
-        draw_secret_prompt(frame, area, prompt, palette, mode);
+        let caret = model.secret_caret.unwrap_or(prompt.value.len());
+        draw_secret_prompt(
+            frame,
+            area,
+            prompt,
+            palette,
+            mode,
+            focus == InputFocus::Secret,
+            caret,
+            model.secret_reveal,
+        );
     }
     if let Some(prompt) = &model.subagent_prompt {
-        draw_subagent_prompt(frame, area, prompt, palette, mode);
+        let caret = model.subagent_prompt_caret.unwrap_or(prompt.text.len());
+        draw_subagent_prompt(
+            frame,
+            area,
+            prompt,
+            palette,
+            mode,
+            focus == InputFocus::SubagentPrompt,
+            caret,
+        );
     }
     if let Some(preview) = &model.subagent_preview {
         draw_subagent_preview(frame, area, preview, palette, mode);
@@ -363,46 +805,86 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     if let Some(view) = &model.terminal {
         draw_terminal(frame, area, view, palette, mode);
     }
+    if model.search.is_some() {
+        crate::search::refresh(model);
+        let focused = focus == InputFocus::Search;
+        if let Some(state) = model.search.as_ref() {
+            draw_search_panel(frame, area, state, palette, mode, focused);
+        }
+    }
+}
+
+/// Which text input owns the keyboard focus this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputFocus {
+    /// The main composer editor.
+    Main,
+    /// The picker's filter line.
+    Picker,
+    /// The question dialog's free-text `Other` field.
+    QuestionOther,
+    /// The masked credential prompt.
+    Secret,
+    /// The parent-to-child message composer.
+    SubagentPrompt,
+    /// The transcript search overlay.
+    Search,
+    /// No editable input is focused (read-only modal or overlay).
+    None,
+}
+
+/// Resolves the focused input using the same precedence as the key router.
+const fn input_focus(model: &Model) -> InputFocus {
+    if model.plan_preview.is_some() {
+        return InputFocus::None;
+    }
+    if model.search.is_some() {
+        return InputFocus::Search;
+    }
+    if let Some(dialog) = &model.question {
+        return if dialog.editing_other && !dialog.on_review() {
+            InputFocus::QuestionOther
+        } else {
+            InputFocus::None
+        };
+    }
+    if model.approval.is_some() {
+        return InputFocus::None;
+    }
+    if model.secret_prompt.is_some() {
+        return InputFocus::Secret;
+    }
+    if model.picker.is_some() {
+        return InputFocus::Picker;
+    }
+    if model.info_panel.is_some() || model.terminal.is_some() || model.file_preview.is_some() {
+        return InputFocus::None;
+    }
+    if model.subagent_prompt.is_some() {
+        return InputFocus::SubagentPrompt;
+    }
+    if model.subagent_preview.is_some()
+        || model.subagent_panel
+        || model.job_output.is_some()
+        || model.job_panel
+    {
+        return InputFocus::None;
+    }
+    InputFocus::Main
 }
 
 /// Measures the input editor rows at one width (clamped by the caller).
 #[must_use]
 pub fn measure_input_rows(input: &str, width: u16) -> u16 {
-    if width == 0 {
-        return 1;
-    }
-    let mut rows = 0_u16;
-    for line in input.split('\n') {
-        let cells = u16::try_from(UnicodeWidthStr::width(line)).unwrap_or(u16::MAX);
-        // Every logical line occupies at least one row; wrapped content
-        // adds its full rows on top.
-        rows = rows.saturating_add(1 + cells / width);
-    }
-    rows.max(1)
+    let rows = input_layout::layout(input, input.len(), width).rows.len();
+    u16::try_from(rows.max(1)).unwrap_or(u16::MAX)
 }
 
 /// The caret's (row, column) inside the input area (display cells).
 #[must_use]
 pub fn caret_position(input: &str, caret: usize, width: u16) -> (u16, u16) {
-    let caret = caret.min(input.len());
-    let before = &input[..caret];
-    let mut row = 0_u16;
-    let mut column = 0_u16;
-    for ch in before.chars() {
-        if ch == '\n' {
-            row = row.saturating_add(1);
-            column = 0;
-            continue;
-        }
-        let cells =
-            u16::try_from(unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)).unwrap_or(0);
-        if width > 0 && column + cells >= width {
-            row = row.saturating_add(1);
-            column = 0;
-        }
-        column = column.saturating_add(cells);
-    }
-    (row, column)
+    let layout = input_layout::layout(input, caret, width);
+    (layout.caret_row, layout.caret_col)
 }
 
 /// Refreshes the settled-block render cache for one frame: a width/color/
@@ -412,6 +894,10 @@ pub fn caret_position(input: &str, caret: usize, width: u16) -> (u16, u16) {
 /// clear), so a reused entry's leading separator and emptiness stay correct
 /// for its position; the reasoning gate (which can empty a block) rides the
 /// global rebuild.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the band cache refresh keeps the cheap reuse fast path and the full rebuild in one ordered function"
+)]
 fn refresh_timeline_cache(
     model: &mut Model,
     area: Rect,
@@ -426,7 +912,8 @@ fn refresh_timeline_cache(
     let global_changed = !cache.valid
         || cache.width != area.width
         || cache.mode != mode
-        || cache.show_reasoning != model.show_reasoning;
+        || cache.show_reasoning != model.show_reasoning
+        || cache.follow != model.follow;
     // The fast path: an unchanged block set with no live-clock bucket advance
     // reuses the cache verbatim instead of re-walking every block (the
     // streaming/scroll/tick hot path; bug.md R6 + R8b). Only a live tool card
@@ -441,17 +928,21 @@ fn refresh_timeline_cache(
         model.timeline_cache = cache;
         return;
     }
+    let previous_total = cache.total_height;
+    let left_follow_window = cache.windowed_blocks && !model.follow;
     if global_changed {
         cache.width = area.width;
         cache.mode = mode;
         cache.show_reasoning = model.show_reasoning;
+        cache.follow = model.follow;
         cache.valid = true;
     }
     let mut entries: Vec<crate::model::TimelineCacheEntry> = Vec::with_capacity(model.blocks.len());
     let mut previous = std::mem::take(&mut cache.blocks).into_iter().peekable();
     let mut first = true;
     let mut has_live = false;
-    for block in &model.blocks {
+    let mut windowed_blocks = false;
+    for (block_index, block) in model.blocks.iter().enumerate() {
         let block_live = matches!(block, TimelineBlock::Tool(card) if card.finished_ms.is_none());
         has_live |= block_live;
         let reused = if global_changed {
@@ -462,10 +953,42 @@ fn refresh_timeline_cache(
             });
             reuse.then(|| previous.next().expect("peeked entry is present"))
         };
-        let entry = if let Some(entry) = reused {
+        let entry = if let Some(mut entry) = reused {
+            entry.block_index = block_index;
             entry
         } else {
-            let mut lines = block_lines(block, model, area.width, palette, mode, now_ms);
+            let window = stream_window_bytes(area.width);
+            let windowed_block;
+            let line_block = if model.follow {
+                match block {
+                    TimelineBlock::Assistant(text) if text.len() > window => {
+                        windowed_blocks = true;
+                        windowed_block = TimelineBlock::Assistant(
+                            text[stream_suffix_start(text, window)..].to_owned(),
+                        );
+                        &windowed_block
+                    }
+                    TimelineBlock::Reasoning(text) if text.len() > window => {
+                        windowed_blocks = true;
+                        windowed_block = TimelineBlock::Reasoning(
+                            text[stream_suffix_start(text, window)..].to_owned(),
+                        );
+                        &windowed_block
+                    }
+                    _ => block,
+                }
+            } else {
+                block
+            };
+            let mut lines = block_lines(
+                block_index,
+                line_block,
+                model,
+                area.width,
+                palette,
+                mode,
+                now_ms,
+            );
             if lines.is_empty() {
                 // An empty block (a hidden reasoning node) yields no row; it
                 // never consumes the first-slot separator.
@@ -476,6 +999,7 @@ fn refresh_timeline_cache(
             }
             let height = wrapped_height(&lines, area.width);
             crate::model::TimelineCacheEntry {
+                block_index,
                 source: block.clone(),
                 clock_bucket: if block_live { live_clock_bucket } else { 0 },
                 lines,
@@ -496,8 +1020,58 @@ fn refresh_timeline_cache(
     cache.blocks_rev = model.blocks_rev;
     cache.blocks_len = model.blocks.len();
     cache.has_live = has_live;
+    cache.windowed_blocks = windowed_blocks;
     cache.live_bucket = live_clock_bucket;
+    if left_follow_window {
+        // Leaving follow mode expands windowed huge blocks back to their
+        // exact full render; anchor the viewport by the height delta so a
+        // PageUp doesn't jump to the top of the transcript.
+        let delta = i64::from(cache.total_height) - i64::from(previous_total);
+        if delta >= 0 {
+            model.scroll = model
+                .scroll
+                .saturating_add(u16::try_from(delta).unwrap_or(u16::MAX));
+        } else {
+            model.scroll = model
+                .scroll
+                .saturating_sub(u16::try_from(-delta).unwrap_or(u16::MAX));
+        }
+    }
     model.timeline_cache = cache;
+}
+
+/// Bounded source suffix rendered for a long follow-mode live stream: the
+/// terminal only shows its bottom viewport, so re-parsing/wrapping a
+/// multi-hundred-KiB block on every frame is wasted CPU (and grows until one
+/// frame alone is a measurable spike). The bound scales with width so even a
+/// wide terminal gets more than a screenful of source lines.
+const STREAM_WINDOW_MIN_BYTES: usize = 16 * 1024;
+const STREAM_WINDOW_MAX_BYTES: usize = 256 * 1024;
+
+/// The source window size for one terminal width.
+fn stream_window_bytes(width: u16) -> usize {
+    usize::from(width)
+        .saturating_mul(128)
+        .clamp(STREAM_WINDOW_MIN_BYTES, STREAM_WINDOW_MAX_BYTES)
+}
+
+/// UTF-8-safe start of the tail window, preferring a nearby line boundary so
+/// the truncated suffix still starts on a clean markdown source line.
+fn stream_suffix_start(text: &str, window: usize) -> usize {
+    if text.len() <= window {
+        return 0;
+    }
+    let mut start = text.len() - window;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(relative) = text[start..].find('\n') {
+        let candidate = start.saturating_add(relative).saturating_add(1);
+        if relative <= 4096 && candidate < text.len() {
+            start = candidate;
+        }
+    }
+    start
 }
 
 /// Refreshes the live-stream cache incrementally.
@@ -518,18 +1092,8 @@ fn refresh_stream_cache(
     key: crate::model::StreamKey,
 ) {
     let mut cache = std::mem::take(&mut model.stream_cache);
-    let context_changed = cache.key.as_ref().is_none_or(|cached| {
-        cached.attempt_id != key.attempt_id
-            || cached.width != key.width
-            || cached.mode != key.mode
-            || cached.show_reasoning != key.show_reasoning
-            || cached.separator != key.separator
-    });
-    if context_changed {
-        cache = crate::model::StreamCache::default();
-    }
-    cache.key = Some(key);
-
+    let previous_windowed = cache.windowed;
+    let previous_height = cache.height;
     let text = model
         .stream
         .as_ref()
@@ -542,6 +1106,50 @@ fn refresh_stream_cache(
     } else {
         ""
     };
+    let window = stream_window_bytes(width);
+    let windowed = model.follow && (text.len() > window || reasoning.len() > window);
+    let context_changed = cache.key.as_ref().is_none_or(|cached| {
+        cached.attempt_id != key.attempt_id
+            || cached.width != key.width
+            || cached.mode != key.mode
+            || cached.show_reasoning != key.show_reasoning
+            || cached.separator != key.separator
+            || cache.windowed != windowed
+    });
+    if windowed {
+        if !context_changed && cache.key.as_ref() == Some(&key) {
+            model.stream_cache = cache;
+            return;
+        }
+        let mut fresh = crate::model::StreamCache {
+            windowed: true,
+            key: Some(key),
+            ..crate::model::StreamCache::default()
+        };
+        let text_suffix = &text[stream_suffix_start(text, window)..];
+        if !text_suffix.is_empty() {
+            refresh_stream_text(&mut fresh, text_suffix, 0, width, palette, mode);
+        }
+        fresh.text_len = text.len();
+        let reasoning_suffix = &reasoning[stream_suffix_start(reasoning, window)..];
+        if !reasoning_suffix.is_empty() {
+            refresh_reasoning_cache(&mut fresh, reasoning_suffix, width, palette, mode);
+        }
+        fresh.reasoning_len = reasoning.len();
+        let between = u16::from(
+            !fresh.text_lines.is_empty() && (!fresh.reasoning_lines.is_empty() || separator),
+        );
+        fresh.height = fresh
+            .reasoning_height
+            .saturating_add(between)
+            .saturating_add(fresh.text_height);
+        model.stream_cache = fresh;
+        return;
+    }
+    if context_changed {
+        cache = crate::model::StreamCache::default();
+    }
+    cache.key = Some(key);
     if text.len() < cache.text_len {
         // A new attempt or a rewritten buffer: the sealed offsets no longer
         // describe this text. The key normally catches this, but the reset
@@ -568,6 +1176,21 @@ fn refresh_stream_cache(
         .reasoning_height
         .saturating_add(between)
         .saturating_add(cache.text_height);
+    if previous_windowed && !windowed {
+        // Leaving follow mode rebuilds the exact full transcript. Keep the
+        // user's viewport anchored relative to the stream's bottom instead of
+        // letting the old bounded-window height jump them to the top.
+        let delta = i64::from(cache.height) - i64::from(previous_height);
+        if delta >= 0 {
+            model.scroll = model
+                .scroll
+                .saturating_add(u16::try_from(delta).unwrap_or(u16::MAX));
+        } else {
+            model.scroll = model
+                .scroll
+                .saturating_sub(u16::try_from(-delta).unwrap_or(u16::MAX));
+        }
+    }
     model.stream_cache = cache;
 }
 
@@ -789,7 +1412,7 @@ fn render_timeline(
         if model.follow {
             render_bottom_rows(frame, lines, draw, target, area.width);
         } else {
-            let paragraph = Paragraph::new(lines.to_vec())
+            let paragraph = Paragraph::new(borrow_lines(lines))
                 .wrap(Wrap { trim: false })
                 .scroll((u16::try_from(skip).unwrap_or(u16::MAX), 0));
             frame.render_widget(paragraph, target);
@@ -802,6 +1425,7 @@ fn render_timeline(
 
 /// The styled lines of one settled block.
 fn block_lines(
+    block_index: usize,
     block: &TimelineBlock,
     model: &Model,
     width: u16,
@@ -810,11 +1434,17 @@ fn block_lines(
     now_ms: i64,
 ) -> Vec<Line<'static>> {
     match block {
-        TimelineBlock::User(text) => user_lines(text, palette, mode),
+        TimelineBlock::User(text) => user_lines(text, palette, mode, width),
         TimelineBlock::Assistant(text) => markdown_lines(text, width, palette, mode),
         // The reasoning gate is render-time: toggling `/details
         // reasoning` re-triages already-settled blocks with no rebuild.
-        TimelineBlock::Reasoning(text) if model.show_reasoning => {
+        TimelineBlock::Reasoning(text)
+            if model
+                .reasoning_overrides
+                .get(&block_index)
+                .copied()
+                .unwrap_or(model.show_reasoning) =>
+        {
             reasoning_lines(text, palette, mode)
         }
         TimelineBlock::Reasoning(_) => Vec::new(),
@@ -851,13 +1481,35 @@ fn block_lines(
     }
 }
 
+/// Borrows a cached styled line for rendering/measuring without cloning
+/// its span strings (a multi-hundred-KiB streaming line must not be copied
+/// per frame). The cached line stays the owner; the borrow lives only for
+/// the widget call.
+fn borrow_line<'a>(line: &'a Line<'static>) -> Line<'a> {
+    let spans: Vec<Span<'a>> = line
+        .spans
+        .iter()
+        .map(|span| Span::styled(span.content.as_ref(), span.style))
+        .collect();
+    let mut borrowed = Line::from(spans).style(line.style);
+    if let Some(alignment) = line.alignment {
+        borrowed = borrowed.alignment(alignment);
+    }
+    borrowed
+}
+
+/// Borrows a cached line slice for one `Paragraph` render or measure.
+fn borrow_lines<'a>(lines: &'a [Line<'static>]) -> Vec<Line<'a>> {
+    lines.iter().map(borrow_line).collect()
+}
+
 /// The wrapped height of one line set at `width` (the renderer's own
 /// wrap measure, so heights and rendering cannot drift).
 fn wrapped_height(lines: &[Line<'static>], width: u16) -> u16 {
     if lines.is_empty() {
         return 0;
     }
-    let count = Paragraph::new(lines.to_vec())
+    let count = Paragraph::new(borrow_lines(lines))
         .wrap(Wrap { trim: false })
         .line_count(width);
     u16::try_from(count).unwrap_or(u16::MAX)
@@ -891,7 +1543,7 @@ fn render_bottom_rows(
     }
     selected.reverse();
     let local_scroll = height.saturating_sub(usize::from(rows));
-    let visible: Vec<Line<'static>> = selected.into_iter().cloned().collect();
+    let visible: Vec<Line<'_>> = selected.into_iter().map(borrow_line).collect();
     let paragraph = Paragraph::new(visible)
         .wrap(Wrap { trim: false })
         .scroll((u16::try_from(local_scroll).unwrap_or(u16::MAX), 0));
@@ -899,7 +1551,7 @@ fn render_bottom_rows(
 }
 
 /// A user block (the user background).
-fn user_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'static>> {
+fn user_lines(text: &str, palette: &Palette, mode: ColorMode, width: u16) -> Vec<Line<'static>> {
     let style = if mode == ColorMode::None {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
@@ -907,13 +1559,27 @@ fn user_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'stati
             .bg(palette.user_bg)
             .add_modifier(Modifier::BOLD)
     };
-    text.lines()
-        .enumerate()
-        .map(|(index, line)| {
-            let prefix = if index == 0 { "› " } else { "  " };
-            Line::from(Span::styled(format!("{prefix}{line}"), style))
-        })
-        .collect()
+    let total_width = usize::from(width).max(1);
+    let content_width = u16::try_from(total_width.saturating_sub(2).max(1)).unwrap_or(1);
+    let mut lines = Vec::new();
+    let mut first = true;
+    for logical in text.split('\n') {
+        for part in input_layout::wrap_line(logical, content_width) {
+            let prefix = if first { "› " } else { "  " };
+            first = false;
+            let mut row = format!("{prefix}{part}");
+            let cells = display_width(&row);
+            if cells > total_width {
+                row = truncate_to_width(&row, total_width);
+            }
+            let padded = display_width(&row);
+            if mode != ColorMode::None && padded < total_width {
+                row.push_str(&" ".repeat(total_width - padded));
+            }
+            lines.push(Line::from(Span::styled(row, style)));
+        }
+    }
+    decorate_attachment_lines(lines, palette, mode)
 }
 
 /// Context-card lines (the dsh historical TUI `ContextCardComponent`
@@ -945,7 +1611,45 @@ fn markdown_lines(
     palette: &Palette,
     mode: ColorMode,
 ) -> Vec<Line<'static>> {
-    render_markdown_with(text, md_colors(palette, mode), width).lines
+    decorate_attachment_lines(
+        render_markdown_with(text, md_colors(palette, mode), width).lines,
+        palette,
+        mode,
+    )
+}
+
+/// Turns `[image: ...]` / `[file: ...]` placeholder lines into a visibly
+/// distinct metadata card row (an inline graphic protocol is not required).
+fn decorate_attachment_lines(
+    lines: Vec<Line<'static>>,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|line| {
+            let plain: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            let trimmed = plain.trim();
+            let candidate = trimmed.strip_prefix("› ").unwrap_or(trimmed).trim_start();
+            if candidate.starts_with("[image:") || candidate.starts_with("[file:") {
+                let color = if candidate.starts_with("[image:") {
+                    palette.accent
+                } else {
+                    palette.dim
+                };
+                Line::from(Span::styled(
+                    format!("▣ {candidate}"),
+                    fg(color, mode).add_modifier(Modifier::BOLD),
+                ))
+            } else {
+                line
+            }
+        })
+        .collect()
 }
 
 /// Refreshes the reasoning prefix incrementally.
@@ -990,6 +1694,32 @@ fn refresh_reasoning_cache(
         // The buffer is append-only within an attempt: count the newlines in
         // the appended suffix instead of rescanning the whole prefix.
         cache.reasoning_complete += reasoning[cache.reasoning_len..].matches('\n').count();
+    }
+    // Appending to an unterminated live line is the hot path for long
+    // thinking: grow the existing styled tail in place instead of
+    // reallocating/copying the whole line every frame. The sealed prefix
+    // and line set stay byte-for-byte identical to a full rebuild.
+    if !reset
+        && cache.reasoning_complete == previous_complete
+        && cache.reasoning_lines.len() == 2 + cache.reasoning_complete
+        && !reasoning[cache.reasoning_len..].contains('\n')
+    {
+        let delta = &reasoning[cache.reasoning_len..];
+        if let Some(line) = cache.reasoning_lines.last_mut()
+            && let Some(span) = line.spans.first_mut()
+        {
+            if let std::borrow::Cow::Owned(content) = &mut span.content {
+                content.push_str(delta);
+            } else {
+                let mut owned = span.content.to_string();
+                owned.push_str(delta);
+                span.content = std::borrow::Cow::Owned(owned);
+            }
+            let tail_height = wrapped_height(std::slice::from_ref(&*line), width);
+            cache.reasoning_height = cache.reasoning_stable_height.saturating_add(tail_height);
+            cache.reasoning_len = reasoning.len();
+            return;
+        }
     }
     let last_start = reasoning.rfind('\n').map_or(0, |at| at + 1);
     // Drop the previous live tail before appending newly completed lines;
@@ -1044,6 +1774,36 @@ fn reasoning_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'
     lines
 }
 
+/// A human-readable one-line argument summary for the common tool shapes,
+/// falling back to the first string value in the argument object.
+fn tool_argument_summary(card: &crate::model::ToolCard) -> Option<String> {
+    if card.arguments.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    let keyed = match card.name.as_str() {
+        "bash" | "bash_command" => parsed.get("command"),
+        "read" | "write" | "edit" | "read_image" => {
+            parsed.get("path").or_else(|| parsed.get("file_path"))
+        }
+        "grep" | "glob" => parsed.get("pattern"),
+        "web_fetch" | "web_search" => parsed.get("url").or_else(|| parsed.get("query")),
+        _ => None,
+    };
+    let text = keyed
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            parsed
+                .as_object()
+                .and_then(|object| object.values().find_map(serde_json::Value::as_str))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| first_line(&card.arguments));
+    let summary = text.lines().next().unwrap_or("").trim();
+    (!summary.is_empty()).then(|| truncate_to_width(summary, 80))
+}
+
 /// One tool card (head plus the expanded/diff body).
 fn tool_lines(
     model: &Model,
@@ -1080,8 +1840,7 @@ fn tool_lines(
             fg(name_color, mode).add_modifier(Modifier::BOLD),
         ),
     ];
-    if !card.arguments.is_empty() {
-        let summary = first_line(&card.arguments);
+    if let Some(summary) = tool_argument_summary(card) {
         head.push(Span::styled(format!(" {summary}"), fg(palette.dim, mode)));
     }
     head.push(Span::styled(tail, fg(palette.dim, mode)));
@@ -1090,12 +1849,20 @@ fn tool_lines(
         if let Some(diff) = edit_diff_lines(card, palette, mode) {
             lines.extend(diff);
         } else if let Some(result) = &card.result {
-            lines.extend(result_body(result, palette, mode, 200));
+            lines.extend(result_body(result, palette, mode, 200, ""));
         }
     } else if card.error == Some(true)
         && let Some(result) = &card.result
     {
-        lines.extend(result_body(result, palette, mode, 3));
+        lines.extend(result_body(result, palette, mode, 3, " · ctrl+o expand"));
+    } else if let Some(result) = &card.result {
+        let lines_count = result.lines().count();
+        if lines_count > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("  … {lines_count} lines · ctrl+o expand"),
+                fg(palette.dim, mode),
+            )));
+        }
     }
     lines
 }
@@ -1141,24 +1908,124 @@ fn edit_diff_lines(
         .get("new_string")
         .and_then(serde_json::Value::as_str)?;
     let diff = minimal_line_diff(old, new);
-    Some(
-        diff.into_iter()
-            .map(|line| {
-                let (text, color) = match line.kind {
-                    DiffLineKind::Add => (format!("+{}", line.text), palette.add),
-                    DiffLineKind::Remove => (format!("-{}", line.text), palette.remove),
-                    DiffLineKind::HunkHeader => (line.text, palette.accent),
-                    DiffLineKind::Context => (format!(" {}", line.text), palette.dim),
-                    DiffLineKind::Other => (line.text, palette.dim),
-                };
-                Line::from(Span::styled(text, fg(color, mode)))
-            })
-            .collect(),
-    )
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(path) = parsed
+        .get("path")
+        .or_else(|| parsed.get("file_path"))
+        .and_then(serde_json::Value::as_str)
+    {
+        lines.push(Line::from(Span::styled(
+            format!("  file {path}"),
+            fg(palette.dim, mode),
+        )));
+    }
+    let expanded: Vec<String> = diff
+        .iter()
+        .map(|line| line.text.replace('\t', "   "))
+        .collect();
+    let mut old_no = 1_usize;
+    let mut new_no = 1_usize;
+    for (index, line) in diff.iter().enumerate() {
+        let text = expanded.get(index).map_or("", String::as_str);
+        let color = match line.kind {
+            DiffLineKind::Add => palette.add,
+            DiffLineKind::Remove => palette.remove,
+            DiffLineKind::HunkHeader => palette.accent,
+            DiffLineKind::Context | DiffLineKind::Other => palette.dim,
+        };
+        let prefix = match line.kind {
+            DiffLineKind::Add => {
+                let prefix = format!("  + {new_no:>4} + ");
+                new_no += 1;
+                prefix
+            }
+            DiffLineKind::Remove => {
+                let prefix = format!("  - {old_no:>4} - ");
+                old_no += 1;
+                prefix
+            }
+            DiffLineKind::Context => {
+                let prefix = format!("    {old_no:>4}   ");
+                old_no += 1;
+                new_no += 1;
+                prefix
+            }
+            DiffLineKind::HunkHeader | DiffLineKind::Other => "  ".to_owned(),
+        };
+        let style = fg(color, mode);
+        let paired = match line.kind {
+            DiffLineKind::Remove => diff
+                .get(index + 1)
+                .filter(|next| next.kind == DiffLineKind::Add)
+                .and_then(|_| expanded.get(index + 1))
+                .map(String::as_str),
+            DiffLineKind::Add if index > 0 && diff[index - 1].kind == DiffLineKind::Remove => {
+                expanded.get(index - 1).map(String::as_str)
+            }
+            _ => None,
+        };
+        if let Some(other) = paired {
+            let (prefix_bytes, suffix_bytes) = common_affixes(other, text);
+            let middle_end = text.len().saturating_sub(suffix_bytes);
+            if prefix_bytes < middle_end {
+                let highlight = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+                let mut spans = vec![Span::styled(prefix, style)];
+                spans.push(Span::styled(text[..prefix_bytes].to_owned(), style));
+                spans.push(Span::styled(
+                    text[prefix_bytes..middle_end].to_owned(),
+                    highlight,
+                ));
+                spans.push(Span::styled(text[middle_end..].to_owned(), style));
+                lines.push(Line::from(spans));
+                continue;
+            }
+        }
+        lines.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
+    }
+    Some(lines)
+}
+
+/// Byte lengths of the common character prefix and suffix of two strings.
+fn common_affixes(left: &str, right: &str) -> (usize, usize) {
+    let left_chars: Vec<(usize, char)> = left.char_indices().collect();
+    let right_chars: Vec<(usize, char)> = right.char_indices().collect();
+    let prefix_chars = left_chars
+        .iter()
+        .zip(right_chars.iter())
+        .take_while(|((_, a), (_, b))| a == b)
+        .count();
+    let max_suffix = left_chars
+        .len()
+        .min(right_chars.len())
+        .saturating_sub(prefix_chars);
+    let suffix_chars = left_chars
+        .iter()
+        .rev()
+        .zip(right_chars.iter().rev())
+        .take_while(|((_, a), (_, b))| a == b)
+        .count()
+        .min(max_suffix);
+    let prefix_bytes = left_chars
+        .get(prefix_chars)
+        .map_or(left.len(), |(index, _)| *index);
+    let suffix_bytes = if suffix_chars == 0 {
+        0
+    } else {
+        left_chars
+            .get(left_chars.len() - suffix_chars)
+            .map_or(0, |(index, _)| left.len() - *index)
+    };
+    (prefix_bytes, suffix_bytes)
 }
 
 /// A result body capped at a number of lines.
-fn result_body(text: &str, palette: &Palette, mode: ColorMode, cap: usize) -> Vec<Line<'static>> {
+fn result_body(
+    text: &str,
+    palette: &Palette,
+    mode: ColorMode,
+    cap: usize,
+    suffix: &str,
+) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = text
         .lines()
         .take(cap)
@@ -1167,7 +2034,7 @@ fn result_body(text: &str, palette: &Palette, mode: ColorMode, cap: usize) -> Ve
     let hidden = text.lines().count().saturating_sub(cap);
     if hidden > 0 {
         lines.push(Line::from(Span::styled(
-            format!("  … +{hidden} more lines"),
+            format!("  … +{hidden} more lines{suffix}"),
             fg(palette.dim, mode),
         )));
     }
@@ -1177,12 +2044,7 @@ fn result_body(text: &str, palette: &Palette, mode: ColorMode, cap: usize) -> Ve
 /// The first line of a tool argument/result summary.
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or("");
-    if line.chars().count() > 80 {
-        let head: String = line.chars().take(79).collect();
-        format!("{head}…")
-    } else {
-        line.to_owned()
-    }
+    truncate_to_width(line, 80)
 }
 
 /// The elapsed formatter (`870ms`/`1.5s`).
@@ -1216,6 +2078,55 @@ fn project_label(cwd: &str) -> String {
     leaf.to_owned()
 }
 
+/// Human-readable token count for the context footer segment.
+fn format_token_count(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        let tenths = tokens / 100_000;
+        format!("{}.{}M", tenths / 10, tenths % 10)
+    } else if tokens >= 1_000 {
+        let tenths = tokens / 100;
+        format!("{}.{}k", tenths / 10, tenths % 10)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// Packs footer segments greedily into rows of at most `width` cells.
+fn pack_footer_segments(
+    segments: Vec<(String, Style)>,
+    width: usize,
+    separator: &str,
+    separator_style: Style,
+) -> Vec<(Vec<Span<'static>>, usize)> {
+    let separator_width = display_width(separator);
+    let mut rows: Vec<(Vec<Span<'static>>, usize)> = Vec::new();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut row_width = 0_usize;
+    for (segment, style) in segments {
+        let clipped = truncate_to_width(&segment, width);
+        let segment_width = display_width(&clipped);
+        let needed = if spans.is_empty() {
+            segment_width
+        } else {
+            separator_width + segment_width
+        };
+        if !spans.is_empty() && row_width + needed > width {
+            rows.push((std::mem::take(&mut spans), row_width));
+            row_width = 0;
+        }
+        if !spans.is_empty() {
+            spans.push(Span::styled(separator.to_owned(), separator_style));
+            row_width += separator_width;
+        }
+        spans.push(Span::styled(clipped, style));
+        row_width += segment_width;
+    }
+    if !spans.is_empty() {
+        rows.push((spans, row_width));
+    }
+    rows
+}
+
 fn footer_lines(
     model: &Model,
     width: u16,
@@ -1223,51 +2134,94 @@ fn footer_lines(
     mode: ColorMode,
     now_ms: i64,
 ) -> Vec<Line<'static>> {
-    let mut segments = vec![project_label(&model.cwd)];
-    if let Some(model_name) = &model.model {
-        let provider = model.provider.as_deref().unwrap_or("");
-        segments.push(format!("{model_name}·{provider}"));
-    }
-    segments.push(format!("mode {}", model.preset));
+    let footer_style = fg(palette.footer, mode);
+    let project = model.git_branch.as_ref().map_or_else(
+        || project_label(&model.cwd),
+        |branch| format!("{} ({branch})", project_label(&model.cwd)),
+    );
+    let mut left: Vec<(String, Style)> = vec![(project, footer_style)];
+    left.push((format!("mode {}", model.preset), footer_style));
     if let Some(agent_preset) = &model.agent_preset {
-        segments.push(format!("agent {agent_preset}"));
+        left.push((format!("agent {agent_preset}"), footer_style));
     }
     if model.plan_active {
-        segments.push("plan on".to_owned());
+        left.push(("plan on".to_owned(), footer_style));
     }
     if let Some(phase) = &model.goal_phase {
-        segments.push(format!("goal {phase}"));
+        left.push((format!("goal {phase}"), footer_style));
     }
-    segments.push(format!("↑{} ↓{}", model.usage_in, model.usage_out));
+    left.push((
+        format!("↑{} ↓{}", model.usage_in, model.usage_out),
+        footer_style,
+    ));
     if let Some(rate) = model.tok_per_sec(now_ms) {
-        segments.push(format_rate_segment(rate));
+        left.push((format_rate_segment(rate), footer_style));
     }
     if let Some(percent) = model.context_percent() {
-        segments.push(format!("ctx {percent:.0}%"));
+        let style = if mode == ColorMode::None {
+            footer_style
+        } else if percent >= 90.0 {
+            fg(palette.error, mode)
+        } else if percent >= 70.0 {
+            fg(palette.warn, mode)
+        } else {
+            footer_style
+        };
+        left.push((
+            format!(
+                "ctx {percent:.0}% {}/{}",
+                format_token_count(model.ctx_used),
+                format_token_count(model.ctx_window)
+            ),
+            style,
+        ));
     }
     if let Some(hit) = model.cache_hit_percent() {
-        segments.push(format!("hit {hit:.1}%"));
+        left.push((format!("hit {hit:.1}%"), footer_style));
     }
+    let mut right: Option<String> = model.model.as_ref().map(|model_name| {
+        let provider = model.provider.as_deref().unwrap_or("");
+        model.reasoning_effort.as_ref().map_or_else(
+            || format!("{model_name}·{provider}"),
+            |effort| format!("{model_name}·{provider}·{effort}"),
+        )
+    });
     let separator = "  ·  ";
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    let mut current = String::new();
-    for segment in segments {
-        let candidate = if current.is_empty() {
-            segment.clone()
-        } else {
-            format!("{current}{separator}{segment}")
-        };
-        if UnicodeWidthStr::width(candidate.as_str()) > usize::from(width) && !current.is_empty() {
-            rows.push(Line::from(Span::styled(current, fg(palette.footer, mode))));
-            current = segment;
-        } else {
-            current = candidate;
+    let width = usize::from(width).max(1);
+    let mut packed = pack_footer_segments(left, width, separator, footer_style);
+    let right_text = right
+        .take()
+        .map(|text| truncate_to_width(&text, width))
+        .filter(|text| !text.is_empty());
+    if let Some(right_text) = right_text {
+        let right_width = display_width(&right_text);
+        let appended = packed.last_mut().is_some_and(|(spans, row_width)| {
+            if *row_width + 2 + right_width <= width {
+                let pad = width - *row_width - right_width;
+                if pad > 0 {
+                    spans.push(Span::raw(" ".repeat(pad)));
+                }
+                spans.push(Span::styled(right_text.clone(), footer_style));
+                *row_width = width;
+                true
+            } else {
+                false
+            }
+        });
+        if !appended {
+            let pad = width.saturating_sub(right_width);
+            let mut spans = Vec::new();
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            spans.push(Span::styled(right_text, footer_style));
+            packed.push((spans, width));
         }
     }
-    if !current.is_empty() {
-        rows.push(Line::from(Span::styled(current, fg(palette.footer, mode))));
-    }
-    rows
+    packed
+        .into_iter()
+        .map(|(spans, _)| Line::from(spans))
+        .collect()
 }
 
 /// The token-rate segment: one decimal keeps low rates readable, whole
@@ -1300,12 +2254,7 @@ fn render_delegation_card(
                 row.label.as_str()
             };
             let task = row.task.replace('\n', " ");
-            let task = if task.chars().count() > 60 {
-                let clipped: String = task.chars().take(60).collect();
-                format!("{clipped}…")
-            } else {
-                task
-            };
+            let task = truncate_to_width(&task, 60);
             // The duration segment needs an observable anchor; a row
             // without one renders name and task only.
             let text = if row.started_ms > 0 {
@@ -1317,6 +2266,7 @@ fn render_delegation_card(
             } else {
                 format!("{name} · {task}")
             };
+            let text = truncate_to_width(&text, usize::from(area.width.saturating_sub(2)));
             Line::from(Span::styled(text, fg(palette.dim, mode)))
         })
         .collect();
@@ -1335,26 +2285,42 @@ fn render_task_panel(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let lines: Vec<Line> = model
+    let total = model.todos.len();
+    let visible = if total > 6 { 5 } else { 6 };
+    let mut lines: Vec<Line> = model
         .todos
         .iter()
-        .take(6)
+        .take(visible)
         .map(|row| {
             let marker = match row.status.as_str() {
                 "completed" => "✓",
                 "in_progress" => "●",
                 _ => "○",
             };
-            Line::from(Span::styled(
-                format!("{marker} {}", row.content),
-                fg(palette.dim, mode),
-            ))
+            let text = truncate_to_width(
+                &format!("{marker} {}", row.content),
+                usize::from(area.width.saturating_sub(2)),
+            );
+            Line::from(Span::styled(text, fg(palette.dim, mode)))
         })
         .collect();
+    let hidden = total.saturating_sub(visible);
+    if hidden > 0 {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(
+                &format!("… +{hidden} more tasks"),
+                usize::from(area.width.saturating_sub(2)),
+            ),
+            fg(palette.dim, mode),
+        )));
+    }
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(" tasks ", fg(palette.accent, mode)));
+        .title(Span::styled(
+            format!(" tasks ({total}) "),
+            fg(palette.accent, mode),
+        ));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -1382,10 +2348,11 @@ fn render_subagent_panel(
             } else {
                 fg(palette.dim, mode)
             };
-            Line::from(Span::styled(
-                format!("{marker}{} · {} {label}", row.id, row.mode),
-                style,
-            ))
+            let text = truncate_to_width(
+                &format!("{marker}{} · {} {label}", row.id, row.mode),
+                usize::from(area.width.saturating_sub(2)),
+            );
+            Line::from(Span::styled(text, style))
         })
         .collect();
     lines.push(Line::from(Span::styled(
@@ -1430,13 +2397,14 @@ fn render_job_panel(
                 .as_deref()
                 .or(row.detail.as_deref())
                 .unwrap_or("");
-            Line::from(Span::styled(
-                format!(
+            let text = truncate_to_width(
+                &format!(
                     "{marker}{} · {} · {} {progress}",
                     row.id, row.status, row.label
                 ),
-                style,
-            ))
+                usize::from(area.width.saturating_sub(2)),
+            );
+            Line::from(Span::styled(text, style))
         })
         .collect();
     lines.push(Line::from(Span::styled(
@@ -1453,6 +2421,22 @@ fn render_job_panel(
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// The footer status for a scrollable preview: visible line range and
+/// distance to the bottom as a percentage.
+fn scroll_status(scroll: usize, total: usize, height: usize) -> String {
+    if total == 0 || height == 0 {
+        return "0/0".to_owned();
+    }
+    let first = scroll.min(total - 1) + 1;
+    let last = scroll.saturating_add(height).min(total);
+    let percent = if total <= height {
+        100
+    } else {
+        (scroll.saturating_mul(100) / (total - height)).min(100)
+    };
+    format!("{first}-{last}/{total} {percent}%")
+}
+
 /// The read-only job-output preview overlay.
 fn draw_job_output(
     frame: &mut Frame,
@@ -1461,7 +2445,11 @@ fn draw_job_output(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    frame.render_widget(Clear, area);
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
@@ -1469,8 +2457,8 @@ fn draw_job_output(
             format!(" Job · {} ", preview.title),
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1480,6 +2468,7 @@ fn draw_job_output(
     };
     let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
     let scroll = usize::from(preview.scroll).min(max_scroll);
+    let status = scroll_status(scroll, preview.lines.len(), usize::from(body.height));
     let lines: Vec<Line> = preview
         .lines
         .iter()
@@ -1488,9 +2477,10 @@ fn draw_job_output(
         .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
+    render_scrollbar(frame, body, scroll, preview.lines.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "↑/↓ scroll · page up/down · esc close",
+            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -1509,7 +2499,11 @@ fn draw_file_preview(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    frame.render_widget(Clear, area);
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
@@ -1517,8 +2511,8 @@ fn draw_file_preview(
             format!(" File · {} ", preview.path),
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1528,6 +2522,7 @@ fn draw_file_preview(
     };
     let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
     let scroll = usize::from(preview.scroll).min(max_scroll);
+    let status = scroll_status(scroll, preview.lines.len(), usize::from(body.height));
     let lines: Vec<Line> = preview
         .lines
         .iter()
@@ -1536,9 +2531,10 @@ fn draw_file_preview(
         .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
+    render_scrollbar(frame, body, scroll, preview.lines.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "↑/↓ scroll · page up/down · esc close",
+            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -1558,7 +2554,11 @@ fn draw_info_panel(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    frame.render_widget(Clear, area);
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
@@ -1566,8 +2566,8 @@ fn draw_info_panel(
             format!(" {} ", panel.title),
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1575,19 +2575,24 @@ fn draw_info_panel(
         height: inner.height.saturating_sub(1),
         ..inner
     };
-    let max_scroll = panel.lines.len().saturating_sub(usize::from(body.height));
+    // Wrap before slicing: the scroll extent and the rendered rows must be
+    // measured against the same wrapped line list, otherwise wrapped tails
+    // fall past the last reachable scroll offset (OV-02).
+    let wrapped = input_layout::wrap_lines(&panel.lines, body.width);
+    let max_scroll = wrapped.len().saturating_sub(usize::from(body.height));
     let scroll = usize::from(panel.scroll).min(max_scroll);
-    let lines: Vec<Line> = panel
-        .lines
+    let status = scroll_status(scroll, wrapped.len(), usize::from(body.height));
+    let lines: Vec<Line> = wrapped
         .iter()
         .skip(scroll)
         .take(usize::from(body.height))
         .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
         .collect();
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    frame.render_widget(Paragraph::new(lines), body);
+    render_scrollbar(frame, body, scroll, wrapped.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "↑/↓ scroll · page up/down · esc close",
+            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -1599,21 +2604,24 @@ fn draw_info_panel(
 }
 
 /// The masked credential prompt (`/key <ref>`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the renderer takes focus, caret and reveal state alongside the frame/palette"
+)]
 fn draw_secret_prompt(
     frame: &mut Frame,
     area: Rect,
     prompt: &SecretPrompt,
     palette: &Palette,
     mode: ColorMode,
+    focused: bool,
+    caret: usize,
+    reveal: bool,
 ) {
-    let width = area.width.saturating_sub(4).clamp(24, 72);
-    let height = 7.min(area.height);
-    let overlay = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    };
+    let overlay = secret_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
     frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1627,19 +2635,63 @@ fn draw_secret_prompt(
     if inner.height == 0 || inner.width == 0 {
         return;
     }
-    let masked = "•".repeat(prompt.value.chars().count());
+    let reference = truncate_to_width(
+        &format!(
+            "ref: {} · {} chars",
+            prompt.reference,
+            prompt.value.chars().count()
+        ),
+        usize::from(inner.width),
+    );
+    let total = prompt.value.chars().count();
+    let mut caret = caret.min(prompt.value.len());
+    while caret > 0 && !prompt.value.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    let caret_chars = prompt.value[..caret].chars().count();
+    let room = usize::from(inner.width.saturating_sub(1));
+    let (start, end, caret_col) = if total <= room {
+        (0, total, caret_chars)
+    } else {
+        let start = caret_chars
+            .saturating_sub(room)
+            .min(total.saturating_sub(room));
+        let end = (start + room).min(total);
+        (start, end, caret_chars.saturating_sub(start))
+    };
+    let shown: String = if reveal {
+        prompt
+            .value
+            .chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect()
+    } else {
+        "•".repeat(end.saturating_sub(start))
+    };
+    let hint = if reveal {
+        "enter store · esc cancel · ctrl+r hide · value visible"
+    } else {
+        "enter store · esc cancel · ctrl+r reveal · value is masked"
+    };
     let lines = vec![
+        Line::from(Span::styled(reference, fg(palette.dim, mode))),
         Line::from(Span::styled(
-            format!("ref: {}", prompt.reference),
-            fg(palette.dim, mode),
+            truncate_to_width(&shown, usize::from(inner.width)),
+            fg(palette.ok, mode),
         )),
-        Line::from(Span::styled(masked, fg(palette.ok, mode))),
         Line::from(Span::styled(
-            "enter store · esc cancel · value is masked",
+            truncate_to_width(hint, usize::from(inner.width)),
             fg(palette.dim, mode),
         )),
     ];
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    frame.render_widget(Paragraph::new(lines), inner);
+    if focused && inner.height > 1 {
+        let column = u16::try_from(caret_col)
+            .unwrap_or(u16::MAX)
+            .min(inner.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(inner.x + column, inner.y + 1));
+    }
 }
 
 /// The terminal attach overlay (`/terminal <id>`).
@@ -1675,8 +2727,11 @@ fn draw_terminal(
         ..inner
     };
     let lines = view.lines();
-    let max_scroll = lines.len().saturating_sub(usize::from(body.height));
-    let scroll = usize::from(view.scroll).min(max_scroll);
+    let total = lines.len();
+    let max_scroll = total.saturating_sub(usize::from(body.height));
+    let back = usize::from(view.scroll).min(max_scroll);
+    let scroll = max_scroll.saturating_sub(back);
+    let status = scroll_status(scroll, total, usize::from(body.height));
     let visible: Vec<Line> = lines
         .iter()
         .skip(scroll)
@@ -1686,7 +2741,9 @@ fn draw_terminal(
     frame.render_widget(Paragraph::new(visible), body);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "type to send · esc detach · ↑/↓ scroll · ctrl+c sends ^C",
+            format!(
+                "{status} · type to send · esc detach · shift+↑/↓ pgup/pgdn scroll · ctrl+c ^C"
+            ),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -1705,7 +2762,11 @@ fn draw_subagent_preview(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    frame.render_widget(Clear, area);
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
@@ -1713,8 +2774,8 @@ fn draw_subagent_preview(
             format!(" {} · {} ", preview.heading, preview.title),
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1724,6 +2785,7 @@ fn draw_subagent_preview(
     };
     let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
     let scroll = usize::from(preview.scroll).min(max_scroll);
+    let status = scroll_status(scroll, preview.lines.len(), usize::from(body.height));
     let lines: Vec<Line> = preview
         .lines
         .iter()
@@ -1732,9 +2794,10 @@ fn draw_subagent_preview(
         .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
+    render_scrollbar(frame, body, scroll, preview.lines.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "↑/↓ scroll · page up/down · esc close",
+            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -1752,13 +2815,15 @@ fn draw_subagent_prompt(
     prompt: &crate::model::SubagentPrompt,
     palette: &Palette,
     mode: ColorMode,
+    focused: bool,
+    caret: usize,
 ) {
-    let height = 3_u16.min(area.height);
-    let rect = Rect {
-        y: area.y + area.height.saturating_sub(height),
-        height,
-        ..area
-    };
+    let caret = caret.min(prompt.text.len());
+    let rows = subagent_prompt_rows(&prompt.text, area.width, caret);
+    let rect = subagent_prompt_rect(area, rows + 2);
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1769,29 +2834,72 @@ fn draw_subagent_prompt(
         ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    frame.render_widget(
-        Paragraph::new(prompt.text.clone()).style(fg(palette.accent, mode)),
-        inner,
-    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let layout = input_layout::layout(&prompt.text, caret, inner.width);
+    let visible = usize::from(inner.height);
+    let caret_row = usize::from(layout.caret_row);
+    let scroll = if caret_row >= visible {
+        caret_row + 1 - visible
+    } else {
+        0
+    };
+    let lines: Vec<Line> = layout
+        .rows
+        .iter()
+        .skip(scroll)
+        .take(visible)
+        .map(|row| {
+            Line::from(Span::styled(
+                prompt.text[row.start..row.end].to_owned(),
+                fg(palette.accent, mode),
+            ))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+    if focused {
+        let row = layout
+            .caret_row
+            .saturating_sub(u16::try_from(scroll).unwrap_or(u16::MAX))
+            .min(inner.height.saturating_sub(1));
+        let column = layout.caret_col.min(inner.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
+    }
+}
+
+/// Rendered approval-card facts: effective command scroll and option hit rows.
+struct ApprovalDraw {
+    /// The effective scroll offset (rows from the top of the wrapped command).
+    scroll: u16,
+    /// Screen row → option index for pointer clicks.
+    hits: Vec<(u16, usize)>,
 }
 
 /// The approval modal (bottom-anchored floating card, keyboard-exclusive).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the approval card lays out its command budget, options and hits in one pass"
+)]
 fn draw_approval(
     frame: &mut Frame,
     area: Rect,
     dialog: &ApprovalDialog,
     palette: &Palette,
     mode: ColorMode,
-) {
+    scroll_up: u16,
+) -> ApprovalDraw {
     // The card prefers a readable floor, but a floor larger than the frame
     // must be clipped: a 2-row terminal (a pane mid-resize) used to build a
     // rect taller than the buffer, and `Clear`'s walk panicked at the first
     // row past the frame.
-    let width = area.width.saturating_sub(4).clamp(20, 90).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(8, 20).min(area.height);
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect::new(x, y, width, height);
+    let rect = approval_overlay_rect(area);
+    if rect.width == 0 || rect.height == 0 {
+        return ApprovalDraw {
+            scroll: 0,
+            hits: Vec::new(),
+        };
+    }
     frame.render_widget(Clear, rect);
     let title = if dialog.queued > 1 {
         format!(" {} ({}) · 1/{} ", dialog.tool, dialog.kind, dialog.queued)
@@ -1804,43 +2912,33 @@ fn draw_approval(
         .title(Span::styled(title, fg(palette.accent, mode)));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!("tool: {}", dialog.tool),
-            fg(palette.accent, mode),
-        )),
-        Line::from(Span::styled(
-            format!("kind: {}", dialog.kind),
-            fg(palette.dim, mode),
-        )),
-    ];
-    let capacity = usize::from(inner.height).saturating_sub(8);
-    let mut command_rows: Vec<String> = Vec::new();
-    for logical in dialog
-        .command
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-    {
-        command_rows.push(logical.to_owned());
+    if inner.width == 0 || inner.height == 0 {
+        return ApprovalDraw {
+            scroll: 0,
+            hits: Vec::new(),
+        };
     }
-    if command_rows.len() > capacity && capacity > 1 {
-        // The command tail must stay visible (PRD 18.2): keep the last
-        // rows and elide the head above them.
-        let kept = capacity - 1;
-        let hidden = command_rows.len() - kept;
-        let tail = command_rows.split_off(command_rows.len() - kept);
-        command_rows = vec![format!("… +{hidden} more lines")];
-        command_rows.extend(tail);
-    }
-    for row in command_rows {
-        lines.push(Line::from(Span::styled(row, fg(palette.dim, mode))));
-    }
+    let inner_width = inner.width.max(1);
+    let inner_height = usize::from(inner.height);
+    let mut top: Vec<Line<'static>> = Vec::new();
+    let _ = push_wrapped_line(
+        &mut top,
+        &format!("tool: {}", dialog.tool),
+        fg(palette.accent, mode),
+        inner_width,
+    );
+    let _ = push_wrapped_line(
+        &mut top,
+        &format!("kind: {}", dialog.kind),
+        fg(palette.dim, mode),
+        inner_width,
+    );
     let options = [
         "Yes, proceed (y)",
         "Yes, and don't ask again this session (a)",
         "No, don't run it (n)",
     ];
+    let mut bottom: Vec<(Line<'static>, Option<usize>)> = Vec::new();
     for (index, option) in options.iter().enumerate() {
         let selected = index == dialog.selected;
         let marker = if selected { "> " } else { "  " };
@@ -1853,13 +2951,106 @@ fn draw_approval(
         } else {
             fg(palette.dim, mode)
         };
-        lines.push(Line::from(Span::styled(format!("{marker}{option}"), style)));
+        let wrapped = input_layout::wrap_line(&format!("{marker}{option}"), inner_width);
+        for part in wrapped {
+            bottom.push((Line::from(Span::styled(part, style)), Some(index)));
+        }
     }
-    lines.push(Line::from(Span::styled(
+    let mut hint_lines: Vec<Line<'static>> = Vec::new();
+    let _ = push_wrapped_line(
+        &mut hint_lines,
         "enter confirm · up/down select · y/a/n decide · esc deny · ctrl+c cancel request",
         fg(palette.dim, mode),
-    )));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        inner_width,
+    );
+    for line in &hint_lines {
+        bottom.push((line.clone(), None));
+    }
+    let mut command_rows: Vec<String> = Vec::new();
+    for logical in dialog
+        .command
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+    {
+        command_rows.extend(input_layout::wrap_line(logical, inner_width));
+    }
+    // Reserve the fixed top and bottom rows first: the options and hint
+    // must never be pushed out by command overflow (OV-04).
+    let reserved = top.len().saturating_add(bottom.len());
+    let capacity = inner_height.saturating_sub(reserved);
+    let overflow = command_rows.len() > capacity;
+    let labelled = overflow && capacity > 1;
+    let view_height = if labelled { capacity - 1 } else { capacity };
+    let max_offset = command_rows.len().saturating_sub(view_height);
+    let offset = max_offset.saturating_sub(usize::from(scroll_up));
+    let mut lines: Vec<Line<'static>> = top;
+    if labelled {
+        let hidden_below = command_rows
+            .len()
+            .saturating_sub(offset.saturating_add(view_height));
+        let label = if offset > 0 {
+            format!("… +{offset} more lines")
+        } else {
+            format!("… +{hidden_below} more lines below")
+        };
+        lines.push(Line::from(Span::styled(label, fg(palette.dim, mode))));
+    }
+    for row in command_rows.iter().skip(offset).take(view_height) {
+        lines.push(Line::from(Span::styled(row.clone(), fg(palette.dim, mode))));
+    }
+    let mut hits = Vec::new();
+    for (line, option) in bottom {
+        if lines.len() >= inner_height {
+            break;
+        }
+        let row = inner.y + u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        if let Some(index) = option {
+            hits.push((row, index));
+        }
+        lines.push(line);
+    }
+    lines.truncate(inner_height);
+    frame.render_widget(Paragraph::new(lines), inner);
+    ApprovalDraw {
+        scroll: u16::try_from(offset).unwrap_or(u16::MAX),
+        hits,
+    }
+}
+
+/// The visible window of the picker filter and the caret's display column
+/// inside it. The window scrolls horizontally so the caret stays visible.
+fn filter_window(filter: &str, caret: usize, room: usize) -> (String, usize) {
+    if room == 0 {
+        return (String::new(), 0);
+    }
+    let mut caret = caret.min(filter.len());
+    while caret > 0 && !filter.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    if display_width(filter) <= room {
+        return (filter.to_owned(), display_width(&filter[..caret]));
+    }
+    let mut boundaries: Vec<usize> = filter.char_indices().map(|(index, _)| index).collect();
+    boundaries.push(filter.len());
+    let allowed = room.saturating_sub(1);
+    let start = boundaries
+        .iter()
+        .copied()
+        .filter(|&boundary| boundary <= caret)
+        .find(|&boundary| display_width(&filter[boundary..caret]) <= allowed)
+        .unwrap_or(caret);
+    let mut shown = String::new();
+    let mut used = 0_usize;
+    for ch in filter[start..].chars() {
+        let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cells > room {
+            break;
+        }
+        shown.push(ch);
+        used += cells;
+    }
+    (shown, display_width(&filter[start..caret]))
 }
 
 /// The filterable picker overlay (the opaque-id commands).
@@ -1878,18 +3069,12 @@ fn draw_picker(
     picker: &crate::picker::Picker,
     palette: &Palette,
     mode: ColorMode,
+    focused: bool,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let width = area.width.saturating_sub(4).clamp(1, 100).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(1, 24).min(area.height);
-    let overlay = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    };
+    let overlay = picker_overlay_rect(area);
     frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1908,16 +3093,17 @@ fn draw_picker(
     } else {
         fg(palette.accent, mode)
     };
+    let filter_prefix = "filter ";
+    let filter_room = usize::from(inner.width).saturating_sub(display_width(filter_prefix));
+    let (filter_shown, filter_caret_col) = if picker.filter.is_empty() {
+        (truncate_to_width("(type to narrow)", filter_room), 0)
+    } else {
+        filter_window(&picker.filter, picker.filter_caret(), filter_room)
+    };
+    let filter_column = display_width(filter_prefix) + filter_caret_col;
     let mut search = vec![
-        Span::styled("filter ", fg(palette.dim, mode)),
-        Span::styled(
-            if picker.filter.is_empty() {
-                "(type to narrow)".to_owned()
-            } else {
-                picker.filter.clone()
-            },
-            search_style,
-        ),
+        Span::styled(filter_prefix, fg(palette.dim, mode)),
+        Span::styled(filter_shown, search_style),
     ];
     if !picker.filter.is_empty() {
         search.push(Span::styled(
@@ -1933,6 +3119,12 @@ fn draw_picker(
             ..inner
         },
     );
+    if focused {
+        let column = u16::try_from(filter_column)
+            .unwrap_or(u16::MAX)
+            .min(inner.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(inner.x + column, inner.y));
+    }
     let footer_height = u16::from(inner.height >= 2);
     let body = Rect {
         y: inner.y.saturating_add(1),
@@ -1966,24 +3158,216 @@ fn draw_picker(
             };
             let detail_style = if row.disabled {
                 fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
+            } else if selected {
+                fg(palette.accent, mode)
             } else {
                 fg(palette.dim, mode)
             };
             lines.push(Line::from(Span::styled(
-                format!("{marker}{}{current}", row.label),
+                truncate_to_width(
+                    &format!("{marker}{}{current}", row.label),
+                    usize::from(inner.width),
+                ),
                 label_style,
             )));
             lines.push(Line::from(Span::styled(
-                format!("  {}", row.detail),
+                truncate_to_width(&format!("  {}", row.detail), usize::from(inner.width)),
                 detail_style,
             )));
         }
         frame.render_widget(Paragraph::new(lines), body);
     }
     if footer_height > 0 {
+        let hint = if picker.rows.is_empty() {
+            picker.kind.hint().to_owned()
+        } else {
+            format!(
+                "{} · {}/{}",
+                picker.kind.hint(),
+                picker.selected + 1,
+                picker.rows.len()
+            )
+        };
+        let hint = truncate_to_width(&hint, usize::from(inner.width));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, fg(palette.dim, mode)))),
+            Rect {
+                y: inner.y + inner.height.saturating_sub(1),
+                height: 1,
+                ..inner
+            },
+        );
+    }
+}
+
+/// The transcript search overlay's outer rectangle.
+fn search_overlay_rect(area: Rect) -> Rect {
+    if area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let width = area.width.saturating_sub(4).clamp(20, 80).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(6, 16).min(area.height);
+    centered_rect(area, width, height)
+}
+
+/// A snippet window around one match: the full match stays visible when it
+/// fits, with optional context before and after.
+fn search_snippet(line: &str, start: usize, end: usize, width: usize) -> (String, String, String) {
+    let width = width.max(1);
+    let matched = line.get(start..end).unwrap_or("").to_owned();
+    let match_width = display_width(&matched);
+    if match_width >= width {
+        return (
+            String::new(),
+            truncate_to_width(&matched, width),
+            String::new(),
+        );
+    }
+    let mut window_start = start;
+    while window_start > 0 {
+        let previous = line[..window_start]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(index, _)| index);
+        if display_width(&line[previous..end]) > width {
+            break;
+        }
+        window_start = previous;
+    }
+    let before = line[window_start..start].to_owned();
+    let mut used = display_width(&before).saturating_add(match_width);
+    let mut after = String::new();
+    for ch in line[end..].chars() {
+        let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used.saturating_add(cells) > width {
+            break;
+        }
+        after.push(ch);
+        used += cells;
+    }
+    (before, matched, after)
+}
+
+/// The search overlay: query line, match list and a count/keys footer.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the search overlay draws its query, match window and footer in one pass"
+)]
+fn draw_search_panel(
+    frame: &mut Frame,
+    area: Rect,
+    state: &crate::search::SearchState,
+    palette: &Palette,
+    mode: ColorMode,
+    focused: bool,
+) {
+    let overlay = search_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            " Search ",
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let prefix = "find ";
+    let room = usize::from(inner.width).saturating_sub(display_width(prefix));
+    let (shown, caret_col) = if state.query.is_empty() {
+        (truncate_to_width("type to search transcript", room), 0)
+    } else {
+        filter_window(&state.query, state.caret, room)
+    };
+    let query_style = if state.query.is_empty() {
+        fg(palette.dim, mode)
+    } else {
+        fg(palette.accent, mode)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(prefix, fg(palette.dim, mode)),
+            Span::styled(shown, query_style),
+        ])),
+        Rect {
+            y: inner.y,
+            height: 1,
+            ..inner
+        },
+    );
+    if focused {
+        let column = display_width(prefix) + caret_col;
+        let column = u16::try_from(column)
+            .unwrap_or(u16::MAX)
+            .min(inner.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(inner.x + column, inner.y));
+    }
+    let footer_height = u16::from(inner.height >= 2);
+    let body = Rect {
+        y: inner.y.saturating_add(1),
+        height: inner.height.saturating_sub(1 + footer_height),
+        ..inner
+    };
+    if body.height > 0 {
+        let mut lines: Vec<Line> = Vec::new();
+        if state.matches.is_empty() {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width("  No matches.", usize::from(inner.width)),
+                fg(palette.dim, mode),
+            )));
+        } else {
+            let visible = usize::from(body.height).max(1);
+            let selected = state.selected.min(state.matches.len().saturating_sub(1));
+            let first = selected
+                .saturating_sub(visible.saturating_sub(1))
+                .min(state.matches.len().saturating_sub(visible));
+            let width = usize::from(inner.width);
+            for (index, entry) in state.matches.iter().enumerate().skip(first).take(visible) {
+                let is_selected = index == selected;
+                let marker = if is_selected { "> " } else { "  " };
+                let marker_style = if is_selected {
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+                } else {
+                    fg(palette.dim, mode)
+                };
+                let text_style = fg(palette.dim, mode);
+                let (before, matched, after) =
+                    search_snippet(&entry.line, entry.start, entry.end, width.saturating_sub(2));
+                let highlight =
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD | Modifier::REVERSED);
+                lines.push(Line::from(vec![
+                    Span::styled(marker, marker_style),
+                    Span::styled(before, text_style),
+                    Span::styled(matched, highlight),
+                    Span::styled(after, text_style),
+                ]));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+    }
+    if footer_height > 0 {
+        let count = if state.query.trim().is_empty() {
+            "type to search".to_owned()
+        } else if state.matches.is_empty() {
+            "0 matches".to_owned()
+        } else {
+            format!(
+                "{}/{} matches{}",
+                state.selected.min(state.matches.len().saturating_sub(1)) + 1,
+                state.matches.len(),
+                if state.truncated { " (truncated)" } else { "" }
+            )
+        };
+        let hint = format!("↑/↓ match · enter jump · esc close · {count}");
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                picker.kind.hint(),
+                truncate_to_width(&hint, usize::from(inner.width)),
                 fg(palette.dim, mode),
             ))),
             Rect {
@@ -2005,7 +3389,11 @@ fn draw_plan_preview(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    frame.render_widget(Clear, area);
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
@@ -2013,8 +3401,8 @@ fn draw_plan_preview(
             format!(" Plan · {} ", preview.title),
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -2024,17 +3412,20 @@ fn draw_plan_preview(
     };
     let lines =
         render_markdown_with(&preview.markdown, md_colors(palette, mode), inner.width).lines;
-    let max_scroll = lines.len().saturating_sub(usize::from(body.height));
+    let total = lines.len();
+    let max_scroll = total.saturating_sub(usize::from(body.height));
     let scroll = usize::from(preview.scroll).min(max_scroll);
+    let status = scroll_status(scroll, total, usize::from(body.height));
     let visible: Vec<Line> = lines
         .into_iter()
         .skip(scroll)
         .take(usize::from(body.height))
         .collect();
     frame.render_widget(Paragraph::new(visible), body);
+    render_scrollbar(frame, body, scroll, total, palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "↑/↓ scroll · page up/down · esc close",
+            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -2043,6 +3434,41 @@ fn draw_plan_preview(
             ..inner
         },
     );
+}
+
+/// Appends one styled logical line, wrapped at `width`, and returns its last
+/// visual row's width.
+fn push_wrapped_line(
+    lines: &mut Vec<Line<'static>>,
+    text: &str,
+    style: Style,
+    width: u16,
+) -> usize {
+    let parts = input_layout::wrap_line(text, width);
+    let mut last_width = 0_usize;
+    for part in parts {
+        last_width = display_width(&part);
+        lines.push(Line::from(Span::styled(part, style)));
+    }
+    last_width
+}
+
+/// Rendered question-dialog facts: effective scroll and row hit map.
+struct QuestionDraw {
+    /// The effective scroll offset (rows).
+    scroll: u16,
+    /// Screen row → action for pointer clicks.
+    hits: Vec<QuestionHitRow>,
+}
+
+/// Records all visual rows of one logical target as clickable.
+fn record_question_hit(hits: &mut Vec<QuestionHitRow>, start: usize, end: usize, hit: QuestionHit) {
+    for row in start..end {
+        hits.push(QuestionHitRow {
+            row: u16::try_from(row).unwrap_or(u16::MAX),
+            hit,
+        });
+    }
 }
 
 /// The full-screen question dialog.
@@ -2056,7 +3482,9 @@ fn draw_question(
     dialog: &QuestionDialog,
     palette: &Palette,
     mode: ColorMode,
-) {
+    focused: bool,
+    user_scroll: u16,
+) -> QuestionDraw {
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -2064,12 +3492,23 @@ fn draw_question(
         .title(Span::styled(" AskUserQuestion ", fg(palette.accent, mode)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines: Vec<Line> = Vec::new();
+    if inner.width == 0 || inner.height == 0 {
+        return QuestionDraw {
+            scroll: 0,
+            hits: Vec::new(),
+        };
+    }
+    let width = inner.width.max(1);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut hits: Vec<QuestionHitRow> = Vec::new();
+    let mut other_cursor: Option<(usize, usize)> = None;
     if dialog.on_review() {
-        lines.push(Line::from(Span::styled(
+        let _ = push_wrapped_line(
+            &mut lines,
             "Review answers",
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        )));
+            width,
+        );
         for (index, question) in dialog.questions.iter().enumerate() {
             let selected: Vec<&str> = question
                 .options
@@ -2094,39 +3533,44 @@ fn draw_question(
                 custom.to_owned()
             };
             let header = question.header.as_deref().unwrap_or(question.id.as_str());
-            lines.push(Line::from(Span::styled(
-                format!("{header}: - {answer}"),
+            let _ = push_wrapped_line(
+                &mut lines,
+                &format!("{header}: - {answer}"),
                 fg(palette.dim, mode),
-            )));
+                width,
+            );
         }
-        let buttons = ["> Submit", "  Cancel"];
-        for (index, button) in buttons.iter().enumerate() {
+        let buttons = [
+            ("Submit", QuestionHit::Submit),
+            ("Cancel", QuestionHit::Cancel),
+        ];
+        for (index, (button, hit)) in buttons.iter().enumerate() {
             let selected = index == dialog.review_selected;
-            let style = if selected {
-                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
-            } else {
-                fg(palette.dim, mode)
-            };
-            lines.push(Line::from(Span::styled(*button, style)));
+            let marker = if selected { "> " } else { "  " };
+            let style = selected_style(selected, palette, mode);
+            let start = lines.len();
+            let _ = push_wrapped_line(&mut lines, &format!("{marker}{button}"), style, width);
+            record_question_hit(&mut hits, start, lines.len(), *hit);
         }
     } else {
         let question = &dialog.questions[dialog.page];
         if let Some(header) = &question.header {
-            lines.push(Line::from(Span::styled(
-                header.clone(),
-                fg(palette.accent, mode),
-            )));
+            let _ = push_wrapped_line(&mut lines, header, fg(palette.accent, mode), width);
         }
-        lines.push(Line::from(Span::styled(
-            question.question.clone(),
+        let _ = push_wrapped_line(
+            &mut lines,
+            &question.question,
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        )));
+            width,
+        );
         if let Some(detail) = &question.detail {
-            for line in detail.lines().take(8) {
-                lines.push(Line::from(Span::styled(
-                    format!("  {line}"),
+            for line in detail.lines() {
+                let _ = push_wrapped_line(
+                    &mut lines,
+                    &format!("  {line}"),
                     fg(palette.dim, mode),
-                )));
+                    width,
+                );
             }
         }
         let mut row = 0_usize;
@@ -2143,36 +3587,86 @@ fn draw_question(
             } else {
                 ""
             };
-            lines.push(Line::from(Span::styled(
-                format!("{marker}{}. {check}{}", index + 1, option.label),
+            let start = lines.len();
+            let _ = push_wrapped_line(
+                &mut lines,
+                &format!("{marker}{}. {check}{}", index + 1, option.label),
                 fg(palette.accent, mode),
-            )));
+                width,
+            );
+            record_question_hit(&mut hits, start, lines.len(), QuestionHit::Option(index));
             row += 1;
         }
         let other = dialog.other.get(dialog.page).map_or("", String::as_str);
         let other_marker = if row == dialog.cursor { "> " } else { "  " };
+        let other_prefix = format!("{other_marker}{}. Other: ", question.options.len() + 1);
         let other_text = if other.is_empty() {
             "Type something."
         } else {
             other
         };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{other_marker}{}. Other: {other_text}",
-                question.options.len() + 1
-            ),
+        let other_start = lines.len();
+        // Reserve one cell for the caret while editing the Other field so
+        // an end-of-row caret stays inside the dialog.
+        let other_width = if focused {
+            inner.width.saturating_sub(1).max(1)
+        } else {
+            width
+        };
+        let _ = push_wrapped_line(
+            &mut lines,
+            &format!("{other_prefix}{other_text}"),
             fg(palette.dim, mode),
-        )));
-        lines.push(Line::from(Span::styled(
-            if question.plan_review {
-                "1-9 select · space toggle · enter activate · tab pages · esc reject · ctrl+p full plan"
+            other_width,
+        );
+        record_question_hit(&mut hits, other_start, lines.len(), QuestionHit::Other);
+        if focused {
+            let caret_text = if other.is_empty() {
+                other_prefix
             } else {
-                "1-9 select · space toggle · enter activate · tab pages · esc reject"
-            },
-            fg(palette.dim, mode),
-        )));
+                format!("{other_prefix}{other}")
+            };
+            let parts = input_layout::wrap_line(&caret_text, other_width);
+            let last_row = other_start + parts.len().saturating_sub(1);
+            let last_width = parts.last().map_or(0, |part| display_width(part));
+            other_cursor = Some((last_row, last_width));
+        }
+        let hint = if question.plan_review {
+            "1-9 select · space toggle · enter activate · tab pages · esc reject · ctrl+p plan · pgup/pgdn scroll"
+        } else {
+            "1-9 select · space toggle · enter activate · tab pages · esc reject · pgup/pgdn scroll"
+        };
+        let _ = push_wrapped_line(&mut lines, hint, fg(palette.dim, mode), width);
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let inner_height = usize::from(inner.height);
+    let max_scroll = lines.len().saturating_sub(inner_height);
+    let scroll = usize::from(user_scroll).min(max_scroll);
+    let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(inner_height).collect();
+    frame.render_widget(Paragraph::new(visible), inner);
+    let hits = hits
+        .into_iter()
+        .filter(|entry| {
+            usize::from(entry.row) >= scroll && usize::from(entry.row) < scroll + inner_height
+        })
+        .map(|entry| QuestionHitRow {
+            row: inner.y + u16::try_from(usize::from(entry.row) - scroll).unwrap_or(u16::MAX),
+            hit: entry.hit,
+        })
+        .collect();
+    if let Some((row, column)) = other_cursor {
+        let row = row
+            .saturating_sub(scroll)
+            .min(inner_height.saturating_sub(1));
+        let row = u16::try_from(row).unwrap_or(u16::MAX);
+        let column = u16::try_from(column)
+            .unwrap_or(u16::MAX)
+            .min(inner.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
+    }
+    QuestionDraw {
+        scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
+        hits,
+    }
 }
 
 #[cfg(test)]
@@ -2191,7 +3685,7 @@ mod notice_render_tests {
             text: "Agent presets (the current session runs one):\n  standard — standard *\n  minimal — minimal\nSelect one with /preset <id>.".to_owned(),
             level: Level::Info,
         });
-        let lines = block_lines(&block, &model, 80, &palette, ColorMode::Sixteen, 0);
+        let lines = block_lines(0, &block, &model, 80, &palette, ColorMode::Sixteen, 0);
         assert_eq!(lines.len(), 4, "one rendered line per physical notice line");
         let text: Vec<String> = lines
             .iter()
@@ -2214,7 +3708,7 @@ mod notice_render_tests {
             level: Level::Info,
         });
         assert_eq!(
-            block_lines(&one, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
+            block_lines(0, &one, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
             1
         );
         let empty = TimelineBlock::Notice(Notice {
@@ -2222,7 +3716,7 @@ mod notice_render_tests {
             level: Level::Info,
         });
         assert_eq!(
-            block_lines(&empty, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
+            block_lines(0, &empty, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
             0
         );
     }
@@ -2588,8 +4082,8 @@ mod notice_render_tests {
             .map(|span| span.content.as_ref())
             .collect();
         assert!(
-            rendered.contains("see a") && !rendered.contains("https://example.com"),
-            "the definition resolves and is not printed as prose: {rendered:?}"
+            rendered.contains("see a") && rendered.contains("(https://example.com)"),
+            "the definition resolves and the URL is shown as a link suffix: {rendered:?}"
         );
     }
 
@@ -2627,5 +4121,1111 @@ mod notice_render_tests {
             second_ptr,
             "the second block's lines are reused"
         );
+    }
+}
+
+#[cfg(test)]
+mod input_and_overlay_render_tests {
+    use super::*;
+    use crate::keys::{KeyAction, handle_key};
+    use crate::picker::{Picker, PickerKind, PickerRow};
+    use crossterm::event::MouseEventKind;
+    use ratatui::backend::{Backend as _, TestBackend};
+
+    fn draw_terminal(model: &mut Model, width: u16, height: u16) -> ratatui::Terminal<TestBackend> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, model, &Palette::default(), ColorMode::None, 0))
+            .expect("draw");
+        terminal
+    }
+
+    fn frame_text(terminal: &ratatui::Terminal<TestBackend>) -> String {
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    fn row_text(terminal: &ratatui::Terminal<TestBackend>, y: u16) -> String {
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn input_rows_and_caret_agree_with_the_rendered_buffer() {
+        let mut model = Model::new("s", "/work");
+        model.input = "0123456789".to_owned();
+        model.caret = 10;
+        let mut terminal = draw_terminal(&mut model, 10, 30);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert_eq!(cursor.x, 1, "the caret sits after the wrapped digit");
+        assert!(cursor.y > 0);
+        assert!(row_text(&terminal, cursor.y).starts_with('9'));
+        assert!(
+            row_text(&terminal, cursor.y - 1).starts_with("012345678"),
+            "the previous visual row holds the first nine cells"
+        );
+        let (row, column) = caret_position(&model.input, model.caret, 10);
+        assert_eq!((row, column), (1, 1));
+        assert_eq!(measure_input_rows(&model.input, 10), 2);
+    }
+
+    #[test]
+    fn the_input_window_follows_the_caret_past_max_rows() {
+        let mut model = Model::new("s", "/work");
+        model.input = (0..8)
+            .map(|index| format!("row{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.caret = model.input.len();
+        let mut terminal = draw_terminal(&mut model, 20, 30);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert!(row_text(&terminal, cursor.y).contains("row7"));
+        let frame = frame_text(&terminal);
+        assert!(!frame.contains("row0"), "the top rows scroll out: {frame}");
+        assert!(frame.contains("row3"), "the last five rows stay visible");
+
+        model.caret = 0;
+        let mut terminal = draw_terminal(&mut model, 20, 30);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert!(row_text(&terminal, cursor.y).contains("row0"));
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("row4"));
+        assert!(!frame.contains("row7"), "the tail scrolls out: {frame}");
+    }
+
+    #[test]
+    fn overlays_suppress_the_editor_caret_and_focus_their_own_input() {
+        let mut model = Model::new("s", "/work");
+        model.input = "hello".to_owned();
+        model.caret = 5;
+        assert_eq!(input_focus(&model), InputFocus::Main);
+
+        model.info_panel = Some(InfoPanel {
+            title: "Plugins".to_owned(),
+            lines: vec!["one".to_owned()],
+            scroll: 0,
+        });
+        assert_eq!(input_focus(&model), InputFocus::None);
+        let mut terminal = draw_terminal(&mut model, 40, 20);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert_eq!((cursor.x, cursor.y), (0, 0), "no editor caret is placed");
+        model.info_panel = None;
+
+        model.secret_prompt = Some(SecretPrompt {
+            reference: "openai".to_owned(),
+            value: "abc".to_owned(),
+        });
+        assert_eq!(input_focus(&model), InputFocus::Secret);
+        let mut terminal = draw_terminal(&mut model, 40, 20);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        // overlay width 36, x=2, inner x=3; height 7, y=6, inner y=7;
+        // the masked line is the second inner row and "abc" is three cells.
+        assert_eq!((cursor.x, cursor.y), (6, 8));
+        model.secret_prompt = None;
+
+        model.open_picker(Picker::new(
+            PickerKind::Resume,
+            "Resume",
+            vec![PickerRow::new("session-1", "One", "2m ago")],
+        ));
+        assert_eq!(input_focus(&model), InputFocus::Picker);
+        let mut terminal = draw_terminal(&mut model, 60, 30);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert_eq!((cursor.x, cursor.y), (10, 4), "caret follows the filter");
+        if let Some(picker) = model.picker.as_mut() {
+            picker.push_char('a');
+            picker.push_char('b');
+        }
+        let mut terminal = draw_terminal(&mut model, 60, 30);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert_eq!((cursor.x, cursor.y), (12, 4));
+    }
+
+    #[test]
+    fn question_other_editing_draws_its_caret() {
+        let mut model = Model::new("s", "/work");
+        model.question = Some(QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q1".to_owned(),
+                header: None,
+                question: "Q".to_owned(),
+                detail: None,
+                options: vec![crate::model::QuestionOptionView {
+                    label: "A".to_owned(),
+                    description: None,
+                }],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 1,
+            selected: vec![vec![false]],
+            other: vec!["abc".to_owned()],
+            editing_other: true,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        assert_eq!(input_focus(&model), InputFocus::QuestionOther);
+        let mut terminal = draw_terminal(&mut model, 40, 20);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        // inner (1,1); rows: question, option, Other; prefix "> 2. Other: ".
+        assert_eq!((cursor.x, cursor.y), (16, 3));
+
+        // A plan preview opened over the question takes focus away again.
+        model.plan_preview = Some(crate::model::PlanPreview {
+            title: "Plan".to_owned(),
+            markdown: "# Plan".to_owned(),
+            scroll: 0,
+        });
+        assert_eq!(input_focus(&model), InputFocus::None);
+    }
+
+    #[test]
+    fn info_panel_scroll_reaches_the_wrapped_tail() {
+        let mut model = Model::new("s", "/work");
+        let lines = vec![
+            "a".repeat(60),
+            "b".repeat(60),
+            format!("{}TAIL", "c".repeat(60)),
+        ];
+        model.info_panel = Some(InfoPanel {
+            title: "Info".to_owned(),
+            lines,
+            scroll: 0,
+        });
+        let terminal = draw_terminal(&mut model, 20, 10);
+        assert!(!frame_text(&terminal).contains("TAIL"));
+        if let Some(panel) = model.info_panel.as_mut() {
+            panel.scroll = u16::MAX;
+        }
+        let terminal = draw_terminal(&mut model, 20, 10);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("TAIL"),
+            "the wrapped tail is reachable by scrolling: {frame}"
+        );
+    }
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> crossterm::event::MouseEvent {
+        crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        }
+    }
+
+    fn plain_key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
+        crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_the_overlay_under_the_pointer() {
+        let mut model = Model::new("s", "/work");
+        model.info_panel = Some(InfoPanel {
+            title: "Info".to_owned(),
+            lines: (0..40).map(|index| format!("line {index}")).collect(),
+            scroll: 0,
+        });
+        let _ = draw_terminal(&mut model, 80, 24);
+        let _ = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(crossterm::event::MouseEventKind::ScrollDown, 40, 10),
+        );
+        assert_eq!(model.info_panel.as_ref().expect("panel").scroll, 1);
+        assert_eq!(
+            model.scroll, 0,
+            "the transcript behind the overlay stays put"
+        );
+        model.info_panel = None;
+
+        model.open_picker(Picker::new(
+            PickerKind::Resume,
+            "Resume",
+            vec![
+                PickerRow::new("one", "One", ""),
+                PickerRow::new("two", "Two", ""),
+            ],
+        ));
+        let _ = draw_terminal(&mut model, 80, 24);
+        assert_eq!(model.picker.as_ref().expect("picker").selected, 0);
+        // Outside the picker card: the wheel must not move its selection.
+        let _ = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(crossterm::event::MouseEventKind::ScrollDown, 40, 23),
+        );
+        assert_eq!(model.picker.as_ref().expect("picker").selected, 0);
+        let inner = model.frame.picker_inner;
+        let _ = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(
+                crossterm::event::MouseEventKind::ScrollDown,
+                inner.x + 1,
+                inner.y + 2,
+            ),
+        );
+        assert_eq!(model.picker.as_ref().expect("picker").selected, 1);
+    }
+
+    #[test]
+    fn clicking_a_picker_row_confirms_through_the_key_router() {
+        let mut model = Model::new("s", "/work");
+        model.open_picker(Picker::new(
+            PickerKind::Resume,
+            "Resume",
+            vec![
+                PickerRow::new("one", "One", ""),
+                PickerRow::new("two", "Two", ""),
+            ],
+        ));
+        let _ = draw_terminal(&mut model, 80, 24);
+        let inner = model.frame.picker_inner;
+        // Search row is 0; body starts at inner.y + 1; rows are two lines
+        // each, so the second row's label sits at inner.y + 3.
+        let click_row = inner.y + 3;
+        let key = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                inner.x + 2,
+                click_row,
+            ),
+        )
+        .expect("a click synthesizes Enter");
+        assert_eq!(model.picker.as_ref().expect("picker").selected, 1);
+        let action = handle_key(&mut model, key, 0);
+        assert!(matches!(action, KeyAction::PickerConfirm(choice) if choice.value == "two"));
+        assert!(model.picker.is_none());
+    }
+
+    #[test]
+    fn clicking_a_question_option_activates_it() {
+        let mut model = Model::new("s", "/work");
+        model.question = Some(QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q1".to_owned(),
+                header: None,
+                question: "Pick".to_owned(),
+                detail: None,
+                options: vec![
+                    crate::model::QuestionOptionView {
+                        label: "A".to_owned(),
+                        description: None,
+                    },
+                    crate::model::QuestionOptionView {
+                        label: "B".to_owned(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 0,
+            selected: vec![vec![false, false]],
+            other: vec![String::new()],
+            editing_other: false,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        let _ = draw_terminal(&mut model, 40, 20);
+        let hit = model
+            .question_hits
+            .iter()
+            .find(|entry| entry.hit == crate::model::QuestionHit::Option(1))
+            .copied()
+            .expect("second option hit");
+        let column = model.frame.question_inner.x + 2;
+        let key = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column,
+                hit.row,
+            ),
+        )
+        .expect("click synthesizes Enter");
+        let action = handle_key(&mut model, key, 0);
+        let KeyAction::AnswerQuestion(batch) = action else {
+            panic!("single-select question submits");
+        };
+        assert_eq!(batch["answers"][0]["selected"][0], "B");
+    }
+
+    #[test]
+    fn clicking_an_approval_option_answers_it() {
+        let mut model = Model::new("s", "/work");
+        model.approval = Some(ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command: "cargo test".to_owned(),
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        let _ = draw_terminal(&mut model, 80, 24);
+        let row = model
+            .approval_hits
+            .iter()
+            .find(|&&(_, index)| index == 2)
+            .map(|&(row, _)| row)
+            .expect("No option hit");
+        let column = model.frame.approval_inner.x + 1;
+        let key = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column,
+                row,
+            ),
+        )
+        .expect("click synthesizes Enter");
+        let action = handle_key(&mut model, key, 0);
+        assert!(matches!(
+            action,
+            KeyAction::AnswerApproval(crate::keys::ApprovalChoice::Rejected)
+        ));
+    }
+
+    #[test]
+    fn clicking_the_input_places_the_caret() {
+        let mut model = Model::new("s", "/work");
+        model.input = "0123456789".to_owned();
+        model.caret = 10;
+        let _ = draw_terminal(&mut model, 20, 30);
+        let input = model.frame.input;
+        let _ = crate::mouse::handle_mouse(
+            &mut model,
+            mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                input.x + 3,
+                input.y,
+            ),
+        );
+        assert_eq!(model.caret, 3);
+    }
+
+    #[test]
+    fn question_scroll_reaches_long_detail_and_page_keys_move_it() {
+        let mut model = Model::new("s", "/work");
+        let detail = (0..30)
+            .map(|index| format!("detail-line-{index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.question = Some(QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q1".to_owned(),
+                header: None,
+                question: "Long".to_owned(),
+                detail: Some(detail),
+                options: vec![crate::model::QuestionOptionView {
+                    label: "A".to_owned(),
+                    description: None,
+                }],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 0,
+            selected: vec![vec![false]],
+            other: vec![String::new()],
+            editing_other: false,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        let terminal = draw_terminal(&mut model, 40, 12);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("detail-line-00"));
+        assert!(!frame.contains("detail-line-29"));
+        for _ in 0..5 {
+            let _ = handle_key(
+                &mut model,
+                plain_key(crossterm::event::KeyCode::PageDown),
+                0,
+            );
+        }
+        assert_eq!(model.question_scroll, 50);
+        let terminal = draw_terminal(&mut model, 40, 12);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("detail-line-29"),
+            "scrolling reaches the dialog tail: {frame}"
+        );
+    }
+
+    #[test]
+    fn short_approval_keeps_its_options_visible() {
+        let mut model = Model::new("s", "/work");
+        model.approval = Some(ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command: (1..=20)
+                .map(|index| format!("cmd-{index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        let terminal = draw_terminal(&mut model, 30, 12);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("Yes, proceed"), "{frame}");
+        assert!(frame.contains("No, don't run it"), "{frame}");
+    }
+
+    #[test]
+    fn help_overlay_swallows_editing_keys_until_closed() {
+        let mut model = Model::new("s", "/work");
+        model.help = true;
+        let action = handle_key(
+            &mut model,
+            plain_key(crossterm::event::KeyCode::Char('x')),
+            0,
+        );
+        assert_eq!(action, KeyAction::None);
+        assert!(model.input.is_empty(), "help is modal");
+        let _ = handle_key(&mut model, plain_key(crossterm::event::KeyCode::Esc), 0);
+        assert!(!model.help);
+    }
+    #[test]
+    fn approval_scroll_reaches_the_command_head_and_labels_the_tail() {
+        let mut model = Model::new("s", "/work");
+        model.approval = Some(ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command: (1..=30)
+                .map(|index| format!("cmd-{index:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        let terminal = draw_terminal(&mut model, 80, 20);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("cmd-30"));
+        assert!(frame.contains("more lines"));
+        for _ in 0..3 {
+            let _ = handle_key(&mut model, plain_key(crossterm::event::KeyCode::PageUp), 0);
+        }
+        let terminal = draw_terminal(&mut model, 80, 20);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("cmd-01"),
+            "command head is reachable: {frame}"
+        );
+        assert!(frame.contains("more lines below"), "{frame}");
+        assert!(
+            frame.contains("No, don't run it"),
+            "options stay pinned: {frame}"
+        );
+    }
+
+    #[test]
+    fn scrolled_up_activity_row_shows_the_follow_hint() {
+        let mut model = Model::new("s", "/work");
+        for index in 0..80 {
+            model
+                .blocks
+                .push(crate::model::Block::User(format!("row {index}")));
+        }
+        let _ = draw_terminal(&mut model, 40, 20);
+        model.scroll_by(-4);
+        let terminal = draw_terminal(&mut model, 40, 20);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("scrolled up"), "{frame}");
+    }
+    #[test]
+    fn cjk_safe_truncation_and_narrow_header_footer_stay_in_bounds() {
+        let truncated = first_line(&"你".repeat(50));
+        assert!(truncated.ends_with('…'));
+        assert!(display_width(&truncated) <= 80);
+
+        let mut model = Model::new("session-1234567890", "/work");
+        model.title = Some("很长的中文标题超长标题".to_owned());
+        let terminal = draw_terminal(&mut model, 24, 20);
+        let header = row_text(&terminal, 0);
+        assert!(header.contains("fly-rafter"), "{header}");
+        assert!(header.contains('…'), "narrow header truncates: {header}");
+
+        let mut model = Model::new("s", "/work");
+        model.model = Some("模型名称非常非常长".to_owned());
+        model.provider = Some("provider".to_owned());
+        model.ctx_used = 95_000;
+        model.ctx_window = 100_000;
+        for line in footer_lines(&model, 20, &Palette::default(), ColorMode::None, 0) {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert!(display_width(&text) <= 20, "{text:?} overflows");
+        }
+        let colored = footer_lines(&model, 120, &Palette::default(), ColorMode::Sixteen, 0);
+        let ctx_span = colored
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .find(|span| span.content.contains("ctx 95%"))
+            .expect("context segment");
+        assert_eq!(
+            ctx_span.style.fg,
+            Some(Palette::default().error),
+            "a near-full context uses the error colour"
+        );
+    }
+
+    #[test]
+    fn narrow_docked_panels_and_delegation_card_clip_by_display_width() {
+        let mut model = Model::new("s", "/work");
+        model.todos = vec![crate::model::TodoRow {
+            content: "任务内容非常非常长".to_owned(),
+            status: "pending".to_owned(),
+        }];
+        model.task_panel = true;
+        let _ = draw_terminal(&mut model, 16, 24);
+        // Render itself must not panic; the content row is clipped to the
+        // inner width rather than overflowing the border.
+        let _ = draw_terminal(&mut model, 8, 24);
+        let task = truncate_to_width("任务内容非常非常长", 10);
+        assert!(display_width(&task) <= 10);
+        assert!(task.ends_with('…'));
+    }
+    #[test]
+    fn picker_filter_caret_stays_visible_in_a_narrow_overlay() {
+        let mut model = Model::new("s", "/work");
+        let mut picker = crate::picker::Picker::new(
+            crate::picker::PickerKind::Resume,
+            "Resume a session",
+            vec![crate::picker::PickerRow::new(
+                "s",
+                "abcdefghijklmnopqrstuvwxyz",
+                "",
+            )],
+        );
+        for ch in "abcdefghijklmnopqrstuvwxyz".chars() {
+            picker.push_char(ch);
+        }
+        model.open_picker(picker);
+        let mut terminal = draw_terminal(&mut model, 24, 12);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        assert!(cursor.x < 24, "picker caret stays inside the frame");
+        let row = row_text(&terminal, cursor.y);
+        assert!(
+            row.contains('z'),
+            "the filter window follows the caret: {row}"
+        );
+    }
+
+    #[test]
+    fn preview_overlays_show_scroll_range_and_percent() {
+        let mut model = Model::new("s", "/work");
+        model.file_preview = Some(crate::model::FilePreview {
+            path: "log.txt".to_owned(),
+            lines: (0..30).map(|index| format!("line {index}")).collect(),
+            scroll: 0,
+        });
+        let terminal = draw_terminal(&mut model, 60, 12);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("/30"), "{frame}");
+        assert!(frame.contains("0%"), "{frame}");
+        if let Some(preview) = model.file_preview.as_mut() {
+            preview.scroll = u16::MAX;
+        }
+        let terminal = draw_terminal(&mut model, 60, 12);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("100%"), "{frame}");
+        assert!(frame.contains("esc close"), "{frame}");
+    }
+    #[test]
+    fn terminal_output_follows_the_bottom_and_scroll_back_shows_history() {
+        let mut model = Model::new("s", "/work");
+        let screen = (1..=20)
+            .map(|index| format!("old{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                    "sequence":1,"screen":screen,"writable":true
+                }}}),
+            )
+            .expect("view"),
+        );
+        let terminal = draw_terminal(&mut model, 50, 8);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("old20"),
+            "default view follows the bottom: {frame}"
+        );
+        if let Some(view) = model.terminal.as_mut() {
+            view.scroll = 5;
+        }
+        let terminal = draw_terminal(&mut model, 50, 8);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("old11"), "{frame}");
+        assert!(
+            !frame.contains("old20"),
+            "scrolled back view shows history: {frame}"
+        );
+    }
+    #[test]
+    fn completion_overlay_shows_status_and_truncates_long_rows() {
+        let mut model = Model::new("s", "/work");
+        model.input = "/".to_owned();
+        model.caret = 1;
+        model.refresh_completion(0);
+        let frame = frame_text(&draw_terminal(&mut model, 30, 20));
+        assert!(frame.contains("searching"), "{frame}");
+
+        let query = model.poll_completion(120).expect("query due");
+        model.set_completion(Vec::new());
+        assert_eq!(model.completion_query, Some(query));
+        let frame = frame_text(&draw_terminal(&mut model, 30, 20));
+        assert!(frame.contains("No matches."), "{frame}");
+
+        model.set_completion(vec![crate::complete::CompletionItem {
+            label: "/very-long-command-name-that-overflows".to_owned(),
+            description: "a long description that must also be clipped".to_owned(),
+        }]);
+        let terminal = draw_terminal(&mut model, 20, 20);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("…"),
+            "long completion rows carry an ellipsis: {frame}"
+        );
+        for y in 0..20 {
+            assert!(
+                display_width(row_text(&terminal, y).trim_end()) <= 20,
+                "row {y} overflows"
+            );
+        }
+    }
+    #[test]
+    fn empty_input_shows_a_placeholder_and_highlights_tokens() {
+        let mut model = Model::new("s", "/work");
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(frame.contains("Type a message"), "{frame}");
+
+        let palette = Palette::default();
+        let command = input_row_spans("/model x", true, &palette, ColorMode::Sixteen);
+        assert!(
+            command
+                .first()
+                .is_some_and(|span| span.style.add_modifier.contains(Modifier::BOLD)),
+            "the leading command is bold"
+        );
+        let mention = input_row_spans("see @src/main.rs", false, &palette, ColorMode::Sixteen);
+        assert!(
+            mention
+                .iter()
+                .any(|span| span.content.contains("@src/main.rs")
+                    && span.style.fg == Some(palette.ok)),
+            "mentions get the ok colour"
+        );
+    }
+
+    #[test]
+    fn footer_right_aligns_model_and_shows_context_totals() {
+        let mut model = Model::new("s", "/work");
+        model.model = Some("deepseek-flash".to_owned());
+        model.provider = Some("deepseek-official".to_owned());
+        model.ctx_used = 42_000;
+        model.ctx_window = 100_000;
+        let lines = footer_lines(&model, 100, &Palette::default(), ColorMode::None, 0);
+        let text: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        let joined = text.join("\n");
+        assert!(joined.contains("ctx 42% 42.0k/100.0k"), "{joined}");
+        let last = text.last().expect("footer row");
+        assert!(
+            last.ends_with("deepseek-flash·deepseek-official"),
+            "the route is right-aligned on the last row: {last:?}"
+        );
+        assert_eq!(
+            display_width(last),
+            100,
+            "the right-aligned row fills width"
+        );
+    }
+
+    #[test]
+    fn activity_row_names_the_running_tool_and_elapsed_time() {
+        let mut model = Model::new("s", "/work");
+        model.running = true;
+        model
+            .blocks
+            .push(TimelineBlock::Tool(crate::model::ToolCard {
+                call_id: "c1".to_owned(),
+                name: "bash".to_owned(),
+                arguments: "{}".to_owned(),
+                created_ms: 1_000,
+                started_ms: Some(1_000),
+                finished_ms: None,
+                error: None,
+                result: None,
+                expanded: false,
+            }));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 20));
+        assert!(frame.contains("bash"), "{frame}");
+        assert!(frame.contains("running"), "{frame}");
+    }
+    #[test]
+    fn tool_cards_summarize_arguments_and_show_expand_hints() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::Tool(crate::model::ToolCard {
+                call_id: "c1".to_owned(),
+                name: "bash".to_owned(),
+                arguments: "{\"command\":\"cargo test --all\"}".to_owned(),
+                created_ms: 0,
+                started_ms: Some(0),
+                finished_ms: Some(10),
+                error: Some(false),
+                result: Some("line one\nline two".to_owned()),
+                expanded: false,
+            }));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("cargo test --all"), "{frame}");
+        assert!(
+            !frame.contains("{\"command\""),
+            "raw JSON is not the summary: {frame}"
+        );
+        assert!(frame.contains("2 lines"), "{frame}");
+        assert!(frame.contains("ctrl+o expand"), "{frame}");
+        if let Some(TimelineBlock::Tool(card)) = model.blocks.first_mut() {
+            card.expanded = true;
+        }
+        model.mark_blocks_dirty();
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("line one"), "{frame}");
+    }
+
+    #[test]
+    fn edit_diff_shows_file_header_line_numbers_and_word_highlight() {
+        let card = crate::model::ToolCard {
+            call_id: "c2".to_owned(),
+            name: "edit".to_owned(),
+            arguments: serde_json::json!({
+                "path": "src/main.rs",
+                "old_string": "hello world",
+                "new_string": "hello rust"
+            })
+            .to_string(),
+            created_ms: 0,
+            started_ms: None,
+            finished_ms: None,
+            error: None,
+            result: None,
+            expanded: true,
+        };
+        let lines = edit_diff_lines(&card, &Palette::default(), ColorMode::Sixteen)
+            .expect("edit diff lines");
+        let text: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert!(text[0].contains("file src/main.rs"), "{text:?}");
+        assert!(text[1].contains("    1 -"), "{text:?}");
+        assert!(text[2].contains("    1 +"), "{text:?}");
+        let highlighted = lines.iter().flat_map(|line| line.spans.iter()).any(|span| {
+            span.style.add_modifier.contains(Modifier::REVERSED)
+                && (span.content.contains("world") || span.content.contains("rust"))
+        });
+        assert!(highlighted, "changed words carry a reversed highlight");
+    }
+
+    #[test]
+    fn user_message_wraps_with_indented_background_rows() {
+        let lines = user_lines(
+            "alpha beta gamma delta epsilon",
+            &Palette::default(),
+            ColorMode::Sixteen,
+            14,
+        );
+        assert!(lines.len() > 1);
+        for line in &lines {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert!(text.starts_with("› ") || text.starts_with("  "), "{text:?}");
+            assert!(display_width(&text) <= 14, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn armed_exit_shows_a_second_ctrl_c_hint() {
+        let mut model = Model::new("s", "/work");
+        model.exit_armed = true;
+        let frame = frame_text(&draw_terminal(&mut model, 80, 20));
+        assert!(frame.contains("press Ctrl+C again to exit"), "{frame}");
+    }
+    #[test]
+    fn reasoning_hidden_hint_and_secret_prompt_reveal() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::Reasoning("secret thought".to_owned()));
+        model.show_reasoning = false;
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(!frame.contains("secret thought"), "{frame}");
+        assert!(!frame.contains("Reasoning"), "{frame}");
+        assert!(frame.contains("reasoning hidden"), "{frame}");
+
+        model.secret_prompt = Some(crate::model::SecretPrompt {
+            reference: "provider".to_owned(),
+            value: "hunter2".to_owned(),
+        });
+        model.secret_reveal = false;
+        let masked = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(masked.contains("•"), "{masked}");
+        assert!(!masked.contains("hunter2"), "{masked}");
+        model.secret_reveal = true;
+        let shown = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("7 chars"), "{shown}");
+    }
+    #[test]
+    fn search_overlay_renders_matches_and_reveals_timeline() {
+        let mut model = Model::new("s", "/work");
+        for index in 0..30 {
+            let text = if index == 20 {
+                "needle here".to_owned()
+            } else {
+                format!("filler {index}")
+            };
+            model.blocks.push(TimelineBlock::User(text));
+        }
+        let _ = draw_terminal(&mut model, 60, 12);
+        model.search = Some(crate::search::SearchState {
+            query: "needle".to_owned(),
+            caret: 6,
+            ..crate::search::SearchState::default()
+        });
+        let terminal = draw_terminal(&mut model, 60, 12);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("Search"), "{frame}");
+        assert!(frame.contains("1/1 matches"), "{frame}");
+        assert!(frame.contains("needle"), "{frame}");
+        let enter = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let _ = crate::keys::handle_key(&mut model, enter, 0);
+        assert!(model.search.is_none());
+        assert!(model.scroll > 0, "jump scrolls to the matching block");
+    }
+    #[test]
+    fn preview_overlays_are_centered_cards_with_scrollbars() {
+        let mut model = Model::new("s", "/work");
+        model.file_preview = Some(crate::model::FilePreview {
+            path: "log.txt".to_owned(),
+            lines: (0..30).map(|index| format!("line {index}")).collect(),
+            scroll: 0,
+        });
+        let terminal = draw_terminal(&mut model, 60, 14);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("fly-rafter"),
+            "header stays visible: {frame}"
+        );
+        assert!(frame.contains("File · log.txt"), "{frame}");
+        assert!(frame.contains('█'), "scrollbar thumb is drawn: {frame}");
+        assert!(frame.contains('│'), "scrollbar track is drawn: {frame}");
+    }
+    #[test]
+    fn task_panel_shows_count_and_overflow_row() {
+        let mut model = Model::new("s", "/work");
+        model.todos = (0..8)
+            .map(|index| crate::model::TodoRow {
+                content: format!("task {index}"),
+                status: "pending".to_owned(),
+            })
+            .collect();
+        model.task_panel = true;
+        let frame = frame_text(&draw_terminal(&mut model, 40, 24));
+        assert!(frame.contains("tasks (8)"), "{frame}");
+        assert!(frame.contains("task 0"), "{frame}");
+        assert!(frame.contains("+3 more tasks"), "{frame}");
+        assert!(
+            !frame.contains("task 7"),
+            "overflow rows are summarized: {frame}"
+        );
+        let _ = draw_terminal(&mut model, 12, 8);
+    }
+    #[test]
+    fn terminal_mouse_forwards_sgr_and_completion_rows_click_select() {
+        let mut model = Model::new("s", "/work");
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                    "sequence":1,"screen":"","writable":true
+                }}}),
+            )
+            .expect("view"),
+        );
+        let outcome = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                4,
+                2,
+            ),
+        );
+        assert_eq!(
+            outcome,
+            crate::mouse::MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
+                "\u{1b}[<0;5;3M".to_owned()
+            ))
+        );
+
+        let mut comp = Model::new("s", "/work");
+        comp.input = "/".to_owned();
+        comp.caret = 1;
+        comp.refresh_completion(0);
+        let _query = comp.poll_completion(120).expect("query due");
+        comp.set_completion(vec![
+            crate::complete::CompletionItem {
+                label: "/alpha".to_owned(),
+                description: String::new(),
+            },
+            crate::complete::CompletionItem {
+                label: "/beta".to_owned(),
+                description: String::new(),
+            },
+        ]);
+        let _ = draw_terminal(&mut comp, 60, 20);
+        let (row, index) = *comp
+            .completion_hits
+            .iter()
+            .find(|&&(_, index)| index == 1)
+            .expect("second completion row");
+        let key = crate::mouse::handle_mouse(
+            &mut comp,
+            mouse(
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                2,
+                row,
+            ),
+        )
+        .expect("completion click synthesizes Tab");
+        assert_eq!(comp.completion.as_ref().expect("menu").selected, 1);
+        let _ = crate::keys::handle_key(&mut comp, key, 0);
+        assert_eq!(comp.input, "/beta ");
+        assert_eq!(index, 1);
+    }
+    #[test]
+    fn footer_shows_git_branch_and_attachment_placeholders_become_cards() {
+        let mut model = Model::new("s", "/work");
+        model.git_branch = Some("main".to_owned());
+        model
+            .blocks
+            .push(TimelineBlock::User("[image: photo.png 640x480]".to_owned()));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("work (main)"), "{frame}");
+        assert!(frame.contains("▣ [image: photo.png 640x480]"), "{frame}");
+    }
+    #[test]
+    fn alt_up_down_jump_between_user_prompts() {
+        let mut model = Model::new("s", "/work");
+        for index in 0..30 {
+            model
+                .blocks
+                .push(TimelineBlock::User(format!("prompt {index}\nline")));
+        }
+        let _ = draw_terminal(&mut model, 60, 12);
+        let bottom = model.scroll;
+        assert!(bottom > 0);
+        let alt_up = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Up,
+            crossterm::event::KeyModifiers::ALT,
+        );
+        let _ = crate::keys::handle_key(&mut model, alt_up, 0);
+        assert!(model.scroll < bottom, "Alt+Up jumps to an earlier prompt");
+        let after_up = model.scroll;
+        let alt_down = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::ALT,
+        );
+        let _ = crate::keys::handle_key(&mut model, alt_down, 0);
+        assert!(model.scroll >= after_up, "Alt+Down moves forward");
+    }
+    #[test]
+    fn ctrl_o_toggles_per_block_reasoning_visibility() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::Reasoning("hidden thought".to_owned()));
+        model.show_reasoning = false;
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(!frame.contains("hidden thought"), "{frame}");
+        let ctrl_o = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('o'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(frame.contains("hidden thought"), "{frame}");
+        let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(!frame.contains("hidden thought"), "{frame}");
     }
 }

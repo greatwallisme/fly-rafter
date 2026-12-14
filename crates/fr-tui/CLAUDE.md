@@ -15,16 +15,21 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 - `src/plugin_shell.rs` — dylib 壳与入口循环：facts 中继、answerer 端点注册（D31 grant `tui-interaction`）、crossterm 轮询线程、持有终端的 tokio select 循环；总线 `BUS_CAPACITY=256`，只合并同会话相邻流帧。交互通道容量：`ASK_CAPACITY=8`、`KEY_CAPACITY=256`、`COMMAND_CAPACITY=64`，满时 ask 回 fail-closed delegate、key/command 丢弃并诊断。
 - `src/model.rs` — 投影模型：`apply_event`/`apply_frames`/`apply_status` 分别折叠会话事件/流帧/agent 状态；折叠对未知事件保持全函数。`picker` 保存选择器，`info_panel` 保存只读管理面，`secret_prompt` 保存 masked 凭证输入，`terminal` 保存 attach overlay，`changes` 保存最近 `workspace/changes` 的 `{seq,turn}`。
 - `src/picker.rs` — 选择器纯状态（无 I/O）：`PickerKind`/`PickerRow`/`Picker`/`PickerChoice`。行携 `value`（opaque 载荷）与 `label`/`detail`（显示），键入对三者做 fuzzy 过滤，↑/↓ 循环跳过 disabled 行，Enter 返回 `PickerChoice` 并关闭覆盖层，Esc/Ctrl+C 取消，Ctrl+U 清空过滤；Resume 选择器 Ctrl+V 返回 `PickerPreview`（picker 保持打开）。行集在打开时快照，过滤不重读服务。P2 选择器：`Config`/`Changes`/`Terminal`/`Shell`。
-- `src/ui.rs` — band-stack 渲染：header/timeline/任务面板/活动行/输入/queued 预览/help/footer + 选择器/审批/提问/信息面板/凭证/终端覆盖层；选择器为居中两行/行列表（标题/过滤行/按键提示），退化尺寸不得 panic。
-- `src/keys.rs` — 单一键路由：模态优先级（plan preview → question → approval → secret prompt → picker → info panel → terminal → 全局键 → readline 编辑/历史）。选择器/终端独占键盘，未列键被吞掉，不泄漏到编辑器。
-- `src/terminal_view.rs` — `/terminal` 纯状态：retained 行解析、attach snapshot、poll output/state 折叠、连续输入 sequence（首值 1）、4000 行 scrollback 帽。
-- `src/complete.rs` — 补全匹配与菜单状态（纯逻辑，无 I/O）。
+- `src/ui.rs` — band-stack 渲染：header/timeline/任务面板/活动行/输入/queued 预览/help/footer + 选择器/审批/提问/信息面板/凭证/终端覆盖层；选择器为居中两行/行列表（标题/过滤行/按键提示），退化尺寸不得 panic。输入绘制/折行/光标统一走 `src/input_layout.rs` 的视觉行布局（含输入区滚动跟随与焦点模型）；空输入显示 placeholder，`/command` 与 `@mention` 分段高亮；只读预览页脚统一显示滚动行范围与百分比；footer 左组贪心换行、context 显示 used/window、模型·provider·effort 右对齐；活动行 running 时显示当前工具与耗时。
+- `src/keys.rs` — 单一键路由：模态优先级（plan preview → question → approval → secret prompt → picker → info panel → terminal → 全局键 → readline 编辑/历史）。选择器/终端独占键盘，未列键被吞掉，不泄漏到编辑器。主编辑器支持视觉行 ↑/↓（粘性列）、grapheme 边界移动/删除、词级移动/删除、kill-ring/yank/yank-pop、撤销/重做（Ctrl+-、Ctrl+Z）、Ctrl+] 字符跳转、Shift+Enter/Ctrl+J 换行与粘贴焦点路由；大段粘贴折叠为原子标记、提交展开、历史保存草稿光标与粘贴状态。帮助层为模态（Esc/?/q 关闭，Ctrl+C 仍穿透）；question/approval 支持 PageUp/PageDown 滚动，secret/subagent prompt 支持 caret 编辑；picker 过滤行支持光标编辑/粘贴/横向跟随；terminal attach 转发粘贴与普通/功能/Ctrl/Alt 按键，Shift+滚动键本地回滚。
+- `src/paste.rs` — 粘贴规范化（CRLF/CR→LF、tab→4 空格、去 C0 控制字符）与大段粘贴标记（>10 行或 >1000 字符）：`[paste #N +L lines]` / `[paste #N C chars]`、标记扫描/原子边界判定、提交时按模型粘贴注册表展开。
+- `src/mouse.rs` — 指针路由：滚轮按坐标命中当前覆盖层（picker/question/approval/info/预览/terminal/timeline），点击放置输入光标或激活覆盖层行（picker 行确认、question 选项/Other/Review 按钮、approval 选项）；点击通过合成 Enter 进同一键路由，不复制动作逻辑。`ui::draw` 把上一帧的交互矩形写入 `model.frame`。
+- `src/terminal_view.rs` — `/terminal` 纯状态：retained 行解析、attach snapshot、poll output/state 折叠、连续输入 sequence（首值 1）、4000 行 scrollback 帽；`scroll` 为距底部回滚量（0 = 跟随最新输出）；带 ANSI CSI 输出时进入小型真屏幕缓冲（光标定位/移动、换行滚动、擦屏/擦行/擦字符、自动换行；忽略颜色）。
+- `src/sync_output.rs` — CSI 2026 同步帧更新包装（`?2026h/?2026l`，出错仍写出结束标记）。
+- `src/keymap.rs` — 可配置键位：TUI 配置 `keybindings` 动作名→键串映射（search/external-editor/copy-assistant/paste-image/undo/redo/newline/submit/help/task-panel/subagent-panel/toggle-card），解析修饰键与键名、未知动作/非法 chord 忽略、重复 chord 保留首个；主键路由在模态/补全消费后分派配置动作。
+- `src/search.rs` — transcript 搜索：对文本块做大小写不敏感匹配（封顶 200 + truncated）、缓存 revision、按块偏移跳转时间线；`Ctrl+Shift+F` 打开覆层，查询行光标编辑/粘贴，↑/↓ 选择匹配，Enter 跳转关闭。
+- `src/complete.rs` — 补全匹配与菜单状态（纯逻辑，无 I/O）：slash 命令、`@` mention 与普通路径 token（`./`、`../`、`~/`、相对/绝对含 `/`）；菜单支持 PageUp/PageDown 翻页、加载/空结果状态与宽度截断（宿主 `path_completion_items` 列目录）。
 - `src/details.rs` — 本地命令三值结算：`Applied` 清输入入历史、`Failed` 保留草稿（notice 已发）、`NotLocal` 才回落 commands 服务（`settle_command_line`）。命令面：`/details` `/preset`（裸命令打开名册选择器；有 id 返回 loop-owned `Preset`）、`/model`（裸命令打开模型选择器）、`/status`、`/resume`（裸命令打开会话语义选择器；Ctrl+V 预览候选会话尾部）、`/new`（`/clear` 别名）、`/rename`、`/fork`（裸命令打开 checkpoint 选择器；有 seq 直接 fork）、`/schedule`、`/queue`（裸 `drop|steer|edit` 打开队列选择器；`edit` 选中后预填编辑行）、`/attach`（裸命令打开文件浏览器；有参直接写入）、`/pin` `/unpin` `/archive` `/unarchive`、`/plan show`、`/jobs [kill|show] <id>`、`/files [<path>|read <path>]`、`/plugins`、`/mcp`、`/config [<ns>]`、`/key [<ref>|unset <ref>]`、`/changes [<index>]`、`/terminal [list|new [<shell>]|close <id>|rename <id> <title>|<id>]`；除 `/details` 外都返回 loop-owned `LocalEffect`，纯模块只做参数校验。`/plan` 的 `show` 子命令本地拦截，其余 `/plan` 仍走 commands 服务。
 - `src/backfill.rs` — 采纳会话的 boot 期时间线回填（重放 durable timeline）。
 - `src/export.rs` — `/export` 的归档布局与附件收集（纯逻辑）：`session.v4.jsonl` / `subagents/<id>/` / `media/<attachmentId>.<ext>` / `files/<prefix>/<digest>/<name>` 四类条目的路径派生，以及按事件载体（`user/message`、`tool/result`、`agent/inbox/spliced`、`compaction/summary`、`assistant/message` 的 settled `block-end`）逐条收集 `image`/`file` 引用并去重。
 - `src/diagnostics.rs` — 终端归属：foreign stderr 写入重定向，避免与 alternate screen 交错。
-- `src/theme.rs` — 四语义色 + 粗/斜/下划线与工具族配色。
-- `src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）。
+- `src/theme.rs` — 四语义色 + 粗/斜/下划线与工具族配色；`Theme`（dark/light/auto，配置键 `theme`，auto 按 `COLORFGBG` 探测）与 `Palette::light()`；TUI 配置另有 `alternate-screen`（默认 true）、`exit-transcript`（默认 false）。
+- `src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）；edit 卡 diff 增文件头、行号、tab 展开与词级高亮，tool 卡头部按工具提取参数摘要并在收起时提示 `ctrl+o expand`。
 
 ## 数据流与状态机
 

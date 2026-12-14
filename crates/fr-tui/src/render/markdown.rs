@@ -250,6 +250,10 @@ struct LineBuilder {
     table_cell_text: String,
     /// Link underline state (link text is cyan + underlined).
     link: bool,
+    /// The current link destination, shown after the link text.
+    link_url: Option<String>,
+    /// The current fenced code block's language hint.
+    code_lang: Option<String>,
     /// The heading currently open (its level), so the heading text styles
     /// from the heading voice instead of the inline one.
     heading_level: Option<usize>,
@@ -353,16 +357,15 @@ impl LineBuilder {
                     // as one `Line::default()`, which the wrapped timeline
                     // Paragraph renders as ONE physical row (only
                     // whitespace-only rows double).
+                    let colors = self.colors;
+                    let lang = self.code_lang.clone();
+                    let lang = lang.as_deref();
                     for chunk in text.split_inclusive('\n') {
                         let terminated = chunk.ends_with('\n');
                         let content = chunk.strip_suffix('\n').unwrap_or(chunk);
+                        let spans = code_line_spans(content, lang, colors);
                         let line = self.ensure_open();
-                        if !content.is_empty() {
-                            line.spans.push(Span::styled(
-                                content.to_owned(),
-                                Style::new().add_modifier(Modifier::DIM),
-                            ));
-                        }
+                        line.spans.extend(spans);
                         if terminated {
                             self.close_line();
                         }
@@ -430,12 +433,14 @@ impl LineBuilder {
             | Tag::HtmlBlock => {}
             Tag::CodeBlock(kind) => {
                 self.close_line();
-                if !matches!(kind, CodeBlockKind::Fenced(_)) {
-                    // Indented code: no closing fence event; treat the
-                    // rest of the source as one block.
-                    self.in_code_block = true;
-                    return;
-                }
+                self.code_lang = match &kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .map(str::to_ascii_lowercase)
+                        .filter(|lang| !lang.is_empty()),
+                    CodeBlockKind::Indented => None,
+                };
                 self.in_code_block = true;
             }
             Tag::BlockQuote => {
@@ -467,8 +472,9 @@ impl LineBuilder {
             Tag::Strong => {
                 self.strong += 1;
             }
-            Tag::Link { .. } => {
+            Tag::Link { dest_url, .. } => {
                 self.link = true;
+                self.link_url = Some(dest_url.to_string());
             }
             Tag::Table(_) => {
                 self.table_depth = self.table_depth.saturating_add(1);
@@ -525,6 +531,19 @@ impl LineBuilder {
             }
             TagEnd::Link => {
                 self.link = false;
+                if let Some(url) = self.link_url.take()
+                    && !url.is_empty()
+                {
+                    let suffix = format!(" ({url})");
+                    if self.table_depth > 0 {
+                        self.table_cell_text.push_str(&suffix);
+                    } else {
+                        let style = Style::new()
+                            .fg(self.colors.code)
+                            .add_modifier(Modifier::DIM | Modifier::ITALIC);
+                        self.ensure_open().spans.push(Span::styled(suffix, style));
+                    }
+                }
             }
             // A completed cell joins the current row buffer (contract 167:
             // cells are columns, not stacked lines).
@@ -817,6 +836,121 @@ fn wrap_cell(text: &str, limit: usize) -> Vec<String> {
     segments
 }
 
+/// Basic per-line syntax colouring for fenced code blocks: keywords,
+/// strings, comments and numbers use the existing semantic colors (no new
+/// palette roles), while ordinary code keeps the dim code voice.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the lightweight tokenizer handles keywords, strings, comments and numbers in one linear pass"
+)]
+fn code_line_spans(line: &str, lang: Option<&str>, colors: MdColors) -> Vec<Span<'static>> {
+    const KEYWORDS: &[&str] = &[
+        "as", "break", "case", "catch", "class", "const", "continue", "def", "else", "enum",
+        "export", "fn", "for", "from", "func", "function", "if", "impl", "import", "in", "let",
+        "loop", "match", "mod", "mut", "new", "nil", "none", "not", "null", "or", "package", "pub",
+        "return", "self", "static", "struct", "switch", "then", "this", "throw", "trait", "true",
+        "false", "try", "type", "use", "var", "while", "with", "yield",
+    ];
+    let base = Style::new().add_modifier(Modifier::DIM);
+    let keyword = Style::new().fg(colors.accent).add_modifier(Modifier::BOLD);
+    let string = Style::new().fg(colors.quote);
+    let comment = Style::new()
+        .fg(colors.quote)
+        .add_modifier(Modifier::DIM | Modifier::ITALIC);
+    let number = Style::new().fg(colors.accent);
+    let hash_comments = matches!(
+        lang,
+        Some("py" | "python" | "sh" | "bash" | "zsh" | "shell" | "toml" | "yaml" | "yml")
+    );
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut plain = String::new();
+    let push_plain = |spans: &mut Vec<Span<'static>>, plain: &mut String| {
+        if !plain.is_empty() {
+            spans.push(Span::styled(
+                std::mem::take(plain),
+                Style::new().add_modifier(Modifier::DIM),
+            ));
+        }
+    };
+    let mut index = 0_usize;
+    while index < line.len() {
+        let rest = &line[index..];
+        let ch = rest.chars().next().unwrap_or_default();
+        if rest.starts_with("//") || (hash_comments && ch == '#') {
+            push_plain(&mut spans, &mut plain);
+            spans.push(Span::styled(rest.to_owned(), comment));
+            break;
+        }
+        if matches!(ch, '"' | '\'' | '`') {
+            push_plain(&mut spans, &mut plain);
+            let quote = ch;
+            let mut end = index + ch.len_utf8();
+            let mut escaped = false;
+            while end < line.len() {
+                let next = line[end..].chars().next().unwrap_or_default();
+                end += next.len_utf8();
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if next == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if next == quote {
+                    break;
+                }
+            }
+            spans.push(Span::styled(line[index..end].to_owned(), string));
+            index = end;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            push_plain(&mut spans, &mut plain);
+            let mut end = index + ch.len_utf8();
+            while end < line.len() {
+                let next = line[end..].chars().next().unwrap_or_default();
+                if next.is_ascii_alphanumeric() || matches!(next, '.' | '_') {
+                    end += next.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            spans.push(Span::styled(line[index..end].to_owned(), number));
+            index = end;
+            continue;
+        }
+        if ch.is_alphabetic() || ch == '_' {
+            let mut end = index + ch.len_utf8();
+            while end < line.len() {
+                let next = line[end..].chars().next().unwrap_or_default();
+                if next.is_alphanumeric() || next == '_' {
+                    end += next.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &line[index..end];
+            let is_keyword = KEYWORDS.contains(&word);
+            if is_keyword {
+                push_plain(&mut spans, &mut plain);
+                spans.push(Span::styled(word.to_owned(), keyword));
+            } else {
+                plain.push_str(word);
+            }
+            index = end;
+            continue;
+        }
+        plain.push(ch);
+        index += ch.len_utf8();
+    }
+    push_plain(&mut spans, &mut plain);
+    if spans.is_empty() {
+        spans.push(Span::styled(String::new(), base));
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -838,10 +972,6 @@ mod tests {
 
     fn bold() -> Style {
         Style::new().add_modifier(Modifier::BOLD)
-    }
-
-    fn dim() -> Style {
-        Style::new().add_modifier(Modifier::DIM)
     }
 
     fn italic() -> Style {
@@ -895,7 +1025,15 @@ mod tests {
 
         let code = &out.lines[2];
         assert_eq!(text(code), "fn main() {}");
-        assert_eq!(code.spans[0].style, dim(), "code block is dim");
+        let keyword = code
+            .spans
+            .iter()
+            .find(|span| span.content == "fn")
+            .expect("rust keyword span");
+        assert_eq!(
+            keyword.style,
+            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        );
 
         let quote = &out.lines[3];
         assert_eq!(text(quote), "引用");
@@ -1027,8 +1165,8 @@ mod tests {
         let line = &out.lines[0];
         assert_eq!(
             text(line),
-            "用 git status 看 文档 注意",
-            "markup delimiters are consumed"
+            "用 git status 看 文档 (https://x.dev) 注意",
+            "markup delimiters are consumed and the link URL is shown"
         );
         let spans = &line.spans;
         let code_span = spans
@@ -1050,6 +1188,47 @@ mod tests {
             .find(|s| s.content == "注意")
             .expect("emphasis span");
         assert_eq!(em_span.style, italic(), "emphasis is italic");
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.content.contains("https://x.dev")),
+            "the URL is rendered after the link text"
+        );
+    }
+
+    #[test]
+    fn markdown_highlights_code_and_shows_link_urls() {
+        let out = render_markdown(
+            "```rust\nlet answer = 42; // comment\nlet text = \"hello\";\n```\n\n[site](https://example.com)\n",
+        );
+        let code_text: Vec<String> = out.lines[..2].iter().map(text).collect();
+        assert_eq!(code_text[0], "let answer = 42; // comment");
+        let keyword = out.lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content == "let")
+            .expect("keyword span");
+        assert!(
+            keyword.style.add_modifier.contains(Modifier::BOLD),
+            "keywords are bold"
+        );
+        assert!(
+            out.lines[0]
+                .spans
+                .iter()
+                .any(|span| span.content.contains("// comment")),
+            "comments are a separate span"
+        );
+        assert!(
+            out.lines[1]
+                .spans
+                .iter()
+                .any(|span| span.content == "\"hello\""),
+            "strings are a separate span"
+        );
+        let link_line = out.lines.last().map(text).expect("link line");
+        assert!(link_line.contains("site"), "{link_line}");
+        assert!(link_line.contains("https://example.com"), "{link_line}");
     }
 
     #[test]
