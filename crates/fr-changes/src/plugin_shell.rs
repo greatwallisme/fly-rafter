@@ -298,7 +298,7 @@ fn descriptor_json() -> String {
 /// descriptor reads them before the wire module is frozen).
 mod session_persistence_events {
     /// The session event edge.
-    pub const EVENT_SESSION: &str = fr_wire::services::events::EVENT_SESSION_SUMMARY;
+    pub const EVENT_SESSION: &str = fr_wire::services::events::EVENT_SESSION_TURN;
     /// The disposal edge.
     pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
 }
@@ -464,21 +464,42 @@ fn recorder_for_header_cwd(
     let Some(link) = state.link else {
         return Ok(None);
     };
-    let payload = serde_json::to_vec(&json!({ "id": session_id }))
-        .map_err(|error| format!("header read encode failed: {error}"))?;
-    let reply = link
-        .require(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            &payload,
-        )
-        .map_err(|error| format!("header read failed: {error}"))?;
-    let document: Value = serde_json::from_slice(&reply)
-        .map_err(|error| format!("header read decode failed: {error}"))?;
-    let header = document
-        .pointer("/log/header")
-        .cloned()
-        .unwrap_or(Value::Null);
+    // Live sessions answer the header from the meta-only read; cold stored
+    // sessions fall back to the balanced cold log. Pulling the whole durable
+    // log for one cwd field made the first capture of a long session an
+    // O(session length) JSON parse.
+    let live_payload = serde_json::to_vec(&json!({
+        "id": session_id,
+        "includeEvents": false,
+        "includeSurface": false,
+    }))
+    .map_err(|error| format!("header read encode failed: {error}"))?;
+    let live_reply = link.require(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_READ,
+        &live_payload,
+    );
+    let header = if let Ok(reply) = live_reply {
+        let document: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("header read decode failed: {error}"))?;
+        document.get("header").cloned().unwrap_or(Value::Null)
+    } else {
+        let payload = serde_json::to_vec(&json!({ "id": session_id }))
+            .map_err(|error| format!("header read encode failed: {error}"))?;
+        let reply = link
+            .require(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_COLD_READ,
+                &payload,
+            )
+            .map_err(|error| format!("header read failed: {error}"))?;
+        let document: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("header read decode failed: {error}"))?;
+        document
+            .pointer("/log/header")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
     let cwd = header.get("cwd").and_then(Value::as_str).map(str::to_owned);
     let origin = header.get("origin").and_then(Value::as_str);
     let depth = header

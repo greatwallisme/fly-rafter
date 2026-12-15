@@ -622,6 +622,19 @@ struct AdmissionInputs<'a> {
     step: u64,
 }
 
+/// One `build_request` call's assembled inputs (the driver owns the mutable
+/// state separately so the helper does not take eight arguments).
+#[derive(Clone, Copy)]
+struct RequestBuild<'a> {
+    config: &'a LlmCallConfig,
+    prepared: Option<&'a PreparedCall>,
+    tools: &'a [ToolSchema],
+    turn: u64,
+    step: u64,
+    starts_request_series: bool,
+    baseline: Option<&'a EpochHeader>,
+}
+
 /// The enter ruling's payload.
 struct EnterStep {
     messages: Vec<Message>,
@@ -2014,16 +2027,11 @@ impl LoopDriver {
     /// # Errors
     ///
     /// Returns the request-header read failure.
-    fn tools_changed(&mut self, tools: &[ToolSchema]) -> Result<bool, DriverError> {
-        let Some(baseline) = self.reads.request_header().map_err(DriverError::Session)? else {
-            return Ok(false);
+    fn tools_changed(baseline: Option<&EpochHeader>, tools: &[ToolSchema]) -> bool {
+        let Some(baseline) = baseline else {
+            return false;
         };
-        let candidate = canonical_header(&EpochHeader {
-            config: baseline.config.clone(),
-            adapter_defaults: baseline.adapter_defaults,
-            tools: Some(tools.to_vec()),
-        });
-        Ok(!fr_session::session::header_equals(&baseline, &candidate))
+        !fr_session::session::header_tools_equal(baseline.tools.as_deref(), tools)
     }
 
     /// Executes one admitted step (dsh `step`): render once, then retry
@@ -2035,7 +2043,7 @@ impl LoopDriver {
         let rendered_prompt = enter.assembly.rendered_prompt.clone();
         let mut first_attempt = true;
         loop {
-            let (config, prepared) = self.prepare_request(turn, step)?;
+            let (config, prepared, persisted_header) = self.prepare_request(turn, step)?;
             self.current_route = Some(fr_tools::types::ToolRoute {
                 provider: config.provider.clone(),
                 model: config.model.clone(),
@@ -2062,7 +2070,7 @@ impl LoopDriver {
             let starts_series = starts_request_series
                 || self.request_surface_generation != surface_generation
                 || (prepared_ref.is_none_or(|p| p.model.tool_update.is_none())
-                    && self.tools_changed(&enter.assembly.tools)?);
+                    && Self::tools_changed(persisted_header.as_ref(), &enter.assembly.tools));
             self.admit_step_inputs(
                 enter,
                 &AdmissionInputs {
@@ -2076,14 +2084,15 @@ impl LoopDriver {
                 },
             )?;
             first_attempt = false;
-            let request = self.build_request(
-                &config,
-                prepared_ref,
-                &enter.assembly.tools,
+            let request = self.build_request(RequestBuild {
+                config: &config,
+                prepared: prepared_ref,
+                tools: &enter.assembly.tools,
                 turn,
                 step,
                 starts_request_series,
-            )?;
+                baseline: persisted_header.as_ref(),
+            })?;
 
             let mut live = self.begin_attempt(turn, step);
             let mut started = false;
@@ -2212,7 +2221,7 @@ impl LoopDriver {
         &mut self,
         turn: u64,
         step: u64,
-    ) -> Result<(LlmCallConfig, Option<PreparedCall>), DriverError> {
+    ) -> Result<(LlmCallConfig, Option<PreparedCall>, Option<EpochHeader>), DriverError> {
         let persisted = self.reads.request_header().map_err(DriverError::Session)?;
         // The effective route: the turn-pinned selection first, then the
         // live declared options (the M3 ACP model-control face).
@@ -2264,8 +2273,8 @@ impl LoopDriver {
             )));
         }
         match self.llm.prepare_call(&proposed) {
-            Ok(prepared) => Ok((prepared.config.clone(), Some(prepared))),
-            Err(error) if error.code() == "NO_ADAPTER" => Ok((proposed, None)),
+            Ok(prepared) => Ok((prepared.config.clone(), Some(prepared), persisted)),
+            Err(error) if error.code() == "NO_ADAPTER" => Ok((proposed, None, persisted)),
             Err(error) => Err(DriverError::Llm(error)),
         }
     }
@@ -2395,15 +2404,16 @@ impl LoopDriver {
     /// Logs the resolved envelope and derives the request from the
     /// admitted surface (dsh `buildRequest`). The derived messages are
     /// freshly read values; Rust ownership is the freeze.
-    fn build_request(
-        &mut self,
-        config: &LlmCallConfig,
-        prepared: Option<&PreparedCall>,
-        tools: &[ToolSchema],
-        turn: u64,
-        step: u64,
-        starts_request_series: bool,
-    ) -> Result<GenerateOptions, DriverError> {
+    fn build_request(&mut self, input: RequestBuild<'_>) -> Result<GenerateOptions, DriverError> {
+        let RequestBuild {
+            config,
+            prepared,
+            tools,
+            turn,
+            step,
+            starts_request_series,
+            baseline,
+        } = input;
         let surface_generation = self
             .reads
             .surface_generation()
@@ -2413,11 +2423,10 @@ impl LoopDriver {
             adapter_defaults: prepared.and_then(|p| p.adapter_defaults),
             tools: (!tools.is_empty()).then(|| tools.to_vec()),
         });
-        let baseline = self.reads.request_header().map_err(DriverError::Session)?;
         let starts_series =
             starts_request_series || self.request_surface_generation != surface_generation;
-        let header_seq = self.log_request_header(&header, baseline.as_ref(), starts_series)?;
-        if let (Some(baseline), Some(header_seq)) = (baseline.as_ref(), header_seq) {
+        let header_seq = self.log_request_header(&header, baseline, starts_series)?;
+        if let (Some(baseline), Some(header_seq)) = (baseline, header_seq) {
             self.commit_tool_delta(baseline, tools, turn, step, header_seq)?;
         }
         self.request_surface_generation = surface_generation;

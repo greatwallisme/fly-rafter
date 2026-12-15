@@ -233,7 +233,7 @@ impl Seams for WireSeams {
         let parsed = self.require_json(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_SESSION_READ,
-            &json!({ "id": id }),
+            &json!({ "id": id, "includeSurface": false }),
         )?;
         let mut observation = Self::observation_of(&parsed);
         "live".clone_into(&mut observation.source);

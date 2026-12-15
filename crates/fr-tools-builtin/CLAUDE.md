@@ -7,7 +7,7 @@
 - 形态：cdylib 插件（ABI v10）。
 - provide：`builtin-tools`, `fs`, `user-questions`, `plan-mode`, `goals`, `session-query`, `skills`。
 - inject：`tools`, `shell`, `jobs`, `sandbox-policy`, `approval`, `session-persistence`, `system-prompt`, `subprocess`, `attachments`, `llm`, `session-projections`, `session-projection-cache`, `storage-domain`, `terminals`, `working-directory`。
-- listen：`agent/inbox/claimed`, `agent/pre-step`, `job/settled`, `session/created`, `session/event`。
+- listen：`agent/inbox/claimed`, `agent/pre-step`, `job/settled`, `session/created`, `session/event-projection`。
 
 ## 关键文件
 

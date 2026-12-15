@@ -173,7 +173,17 @@ impl SessionLog for WireSessionLog {
     fn read_from(&self, session: &str, from: u64) -> Result<ColdLog, String> {
         // The tail window: the session face takes a half-open index range,
         // so the owner's already-folded prefix never crosses the wire twice.
-        let payload = json!({ "id": session, "from": from });
+        let payload = json!({
+            "id": session,
+            "from": from,
+            "includeSurface": false,
+            "types": [
+                "permission/preset",
+                "sandbox/mode",
+                "approval/policy",
+                "session/end-seed",
+            ],
+        });
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("permission read encode failed: {error}"))?;
         let reply = self.link.require(

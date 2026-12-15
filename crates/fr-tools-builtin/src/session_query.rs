@@ -252,6 +252,33 @@ pub trait QueryWire: Send + Sync {
     /// fail; the wire face can).
     fn session_read(&self, id: &str) -> Result<Option<QueryLog>, String>;
 
+    /// Reads the skill catalog source rows plus the visible surface seqs
+    /// (`Ok(None)` when the id is not live). The default folds the full
+    /// live log; the wire face overrides it with a type/field-projected
+    /// read so the skill catalog pass never pulls the whole transcript.
+    ///
+    /// # Errors
+    ///
+    /// The live read, decode, or surface-fold refusal family.
+    fn catalog_scan(&self, id: &str) -> Result<Option<CatalogScan>, String> {
+        let Some(log) = self.session_read(id)? else {
+            return Ok(None);
+        };
+        let log = decode_log(log)?;
+        let folded = fr_session::surface::fold_surface(&log.events)
+            .map_err(|error| format!("invalid session surface: {error}"))?;
+        let surface = folded.nodes.iter().map(|seq| seq.get()).collect();
+        let mut sources = Vec::new();
+        for event in &log.events {
+            if let fr_wire::event::SessionEventData::UserMessage(message) = &event.data
+                && let Some(source) = crate::skill_tools::source_value(message)
+            {
+                sources.push((event.seq.get(), source));
+            }
+        }
+        Ok(Some(CatalogScan { sources, surface }))
+    }
+
     /// Lists the stored sessions as header rows (the dsh
     /// `persistence.list`).
     ///
@@ -276,6 +303,16 @@ pub trait QueryWire: Send + Sync {
     ///
     /// The relay or decode refusal text.
     fn projection_state(&self, session: &str, key: &str) -> Result<Option<Value>, String>;
+}
+
+/// The skill catalog history scan facts: every `user/message` source in
+/// log order plus the current visible surface sequence list.
+#[derive(Debug, Clone)]
+pub struct CatalogScan {
+    /// `(seq, source)` for every user/message carrying a readable source.
+    pub sources: Vec<(u64, serde_json::Value)>,
+    /// Current visible surface event sequences.
+    pub surface: Vec<u64>,
 }
 
 /// Decodes one wire log into the typed shape (the contiguous-log

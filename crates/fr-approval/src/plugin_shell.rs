@@ -172,7 +172,14 @@ impl SessionLog for WireSessionLog {
     }
 
     fn read_all(&self, session: &str) -> Result<Vec<Value>, String> {
-        let payload = json!({ "id": session });
+        // The approval protocol only folds turn edges and policy overrides;
+        // filtering at the session face keeps the transcript off this hot
+        // per-request read.
+        let payload = json!({
+            "id": session,
+            "types": ["turn/start", "turn/end", "approval/policy"],
+            "includeSurface": false,
+        });
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("approval read encode failed: {error}"))?;
         let reply = self.link.require(

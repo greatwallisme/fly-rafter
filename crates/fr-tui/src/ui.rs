@@ -948,8 +948,25 @@ fn refresh_timeline_cache(
         let reused = if global_changed {
             None
         } else {
+            while previous
+                .peek()
+                .is_some_and(|entry| entry.block_index < block_index)
+            {
+                previous.next();
+            }
             let reuse = previous.peek().is_some_and(|entry| {
-                entry.source == *block && (!block_live || entry.clock_bucket == live_clock_bucket)
+                (!block_live || entry.clock_bucket == live_clock_bucket)
+                    && match block {
+                        // Append-only transcript blocks are immutable until a
+                        // resync (which resets the whole cache); their cached
+                        // lines need no source clone or string comparison.
+                        TimelineBlock::Assistant(_)
+                        | TimelineBlock::Reasoning(_)
+                        | TimelineBlock::User(_) => entry.block_index == block_index,
+                        _ => {
+                            entry.block_index == block_index && entry.source.as_ref() == Some(block)
+                        }
+                    }
             });
             reuse.then(|| previous.next().expect("peeked entry is present"))
         };
@@ -998,9 +1015,20 @@ fn refresh_timeline_cache(
                 lines.insert(0, Line::default());
             }
             let height = wrapped_height(&lines, area.width);
+            let source = match block {
+                TimelineBlock::Tool(_)
+                | TimelineBlock::Context(_)
+                | TimelineBlock::Command { .. }
+                | TimelineBlock::Notice(_)
+                | TimelineBlock::Compaction(_)
+                | TimelineBlock::Steer(_) => Some(block.clone()),
+                TimelineBlock::Assistant(_)
+                | TimelineBlock::Reasoning(_)
+                | TimelineBlock::User(_) => None,
+            };
             crate::model::TimelineCacheEntry {
                 block_index,
-                source: block.clone(),
+                source,
                 clock_bucket: if block_live { live_clock_bucket } else { 0 },
                 lines,
                 height,
@@ -1045,13 +1073,15 @@ fn refresh_timeline_cache(
 /// multi-hundred-KiB block on every frame is wasted CPU (and grows until one
 /// frame alone is a measurable spike). The bound scales with width so even a
 /// wide terminal gets more than a screenful of source lines.
-const STREAM_WINDOW_MIN_BYTES: usize = 16 * 1024;
-const STREAM_WINDOW_MAX_BYTES: usize = 256 * 1024;
+const STREAM_WINDOW_MIN_BYTES: usize = 8 * 1024;
+const STREAM_WINDOW_MAX_BYTES: usize = 64 * 1024;
 
-/// The source window size for one terminal width.
+/// The source window size for one terminal width: enough source lines to
+/// cover a bottom-anchored viewport without re-parsing an arbitrarily large
+/// single markdown block on every frame.
 fn stream_window_bytes(width: u16) -> usize {
     usize::from(width)
-        .saturating_mul(128)
+        .saturating_mul(64)
         .clamp(STREAM_WINDOW_MIN_BYTES, STREAM_WINDOW_MAX_BYTES)
 }
 
@@ -1107,7 +1137,12 @@ fn refresh_stream_cache(
         ""
     };
     let window = stream_window_bytes(width);
-    let windowed = model.follow && (text.len() > window || reasoning.len() > window);
+    // Only the markdown text needs the bounded suffix window (a single
+    // multi-hundred-KiB paragraph would otherwise be re-parsed per frame).
+    // Reasoning is line-sealing incremental on the full buffer: O(new bytes)
+    // per frame regardless of its length, so it must never reset to a fresh
+    // window on every token (the long-thinking CPU regression).
+    let windowed = model.follow && text.len() > window;
     let context_changed = cache.key.as_ref().is_none_or(|cached| {
         cached.attempt_id != key.attempt_id
             || cached.width != key.width
@@ -1116,40 +1151,41 @@ fn refresh_stream_cache(
             || cached.separator != key.separator
             || cache.windowed != windowed
     });
-    if windowed {
-        if !context_changed && cache.key.as_ref() == Some(&key) {
-            model.stream_cache = cache;
-            return;
-        }
-        let mut fresh = crate::model::StreamCache {
-            windowed: true,
-            key: Some(key),
-            ..crate::model::StreamCache::default()
-        };
-        let text_suffix = &text[stream_suffix_start(text, window)..];
-        if !text_suffix.is_empty() {
-            refresh_stream_text(&mut fresh, text_suffix, 0, width, palette, mode);
-        }
-        fresh.text_len = text.len();
-        let reasoning_suffix = &reasoning[stream_suffix_start(reasoning, window)..];
-        if !reasoning_suffix.is_empty() {
-            refresh_reasoning_cache(&mut fresh, reasoning_suffix, width, palette, mode);
-        }
-        fresh.reasoning_len = reasoning.len();
-        let between = u16::from(
-            !fresh.text_lines.is_empty() && (!fresh.reasoning_lines.is_empty() || separator),
-        );
-        fresh.height = fresh
-            .reasoning_height
-            .saturating_add(between)
-            .saturating_add(fresh.text_height);
-        model.stream_cache = fresh;
+    if windowed && !context_changed && cache.key.as_ref() == Some(&key) {
+        model.stream_cache = cache;
         return;
     }
     if context_changed {
         cache = crate::model::StreamCache::default();
     }
     cache.key = Some(key);
+    cache.windowed = windowed;
+    if windowed {
+        // The bounded text suffix is rendered from scratch, while the
+        // reasoning half keeps its incremental cache across frames.
+        cache.text_lines.clear();
+        cache.tail_start = 0;
+        cache.stable_len = 0;
+        cache.stable_height = 0;
+        cache.text_height = 0;
+        let text_suffix = &text[stream_suffix_start(text, window)..];
+        if !text_suffix.is_empty() {
+            refresh_stream_text(&mut cache, text_suffix, 0, width, palette, mode);
+        }
+        cache.text_len = text.len();
+        if reasoning.len() != cache.reasoning_len {
+            refresh_reasoning_cache(&mut cache, reasoning, width, palette, mode);
+        }
+        let between = u16::from(
+            !cache.text_lines.is_empty() && (!cache.reasoning_lines.is_empty() || separator),
+        );
+        cache.height = cache
+            .reasoning_height
+            .saturating_add(between)
+            .saturating_add(cache.text_height);
+        model.stream_cache = cache;
+        return;
+    }
     if text.len() < cache.text_len {
         // A new attempt or a rewritten buffer: the sealed offsets no longer
         // describe this text. The key normally catches this, but the reset
@@ -1516,9 +1552,11 @@ fn wrapped_height(lines: &[Line<'static>], width: u16) -> u16 {
 }
 
 /// Renders only the bottom `rows` rows of one line set (the follow-mode
-/// stream tail). Selecting from the end costs O(viewport) line measures;
-/// laying out the whole set with `Paragraph::scroll` costs O(transcript) per
-/// frame and is what made a long answer pin a core.
+/// stream tail). Each logical line is at least one wrapped row, so the last
+/// `rows` logical lines always cover the viewport: one batch wrap measure
+/// replaces the per-line `line_count` loop (which made every streaming frame
+/// pay dozens of tiny Paragraph layouts). If a degenerate line wraps to zero
+/// rows, widen the suffix until it covers `rows` or reaches the start.
 fn render_bottom_rows(
     frame: &mut Frame,
     lines: &[Line<'static>],
@@ -1529,25 +1567,24 @@ fn render_bottom_rows(
     if rows == 0 || lines.is_empty() {
         return;
     }
-    let mut selected: Vec<&Line<'static>> = Vec::new();
-    let mut height = 0_usize;
-    for line in lines.iter().rev() {
-        height = height.saturating_add(usize::from(wrapped_height(
-            std::slice::from_ref(line),
-            width,
-        )));
-        selected.push(line);
-        if height >= usize::from(rows) {
-            break;
+    let wanted = usize::from(rows);
+    let mut count = wanted.min(lines.len());
+    loop {
+        let start = lines.len() - count;
+        let suffix = &lines[start..];
+        let height = usize::from(wrapped_height(suffix, width));
+        if height >= wanted || start == 0 {
+            let local_scroll = height.saturating_sub(wanted);
+            let visible = borrow_lines(suffix);
+            let paragraph = Paragraph::new(visible)
+                .wrap(Wrap { trim: false })
+                .scroll((u16::try_from(local_scroll).unwrap_or(u16::MAX), 0));
+            frame.render_widget(paragraph, area);
+            return;
         }
+        let next = count.saturating_mul(2).max(count.saturating_add(1));
+        count = next.min(lines.len());
     }
-    selected.reverse();
-    let local_scroll = height.saturating_sub(usize::from(rows));
-    let visible: Vec<Line<'_>> = selected.into_iter().map(borrow_line).collect();
-    let paragraph = Paragraph::new(visible)
-        .wrap(Wrap { trim: false })
-        .scroll((u16::try_from(local_scroll).unwrap_or(u16::MAX), 0));
-    frame.render_widget(paragraph, area);
 }
 
 /// A user block (the user background).
@@ -1727,14 +1764,17 @@ fn refresh_reasoning_cache(
     cache.reasoning_lines.truncate(1 + previous_complete);
     if cache.reasoning_complete > previous_complete {
         // The previous live line (and any lines appended after it) is now
-        // newline-terminated: style it once and seal its measured height.
-        for line in reasoning[cache.reasoning_tail_start..last_start].lines() {
-            let line = Line::from(Span::styled(line.to_owned(), style));
-            cache.reasoning_stable_height = cache
-                .reasoning_stable_height
-                .saturating_add(wrapped_height(std::slice::from_ref(&line), width));
-            cache.reasoning_lines.push(line);
-        }
+        // newline-terminated: style the batch and measure its wrapped height
+        // in one Paragraph pass (per-line line_count calls dominated the
+        // reasoning streaming frame).
+        let sealed: Vec<Line<'static>> = reasoning[cache.reasoning_tail_start..last_start]
+            .lines()
+            .map(|line| Line::from(Span::styled(line.to_owned(), style)))
+            .collect();
+        cache.reasoning_stable_height = cache
+            .reasoning_stable_height
+            .saturating_add(wrapped_height(&sealed, width));
+        cache.reasoning_lines.extend(sealed);
         cache.reasoning_tail_start = last_start;
     }
     // Drop the previous live line and restyle the current one.
@@ -3888,6 +3928,37 @@ mod notice_render_tests {
             cache.reasoning_lines[1].spans[0].content.as_ptr(),
             sealed,
             "the completed reasoning line keeps its allocation"
+        );
+    }
+
+    /// A long thinking stream (past the bounded text window) must keep its
+    /// incremental reasoning cache: the model thinking for minutes must not
+    /// re-render the whole window on every token. This also covers the
+    /// follow-mode windowed text branch (large answer + growing reasoning).
+    #[test]
+    fn long_reasoning_streams_stay_incremental_across_frames() {
+        let mut model = Model::new("session-x", "/work");
+        let reasoning = "reasoning line with enough words to wrap nicely\n".repeat(240);
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-long".to_owned(),
+            text: "answer paragraph line\n".repeat(800),
+            reasoning: format!("{reasoning}tail"),
+        });
+        draw_once(&mut model, 80, 24, 0);
+        assert!(model.stream_cache.windowed, "the long answer is windowed");
+        let sealed = model.stream_cache.reasoning_lines[1].spans[0]
+            .content
+            .as_ptr();
+        if let Some(stream) = model.stream.as_mut() {
+            stream.reasoning.push_str(" grows");
+        }
+        draw_once(&mut model, 80, 24, 100);
+        assert_eq!(
+            model.stream_cache.reasoning_lines[1].spans[0]
+                .content
+                .as_ptr(),
+            sealed,
+            "the sealed reasoning line is reused even while the text is windowed"
         );
     }
 

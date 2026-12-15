@@ -568,6 +568,85 @@ fn optional_bool(request: &serde_json::Value, key: &str) -> Result<Option<bool>,
     }
 }
 
+fn optional_string_list(
+    request: &serde_json::Value,
+    key: &str,
+) -> Result<Option<Vec<String>>, String> {
+    match request.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => {
+            let Some(items) = value.as_array() else {
+                return Err(format!(
+                    "session service payload field {key} must be an array of strings"
+                ));
+            };
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str().map(str::to_owned).ok_or_else(|| {
+                        format!("session service payload field {key} must be an array of strings")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
+        }
+    }
+}
+
+fn optional_data_fields(
+    request: &serde_json::Value,
+    key: &str,
+) -> Result<Option<std::collections::BTreeMap<String, Vec<String>>>, String> {
+    match request.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone()).map(Some).map_err(|error| {
+            format!(
+                "session service payload field {key} must map event types to arrays of strings: {error}"
+            )
+        }),
+    }
+}
+
+/// One metadata observer's projected event: the identity fields plus the
+/// requested `data` keys (empty allowlist keeps `{}` and never touches the
+/// event body). Used by `SESSION_READ`'s optional `dataFields` projection.
+fn projected_read_event(
+    event: &SessionEvent,
+    fields: &std::collections::BTreeMap<String, Vec<String>>,
+) -> serde_json::Value {
+    let kind = event.event_type();
+    let Some(allowed) = fields.get(kind) else {
+        return serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
+    };
+    let mut projected = serde_json::Map::new();
+    projected.insert(
+        "type".to_owned(),
+        serde_json::Value::String(kind.to_owned()),
+    );
+    projected.insert("seq".to_owned(), serde_json::Value::from(event.seq.get()));
+    projected.insert("time".to_owned(), serde_json::Value::from(event.time));
+    let data = if allowed.is_empty() {
+        serde_json::Map::new()
+    } else {
+        serde_json::to_value(event)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("data")
+                    .and_then(serde_json::Value::as_object)
+                    .cloned()
+            })
+            .map(|data| {
+                data.into_iter()
+                    .filter(|(field, _)| allowed.iter().any(|allowed| allowed == field))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    projected.insert("data".to_owned(), serde_json::Value::Object(data));
+    serde_json::Value::Object(projected)
+}
+
 /// Decodes the shared `meta` object; absent fields keep their defaults, and
 /// wrong-typed fields are refused (the same fail-closed decode the numeric
 /// and origin fields already apply).
@@ -663,6 +742,12 @@ fn persistence_text(error: &PersistError) -> ListenerError {
 /// payload is small or already a `Value`; the hot read arms serialize their
 /// borrowed typed data directly and never build a tree).
 fn reply_bytes(value: &serde_json::Value, context: &str) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(value).map_err(|error| format!("{context} reply encode failed: {error}"))
+}
+
+/// Encodes a typed reply directly (no intermediate `Value` tree, the same
+/// single-pass discipline `service_read` applies to its borrowed slice).
+fn encode_reply<T: serde::Serialize>(value: &T, context: &str) -> Result<Vec<u8>, String> {
     serde_json::to_vec(value).map_err(|error| format!("{context} reply encode failed: {error}"))
 }
 
@@ -1237,15 +1322,59 @@ fn service_read(service: &SessionService, request: &serde_json::Value) -> Result
     }
     let from_index = usize::try_from(from).unwrap_or(usize::MAX);
     let to_index = usize::try_from(to).unwrap_or(usize::MAX);
+    // Optional projections of the same read face:
+    // - `includeEvents`/`includeSurface` let metadata consumers (header,
+    //   liveness, seeding) skip serializing an unrelated transcript.
+    // - `types` narrows the event slice to the named durable event types
+    //   (the sandbox/approval facts only need their own small bookkeeping
+    //   rows, never the assistant/tool bodies).
+    let include_events = optional_bool(request, "includeEvents")?.unwrap_or(true);
+    let include_surface = optional_bool(request, "includeSurface")?.unwrap_or(true);
+    let types = optional_string_list(request, "types")?;
+    let data_fields = optional_data_fields(request, "dataFields")?;
+    let slice = &events[from_index..to_index];
+    let selected: Option<Vec<&SessionEvent>> =
+        (types.is_some() || data_fields.is_some()).then(|| {
+            slice
+                .iter()
+                .filter(|event| {
+                    types
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.iter().any(|kind| kind == event.event_type()))
+                })
+                .collect()
+        });
+    let empty_events: &[SessionEvent] = &[];
+    let empty_surface: &[fr_wire::ids::SessionSeq] = &[];
+    let events_field = if !include_events {
+        ReadEvents::Slice(empty_events)
+    } else if let Some(fields) = &data_fields {
+        ReadEvents::Values(
+            selected
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|event| projected_read_event(event, fields))
+                .collect(),
+        )
+    } else if types.is_some() {
+        ReadEvents::Filtered(selected.unwrap_or_default())
+    } else {
+        ReadEvents::Slice(slice)
+    };
     // Serialize the borrowed typed slice in one pass: no intermediate
     // `Value` tree, no second traversal (bug.md R3). The reply shape is
     // byte-equivalent to the previous `json!` envelope.
     let reply = SessionReadReply {
-        events: &events[from_index..to_index],
+        events: events_field,
         total: total_u64,
         header: session.header(),
         inherited_event_count: session.inherited_event_count(),
-        surface: session.surface_nodes(),
+        surface: if include_surface {
+            session.surface_nodes()
+        } else {
+            empty_surface
+        },
     };
     serde_json::to_vec(&reply).map_err(|error| format!("session read reply encode failed: {error}"))
 }
@@ -1255,11 +1384,51 @@ fn service_read(service: &SessionService, request: &serde_json::Value) -> Result
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionReadReply<'a> {
-    events: &'a [SessionEvent],
+    events: ReadEvents<'a>,
     total: u64,
     header: &'a SessionHeader,
     inherited_event_count: u64,
     surface: &'a [fr_wire::ids::SessionSeq],
+}
+
+/// The serialized event list: a direct borrowed slice for an unfiltered
+/// read, or a borrowed reference list after the type filter.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ReadEvents<'a> {
+    Slice(&'a [SessionEvent]),
+    Filtered(Vec<&'a SessionEvent>),
+    Values(Vec<serde_json::Value>),
+}
+
+/// The `request-header` reply body.
+#[derive(serde::Serialize)]
+struct RequestHeaderReply {
+    header: Option<fr_wire::event::EpochHeader>,
+}
+
+/// The `tool-history` reply body.
+#[derive(serde::Serialize)]
+struct ToolHistoryReply {
+    history: fr_wire::call_config::ToolHistory,
+}
+
+/// The `derive-messages` reply body.
+#[derive(serde::Serialize)]
+struct DeriveMessagesReply<'a> {
+    messages: Vec<&'a fr_wire::message::Message>,
+}
+
+/// The `request-context` reply body.
+#[derive(serde::Serialize)]
+struct RequestContextReply<'a> {
+    context: Option<&'a fr_wire::event::RequestContextData>,
+}
+
+/// The `system-nodes` reply body.
+#[derive(serde::Serialize)]
+struct SystemNodesReply<'a> {
+    events: Vec<&'a SessionEvent>,
 }
 
 /// Serves one live session's latest request-header snapshot (the dsh
@@ -1274,13 +1443,13 @@ fn service_request_header(
         .get_mut(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
     let header = session.request_header();
-    reply_bytes(&serde_json::json!({ "header": header }), "request-header")
+    encode_reply(&RequestHeaderReply { header }, "request-header")
 }
 
 /// Serves one live session's folded tool declaration history (the dsh
-/// `session.toolHistory()` in-process read): the projection folds the
-/// full log per call (stateless and deterministic; the driver asks once
-/// per request assembly).
+/// `session.toolHistory()` in-process read): the projection folds
+/// incrementally as events commit, so this read is a snapshot clone
+/// (the driver asks once per request assembly).
 fn service_tool_history(
     service: &SessionService,
     request: &serde_json::Value,
@@ -1290,12 +1459,8 @@ fn service_tool_history(
         .store
         .get(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
-    let mut projection = crate::tool_history::ToolHistoryProjection::default();
-    for event in session.events() {
-        projection.apply(event);
-    }
-    let history = projection.snapshot();
-    reply_bytes(&serde_json::json!({ "history": history }), "tool-history")
+    let history = session.tool_history();
+    encode_reply(&ToolHistoryReply { history }, "tool-history")
 }
 
 /// Serves one live session's surface content generation (the dsh
@@ -1330,8 +1495,7 @@ fn service_derive_messages(
     // The derived projection borrows from the session; serialize the message
     // list in one pass (the `messages` array wraps borrowed typed values).
     let messages = session.derive_messages();
-    let reply = serde_json::json!({ "messages": messages });
-    reply_bytes(&reply, "derive-messages")
+    encode_reply(&DeriveMessagesReply { messages }, "derive-messages")
 }
 
 /// Serves one live session's last `request/context` event, folded
@@ -1347,10 +1511,7 @@ fn service_request_context(
         .get_mut(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
     let context = session.request_context();
-    reply_bytes(
-        &serde_json::json!({ "context": context }),
-        "request-context",
-    )
+    encode_reply(&RequestContextReply { context }, "request-context")
 }
 
 /// Serves one live session's surviving `system/message` surface nodes in
@@ -1373,7 +1534,7 @@ fn service_system_nodes(
         .map(|(_seq, event)| event)
         .filter(|event| matches!(event.data, SessionEventData::SystemMessage(_)))
         .collect();
-    reply_bytes(&serde_json::json!({ "events": events }), "system-nodes")
+    encode_reply(&SystemNodesReply { events }, "system-nodes")
 }
 
 /// Serves the stored-session listing (the session-query corpus's
@@ -2002,6 +2163,92 @@ mod tests {
         )
         .expect_err("absent session");
         assert_eq!(absent, "session \"nope\" is not live in this store");
+    }
+
+    #[test]
+    fn read_filters_event_types_metadata_and_data_fields() {
+        let root = temp_root("read-projection");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "s1", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": "s1", "type": "turn/start", "data": { "turn": 1 } }),
+        )
+        .expect("append 0");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": "s1", "type": "turn/end", "data": { "turn": 1, "reason": { "kind": "completed" } } }),
+        )
+        .expect("append 1");
+
+        let filtered = call(
+            &mut service,
+            METHOD_SESSION_READ,
+            &serde_json::json!({
+                "id": "s1",
+                "types": ["turn/end"],
+                "includeSurface": false,
+            }),
+        )
+        .expect("filtered read");
+        assert_eq!(filtered["total"], 2);
+        assert_eq!(filtered["header"]["cwd"], "/repo");
+        assert_eq!(filtered["surface"], serde_json::json!([]));
+        assert_eq!(
+            filtered["events"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .map(|event| event["type"].as_str().expect("type"))
+                .collect::<Vec<_>>(),
+            vec!["turn/end"]
+        );
+
+        let meta_only = call(
+            &mut service,
+            METHOD_SESSION_READ,
+            &serde_json::json!({
+                "id": "s1",
+                "includeEvents": false,
+                "includeSurface": false,
+            }),
+        )
+        .expect("metadata read");
+        assert_eq!(meta_only["total"], 2);
+        assert_eq!(meta_only["header"]["cwd"], "/repo");
+        assert_eq!(meta_only["events"], serde_json::json!([]));
+        assert_eq!(meta_only["surface"], serde_json::json!([]));
+        let bad_types = call(
+            &mut service,
+            METHOD_SESSION_READ,
+            &serde_json::json!({ "id": "s1", "types": "turn/end" }),
+        )
+        .expect_err("types must be an array");
+        assert!(bad_types.contains("types must be an array of strings"));
+
+        let projected = call(
+            &mut service,
+            METHOD_SESSION_READ,
+            &serde_json::json!({
+                "id": "s1",
+                "types": ["turn/end"],
+                "includeSurface": false,
+                "dataFields": { "turn/end": [] },
+            }),
+        )
+        .expect("projected read");
+        let event = &projected["events"][0];
+        assert_eq!(event["type"], "turn/end");
+        assert_eq!(event["seq"], 1);
+        assert_eq!(event["data"], serde_json::json!({}));
+        assert!(event.get("time").is_some());
     }
 
     /// The request-context arm returns the folded last `request/context`

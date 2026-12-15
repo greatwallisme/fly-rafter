@@ -6382,14 +6382,18 @@ async fn ui_loop(
                 // churn otherwise leaves ~10–15MB of free spans resident.
                 // Measured on a two-file turn: steady RSS 95MB -> ~83MB with
                 // the same CPU budget (one syscall per interval, and freed
-                // pages that are reused fault back from the zero page).
-                if was_running
+                // pages that are reused fault back from the zero page). Also
+                // trim once at the running→settled edge; the previous
+                // condition fired on every tick of a running turn, so a large
+                // transcript paid a heap walk ten times a second.
+                let running = core.model.running;
+                if (was_running && !running)
                     || last_trim.elapsed() >= std::time::Duration::from_secs(2)
                 {
                     trim_allocator();
                     last_trim = std::time::Instant::now();
                 }
-                was_running = core.model.running;
+                was_running = running;
                 if core.model.running || core.model.completion.is_some() {
                     let bucket = now_ms().div_euclid(500);
                     if core.model.completion.is_some() || last_clock_bucket != Some(bucket) {

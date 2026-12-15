@@ -50,7 +50,7 @@ const DESCRIPTOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"session-projection-cache\"],\"inject\":[\"storage-domain\",",
     "\"session-projections\",\"session-persistence\"],",
-    "\"listen\":{\"session/created\":1,\"session/event-summary\":2,\"session/disposed\":3}}"
+    "\"listen\":{\"session/created\":1,\"session/event-count\":2,\"session/disposed\":3}}"
 );
 
 /// One copied host vtable with the outbound arms this shell uses.
@@ -229,8 +229,12 @@ struct SessionWire {
 
 impl SessionSeam for SessionWire {
     fn view(&self, id: &str) -> Result<Option<SessionView>, String> {
-        let payload = serde_json::to_vec(&json!({ "id": id }))
-            .map_err(|error| format!("session read encode failed: {error}"))?;
+        let payload = serde_json::to_vec(&json!({
+            "id": id,
+            "includeEvents": false,
+            "includeSurface": false,
+        }))
+        .map_err(|error| format!("session read encode failed: {error}"))?;
         if let Ok(reply) = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_SESSION_READ,
@@ -248,6 +252,8 @@ impl SessionSeam for SessionWire {
                 inherited_event_count: inherited,
             }));
         }
+        let payload = serde_json::to_vec(&json!({ "id": id }))
+            .map_err(|error| format!("session cold read encode failed: {error}"))?;
         let reply = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_PERSISTED_COLD_READ,
@@ -279,8 +285,12 @@ impl SessionSeam for SessionWire {
     /// cite a seq the log never stored (precisely the phantom-value shape
     /// the flush exists to prevent).
     fn is_live(&self, id: &str) -> Result<bool, String> {
-        let payload = serde_json::to_vec(&json!({ "id": id }))
-            .map_err(|error| format!("session liveness encode failed: {error}"))?;
+        let payload = serde_json::to_vec(&json!({
+            "id": id,
+            "includeEvents": false,
+            "includeSurface": false,
+        }))
+        .map_err(|error| format!("session liveness encode failed: {error}"))?;
         // The pure rule lives in `core::classify_liveness` so the pin does
         // not depend on this feature-gated module.
         crate::core::classify_liveness(

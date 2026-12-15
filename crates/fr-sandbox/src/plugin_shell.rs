@@ -181,7 +181,14 @@ struct WireSessionFacts {
 
 impl SessionFactsRead for WireSessionFacts {
     fn facts(&self, session: &str) -> Result<(Option<String>, Vec<Value>), String> {
-        let payload = json!({ "id": session });
+        // Only the immutable session header (`cwd`) and the durable mode
+        // overrides are policy facts; the transcript itself never crosses
+        // this read face (a long session must not be re-serialized per step).
+        let payload = json!({
+            "id": session,
+            "types": ["sandbox/mode"],
+            "includeSurface": false,
+        });
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("sandbox-policy read encode failed: {error}"))?;
         let reply = self.link.require(

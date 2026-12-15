@@ -7,7 +7,7 @@
 - 形态：cdylib 插件（ABI v10）。
 - provide：`compaction`, `spill-store`。
 - inject：`llm`, `token-meter`, `session-persistence`, `agent`, `tools`。
-- listen：`agent/pre-step`, `agent/request-error`, `agent/status`, `session/event`。
+- listen：`agent/pre-step`, `agent/request-error`, `agent/status`, `session/event-assistant`。
 
 ## 关键文件
 

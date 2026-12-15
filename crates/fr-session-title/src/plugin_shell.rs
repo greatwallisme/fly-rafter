@@ -39,7 +39,7 @@ const DESCRIPTOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"session-title\"],\"inject\":[\"session-persistence\",",
     "\"session-projections\"],\"listen\":{\"session/created\":1,",
-    "\"session/event-summary\":2,\"session/disposed\":3}}"
+    "\"session/event-title\":2,\"session/disposed\":3}}"
 );
 
 /// One copied host vtable with the outbound arms this shell uses (the
@@ -171,7 +171,11 @@ impl TitleSeams for WireSeams {
         let live = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_SESSION_READ,
-            &json!({ "id": session }),
+            &json!({
+                "id": session,
+                "types": ["user/message", "session/title"],
+                "includeSurface": false,
+            }),
         );
         resolve_events(live, || cold_read(&self.link, session))
     }

@@ -34,7 +34,7 @@ use crate::error::LlmError;
 use crate::error::TRANSPORT_CODE;
 use crate::generation::AbortRequest;
 use crate::generation::BeginReply;
-use crate::generation::BeginRequest;
+use crate::generation::BeginRequestRef;
 use crate::generation::DrainReply;
 use crate::generation::DrainRequest;
 use crate::generation::GenerationSource;
@@ -48,6 +48,7 @@ use crate::generation::METHOD_PREPARE_CALL;
 use crate::generation::METHOD_RELEASE;
 use crate::generation::PrepareCallReply;
 use crate::generation::PrepareCallRequest;
+use crate::generation::WireGenerateOptionsRef;
 use crate::generation::from_wire_call_config;
 use crate::generation::from_wire_retry_policy;
 use crate::generation::to_wire_call_config;
@@ -401,8 +402,8 @@ impl ChannelSource {
     }
 
     fn begin(&self, request: &GenerateOptions) -> Result<String, LlmError> {
-        let payload = BeginRequest {
-            request: request.clone().into(),
+        let payload = BeginRequestRef {
+            request: WireGenerateOptionsRef::from_options(request),
             prepared_id: None,
         };
         let bytes = serde_json::to_vec(&payload)

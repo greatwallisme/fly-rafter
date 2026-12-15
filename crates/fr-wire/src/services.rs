@@ -1755,11 +1755,28 @@ pub mod events {
     /// Emit: one session event landed (the dsh `session/event`; the
     /// fr-session store feed's kernel mirror).
     pub const EVENT_SESSION: &str = "session/event";
-    /// The slim `session/event` mirror for metadata observers.
-    ///
-    /// The host pump emits it next to the full event so huge assistant
-    /// messages are not cloned and re-serialized for every listener.
+    /// The legacy slim `session/event` mirror name (kept for wire vocabulary
+    /// compatibility; the host now routes targeted session-event faces).
     pub const EVENT_SESSION_SUMMARY: &str = "session/event-summary";
+    /// Targeted session-event routing: the projection cache's minimal
+    /// per-event count/turn-end feed (every durable event, identity only).
+    pub const EVENT_SESSION_COUNT: &str = "session/event-count";
+    /// Targeted session-event routing: the full event row for the
+    /// tools-builtin pushed projection cells (only the event kinds its four
+    /// folds consume, plus turn edges).
+    pub const EVENT_SESSION_PROJECTION: &str = "session/event-projection";
+    /// Targeted session-event routing: the full event row for the
+    /// session-title listener (`user/message`, `request/header` only).
+    pub const EVENT_SESSION_TITLE: &str = "session/event-title";
+    /// Targeted session-event routing: the minimal turn-edge row
+    /// (`type` + `data.turn`) for the workspace-changes recorder.
+    pub const EVENT_SESSION_TURN: &str = "session/event-turn";
+    /// Targeted session-event routing: the minimal assistant/message row
+    /// for the compaction overflow bookkeeping.
+    pub const EVENT_SESSION_ASSISTANT: &str = "session/event-assistant";
+    /// Targeted session-event routing: the minimal `sandbox/mode` row
+    /// (type + mode) for the ptc observer.
+    pub const EVENT_SESSION_SANDBOX: &str = "session/event-sandbox";
     /// Emit: one session was created (the fr-session store feed's
     /// `created` edge; the per-session projection-cell reset point).
     pub const EVENT_SESSION_CREATED: &str = "session/created";

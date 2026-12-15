@@ -7,7 +7,7 @@
 - 形态：cdylib 插件（ABI v10）。
 - provide：`session-title`。
 - inject：`session-persistence`, `session-projections`。
-- listen：`session/created`, `session/disposed`, `session/event`。
+- listen：`session/created`, `session/disposed`, `session/event-title`。
 
 ## 关键文件
 

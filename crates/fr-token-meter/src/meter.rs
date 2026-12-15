@@ -89,14 +89,15 @@ pub fn fold_event(state: &mut ReplayState, event: &SessionEvent) -> Result<(), S
         offload_targets(state, &unknown.data);
         return Ok(());
     }
-    let mut next_header = state.header.clone();
-    let mut next_step_start = state.step_start;
-    let mut next_anchor = state.anchor.clone();
-
-    match &event.data {
-        SessionEventData::RequestHeader(data) => {
-            next_header = Some(fr_session::canonical_header(&data.header));
-        }
+    // Compute every fallible/updated value first and only clone the header
+    // or anchor snapshot when an event actually replaces them. Cloning the
+    // full header and the growing surface anchor on every folded event made
+    // a long-log replay quadratic (and paid on every incremental step).
+    let new_header = match &event.data {
+        SessionEventData::RequestHeader(data) => Some(fr_session::canonical_header(&data.header)),
+        _ => None,
+    };
+    let next_step_start = match &event.data {
         SessionEventData::StepStart(data) => {
             if let Some((turn, step)) = state.step_start {
                 return Err(format!(
@@ -104,12 +105,10 @@ pub fn fold_event(state: &mut ReplayState, event: &SessionEvent) -> Result<(), S
                     event.seq.get()
                 ));
             }
-            next_step_start = Some((data.turn, data.step));
+            Some(Some((data.turn, data.step)))
         }
         SessionEventData::StepEnd(data) => match state.step_start {
-            Some((turn, step)) if turn == data.turn && step == data.step => {
-                next_step_start = None;
-            }
+            Some((turn, step)) if turn == data.turn && step == data.step => Some(None),
             _ => {
                 return Err(format!(
                     "token meter: step/end at seq {} has no matching step/start event",
@@ -117,8 +116,8 @@ pub fn fold_event(state: &mut ReplayState, event: &SessionEvent) -> Result<(), S
                 ));
             }
         },
-        _ => {}
-    }
+        _ => None,
+    };
 
     let plan = if fr_session::surface::is_surface_eligible(event) {
         Some(plan_surface_tokens(&state.surface, event)?)
@@ -126,7 +125,7 @@ pub fn fold_event(state: &mut ReplayState, event: &SessionEvent) -> Result<(), S
         None
     };
 
-    if let SessionEventData::AssistantMessage(data) = &event.data {
+    let new_anchor = if let SessionEventData::AssistantMessage(data) = &event.data {
         let step_start = state.step_start;
         let matched = step_start.is_some_and(|(turn, step)| turn == data.turn && step == data.step);
         if !matched {
@@ -148,29 +147,33 @@ pub fn fold_event(state: &mut ReplayState, event: &SessionEvent) -> Result<(), S
         // retries may replace them before succeeding. Only the
         // pre-assistant surface is priced by this call. Provider output
         // stays separate from durable output rewrites.
-        next_anchor = if data.usage.is_some() && next_header.is_some() {
-            Some(MeasurementAnchor {
-                header: next_header.clone(),
-                nodes: state.surface.clone(),
-                assistant_tokens: estimate_provider_assistant(&data.stream)?,
-                usage: data.usage,
-            })
+        let (assistant_tokens, usage) = if data.usage.is_some() && state.header.is_some() {
+            (estimate_provider_assistant(&data.stream)?, data.usage)
         } else {
-            Some(MeasurementAnchor {
-                header: next_header.clone(),
-                nodes: state.surface.clone(),
-                assistant_tokens: event_tokens,
-                usage: None,
-            })
+            (event_tokens, None)
         };
-    }
+        Some(MeasurementAnchor {
+            header: state.header.clone(),
+            nodes: state.surface.clone(),
+            assistant_tokens,
+            usage,
+        })
+    } else {
+        None
+    };
 
-    state.header = next_header;
-    state.step_start = next_step_start;
+    if let Some(header) = new_header {
+        state.header = Some(header);
+    }
+    if let Some(step_start) = next_step_start {
+        state.step_start = step_start;
+    }
     if let Some(plan) = plan {
         commit_surface_tokens(&mut state.surface, plan);
     }
-    state.anchor = next_anchor;
+    if let Some(anchor) = new_anchor {
+        state.anchor = Some(anchor);
+    }
     Ok(())
 }
 

@@ -20,9 +20,10 @@ use fr_llm::adapter::{GenerateOptions, LlmCallConfig, ResolvedModelInfo};
 use fr_llm::error::LlmError;
 use fr_llm::error::TRANSPORT_CODE;
 use fr_llm::generation::{
-    AbortRequest, BeginReply, BeginRequest, DrainReply, DrainRequest, METHOD_ABORT, METHOD_BEGIN,
-    METHOD_DRAIN, METHOD_PREPARE_CALL, METHOD_RELEASE, PrepareCallReply, PrepareCallRequest,
-    SERVICE_NAME, WireGenerateOptions, from_wire_retry_policy, to_wire_call_config,
+    AbortRequest, BeginReply, BeginRequestRef, DrainReply, DrainRequest, METHOD_ABORT,
+    METHOD_BEGIN, METHOD_DRAIN, METHOD_PREPARE_CALL, METHOD_RELEASE, PrepareCallReply,
+    PrepareCallRequest, SERVICE_NAME, WireGenerateOptionsRef, from_wire_retry_policy,
+    to_wire_call_config,
 };
 
 use crate::driver::{DrainedGeneration, LlmFace, PreparedCall};
@@ -101,9 +102,9 @@ impl LlmFace for LlmClient {
         request: &GenerateOptions,
         prepared: Option<&PreparedCall>,
     ) -> Result<String, LlmError> {
-        let request = BeginRequest {
-            request: WireGenerateOptions::from(request.clone()),
-            prepared_id: prepared.and_then(|call| call.prepared_id.clone()),
+        let request = BeginRequestRef {
+            request: WireGenerateOptionsRef::from_options(request),
+            prepared_id: prepared.and_then(|call| call.prepared_id.as_deref()),
         };
         let reply = self.require(METHOD_BEGIN, &request)?;
         let reply: BeginReply =

@@ -103,7 +103,7 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"compaction\",\"spill-store\"],\"inject\":[\"llm\",",
     "\"token-meter\",\"session-persistence\",\"agent\",\"tools\"],",
-    "\"listen\":{\"agent/pre-step\":1,\"agent/status\":2,\"session/event-summary\":3,",
+    "\"listen\":{\"agent/pre-step\":1,\"agent/status\":2,\"session/event-assistant\":3,",
     "\"agent/request-error\":4,\"session/disposed\":5}}"
 )
 .as_bytes();
@@ -873,6 +873,7 @@ fn run_manual_compaction(
     let meter = RemoteMeter {
         link: state.link,
         session_id: request.session_id.clone(),
+        include_nodes: true,
     };
     let summarize = SummarizeHook::capture(
         state.link,
@@ -1328,17 +1329,94 @@ pub fn handle_pre_step(state: &mut ShellState, payload: &[u8]) -> Result<(), Str
     Ok(())
 }
 
+/// Reads one session's latest request-header snapshot through the
+/// persistence read face (the lightweight pre-step probe's only view fact).
+fn read_request_header(
+    link: HostLink,
+    session_id: &str,
+) -> Result<Option<fr_wire::event::EpochHeader>, String> {
+    #[derive(Deserialize)]
+    struct Reply {
+        header: Option<fr_wire::event::EpochHeader>,
+    }
+    let payload = serde_json::to_vec(&serde_json::json!({ "id": session_id }))
+        .map_err(|error| format!("request header request encode failed: {error}"))?;
+    let reply = link.require(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_REQUEST_HEADER,
+        &payload,
+    )?;
+    let reply: Reply = serde_json::from_slice(&reply)
+        .map_err(|error| format!("request header decode failed: {error}"))?;
+    Ok(reply.header)
+}
+
+/// The pre-step pressure probe's view: only the routed request header is
+/// read; the incremental meter owns the surface facts. Append is impossible
+/// here, so any accidental transaction use fails loud.
+struct HeaderOnlyView {
+    header: Option<fr_wire::event::EpochHeader>,
+}
+
+impl SessionView for HeaderOnlyView {
+    fn events(&self) -> &[fr_wire::SessionEvent] {
+        &[]
+    }
+
+    fn surface_nodes(&self) -> &[fr_wire::SessionSeq] {
+        &[]
+    }
+
+    fn replace_generation(&self) -> u64 {
+        0
+    }
+
+    fn request_header(&self) -> Option<&fr_wire::event::EpochHeader> {
+        self.header.as_ref()
+    }
+
+    fn append(
+        &mut self,
+        _request: crate::region::AppendRequest<'_>,
+    ) -> Result<fr_wire::SessionEvent, String> {
+        Err("header-only compaction probe cannot append".to_owned())
+    }
+}
+
 /// Runs the pressure pipeline over the wire seams (the dsh
 /// `compactIfNeeded(agent, 'pressure', signal)` call shape).
 fn run_pressure_compaction(
     state: &ShellState,
     session_id: &str,
 ) -> Result<Option<crate::types::CompactionResult>, Box<EngineError>> {
-    let mut view = state.open_session(session_id).map_err(EngineError::Plain)?;
     let meter = RemoteMeter {
         link: state.link,
         session_id: session_id.to_owned(),
+        include_nodes: true,
     };
+    let probe_meter = RemoteMeter {
+        link: state.link,
+        session_id: session_id.to_owned(),
+        include_nodes: false,
+    };
+    // The pressure gate only needs the routed header and the incremental
+    // meter measurement; opening (and parsing) the whole durable log on every
+    // pre-step would turn a normal turn into an O(session length) scan. Only
+    // when the threshold is actually crossed do we materialize the full view
+    // for the compaction transaction itself.
+    let header = read_request_header(state.link, session_id).map_err(EngineError::Plain)?;
+    let probe = HeaderOnlyView { header };
+    let capacity = CapacityHook { link: state.link };
+    let mut capacity_run = |provider: &str, model: &str| capacity.run(provider, model);
+    if !crate::engine::pressure_compaction_needed(
+        &probe,
+        &probe_meter,
+        &mut capacity_run,
+        &state.config,
+    )? {
+        return Ok(None);
+    }
+    let mut view = state.open_session(session_id).map_err(EngineError::Plain)?;
     let summarize = SummarizeHook::capture(state.link, &state.config, &view, session_id, None);
     let recover = RecoverHook {
         session_id: session_id.to_owned(),
@@ -1473,6 +1551,7 @@ pub fn handle_request_error(state: &mut ShellState, payload: &[u8]) -> Result<bo
     let meter = RemoteMeter {
         link: state.link,
         session_id: event.session_id.clone(),
+        include_nodes: true,
     };
     let generation_before = view.replace_generation();
     let summarize =
@@ -1814,6 +1893,7 @@ impl PruneHook {
         let meter = RemoteMeter {
             link: self.link,
             session_id: self.session_id.clone(),
+            include_nodes: true,
         };
         crate::pruner::prune_session(view, &meter, &self.config)
     }
@@ -1905,18 +1985,28 @@ impl SummarizeStream for LlmStream {
 struct RemoteMeter {
     link: HostLink,
     session_id: String,
+    include_nodes: bool,
 }
 
 impl MeterView for RemoteMeter {
     fn measure(&self, session: &dyn SessionView) -> Result<SurfaceMeasurement, String> {
-        let request = serde_json::json!({
-            "id": self.session_id,
-            "requestHeader": session.request_header(),
-        });
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MeasureRequest<'a> {
+            id: &'a str,
+            request_header: Option<&'a fr_wire::event::EpochHeader>,
+            include_nodes: bool,
+        }
+        let request = serde_json::to_vec(&MeasureRequest {
+            id: &self.session_id,
+            request_header: session.request_header(),
+            include_nodes: self.include_nodes,
+        })
+        .map_err(|error| error.to_string())?;
         let reply = self.link.require(
             fr_wire::services::token_meter::SERVICE_NAME,
             fr_wire::services::token_meter::METHOD_MEASURE,
-            &serde_json::to_vec(&request).map_err(|error| error.to_string())?,
+            &request,
         )?;
         serde_json::from_slice(&reply).map_err(|error| format!("measurement decode: {error}"))
     }
@@ -4422,7 +4512,7 @@ mod tests {
             serde_json::json!({
                 "agent/pre-step": 1,
                 "agent/status": 2,
-                "session/event-summary": 3,
+                "session/event-assistant": 3,
                 "agent/request-error": 4,
                 "session/disposed": 5,
             })

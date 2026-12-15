@@ -512,8 +512,11 @@ pub(crate) struct TimelineCache {
 pub(crate) struct TimelineCacheEntry {
     /// Index of the source block in `Model::blocks`.
     pub(crate) block_index: usize,
-    /// The block value this entry was rendered from.
-    pub(crate) source: crate::model::Block,
+    /// The mutable block value this entry was rendered from (tool cards,
+    /// command rows and small cards can change in place); none for the
+    /// append-only transcript variants (assistant/reasoning/user), avoiding a
+    /// full copy of every large transcript block in the render cache.
+    pub(crate) source: Option<crate::model::Block>,
     /// The 500ms clock bucket the entry rendered under (live tool cards only).
     pub(crate) clock_bucket: i64,
     /// The block's styled lines.

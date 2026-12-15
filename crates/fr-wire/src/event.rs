@@ -511,6 +511,9 @@ pub struct AssistantMessageData {
     /// The assembled assistant message.
     pub message: Message,
     /// Exact timed model stream, compacted without joining delta boundaries.
+    /// Decoding tolerates an absent stream so fold projections that declare
+    /// data-field filters can omit it when the settlement usage is present.
+    #[serde(default)]
     pub stream: Vec<AssistantStreamRecord>,
     /// The step's token accounting, present when the adapter reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,6 +536,7 @@ pub struct AssistantAttemptData {
     /// The owning step ordinal.
     pub step: u64,
     /// The attempt's compact stream.
+    #[serde(default)]
     pub stream: Vec<AssistantStreamRecord>,
     /// Producer-added fields, retained verbatim.
     #[serde(flatten)]

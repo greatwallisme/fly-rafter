@@ -55,33 +55,40 @@ impl SessionReadsClient {
         serde_json::from_slice(&reply).map_err(|error| SessionClientError::Reply(error.to_string()))
     }
 
+    /// Performs one service read and decodes the reply directly into a typed
+    /// wrapper (no intermediate `Value` tree or per-field clone).
+    fn read_typed<T: serde::de::DeserializeOwned>(
+        &self,
+        method: u32,
+        payload: &serde_json::Value,
+    ) -> Result<T, SessionClientError> {
+        let body = serde_json::to_vec(payload)
+            .map_err(|error| SessionClientError::Reply(error.to_string()))?;
+        let reply = self
+            .outbound
+            .require(wire::SERVICE_NAME, method, &body)
+            .map_err(SessionClientError::Transport)?;
+        serde_json::from_slice(&reply).map_err(|error| SessionClientError::Reply(error.to_string()))
+    }
+
     /// One fresh log slice: the events plus the ordered surface seqs.
     fn read_log(&self) -> Result<(Vec<SessionEvent>, Vec<SessionSeq>), SessionClientError> {
-        let mut reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct LogReply {
+            events: Vec<SessionEvent>,
+            surface: Vec<u64>,
+        }
+        let reply: LogReply = self.read_typed(
             wire::METHOD_SESSION_READ,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        // Take the arrays out of the reply and deserialize in place: the
-        // previous clone kept the whole reply tree alive alongside the
-        // typed events for the duration of the restore fold.
-        let events_value = reply
-            .as_object_mut()
-            .and_then(|object| object.remove("events"))
-            .unwrap_or(serde_json::Value::Null);
-        let events: Vec<SessionEvent> = serde_json::from_value(events_value)
-            .map_err(|error| SessionClientError::Reply(format!("log events decode: {error}")))?;
-        let surface_value = reply
-            .as_object_mut()
-            .and_then(|object| object.remove("surface"))
-            .unwrap_or(serde_json::Value::Null);
-        let seqs: Vec<u64> = serde_json::from_value(surface_value)
-            .map_err(|error| SessionClientError::Reply(format!("log surface decode: {error}")))?;
-        let surface = seqs
+        let surface = reply
+            .surface
             .into_iter()
             .map(SessionSeq::new)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| SessionClientError::Reply(format!("surface seq: {error}")))?;
-        Ok((events, surface))
+        Ok((reply.events, surface))
     }
 
     /// The session header as the read arm carries it (the resume
@@ -92,17 +99,19 @@ impl SessionReadsClient {
     ///
     /// Returns the transport or decode refusal.
     pub fn session_header(&self) -> Result<SessionHeader, SessionClientError> {
-        let reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct HeaderReply {
+            header: SessionHeader,
+        }
+        let reply: HeaderReply = self.read_typed(
             wire::METHOD_SESSION_READ,
-            &serde_json::json!({ "id": self.session_id }),
+            &serde_json::json!({
+                "id": self.session_id,
+                "includeEvents": false,
+                "includeSurface": false,
+            }),
         )?;
-        serde_json::from_value(
-            reply
-                .get("header")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .map_err(|error| SessionClientError::Reply(format!("session header decode: {error}")))
+        Ok(reply.header)
     }
 }
 
@@ -116,60 +125,53 @@ impl SessionReads for SessionReadsClient {
     }
 
     fn request_header(&mut self) -> Result<Option<EpochHeader>, SessionClientError> {
-        let reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            header: Option<EpochHeader>,
+        }
+        let reply: Reply = self.read_typed(
             wire::METHOD_REQUEST_HEADER,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        serde_json::from_value(
-            reply
-                .get("header")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .map_err(|error| SessionClientError::Reply(error.to_string()))
+        Ok(reply.header)
     }
 
     fn request_context(&mut self) -> Result<Option<RequestContextData>, SessionClientError> {
         // The dedicated arm returns the folded last context, never the whole
         // log (bug.md R1: a full-log pull per request assembly).
-        let reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            context: Option<RequestContextData>,
+        }
+        let reply: Reply = self.read_typed(
             wire::METHOD_REQUEST_CONTEXT,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        match reply.get("context") {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(value) => serde_json::from_value(value.clone())
-                .map(Some)
-                .map_err(|error| SessionClientError::Reply(error.to_string())),
-        }
+        Ok(reply.context)
     }
 
     fn derive_messages(&mut self) -> Result<Vec<Message>, SessionClientError> {
-        let reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            messages: Vec<Message>,
+        }
+        let reply: Reply = self.read_typed(
             wire::METHOD_DERIVE_MESSAGES,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        serde_json::from_value(
-            reply
-                .get("messages")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .map_err(|error| SessionClientError::Reply(error.to_string()))
+        Ok(reply.messages)
     }
 
     fn tool_history(&mut self) -> Result<ToolHistory, SessionClientError> {
-        let reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            history: ToolHistory,
+        }
+        let reply: Reply = self.read_typed(
             wire::METHOD_TOOL_HISTORY,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        serde_json::from_value(
-            reply
-                .get("history")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .map_err(|error| SessionClientError::Reply(error.to_string()))
+        Ok(reply.history)
     }
 
     fn surface_generation(&mut self) -> Result<u64, SessionClientError> {
@@ -189,17 +191,15 @@ impl SessionReads for SessionReadsClient {
         // The dedicated arm returns only the surviving system/message nodes,
         // not the whole log or the transcript (bug.md R1). They arrive in
         // surface order, so the fold reads them directly.
-        let reply = self.read(
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            events: Vec<SessionEvent>,
+        }
+        let reply: Reply = self.read_typed(
             wire::METHOD_SYSTEM_NODES,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        let events_value = reply
-            .get("events")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        let events: Vec<SessionEvent> = serde_json::from_value(events_value)
-            .map_err(|error| SessionClientError::Reply(format!("system nodes decode: {error}")))?;
-        let pairs = events.iter().map(|event| (event.seq, event));
+        let pairs = reply.events.iter().map(|event| (event.seq, event));
         Ok(system_prompt_nodes(pairs))
     }
 }

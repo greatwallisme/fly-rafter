@@ -16,12 +16,105 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 use fr_wire::event::SessionEvent;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::meter::{ReplayState, RouteResolvers, fold_event, measure};
 
 /// The provided-service name consumers inject.
 pub const SERVICE_NAME: &str = fr_wire::services::token_meter::SERVICE_NAME;
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MeasureRequest {
+    id: String,
+    #[serde(default)]
+    request_header: Option<fr_wire::event::EpochHeader>,
+    #[serde(default = "default_true")]
+    include_nodes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadReply {
+    #[serde(default)]
+    events: Vec<SessionEvent>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct SessionReadRequest<'a> {
+    id: &'a str,
+    from: u64,
+    #[serde(rename = "includeSurface")]
+    include_surface: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FoldRequest {
+    #[serde(default)]
+    seed: Option<Value>,
+    #[serde(rename = "fromSeq", default)]
+    from_seq: Option<i64>,
+    #[serde(default)]
+    events: Vec<TokenUsageEvent>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantMessageData {
+    turn: u64,
+    step: u64,
+    #[serde(default)]
+    usage: Option<fr_wire::call_config::TokenUsage>,
+    #[serde(default)]
+    stream: Vec<fr_wire::stream::AssistantStreamRecord>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantAttemptData {
+    turn: u64,
+    step: u64,
+    #[serde(default)]
+    stream: Vec<fr_wire::stream::AssistantStreamRecord>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetryData {
+    #[serde(default)]
+    turn: Option<u64>,
+    #[serde(default)]
+    step: Option<u64>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "type")]
+enum TokenUsageEvent {
+    #[serde(rename = "assistant/message")]
+    AssistantMessage {
+        #[serde(default)]
+        seq: Option<i64>,
+        data: AssistantMessageData,
+    },
+    #[serde(rename = "assistant/attempt")]
+    AssistantAttempt {
+        #[serde(default)]
+        seq: Option<i64>,
+        data: AssistantAttemptData,
+    },
+    #[serde(rename = "llm/retry-started")]
+    RetryStarted {
+        #[serde(default)]
+        seq: Option<i64>,
+        data: RetryData,
+    },
+    #[serde(other)]
+    Other,
+}
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-token-meter";
@@ -244,17 +337,82 @@ impl ShellState {
                 "fold": { "service": SERVICE_NAME, "method": method },
                 "view": { "service": SERVICE_NAME, "method": view },
             });
-            if key == "tokenUsage" {
-                registration["eventTypes"] = json!([
-                    "assistant/message",
-                    "assistant/attempt",
-                    "llm/retry-started",
-                ]);
-                registration["dataFields"] = json!({
-                    // `message` is not read by the tokenUsage fold, but the
-                    // typed `SessionEvent` decoder requires it to be present.
-                    "assistant/message": ["turn", "step", "message", "usage", "stream"],
-                });
+            match key {
+                "tokenUsage" => {
+                    registration["eventTypes"] = json!([
+                        "assistant/message",
+                        "assistant/attempt",
+                        "llm/retry-started",
+                    ]);
+                    registration["dataFields"] = json!({
+                        // The usage fold reads only the settlement buckets (and
+                        // the stream's last usage chunk when the bucket is
+                        // absent); the message body never crosses this wire.
+                        "assistant/message": ["turn", "step", "usage", "stream"],
+                        "assistant/attempt": ["turn", "step", "stream"],
+                        "llm/retry-started": ["turn", "step"],
+                    });
+                    registration["compactStream"] = json!(true);
+                }
+                "contextPressure" => {
+                    registration["eventTypes"] = json!([
+                        "user/message",
+                        "developer/message",
+                        "system/message",
+                        "assistant/message",
+                        "assistant/attempt",
+                        "tool/result",
+                        "request/context",
+                        "compaction/summary",
+                        "compaction/prune",
+                    ]);
+                    registration["dataFields"] = json!({
+                        "assistant/message": ["turn", "step", "message", "usage", "stream"],
+                        "assistant/attempt": ["turn", "step", "stream"],
+                        "tool/result": ["turn", "step", "message"],
+                        "compaction/summary": [
+                            "shadowedSeqs",
+                            "shadowedRange",
+                            "shadowedTokenCount",
+                        ],
+                        "compaction/prune": [
+                            "shadowedSeqs",
+                            "shadowedRange",
+                            "shadowedTokenCount",
+                        ],
+                    });
+                    registration["compactStream"] = json!(true);
+                }
+                "contextBreakdown" => {
+                    registration["eventTypes"] = json!([
+                        "user/message",
+                        "developer/message",
+                        "system/message",
+                        "assistant/message",
+                        "tool/result",
+                        "request/header",
+                        "compaction/summary",
+                        "compaction/prune",
+                    ]);
+                    registration["dataFields"] = json!({
+                        // The breakdown prices message text only; the compact
+                        // stream/usage never cross for this unit.
+                        "assistant/message": ["turn", "step", "message"],
+                        "tool/result": ["turn", "step", "message"],
+                        "compaction/summary": [
+                            "shadowedSeqs",
+                            "shadowedRange",
+                            "shadowedTokenCount",
+                        ],
+                        "compaction/prune": [
+                            "shadowedSeqs",
+                            "shadowedRange",
+                            "shadowedTokenCount",
+                        ],
+                    });
+                    registration["compactStream"] = json!(true);
+                }
+                _ => {}
             }
             let bytes = serde_json::to_vec(&registration).ok()?;
             link.require(
@@ -292,45 +450,12 @@ impl ShellState {
             METHOD_MEASURE => self.serve_measure(payload),
             METHOD_ESTIMATE_MESSAGE => serve_estimate_message(payload),
             METHOD_ESTIMATE_CONTENT => serve_estimate_content(payload),
-            METHOD_FOLD_TOKEN_USAGE => serve_fold(payload, |seed, events| {
-                let seed = seed
-                    .and_then(|value| {
-                        serde_json::from_value::<crate::usage_projection::TokenUsageState>(
-                            value.clone(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default();
-                Ok(
-                    serde_json::to_value(crate::usage_projection::fold_token_usage_from(
-                        seed, events,
-                    ))
-                    .unwrap_or(Value::Null),
-                )
-            }),
-            METHOD_FOLD_CONTEXT_PRESSURE => serve_fold(payload, |seed, events| {
-                let seed = seed
-                    .and_then(|value| {
-                        serde_json::from_value::<crate::usage_projection::ContextPressureState>(
-                            value.clone(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default();
+            METHOD_FOLD_TOKEN_USAGE => serve_token_usage_fold(payload),
+            METHOD_FOLD_CONTEXT_PRESSURE => serve_typed_fold(payload, |seed, events| {
                 crate::usage_projection::fold_context_pressure_from(seed, events)
-                    .and_then(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
             }),
-            METHOD_FOLD_CONTEXT_BREAKDOWN => serve_fold(payload, |seed, events| {
-                let seed = seed
-                    .and_then(|value| {
-                        serde_json::from_value::<crate::breakdown_projection::ContextBreakdownState>(
-                            value.clone(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default();
+            METHOD_FOLD_CONTEXT_BREAKDOWN => serve_typed_fold(payload, |seed, events| {
                 crate::breakdown_projection::fold_context_breakdown_from(seed, events)
-                    .map(|state| serde_json::to_value(state).unwrap_or(Value::Null))
             }),
             METHOD_VIEW_TOKEN_USAGE => serve_view(payload, |state| {
                 // `totals` is required by the dsh wire schema: an absent key
@@ -391,24 +516,19 @@ impl ShellState {
     /// untouched, so the same malformed event fails identically on
     /// every retry.
     fn serve_measure(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let request: Value = serde_json::from_slice(payload)
+        let request: MeasureRequest = serde_json::from_slice(payload)
             .map_err(|error| format!("measure payload must be JSON: {error}"))?;
-        let id = request
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "id must be a string".to_owned())?
-            .to_owned();
-        let request_header = match request.get("requestHeader") {
-            Some(Value::Null) | None => None,
-            Some(header) => Some(
-                serde_json::from_value::<fr_wire::event::EpochHeader>(header.clone())
-                    .map_err(|error| format!("requestHeader decode: {error}"))?,
-            ),
-        };
+        let id = request.id;
+        let request_header = request.request_header;
+        let include_nodes = request.include_nodes;
         let Self { link, sessions } = self;
         let state = sessions.entry(&id);
         let from = state.consumed_events;
-        let read = json!({ "id": id, "from": from });
+        let read = SessionReadRequest {
+            id: &id,
+            from,
+            include_surface: false,
+        };
         let bytes = serde_json::to_vec(&read)
             .map_err(|error| format!("session read encode failed: {error}"))?;
         let reply = link.require(
@@ -416,15 +536,9 @@ impl ShellState {
             fr_wire::services::session_persistence::METHOD_SESSION_READ,
             &bytes,
         )?;
-        let decoded: Value = serde_json::from_slice(&reply)
+        let decoded: ReadReply = serde_json::from_slice(&reply)
             .map_err(|error| format!("session read reply decode failed: {error}"))?;
-        let events = decoded
-            .get("events")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "session read reply requires an events array".to_owned())?;
-        for raw in events {
-            let event: SessionEvent = serde_json::from_value(raw.clone())
-                .map_err(|error| format!("session event decode failed: {error}"))?;
+        for event in decoded.events {
             fold_event(state, &event)?;
             state.consumed_events += 1;
         }
@@ -443,7 +557,10 @@ impl ShellState {
             image_prices,
             file_text,
         };
-        let measurement = measure(state, request_header.as_ref(), &resolvers)?;
+        let mut measurement = measure(state, request_header.as_ref(), &resolvers)?;
+        if !include_nodes {
+            measurement.nodes.clear();
+        }
         serde_json::to_vec(&measurement.to_wire())
             .map_err(|error| format!("measurement encode failed: {error}"))
     }
@@ -546,36 +663,92 @@ fn serve_estimate_content(payload: &[u8]) -> Result<Vec<u8>, String> {
     Ok(serde_json::to_vec(&json!({ "tokens": tokens })).unwrap_or_default())
 }
 
-/// A projection-unit fold: the relay hands the full log, the endpoint
-/// answers the unit state (Q110′A′: no outbound requires inside).
-fn serve_fold(
+/// A typed projection-unit fold: the wire request is decoded directly into
+/// typed events (no intermediate `Value` tree and per-event clone), the
+/// seed is tolerated as before, and the unit state is serialized once.
+fn serve_typed_fold<S, T>(
     payload: &[u8],
-    fold: impl Fn(Option<&Value>, &[SessionEvent]) -> Result<Value, String>,
-) -> Result<Vec<u8>, String> {
-    let request: Value = serde_json::from_slice(payload)
+    fold: impl FnOnce(S, &[SessionEvent]) -> Result<T, String>,
+) -> Result<Vec<u8>, String>
+where
+    S: serde::de::DeserializeOwned + Default,
+    T: serde::Serialize,
+{
+    #[derive(serde::Deserialize)]
+    struct FoldRequest {
+        #[serde(default)]
+        seed: Option<Value>,
+        #[serde(rename = "fromSeq", default)]
+        from_seq: Option<i64>,
+        #[serde(default)]
+        events: Vec<SessionEvent>,
+    }
+    let request: FoldRequest = serde_json::from_slice(payload)
         .map_err(|error| format!("fold payload must be JSON: {error}"))?;
-    let seed = request.get("seed").filter(|value| !value.is_null());
-    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
-    let events = request
-        .get("events")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "fold payload requires an events array".to_owned())?;
-    let events: Vec<SessionEvent> = events
-        .iter()
-        .filter(|raw| {
-            !from_seq.is_some_and(|from| {
-                raw.get("seq")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|seq| seq <= from)
-            })
+    let seed = request
+        .seed
+        .and_then(|value| serde_json::from_value::<S>(value).ok())
+        .unwrap_or_default();
+    let events: Vec<SessionEvent> = request
+        .events
+        .into_iter()
+        .filter(|event| {
+            !request
+                .from_seq
+                .is_some_and(|from| i64::try_from(event.seq.get()).is_ok_and(|seq| seq <= from))
         })
-        .map(|raw| {
-            serde_json::from_value(raw.clone())
-                .map_err(|error| format!("session event decode failed: {error}"))
-        })
-        .collect::<Result<_, _>>()?;
+        .collect();
     let state = fold(seed, &events)?;
-    Ok(serde_json::to_vec(&json!({ "state": state })).unwrap_or_default())
+    serde_json::to_vec(&json!({ "state": state })).map_err(|error| error.to_string())
+}
+
+/// The `tokenUsage` fold endpoint decodes only the settlement facts it reads:
+/// `usage` buckets plus the compact stream (kept only when the settlement's
+/// own bucket is absent, as the relay's `compactStream` filter does). The
+/// assistant message body never has to be materialized here.
+fn serve_token_usage_fold(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: FoldRequest = serde_json::from_slice(payload)
+        .map_err(|error| format!("fold payload must be JSON: {error}"))?;
+    let mut state = request
+        .seed
+        .and_then(|value| {
+            serde_json::from_value::<crate::usage_projection::TokenUsageState>(value).ok()
+        })
+        .unwrap_or_default();
+    for event in request.events {
+        let seq = match &event {
+            TokenUsageEvent::AssistantMessage { seq, .. }
+            | TokenUsageEvent::AssistantAttempt { seq, .. }
+            | TokenUsageEvent::RetryStarted { seq, .. } => *seq,
+            TokenUsageEvent::Other => None,
+        };
+        if request
+            .from_seq
+            .zip(seq)
+            .is_some_and(|(from, seq)| seq <= from)
+        {
+            continue;
+        }
+        state = match event {
+            TokenUsageEvent::AssistantMessage { data, .. } => {
+                let sample = crate::usage_projection::usage_of_parts(data.usage, &data.stream);
+                crate::usage_projection::apply_token_usage_sample(
+                    &state, data.turn, data.step, sample,
+                )
+            }
+            TokenUsageEvent::AssistantAttempt { data, .. } => {
+                let sample = crate::usage_projection::stream_usage(&data.stream);
+                crate::usage_projection::apply_token_usage_sample(
+                    &state, data.turn, data.step, sample,
+                )
+            }
+            TokenUsageEvent::RetryStarted { data, .. } => {
+                crate::usage_projection::close_token_usage_slot(&state, data.turn, data.step)
+            }
+            TokenUsageEvent::Other => state,
+        };
+    }
+    serde_json::to_vec(&json!({ "state": state })).map_err(|error| error.to_string())
 }
 
 unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {

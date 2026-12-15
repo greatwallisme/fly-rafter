@@ -35,7 +35,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject};
-use fr_wire::event::SessionEventData;
 use fr_wire::ids::MessageId;
 use fr_wire::message::{KnownMessage, Message, MessageSource};
 use fr_wire::services::skills::{METHOD_LIST, METHOD_PRE_STEP, SERVICE_NAME};
@@ -261,7 +260,7 @@ struct CatalogHistory {
 /// Both envelopes are covered: a known typed source serializes back to its
 /// wire object (so `{"kind":"user"}` survives as a readable kind), and the
 /// verbatim fallback returns the raw JSON.
-fn source_value(message: &Message) -> Option<Value> {
+pub(crate) fn source_value(message: &Message) -> Option<Value> {
     match message {
         Message::Known(boxed) => match boxed.source() {
             MessageSource::Other(source) => Some(Value::Object(source.clone())),
@@ -416,32 +415,20 @@ fn render_catalog_update(next_id: &dyn Fn() -> MessageId, entries: &[CatalogEntr
 ///
 /// The read transport family or the decode/surface-fold refusal.
 fn catalog_history(deps: &SkillServiceDeps<'_>, session: &str) -> Result<CatalogHistory, String> {
-    let Some(log) = deps.reads.session_read(session)? else {
+    let Some(scan) = deps.reads.catalog_scan(session)? else {
         return Ok(CatalogHistory::default());
     };
-    let log = crate::session_query::decode_log(log)?;
-    let folded = fr_session::surface::fold_surface(&log.events)
-        .map_err(|error| format!("invalid session surface: {error}"))?;
-    let visible: HashSet<u64> = folded.nodes.iter().map(|seq| seq.get()).collect();
+    let visible: HashSet<u64> = scan.surface.into_iter().collect();
     let mut history = CatalogHistory::default();
-    for event in log.events.iter().rev() {
-        if event.event_type() != fr_wire::event::event_type::USER_MESSAGE {
-            continue;
-        }
-        let SessionEventData::UserMessage(message) = &event.data else {
-            continue;
-        };
-        let Some(source) = source_value(message) else {
-            continue;
-        };
+    for (seq, source) in scan.sources.iter().rev() {
         if source.get("kind").and_then(Value::as_str) != Some("skill-catalog") {
             continue;
         }
-        let Some(entries) = read_catalog_entries(&source) else {
+        let Some(entries) = read_catalog_entries(source) else {
             continue;
         };
         history.published = true;
-        if visible.contains(&event.seq.get()) {
+        if visible.contains(seq) {
             history.visible_digest = Some(digest_catalog_entries(&entries));
             break;
         }

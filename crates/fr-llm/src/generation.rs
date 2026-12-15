@@ -178,6 +178,105 @@ pub enum WireRequestMessage {
     },
 }
 
+/// Borrowed serialization face of one [`RequestMessage`] (same wire JSON as
+/// [`WireRequestMessage`], without cloning the full conversation).
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WireRequestMessageRef<'a> {
+    /// A durable conversation message.
+    Durable {
+        /// The message itself.
+        message: &'a fr_wire::Message,
+    },
+    /// A request-only user input without durable identity.
+    UserInput {
+        /// The model-facing blocks.
+        content: &'a [fr_wire::ContentBlock],
+    },
+}
+
+/// Borrowed serialization face of [`GenerateOptions`] (byte-identical JSON
+/// to [`WireGenerateOptions`], so callers crossing the service boundary do
+/// not clone the whole conversation before encoding).
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireGenerateOptionsRef<'a> {
+    /// Provider route key.
+    pub provider: &'a str,
+    /// Model id.
+    pub model: &'a str,
+    /// Adapter-owned reasoning effort for the exact model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<&'a fr_wire::ReasoningEffortId>,
+    /// Complete request history.
+    pub messages: Vec<WireRequestMessageRef<'a>>,
+    /// One-shot caller system prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<&'a str>,
+    /// Complete active tool declarations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<&'a Vec<fr_wire::ToolSchema>>,
+    /// Session-folded declaration history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_history: Option<&'a fr_wire::ToolHistory>,
+    /// Sampling temperature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Per-request output cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Stop sequences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<&'a Vec<String>>,
+    /// Session identity for replay cursor separation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<&'a fr_wire::SessionId>,
+    /// What this call is for (`compaction` | `session-title`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<&'a str>,
+}
+
+impl<'a> WireGenerateOptionsRef<'a> {
+    /// Borrows one assembled request as its wire serialization face.
+    #[must_use]
+    pub fn from_options(options: &'a GenerateOptions) -> Self {
+        Self {
+            provider: &options.provider,
+            model: &options.model,
+            reasoning_effort: options.reasoning_effort.as_ref(),
+            messages: options
+                .messages
+                .iter()
+                .map(|message| match message {
+                    RequestMessage::Durable(message) => WireRequestMessageRef::Durable { message },
+                    RequestMessage::UserInput { content } => {
+                        WireRequestMessageRef::UserInput { content }
+                    }
+                })
+                .collect(),
+            system: options.system.as_deref(),
+            tools: options.tools.as_ref(),
+            tool_history: options.tool_history.as_ref(),
+            temperature: options.temperature,
+            max_tokens: options.max_tokens,
+            stop: options.stop.as_ref(),
+            session_id: options.session_id.as_ref(),
+            purpose: options.purpose.as_ref().map(|purpose| purpose.as_str()),
+        }
+    }
+}
+
+/// Borrowed `begin` request body (byte-identical JSON to [`BeginRequest`]).
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeginRequestRef<'a> {
+    /// The frozen request snapshot (no signal on the wire).
+    pub request: WireGenerateOptionsRef<'a>,
+    /// The prepared-call binding to dispatch through, when prepared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepared_id: Option<&'a str>,
+}
+
 /// The wire face of [`ResolvedModelInfo`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2048,11 +2147,12 @@ mod tests {
     }
     use super::GenerationSource;
     use super::{
-        AbortRequest, AdapterSource, BeginReply, BeginRequest, CHUNK_READY_EVENT, DrainReply,
-        DrainRequest, EmitVtable, GenerateOptions, GenerationService, METHOD_ABORT, METHOD_BEGIN,
-        METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT, METHOD_IMAGE_REQUEST_PRICING, METHOD_LIST_MODELS,
-        METHOD_LIST_PROVIDERS, METHOD_RESOLVE_MODEL_INFO, Notify, PreparedRecord, ServiceError,
-        WireGenerateOptions, WireModelInfo, serve,
+        AbortRequest, AdapterSource, BeginReply, BeginRequest, BeginRequestRef, CHUNK_READY_EVENT,
+        DrainReply, DrainRequest, EmitVtable, GenerateOptions, GenerationService, METHOD_ABORT,
+        METHOD_BEGIN, METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT, METHOD_IMAGE_REQUEST_PRICING,
+        METHOD_LIST_MODELS, METHOD_LIST_PROVIDERS, METHOD_RESOLVE_MODEL_INFO, Notify,
+        PreparedRecord, ServiceError, WireGenerateOptions, WireGenerateOptionsRef, WireModelInfo,
+        serve,
     };
     use crate::adapter::{
         AbortSignal, LlmAdapter, LlmCallConfig, LlmModelInfo, ModelContext, ModelModality,
@@ -2856,6 +2956,19 @@ mod tests {
             purpose: Some(crate::adapter::CallPurpose::Compaction),
         };
         let wire = WireGenerateOptions::from(options.clone());
+        let owned_begin = BeginRequest {
+            request: wire.clone(),
+            prepared_id: Some("prep-1".to_owned()),
+        };
+        let borrowed_begin = BeginRequestRef {
+            request: WireGenerateOptionsRef::from_options(&options),
+            prepared_id: Some("prep-1"),
+        };
+        assert_eq!(
+            serde_json::to_vec(&owned_begin).expect("owned begin json"),
+            serde_json::to_vec(&borrowed_begin).expect("borrowed begin json"),
+            "the borrowed request face is byte-identical on the wire"
+        );
         assert_eq!(
             serde_json::to_value(&wire).expect("wire json")["sessionId"],
             "s1"

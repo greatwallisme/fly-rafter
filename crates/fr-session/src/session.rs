@@ -70,6 +70,9 @@ pub struct Session {
     /// scan per step was a measured cost — bug.md R1).
     request_context: Option<fr_wire::event::RequestContextData>,
     request_context_seq: usize,
+    /// The tool-history projection, folded once as each event commits (the
+    /// read face is then a snapshot clone, never a full-log rescan).
+    tool_history: crate::tool_history::ToolHistoryProjection,
 }
 
 impl Session {
@@ -86,6 +89,7 @@ impl Session {
             inherited_event_count: 0,
             request_context: None,
             request_context_seq: 0,
+            tool_history: crate::tool_history::ToolHistoryProjection::default(),
         }
     }
 
@@ -239,6 +243,7 @@ impl Session {
         if let Some(replacement) = apply_plan(&mut self.surface, event, plan) {
             self.surface.replacements.push(replacement);
         }
+        self.tool_history.apply(event);
         Ok(())
     }
 }
@@ -506,6 +511,13 @@ impl Session {
         self.request_context.as_ref()
     }
 
+    /// The tool declaration history snapshot, folded incrementally as the
+    /// log grew (the driver reads it once per request assembly).
+    #[must_use]
+    pub fn tool_history(&self) -> fr_wire::call_config::ToolHistory {
+        self.tool_history.snapshot()
+    }
+
     /// Every surviving surface node in surface order, as `(seq, event)`
     /// pairs. Borrowed from the current surface fold, so the caller pays no
     /// log copy; the caller filters by event kind (the system-nodes arm keeps
@@ -621,8 +633,27 @@ pub fn header_equals(a: &EpochHeader, b: &EpochHeader) -> bool {
     let empty: [fr_wire::call_config::ToolSchema; 0] = [];
     let at = a.tools.as_deref().unwrap_or(&empty);
     let bt = b.tools.as_deref().unwrap_or(&empty);
-    at.len() == bt.len()
-        && at.iter().zip(bt.iter()).all(|(left, right)| {
+    tool_lists_equal(at, bt)
+}
+
+/// The dsh `toolsChanged` comparison: the logged tool list canonicalized
+/// against the freshly assembled schemas, without cloning the whole header.
+#[must_use]
+pub fn header_tools_equal(
+    logged: Option<&[fr_wire::call_config::ToolSchema]>,
+    candidate: &[fr_wire::call_config::ToolSchema],
+) -> bool {
+    tool_lists_equal(logged.unwrap_or(&[]), candidate)
+}
+
+/// Tool schemas compare in order by exact wire JSON, so a key-order-only
+/// parameter difference still counts as a change (dsh `JSON.stringify`).
+fn tool_lists_equal(
+    left: &[fr_wire::call_config::ToolSchema],
+    right: &[fr_wire::call_config::ToolSchema],
+) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right.iter()).all(|(left, right)| {
             serde_json::to_string(left).unwrap_or_default()
                 == serde_json::to_string(right).unwrap_or_default()
         })

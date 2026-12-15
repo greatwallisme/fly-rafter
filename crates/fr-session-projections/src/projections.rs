@@ -135,6 +135,26 @@ pub trait ColdLogRead: Send + Sync {
     }
 }
 
+/// The per-registration event filters a fold call may apply.
+pub struct FoldFilter<'a> {
+    /// Event kinds the unit consumes; `None` keeps every kind.
+    pub event_types: Option<&'a [String]>,
+    /// Per-event data keys kept before encoding; `None` keeps the data object.
+    pub data_fields: Option<&'a std::collections::BTreeMap<String, Vec<String>>>,
+    /// Drops assistant settlement stream blobs when the usage bucket is present.
+    pub compact_stream: bool,
+}
+
+impl std::fmt::Debug for FoldFilter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FoldFilter")
+            .field("event_types", &self.event_types)
+            .field("data_fields", &self.data_fields)
+            .field("compact_stream", &self.compact_stream)
+            .finish()
+    }
+}
+
 /// The fold-call seam: invokes one registrant's pure folding endpoint.
 pub trait FoldCaller: Send + Sync {
     /// Calls the endpoint with the log window (events after `fromSeq` when
@@ -166,10 +186,13 @@ pub trait FoldCaller: Send + Sync {
         log: &ColdLog,
         seed: Option<&Value>,
         from_seq: Option<i64>,
-        event_types: Option<&[String]>,
-        data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+        filter: FoldFilter<'_>,
     ) -> Result<Value, String> {
-        let _ = (event_types, data_fields);
+        let _ = (
+            filter.event_types,
+            filter.data_fields,
+            filter.compact_stream,
+        );
         self.call_fold(endpoint, log, seed, from_seq)
     }
 }
@@ -216,6 +239,10 @@ struct Registration {
     /// these data keys (their top-level envelope is preserved). `None` keeps
     /// the full data object.
     data_fields: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// Drop the assistant message's compact `stream` when the settlement's
+    /// own `usage` bucket is present (the stream's last usage chunk is only a
+    /// fallback; folds that do not read text need never receive it).
+    compact_stream: bool,
     refs: u64,
 }
 
@@ -373,6 +400,12 @@ impl Projections {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|error| format!("register dataFields decode: {error}"))?;
+        let compact_stream = match request.get("compactStream") {
+            None | Some(Value::Null) => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| "register compactStream must be a boolean".to_owned())?,
+        };
         match self.registrations.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let existing = entry.get_mut();
@@ -409,6 +442,7 @@ impl Projections {
                     view,
                     event_types,
                     data_fields,
+                    compact_stream,
                     refs: 1,
                 });
             }
@@ -671,8 +705,11 @@ folded watermark {existing}",
             log,
             seed,
             from_seq,
-            registration.event_types.as_deref(),
-            registration.data_fields.as_ref(),
+            FoldFilter {
+                event_types: registration.event_types.as_deref(),
+                data_fields: registration.data_fields.as_ref(),
+                compact_stream: registration.compact_stream,
+            },
         )?;
         let cell = Cell {
             state,
@@ -980,8 +1017,11 @@ folded watermark {existing}",
             log,
             seed,
             from_seq,
-            registration.event_types.as_deref(),
-            registration.data_fields.as_ref(),
+            FoldFilter {
+                event_types: registration.event_types.as_deref(),
+                data_fields: registration.data_fields.as_ref(),
+                compact_stream: registration.compact_stream,
+            },
         )?;
         Ok(Some(Cell {
             state,

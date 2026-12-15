@@ -37,7 +37,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"ptc\"],\"inject\":[",
     "\"tools\",\"system-prompt\",\"approval\",\"sandbox\",\"sandbox-policy\",",
     "\"working-directory\",\"session-persistence\",\"agent\"],",
-    "\"listen\":{\"session/event-summary\":1}}"
+    "\"listen\":{\"session/event-sandbox\":1}}"
 )
 .as_bytes();
 
@@ -1073,7 +1073,7 @@ mod tests {
             );
         }
         assert!(
-            descriptor.contains("\"listen\":{\"session/event-summary\":1}"),
+            descriptor.contains("\"listen\":{\"session/event-sandbox\":1}"),
             "{descriptor}"
         );
     }

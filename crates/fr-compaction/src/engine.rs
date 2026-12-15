@@ -22,8 +22,8 @@
 //! stability); every pricing decision rides the injected meter.
 
 use crate::config::{
-    ResolvedCompactSpec, ResolvedConfig, TargetPressureConfigError, resolve_compact_spec,
-    resolve_target_policy,
+    ResolvedCompactSpec, ResolvedConfig, ResolvedTargetPolicy, TargetPressureConfigError,
+    resolve_compact_spec, resolve_target_policy,
 };
 use crate::region::{
     CompactionError, RegionDeps, SessionView, TransactionOptions, assert_no_active_compaction,
@@ -216,26 +216,7 @@ pub fn compact_if_needed(
 
     let info = (deps.model_capacity)(&provider, &model)
         .map_err(|error| Box::new(EngineError::Plain(error)))?;
-    assert_no_active_compaction(view, "automatic pressure compaction")
-        .map_err(|error| Box::new(EngineError::Region(CompactionError::Manual(error))))?;
-    let target_key = format!("{provider}/{model}");
-    let Some(context_window) = info.context_window else {
-        return Err(Box::new(EngineError::TargetPressure(
-            TargetPressureConfigError::new(
-                target_key.clone(),
-                format!(
-                    "compaction-basic: no context capacity for {target_key}; \
-                     configure contextWindow on that adapter model"
-                ),
-            ),
-        )));
-    };
-    let spec = resolve_compact_spec(
-        &policy,
-        context_window,
-        reserved_completion_tokens(view, info.default_max_tokens),
-    )
-    .map_err(|error| Box::new(EngineError::TargetPressure(error)))?;
+    let spec = resolve_pressure_spec(view, &provider, &model, &policy, info)?;
     if below(&measurement, &spec) {
         return Ok(None);
     }
@@ -303,6 +284,65 @@ fn select(
 ) -> Result<Option<(fr_wire::SessionSeq, fr_wire::SessionSeq)>, Box<EngineError>> {
     select_compactable_range(view, measurement, retain_tokens)
         .map_err(|error| Box::new(EngineError::Plain(error)))
+}
+
+/// Resolves one pressure trigger's target policy budgets after the
+/// capacity lookup (shared by the full compaction pipeline and the
+/// lightweight pre-step pressure probe).
+fn resolve_pressure_spec(
+    view: &dyn SessionView,
+    provider: &str,
+    model: &str,
+    policy: &ResolvedTargetPolicy,
+    info: ModelCapacity,
+) -> Result<ResolvedCompactSpec, Box<EngineError>> {
+    assert_no_active_compaction(view, "automatic pressure compaction")
+        .map_err(|error| Box::new(EngineError::Region(CompactionError::Manual(error))))?;
+    let target_key = format!("{provider}/{model}");
+    let Some(context_window) = info.context_window else {
+        return Err(Box::new(EngineError::TargetPressure(
+            TargetPressureConfigError::new(
+                target_key.clone(),
+                format!(
+                    "compaction-basic: no context capacity for {target_key}; \
+                     configure contextWindow on that adapter model"
+                ),
+            ),
+        )));
+    };
+    resolve_compact_spec(
+        policy,
+        context_window,
+        reserved_completion_tokens(view, info.default_max_tokens),
+    )
+    .map_err(|error| Box::new(EngineError::TargetPressure(error)))
+}
+
+/// Whether one pressure pre-step needs the full compaction pipeline.
+///
+/// Runs the cheap measurement/capacity/threshold half without requiring the
+/// session's whole log (the pre-step probe only needs the request header).
+///
+/// # Errors
+///
+/// Returns the pipeline's target-config/capacity/meter failure face.
+pub fn pressure_compaction_needed(
+    view: &dyn SessionView,
+    meter: &dyn crate::region::MeterView,
+    model_capacity: &mut dyn FnMut(&str, &str) -> Result<ModelCapacity, String>,
+    config: &ResolvedConfig,
+) -> Result<bool, Box<EngineError>> {
+    let Some((provider, model)) = routed_target(view) else {
+        return Ok(false);
+    };
+    let policy = resolve_target_policy(config, &provider, &model);
+    let measurement = meter
+        .measure(view)
+        .map_err(|error| Box::new(EngineError::Plain(error)))?;
+    let info =
+        model_capacity(&provider, &model).map_err(|error| Box::new(EngineError::Plain(error)))?;
+    let spec = resolve_pressure_spec(view, &provider, &model, &policy, info)?;
+    Ok(!below(&measurement, &spec))
 }
 
 /// The pressure gate: the measured total under the resolved threshold.

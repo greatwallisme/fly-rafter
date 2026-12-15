@@ -35,10 +35,15 @@ const PUMP_TICK: Duration = Duration::from_millis(50);
 /// own test pins it against `fr_wire::services::session_persistence`.
 const METHOD_SESSION_DRAIN: u32 = 8;
 
-/// The full durable event mirror (consumed by the transcript/TUI face) and
-/// its slim sibling (metadata for observers that do not need large bodies).
+/// The full durable event mirror (consumed by the transcript/TUI face); the
+/// targeted metadata faces are built per event kind by [`session_event_routes`].
 const EVENT_SESSION: &str = "session/event";
-const EVENT_SESSION_SUMMARY: &str = "session/event-summary";
+const EVENT_SESSION_COUNT: &str = "session/event-count";
+const EVENT_SESSION_PROJECTION: &str = "session/event-projection";
+const EVENT_SESSION_TITLE: &str = "session/event-title";
+const EVENT_SESSION_TURN: &str = "session/event-turn";
+const EVENT_SESSION_ASSISTANT: &str = "session/event-assistant";
+const EVENT_SESSION_SANDBOX: &str = "session/event-sandbox";
 
 /// The pump lane's stop flag: shutdown flips it and joins the thread.
 #[derive(Clone, Debug, Default)]
@@ -122,13 +127,15 @@ fn relay(rt: &tokio::runtime::Handle, ctx: &Context, records: Vec<(String, serde
     let _runtime = rt.enter();
     for (name, payload) in records {
         if name == EVENT_SESSION {
-            let summary = session_event_summary(&payload);
-            // The full transcript mirror stays verbatim for the TUI face; the
-            // slim mirror strips the bulky event body from types none of the
-            // metadata observers consume, so a huge assistant message is not
-            // deep-cloned and re-serialized across six plugin lanes.
+            // The full transcript mirror stays verbatim for the TUI face.
+            // Metadata observers get targeted faces carrying only the event
+            // kinds (and fields) they actually fold, instead of every event
+            // being deep-cloned and re-serialized across six plugin lanes.
+            let routes = session_event_routes(&payload);
             ctx.emit(&name, payload);
-            ctx.emit(EVENT_SESSION_SUMMARY, summary);
+            for (route, body) in routes {
+                ctx.emit(route, body);
+            }
         } else {
             // Re-emit verbatim: the record payload crosses unchanged (the
             // fr-session Q43-A contract names the pump as the relay).
@@ -137,45 +144,85 @@ fn relay(rt: &tokio::runtime::Handle, ctx: &Context, records: Vec<(String, serde
     }
 }
 
-/// Builds the slim session-event mirror: full event data is retained only for
-/// the event types the metadata observers actually fold; every other event
-/// carries its identity fields and omits the data object.
-fn session_event_summary(payload: &serde_json::Value) -> serde_json::Value {
-    let Some(event) = payload.get("event").filter(|event| event.is_object()) else {
-        return payload.clone();
-    };
-    let kind = event
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    if matches!(
-        kind,
-        "turn/start"
-            | "turn/end"
-            | "sandbox/mode"
-            | "user/message"
-            | "request/header"
-            | "todo/write"
-            | "goal/change"
-            | "tool/call"
-            | "tool/result"
-            | "tool/ptc-dispatch"
-            | "command/run"
-            | "command/done"
-            | "plan/mode"
-    ) {
-        return payload.clone();
-    }
+/// The minimal `{sessionId, event}` envelope carrying only the identity
+/// fields (type/seq/time), optionally with a compact `data` object.
+fn session_event_envelope(
+    payload: &serde_json::Value,
+    event: &serde_json::Value,
+    data: Option<serde_json::Value>,
+) -> serde_json::Value {
     let mut slim = serde_json::Map::new();
     for key in ["type", "seq", "time"] {
         if let Some(value) = event.get(key) {
             slim.insert(key.to_owned(), value.clone());
         }
     }
+    if let Some(data) = data {
+        slim.insert("data".to_owned(), data);
+    }
     serde_json::json!({
         "sessionId": payload.get("sessionId").cloned().unwrap_or(serde_json::Value::Null),
         "event": serde_json::Value::Object(slim),
     })
+}
+
+/// Builds the targeted metadata faces for one full `session/event` record:
+/// the projection-cache count row (every event), plus only the consumer
+/// faces that actually read this event kind.
+fn session_event_routes(payload: &serde_json::Value) -> Vec<(&'static str, serde_json::Value)> {
+    let Some(event) = payload.get("event").filter(|event| event.is_object()) else {
+        return vec![(EVENT_SESSION_COUNT, payload.clone())];
+    };
+    let kind = event
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let count = session_event_envelope(payload, event, None);
+    let mut routes = vec![(EVENT_SESSION_COUNT, count)];
+    match kind {
+        "turn/start" | "turn/end" => {
+            let turn = event.get("data").and_then(|data| data.get("turn")).cloned();
+            let data = turn.map_or_else(
+                || serde_json::json!({}),
+                |turn| serde_json::json!({ "turn": turn }),
+            );
+            routes.push((
+                EVENT_SESSION_TURN,
+                session_event_envelope(payload, event, Some(data)),
+            ));
+            routes.push((EVENT_SESSION_PROJECTION, payload.clone()));
+        }
+        "user/message" | "request/header" => {
+            routes.push((EVENT_SESSION_TITLE, payload.clone()));
+            routes.push((EVENT_SESSION_PROJECTION, payload.clone()));
+        }
+        "todo/write" | "goal/change" | "tool/call" | "tool/result" | "tool/ptc-dispatch"
+        | "command/run" | "command/done" | "plan/mode" => {
+            routes.push((EVENT_SESSION_PROJECTION, payload.clone()));
+        }
+        "sandbox/mode" => {
+            let data = event
+                .get("data")
+                .and_then(|data| data.get("mode"))
+                .cloned()
+                .map_or_else(
+                    || serde_json::json!({}),
+                    |mode| serde_json::json!({ "mode": mode }),
+                );
+            routes.push((
+                EVENT_SESSION_SANDBOX,
+                session_event_envelope(payload, event, Some(data)),
+            ));
+        }
+        "assistant/message" => {
+            routes.push((
+                EVENT_SESSION_ASSISTANT,
+                session_event_envelope(payload, event, None),
+            ));
+        }
+        _ => {}
+    }
+    routes
 }
 
 /// Drains the session mirror lane into `(event name, payload)` pairs (the
@@ -222,7 +269,7 @@ mod tests {
 
     use dougong::{BoxFuture, Invoker, Listener, Next};
 
-    use super::{final_drain, relay};
+    use super::{final_drain, relay, session_event_routes};
 
     /// A provider serving one fixed drain reply; the selector is the
     /// session-persistence drain method (8).
@@ -332,5 +379,86 @@ mod tests {
         .expect("the relay thread survives without a caller-side reactor");
         rx.recv_timeout(Duration::from_secs(5))
             .expect("the relayed record reaches the listener");
+    }
+
+    /// Targeted metadata routing: every event feeds the projection cache's
+    /// count row, while bulky observer faces only reach the consumer that
+    /// actually folds that event kind (no six-lane fan-out per session row).
+    #[test]
+    fn session_event_routes_are_targeted_by_consumer() {
+        let record = |kind: &str, data: serde_json::Value| {
+            serde_json::json!({
+                "sessionId": "s1",
+                "event": {
+                    "type": kind,
+                    "seq": 7,
+                    "time": 8,
+                    "data": data,
+                },
+            })
+        };
+        let routes = session_event_routes(&record(
+            "assistant/message",
+            serde_json::json!({"turn": 1, "step": 2, "message": {"content": "x".repeat(4096)}}),
+        ));
+        let names: Vec<&str> = routes.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            vec!["session/event-count", "session/event-assistant"]
+        );
+        assert!(
+            routes[1].1["event"].get("data").is_none(),
+            "minimal assistant row"
+        );
+        assert!(
+            serde_json::to_string(&routes[0].1)
+                .expect("count row")
+                .len()
+                < 200,
+            "count row is identity-only"
+        );
+
+        let routes = session_event_routes(&record("tool/result", serde_json::json!({"x": 1})));
+        let names: Vec<&str> = routes.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            vec!["session/event-count", "session/event-projection"]
+        );
+        assert_eq!(routes[1].1["event"]["data"]["x"], 1);
+
+        let routes = session_event_routes(&record(
+            "turn/end",
+            serde_json::json!({"turn": 3, "reason": {"kind": "completed"}}),
+        ));
+        let names: Vec<&str> = routes.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "session/event-count",
+                "session/event-turn",
+                "session/event-projection"
+            ]
+        );
+        assert_eq!(routes[1].1["event"]["data"], serde_json::json!({"turn": 3}));
+
+        let routes = session_event_routes(&record(
+            "sandbox/mode",
+            serde_json::json!({"mode": "read-only"}),
+        ));
+        let names: Vec<&str> = routes.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, vec!["session/event-count", "session/event-sandbox"]);
+        assert_eq!(
+            routes[1].1["event"]["data"],
+            serde_json::json!({"mode": "read-only"})
+        );
+
+        let routes = session_event_routes(&record(
+            "step/start",
+            serde_json::json!({"turn": 1, "step": 2}),
+        ));
+        assert_eq!(
+            routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            vec!["session/event-count"]
+        );
     }
 }

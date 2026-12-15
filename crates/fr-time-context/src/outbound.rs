@@ -201,8 +201,28 @@ impl Outbound {
     ///
     /// The transport or persistence refusal.
     pub fn read_session_from(&self, id: &str, from: u64) -> Result<Value, String> {
-        let body = serde_json::to_vec(&json!({ "id": id, "from": from }))
-            .map_err(|error| format!("session read encode failed: {error}"))?;
+        let body = serde_json::to_vec(&json!({
+            "id": id,
+            "from": from,
+            "includeSurface": false,
+            "types": [
+                "turn/start",
+                "turn/end",
+                "user/message",
+                "assistant/message",
+                "tool/result",
+            ],
+            // The schedule fold reads only the event clock and the user
+            // source kind; message bodies must never cross this per-step read.
+            "dataFields": {
+                "turn/start": [],
+                "turn/end": [],
+                "user/message": ["source"],
+                "assistant/message": [],
+                "tool/result": [],
+            },
+        }))
+        .map_err(|error| format!("session read encode failed: {error}"))?;
         let reply = self
             .require(
                 session_persistence::SERVICE_NAME,
@@ -246,11 +266,12 @@ impl Outbound {
         // caller's cursor, so the fold resumes from the previous cell.
         let seeded = seed.to_value();
         let state = crate::projection::fold_log(Some(&seeded), None, &events);
-        // The cursor advances by the slice this read actually carried. The
-        // reply's `total` is a same-snapshot fact, but deriving the cursor
-        // from the slice keeps a future reply shape change from silently
-        // skipping events.
-        *folded += u64::try_from(events.len()).unwrap_or(u64::MAX);
+        // The relay type/field filter drops irrelevant rows from `events`,
+        // so the watermark advances to the reply's full stored length (the
+        // same snapshot's total) rather than by the filtered array length.
+        *folded = log.get("total").and_then(Value::as_u64).unwrap_or_else(|| {
+            folded.saturating_add(u64::try_from(events.len()).unwrap_or(u64::MAX))
+        });
         Ok(state)
     }
 }

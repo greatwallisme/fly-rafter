@@ -113,60 +113,50 @@ fn add_replacing(
     }
 }
 
+/// The stream's last usage chunk (the dsh `usageOf` stream leg).
+pub(crate) fn stream_usage(
+    stream: &[fr_wire::stream::AssistantStreamRecord],
+) -> Option<TokenUsage> {
+    let chunk = fr_llm::assistant_stream::last_assistant_stream_chunk(
+        stream,
+        fr_llm::assistant_stream::RawChunkKind::Usage,
+    )?;
+    match chunk {
+        fr_wire::stream::KnownStreamChunk::Usage { usage, .. } => Some(*usage),
+        _ => None,
+    }
+}
+
+/// The usage from a settlement's own bucket or its stream's last usage
+/// chunk: the reduction shared by the typed event fold and the wire shell's
+/// minimal fold parser (the latter does not carry the message body).
+pub(crate) fn usage_of_parts(
+    usage: Option<TokenUsage>,
+    stream: &[fr_wire::stream::AssistantStreamRecord],
+) -> Option<TokenUsage> {
+    usage.or_else(|| stream_usage(stream))
+}
+
 /// The usage one durable Assistant settlement reports for its attempt,
 /// if any (the dsh `usageOf`): the event's own usage bucket, or the
 /// stream's last usage chunk.
 fn usage_of(event: &SessionEvent) -> Option<TokenUsage> {
-    fn stream_usage(stream: &[fr_wire::stream::AssistantStreamRecord]) -> Option<TokenUsage> {
-        let chunk = fr_llm::assistant_stream::last_assistant_stream_chunk(
-            stream,
-            fr_llm::assistant_stream::RawChunkKind::Usage,
-        )?;
-        match chunk {
-            fr_wire::stream::KnownStreamChunk::Usage { usage, .. } => Some(*usage),
-            _ => None,
-        }
-    }
     match &event.data {
-        SessionEventData::AssistantMessage(data) => {
-            data.usage.or_else(|| stream_usage(&data.stream))
-        }
+        SessionEventData::AssistantMessage(data) => usage_of_parts(data.usage, &data.stream),
         SessionEventData::AssistantAttempt(data) => stream_usage(&data.stream),
         _ => None,
     }
 }
 
-/// Apply one event to the `tokenUsage` unit state (the dsh `apply`).
-#[must_use]
-pub fn apply_token_usage(state: &TokenUsageState, event: &SessionEvent) -> TokenUsageState {
-    if let SessionEventData::Unknown(unknown) = &event.data {
-        if unknown.type_name == "llm/retry-started" {
-            let turn = unknown.data.get("turn").and_then(serde_json::Value::as_u64);
-            let step = unknown.data.get("step").and_then(serde_json::Value::as_u64);
-            if let (Some(turn), Some(step)) = (turn, step) {
-                let closes_slot = state
-                    .last
-                    .as_ref()
-                    .is_some_and(|last| last.turn == turn && last.step == step);
-                if closes_slot {
-                    let mut next = state.clone();
-                    next.last = None;
-                    return next;
-                }
-            }
-            return state.clone();
-        }
-        return state.clone();
-    }
-    let bounds = match &event.data {
-        SessionEventData::AssistantMessage(data) => Some((data.turn, data.step)),
-        SessionEventData::AssistantAttempt(data) => Some((data.turn, data.step)),
-        _ => None,
-    };
-    let Some((turn, step)) = bounds else {
-        return state.clone();
-    };
-    let Some(sample) = usage_of(event) else {
+/// Applies one settlement sample to the `tokenUsage` slot (the replacement
+/// arithmetic of `apply_token_usage`).
+pub(crate) fn apply_token_usage_sample(
+    state: &TokenUsageState,
+    turn: u64,
+    step: u64,
+    sample: Option<TokenUsage>,
+) -> TokenUsageState {
+    let Some(sample) = sample else {
         return state.clone();
     };
     let buckets = buckets_from(&sample);
@@ -186,6 +176,50 @@ pub fn apply_token_usage(state: &TokenUsageState, event: &SessionEvent) -> Token
             buckets,
         }),
     }
+}
+
+/// Closes the replacement slot on a retry of the same (turn, step), if any.
+pub(crate) fn close_token_usage_slot(
+    state: &TokenUsageState,
+    turn: Option<u64>,
+    step: Option<u64>,
+) -> TokenUsageState {
+    let (Some(turn), Some(step)) = (turn, step) else {
+        return state.clone();
+    };
+    let closes_slot = state
+        .last
+        .as_ref()
+        .is_some_and(|last| last.turn == turn && last.step == step);
+    if closes_slot {
+        let mut next = state.clone();
+        next.last = None;
+        next
+    } else {
+        state.clone()
+    }
+}
+
+/// Apply one event to the `tokenUsage` unit state (the dsh `apply`).
+#[must_use]
+pub fn apply_token_usage(state: &TokenUsageState, event: &SessionEvent) -> TokenUsageState {
+    if let SessionEventData::Unknown(unknown) = &event.data {
+        if unknown.type_name == "llm/retry-started" {
+            let turn = unknown.data.get("turn").and_then(serde_json::Value::as_u64);
+            let step = unknown.data.get("step").and_then(serde_json::Value::as_u64);
+            return close_token_usage_slot(state, turn, step);
+        }
+        return state.clone();
+    }
+    let bounds = match &event.data {
+        SessionEventData::AssistantMessage(data) => Some((data.turn, data.step)),
+        SessionEventData::AssistantAttempt(data) => Some((data.turn, data.step)),
+        _ => None,
+    };
+    let Some((turn, step)) = bounds else {
+        return state.clone();
+    };
+    apply_token_usage_sample(state, turn, step, usage_of(event))
 }
 
 /// Prompt-side pressure of one request: input plus cache traffic, no

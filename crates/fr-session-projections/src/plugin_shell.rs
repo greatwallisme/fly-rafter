@@ -229,9 +229,13 @@ impl SpColdRead {
         // taken right after a commit could cite a seq the tail has already
         // moved past (the stale-title shape this drive exists to prevent).
         let payload = match from_seq.filter(|from| *from > 0) {
-            Some(from) => serde_json::to_vec(&json!({ "id": id, "from": from }))
-                .map_err(|error| format!("projection cold read encode failed: {error}"))?,
-            None => serde_json::to_vec(&json!({ "id": id }))
+            Some(from) => serde_json::to_vec(&json!({
+                "id": id,
+                "from": from,
+                "includeSurface": false,
+            }))
+            .map_err(|error| format!("projection cold read encode failed: {error}"))?,
+            None => serde_json::to_vec(&json!({ "id": id, "includeSurface": false }))
                 .map_err(|error| format!("projection cold read encode failed: {error}"))?,
         };
         // Only the liveness refusal reads as "detached -> fall through"; every
@@ -338,14 +342,15 @@ fn fold_request_events(log: &ColdLog, from_seq: Option<i64>) -> Vec<&Value> {
 
 /// Builds one event with its `data` object trimmed to the allowed keys (the
 /// top-level envelope is kept verbatim).
-fn trim_event_data(event: &Value, allowed: &[String]) -> Value {
+fn trim_event_data(event: &Value, allowed: &[String], compact_stream: bool) -> Value {
     let Some(object) = event.as_object() else {
         return event.clone();
     };
+    let kind = event.get("type").and_then(Value::as_str);
     let mut trimmed = serde_json::Map::with_capacity(object.len());
     for (key, value) in object {
         if key == "data" {
-            let data = value
+            let mut data: serde_json::Map<String, Value> = value
                 .as_object()
                 .map(|data| {
                     data.iter()
@@ -358,6 +363,15 @@ fn trim_event_data(event: &Value, allowed: &[String]) -> Value {
                         .collect()
                 })
                 .unwrap_or_default();
+            if compact_stream
+                && kind == Some("assistant/message")
+                && data.get("usage").is_some_and(|usage| !usage.is_null())
+            {
+                // The settlement's own usage bucket wins; the stream's last
+                // usage chunk is only its fallback, and folds that fold text
+                // never read the stream.
+                data.remove("stream");
+            }
             trimmed.insert("data".to_owned(), Value::Object(data));
         } else {
             trimmed.insert(key.clone(), value.clone());
@@ -373,6 +387,7 @@ fn fold_request_events_filtered<'a>(
     from_seq: Option<i64>,
     event_types: Option<&[String]>,
     data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+    compact_stream: bool,
 ) -> Vec<FoldEvent<'a>> {
     fold_request_events(log, from_seq)
         .into_iter()
@@ -386,7 +401,11 @@ fn fold_request_events_filtered<'a>(
             if let (Some(fields), Some(kind)) = (data_fields, kind)
                 && let Some(allowed) = fields.get(kind)
             {
-                return Some(FoldEvent::Owned(trim_event_data(event, allowed)));
+                return Some(FoldEvent::Owned(trim_event_data(
+                    event,
+                    allowed,
+                    compact_stream,
+                )));
             }
             Some(FoldEvent::Borrowed(event))
         })
@@ -394,6 +413,10 @@ fn fold_request_events_filtered<'a>(
 }
 
 impl WireFoldCaller {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fold wire request carries the endpoint plus the registration's filter set"
+    )]
     fn send_fold(
         &self,
         endpoint: &FoldEndpoint,
@@ -402,8 +425,10 @@ impl WireFoldCaller {
         from_seq: Option<i64>,
         event_types: Option<&[String]>,
         data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+        compact_stream: bool,
     ) -> Result<Value, String> {
-        let events = fold_request_events_filtered(log, from_seq, event_types, data_fields);
+        let events =
+            fold_request_events_filtered(log, from_seq, event_types, data_fields, compact_stream);
         let payload = FoldRequest {
             header: &log.header,
             inherited_event_count: log.inherited_event_count,
@@ -433,7 +458,7 @@ impl FoldCaller for WireFoldCaller {
         seed: Option<&Value>,
         from_seq: Option<i64>,
     ) -> Result<Value, String> {
-        self.send_fold(endpoint, log, seed, from_seq, None, None)
+        self.send_fold(endpoint, log, seed, from_seq, None, None, false)
     }
 
     fn call_fold_filtered(
@@ -442,10 +467,17 @@ impl FoldCaller for WireFoldCaller {
         log: &ColdLog,
         seed: Option<&Value>,
         from_seq: Option<i64>,
-        event_types: Option<&[String]>,
-        data_fields: Option<&std::collections::BTreeMap<String, Vec<String>>>,
+        filter: crate::projections::FoldFilter<'_>,
     ) -> Result<Value, String> {
-        self.send_fold(endpoint, log, seed, from_seq, event_types, data_fields)
+        self.send_fold(
+            endpoint,
+            log,
+            seed,
+            from_seq,
+            filter.event_types,
+            filter.data_fields,
+            filter.compact_stream,
+        )
     }
 }
 

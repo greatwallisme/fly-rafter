@@ -164,8 +164,13 @@ impl SessionLog for WireSessionLog {
         // range, so the owner's already-folded prefix never crosses the
         // wire twice (the dsh `read` reply carries the whole log, but
         // the fold needs only the suffix).
-        let bytes = serde_json::to_vec(&serde_json::json!({ "id": id, "from": from }))
-            .map_err(|error| format!("session read encode failed: {error}"))?;
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "from": from,
+            "includeSurface": false,
+            "types": [crate::wire::CHANGE_EVENT],
+        }))
+        .map_err(|error| format!("session read encode failed: {error}"))?;
         let reply = self
             .outbound
             .require(

@@ -71,7 +71,7 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event-summary\":3,\"session/created\":4,\"agent/pre-step\":5,\"session/disposed\":6}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event-projection\":3,\"session/created\":4,\"agent/pre-step\":5,\"session/disposed\":6}}";
 
 /// One copied host vtable with the require+grant arms (the approval
 /// `HostLink` judgment shape widened by the v4 grant entry).
@@ -883,31 +883,58 @@ struct ProjectionCells {
     plan: crate::plan_mode::PlanUnitState,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ProjectionChanges(u8);
+
+impl ProjectionChanges {
+    const TODOS: u8 = 1 << 0;
+    const GOAL: u8 = 1 << 1;
+    const QUESTIONS: u8 = 1 << 2;
+    const PLAN: u8 = 1 << 3;
+
+    const fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    fn includes(self, key: &str) -> bool {
+        key == crate::todo::PROJECTION_KEY && self.0 & Self::TODOS != 0
+            || key == crate::goal::PROJECTION_KEY && self.0 & Self::GOAL != 0
+            || key == crate::user_questions::PROJECTION_KEY && self.0 & Self::QUESTIONS != 0
+            || key == crate::plan_mode::PROJECTION_KEY && self.0 & Self::PLAN != 0
+    }
+}
+
+impl ProjectionChanges {
+    const fn mark(&mut self, flag: u8) {
+        self.0 |= flag;
+    }
+}
+
 impl ProjectionCells {
     /// Folds one mirrored session event into every cell (each fold's
     /// per-event apply; every fold is latest-wins, so one event is one
-    /// state step); answers whether any cell changed.
-    fn apply(&mut self, event: &Value) -> bool {
-        let mut changed = false;
+    /// state step); answers which cells changed.
+    fn apply(&mut self, event: &Value) -> ProjectionChanges {
+        let mut changed = ProjectionChanges::default();
         let todos = crate::todo::apply_event_state(&self.todos, event);
         if todos != self.todos {
             self.todos = todos;
-            changed = true;
+            changed.mark(ProjectionChanges::TODOS);
         }
         let goal = crate::goal::apply_goal_projection(&self.goal, event);
         if goal != self.goal {
             self.goal = goal;
-            changed = true;
+            changed.mark(ProjectionChanges::GOAL);
         }
         let questions = crate::user_questions::apply_event(&self.questions, event);
         if questions != self.questions {
             self.questions = questions;
-            changed = true;
+            changed.mark(ProjectionChanges::QUESTIONS);
         }
         let plan = crate::plan_mode::apply_event(&self.plan, event);
         if plan != self.plan {
             self.plan = plan;
-            changed = true;
+            changed.mark(ProjectionChanges::PLAN);
         }
         changed
     }
@@ -1446,8 +1473,27 @@ fn push_projection_states(
     seq: i64,
     seeded: Option<&Value>,
 ) -> Option<()> {
+    push_projection_states_for(link, cells, id, seq, seeded, None)
+}
+
+/// Pushes the full four-key map for seeding, or only the changed keys for
+/// one folded event (an event usually changes a single cell; sending the
+/// other three as unchanged `update` frames is pure cross-plugin traffic).
+fn push_projection_states_for(
+    link: &HostLink,
+    cells: &ProjectionCells,
+    id: &str,
+    seq: i64,
+    seeded: Option<&Value>,
+    changes: Option<ProjectionChanges>,
+) -> Option<()> {
     let views = cells.views();
     for (key, state) in cells.states() {
+        if let Some(changes) = changes
+            && !changes.includes(key)
+        {
+            continue;
+        }
         let row_seq = seeded
             .and_then(|rows| rows.get(key))
             .and_then(|row| row.get("seq"))
@@ -3263,7 +3309,7 @@ impl std::fmt::Debug for WireGoalSeams {
 
 impl crate::goal_service::GoalSeams for WireGoalSeams {
     fn read_log(&self, session: &str) -> Result<Option<crate::goal_service::ColdGoalLog>, String> {
-        let bytes = serde_json::to_vec(&json!({ "id": session }))
+        let bytes = serde_json::to_vec(&json!({ "id": session, "includeSurface": false }))
             .map_err(|error| format!("session read encode failed: {error}"))?;
         let reply = self.link.require(
             fr_wire::services::session_persistence::SERVICE_NAME,
@@ -3886,7 +3932,7 @@ impl std::fmt::Debug for WireSessionQuery {
 
 impl crate::session_query::QueryWire for WireSessionQuery {
     fn session_read(&self, id: &str) -> Result<Option<crate::session_query::QueryLog>, String> {
-        let bytes = serde_json::to_vec(&json!({ "id": id }))
+        let bytes = serde_json::to_vec(&json!({ "id": id, "includeSurface": false }))
             .map_err(|error| format!("session read encode failed: {error}"))?;
         let reply = match self.link.require(
             fr_wire::services::session_persistence::SERVICE_NAME,
@@ -3925,6 +3971,54 @@ impl crate::session_query::QueryWire for WireSessionQuery {
                 .cloned()
                 .unwrap_or_default(),
         }))
+    }
+
+    fn catalog_scan(&self, id: &str) -> Result<Option<crate::session_query::CatalogScan>, String> {
+        let bytes = serde_json::to_vec(&json!({
+            "id": id,
+            "types": ["user/message"],
+            "dataFields": { "user/message": ["source"] },
+            "includeSurface": true,
+        }))
+        .map_err(|error| format!("catalog read encode failed: {error}"))?;
+        let reply = match self.link.require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            &bytes,
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                if error.contains("is not live in this store") {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        };
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("catalog read decode failed: {error}"))?;
+        if parsed.get("header").is_none() {
+            return Ok(None);
+        }
+        let sources = parsed
+            .get("events")
+            .and_then(Value::as_array)
+            .map(|events| {
+                events
+                    .iter()
+                    .filter_map(|event| {
+                        let seq = event.get("seq").and_then(Value::as_u64)?;
+                        let source = event.pointer("/data/source")?.clone();
+                        Some((seq, source))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let surface = parsed
+            .get("surface")
+            .and_then(Value::as_array)
+            .map(|nodes| nodes.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
+        Ok(Some(crate::session_query::CatalogScan { sources, surface }))
     }
 
     fn persisted_list(&self) -> Result<Vec<Value>, String> {
@@ -4522,7 +4616,12 @@ fn handle_session_event(
     // run AFTER it is dropped (a synchronously require'd listener chain must
     // never re-enter a held std::sync::Mutex, and the four-key IPC round
     // trips must not serialize every other session's folds).
-    let push: Option<(ProjectionCells, i64, Option<Value>)> = {
+    let push: Option<(
+        ProjectionCells,
+        i64,
+        Option<Value>,
+        Option<ProjectionChanges>,
+    )> = {
         let mut guard = state
             .lock()
             .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
@@ -4545,17 +4644,18 @@ fn handle_session_event(
             .cells_for(&header.session_id)
             .expect("inserted or present above");
         let outcome = if let Some(rows) = seeded_rows {
-            Some((cells.clone(), -1, Some(rows)))
+            Some((cells.clone(), -1, Some(rows), None))
         } else if projection_relevant_event(kind) {
             let mirror: SessionEventMirror = serde_json::from_slice(payload)
                 .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
-            cells.apply(&mirror.event).then(|| {
+            let changes = cells.apply(&mirror.event);
+            changes.any().then(|| {
                 let seq = mirror
                     .event
                     .get("seq")
                     .and_then(Value::as_i64)
                     .unwrap_or(-1);
-                (cells.clone(), seq, None)
+                (cells.clone(), seq, None, Some(changes))
             })
         } else {
             None
@@ -4568,9 +4668,16 @@ fn handle_session_event(
         drop(guard);
         outcome
     };
-    if let Some((cells, seq, rows)) = push {
-        push_projection_states(link, &cells, &header.session_id, seq, rows.as_ref())
-            .ok_or_else(|| "projection state push failed".to_owned())?;
+    if let Some((cells, seq, rows, changes)) = push {
+        push_projection_states_for(
+            link,
+            &cells,
+            &header.session_id,
+            seq,
+            rows.as_ref(),
+            changes,
+        )
+        .ok_or_else(|| "projection state push failed".to_owned())?;
     }
     let is_turn_end = kind == fr_wire::event::event_type::TURN_END;
     // The turn/end checkpoint runs after this registrant's fold: the cache
@@ -4636,7 +4743,14 @@ fn handle_session_created(
 /// outside the cell lock; a failure costs a longer replay, never a wrong
 /// pushed cell.
 fn seed_cells(link: &HostLink, id: &str) -> Option<(ProjectionCells, Value)> {
-    let read = serde_json::to_vec(&json!({ "id": id })).ok()?;
+    // Seeding only needs the session header and inherited cut; the log
+    // events themselves are never inspected here.
+    let read = serde_json::to_vec(&json!({
+        "id": id,
+        "includeEvents": false,
+        "includeSurface": false,
+    }))
+    .ok()?;
     let read = link
         .require(
             fr_wire::services::session_persistence::SERVICE_NAME,
@@ -5971,7 +6085,7 @@ mod tests {
             .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
             .cloned()
             .collect();
-        assert_eq!(updates.len(), 4, "one update per key");
+        assert_eq!(updates.len(), 1, "only the changed cell is pushed");
         for entry in &updates {
             assert_eq!(entry.2["id"], serde_json::json!("s1"));
             assert_eq!(entry.2["seq"], serde_json::json!(1));
@@ -5990,7 +6104,7 @@ mod tests {
             .iter()
             .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
             .count();
-        assert_eq!(updates, 4, "no change, no push");
+        assert_eq!(updates, 1, "no change, no push");
         assert_eq!(
             cells
                 .lock()
@@ -6014,7 +6128,7 @@ mod tests {
             .iter()
             .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
             .count();
-        assert_eq!(updates, 8, "the clear pushes again");
+        assert_eq!(updates, 2, "the clear pushes the changed cell again");
         assert_eq!(
             cells
                 .lock()
@@ -6222,7 +6336,7 @@ mod tests {
         ];
         let mut incremental = super::ProjectionCells::default();
         for event in &log {
-            assert!(incremental.apply(event));
+            assert!(incremental.apply(event).any());
         }
         // The incremental replay equals the fold endpoint's full-log
         // replay (the serde rendering both sides push).
@@ -6804,7 +6918,7 @@ mod tests {
             serde_json::json!({
                 "job/settled": 1,
                 "agent/inbox/claimed": 2,
-                "session/event-summary": 3,
+                "session/event-projection": 3,
                 "session/created": 4,
                 "agent/pre-step": 5,
                 "session/disposed": 6,
