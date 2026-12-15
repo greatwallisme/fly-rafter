@@ -394,6 +394,13 @@ struct DetectedCompat {
     session_affinity_format: SessionAffinityFormat,
 }
 
+/// Whether the route targets `OpenCode` (its own provider keys or endpoint).
+/// `OpenCode Go` requires a stable per-conversation `x-opencode-session`
+/// header, so the adapter uses the same detection to stamp it.
+pub(crate) fn is_opencode_route(provider: &str, base_url: &str) -> bool {
+    matches!(provider, "opencode" | "opencode-go") || base_url.contains("opencode.ai")
+}
+
 /// Detects completions compat from the route id, endpoint, and model id
 /// (the pi-ai detection table, verbatim).
 fn detect_compat(provider: &str, base_url: &str, model_id: &str) -> DetectedCompat {
@@ -426,8 +433,7 @@ fn detect_compat(provider: &str, base_url: &str, model_id: &str) -> DetectedComp
         || is_deepseek
         || is_zai
         || is_moonshot
-        || provider == "opencode"
-        || base_url.contains("opencode.ai")
+        || is_opencode_route(provider, base_url)
         || is_cloudflare_workers_ai
         || is_cloudflare_ai_gateway
         || is_ant_ling;
