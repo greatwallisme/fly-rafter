@@ -15,6 +15,8 @@
 //! allow sets below are the four dsh lists projected onto the fr tool
 //! names — not the process-wide registration set.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::registry::{PresetDefinition, Registry};
@@ -63,6 +65,13 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // dsh `tool-bash` / `tool-pwsh` (the fr-shell merged twins).
     ("tool-bash", &["bash"]),
     ("tool-pwsh", &["pwsh"]),
+    // dsh `skill-filesystem` / `tool-skill` (fr's skills runtime is
+    // merged into fr-tools-builtin; the tool row still gates the skill
+    // loader into the preset allow list).
+    ("skill-filesystem", &[]),
+    ("tool-skill", &["skill"]),
+    // dsh `tool-present` (the deliverables declaration tool).
+    ("present", &["present"]),
     // dsh `tool-fs` (read/write/edit/read_image over one fr-tools
     // registration; the read-family row config decides which faces a
     // preset exposes — see [`row_config_faces`]).
@@ -97,8 +106,14 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
         "tool-subagent-control",
         &["send_message", "interrupt_agent", "list_agents"],
     ),
+    // dsh `tool-subagent-control/list-agents` (the standalone row; fr
+    // registers list_agents inside the merged control tool).
+    ("tool-subagent-list-agents", &[]),
+    // dsh `tool-workflow` (declaration-only: fr has no workflow engine).
+    ("tool-workflow", &[]),
     // dsh `tool-subagent` with `provider: spawn` (the delegation tool;
-    // the row config names it).
+    // the row config names it, and `modelSelectionSettings: true` on
+    // the standard/ptc/cordis rows exposes the advisory model list).
     ("tool-subagent", &["subagent"]),
     // dsh `tool-subagent` with `provider: fork` (the fork tool; the row
     // config names it).
@@ -210,12 +225,29 @@ pub struct ToolPlan {
     /// overlay (the persistent-shell twins; the scoped layer shadows the
     /// same-named global for this agent only).
     pub mounts: Vec<&'static str>,
+    /// dsh preset row `config.description` overrides keyed by mounted
+    /// tool name (the minimal preset's persistent-shell texts).
+    pub mount_descriptions: BTreeMap<String, String>,
     /// The presentation mode the preset declares (`None` keeps the
     /// deployment default).
     pub mode: Option<&'static str>,
     /// The `sampleOverCapGlobResults` fact the search row carries
     /// (`None` keeps the baked caps).
     pub sample_over_cap: Option<bool>,
+}
+
+/// Evaluates the dsh `!!js` platform conditions the raw bundle may still
+/// carry (boot composition already resolves them to literal booleans).
+/// A host-mismatched persistent-shell row must not mount its overlay.
+fn mount_platform_disabled(entry: &serde_json::Map<String, Value>) -> bool {
+    let Some(expression) = entry.get("disabled").and_then(Value::as_str) else {
+        return entry.get("disabled").and_then(Value::as_bool) == Some(true);
+    };
+    match expression.trim() {
+        "platform === 'windows'" => cfg!(windows),
+        "platform === 'windows' ? false : true" => !cfg!(windows),
+        _ => false,
+    }
 }
 
 /// Compiles one preset's plugins list into the session plan.
@@ -229,6 +261,7 @@ pub fn tool_plan(plugins: &Value) -> ToolPlan {
     let mut plan = ToolPlan {
         allow: Vec::new(),
         mounts: Vec::new(),
+        mount_descriptions: BTreeMap::new(),
         mode: None,
         sample_over_cap: None,
     };
@@ -278,7 +311,19 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
             .iter()
             .find(|(row_id, _)| *row_id == id.as_str())
         {
+            if mount_platform_disabled(entry) {
+                continue;
+            }
             plan.mounts.push(*tool);
+            if let Some(description) = row
+                .get("config")
+                .and_then(|config| config.get("description"))
+                .and_then(Value::as_str)
+                .filter(|description| !description.is_empty())
+            {
+                plan.mount_descriptions
+                    .insert((*tool).to_owned(), description.to_owned());
+            }
             continue;
         }
         // The presentation row (the synthetic name; the dsh
@@ -311,6 +356,9 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
                 .and_then(Value::as_str)
         {
             plan.allow.push(tool_name.to_owned());
+            if row_model_selection(row) {
+                plan.allow.push("list_subagent_models".to_owned());
+            }
             continue;
         }
         // The mapped tool names: the table lookup keys on the dsh row id
@@ -332,7 +380,18 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
                 plan.allow.push((*tool).to_owned());
             }
         }
+        if mapped.contains(&"subagent") && row_model_selection(row) {
+            plan.allow.push("list_subagent_models".to_owned());
+        }
     }
+}
+
+/// Whether a dsh `tool-subagent` row sets `modelSelectionSettings: true`.
+fn row_model_selection(row: &Value) -> bool {
+    row.get("config")
+        .and_then(|config| config.get("modelSelectionSettings"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// Applies one preset's plan over the wire faces (the executor's write
@@ -360,7 +419,7 @@ pub fn apply_plan(
     // an empty list clears a prior selection's overlay). Mounting first
     // keeps the restriction's global view untouched — the scoped name is
     // the session's own layer, exempt from the inherited-global filter.
-    if let Err(error) = sync_persistent_shell(link, agent, &plan.mounts) {
+    if let Err(error) = sync_persistent_shell(link, agent, &plan.mounts, &plan.mount_descriptions) {
         failures.push(format!("persistentShell: {error}"));
     }
     // The restriction: one allow list over the inherited globals.
@@ -453,6 +512,7 @@ fn sync_persistent_shell(
     link: &crate::plugin_shell::HostLink,
     agent: &str,
     tools: &[&'static str],
+    descriptions: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     clear_persistent_shell(link, agent)?;
     if tools.is_empty() {
@@ -461,7 +521,11 @@ fn sync_persistent_shell(
     let reply = require_builtin(
         link,
         fr_wire::services::builtin::METHOD_PERSISTENT_SHELL_REGISTRATIONS,
-        &json!({ "agent": agent, "tools": tools }),
+        &json!({
+            "agent": agent,
+            "tools": tools,
+            "descriptions": descriptions,
+        }),
     )?;
     let registrations = reply
         .get("registrations")
@@ -612,6 +676,8 @@ pub fn plan_of(definition: &PresetDefinition) -> ToolPlan {
 #[cfg(test)]
 mod tests {
     use super::{PRESENTATION_PLUGIN_NAME, PRESET_IDS, PRESET_TOOLS, ToolPlan, tool_plan};
+    use std::collections::BTreeMap;
+
     use serde_json::{Value, json};
 
     /// The four dsh preset lists as the fr presets.yml composes them
@@ -635,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_allow_is_the_row_driven_28() {
+    fn standard_allow_is_the_row_driven_31() {
         let plan = tool_plan(&plugins_of("standard"));
         let expected: Vec<String> = [
             "bash",
@@ -666,6 +732,9 @@ mod tests {
             "todo_write",
             "web_search",
             "web_fetch",
+            "skill",
+            "present",
+            "list_subagent_models",
         ]
         .iter()
         .map(ToString::to_string)
@@ -707,6 +776,29 @@ mod tests {
     fn minimal_mounts_the_persistent_bash() {
         let plan = tool_plan(&plugins_of("minimal"));
         assert_eq!(plan.mounts, vec!["bash"]);
+        assert!(
+            plan.mount_descriptions
+                .get("bash")
+                .is_some_and(|text| text.starts_with("Run commands in a bash shell")),
+            "the minimal persistent-bash description rides the plan"
+        );
+    }
+
+    #[test]
+    fn standard_rows_restore_skill_present_and_subagent_models() {
+        for preset in ["standard", "ptc", "cordis"] {
+            let plan = tool_plan(&plugins_of(preset));
+            for name in ["skill", "present", "list_subagent_models"] {
+                assert!(
+                    plan.allow.contains(&name.to_owned()),
+                    "{preset} must expose {name}: {:?}",
+                    plan.allow
+                );
+            }
+        }
+        let minimal = tool_plan(&plugins_of("minimal"));
+        assert!(!minimal.allow.contains(&"skill".to_owned()));
+        assert!(!minimal.allow.contains(&"present".to_owned()));
     }
 
     #[test]
@@ -732,15 +824,16 @@ mod tests {
 
     /// The frozen fr registration set: the 33 builtin names
     /// `register_tools_enumerates_the_baked_section_17_names` pins
-    /// (31 baked + the inspect pair) PLUS the five fr-subagent names
+    /// (31 baked + the inspect pair) PLUS the six fr-subagent names
     /// (`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`,
-    /// `list_agents`) that register from fr-subagent — the builtin
-    /// enumeration deliberately never covers that family. The cross-check
-    /// is two-sided: the builtin test pins the builtin half against its
-    /// registrations; this pin holds the union against the executor's
-    /// mappings (a rename on either producer turns the union stale and
-    /// this test red via the plan compilation reading the bundle).
-    const FROZEN_REGISTRATION_SET: [&str; 38] = [
+    /// `list_agents`, `list_subagent_models`) that register from
+    /// fr-subagent — the builtin enumeration deliberately never covers
+    /// that family. The cross-check is two-sided: the builtin test pins the
+    /// builtin half against its registrations; this pin holds the union
+    /// against the executor's mappings (a rename on either producer turns
+    /// the union stale and this test red via the plan compilation reading
+    /// the bundle).
+    const FROZEN_REGISTRATION_SET: [&str; 39] = [
         "ask_user_question",
         "bash",
         "cordis_inspect_list",
@@ -777,6 +870,7 @@ mod tests {
         "send_message",
         "interrupt_agent",
         "list_agents",
+        "list_subagent_models",
         "todo_write",
         "update_goal",
     ];
@@ -920,6 +1014,7 @@ mod tests {
             ToolPlan {
                 allow: Vec::new(),
                 mounts: Vec::new(),
+                mount_descriptions: BTreeMap::new(),
                 mode: None,
                 sample_over_cap: None
             }

@@ -131,6 +131,7 @@
       name: fr-subagent
       config:
         provider: spawn
+        model-selection: true
     # The slash-command face (the web `commands.list/execute` adapters
     # require it; the tui bundle precedent, W3-c). `web-commands` adds the
     # Web-only `/export` row: dsh mounts `session-log-export` in the

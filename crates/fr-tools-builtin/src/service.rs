@@ -1515,12 +1515,27 @@ impl BuiltinTools {
                 );
             }
         };
+        let descriptions = match request.get("descriptions") {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(map)) => map.clone(),
+            Some(_) => {
+                return Err(
+                    "builtin-tools persistent-shell-registrations descriptions must be an object"
+                        .to_owned(),
+                );
+            }
+        };
         let mut registrations = Vec::with_capacity(requested.len());
         for name in requested {
             let mut registration = match name {
                 "bash" => crate::plugin_shell::persistent_bash_registration(),
                 _ => crate::plugin_shell::persistent_pwsh_registration(),
             };
+            if let Some(description) = descriptions.get(name).and_then(Value::as_str)
+                && !description.is_empty()
+            {
+                registration["description"] = json!(description);
+            }
             registration["agent"] = json!(agent);
             registrations.push(registration);
         }
@@ -2285,6 +2300,32 @@ const fn describe_methods() -> [&'static str; 166] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn persistent_shell_registrations_honor_preset_descriptions() {
+        let reply = super::BuiltinTools::serve_persistent_shell_registrations(&serde_json::json!({
+            "agent": "a1",
+            "tools": ["bash"],
+            "descriptions": {"bash": "Run commands in a bash shell\n* custom"},
+        }))
+        .expect("registrations");
+        assert_eq!(
+            reply["registrations"][0]["description"],
+            serde_json::json!("Run commands in a bash shell\n* custom")
+        );
+        let defaulted =
+            super::BuiltinTools::serve_persistent_shell_registrations(&serde_json::json!({
+                "agent": "a1",
+                "tools": ["bash"],
+            }))
+            .expect("default registrations");
+        assert!(
+            defaulted["registrations"][0]["description"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Run commands in a persistent bash shell")),
+            "an absent override keeps the baked description"
+        );
+    }
+
     /// The declared surface never names an excluded tool: `plugin_market`
     /// (PRD 19.1) stays absent while the shell group rides its two bands
     /// (the builtin-tools contract's exclusion clause).

@@ -9,15 +9,13 @@
 # row (PRD 19.2 条 52: fr 同名插件行直接对位、dsh 独有件如实省行).
 #
 # Dropped dsh rows across all four files (the fr counterpart is absent):
-# persona, agent-instructions, skill-filesystem, tool-present,
-# agent-tool-presentation (mode: ptc), tool-plugin-manager,
-# tool-plugin-market, tool-workflow. `workflow-ptc` keeps the dsh
-# declaration (ptc/cordis carry it disabled) while fr runs no workflow
-# engine — a declaration-only row. dsh's `tool-subagent-list-agents`
-# row has no fr counterpart row either; its `list_agents` tool rides the
-# executor's tool-subagent-control mapping. (`tool-web` is NOT dropped:
-# fr carries the web tools, so standard/ptc/cordis restore the dsh row
-# and the executor maps it to web_search/web_fetch — the 1:1 restoration.)
+# persona, agent-instructions (both merged into fr-system-prompt),
+# tool-plugin-manager, tool-plugin-market. `workflow-ptc` and
+# `tool-workflow` keep declaration-only rows while fr runs no workflow
+# engine. `skill-filesystem` is restored as the fr-tools-builtin row; its
+# cordis customSkillDirs payload has no fr bundled-skills carrier yet.
+# `tool-skill`, `present`, `tool-subagent-list-agents`, `command-compact`
+# and `tool-result-pruner` are restored 1:1. See doc/preset-parity-audit.md.
 #
 # The 2026-11-29 preset-mode slice restores three dsh rows whose fr
 # carriers exist (the design doc's §1.4 fidelity findings): ptc carries
@@ -76,6 +74,10 @@
             name: fr-tools-builtin
           - id: tool-schedule
             name: fr-tools-builtin
+          - id: skill-filesystem
+            name: fr-tools-builtin
+          - id: tool-skill
+            name: fr-tools-builtin
           - id: command-goal
             name: fr-tools-builtin
           - id: tool-goal
@@ -97,6 +99,14 @@
             config:
               - id: compaction-basic
                 name: fr-compaction
+              - id: command-compact
+                name: fr-commands
+              - id: tool-result-pruner
+                name: fr-compaction
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
           - id: delegation
             name: cordis:group
             group: true
@@ -105,16 +115,25 @@
             config:
               - id: tool-subagent-control
                 name: fr-subagent
+              - id: tool-subagent-list-agents
+                name: fr-subagent
               - id: tool-subagent
                 name: fr-subagent
                 config:
                   provider: spawn
                   toolName: subagent
+                  modelSelectionSettings: true
               - id: tool-subagent-fork
                 name: fr-subagent
                 config:
                   provider: fork
                   toolName: subagent_fork
+              - id: workflow-ptc
+                name: fr-ptc
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: fr-ptc
           - id: tool-ask-user
             name: fr-tools-builtin
           - id: tool-todo
@@ -126,6 +145,8 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: present
+            name: fr-tools-builtin
 
 # ---- ptc (order 2) ----
 - insert:
@@ -155,6 +176,10 @@
             name: fr-tools-builtin
           - id: tool-schedule
             name: fr-tools-builtin
+          - id: skill-filesystem
+            name: fr-tools-builtin
+          - id: tool-skill
+            name: fr-tools-builtin
           - id: command-goal
             name: fr-tools-builtin
           - id: tool-goal
@@ -176,6 +201,14 @@
             config:
               - id: compaction-basic
                 name: fr-compaction
+              - id: command-compact
+                name: fr-commands
+              - id: tool-result-pruner
+                name: fr-compaction
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
           - id: delegation
             name: cordis:group
             group: true
@@ -184,17 +217,23 @@
             config:
               - id: tool-subagent-control
                 name: fr-subagent
+              - id: tool-subagent-list-agents
+                name: fr-subagent
               - id: tool-subagent
                 name: fr-subagent
                 config:
                   provider: spawn
                   toolName: subagent
+                  modelSelectionSettings: true
               - id: tool-subagent-fork
                 name: fr-subagent
                 config:
                   provider: fork
                   toolName: subagent_fork
               - id: workflow-ptc
+                name: fr-ptc
+                disabled: true
+              - id: tool-workflow
                 name: fr-ptc
                 disabled: true
           - id: tool-ask-user
@@ -208,6 +247,8 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: present
+            name: fr-tools-builtin
           - id: tool-presentation
             name: fr-agent-preset/presentation
             config:
@@ -238,6 +279,8 @@
             config:
               - id: compaction-basic
                 name: fr-compaction
+              - id: command-compact
+                name: fr-commands
           - id: persistent-shell
             name: cordis:group
             group: true
@@ -256,12 +299,33 @@
                 disabled: !!js platform === 'windows'
                 config:
                   timeoutMs: 300000
+                  description: |-
+                    Run commands in a bash shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * Network access depends on the task environment. Prefer configured mirrors/proxies when they are available.
+                    * State is persistent across command calls and discussions with the user.
+                    * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.
               - id: terminal-pwsh
                 name: fr-shell
                 disabled: !!js "platform === 'windows' ? false : true"
                 config:
                   shellDialect: pwsh
                   timeoutMs: 300000
+              - id: persistent-pwsh
+                name: fr-shell
+                disabled: !!js "platform === 'windows' ? false : true"
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a PowerShell shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * You don't have access to the internet via this tool.
+                    * State is persistent across command calls and discussions with the user.
+                    * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
 
 # ---- cordis (order 4) ----
 - insert:
@@ -291,6 +355,10 @@
             name: fr-tools-builtin
           - id: tool-schedule
             name: fr-tools-builtin
+          - id: skill-filesystem
+            name: fr-tools-builtin
+          - id: tool-skill
+            name: fr-tools-builtin
           - id: command-goal
             name: fr-tools-builtin
           - id: tool-goal
@@ -312,6 +380,14 @@
             config:
               - id: compaction-basic
                 name: fr-compaction
+              - id: command-compact
+                name: fr-commands
+              - id: tool-result-pruner
+                name: fr-compaction
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
           - id: delegation
             name: cordis:group
             group: true
@@ -320,11 +396,14 @@
             config:
               - id: tool-subagent-control
                 name: fr-subagent
+              - id: tool-subagent-list-agents
+                name: fr-subagent
               - id: tool-subagent
                 name: fr-subagent
                 config:
                   provider: spawn
                   toolName: subagent
+                  modelSelectionSettings: true
               - id: tool-subagent-fork
                 name: fr-subagent
                 config:
@@ -332,7 +411,10 @@
                   toolName: subagent_fork
               - id: workflow-ptc
                 name: fr-ptc
-                disabled: true
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: fr-ptc
           - id: tool-cordis
             name: fr-tools-builtin/cordis
           - id: tool-ask-user
@@ -344,3 +426,5 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: present
+            name: fr-tools-builtin
