@@ -1,0 +1,50 @@
+# Fly Rafter 配置样例：OpenCode Go（OpenAI 兼容端点）
+#
+# 使用方式：
+#   1. 将本文件内容合并到 ~/.fly-rafter/fr.patch.yml
+#      （或 $FR_HOME/fr.patch.yml，或对应 profile 的 fr.patch.yml）
+#   2. 设置 API key：
+#        export OPENCODE_API_KEY=oc_sk_...
+#      也可以写入 <FR_HOME>/.env
+#   3. 模型 id 以实际列表为准：
+#        curl https://opencode.ai/inference/go/v1/models \
+#          -H "Authorization: Bearer $OPENCODE_API_KEY"
+#   4. 可选验证：
+#        fr dump-config --profile headless
+#        fr headless "say hi"
+#
+# 说明：
+# - fr 的 fr-llm-openai 没有内置模型目录，models 必须手工声明。
+# - 路由键 opencode-go（或 base-url 含 opencode.ai）会被识别为 OpenCode
+#   路由，请求会自动附带 x-opencode-session: <当前会话 session_id>。
+# - User-Agent 固定为 fly-rafter/<version> (+github url)，不可覆盖。
+# - 若要使用 OpenAI Responses 协议，把 api 改为 openai-responses，
+#   base-url 保持不变。
+# - config 是整块替换；如你的 fr.patch.yml 里已有 llm-openai 行，
+#   请整体替换其 config，不要丢失 providers 键。
+
+- id: agent-default-model
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    reasoning-effort: max
+
+- id: llm-openai
+  config:
+    providers:
+      opencode-go:
+        api: openai-completions
+        base-url: https://opencode.ai/inference/go/openai/v1
+        api-key-env: OPENCODE_API_KEY
+        models:
+          - id: deepseek-v4.1-flash
+            name: deepseek-v4.1-flash
+            context-window: 1028000
+            max-tokens: 32768
+            input: [text, image]
+            # reasoning-efforts: {low: low, high: high}
+        # 可选配置：
+        # timeout-ms: 120000
+        # stream-idle-timeout-ms: 300000
+        # headers:
+        #   x-custom-header: value

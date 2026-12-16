@@ -511,7 +511,7 @@ fn manual_scroll_pauses_and_resumes_auto_follow() {
         model.scroll, paused,
         "content arrival does not yank the viewport"
     );
-    model.scroll_by(i32::from(model.max_scroll));
+    model.scroll_by(i32::try_from(model.max_scroll).unwrap_or(i32::MAX));
     assert!(model.follow, "scrolling back to the bottom re-arms follow");
     model.blocks.push(Block::User("another row".to_owned()));
     let _ = screen(&mut model, 40, 20, ColorMode::None, 0);

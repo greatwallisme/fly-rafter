@@ -362,6 +362,11 @@ pub fn present_call(args: &Value) -> Value {
     })
 }
 
+/// One bounded wait slice for `tools` dispatch-wait. The tools instance lock
+/// spans each call, so short slices release it for cancellation and the
+/// outer-token probe.
+pub const DISPATCH_WAIT_SLICE_MS: u64 = 50;
+
 /// The host capability face the bridge consumes (the dsh
 /// `RunCodeBridgeOptions` closures and the registry scheduler faces;
 /// the plugin shell bridges it over the dynamic channel, unit tests
@@ -398,6 +403,13 @@ pub trait BridgeHost: Send + Sync {
     fn execution_mode(&self, name: &str, arguments: &Value) -> Mode;
     /// Aborts one in-flight sub-execution (the `tools` wire `cancel`).
     fn cancel(&self, token: u64);
+    /// Reads one in-flight execution's caller cancellation state (the
+    /// `tools` wire `abort-state`); the outer-token watcher polls this.
+    ///
+    /// # Errors
+    ///
+    /// The wire refusal.
+    fn abort_state(&self, token: u64) -> Result<bool, String>;
     /// Appends one durable session event (the `session-persistence`
     /// wire `session-append`).
     ///
@@ -758,7 +770,39 @@ impl Bridge {
             agent,
             owner_allowed,
         };
+        let abort_watch = if token != 0 {
+            let host = Arc::clone(&self.host);
+            let lane_watch = Arc::clone(&lane);
+            let cancel_watch = fused.clone();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let thread_stop = Arc::clone(&stop);
+            let handle = std::thread::Builder::new()
+                .name("fr-ptc-abort-watch".to_owned())
+                .spawn(move || {
+                    while !thread_stop.load(std::sync::atomic::Ordering::Acquire) {
+                        if host.abort_state(token).unwrap_or(false) {
+                            let reason = "run_code aborted";
+                            lane_watch.abort(reason);
+                            cancel_watch.cancel(reason);
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            DISPATCH_WAIT_SLICE_MS,
+                        ));
+                    }
+                })
+                .ok();
+            Some((stop, handle))
+        } else {
+            None
+        };
         let outcome = self.run_program(&plan);
+        if let Some((stop, handle)) = abort_watch {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(handle) = handle {
+                let _ = handle.join();
+            }
+        }
         lane.finish("run_code settled");
         let outcome = outcome.map_err(|message| ExecuteReply::Error {
             code: None,
@@ -1039,6 +1083,9 @@ mod tests {
             Mode::Exclusive
         }
         fn cancel(&self, _token: u64) {}
+        fn abort_state(&self, _token: u64) -> Result<bool, String> {
+            Ok(false)
+        }
         fn append_event(
             &self,
             session_id: &str,

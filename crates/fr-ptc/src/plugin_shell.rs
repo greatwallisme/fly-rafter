@@ -18,7 +18,7 @@ use std::sync::Arc;
 use dougong_abi::{STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
-use crate::bridge::tool::{self, Bridge, BridgeHost, ExecuteReply};
+use crate::bridge::tool::{self, Bridge, BridgeHost, ExecuteReply, DISPATCH_WAIT_SLICE_MS};
 use crate::calls::PtcCalls;
 use crate::config::PtcConfig;
 use crate::escalation;
@@ -71,8 +71,10 @@ mod tools_wire {
     pub const METHOD_DEFER_CONTEXTS: u32 = 17;
     /// The dispatch-log reshape.
     pub const METHOD_SHAPE_DISPATCH_LOG: u32 = 18;
-    /// The body stage, run synchronously to its settle.
+    /// The body stage, sliced wait to its settle.
     pub const METHOD_DISPATCH_WAIT: u32 = 19;
+    /// Read one in-flight call's caller-abort state.
+    pub const METHOD_ABORT_STATE: u32 = 20;
 }
 
 /// The `session-persistence` service wire selectors.
@@ -435,11 +437,25 @@ impl BridgeHost for OutboundHost {
     }
 
     fn dispatch_wait(&self, token: u64) -> Result<Value, String> {
-        self.outbound.require_json(
+        loop {
+            let reply = self.outbound.require_json(
+                "tools",
+                tools_wire::METHOD_DISPATCH_WAIT,
+                &json!({ "token": token, "timeout_ms": DISPATCH_WAIT_SLICE_MS }),
+            )?;
+            if reply.get("pending").and_then(Value::as_bool) != Some(true) {
+                return Ok(reply);
+            }
+        }
+    }
+
+    fn abort_state(&self, token: u64) -> Result<bool, String> {
+        let reply = self.outbound.require_json(
             "tools",
-            tools_wire::METHOD_DISPATCH_WAIT,
+            tools_wire::METHOD_ABORT_STATE,
             &json!({ "token": token }),
-        )
+        )?;
+        Ok(reply.get("aborted").and_then(Value::as_bool).unwrap_or(false))
     }
 
     fn finalize(&self, token: u64, result: &Value) -> Result<Value, String> {

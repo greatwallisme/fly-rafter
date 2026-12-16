@@ -1,0 +1,1522 @@
+[New LWP 1550755]
+[New LWP 1549549]
+[New LWP 1549548]
+[New LWP 1519836]
+[New LWP 1519552]
+[New LWP 1519551]
+[New LWP 1519550]
+[New LWP 1519549]
+[New LWP 1519548]
+[New LWP 1519547]
+[New LWP 1519546]
+[New LWP 1519545]
+[New LWP 1519544]
+[New LWP 1519543]
+[New LWP 1519542]
+[New LWP 1519541]
+[New LWP 1519540]
+[New LWP 1519539]
+[New LWP 1519538]
+[New LWP 1519537]
+[New LWP 1519536]
+[New LWP 1519534]
+[New LWP 1519533]
+[New LWP 1519532]
+[New LWP 1519530]
+[New LWP 1519529]
+[New LWP 1519528]
+[New LWP 1519527]
+[New LWP 1519526]
+[New LWP 1519524]
+[New LWP 1519523]
+[New LWP 1519522]
+[New LWP 1519521]
+[New LWP 1519520]
+[New LWP 1519519]
+[New LWP 1519518]
+[New LWP 1519449]
+[New LWP 1519448]
+[New LWP 1519447]
+[New LWP 1519446]
+[New LWP 1519445]
+[New LWP 1519444]
+[New LWP 1519443]
+[New LWP 1519442]
+[New LWP 1519441]
+[New LWP 1519440]
+[New LWP 1519439]
+[New LWP 1519438]
+[New LWP 1519437]
+[New LWP 1519436]
+[New LWP 1519435]
+[New LWP 1519434]
+[New LWP 1519433]
+[New LWP 1519432]
+[New LWP 1519431]
+[New LWP 1519430]
+[New LWP 1519429]
+[New LWP 1519428]
+[New LWP 1519427]
+[New LWP 1519426]
+[New LWP 1519425]
+[New LWP 1519424]
+[New LWP 1519423]
+[New LWP 1519422]
+[New LWP 1519421]
+[New LWP 1519420]
+[New LWP 1519419]
+[New LWP 1519418]
+[New LWP 1519417]
+[New LWP 1519416]
+[New LWP 1519415]
+[New LWP 1519414]
+[New LWP 1519413]
+[New LWP 1519412]
+[New LWP 1519411]
+[New LWP 1519410]
+[New LWP 1519409]
+[New LWP 1519408]
+[New LWP 1519407]
+[New LWP 1519406]
+[New LWP 1519405]
+[New LWP 1519404]
+[New LWP 1519403]
+[New LWP 1519402]
+[New LWP 1519401]
+[New LWP 1519400]
+[New LWP 1519399]
+[New LWP 1519398]
+[New LWP 1519397]
+[New LWP 1519396]
+[New LWP 1519395]
+[New LWP 1519394]
+[New LWP 1519393]
+[New LWP 1519392]
+[New LWP 1519391]
+[New LWP 1519390]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  Id   Target Id                                             Frame 
+* 1    Thread 0x7f1800185600 (LWP 1519388) "fr"              0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  2    Thread 0x7f17876406c0 (LWP 1550755) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  3    Thread 0x7f1787e446c0 (LWP 1549549) "fr-llm-generati" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  4    Thread 0x7f17886486c0 (LWP 1549548) "fr-llm-channel-" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  5    Thread 0x7f17f1bf36c0 (LWP 1519836) "fr-changes-sess" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  6    Thread 0x7f17f23f76c0 (LWP 1519552) "fr-tui:poll"     0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  7    Thread 0x7f17eb9c96c0 (LWP 1519551) "tokio-rt-worker" 0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  8    Thread 0x7f17ebbca6c0 (LWP 1519550) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  9    Thread 0x7f17ebdcb6c0 (LWP 1519549) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  10   Thread 0x7f17ebfcc6c0 (LWP 1519548) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  11   Thread 0x7f17ec1cd6c0 (LWP 1519547) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  12   Thread 0x7f17ec3ce6c0 (LWP 1519546) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  13   Thread 0x7f17ec5cf6c0 (LWP 1519545) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  14   Thread 0x7f17ec7d06c0 (LWP 1519544) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  15   Thread 0x7f17ec9d16c0 (LWP 1519543) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  16   Thread 0x7f17ecbd26c0 (LWP 1519542) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  17   Thread 0x7f17ecdd36c0 (LWP 1519541) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  18   Thread 0x7f17ecfd46c0 (LWP 1519540) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  19   Thread 0x7f17ed1d56c0 (LWP 1519539) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  20   Thread 0x7f17ed3d66c0 (LWP 1519538) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  21   Thread 0x7f17ed5d76c0 (LWP 1519537) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  22   Thread 0x7f17edfdc6c0 (LWP 1519536) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  23   Thread 0x7f17ed9d96c0 (LWP 1519534) "fr-agent-loop:s" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  24   Thread 0x7f17edbda6c0 (LWP 1519533) "fr-session-hand" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  25   Thread 0x7f17edddb6c0 (LWP 1519532) "dougong-lane-41" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  26   Thread 0x7f17ef9e96c0 (LWP 1519530) "fr-pump-lane"    0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  27   Thread 0x7f17ef7e86c0 (LWP 1519529) "fr-tui:ui"       0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  28   Thread 0x7f17ef5e76c0 (LWP 1519528) "dougong-lane-40" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  29   Thread 0x7f17ef3e66c0 (LWP 1519527) "dougong-lane-39" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  30   Thread 0x7f17ef1e56c0 (LWP 1519526) "dougong-lane-35" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  31   Thread 0x7f17eede36c0 (LWP 1519524) "fr-schedule"     0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  32   Thread 0x7f17eebe26c0 (LWP 1519523) "fr-storage-doma" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  33   Thread 0x7f17ee9e16c0 (LWP 1519522) "dougong-lane-38" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  34   Thread 0x7f17ee7e06c0 (LWP 1519521) "dougong-lane-37" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  35   Thread 0x7f17ee5df6c0 (LWP 1519520) "dougong-lane-36" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  36   Thread 0x7f17ee3de6c0 (LWP 1519519) "dougong-lane-35" 0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  37   Thread 0x7f17ee1dd6c0 (LWP 1519518) "dougong-lane-34" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  38   Thread 0x7f17efbea6c0 (LWP 1519449) "fr-storage-doma" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  39   Thread 0x7f17efdeb6c0 (LWP 1519448) "dougong-lane-33" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  40   Thread 0x7f17effec6c0 (LWP 1519447) "dougong-lane-32" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  41   Thread 0x7f17f01ed6c0 (LWP 1519446) "dougong-lane-31" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  42   Thread 0x7f17f03ee6c0 (LWP 1519445) "dougong-lane-30" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  43   Thread 0x7f17f05ef6c0 (LWP 1519444) "dougong-lane-29" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  44   Thread 0x7f17f07f06c0 (LWP 1519443) "dougong-lane-28" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  45   Thread 0x7f17f09f16c0 (LWP 1519442) "dougong-lane-27" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  46   Thread 0x7f17f0bf26c0 (LWP 1519441) "skill-filesyste" 0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  47   Thread 0x7f17f0df36c0 (LWP 1519440) "dougong-lane-27" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  48   Thread 0x7f17f0ff46c0 (LWP 1519439) "fr-session-proj" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  49   Thread 0x7f17f11f56c0 (LWP 1519438) "fr-storage-doma" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  50   Thread 0x7f17f13f66c0 (LWP 1519437) "fr-presets-pin"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  51   Thread 0x7f17f25f86c0 (LWP 1519436) "dougong-lane-26" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  52   Thread 0x7f17f27f96c0 (LWP 1519435) "dougong-lane-25" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  53   Thread 0x7f17f29fa6c0 (LWP 1519434) "dougong-lane-24" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  54   Thread 0x7f17f2bfb6c0 (LWP 1519433) "dougong-lane-23" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  55   Thread 0x7f17f2ffd6c0 (LWP 1519432) "dougong-lane-22" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  56   Thread 0x7f17f2dfc6c0 (LWP 1519431) "dougong-lane-21" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  57   Thread 0x7f17f31fe6c0 (LWP 1519430) "dougong-lane-20" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  58   Thread 0x7f17f33ff6c0 (LWP 1519429) "dougong-lane-19" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  59   Thread 0x7f17f39ff6c0 (LWP 1519428) "dougong-lane-18" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  60   Thread 0x7f17f3e7e6c0 (LWP 1519427) "dougong-lane-17" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  61   Thread 0x7f17f41fd6c0 (LWP 1519426) "dougong-lane-16" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  62   Thread 0x7f17f43fe6c0 (LWP 1519425) "dougong-lane-12" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  63   Thread 0x7f17f45ff6c0 (LWP 1519424) "dougong-lane-15" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  64   Thread 0x7f17f4bfd6c0 (LWP 1519423) "notify-rs inoti" 0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  65   Thread 0x7f17f4dfe6c0 (LWP 1519422) "dougong-lane-14" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  66   Thread 0x7f17f4fff6c0 (LWP 1519421) "dougong-lane-10" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  67   Thread 0x7f17f66b96c0 (LWP 1519420) "dougong-lane-13" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  68   Thread 0x7f17f69fc6c0 (LWP 1519419) "dougong-lane-12" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  69   Thread 0x7f17f6bfd6c0 (LWP 1519418) "dougong-lane-11" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  70   Thread 0x7f17f6dfe6c0 (LWP 1519417) "dougong-lane-10" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  71   Thread 0x7f17f6fff6c0 (LWP 1519416) "dougong-lane-9"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  72   Thread 0x7f17f89ff6c0 (LWP 1519415) "session-title-w" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  73   Thread 0x7f17f90256c0 (LWP 1519414) "dougong-lane-8"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  74   Thread 0x7f17f92266c0 (LWP 1519413) "dougong-lane-7"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  75   Thread 0x7f17f94c76c0 (LWP 1519412) "dougong-lane-6"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  76   Thread 0x7f17f97ff6c0 (LWP 1519411) "dougong-lane-5"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  77   Thread 0x7f17faef06c0 (LWP 1519410) "dougong-lane-4"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  78   Thread 0x7f17fb2c36c0 (LWP 1519409) "dougong-lane-3"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  79   Thread 0x7f17fb9ff6c0 (LWP 1519408) "fr-session-batc" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  80   Thread 0x7f17fc1ff6c0 (LWP 1519407) "dougong-lane-2"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  81   Thread 0x7f17fcfff6c0 (LWP 1519406) "dougong-lane-1"  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  82   Thread 0x7f17fe1466c0 (LWP 1519405) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  83   Thread 0x7f17fe34a6c0 (LWP 1519404) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  84   Thread 0x7f17fe54e6c0 (LWP 1519403) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  85   Thread 0x7f17fe7526c0 (LWP 1519402) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  86   Thread 0x7f17fe9566c0 (LWP 1519401) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  87   Thread 0x7f17feb5a6c0 (LWP 1519400) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  88   Thread 0x7f17fed5e6c0 (LWP 1519399) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  89   Thread 0x7f17fef626c0 (LWP 1519398) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  90   Thread 0x7f17ff1666c0 (LWP 1519397) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  91   Thread 0x7f17ff36a6c0 (LWP 1519396) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  92   Thread 0x7f17ff56e6c0 (LWP 1519395) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  93   Thread 0x7f17ff7726c0 (LWP 1519394) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  94   Thread 0x7f17ff9766c0 (LWP 1519393) "tokio-rt-worker" 0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  95   Thread 0x7f17ffb7a6c0 (LWP 1519392) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  96   Thread 0x7f17ffd7e6c0 (LWP 1519391) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+  97   Thread 0x7f17fff7f6c0 (LWP 1519390) "tokio-rt-worker" 0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 97 (Thread 0x7f17fff7f6c0 (LWP 1519390) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 96 (Thread 0x7f17ffd7e6c0 (LWP 1519391) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 95 (Thread 0x7f17ffb7a6c0 (LWP 1519392) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 94 (Thread 0x7f17ff9766c0 (LWP 1519393) "tokio-rt-worker"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f18002153cd in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x00007f18002967ed in epoll_wait () from /lib/x86_64-linux-gnu/libc.so.6
+#4  0x000055d3280b38ab in ?? ()
+#5  0x000055d3280a9e48 in ?? ()
+#6  0x000055d3280bbcd0 in ?? ()
+#7  0x000055d3280bcb94 in ?? ()
+#8  0x000055d3280a8528 in ?? ()
+#9  0x000055d32809fb86 in ?? ()
+#10 0x000055d3280beb1c in ?? ()
+#11 0x000055d3280a0ee1 in ?? ()
+#12 0x000055d32809b8eb in ?? ()
+#13 0x000055d3280b1e11 in ?? ()
+#14 0x000055d32809f506 in ?? ()
+#15 0x000055d3280a2283 in ?? ()
+#16 0x000055d32808d72e in ?? ()
+#17 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#18 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 93 (Thread 0x7f17ff7726c0 (LWP 1519394) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 92 (Thread 0x7f17ff56e6c0 (LWP 1519395) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 91 (Thread 0x7f17ff36a6c0 (LWP 1519396) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 90 (Thread 0x7f17ff1666c0 (LWP 1519397) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 89 (Thread 0x7f17fef626c0 (LWP 1519398) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 88 (Thread 0x7f17fed5e6c0 (LWP 1519399) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 87 (Thread 0x7f17feb5a6c0 (LWP 1519400) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 86 (Thread 0x7f17fe9566c0 (LWP 1519401) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 85 (Thread 0x7f17fe7526c0 (LWP 1519402) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 84 (Thread 0x7f17fe54e6c0 (LWP 1519403) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 83 (Thread 0x7f17fe34a6c0 (LWP 1519404) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 82 (Thread 0x7f17fe1466c0 (LWP 1519405) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809dda4 in ?? ()
+#2  0x000055d3280bbd0f in ?? ()
+#3  0x000055d3280bcb94 in ?? ()
+#4  0x000055d3280a8528 in ?? ()
+#5  0x000055d32809fb86 in ?? ()
+#6  0x000055d3280beb1c in ?? ()
+#7  0x000055d3280a0ee1 in ?? ()
+#8  0x000055d32809b8eb in ?? ()
+#9  0x000055d3280b1e11 in ?? ()
+#10 0x000055d32809f506 in ?? ()
+#11 0x000055d3280a2283 in ?? ()
+#12 0x000055d32808d72e in ?? ()
+#13 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#14 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 81 (Thread 0x7f17fcfff6c0 (LWP 1519406) "dougong-lane-1"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 80 (Thread 0x7f17fc1ff6c0 (LWP 1519407) "dougong-lane-2"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 79 (Thread 0x7f17fb9ff6c0 (LWP 1519408) "fr-session-batc"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fc525d55 in ?? () from /opt/fr/libfr_session.so
+#2  0x00007f17fc381dbd in ?? () from /opt/fr/libfr_session.so
+#3  0x00007f17fc2ea354 in ?? () from /opt/fr/libfr_session.so
+#4  0x00007f17fc35d7b0 in ?? () from /opt/fr/libfr_session.so
+#5  0x00007f17fc53bf99 in ?? () from /opt/fr/libfr_session.so
+#6  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#7  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 78 (Thread 0x7f17fb2c36c0 (LWP 1519409) "dougong-lane-3"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d328088827 in ?? ()
+#2  0x000055d327d39e69 in ?? ()
+#3  0x000055d327d3731e in ?? ()
+#4  0x00007f17fc69ccc4 in ?? () from /opt/fr/libfr_session_projections.so
+#5  0x00007f17fc69f251 in ?? () from /opt/fr/libfr_session_projections.so
+#6  0x00007f17fc6a10c3 in ?? () from /opt/fr/libfr_session_projections.so
+#7  0x00007f17fc688d3d in ?? () from /opt/fr/libfr_session_projections.so
+#8  0x00007f17fc68bb1f in ?? () from /opt/fr/libfr_session_projections.so
+#9  0x00007f17fc69fbb7 in ?? () from /opt/fr/libfr_session_projections.so
+#10 0x000055d327d3e0a8 in ?? ()
+#11 0x000055d327d6d156 in ?? ()
+#12 0x000055d327d68858 in ?? ()
+#13 0x000055d327d56694 in ?? ()
+#14 0x000055d32808d72e in ?? ()
+#15 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#16 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 77 (Thread 0x7f17faef06c0 (LWP 1519410) "dougong-lane-4"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 76 (Thread 0x7f17f97ff6c0 (LWP 1519411) "dougong-lane-5"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 75 (Thread 0x7f17f94c76c0 (LWP 1519412) "dougong-lane-6"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 74 (Thread 0x7f17f92266c0 (LWP 1519413) "dougong-lane-7"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 73 (Thread 0x7f17f90256c0 (LWP 1519414) "dougong-lane-8"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 72 (Thread 0x7f17f89ff6c0 (LWP 1519415) "session-title-w"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fbfd0006 in ?? () from /opt/fr/libfr_session_title.so
+#2  0x00007f17fbf68705 in ?? () from /opt/fr/libfr_session_title.so
+#3  0x00007f17fbf6a704 in ?? () from /opt/fr/libfr_session_title.so
+#4  0x00007f17fbf6c7df in ?? () from /opt/fr/libfr_session_title.so
+#5  0x00007f17fbf71624 in ?? () from /opt/fr/libfr_session_title.so
+#6  0x00007f17fbfdd449 in ?? () from /opt/fr/libfr_session_title.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 71 (Thread 0x7f17f6fff6c0 (LWP 1519416) "dougong-lane-9"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 70 (Thread 0x7f17f6dfe6c0 (LWP 1519417) "dougong-lane-10"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 69 (Thread 0x7f17f6bfd6c0 (LWP 1519418) "dougong-lane-11"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 68 (Thread 0x7f17f69fc6c0 (LWP 1519419) "dougong-lane-12"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 67 (Thread 0x7f17f66b96c0 (LWP 1519420) "dougong-lane-13"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 66 (Thread 0x7f17f4fff6c0 (LWP 1519421) "dougong-lane-10"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fb7c80d5 in ?? () from /opt/fr/libfr_mcp_resources.so
+#2  0x00007f17fb79a9fb in ?? () from /opt/fr/libfr_mcp_resources.so
+#3  0x00007f17fb792863 in ?? () from /opt/fr/libfr_mcp_resources.so
+#4  0x00007f17fb7dc539 in ?? () from /opt/fr/libfr_mcp_resources.so
+#5  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#6  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 65 (Thread 0x7f17f4dfe6c0 (LWP 1519422) "dougong-lane-14"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 64 (Thread 0x7f17f4bfd6c0 (LWP 1519423) "notify-rs inoti"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f18002153cd in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x00007f18002967ed in epoll_wait () from /lib/x86_64-linux-gnu/libc.so.6
+#4  0x00007f17f851e1dc in ?? () from /opt/fr/libfr_credentials_local.so
+#5  0x00007f17f850862e in ?? () from /opt/fr/libfr_credentials_local.so
+#6  0x00007f17f851b8d4 in ?? () from /opt/fr/libfr_credentials_local.so
+#7  0x00007f17f851a736 in ?? () from /opt/fr/libfr_credentials_local.so
+#8  0x00007f17f85fde69 in ?? () from /opt/fr/libfr_credentials_local.so
+#9  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#10 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 63 (Thread 0x7f17f45ff6c0 (LWP 1519424) "dougong-lane-15"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 62 (Thread 0x7f17f43fe6c0 (LWP 1519425) "dougong-lane-12"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f85eff46 in ?? () from /opt/fr/libfr_credentials_local.so
+#2  0x00007f17f84bf3b6 in ?? () from /opt/fr/libfr_credentials_local.so
+#3  0x00007f17f84c0054 in ?? () from /opt/fr/libfr_credentials_local.so
+#4  0x00007f17f84c549d in ?? () from /opt/fr/libfr_credentials_local.so
+#5  0x00007f17f84dfc88 in ?? () from /opt/fr/libfr_credentials_local.so
+#6  0x00007f17f85fde69 in ?? () from /opt/fr/libfr_credentials_local.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 61 (Thread 0x7f17f41fd6c0 (LWP 1519426) "dougong-lane-16"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 60 (Thread 0x7f17f3e7e6c0 (LWP 1519427) "dougong-lane-17"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 59 (Thread 0x7f17f39ff6c0 (LWP 1519428) "dougong-lane-18"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 58 (Thread 0x7f17f33ff6c0 (LWP 1519429) "dougong-lane-19"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 57 (Thread 0x7f17f31fe6c0 (LWP 1519430) "dougong-lane-20"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 56 (Thread 0x7f17f2dfc6c0 (LWP 1519431) "dougong-lane-21"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 55 (Thread 0x7f17f2ffd6c0 (LWP 1519432) "dougong-lane-22"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 54 (Thread 0x7f17f2bfb6c0 (LWP 1519433) "dougong-lane-23"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 53 (Thread 0x7f17f29fa6c0 (LWP 1519434) "dougong-lane-24"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 52 (Thread 0x7f17f27f96c0 (LWP 1519435) "dougong-lane-25"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 51 (Thread 0x7f17f25f86c0 (LWP 1519436) "dougong-lane-26"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 50 (Thread 0x7f17f13f66c0 (LWP 1519437) "fr-presets-pin"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fc7cf486 in ?? () from /opt/fr/libfr_permission_presets.so
+#2  0x00007f17fc78a715 in ?? () from /opt/fr/libfr_permission_presets.so
+#3  0x00007f17fc78b427 in ?? () from /opt/fr/libfr_permission_presets.so
+#4  0x00007f17fc777d62 in ?? () from /opt/fr/libfr_permission_presets.so
+#5  0x00007f17fc78631d in ?? () from /opt/fr/libfr_permission_presets.so
+#6  0x00007f17fc7dc989 in ?? () from /opt/fr/libfr_permission_presets.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 49 (Thread 0x7f17f11f56c0 (LWP 1519438) "fr-storage-doma"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f86f4876 in ?? () from /opt/fr/libfr_storage.so
+#2  0x00007f17f866b205 in ?? () from /opt/fr/libfr_storage.so
+#3  0x00007f17f866cf64 in ?? () from /opt/fr/libfr_storage.so
+#4  0x00007f17f868b72d in ?? () from /opt/fr/libfr_storage.so
+#5  0x00007f17f86980b6 in ?? () from /opt/fr/libfr_storage.so
+#6  0x00007f17f86afb54 in ?? () from /opt/fr/libfr_storage.so
+#7  0x00007f17f8702519 in ?? () from /opt/fr/libfr_storage.so
+#8  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#9  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 48 (Thread 0x7f17f0ff46c0 (LWP 1519439) "fr-session-proj"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d328088827 in ?? ()
+#2  0x000055d327d39e69 in ?? ()
+#3  0x000055d327d3731e in ?? ()
+#4  0x00007f17fc5b4a07 in ?? () from /opt/fr/libfr_session_projection_cache.so
+#5  0x00007f17fc5bbf7c in ?? () from /opt/fr/libfr_session_projection_cache.so
+#6  0x00007f17fc5c872f in ?? () from /opt/fr/libfr_session_projection_cache.so
+#7  0x00007f17fc5d5f5d in ?? () from /opt/fr/libfr_session_projection_cache.so
+#8  0x00007f17fc5d7419 in ?? () from /opt/fr/libfr_session_projection_cache.so
+#9  0x00007f17fc5d936d in ?? () from /opt/fr/libfr_session_projection_cache.so
+#10 0x00007f17fc62e6a9 in ?? () from /opt/fr/libfr_session_projection_cache.so
+#11 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#12 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 47 (Thread 0x7f17f0df36c0 (LWP 1519440) "dougong-lane-27"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 46 (Thread 0x7f17f0bf26c0 (LWP 1519441) "skill-filesyste"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f1800261cfa in clock_nanosleep () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x00007f17fabf02a7 in ?? () from /opt/fr/libfr_tools_builtin.so
+#4  0x00007f17fa5d8e08 in ?? () from /opt/fr/libfr_tools_builtin.so
+#5  0x00007f17fa645fb3 in ?? () from /opt/fr/libfr_tools_builtin.so
+#6  0x00007f17fabf50e9 in ?? () from /opt/fr/libfr_tools_builtin.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 45 (Thread 0x7f17f09f16c0 (LWP 1519442) "dougong-lane-27"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fabe2836 in ?? () from /opt/fr/libfr_tools_builtin.so
+#2  0x00007f17fa4ea905 in ?? () from /opt/fr/libfr_tools_builtin.so
+#3  0x00007f17fa4ed9f4 in ?? () from /opt/fr/libfr_tools_builtin.so
+#4  0x00007f17fa522ac7 in ?? () from /opt/fr/libfr_tools_builtin.so
+#5  0x00007f17fa5d8e93 in ?? () from /opt/fr/libfr_tools_builtin.so
+#6  0x00007f17fa646220 in ?? () from /opt/fr/libfr_tools_builtin.so
+#7  0x00007f17fabf50e9 in ?? () from /opt/fr/libfr_tools_builtin.so
+#8  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#9  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 44 (Thread 0x7f17f07f06c0 (LWP 1519443) "dougong-lane-28"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 43 (Thread 0x7f17f05ef6c0 (LWP 1519444) "dougong-lane-29"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 42 (Thread 0x7f17f03ee6c0 (LWP 1519445) "dougong-lane-30"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 41 (Thread 0x7f17f01ed6c0 (LWP 1519446) "dougong-lane-31"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 40 (Thread 0x7f17effec6c0 (LWP 1519447) "dougong-lane-32"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 39 (Thread 0x7f17efdeb6c0 (LWP 1519448) "dougong-lane-33"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 38 (Thread 0x7f17efbea6c0 (LWP 1519449) "fr-storage-doma"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f86f4876 in ?? () from /opt/fr/libfr_storage.so
+#2  0x00007f17f866b205 in ?? () from /opt/fr/libfr_storage.so
+#3  0x00007f17f866cf64 in ?? () from /opt/fr/libfr_storage.so
+#4  0x00007f17f868b72d in ?? () from /opt/fr/libfr_storage.so
+#5  0x00007f17f86980b6 in ?? () from /opt/fr/libfr_storage.so
+#6  0x00007f17f86afb54 in ?? () from /opt/fr/libfr_storage.so
+#7  0x00007f17f8702519 in ?? () from /opt/fr/libfr_storage.so
+#8  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#9  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 37 (Thread 0x7f17ee1dd6c0 (LWP 1519518) "dougong-lane-34"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 36 (Thread 0x7f17ee3de6c0 (LWP 1519519) "dougong-lane-35"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f1800261cfa in clock_nanosleep () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x00007f17f9a64b67 in ?? () from /opt/fr/libfr_compaction.so
+#4  0x00007f17f992b870 in ?? () from /opt/fr/libfr_compaction.so
+#5  0x00007f17f98fccba in ?? () from /opt/fr/libfr_compaction.so
+#6  0x00007f17f98f981c in ?? () from /opt/fr/libfr_compaction.so
+#7  0x00007f17f9969ebc in ?? () from /opt/fr/libfr_compaction.so
+#8  0x00007f17f9966290 in ?? () from /opt/fr/libfr_compaction.so
+#9  0x00007f17f9966df3 in ?? () from /opt/fr/libfr_compaction.so
+#10 0x00007f17f9901d08 in ?? () from /opt/fr/libfr_compaction.so
+#11 0x00007f17f990b717 in ?? () from /opt/fr/libfr_compaction.so
+#12 0x000055d327d3deaa in ?? ()
+#13 0x000055d327d6d4ed in ?? ()
+#14 0x000055d327d68858 in ?? ()
+#15 0x000055d327d56694 in ?? ()
+#16 0x000055d32808d72e in ?? ()
+#17 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#18 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 35 (Thread 0x7f17ee5df6c0 (LWP 1519520) "dougong-lane-36"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 34 (Thread 0x7f17ee7e06c0 (LWP 1519521) "dougong-lane-37"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 33 (Thread 0x7f17ee9e16c0 (LWP 1519522) "dougong-lane-38"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 32 (Thread 0x7f17eebe26c0 (LWP 1519523) "fr-storage-doma"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f86f4876 in ?? () from /opt/fr/libfr_storage.so
+#2  0x00007f17f866b205 in ?? () from /opt/fr/libfr_storage.so
+#3  0x00007f17f866cf64 in ?? () from /opt/fr/libfr_storage.so
+#4  0x00007f17f868b72d in ?? () from /opt/fr/libfr_storage.so
+#5  0x00007f17f86980b6 in ?? () from /opt/fr/libfr_storage.so
+#6  0x00007f17f86afb54 in ?? () from /opt/fr/libfr_storage.so
+#7  0x00007f17f8702519 in ?? () from /opt/fr/libfr_storage.so
+#8  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#9  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 31 (Thread 0x7f17eede36c0 (LWP 1519524) "fr-schedule"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f8c85255 in ?? () from /opt/fr/libfr_schedule.so
+#2  0x00007f17f8b408cd in ?? () from /opt/fr/libfr_schedule.so
+#3  0x00007f17f8b565af in ?? () from /opt/fr/libfr_schedule.so
+#4  0x00007f17f8b56f40 in ?? () from /opt/fr/libfr_schedule.so
+#5  0x00007f17f8c9c999 in ?? () from /opt/fr/libfr_schedule.so
+#6  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#7  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 30 (Thread 0x7f17ef1e56c0 (LWP 1519526) "dougong-lane-35"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f9a59fa6 in ?? () from /opt/fr/libfr_compaction.so
+#2  0x00007f17f9911e65 in ?? () from /opt/fr/libfr_compaction.so
+#3  0x00007f17f9918753 in ?? () from /opt/fr/libfr_compaction.so
+#4  0x00007f17f9977e03 in ?? () from /opt/fr/libfr_compaction.so
+#5  0x00007f17f995cb15 in ?? () from /opt/fr/libfr_compaction.so
+#6  0x00007f17f9a68029 in ?? () from /opt/fr/libfr_compaction.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 29 (Thread 0x7f17ef3e66c0 (LWP 1519527) "dougong-lane-39"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 28 (Thread 0x7f17ef5e76c0 (LWP 1519528) "dougong-lane-40"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 27 (Thread 0x7f17ef7e86c0 (LWP 1519529) "fr-tui:ui"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f5310609 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f52b868a in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f52670c3 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f51aadcd in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f52b7bb5 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f520716a in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#10 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 26 (Thread 0x7f17ef9e96c0 (LWP 1519530) "fr-pump-lane"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f1800261cfa in clock_nanosleep () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x000055d327ddc486 in ?? ()
+#4  0x000055d327ddcd11 in ?? ()
+#5  0x000055d32808d72e in ?? ()
+#6  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#7  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 25 (Thread 0x7f17edddb6c0 (LWP 1519532) "dougong-lane-41"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d327d68d48 in ?? ()
+#2  0x000055d327d69aa9 in ?? ()
+#3  0x000055d327d7532b in ?? ()
+#4  0x000055d327d6883b in ?? ()
+#5  0x000055d327d56694 in ?? ()
+#6  0x000055d32808d72e in ?? ()
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 24 (Thread 0x7f17edbda6c0 (LWP 1519533) "fr-session-hand"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fc52e046 in ?? () from /opt/fr/libfr_session.so
+#2  0x00007f17fc2ea585 in ?? () from /opt/fr/libfr_session.so
+#3  0x00007f17fc2ee014 in ?? () from /opt/fr/libfr_session.so
+#4  0x00007f17fc2ea1ff in ?? () from /opt/fr/libfr_session.so
+#5  0x00007f17fc35d638 in ?? () from /opt/fr/libfr_session.so
+#6  0x00007f17fc53bf99 in ?? () from /opt/fr/libfr_session.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 23 (Thread 0x7f17ed9d96c0 (LWP 1519534) "fr-agent-loop:s"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d328088827 in ?? ()
+#2  0x000055d327d133e8 in ?? ()
+#3  0x000055d327d3872b in ?? ()
+#4  0x00007f17fbc2b94c in ?? () from /opt/fr/libfr_agent_loop.so
+#5  0x00007f17fbb7bb81 in ?? () from /opt/fr/libfr_agent_loop.so
+#6  0x00007f17fbb7100b in ?? () from /opt/fr/libfr_agent_loop.so
+#7  0x00007f17fbbe06f7 in ?? () from /opt/fr/libfr_agent_loop.so
+#8  0x00007f17fbbc9576 in ?? () from /opt/fr/libfr_agent_loop.so
+#9  0x00007f17fbd1a899 in ?? () from /opt/fr/libfr_agent_loop.so
+#10 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#11 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 22 (Thread 0x7f17edfdc6c0 (LWP 1519536) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 21 (Thread 0x7f17ed5d76c0 (LWP 1519537) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 20 (Thread 0x7f17ed3d66c0 (LWP 1519538) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 19 (Thread 0x7f17ed1d56c0 (LWP 1519539) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 18 (Thread 0x7f17ecfd46c0 (LWP 1519540) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 17 (Thread 0x7f17ecdd36c0 (LWP 1519541) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 16 (Thread 0x7f17ecbd26c0 (LWP 1519542) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 15 (Thread 0x7f17ec9d16c0 (LWP 1519543) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 14 (Thread 0x7f17ec7d06c0 (LWP 1519544) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 13 (Thread 0x7f17ec5cf6c0 (LWP 1519545) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 12 (Thread 0x7f17ec3ce6c0 (LWP 1519546) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 11 (Thread 0x7f17ec1cd6c0 (LWP 1519547) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 10 (Thread 0x7f17ebfcc6c0 (LWP 1519548) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 9 (Thread 0x7f17ebdcb6c0 (LWP 1519549) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 8 (Thread 0x7f17ebbca6c0 (LWP 1519550) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f530ffe9 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f532b279 in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#15 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 7 (Thread 0x7f17eb9c96c0 (LWP 1519551) "tokio-rt-worker"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f18002153cd in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x00007f18002967ed in epoll_wait () from /lib/x86_64-linux-gnu/libc.so.6
+#4  0x00007f17f533037c in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53240eb in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f531ac09 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f532b23a in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f532c297 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f53195e8 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f5311a84 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f532dfad in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f17f5313334 in ?? () from /opt/fr/libfr_tui.so
+#13 0x00007f17f530dc98 in ?? () from /opt/fr/libfr_tui.so
+#14 0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#15 0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#16 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#17 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#18 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#19 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 6 (Thread 0x7f17f23f76c0 (LWP 1519552) "fr-tui:poll"):
+#0  0x00007f180022072e in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f1800215388 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00007f18002153cd in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#3  0x00007f18002967ed in epoll_wait () from /lib/x86_64-linux-gnu/libc.so.6
+#4  0x00007f17f533037c in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f53071c3 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f530418b in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f5302b7a in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f51afdaa in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f52b7c7e in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f52072ec in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#13 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 5 (Thread 0x7f17f1bf36c0 (LWP 1519836) "fr-changes-sess"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f67c0dd6 in ?? () from /opt/fr/libfr_changes.so
+#2  0x00007f17f6739ae5 in ?? () from /opt/fr/libfr_changes.so
+#3  0x00007f17f673ab64 in ?? () from /opt/fr/libfr_changes.so
+#4  0x00007f17f67533ec in ?? () from /opt/fr/libfr_changes.so
+#5  0x00007f17f6738a4c in ?? () from /opt/fr/libfr_changes.so
+#6  0x00007f17f6772b06 in ?? () from /opt/fr/libfr_changes.so
+#7  0x00007f17f67d4b79 in ?? () from /opt/fr/libfr_changes.so
+#8  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#9  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 4 (Thread 0x7f17886486c0 (LWP 1549548) "fr-llm-channel-"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f3fc3e25 in ?? () from /opt/fr/libfr_llm.so
+#2  0x00007f17f3f6c08b in ?? () from /opt/fr/libfr_llm.so
+#3  0x00007f17f3f8ff52 in ?? () from /opt/fr/libfr_llm.so
+#4  0x00007f17f3f93bc4 in ?? () from /opt/fr/libfr_llm.so
+#5  0x00007f17f3fd8289 in ?? () from /opt/fr/libfr_llm.so
+#6  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#7  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 3 (Thread 0x7f1787e446c0 (LWP 1549549) "fr-llm-generati"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f3fc3e25 in ?? () from /opt/fr/libfr_llm.so
+#2  0x00007f17f3f3fa0f in ?? () from /opt/fr/libfr_llm.so
+#3  0x00007f17f3f8faf2 in ?? () from /opt/fr/libfr_llm.so
+#4  0x00007f17f3f939fd in ?? () from /opt/fr/libfr_llm.so
+#5  0x00007f17f3fd8289 in ?? () from /opt/fr/libfr_llm.so
+#6  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#7  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 2 (Thread 0x7f17876406c0 (LWP 1550755) "tokio-rt-worker"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d328088827 in ?? ()
+#2  0x000055d327d39e69 in ?? ()
+#3  0x000055d327d3731e in ?? ()
+#4  0x00007f17f515c29c in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f5188f86 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f52c4543 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f526ca02 in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#13 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+
+Thread 1 (Thread 0x7f1800185600 (LWP 1519388) "fr"):
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809e3d6 in ?? ()
+#2  0x000055d327ea8b9a in ?? ()
+#3  0x000055d327e726ac in ?? ()
+#4  0x000055d327e9eca0 in ?? ()
+#5  0x000055d327e7da15 in ?? ()
+#6  0x000055d327ea51db in ?? ()
+#7  0x000055d327eafff9 in ?? ()
+#8  0x000055d328084860 in ?? ()
+#9  0x000055d327e80145 in ?? ()
+#10 0x00007f18001afca8 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#11 0x00007f18001afd65 in __libc_start_main () from /lib/x86_64-linux-gnu/libc.so.6
+#12 0x000055d327c43ee1 in ?? ()
+[Inferior 1 (process 1519388) detached]

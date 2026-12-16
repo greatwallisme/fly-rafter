@@ -165,6 +165,10 @@ pub struct SessionMailbox {
     /// settlement-notice closing-message window — the driver draining the
     /// command clears the mailbox half of the fence before the claim).
     pending_inbox: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether a cancel command is queued but not yet applied by the driver.
+    /// Long synchronous listeners (automatic compaction) poll this through
+    /// the status face; the driver clears it when it applies the cancel.
+    cancel_pending: std::sync::atomic::AtomicBool,
     /// The declared agent route (dsh `AgentOptions.provider`/`.model`,
     /// fixed at construction): the query face's additive route fields
     /// (the 17f Q1 ruling). Re-created by a live `SET_OPTIONS` call.
@@ -257,6 +261,7 @@ impl SessionMailbox {
             outbound,
             status: std::sync::Arc::new(crate::phase::StatusCell::new()),
             pending_inbox: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            cancel_pending: std::sync::atomic::AtomicBool::new(false),
             route: Mutex::new(None),
             declared: Mutex::new(AgentOptions::default()),
             turn_selection: Mutex::new(None),
@@ -305,6 +310,26 @@ impl SessionMailbox {
         self.pending_inbox
             .load(std::sync::atomic::Ordering::Acquire)
             > 0
+    }
+
+    /// Marks a cancel command as queued awaiting the driver's application.
+    pub fn mark_cancel_pending(&self) {
+        self.cancel_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether a cancel command is queued awaiting application.
+    #[must_use]
+    pub fn cancel_pending(&self) -> bool {
+        self.cancel_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Clears the queued-cancel marker once the driver applies the cancel or
+    /// a fresh turn arms a new latch.
+    pub fn clear_cancel_pending(&self) {
+        self.cancel_pending
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     /// Whether inbound commands sit undrained (enqueued, not yet applied
@@ -1100,7 +1125,9 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
         }
         METHOD_CANCEL => {
             let request: CancelRequest = parse(payload, "cancel")?;
-            session_mailbox(sessions, &request.session_id).enqueue(InboundCommand::Cancel {
+            let mailbox = session_mailbox(sessions, &request.session_id);
+            mailbox.mark_cancel_pending();
+            mailbox.enqueue(InboundCommand::Cancel {
                 cause: request.cause,
                 keep_inbox: request.keep_inbox,
             });
@@ -1138,6 +1165,9 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
             };
             let route = mailbox.route();
             let mut reply = serde_json::json!({ "status": status });
+            if mailbox.cancel_pending() {
+                reply["cancelPending"] = serde_json::Value::Bool(true);
+            }
             if let Some(route) = route {
                 // Additive route fields (the 17f Q1 ruling): the dsh
                 // summarizer reads `agent.options` as its third target

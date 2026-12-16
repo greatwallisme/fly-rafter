@@ -455,6 +455,23 @@ impl Seams for WireSeams {
         serde_json::from_slice(&reply).map_err(|e| format!("read decode failed: {e}"))
     }
 
+    fn abort_state(&self, token: u64) -> Result<bool, String> {
+        let payload = json!({ "token": token });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("abort-state encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_ABORT_STATE,
+            &bytes,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("abort-state decode failed: {error}"))?;
+        Ok(parsed
+            .get("aborted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
     fn jobs_list(&self, caller: Option<&str>) -> Result<Value, String> {
         let payload = json!({ "caller": caller });
         let bytes = serde_json::to_vec(&payload).map_err(|e| format!("list encode failed: {e}"))?;

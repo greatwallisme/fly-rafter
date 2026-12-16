@@ -733,22 +733,41 @@ fn maintenance_end(link: &HostLink, session_id: &str, token: &str) -> Result<(),
 }
 
 /// The summarize hook's abort probe (the dsh `AbortSignal.any` leg): an
-/// open window polls the loop face; the automatic paths carry no window
-/// and never abort mid-summarization.
+/// open manual window polls the maintenance face; an automatic compaction
+/// polls the agent's queued-cancel marker so Esc/Ctrl+C aborts a long
+/// pre-step summary instead of parking the driver until the LLM settles.
 struct WindowAbortProbe {
     link: HostLink,
+    session_id: String,
     window: Option<MaintenanceWindow>,
 }
 
 impl WindowAbortProbe {
     fn poll(&self) -> bool {
-        let Some(window) = &self.window else {
+        if let Some(window) = &self.window {
+            // A poll refusal means the window no longer matches (an fr bug,
+            // not a cancellation): the probe stays unraised and the failure
+            // surfaces at the window close.
+            return maintenance_poll(&self.link, &window.session_id, &window.token).unwrap_or(false);
+        }
+        let request = serde_json::json!({ "sessionId": self.session_id });
+        let Ok(bytes) = serde_json::to_vec(&request) else {
             return false;
         };
-        // A poll refusal means the window no longer matches (an fr bug,
-        // not a cancellation): the probe stays unraised and the failure
-        // surfaces at the window close.
-        maintenance_poll(&self.link, &window.session_id, &window.token).unwrap_or(false)
+        let Ok(reply) = self.link.require(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_STATUS,
+            &bytes,
+        ) else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+            return false;
+        };
+        value
+            .get("cancelPending")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 }
 
@@ -1739,6 +1758,7 @@ impl SummarizeHook {
         // 17e-established plain failure type.
         let probe = WindowAbortProbe {
             link: self.link,
+            session_id: facts.session_id.clone(),
             window: self.window.clone(),
         };
         summarize_with_llm(

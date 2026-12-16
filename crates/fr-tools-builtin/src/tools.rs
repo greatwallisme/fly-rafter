@@ -162,6 +162,15 @@ pub trait Seams: Send + Sync {
     ///
     /// An unknown or foreign job, or an invalid timeout.
     fn jobs_wait(&self, id: &str, timeout_ms: f64, caller: Option<&str>) -> Result<Value, String>;
+    /// Reads one in-flight execution's caller-abort state (the `tools`
+    /// abort-state face). Test seams default to not aborted.
+    ///
+    /// # Errors
+    ///
+    /// The wire refusal.
+    fn abort_state(&self, _token: u64) -> Result<bool, String> {
+        Ok(false)
+    }
     /// One consuming read (dsh `registry.read`).
     ///
     /// # Errors

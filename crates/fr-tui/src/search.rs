@@ -152,7 +152,7 @@ pub fn reveal_selected(model: &mut Model) {
         .blocks
         .iter()
         .filter(|entry| entry.block_index < block_index)
-        .fold(0_u16, |total, entry| total.saturating_add(entry.height));
+        .fold(0_usize, |total, entry| total.saturating_add(entry.height));
     model.scroll = offset.min(model.max_scroll);
     model.follow = model.scroll >= model.max_scroll;
 }

@@ -20,7 +20,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -583,6 +583,20 @@ pub struct ExecutionModeRequest {
 pub struct DispatchRequest {
     /// The minted execution identity.
     pub token: ToolExecutionToken,
+}
+
+/// The dispatch-wait request: the token plus an optional bounded slice.
+/// Without `timeout_ms` the call keeps the original run-to-settle contract;
+/// with it, the call returns `{"pending": true, "token": ...}` when the
+/// body has not settled yet so the caller can release the tools instance
+/// lock between slices (and cancellation can enter).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DispatchWaitRequest {
+    /// The minted execution identity.
+    pub token: ToolExecutionToken,
+    /// The bounded wait slice in milliseconds; absent waits to settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// The finalize request.
@@ -1405,6 +1419,55 @@ struct ListenerSlot {
     dispatch_log: Option<DispatchLogListener>,
 }
 
+/// One private PTC dispatch body's completion slot. The body runs on a
+/// plugin-owned worker while the serving slice waits on this condition;
+/// bounded slices return to the caller without holding the tools instance
+/// lock for the whole body.
+struct DispatchWaitEntry {
+    settle: Mutex<Option<WireSettle>>,
+    ready: Condvar,
+}
+
+impl DispatchWaitEntry {
+    fn new() -> Self {
+        Self {
+            settle: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn complete(&self, settle: WireSettle) {
+        let mut slot = self
+            .settle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(settle);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self, timeout_ms: Option<u64>) -> Option<WireSettle> {
+        let mut slot = self
+            .settle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(timeout_ms) = timeout_ms {
+            if slot.is_none() {
+                let (next, _) = self
+                    .ready
+                    .wait_timeout(slot, Duration::from_millis(timeout_ms))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot = next;
+            }
+        } else {
+            slot = self
+                .ready
+                .wait_while(slot, |slot| slot.is_none())
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        slot.clone()
+    }
+}
+
 /// The service state behind the `'tools'` dynamic-channel face.
 pub struct ToolsService {
     registry: Arc<ToolRegistry>,
@@ -1416,6 +1479,10 @@ pub struct ToolsService {
     /// key the segmented methods share with cancel and settle).
     in_flight: Arc<Mutex<std::collections::HashMap<ToolExecutionToken, ToolExecution>>>,
     settles: Arc<Mutex<VecDeque<WireSettle>>>,
+    /// Private PTC dispatch bodies keyed by token (bounded-wait slices).
+    dispatch_waits: Mutex<std::collections::HashMap<ToolExecutionToken, Arc<DispatchWaitEntry>>>,
+    /// Plugin-owned threads driving those private PTC dispatch bodies.
+    dispatch_workers: Mutex<Vec<JoinHandle<()>>>,
     workers: Vec<JoinHandle<()>>,
     interner: Arc<CodeInterner>,
     /// The wire-registered tools' disposer records, keyed by name (the
@@ -1453,6 +1520,8 @@ impl ToolsService {
             next_listener_id: 1,
             in_flight: Arc::new(Mutex::new(std::collections::HashMap::new())),
             settles: Arc::new(Mutex::new(VecDeque::new())),
+            dispatch_waits: Mutex::new(std::collections::HashMap::new()),
+            dispatch_workers: Mutex::new(Vec::new()),
             workers: Vec::new(),
             interner: Arc::new(Mutex::new(std::collections::HashMap::new())),
             wire_registrations: std::collections::HashMap::new(),
@@ -1472,6 +1541,10 @@ impl ToolsService {
     /// plugin-owned threads never outlive the activation).
     pub fn join_workers(&mut self) {
         for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+        let private = std::mem::take(&mut *self.dispatch_workers.lock().expect("dispatch-worker lock"));
+        for worker in private {
             let _ = worker.join();
         }
     }
@@ -1506,10 +1579,12 @@ impl ToolsService {
         encode(&serde_json::json!({}))
     }
 
-    /// Runs one prepared dispatch body synchronously and returns its
-    /// settle (the `dispatch-wait` wire arm).
+    /// Runs one prepared dispatch body on a plugin-owned worker and returns
+    /// its settle. `timeout_ms` bounds each wait slice so the tools instance
+    /// lock is released between slices (the PTC scheduler polls cancellation
+    /// and the agent loop can call `cancel`); absent waits to completion.
     fn serve_dispatch_wait_arm(&self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
-        let request: DispatchRequest = decode(payload, "dispatch-wait")?;
+        let request: DispatchWaitRequest = decode(payload, "dispatch-wait")?;
         let exec = self
             .in_flight
             .lock()
@@ -1522,51 +1597,85 @@ impl ToolsService {
                 request.token
             )));
         };
-        // The body runs on a service-owned worker, not under this call's
-        // foreign entry frame: the body's own requires (working
-        // directory, sandbox, ...) must not see the tools instance
-        // already executing on this thread (the ABI reentrancy ruling).
-        let registry = Arc::clone(&self.registry);
-        let spawned = std::thread::Builder::new()
-            .name("fr-tools-dispatch-wait".to_owned())
-            .spawn(move || registry.dispatch_scheduled(&exec));
-        let settled = match spawned {
-            Ok(handle) => handle.join().unwrap_or_else(|_| {
-                Err(Box::new(crate::types::ToolExecutionResult::Failure(
-                    crate::types::ToolExecutionFailure {
-                        error: crate::types::ToolFailure {
-                            message: "tools dispatch-wait: the body thread panicked".to_owned(),
-                            info: None,
-                        },
-                        content: Vec::new(),
-                        meta: None,
-                        additional_contexts: Vec::new(),
-                    },
-                )))
-            }),
-            Err(error) => {
-                return Err(ServiceError(format!(
-                    "tools dispatch-wait: the body thread refused to start: {error}"
-                )));
+        let entry = {
+            let mut waits = self.dispatch_waits.lock().expect("dispatch-wait lock");
+            if let Some(entry) = waits.get(&request.token) {
+                Arc::clone(entry)
+            } else {
+                let entry = Arc::new(DispatchWaitEntry::new());
+                let worker_entry = Arc::clone(&entry);
+                let registry = Arc::clone(&self.registry);
+                let spawned = std::thread::Builder::new()
+                    .name("fr-tools-dispatch-wait".to_owned())
+                    .spawn(move || {
+                        let settled = std::panic::catch_unwind(
+                            std::panic::AssertUnwindSafe(|| registry.dispatch_scheduled(&exec)),
+                        );
+                        let settle = match settled {
+                            Ok(Ok(crate::registry::ScheduledDispatch::PostResult(result))) => {
+                                WireSettle {
+                                    token: request.token,
+                                    kind: WireSettleKind::PostResult,
+                                    result,
+                                }
+                            }
+                            Ok(Ok(crate::registry::ScheduledDispatch::FinalResult(result))) => {
+                                WireSettle {
+                                    token: request.token,
+                                    kind: WireSettleKind::FinalResult,
+                                    result,
+                                }
+                            }
+                            Ok(Err(result)) => WireSettle {
+                                token: request.token,
+                                kind: WireSettleKind::FinalResult,
+                                result: *result,
+                            },
+                            Err(_) => WireSettle {
+                                token: request.token,
+                                kind: WireSettleKind::FinalResult,
+                                result: crate::types::ToolExecutionResult::Failure(
+                                    crate::types::ToolExecutionFailure {
+                                        error: crate::types::ToolFailure {
+                                            message: "tools dispatch-wait: the body thread panicked"
+                                                .to_owned(),
+                                            info: None,
+                                        },
+                                        content: Vec::new(),
+                                        meta: None,
+                                        additional_contexts: Vec::new(),
+                                    },
+                                ),
+                            },
+                        };
+                        worker_entry.complete(settle);
+                    });
+                let worker = match spawned {
+                    Ok(worker) => worker,
+                    Err(error) => {
+                        return Err(ServiceError(format!(
+                            "tools dispatch-wait: the body thread refused to start: {error}"
+                        )));
+                    }
+                };
+                self.dispatch_workers
+                    .lock()
+                    .expect("dispatch-worker lock")
+                    .push(worker);
+                waits.insert(request.token, Arc::clone(&entry));
+                entry
             }
         };
-        let settle = match settled {
-            Ok(crate::registry::ScheduledDispatch::PostResult(result)) => WireSettle {
-                token: request.token,
-                kind: WireSettleKind::PostResult,
-                result,
-            },
-            Ok(crate::registry::ScheduledDispatch::FinalResult(result)) => WireSettle {
-                token: request.token,
-                kind: WireSettleKind::FinalResult,
-                result,
-            },
-            Err(result) => WireSettle {
-                token: request.token,
-                kind: WireSettleKind::FinalResult,
-                result: *result,
-            },
+        let Some(settle) = entry.wait(request.timeout_ms) else {
+            return encode(&serde_json::json!({
+                "pending": true,
+                "token": request.token,
+            }));
         };
+        self.dispatch_waits
+            .lock()
+            .expect("dispatch-wait lock")
+            .remove(&request.token);
         encode(&settle)
     }
 
@@ -2119,6 +2228,10 @@ impl ToolsService {
         token: ToolExecutionToken,
         entry: &str,
     ) -> Result<ToolExecution, ServiceError> {
+        self.dispatch_waits
+            .lock()
+            .expect("dispatch-wait lock")
+            .remove(&token);
         self.in_flight
             .lock()
             .expect("in-flight lock")

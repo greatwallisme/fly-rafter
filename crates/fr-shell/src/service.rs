@@ -1027,10 +1027,10 @@ impl ShellService {
             table
                 .values()
                 .filter(|entry| {
-                    entry
-                        .tool_call
-                        .as_ref()
-                        .is_some_and(|call| call.call_id == call_id)
+                    let prefix = format!("{call_id}:ptc:");
+                    entry.tool_call.as_ref().is_some_and(|call| {
+                        call.call_id == call_id || call.call_id.starts_with(&prefix)
+                    })
                 })
                 .map(|entry| Arc::clone(&entry.handle))
                 .collect()

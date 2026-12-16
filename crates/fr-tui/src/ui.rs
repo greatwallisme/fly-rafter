@@ -1043,7 +1043,7 @@ fn refresh_timeline_cache(
     drop(previous);
     cache.total_height = entries
         .iter()
-        .fold(0u16, |acc, entry| acc.saturating_add(entry.height));
+        .fold(0usize, |acc, entry| acc.saturating_add(entry.height));
     cache.blocks = entries;
     cache.blocks_rev = model.blocks_rev;
     cache.blocks_len = model.blocks.len();
@@ -1054,15 +1054,14 @@ fn refresh_timeline_cache(
         // Leaving follow mode expands windowed huge blocks back to their
         // exact full render; anchor the viewport by the height delta so a
         // PageUp doesn't jump to the top of the transcript.
-        let delta = i64::from(cache.total_height) - i64::from(previous_total);
-        if delta >= 0 {
+        if cache.total_height >= previous_total {
             model.scroll = model
                 .scroll
-                .saturating_add(u16::try_from(delta).unwrap_or(u16::MAX));
+                .saturating_add(cache.total_height - previous_total);
         } else {
             model.scroll = model
                 .scroll
-                .saturating_sub(u16::try_from(-delta).unwrap_or(u16::MAX));
+                .saturating_sub(previous_total - cache.total_height);
         }
     }
     model.timeline_cache = cache;
@@ -1176,7 +1175,7 @@ fn refresh_stream_cache(
         if reasoning.len() != cache.reasoning_len {
             refresh_reasoning_cache(&mut cache, reasoning, width, palette, mode);
         }
-        let between = u16::from(
+        let between = usize::from(
             !cache.text_lines.is_empty() && (!cache.reasoning_lines.is_empty() || separator),
         );
         cache.height = cache
@@ -1206,8 +1205,9 @@ fn refresh_stream_cache(
         refresh_reasoning_cache(&mut cache, reasoning, width, palette, mode);
     }
 
-    let between =
-        u16::from(!cache.text_lines.is_empty() && (!cache.reasoning_lines.is_empty() || separator));
+    let between = usize::from(
+        !cache.text_lines.is_empty() && (!cache.reasoning_lines.is_empty() || separator),
+    );
     cache.height = cache
         .reasoning_height
         .saturating_add(between)
@@ -1216,15 +1216,14 @@ fn refresh_stream_cache(
         // Leaving follow mode rebuilds the exact full transcript. Keep the
         // user's viewport anchored relative to the stream's bottom instead of
         // letting the old bounded-window height jump them to the top.
-        let delta = i64::from(cache.height) - i64::from(previous_height);
-        if delta >= 0 {
+        if cache.height >= previous_height {
             model.scroll = model
                 .scroll
-                .saturating_add(u16::try_from(delta).unwrap_or(u16::MAX));
+                .saturating_add(cache.height - previous_height);
         } else {
             model.scroll = model
                 .scroll
-                .saturating_sub(u16::try_from(-delta).unwrap_or(u16::MAX));
+                .saturating_sub(previous_height - cache.height);
         }
     }
     model.stream_cache = cache;
@@ -1387,13 +1386,13 @@ fn render_timeline(
         .timeline_cache
         .total_height
         .saturating_add(stream_height);
-    model.max_scroll = total.saturating_sub(area.height);
+    model.max_scroll = total.saturating_sub(usize::from(area.height));
     if model.follow {
         model.scroll = model.max_scroll;
     } else {
         model.scroll = model.scroll.min(model.max_scroll);
     }
-    let mut skip = usize::from(model.scroll);
+    let mut skip = model.scroll;
     let mut y = area.y;
     let mut remaining = area.height;
     // The stream is rendered as its three cached pieces (reasoning, the
@@ -1403,7 +1402,7 @@ fn render_timeline(
     // bottom rows need laying out — this keeps a 1 MiB answer or a long
     // reasoning prefix from being re-wrapped on every frame.
     let blank = Line::default();
-    let mut stream_parts: Vec<(&[Line<'static>], u16)> = Vec::with_capacity(3);
+    let mut stream_parts: Vec<(&[Line<'static>], usize)> = Vec::with_capacity(3);
     if !model.stream_cache.reasoning_lines.is_empty() {
         stream_parts.push((
             model.stream_cache.reasoning_lines.as_slice(),
@@ -1429,7 +1428,6 @@ fn render_timeline(
         if remaining == 0 {
             break;
         }
-        let height = usize::from(height);
         if skip >= height {
             skip -= height;
             continue;
@@ -1448,10 +1446,7 @@ fn render_timeline(
         if model.follow {
             render_bottom_rows(frame, lines, draw, target, area.width);
         } else {
-            let paragraph = Paragraph::new(borrow_lines(lines))
-                .wrap(Wrap { trim: false })
-                .scroll((u16::try_from(skip).unwrap_or(u16::MAX), 0));
-            frame.render_widget(paragraph, target);
+            render_scrolled_rows(frame, lines, skip, target, area.width);
         }
         y = y.saturating_add(draw);
         remaining = remaining.saturating_sub(draw);
@@ -1541,14 +1536,43 @@ fn borrow_lines<'a>(lines: &'a [Line<'static>]) -> Vec<Line<'a>> {
 
 /// The wrapped height of one line set at `width` (the renderer's own
 /// wrap measure, so heights and rendering cannot drift).
-fn wrapped_height(lines: &[Line<'static>], width: u16) -> u16 {
+fn wrapped_height(lines: &[Line<'static>], width: u16) -> usize {
     if lines.is_empty() {
         return 0;
     }
-    let count = Paragraph::new(borrow_lines(lines))
+    Paragraph::new(borrow_lines(lines))
         .wrap(Wrap { trim: false })
-        .line_count(width);
-    u16::try_from(count).unwrap_or(u16::MAX)
+        .line_count(width)
+}
+
+/// Renders one non-follow block starting at wrapped `skip` rows. Paragraph
+/// takes a `u16` scroll offset, so a block taller than 65,535 rows would
+/// otherwise stick at the u16 ceiling; locate the first visible logical line
+/// first and scroll only within that line's remaining rows.
+fn render_scrolled_rows(
+    frame: &mut Frame,
+    lines: &[Line<'static>],
+    skip: usize,
+    area: Rect,
+    width: u16,
+) {
+    let mut start = 0;
+    let mut remaining = skip;
+    while start < lines.len() {
+        let height = wrapped_height(std::slice::from_ref(&lines[start]), width);
+        if remaining < height {
+            break;
+        }
+        remaining = remaining.saturating_sub(height);
+        start += 1;
+    }
+    let Some(visible_lines) = lines.get(start..) else {
+        return;
+    };
+    let paragraph = Paragraph::new(borrow_lines(visible_lines))
+        .wrap(Wrap { trim: false })
+        .scroll((u16::try_from(remaining).unwrap_or(u16::MAX), 0));
+    frame.render_widget(paragraph, area);
 }
 
 /// Renders only the bottom `rows` rows of one line set (the follow-mode
@@ -1572,7 +1596,7 @@ fn render_bottom_rows(
     loop {
         let start = lines.len() - count;
         let suffix = &lines[start..];
-        let height = usize::from(wrapped_height(suffix, width));
+        let height = wrapped_height(suffix, width);
         if height >= wanted || start == 0 {
             let local_scroll = height.saturating_sub(wanted);
             let visible = borrow_lines(suffix);
@@ -4048,6 +4072,44 @@ mod notice_render_tests {
         assert!(screen.contains("DEEPSEEK_API_KEY"), "{screen:?}");
         assert!(screen.contains('•'), "{screen:?}");
         assert!(!screen.contains("sk-secret"), "{screen:?}");
+    }
+
+    /// A long-lived transcript can exceed 65,535 wrapped rows. The scroll
+    /// extent must stay unbounded so follow mode still lands on the newest
+    /// row instead of saturating at the `u16` ceiling.
+    #[test]
+    fn follow_mode_reaches_the_newest_rows_past_u16_height() {
+        let mut text = "row\n".repeat(66_000);
+        text.push_str("final-line");
+        let mut model = Model::new("session-long", "/work");
+        model.blocks.push(crate::model::Block::User(text));
+        let backend = ratatui::backend::TestBackend::new(40, 20);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let frame: String = buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            model.max_scroll > usize::from(u16::MAX),
+            "the extent must exceed the u16 ceiling: {}",
+            model.max_scroll
+        );
+        assert!(
+            frame.contains("final-line"),
+            "follow mode must show the newest row: {frame}"
+        );
+        assert!(model.follow, "follow stays armed");
+        assert_eq!(model.scroll, model.max_scroll);
     }
 
     /// The same bottom-viewport rule applies to the reasoning prefix: a long

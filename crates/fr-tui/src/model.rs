@@ -501,8 +501,10 @@ pub(crate) struct TimelineCache {
     pub(crate) live_bucket: i64,
     /// The cached block entries, in model order.
     pub(crate) blocks: Vec<TimelineCacheEntry>,
-    /// The wrapped height of every cached entry.
-    pub(crate) total_height: u16,
+    /// The wrapped height of every cached entry. Row counts are unbounded:
+    /// a long-lived session can exceed 65,535 rendered rows, and a narrow
+    /// saturating counter would strand auto-follow above the newest output.
+    pub(crate) total_height: usize,
 }
 
 /// One cached block: the source block it renders (for per-block reuse), the
@@ -522,7 +524,7 @@ pub(crate) struct TimelineCacheEntry {
     /// The block's styled lines.
     pub(crate) lines: Vec<ratatui::text::Line<'static>>,
     /// The block's wrapped height at the cached width.
-    pub(crate) height: u16,
+    pub(crate) height: usize,
 }
 
 impl Default for TimelineCache {
@@ -555,7 +557,7 @@ pub(crate) struct StreamCache {
     pub(crate) key: Option<StreamKey>,
     /// The cached wrapped height of the whole stream tail (reasoning prefix,
     /// separator, and text), used for the scroll extent.
-    pub(crate) height: u16,
+    pub(crate) height: usize,
     /// The stream text byte length the cache was built from.
     pub(crate) text_len: usize,
     /// The byte offset where the current (last, still-mutable) markdown block
@@ -564,11 +566,11 @@ pub(crate) struct StreamCache {
     /// The number of entries in `text_lines` that belong to sealed blocks.
     pub(crate) stable_len: usize,
     /// The wrapped height of the sealed block lines at the cached width.
-    pub(crate) stable_height: u16,
+    pub(crate) stable_height: usize,
     /// The rendered text lines: sealed blocks followed by the live tail.
     pub(crate) text_lines: Vec<ratatui::text::Line<'static>>,
     /// The wrapped height of `text_lines`.
-    pub(crate) text_height: u16,
+    pub(crate) text_height: usize,
     /// The reasoning byte length the prefix was rendered from.
     pub(crate) reasoning_len: usize,
     /// The number of newline-terminated reasoning source lines already
@@ -578,11 +580,11 @@ pub(crate) struct StreamCache {
     /// The byte offset where the current unterminated reasoning line starts.
     pub(crate) reasoning_tail_start: usize,
     /// The wrapped height of the header plus the completed reasoning lines.
-    pub(crate) reasoning_stable_height: u16,
+    pub(crate) reasoning_stable_height: usize,
     /// The rendered reasoning prefix (the `Reasoning` header plus body).
     pub(crate) reasoning_lines: Vec<ratatui::text::Line<'static>>,
     /// The wrapped height of the reasoning prefix.
-    pub(crate) reasoning_height: u16,
+    pub(crate) reasoning_height: usize,
     /// Disable block sealing for this stream. Link reference definitions are
     /// cross-block state (`[a]: url` in one block resolves `[a]` in a later
     /// one), so a stream carrying them falls back to a full render.
@@ -791,11 +793,11 @@ pub struct Model {
     /// maps a claim back to the preview rows it consumed.
     inbox_mirror: HashMap<String, Vec<String>>,
     /// The scroll offset (rows).
-    pub scroll: u16,
+    pub scroll: usize,
     /// Whether auto-follow is armed.
     pub follow: bool,
     /// The last measured maximum scroll (set by the renderer each frame).
-    pub max_scroll: u16,
+    pub max_scroll: usize,
     /// The input buffer.
     pub input: String,
     /// The caret byte offset.
@@ -2138,9 +2140,13 @@ impl Model {
 
     /// Scrolls by a delta, pausing auto-follow when leaving the bottom.
     pub fn scroll_by(&mut self, delta: i32) {
-        let next = i32::from(self.scroll) + delta;
-        let clamped = next.clamp(0, i32::from(self.max_scroll));
-        self.scroll = u16::try_from(clamped).unwrap_or(self.max_scroll);
+        let next = i64::try_from(self.scroll)
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::from(delta))
+            .max(0);
+        self.scroll = usize::try_from(next)
+            .unwrap_or(usize::MAX)
+            .min(self.max_scroll);
         self.follow = self.scroll >= self.max_scroll;
     }
 

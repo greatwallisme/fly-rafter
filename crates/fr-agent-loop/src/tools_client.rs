@@ -29,7 +29,8 @@ use std::collections::HashMap;
 use fr_tools::service::{
     DispatchRequest, ExecutionModeRequest, FinalizeRequest, FinishRequest, METHOD_DISPATCH,
     METHOD_EXECUTION_MODE, METHOD_FINALIZE, METHOD_FINISH, METHOD_PREPARE, METHOD_SETTLED,
-    SERVICE_NAME, WireCall, WireExecution, WirePreparation, WireSettle, WireSettleKind,
+    CancelRequest, METHOD_CANCEL, SERVICE_NAME, WireCall, WireExecution, WirePreparation,
+    WireSettle, WireSettleKind,
 };
 use fr_tools::types::ToolExecutionMode as WireToolMode;
 use fr_tools::types::ToolExecutionResult as WireToolResult;
@@ -323,6 +324,15 @@ impl ToolsFace for ToolsClient {
         let wired: WireToolResult = serde_json::from_slice(&reply)
             .map_err(|error| format!("tools finish decode failed: {error}"))?;
         Ok(result_from_wire(wired))
+    }
+
+    /// Best-effort cancellation for every call the client still holds: the
+    /// loop latched an abort while tools bodies may still be dispatched.
+    fn cancel_in_flight(&mut self) {
+        let tokens: Vec<u64> = self.calls.values().map(|record| record.token).collect();
+        for token in tokens {
+            let _ = self.require(METHOD_CANCEL, &CancelRequest { token });
+        }
     }
 }
 

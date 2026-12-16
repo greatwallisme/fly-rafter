@@ -1,0 +1,240 @@
+[New LWP 1550755]
+[New LWP 1549549]
+[New LWP 1549548]
+[New LWP 1519836]
+[New LWP 1519552]
+[New LWP 1519551]
+[New LWP 1519550]
+[New LWP 1519549]
+[New LWP 1519548]
+[New LWP 1519547]
+[New LWP 1519546]
+[New LWP 1519545]
+[New LWP 1519544]
+[New LWP 1519543]
+[New LWP 1519542]
+[New LWP 1519541]
+[New LWP 1519540]
+[New LWP 1519539]
+[New LWP 1519538]
+[New LWP 1519537]
+[New LWP 1519536]
+[New LWP 1519534]
+[New LWP 1519533]
+[New LWP 1519532]
+[New LWP 1519530]
+[New LWP 1519529]
+[New LWP 1519528]
+[New LWP 1519527]
+[New LWP 1519526]
+[New LWP 1519524]
+[New LWP 1519523]
+[New LWP 1519522]
+[New LWP 1519521]
+[New LWP 1519520]
+[New LWP 1519519]
+[New LWP 1519518]
+[New LWP 1519449]
+[New LWP 1519448]
+[New LWP 1519447]
+[New LWP 1519446]
+[New LWP 1519445]
+[New LWP 1519444]
+[New LWP 1519443]
+[New LWP 1519442]
+[New LWP 1519441]
+[New LWP 1519440]
+[New LWP 1519439]
+[New LWP 1519438]
+[New LWP 1519437]
+[New LWP 1519436]
+[New LWP 1519435]
+[New LWP 1519434]
+[New LWP 1519433]
+[New LWP 1519432]
+[New LWP 1519431]
+[New LWP 1519430]
+[New LWP 1519429]
+[New LWP 1519428]
+[New LWP 1519427]
+[New LWP 1519426]
+[New LWP 1519425]
+[New LWP 1519424]
+[New LWP 1519423]
+[New LWP 1519422]
+[New LWP 1519421]
+[New LWP 1519420]
+[New LWP 1519419]
+[New LWP 1519418]
+[New LWP 1519417]
+[New LWP 1519416]
+[New LWP 1519415]
+[New LWP 1519414]
+[New LWP 1519413]
+[New LWP 1519412]
+[New LWP 1519411]
+[New LWP 1519410]
+[New LWP 1519409]
+[New LWP 1519408]
+[New LWP 1519407]
+[New LWP 1519406]
+[New LWP 1519405]
+[New LWP 1519404]
+[New LWP 1519403]
+[New LWP 1519402]
+[New LWP 1519401]
+[New LWP 1519400]
+[New LWP 1519399]
+[New LWP 1519398]
+[New LWP 1519397]
+[New LWP 1519396]
+[New LWP 1519395]
+[New LWP 1519394]
+[New LWP 1519393]
+[New LWP 1519392]
+[New LWP 1519391]
+[New LWP 1519390]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+[Switching to thread 27 (Thread 0x7f17ef7e86c0 (LWP 1519529))]
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+
+=== T27 fr-tui:ui ===
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17f53c1c95 in ?? () from /opt/fr/libfr_tui.so
+#2  0x00007f17f5310609 in ?? () from /opt/fr/libfr_tui.so
+#3  0x00007f17f52b868a in ?? () from /opt/fr/libfr_tui.so
+#4  0x00007f17f52670c3 in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f51aadcd in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f52b7bb5 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f520716a in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#10 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+rax            0xfffffffffffffe00  -512
+rdi            0x55d3557b3fd0      94366160601040
+rsi            0x89                137
+rdx            0x1689f             92319
+r10            0x0                 0
+r8             0x0                 0
+r9             0x55d3ffffffff      94369021427711
+rip            0x7f18002944f9      0x7f18002944f9 <syscall+25>
+rsp            0x7f17ef7e2028      0x7f17ef7e2028
+   0x7f18002944e1 <syscall+1>:	mov    %edi,%eax
+   0x7f18002944e3 <syscall+3>:	mov    %rsi,%rdi
+   0x7f18002944e6 <syscall+6>:	mov    %rdx,%rsi
+   0x7f18002944e9 <syscall+9>:	mov    %rcx,%rdx
+   0x7f18002944ec <syscall+12>:	mov    %r8,%r10
+   0x7f18002944ef <syscall+15>:	mov    %r9,%r8
+   0x7f18002944f2 <syscall+18>:	mov    0x8(%rsp),%r9
+   0x7f18002944f7 <syscall+23>:	syscall
+[Switching to thread 23 (Thread 0x7f17ed9d96c0 (LWP 1519534))]
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+
+=== T23 fr-agent-loop:s ===
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d328088827 in ?? ()
+#2  0x000055d327d133e8 in ?? ()
+#3  0x000055d327d3872b in ?? ()
+#4  0x00007f17fbc2b94c in ?? () from /opt/fr/libfr_agent_loop.so
+#5  0x00007f17fbb7bb81 in ?? () from /opt/fr/libfr_agent_loop.so
+#6  0x00007f17fbb7100b in ?? () from /opt/fr/libfr_agent_loop.so
+#7  0x00007f17fbbe06f7 in ?? () from /opt/fr/libfr_agent_loop.so
+#8  0x00007f17fbbc9576 in ?? () from /opt/fr/libfr_agent_loop.so
+#9  0x00007f17fbd1a899 in ?? () from /opt/fr/libfr_agent_loop.so
+#10 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#11 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+rax            0xfffffffffffffe00  -512
+rdi            0x55d3557e2ae8      94366160792296
+rsi            0x89                137
+rdx            0xffffffff          4294967295
+r10            0x0                 0
+r8             0x0                 0
+r9             0x55d3ffffffff      94369021427711
+rip            0x7f18002944f9      0x7f18002944f9 <syscall+25>
+rsp            0x7f17ed9d5c28      0x7f17ed9d5c28
+   0x7f18002944e1 <syscall+1>:	mov    %edi,%eax
+   0x7f18002944e3 <syscall+3>:	mov    %rsi,%rdi
+   0x7f18002944e6 <syscall+6>:	mov    %rdx,%rsi
+   0x7f18002944e9 <syscall+9>:	mov    %rcx,%rdx
+   0x7f18002944ec <syscall+12>:	mov    %r8,%r10
+   0x7f18002944ef <syscall+15>:	mov    %r9,%r8
+   0x7f18002944f2 <syscall+18>:	mov    0x8(%rsp),%r9
+   0x7f18002944f7 <syscall+23>:	syscall
+[Switching to thread 24 (Thread 0x7f17edbda6c0 (LWP 1519533))]
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+
+=== T24 fr-session-hand ===
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007f17fc52e046 in ?? () from /opt/fr/libfr_session.so
+#2  0x00007f17fc2ea585 in ?? () from /opt/fr/libfr_session.so
+#3  0x00007f17fc2ee014 in ?? () from /opt/fr/libfr_session.so
+#4  0x00007f17fc2ea1ff in ?? () from /opt/fr/libfr_session.so
+#5  0x00007f17fc35d638 in ?? () from /opt/fr/libfr_session.so
+#6  0x00007f17fc53bf99 in ?? () from /opt/fr/libfr_session.so
+#7  0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#8  0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+rax            0xfffffffffffffe00  -512
+rdi            0x55d355790018      94366160453656
+rsi            0x89                137
+rdx            0xffffffff          4294967295
+r10            0x0                 0
+r8             0x0                 0
+r9             0xffffffffffffffff  -1
+rip            0x7f18002944f9      0x7f18002944f9 <syscall+25>
+rsp            0x7f17edbd97e8      0x7f17edbd97e8
+[Switching to thread 1 (Thread 0x7f1800185600 (LWP 1519388))]
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+
+=== T1 main fr ===
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d32809e3d6 in ?? ()
+#2  0x000055d327ea8b9a in ?? ()
+#3  0x000055d327e726ac in ?? ()
+#4  0x000055d327e9eca0 in ?? ()
+#5  0x000055d327e7da15 in ?? ()
+#6  0x000055d327ea51db in ?? ()
+#7  0x000055d327eafff9 in ?? ()
+#8  0x000055d328084860 in ?? ()
+#9  0x000055d327e80145 in ?? ()
+#10 0x00007f18001afca8 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#11 0x00007f18001afd65 in __libc_start_main () from /lib/x86_64-linux-gnu/libc.so.6
+#12 0x000055d327c43ee1 in ?? ()
+rax            0xfffffffffffffe00  -512
+rdi            0x55d3550d3e00      94366153391616
+rsi            0x89                137
+rdx            0x8                 8
+r10            0x0                 0
+r8             0x0                 0
+r9             0x55d3ffffffff      94369021427711
+rip            0x7f18002944f9      0x7f18002944f9 <syscall+25>
+rsp            0x7ffdd4b10078      0x7ffdd4b10078
+[Switching to thread 2 (Thread 0x7f17876406c0 (LWP 1550755))]
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+
+=== T2 tokio-rt-worker ===
+#0  0x00007f18002944f9 in syscall () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x000055d328088827 in ?? ()
+#2  0x000055d327d39e69 in ?? ()
+#3  0x000055d327d3731e in ?? ()
+#4  0x00007f17f515c29c in ?? () from /opt/fr/libfr_tui.so
+#5  0x00007f17f5188f86 in ?? () from /opt/fr/libfr_tui.so
+#6  0x00007f17f52c4543 in ?? () from /opt/fr/libfr_tui.so
+#7  0x00007f17f526ca02 in ?? () from /opt/fr/libfr_tui.so
+#8  0x00007f17f5322801 in ?? () from /opt/fr/libfr_tui.so
+#9  0x00007f17f5311761 in ?? () from /opt/fr/libfr_tui.so
+#10 0x00007f17f53145a3 in ?? () from /opt/fr/libfr_tui.so
+#11 0x00007f17f53e1ca9 in ?? () from /opt/fr/libfr_tui.so
+#12 0x00007f18002188bb in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#13 0x00007f1800296538 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+rax            0xfffffffffffffe00  -512
+rdi            0x55d35875fa58      94366210587224
+rsi            0x89                137
+rdx            0xffffffff          4294967295
+r10            0x0                 0
+r8             0x0                 0
+r9             0x7f17ffffffff      139741055942655
+rip            0x7f18002944f9      0x7f18002944f9 <syscall+25>
+rsp            0x7f178763e928      0x7f178763e928
+[Inferior 1 (process 1519388) detached]

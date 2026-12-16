@@ -73,23 +73,59 @@ impl RemoteSessionView {
     /// Returns the wire diagnostic verbatim (a not-live session is the
     /// caller's bug — the loop dispatches live sessions only).
     pub fn open(link: &HostLink, session_id: &str) -> Result<Self, String> {
-        let read = link.require(
+        // Page the live read so a long session's reply stays under the
+        // 16 MiB ABI ceiling: each chunk carries a bounded slice and the
+        // view folds the combined events once. The surface arrives from the
+        // local fold, not a duplicated wire array.
+        const PAGE_EVENTS: u64 = 128;
+        let total_payload = serde_json::to_vec(&serde_json::json!({
+            "id": session_id,
+            "includeEvents": false,
+            "includeSurface": false,
+        }))
+        .map_err(|error| error.to_string())?;
+        let total_reply = link.require(
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_SESSION_READ,
-            &serde_json::to_vec(&serde_json::json!({ "id": session_id }))
-                .map_err(|error| error.to_string())?,
+            &total_payload,
         )?;
-        let reply: serde_json::Value = serde_json::from_slice(&read)
+        let total_reply: serde_json::Value = serde_json::from_slice(&total_reply)
             .map_err(|error| format!("session read decode: {error}"))?;
-        let raw_events = reply
-            .get("events")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "session read reply requires an events array".to_owned())?;
-        let mut events = Vec::with_capacity(raw_events.len());
-        for raw in raw_events {
-            let event: fr_wire::SessionEvent = serde_json::from_value(raw.clone())
-                .map_err(|error| format!("session event decode: {error}"))?;
-            events.push(event);
+        let total = total_reply
+            .get("total")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let mut events = Vec::new();
+        let mut from = 0_u64;
+        while from < total {
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "id": session_id,
+                "from": from,
+                "to": (from + PAGE_EVENTS).min(total),
+                "includeSurface": false,
+            }))
+            .map_err(|error| error.to_string())?;
+            let read = link.require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_SESSION_READ,
+                &payload,
+            )?;
+            let reply: serde_json::Value = serde_json::from_slice(&read)
+                .map_err(|error| format!("session read decode: {error}"))?;
+            let raw_events = reply
+                .get("events")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| "session read reply requires an events array".to_owned())?;
+            let page_len = u64::try_from(raw_events.len()).unwrap_or(u64::MAX);
+            for raw in raw_events {
+                let event: fr_wire::SessionEvent = serde_json::from_value(raw.clone())
+                    .map_err(|error| format!("session event decode: {error}"))?;
+                events.push(event);
+            }
+            if page_len == 0 {
+                break;
+            }
+            from = from.saturating_add(page_len);
         }
         let header = link
             .require(

@@ -913,10 +913,13 @@ impl BuiltinTools {
                     .get("call")
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
+                let token = call.get("token").and_then(Value::as_u64);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
                 return self.serve_job_body(
                     |seams, arguments, agent, _| {
-                        crate::job_tools::execute_output(seams, &arguments, agent)
+                        crate::job_tools::execute_output_with_token(
+                            seams, &arguments, agent, token,
+                        )
                     },
                     arguments,
                     agent,

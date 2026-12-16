@@ -1130,7 +1130,7 @@ fn history_next(model: &mut Model) {
 
 /// Jumps the timeline viewport to the previous/next user prompt block.
 fn jump_user_prompt(model: &mut Model, direction: i8) {
-    let prompts: Vec<(usize, u16)> = model
+    let prompts: Vec<(usize, usize)> = model
         .blocks
         .iter()
         .enumerate()
@@ -1141,7 +1141,7 @@ fn jump_user_prompt(model: &mut Model, direction: i8) {
                 .blocks
                 .iter()
                 .filter(|entry| entry.block_index < index)
-                .fold(0_u16, |total, entry| total.saturating_add(entry.height));
+                .fold(0_usize, |total, entry| total.saturating_add(entry.height));
             (index, offset)
         })
         .collect();

@@ -833,20 +833,28 @@ impl LocalJobRegistry {
         reason: Option<&str>,
     ) -> Result<&'static str, String> {
         let mut state = recover(&self.state);
-        let found = state
+        let prefix = format!("{call_id}:ptc:");
+        let ids: Vec<String> = state
             .store
-            .values_mut()
-            .find(|job| {
-                job.tool_call
-                    .as_ref()
-                    .is_some_and(|call| call.call_id == call_id)
+            .values()
+            .filter(|job| {
+                job.tool_call.as_ref().is_some_and(|call| {
+                    call.call_id == call_id || call.call_id.starts_with(&prefix)
+                })
             })
-            .map(|job| job.id.clone());
-        let Some(id) = found else {
+            .map(|job| job.id.clone())
+            .collect();
+        if ids.is_empty() {
             return Ok("absent");
-        };
-        let job = state.store.get_mut(&id).expect("the id was just read");
-        Self::kill_tracked(job, reason)
+        }
+        let mut result = "absent";
+        for id in ids {
+            let job = state.store.get_mut(&id).expect("the id was just read");
+            if Self::kill_tracked(job, reason)? == "requested" {
+                result = "requested";
+            }
+        }
+        Ok(result)
     }
 
     /// The shared kill body: cancel, mark stopping, record the reason and

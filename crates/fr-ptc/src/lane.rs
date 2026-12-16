@@ -346,22 +346,25 @@ impl DriverLane {
         outcome
     }
 
+    /// Marks the run over and cancels every live sub-dispatch without
+    /// joining the driver (the outer-token watcher uses this while the
+    /// runtime is still unwinding; `finish` performs the join).
+    pub fn abort(&self, reason: &str) {
+        let tokens = self.mark_aborted(reason);
+        for token in tokens {
+            self.scheduler.cancel(token);
+        }
+    }
+
     /// Declares the run over: queued entries are abandoned, in-flight
     /// bodies are cancelled, and the ordered commit pass drains what
     /// already settled (dsh `runController.abort` + `drainDispatches`).
     pub fn finish(&self, reason: &str) {
-        let (driver, tokens) = {
-            let mut state = self.lock();
-            state.aborted = Some(reason.to_owned());
-            let driver = state.driver.take();
-            let tokens = std::mem::take(&mut state.live_tokens);
-            drop(state);
-            self.condvar.notify_all();
-            (driver, tokens)
-        };
+        let tokens = self.mark_aborted(reason);
         for token in tokens {
             self.scheduler.cancel(token);
         }
+        let driver = self.lock().driver.take();
         if let Some(driver) = driver {
             let _ = driver.join();
         }
@@ -374,6 +377,19 @@ impl DriverLane {
             };
             let _ = task.join();
         }
+    }
+
+    /// First abort reason wins; every started-but-unsettled token leaves
+    /// the live list once, for the caller's cancel loop.
+    fn mark_aborted(&self, reason: &str) -> Vec<u64> {
+        let mut state = self.lock();
+        if state.aborted.is_none() {
+            state.aborted = Some(reason.to_owned());
+        }
+        let tokens = std::mem::take(&mut state.live_tokens);
+        drop(state);
+        self.condvar.notify_all();
+        tokens
     }
 
     /// The single ordered lane (the dsh `drive` loop).

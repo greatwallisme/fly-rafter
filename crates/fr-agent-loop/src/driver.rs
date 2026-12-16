@@ -451,6 +451,9 @@ pub trait ToolsFace: Send {
         exec: &ToolExecution,
         result: ToolExecutionResult,
     ) -> Result<ToolExecutionResult, String>;
+    /// Aborts the registry caller signal of every currently in-flight call
+    /// (the loop-side cancellation propagation; default no-op for doubles).
+    fn cancel_in_flight(&mut self) {}
 }
 
 /// One failure traveling through the driver's control flow.
@@ -675,6 +678,7 @@ struct GroupState {
     committed: usize,
     started: usize,
     aborted: bool,
+    cancelled: bool,
     concluded: bool,
 }
 
@@ -1247,6 +1251,7 @@ impl LoopDriver {
             self.set_wake_requested(false);
         }
         self.arm_latch(cause);
+        self.mailbox.clear_cancel_pending();
         // A cancel during a maintenance window arms the window's shared
         // abort flag (the dsh job signal's wire face): the remote job's
         // poll observes it and aborts its in-flight summarization. The
@@ -1530,6 +1535,7 @@ impl LoopDriver {
             *wake_requested = false;
             *step = 0;
         }
+        self.mailbox.clear_cancel_pending();
     }
 
     /// The turn's step loop (dsh `turn`'s try block).
@@ -3168,6 +3174,7 @@ impl LoopDriver {
             committed: 0,
             started: 0,
             aborted: self.abort_cause().is_some(),
+            cancelled: false,
             concluded: false,
         };
         self.group_fill(turn, step, group, mode, max_parallel, &mut state)?;
@@ -3177,6 +3184,10 @@ impl LoopDriver {
             self.apply_commands();
             if self.abort_cause().is_some() {
                 state.aborted = true;
+                // Cancel every started call's registry signal before the
+                // settle drain: tools bodies (PTC run_code, shell waits)
+                // must not keep running for their natural duration.
+                self.cancel_group_calls(&mut state);
             }
             for (call_id, settlement) in self.tools.settled().map_err(DriverError::Tool)? {
                 let Some(position) = state
@@ -3199,6 +3210,7 @@ impl LoopDriver {
             self.group_commit_ready(turn, step, group, &mut state)?;
             if self.abort_cause().is_some() {
                 state.aborted = true;
+                self.cancel_group_calls(&mut state);
             }
             self.group_fill(turn, step, group, mode, max_parallel, &mut state)?;
         }
@@ -3280,9 +3292,18 @@ impl LoopDriver {
             // Abort may arrive while pre-execute awaits.
             if self.abort_cause().is_some() {
                 state.aborted = true;
+                self.cancel_group_calls(state);
             }
         }
         Ok(())
+    }
+
+    /// Propagates the latched abort once to every in-flight tools call.
+    fn cancel_group_calls(&mut self, state: &mut GroupState) {
+        if !state.cancelled {
+            state.cancelled = true;
+            self.tools.cancel_in_flight();
+        }
     }
 
     /// Commits settled results along the contiguous model-order prefix
@@ -4194,6 +4215,13 @@ mod tests {
                 .lock()
                 .expect("tools double lock")
                 .finish(exec, result)
+        }
+
+        fn cancel_in_flight(&mut self) {
+            self.0
+                .lock()
+                .expect("tools double lock")
+                .cancel_in_flight();
         }
     }
 

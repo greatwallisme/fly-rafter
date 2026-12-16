@@ -84,11 +84,15 @@ const FRAME: Duration = Duration::from_millis(100);
 
 /// The minimum quiet time after a frame, as a multiple of the frame's own
 /// render cost. A normal frame is governed by [`FRAME`]; an expensive one
-/// (a huge markdown block) yields a duty cycle at or below 2%, so
-/// token-stream rendering cannot pin a core (the hard CPU budget: a CLI
-/// streaming a long answer must stay far below 10% of one core).
+/// (a huge markdown block) yields a duty cycle of at most 1/15, capped at
+/// 500ms so a long-session transcript never goes multi-second without a
+/// repaint — output keeps refreshing and input feels live.
+const MAX_FRAME_SPACING: Duration = Duration::from_millis(500);
+
 fn frame_spacing(draw_cost: Duration) -> Duration {
-    FRAME.max(draw_cost.saturating_mul(50))
+    FRAME
+        .max(draw_cost.saturating_mul(15))
+        .min(MAX_FRAME_SPACING)
 }
 
 /// The idle double-Ctrl+C window (PRD 18.2: three seconds).
@@ -7214,8 +7218,13 @@ mod tests {
         );
         assert_eq!(
             frame_spacing(std::time::Duration::from_millis(20)),
-            std::time::Duration::from_millis(1000),
-            "an expensive frame gets fifty times its cost as quiet time (<=2% duty)"
+            std::time::Duration::from_millis(300),
+            "an expensive frame gets fifteen times its cost as quiet time"
+        );
+        assert_eq!(
+            frame_spacing(std::time::Duration::from_millis(200)),
+            std::time::Duration::from_millis(500),
+            "the repaint gap is capped at 500ms so output keeps refreshing"
         );
     }
 

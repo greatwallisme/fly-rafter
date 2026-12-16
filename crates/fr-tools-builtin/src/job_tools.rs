@@ -775,6 +775,21 @@ pub fn execute_output(
     args: &Value,
     agent: Option<&str>,
 ) -> Result<Value, BodyError> {
+    execute_output_with_token(seams, args, agent, None)
+}
+
+/// The cancellable `job_output` body: the bounded wait slices across the
+/// fr-shell instance lock and checks the caller-abort state between slices.
+///
+/// # Errors
+///
+/// The id validation, the wait/read family, or the structured abort.
+pub fn execute_output_with_token(
+    seams: &dyn Seams,
+    args: &Value,
+    agent: Option<&str>,
+    token: Option<u64>,
+) -> Result<Value, BodyError> {
     let id = validate_job_id(args.get("job_id").unwrap_or(&Value::Null))?;
     if args.get("wait").and_then(Value::as_bool) == Some(true) {
         let timeout = args
@@ -786,9 +801,33 @@ pub fn execute_output(
         } else {
             BAKED_MAX_WAIT_TIMEOUT_MS
         };
-        seams
-            .jobs_wait(&id, bounded, agent)
-            .map_err(BodyError::plain)?;
+        if let Some(token) = token {
+            let mut remaining = bounded.max(0.0);
+            loop {
+                if seams.abort_state(token).unwrap_or(false) {
+                    return Err(BodyError::aborted());
+                }
+                let slice = remaining.min(200.0);
+                let view = seams
+                    .jobs_wait(&id, slice.max(0.0), agent)
+                    .map_err(BodyError::plain)?;
+                let running = matches!(
+                    view.get("status").and_then(Value::as_str),
+                    Some("running" | "stopping")
+                );
+                if !running {
+                    break;
+                }
+                remaining -= slice;
+                if remaining <= 0.0 {
+                    break;
+                }
+            }
+        } else {
+            seams
+                .jobs_wait(&id, bounded, agent)
+                .map_err(BodyError::plain)?;
+        }
     }
     let read = seams.jobs_read(&id, agent).map_err(BodyError::plain)?;
     let (text, job) = read_body(&read);
