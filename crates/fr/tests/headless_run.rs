@@ -879,6 +879,42 @@ data: {\"type\":\"message_stop\"}
 
 ";
 
+/// The parent's first exchange: two parallel-safe `subagent` calls in
+/// one assistant message. The subagent tool is concurrency-safe, so the
+/// loop's parallel tool group starts both child creations concurrently —
+/// the exact shape that used to close the session-projections/subagents/
+/// agent-loop realm-spawn wait cycle.
+const TWO_SUBAGENT_CALLS_BODY: &str = ": ping
+
+event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_sub_a\",\"name\":\"subagent\",\"input\":{}}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"description\\\": \\\"research a\\\", \\\"prompt\\\": \\\"count the red widgets\\\"}\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":0}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_sub_b\",\"name\":\"subagent\",\"input\":{}}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"description\\\": \\\"research b\\\", \\\"prompt\\\": \\\"count the blue widgets\\\"}\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":1}
+
+event: message_delta
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":20}}
+
+event: message_stop
+data: {\"type\":\"message_stop\"}
+
+";
+
 /// The parent's first exchange: one `list_agents` tool call with no
 /// children (the empty-state arm; the input rides the SSE `tool_use`
 /// shape verbatim).
@@ -1012,6 +1048,78 @@ fn headless_spawn_places_the_child_session_in_its_own_realm() {
     assert!(
         count_type(&parent.1, "subagent/catalog") >= 1,
         "the parent log carries the catalog row"
+    );
+}
+
+/// Parallel subagent creation must complete without the projection/
+/// subagent/agent-loop lane deadlock. Both children run in their own
+/// realms; the parent log carries both catalog rows, and the run exits
+/// zero within the outer test harness timeout.
+#[test]
+fn headless_parallel_subagent_spawns_complete() {
+    require_artifacts();
+    let _gate = common::e2e_gate(&E2E_GATE);
+    let mock = MockMessages::spawn_scripted(vec![TWO_SUBAGENT_CALLS_BODY, PARENT_FINAL_BODY]);
+    let home = TempHome::new("parallel-subagent-spawn");
+    let output = boot_command(&home, &mock.base_url())
+        .arg("delegate both research tasks")
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the parallel subagent run exits zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let sessions = home.path().join("sessions");
+    let mut logs = Vec::new();
+    walk_session_logs(&sessions, &mut logs);
+    assert_eq!(
+        logs.len(),
+        3,
+        "the parent plus two child session logs: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoded: Vec<(std::path::PathBuf, String)> = logs
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).expect("the log reads");
+            let text = if path.to_string_lossy().ends_with(".zstd") {
+                zstd::stream::decode_all(bytes.as_slice()).expect("the log decodes")
+            } else {
+                bytes
+            };
+            (path, String::from_utf8(text).expect("the log is utf-8"))
+        })
+        .collect();
+    let header_of = |text: &str| {
+        serde_json::from_str::<serde_json::Value>(text.lines().next().expect("the header line"))
+            .expect("the header decodes")
+    };
+    let children: Vec<_> = decoded
+        .iter()
+        .filter(|(_, text)| header_of(text)["origin"] == "subagent")
+        .collect();
+    assert_eq!(
+        children.len(),
+        2,
+        "both children have their own session logs"
+    );
+    for child in &children {
+        assert_eq!(
+            count_type(&child.1, "subagent/descriptor"),
+            1,
+            "each child log carries its durable descriptor"
+        );
+    }
+    let parent = decoded
+        .iter()
+        .find(|(_, text)| header_of(text)["origin"] != "subagent")
+        .expect("the parent session log");
+    assert!(
+        count_type(&parent.1, "subagent/catalog") >= 2,
+        "the parent log carries a catalog row for each child"
     );
 }
 

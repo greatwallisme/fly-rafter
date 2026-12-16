@@ -1507,7 +1507,7 @@ fn spawn_session_realm(
 ) -> Result<Vec<u8>, String> {
     let spawned = SpawnedRealm::decode(
         &outbound
-            .realm_spawn(0, path, None)
+            .realm_spawn(0, path, Some(REALM_CHILD_CONFIG))
             .map_err(|error| format!("session realm spawn failed: {error}"))?,
     )?;
     if let Err(error) = outbound.realm_require(
@@ -2359,6 +2359,37 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
+/// The schema-valid config marker a realm-spawned child activation carries.
+///
+/// The root activation registers the process-global projection folds and
+/// declares the durable event vocabulary in its `setup` (the contract's
+/// activation-time registration). A dynamically spawned session-realm child
+/// must NOT repeat those cross-plugin requires during its `setup`: its
+/// parent's lane is parked inside `realm_spawn` holding the parent `agent`
+/// activation lock, while `session-projections` may be parked in a fold
+/// callback toward a lane that waits on that lock. The marker rides the
+/// child's config through `realm_spawn` without widening the plugin config
+/// schema: `configured-agent-identities` is already a host-owned field, and
+/// an empty `agents` table makes its single sentinel entry inert.
+const REALM_CHILD_MARKER: &str = "__fr-agent-loop-realm-child__";
+
+/// The config bytes a session-realm child activation receives.
+const REALM_CHILD_CONFIG: &[u8] = br#"{"configured-agent-identities":{"__fr-agent-loop-realm-child__":{"id":"__fr-agent-loop-realm-child__","resume":false}}}"#;
+
+/// Whether one activation's config marks it as a realm-spawned child.
+fn is_realm_child_config(config: &serde_json::Value) -> bool {
+    config
+        .get("configured-agent-identities")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|identities| identities.get(REALM_CHILD_MARKER))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|entry| {
+            entry.len() == 2
+                && entry.get("id").and_then(serde_json::Value::as_str) == Some(REALM_CHILD_MARKER)
+                && entry.get("resume").and_then(serde_json::Value::as_bool) == Some(false)
+        })
+}
+
 // ABI v3 hands the outbound `HostExports` vtable here. Unlike the
 // fr-session and provider shells, this plugin consumes outbound calls, so
 // the vtable is copied by value and retained for the activation's
@@ -2370,6 +2401,7 @@ unsafe extern "C" fn setup(
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
     let mut startup_agents: Vec<crate::configured_agents::ConfiguredAgent> = Vec::new();
+    let mut realm_child = false;
     if !host.is_null() {
         let config_bytes: &[u8] = if config.is_null() {
             b"null"
@@ -2384,6 +2416,7 @@ unsafe extern "C" fn setup(
         if fr_schema::validate_plugin_config("fr-agent-loop", &config_value).is_err() {
             return std::ptr::null_mut();
         }
+        realm_child = is_realm_child_config(&config_value);
         // The configured-agents startup table (dsh agent-loop
         // index.ts:365-372: launcher identities applied, then the
         // identity constraints validated — all before any registration
@@ -2436,46 +2469,41 @@ unsafe extern "C" fn setup(
         eprintln!("fr-agent-loop: grant session-projections <- agent failed: {error:?}");
         return std::ptr::null_mut();
     }
-    for registration in crate::fold_endpoint::registrations(
-        METHOD_FOLD,
-        METHOD_FOLD_INBOX,
-        crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
-    ) {
-        let Ok(bytes) = serde_json::to_vec(&registration) else {
-            return std::ptr::null_mut();
-        };
-        if let Err(error) = outbound.require(
-            fr_wire::services::session_projections::SERVICE_NAME,
-            fr_wire::services::session_projections::METHOD_REGISTER,
-            &bytes,
+    if !realm_child {
+        for registration in crate::fold_endpoint::registrations(
+            METHOD_FOLD,
+            METHOD_FOLD_INBOX,
+            crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
         ) {
-            eprintln!("fr-agent-loop: projection register failed: {error:?}");
+            let Ok(bytes) = serde_json::to_vec(&registration) else {
+                return std::ptr::null_mut();
+            };
+            if let Err(error) = outbound.require(
+                fr_wire::services::session_projections::SERVICE_NAME,
+                fr_wire::services::session_projections::METHOD_REGISTER,
+                &bytes,
+            ) {
+                eprintln!("fr-agent-loop: projection register failed: {error:?}");
+                return std::ptr::null_mut();
+            }
+        }
+        // Declare the loop's durable extension events to the process-wide
+        // vocabulary aggregate. Parent and realm children share one global
+        // session service, so only the root activation needs this
+        // idempotent ensure; a child skips the cross-plugin require (see
+        // REALM_CHILD_CONFIG).
+        let declare = serde_json::json!({
+            "types": ["agent/inbox/spliced", fr_wire::event::event_type::MODEL_SELECTION],
+        });
+        if let Ok(bytes) = serde_json::to_vec(&declare)
+            && let Err(_error) = outbound.require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
+                &bytes,
+            )
+        {
             return std::ptr::null_mut();
         }
-    }
-    // Declare the loop's durable extension event to the process-wide
-    // vocabulary aggregate (the Q34A activation-time channel; the
-    // fr-approval setup declare is the precedent). The driver writes
-    // `agent/inbox/spliced` records, and the read path refuses unknown
-    // required events — without this declaration every resume of a real
-    // log dies at the vocabulary gate. Parent and realm-child activations
-    // share one global session service, so the re-activation rides the
-    // idempotent ensure arm: the redundant declaration never surfaces as
-    // a failed require (the 2026-11-08 real-run noise finding).
-    // `model/selection` joins the same declare (the fold's own event); the
-    // append comes from the web `selectModel` adapter, so this activation
-    // owns only the vocabulary row for the read path.
-    let declare = serde_json::json!({
-        "types": ["agent/inbox/spliced", fr_wire::event::event_type::MODEL_SELECTION],
-    });
-    if let Ok(bytes) = serde_json::to_vec(&declare)
-        && let Err(_error) = outbound.require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
-            &bytes,
-        )
-    {
-        return std::ptr::null_mut();
     }
     let state = Box::new(ShellState::new(outbound));
     if !startup_agents.is_empty() {
@@ -2950,6 +2978,36 @@ mod tests {
                 "service": "agent",
                 "method": crate::model_selection::METHOD_VIEW_MODEL_SELECTION,
             })
+        );
+    }
+
+    #[test]
+    fn realm_child_setup_skips_cross_plugin_requires() {
+        use dougong_abi::HostExports;
+        let recording = Box::leak(Box::new(SetupRecording::new()));
+        let host = HostExports {
+            host_handle: std::ptr::from_ref(recording).cast_mut().cast::<c_void>(),
+            require: recording_require,
+            emit: quiet_emit,
+            grant: recording_grant,
+            dispatch: crate::outbound::noop_dispatch,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let config = super::REALM_CHILD_CONFIG;
+        // SAFETY: same setup contract as the root setup test; the child
+        // marker is the exact config bytes the parent's realm_spawn carries.
+        let handle =
+            unsafe { super::setup(std::ptr::from_ref(&host), config.as_ptr(), config.len()) };
+        assert!(!handle.is_null(), "the realm child setup succeeds");
+        // SAFETY: the handle is the Box pointer `setup` leaked.
+        drop(unsafe { Box::from_raw(handle.cast::<super::ShellState>()) });
+        let requires = recording.requires.lock().expect("requires lock").clone();
+        assert!(
+            requires.is_empty(),
+            "a realm child setup must not park on cross-plugin requires: {requires:?}"
         );
     }
 
@@ -3544,6 +3602,18 @@ mod tests {
             .map(|(_id, handle)| handle)
             .collect();
         for handle in handles {
+            let _ = handle.join();
+        }
+        // The detached preset-mount threads hold the copied vtable too;
+        // production teardown joins them, so this helper must do the same
+        // before reclaiming the raw service box (otherwise a late mount
+        // require dereferences freed memory and aborts the test process).
+        state
+            .mount_shutdown
+            .store(true, std::sync::atomic::Ordering::Release);
+        let mounts: Vec<_> =
+            std::mem::take(&mut *state.mount_handles.lock().expect("mount handles lock"));
+        for handle in mounts {
             let _ = handle.join();
         }
         // SAFETY: every vtable user joined above; reclaimed exactly once.
