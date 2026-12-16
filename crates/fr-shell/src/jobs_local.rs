@@ -847,14 +847,32 @@ impl LocalJobRegistry {
         if ids.is_empty() {
             return Ok("absent");
         }
-        let mut result = "absent";
+        let mut requested = false;
+        let mut finished = false;
+        let mut first_error: Option<String> = None;
         for id in ids {
             let job = state.store.get_mut(&id).expect("the id was just read");
-            if Self::kill_tracked(job, reason)? == "requested" {
-                result = "requested";
+            match Self::kill_tracked(job, reason) {
+                Ok("requested") => requested = true,
+                Ok("already-finished") => finished = true,
+                Ok(_) => {}
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
             }
         }
-        Ok(result)
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        if requested {
+            Ok("requested")
+        } else if finished {
+            Ok("already-finished")
+        } else {
+            Ok("absent")
+        }
     }
 
     /// The shared kill body: cancel, mark stopping, record the reason and

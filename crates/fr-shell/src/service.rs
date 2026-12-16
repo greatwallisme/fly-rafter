@@ -927,14 +927,14 @@ impl ShellService {
             1008 => {
                 let call_id = require_str(request, "call_id", "jobs killByToolCall")?;
                 let reason = opt_str(request, "reason");
-                let result = self
-                    .registry
-                    .kill_by_tool_call(&call_id, reason.as_deref())?;
+                let killed = self.registry.kill_by_tool_call(&call_id, reason.as_deref());
                 // The Q16b-3A carrier leg: the same call id kills the
                 // bound subprocess handles (the search tools' foreground
                 // spawns); "requested" wins over the jobs word so one
-                // live target reports the kill.
+                // live target reports the kill. The sweep runs even when
+                // one job producer reports a cancel failure.
                 let swept = self.sweep_subprocesses_by_tool_call(&call_id, reason.as_deref());
+                let result = killed?;
                 let word = if swept > 0 && result == "absent" {
                     "requested"
                 } else {
@@ -1019,6 +1019,7 @@ impl ShellService {
     /// wait reply (the Q16b-3A carrier leg; the count of killed handles
     /// rides back).
     fn sweep_subprocesses_by_tool_call(&self, call_id: &str, reason: Option<&str>) -> usize {
+        let prefix = format!("{call_id}:ptc:");
         let handles: Vec<Arc<SubprocessHandle>> = {
             let table = self
                 .subprocesses
@@ -1027,7 +1028,6 @@ impl ShellService {
             table
                 .values()
                 .filter(|entry| {
-                    let prefix = format!("{call_id}:ptc:");
                     entry.tool_call.as_ref().is_some_and(|call| {
                         call.call_id == call_id || call.call_id.starts_with(&prefix)
                     })
@@ -2771,6 +2771,17 @@ mod tests {
         assert_eq!(view["status"], "killed");
         let detail = view["detail"].as_str().expect("detail");
         assert!(detail.ends_with("tool call aborted"), "got {detail}");
+        // Repeating the kill after settlement keeps the already-finished word.
+        let settled: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1008,
+                    &serde_json::to_vec(&json!({ "call_id": "c-abort" })).expect("encode"),
+                )
+                .expect("kill by call"),
+        )
+        .expect("decode");
+        assert_eq!(settled["result"], "already-finished");
         // An unknown call id is the expected lost race, not an error.
         let absent: Value = serde_json::from_slice(
             &service

@@ -542,7 +542,10 @@ fn fold_bus_pop(
                 core.cancel_pending_interactions(deferred);
             }
         }
-        Pop::Lagged => core.resync_from_log(link),
+        Pop::Lagged => {
+            core.resync_from_log(link);
+            crate::backfill::resolve_context_pressure(link, &mut core.model);
+        }
         Pop::Closed => return false,
     }
     let pending = std::mem::take(deferred);

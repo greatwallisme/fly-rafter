@@ -11,6 +11,7 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::env::ColorMode;
@@ -1512,7 +1513,7 @@ fn block_lines(
 /// its span strings (a multi-hundred-KiB streaming line must not be copied
 /// per frame). The cached line stays the owner; the borrow lives only for
 /// the widget call.
-fn borrow_line<'a>(line: &'a Line<'static>) -> Line<'a> {
+fn borrow_line<'a>(line: &'a Line<'_>) -> Line<'a> {
     let spans: Vec<Span<'a>> = line
         .spans
         .iter()
@@ -1526,13 +1527,13 @@ fn borrow_line<'a>(line: &'a Line<'static>) -> Line<'a> {
 }
 
 /// Borrows a cached line slice for one `Paragraph` render or measure.
-fn borrow_lines<'a>(lines: &'a [Line<'static>]) -> Vec<Line<'a>> {
+fn borrow_lines<'a>(lines: &'a [Line<'_>]) -> Vec<Line<'a>> {
     lines.iter().map(borrow_line).collect()
 }
 
 /// The wrapped height of one line set at `width` (the renderer's own
 /// wrap measure, so heights and rendering cannot drift).
-fn wrapped_height(lines: &[Line<'static>], width: u16) -> usize {
+fn wrapped_height(lines: &[Line<'_>], width: u16) -> usize {
     if lines.is_empty() {
         return 0;
     }
@@ -1541,10 +1542,96 @@ fn wrapped_height(lines: &[Line<'static>], width: u16) -> usize {
         .line_count(width)
 }
 
+/// Grapheme count of one logical line (style spans summed).
+fn line_grapheme_count(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .map(|span| span.content.graphemes(true).count())
+        .sum()
+}
+
+/// One logical line with its first `skip` graphemes removed, borrowing the
+/// remaining span text from the cached line.
+fn slice_line_from_grapheme<'a>(line: &'a Line<'_>, skip: usize) -> Line<'a> {
+    let mut remaining = skip;
+    let mut spans = Vec::with_capacity(line.spans.len());
+    for span in &line.spans {
+        let text: &'a str = span.content.as_ref();
+        if remaining == 0 {
+            spans.push(Span::styled(text, span.style));
+            continue;
+        }
+        let mut offset = 0_usize;
+        let mut count = 0_usize;
+        for grapheme in text.graphemes(true) {
+            if count == remaining {
+                break;
+            }
+            offset += grapheme.len();
+            count += 1;
+        }
+        if count < remaining {
+            remaining -= count;
+            continue;
+        }
+        remaining = 0;
+        if offset < text.len() {
+            spans.push(Span::styled(&text[offset..], span.style));
+        }
+    }
+    let mut sliced = Line::from(spans).style(line.style);
+    if let Some(alignment) = line.alignment {
+        sliced = sliced.alignment(alignment);
+    }
+    sliced
+}
+
+/// Cuts one logical line so its first rendered row starts at wrapped row
+/// `skip`. Returns the borrowed suffix and the residual row offset inside it
+/// (bounded by one grapheme's wrap delta, hence representable as `u16`).
+/// This is the escape hatch for a single logical line that wraps past the
+/// `u16` Paragraph scroll ceiling.
+fn slice_line_rows_from_top<'a>(line: &'a Line<'_>, width: u16, skip: usize) -> (Line<'a>, u16) {
+    if let Ok(scroll) = u16::try_from(skip) {
+        return (borrow_line(line), scroll);
+    }
+    let total = wrapped_height(std::slice::from_ref(line), width);
+    let target = total.saturating_sub(skip);
+    if target == 0 {
+        return (Line::default(), 0);
+    }
+    // First grapheme boundary whose suffix wraps into at most `target`
+    // rows: that boundary is where the original line's last `target` rows
+    // begin, before any re-wrap shift from starting mid-row.
+    let mut lo = 0_usize;
+    let mut hi = line_grapheme_count(line);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        let suffix = slice_line_from_grapheme(line, mid);
+        let height = wrapped_height(std::slice::from_ref(&suffix), width);
+        if height <= target {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let suffix = slice_line_from_grapheme(line, hi);
+    let height = wrapped_height(std::slice::from_ref(&suffix), width);
+    if height < target && hi > 0 {
+        // One grapheme removal skipped a row; keep the previous boundary
+        // and scroll the excess so the row count still matches.
+        let previous = slice_line_from_grapheme(line, hi - 1);
+        let previous_height = wrapped_height(std::slice::from_ref(&previous), width);
+        let scroll = previous_height.saturating_sub(target);
+        return (previous, u16::try_from(scroll).unwrap_or(u16::MAX));
+    }
+    (suffix, 0)
+}
+
 /// Renders one non-follow block starting at wrapped `skip` rows. Paragraph
-/// takes a `u16` scroll offset, so a block taller than 65,535 rows would
-/// otherwise stick at the u16 ceiling; locate the first visible logical line
-/// first and scroll only within that line's remaining rows.
+/// takes a `u16` scroll offset, so a block taller than 65,535 rows (or a
+/// single logical line wrapping that far) would otherwise stick at the u16
+/// ceiling; locate the first visible logical line first and slice within it.
 fn render_scrolled_rows(
     frame: &mut Frame,
     lines: &[Line<'static>],
@@ -1552,6 +1639,13 @@ fn render_scrolled_rows(
     area: Rect,
     width: u16,
 ) {
+    if let Ok(scroll) = u16::try_from(skip) {
+        let paragraph = Paragraph::new(borrow_lines(lines))
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0));
+        frame.render_widget(paragraph, area);
+        return;
+    }
     let mut start = 0;
     let mut remaining = skip;
     while start < lines.len() {
@@ -1565,9 +1659,20 @@ fn render_scrolled_rows(
     let Some(visible_lines) = lines.get(start..) else {
         return;
     };
-    let paragraph = Paragraph::new(borrow_lines(visible_lines))
+    if let Ok(scroll) = u16::try_from(remaining) {
+        let paragraph = Paragraph::new(borrow_lines(visible_lines))
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0));
+        frame.render_widget(paragraph, area);
+        return;
+    }
+    let (sliced, scroll) = slice_line_rows_from_top(&lines[start], width, remaining);
+    let mut visible = Vec::with_capacity(visible_lines.len());
+    visible.push(sliced);
+    visible.extend(borrow_lines(&visible_lines[1..]));
+    let paragraph = Paragraph::new(visible)
         .wrap(Wrap { trim: false })
-        .scroll((u16::try_from(remaining).unwrap_or(u16::MAX), 0));
+        .scroll((scroll, 0));
     frame.render_widget(paragraph, area);
 }
 
@@ -1595,6 +1700,32 @@ fn render_bottom_rows(
         let height = wrapped_height(suffix, width);
         if height >= wanted || start == 0 {
             let local_scroll = height.saturating_sub(wanted);
+            if local_scroll > usize::from(u16::MAX) {
+                // One logical line wraps past the Paragraph scroll ceiling:
+                // locate it and slice its suffix so the bottom rows render.
+                let mut index = 0;
+                let mut remaining = local_scroll;
+                while index < suffix.len() {
+                    let line_height = wrapped_height(std::slice::from_ref(&suffix[index]), width);
+                    if remaining < line_height {
+                        break;
+                    }
+                    remaining = remaining.saturating_sub(line_height);
+                    index += 1;
+                }
+                if index < suffix.len() {
+                    let (sliced, scroll) =
+                        slice_line_rows_from_top(&suffix[index], width, remaining);
+                    let mut visible = Vec::with_capacity(suffix.len() - index);
+                    visible.push(sliced);
+                    visible.extend(borrow_lines(&suffix[index + 1..]));
+                    let paragraph = Paragraph::new(visible)
+                        .wrap(Wrap { trim: false })
+                        .scroll((scroll, 0));
+                    frame.render_widget(paragraph, area);
+                    return;
+                }
+            }
             let visible = borrow_lines(suffix);
             let paragraph = Paragraph::new(visible)
                 .wrap(Wrap { trim: false })
@@ -4106,6 +4237,46 @@ mod notice_render_tests {
         );
         assert!(model.follow, "follow stays armed");
         assert_eq!(model.scroll, model.max_scroll);
+    }
+
+    /// One logical line that wraps past 65,535 rows must still land on the
+    /// correct rows in both follow (bottom) and manual-scroll rendering.
+    #[test]
+    fn single_huge_logical_line_reaches_newest_rows_past_u16_height() {
+        use std::fmt::Write as _;
+        let mut text = String::with_capacity(66_000 * 5);
+        for index in 0..66_000 {
+            write!(&mut text, "{index:05}").expect("write the row digits");
+        }
+        let lines = vec![Line::from(text)];
+        let screen = |draw: &dyn Fn(&mut ratatui::Frame<'_>, Rect)| {
+            let backend = ratatui::backend::TestBackend::new(5, 2);
+            let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    draw(frame, area);
+                })
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            buffer
+                .content
+                .chunks(usize::from(buffer.area.width))
+                .map(|row| {
+                    row.iter()
+                        .map(ratatui::buffer::Cell::symbol)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let bottom = screen(&|frame, area| {
+            render_bottom_rows(frame, &lines, area.height, area, area.width);
+        });
+        assert_eq!(bottom, vec!["65998", "65999"]);
+        let scrolled = screen(&|frame, area| {
+            render_scrolled_rows(frame, &lines, 65_998, area, area.width);
+        });
+        assert_eq!(scrolled, vec!["65998", "65999"]);
     }
 
     /// The same bottom-viewport rule applies to the reasoning prefix: a long

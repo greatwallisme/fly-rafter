@@ -600,7 +600,7 @@ impl AbortWatch {
         lane: Arc<DriverLane>,
         fused: Cancellation,
         token: u64,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
@@ -616,15 +616,24 @@ impl AbortWatch {
                     std::thread::sleep(std::time::Duration::from_millis(DISPATCH_WAIT_SLICE_MS));
                 }
             })
-            .ok();
-        Self { stop, handle }
+            .map_err(|error| format!("run_code abort watcher refused to start: {error}"))?;
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
     }
 
-    fn stop(mut self) {
+    fn stop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+impl Drop for AbortWatch {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -870,18 +879,27 @@ impl Bridge {
             agent,
             owner_allowed,
         };
-        let abort_watch = (token != 0).then(|| {
-            AbortWatch::start(
+        let abort_watch = if token != 0 {
+            match AbortWatch::start(
                 Arc::clone(&self.host),
                 Arc::clone(&lane),
                 fused.clone(),
                 token,
-            )
-        });
+            ) {
+                Ok(watch) => Some(watch),
+                Err(error) => {
+                    lane.finish("run_code settled");
+                    return Err(ExecuteReply::Error {
+                        code: None,
+                        message: error,
+                    });
+                }
+            }
+        } else {
+            None
+        };
         let outcome = self.run_program(&plan);
-        if let Some(watch) = abort_watch {
-            watch.stop();
-        }
+        drop(abort_watch);
         lane.finish("run_code settled");
         map_run_outcome(outcome.map_err(|message| ExecuteReply::Error {
             code: None,

@@ -1246,12 +1246,15 @@ impl LoopDriver {
     /// pending input is durably cleared and a latched wake forgotten;
     /// a non-idle loop's latch takes the cause (first cause wins).
     fn cancel(&mut self, cause: CancelCause, keep_inbox: bool) -> Result<(), DriverError> {
+        // The queued-cancel marker belongs to the command application, not
+        // to the durable clear's outcome: a failed inbox clear must not leave
+        // the automatic-compaction probe permanently cancelled.
+        self.mailbox.clear_cancel_pending();
         if !keep_inbox {
             self.inbox.clear().map_err(DriverError::Inbox)?;
             self.set_wake_requested(false);
         }
         self.arm_latch(cause);
-        self.mailbox.clear_cancel_pending();
         // A cancel during a maintenance window arms the window's shared
         // abort flag (the dsh job signal's wire face): the remote job's
         // poll observes it and aborts its in-flight summarization. The

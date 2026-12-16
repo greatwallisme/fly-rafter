@@ -590,6 +590,14 @@ pub fn resolve_route_profile(
                     )
                 })?;
                 assert_valid_header(provider, name, "session-id")?;
+                if is_adapter_owned_header(name) {
+                    return Err(invalid(
+                        provider,
+                        &format!(
+                            "profile key \"session-id-header\" names the adapter-owned header \"{name}\""
+                        ),
+                    ));
+                }
                 session_id_header = Some(name.to_owned());
             }
             "reasoning" => {
@@ -757,6 +765,26 @@ pub fn resolve_route_profile(
 /// Validates one profile header against the Fetch surface (dsh
 /// `assertValidHeaders`, config.ts:389-400): a valid HTTP field name and a
 /// single-line value.
+/// Whether a session-id header would collide with a header the adapter
+/// emits itself (attribution, auth, content negotiation, affinity, or the
+/// stainless telemetry family).
+fn is_adapter_owned_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("x-stainless-")
+        || matches!(
+            lower.as_str(),
+            "authorization"
+                | "cf-aig-authorization"
+                | "user-agent"
+                | "content-type"
+                | "accept"
+                | "session_id"
+                | "x-client-request-id"
+                | "x-session-affinity"
+                | "x-session-id"
+        )
+}
+
 fn assert_valid_header(provider: &str, name: &str, value: &str) -> Result<(), String> {
     let valid_name = !name.is_empty()
         && name.bytes().all(|byte| {
@@ -867,6 +895,20 @@ mod tests {
             err.contains("header \"bad header\" is not valid for Fetch"),
             "{err}"
         );
+        for reserved in [
+            "authorization",
+            "user-agent",
+            "content-type",
+            "x-session-id",
+        ] {
+            let mut profile = minimal();
+            profile["session-id-header"] = json!(reserved);
+            let err = resolve("acme", &profile).expect_err("reserved header");
+            assert!(
+                err.contains("names the adapter-owned header"),
+                "{reserved}: {err}"
+            );
+        }
     }
 
     #[test]

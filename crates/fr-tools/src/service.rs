@@ -1557,6 +1557,29 @@ impl ToolsService {
         }
     }
 
+    /// Registers one private PTC dispatch worker, joining any already
+    /// finished handles so a long-lived session does not retain one
+    /// `JoinHandle` per historical sub-dispatch.
+    fn track_dispatch_worker(&self, worker: JoinHandle<()>) {
+        let mut finished = Vec::new();
+        {
+            let mut workers = self.dispatch_workers.lock().expect("dispatch-worker lock");
+            let mut live = Vec::with_capacity(workers.len() + 1);
+            for handle in workers.drain(..) {
+                if handle.is_finished() {
+                    finished.push(handle);
+                } else {
+                    live.push(handle);
+                }
+            }
+            live.push(worker);
+            *workers = live;
+        }
+        for handle in finished {
+            let _ = handle.join();
+        }
+    }
+
     /// The hosted registry (tests drive registrations and tools).
     #[must_use]
     pub const fn registry(&self) -> &Arc<ToolRegistry> {
@@ -1668,10 +1691,7 @@ impl ToolsService {
                         )));
                     }
                 };
-                self.dispatch_workers
-                    .lock()
-                    .expect("dispatch-worker lock")
-                    .push(worker);
+                self.track_dispatch_worker(worker);
                 waits.insert(request.token, Arc::clone(&entry));
                 entry
             }

@@ -75,8 +75,10 @@ impl RemoteSessionView {
     pub fn open(link: &HostLink, session_id: &str) -> Result<Self, String> {
         // Page the live read so a long session's reply stays under the
         // 16 MiB ABI ceiling: each chunk carries a bounded slice and the
-        // view folds the combined events once. The surface arrives from the
-        // local fold, not a duplicated wire array.
+        // view folds the combined events once. The page is also narrowed
+        // when large events would exceed the ceiling, so a session with a
+        // few multi-megabyte events cannot fail the whole open. The
+        // surface arrives from the local fold, not a duplicated wire array.
         const PAGE_EVENTS: u64 = 128;
         let total_payload = serde_json::to_vec(&serde_json::json!({
             "id": session_id,
@@ -94,38 +96,57 @@ impl RemoteSessionView {
         let total = total_reply
             .get("total")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
+            .ok_or_else(|| "session read reply requires a numeric total".to_owned())?;
         let mut events = Vec::new();
         let mut from = 0_u64;
+        let mut page = PAGE_EVENTS;
         while from < total {
+            let to = from.saturating_add(page).min(total);
             let payload = serde_json::to_vec(&serde_json::json!({
                 "id": session_id,
                 "from": from,
-                "to": (from + PAGE_EVENTS).min(total),
+                "to": to,
                 "includeSurface": false,
             }))
             .map_err(|error| error.to_string())?;
-            let read = link.require(
+            let read = match link.require(
                 fr_wire::services::session_persistence::SERVICE_NAME,
                 fr_wire::services::session_persistence::METHOD_SESSION_READ,
                 &payload,
-            )?;
+            ) {
+                Ok(read) => read,
+                Err(error) if page > 1 && error.contains("reply still exceeds") => {
+                    // The slice crossed the reply ceiling: halve it and
+                    // retry the same range boundary.
+                    page = (page / 2).max(1);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let reply: serde_json::Value = serde_json::from_slice(&read)
                 .map_err(|error| format!("session read decode: {error}"))?;
             let raw_events = reply
                 .get("events")
                 .and_then(serde_json::Value::as_array)
                 .ok_or_else(|| "session read reply requires an events array".to_owned())?;
-            let page_len = u64::try_from(raw_events.len()).unwrap_or(u64::MAX);
+            if raw_events.is_empty() {
+                return Err(format!(
+                    "session read page {from}..{to} returned no events (total {total})"
+                ));
+            }
+            let page_len = u64::try_from(raw_events.len()).map_err(|error| error.to_string())?;
             for raw in raw_events {
                 let event: fr_wire::SessionEvent = serde_json::from_value(raw.clone())
                     .map_err(|error| format!("session event decode: {error}"))?;
                 events.push(event);
             }
-            if page_len == 0 {
-                break;
-            }
             from = from.saturating_add(page_len);
+        }
+        if u64::try_from(events.len()).ok() != Some(total) {
+            return Err(format!(
+                "session read collected {} events, expected {total}",
+                events.len()
+            ));
         }
         let header = link
             .require(
