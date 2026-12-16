@@ -1250,7 +1250,10 @@ fn the_activity_row_renders_the_idle_marker() {
         }),
     ));
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
-    assert!(frame.contains("● running"), "the running marker renders");
+    assert!(
+        frame.contains("running"),
+        "the running marker renders in the composer border"
+    );
     // An open compaction transaction shows the compacting marker instead of
     // the idle/running word, so a manual `/compact`'s long summarize is
     // visible above the editor.
@@ -1713,12 +1716,17 @@ fn the_slash_menu_scrolls_past_its_first_page() {
         .expect("the slash query is due");
     model.set_completion(items);
 
-    // First page: the commands, and none of the skills.
+    // First page (the default five visible rows): the first commands, and
+    // none of the skills.
     let frame = screen(&mut model, 100, 30, ColorMode::None, 0);
-    assert!(frame.contains("/permission"), "{frame}");
+    assert!(frame.contains("/export"), "{frame}");
     assert!(
         !frame.contains("/rust-guidelines"),
         "the first page has no skill row: {frame}"
+    );
+    assert!(
+        !frame.contains("/permission"),
+        "rows past the visible window wait for scrolling: {frame}"
     );
 
     // Walk the selection to the last item; the window must follow it.

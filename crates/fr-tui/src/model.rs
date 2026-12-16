@@ -215,6 +215,35 @@ impl QueueMode {
     }
 }
 
+/// The active provider retry wait (pi `RetryStatusIndicator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryStatus {
+    /// 1-based attempt number.
+    pub attempt: u64,
+    /// Maximum retries for bounded policies (`None` for unbounded).
+    pub max: Option<u64>,
+    /// Epoch ms when the retry wait expires.
+    pub retry_at_ms: i64,
+}
+
+/// Milliseconds a transient toast stays visible.
+pub const TOAST_DURATION_MS: i64 = 2_500;
+
+/// Converts a retry `delayMs` float into a bounded non-negative millisecond
+/// count (at most one day).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "delayMs is validated as finite and non-negative and clamped to a 24h ceiling"
+)]
+fn retry_delay_ms(delay_ms: f64) -> i64 {
+    if !delay_ms.is_finite() || delay_ms <= 0.0 {
+        return 0;
+    }
+    let millis = delay_ms.min(86_400_000.0).round() as u64;
+    i64::try_from(millis).unwrap_or(86_400_000)
+}
+
 /// One queued prompt (the preview line plus its full restore content).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedPrompt {
@@ -901,9 +930,15 @@ pub struct Model {
     pub running: bool,
     /// Whether a compaction transaction is open (between `compaction/start`
     /// and `compaction/end`). The manual `/compact` command can run for a
-    /// long LLM summarize, so the activity row surfaces it above the editor
-    /// instead of leaving the operator staring at an idle-looking frame.
+    /// long LLM summarize, so the composer's top border surfaces it instead
+    /// of leaving the operator staring at an idle-looking frame.
     pub compacting: bool,
+    /// The compaction reason/trigger when the start event carries one.
+    pub compaction_reason: Option<String>,
+    /// The active provider retry wait, when one is scheduled.
+    pub retry: Option<RetryStatus>,
+    /// Transient toast message and its expiry (epoch ms).
+    pub toast: Option<(String, i64)>,
     /// When the open compaction transaction started (epoch ms), for the
     /// activity row's elapsed duration.
     compact_started_ms: Option<i64>,
@@ -937,6 +972,11 @@ pub struct Model {
     /// Whether the terminal hardware cursor is placed; `false` draws the
     /// reverse-video block cursor instead (pi's `showHardwareCursor`).
     pub show_hardware_cursor: bool,
+    /// Maximum visible completion rows (3..=20, default 5).
+    pub autocomplete_max_visible: u16,
+    /// The query text of the currently displayed completion menu (used for
+    /// matched-character highlighting in the overlay).
+    pub completion_filter: String,
     /// The visible composer window's first visual row (updated by `draw`).
     pub input_scroll: u16,
     /// Whether a timeline scrollbar drag gesture is active.
@@ -957,6 +997,8 @@ pub struct Model {
     pub(crate) question_scroll: u16,
     /// User scroll offset for the approval dialog.
     pub(crate) approval_scroll: u16,
+    /// The hovered approval option index (mouse pointer).
+    pub approval_hover: Option<usize>,
     /// Visible timeline block rectangles mapped to `blocks` indices.
     pub(crate) block_hits: Vec<BlockHit>,
     /// Question rows mapped to actions for pointer clicks.
@@ -1043,6 +1085,12 @@ pub struct Model {
     pub usage_cache_read: u64,
     /// The session-cumulative cache-write token total.
     pub usage_cache_write: u64,
+    /// The session-cumulative cost estimate in USD, when the provider
+    /// supplies pricing (absent means the footer omits the `$` segment).
+    pub usage_cost: Option<f64>,
+    /// Whether automatic context compaction is enabled for this session
+    /// (the footer's `(auto)` marker).
+    pub auto_compact: bool,
     /// The prompt-side token count of the latest model call (uncached
     /// input plus the cache read and write legs).
     pub ctx_used: u64,
@@ -1125,6 +1173,9 @@ impl Model {
             stream: None,
             running: false,
             compacting: false,
+            compaction_reason: None,
+            retry: None,
+            toast: None,
             compact_started_ms: None,
             queue: Vec::new(),
             inbox_mirror: HashMap::new(),
@@ -1141,6 +1192,8 @@ impl Model {
             editor_padding_x: 0,
             output_pad: 1,
             show_hardware_cursor: false,
+            autocomplete_max_visible: 5,
+            completion_filter: String::new(),
             input_scroll: 0,
             scrollbar_drag: false,
             preferred_visual_col: None,
@@ -1151,6 +1204,7 @@ impl Model {
             frame: FrameGeometry::default(),
             question_scroll: 0,
             approval_scroll: 0,
+            approval_hover: None,
             block_hits: Vec::new(),
             question_hits: Vec::new(),
             approval_hits: Vec::new(),
@@ -1192,6 +1246,8 @@ impl Model {
             usage_out: 0,
             usage_cache_read: 0,
             usage_cache_write: 0,
+            usage_cost: None,
+            auto_compact: false,
             ctx_used: 0,
             ctx_window: 0,
             ctx_pressure: None,
@@ -1344,12 +1400,17 @@ impl Model {
         self.stream = None;
         self.running = false;
         self.compacting = false;
+        self.compaction_reason = None;
+        self.retry = None;
+        self.toast = None;
         self.compact_started_ms = None;
         self.turn = 0;
         self.usage_in = 0;
         self.usage_out = 0;
         self.usage_cache_read = 0;
         self.usage_cache_write = 0;
+        self.usage_cost = None;
+        self.auto_compact = false;
         self.ctx_used = 0;
         self.ctx_pressure = None;
         self.ctx_projected = None;
@@ -1395,11 +1456,13 @@ impl Model {
             SessionEventData::TurnStart(data) => {
                 self.turn = data.turn;
                 self.running = true;
+                self.retry = None;
                 self.turn_started_ms = Some(event.time);
                 self.turn_out = 0;
             }
             SessionEventData::TurnEnd(_) => {
                 self.running = false;
+                self.retry = None;
                 self.failure = None;
                 // A claim not followed by an admission by the time the
                 // turn ends was terminated with it (the dsh claimed-
@@ -1575,10 +1638,18 @@ impl Model {
             }
             "compaction/start" => {
                 self.compacting = true;
+                self.compaction_reason = data
+                    .get("reason")
+                    .or_else(|| data.get("trigger"))
+                    .or_else(|| data.get("source"))
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty())
+                    .map(str::to_owned);
                 self.compact_started_ms = Some(event_time_ms);
             }
             "compaction/end" => {
                 self.compacting = false;
+                self.compaction_reason = None;
                 self.compact_started_ms = None;
             }
             "plan/mode" => {
@@ -1664,14 +1735,22 @@ impl Model {
                 )));
             }
             "llm/retry" => {
-                let attempt = data.get("attempt").and_then(Value::as_u64).unwrap_or(0);
-                let max = data.get("maxRetries").and_then(Value::as_u64).unwrap_or(0);
-                self.blocks.push(Block::Notice(Notice {
-                    text: format!(
-                        "Transient stream failure — reconnecting (attempt {attempt}/{max})"
-                    ),
-                    level: Level::Warn,
-                }));
+                let attempt = data
+                    .get("retry")
+                    .or_else(|| data.get("attempt"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = data.get("maxRetries").and_then(Value::as_u64);
+                let delay_ms =
+                    retry_delay_ms(data.get("delayMs").and_then(Value::as_f64).unwrap_or(0.0));
+                self.retry = Some(RetryStatus {
+                    attempt,
+                    max,
+                    retry_at_ms: event_time_ms.saturating_add(delay_ms),
+                });
+            }
+            "llm/retry-started" => {
+                self.retry = None;
             }
             _ => {}
         }
@@ -1996,6 +2075,20 @@ impl Model {
             None
         }?;
         Some(u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX))
+    }
+
+    /// Sets a transient toast shown for [`TOAST_DURATION_MS`] from `now_ms`.
+    pub fn set_toast(&mut self, message: impl Into<String>, now_ms: i64) {
+        self.toast = Some((message.into(), now_ms.saturating_add(TOAST_DURATION_MS)));
+    }
+
+    /// Whether a toast is still visible at `now_ms`.
+    #[must_use]
+    pub fn toast_text(&self, now_ms: i64) -> Option<&str> {
+        self.toast
+            .as_ref()
+            .filter(|(_, expires)| now_ms < *expires)
+            .map(|(message, _)| message.as_str())
     }
 
     /// Records one `agent/status` flip.
@@ -3269,5 +3362,75 @@ mod tests {
             expanded: false,
         }));
         assert_eq!(model.latest_plan().expect("latest").title, "Second plan");
+    }
+    #[test]
+    fn retry_and_compaction_events_feed_the_status_border() {
+        let mut model = Model::new("s", "/work");
+        let mut retry = event(
+            10,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "llm/retry".to_owned(),
+                data: json!({
+                    "retryId": "r1",
+                    "turn": 1,
+                    "step": 1,
+                    "provider": "p",
+                    "mode": "normal",
+                    "policyKey": "k",
+                    "retry": 2,
+                    "maxRetries": 5,
+                    "delayMs": 4000.0,
+                    "failure": {}
+                })
+                .as_object()
+                .expect("retry payload")
+                .clone(),
+            }),
+        );
+        retry.time = 1_000;
+        model.apply_event(&retry);
+        let status = model.retry.expect("retry status");
+        assert_eq!(status.attempt, 2);
+        assert_eq!(status.max, Some(5));
+        assert_eq!(status.retry_at_ms, 5_000);
+        assert!(
+            model.blocks.is_empty(),
+            "the retry wait is status-only, not a transcript notice"
+        );
+        model.apply_event(&event(
+            11,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "llm/retry-started".to_owned(),
+                data: json!({"retryId": "r1", "turn": 1, "step": 1, "retry": 2})
+                    .as_object()
+                    .expect("started payload")
+                    .clone(),
+            }),
+        ));
+        assert!(model.retry.is_none(), "retry-started clears the wait");
+        model.apply_event(&event(
+            12,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "compaction/start".to_owned(),
+                data: json!({"compactionId": "c1", "turn": null, "reason": "threshold"})
+                    .as_object()
+                    .expect("compaction payload")
+                    .clone(),
+            }),
+        ));
+        assert!(model.compacting);
+        assert_eq!(model.compaction_reason.as_deref(), Some("threshold"));
+        model.apply_event(&event(
+            13,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "compaction/end".to_owned(),
+                data: json!({"compactionId": "c1", "turn": null})
+                    .as_object()
+                    .expect("compaction payload")
+                    .clone(),
+            }),
+        ));
+        assert!(!model.compacting);
+        assert!(model.compaction_reason.is_none());
     }
 }

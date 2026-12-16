@@ -72,6 +72,13 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
             MouseOutcome::None
         }
         MouseEventKind::Moved => {
+            if model.approval.is_some() {
+                model.approval_hover = model
+                    .approval_hits
+                    .iter()
+                    .find(|&&(hit_row, _)| hit_row == mouse.row)
+                    .map(|&(_, index)| index);
+            }
             if model.completion.is_some()
                 && let Some(index) = model
                     .completion_hits

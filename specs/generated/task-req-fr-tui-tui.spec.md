@@ -84,6 +84,13 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 队列生命周期对齐 pi（2026-12-17 fr-tui parity G-07）：`QueuedPrompt` 携 `id`/首行预览/完整 `full_text`/`mode(Steer|FollowUp)`/`claimed`。运行中 Enter 发 `agent.steer`，Alt+Enter 发 `agent.followup`（idle Alt+Enter 等同 Enter；换行保留 Shift/Ctrl+Enter 与 Ctrl+J）。Alt+Up 取回全部未 claimed 队列：先经 `session-projections STATE_OF` 的 `inbox` key 与 durable 投影对账（`next-step` 为 Steering、`next-turn` 为 Follow-up），按 Steering 后 Follow-up 顺序以空行 `\n\n` 连接并放在当前草稿之前；通过 `INBOX_MUTATE remove` 逐项清理，清空对应预览行、caret 置末尾、清 completion，提示 `Restored N queued message(s) to editor`（单数 message）或 `No queued messages to restore`；宿主拒绝/失败时不丢本地文本，给出 warn 并重算剩余队列；claimed 行不取回。中断（Esc/Ctrl+C running）先按上式恢复队列再发 `agent.cancel`，payload 显式 `keepInbox:false` 清掉宿主剩余 inbox，恢复文本不自动重发。pending 区逐项显示 `Steering:` / `Follow-up:`（最多 4 项 + `… +N more queued`）与 `↳ Alt+Up to edit all queued messages`。`/queue edit <n>` 与 QueueEdit 选择器改为取回完整文本到编辑器（不覆盖草案、保留多行）；带 `<text>` 的 `/queue edit n <text>` 被拒绝并提示改用取回编辑。原 Alt+Up/Alt+Down 用户提示跳转迁移到 Ctrl+Up/Ctrl+Down（含 Shift 组合）。
 
+- Footer 信息段（2026-12-17 fr-tui parity G-18）：左段新增会话标题（截断 32 列）、缓存累计 `R{cache-read} W{cache-write}`（任一非零时显示）、`$x.xxx` 费用（`Model.usage_cost` 为 Some 时）、`ctx ... (auto)`（`auto_compact` 为 true 时）；维持贪心分段换行与右对齐 route。上游 `TokenUsage` 暂无 cost 字段、compaction 自动开关未接入 TUI 时分别为省略/false，待数据源到位后可直接填充模型字段。
+- 补全菜单与索引（2026-12-17 fr-tui parity G-20）：新增 fr-tui rail 键 `autocomplete-max-visible`（整数 3..=20 默认 5）控制可见候选行与 PageUp/PageDown 页步长（clamp ≥3）；菜单渲染候选行 + 底部 `(selected/total)` 计数、fuzzy 子序列匹配字符高亮、searching/No matches 状态；命令项描述追加当前值（`/model — provider/model (effort)`、`/details — reasoning on/off`、`/preset — <id>`、`/permission — <preset>`）；file/path 候选 description 携带完整路径、菜单显示 basename + path 双列（应用值仍为完整路径）；裸 `@` 路径索引优先 `git ls-files --cached --others --exclude-standard` 尊重 `.gitignore`（失败或空结果降级 bounded 内存遍历）。
+
+- 状态并入输入上边框与瞬时 toast（2026-12-17 fr-tui parity G-19）：活动行 band 退役（高度 0），状态文本嵌入输入上边框（隐藏行提示优先）：`llm/retry` 记录 attempt/max/delayMs 并在 `llm/retry-started` 或 turn 边界清除，显示 braille spinner `Retrying (attempt/max) in Ns... (esc to cancel)`；compaction 显示 `compacting · [reason · ]elapsed`；running 显示 spinner + `running · elapsed · tool · tool_elapsed`；idle/exit 文案保留（`· idle` / `· idle · press Ctrl+C again to exit`），scrolled-up 与 reasoning-hidden 提示同边框；tight 终端（<8 行）只画纯规则线。`Model.toast` 提供 2.5 秒瞬时通道（过期在 draw 清除），Ctrl+O 全卡切换在下边框显示 `Tool output: expanded|collapsed`。
+
+- 审批卡交互细节（2026-12-17 fr-tui parity G-24 借鉴，不改变 fr/dsh fail-closed 语义）：审批卡保留三选项、y/a/n 直选、Esc reject、Ctrl+C cancelled 与队列深度；提示拆为操作行、`esc deny · ctrl+c cancel request · waiting for decision` 行与 `a = this TUI session only (not persisted, not shared with other clients)` 行；长命令区溢出时绘制滚动条并显示 `… +N more lines · offset/total` 位置；鼠标 Moved 命中审批选项行记录 hover（`›` 标记 + 下划线），点击仍合成 Enter。wire 仍只回 `allowed-once`/`rejected`/`cancelled`/`delegate`，a 仅本 TUI 会话内存前缀允许，不持久化/不跨客户端；pi 的项目信任不混入审批窗口。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -1622,13 +1629,13 @@ Scenario: 补全菜单翻页与普通路径应用
   Test: completion_pages_navigate_and_path_tokens_apply
   假设 补全菜单超过一页或输入为普通路径 token
   当 按 PageDown/PageUp 或 Tab 应用候选
-  那么 选中项按八行翻页；目录保留尾斜杠，文件追加空格
+  那么 选中项按 `autocomplete-max-visible`（默认 5，可在 3..=20 配置）翻页；目录保留尾斜杠，文件追加空格
 
 Scenario: 补全覆盖层显示加载/空结果并截断长行
   Test: completion_overlay_shows_status_and_truncates_long_rows
   假设 补全查询等待结果、返回空结果或返回超宽候选
   当 绘制补全覆盖层
-  那么 显示 searching/No matches. 状态，长候选按宽度截断带省略号且不溢出
+  那么 显示 searching/No matches. 状态与 `(selected/total)` 计数，长候选按宽度截断带省略号且不溢出
 
 Scenario: 行中反斜杠续行
   Test: backslash_enter_continues_at_the_caret_in_the_middle_of_a_line
@@ -1648,11 +1655,11 @@ Scenario: footer 右对齐模型并显示 context 总量
   当 生成页脚行
   那么 模型·provider 右对齐在末行，ctx 段显示百分比与 used/window 总量
 
-Scenario: 活动行显示运行中工具与耗时
+Scenario: 状态（输入上边框）显示运行中工具与耗时
   Test: activity_row_names_the_running_tool_and_elapsed_time
   假设 有运行中的工具卡
-  当 绘制活动行
-  那么 显示 running 以及当前工具名与耗时
+  当 绘制界面
+  那么 上边框状态显示 spinner + running 以及当前工具名与耗时
 
 Scenario: 工具卡提取参数摘要并显示展开提示
   Test: tool_cards_summarize_arguments_and_show_expand_hints
@@ -1873,9 +1880,9 @@ Scenario: 输入 padding 与假光标默认关闭硬件光标
 
 Scenario: 显示配置解析默认与钳制
   Test: display_config_resolves_padding_output_pad_and_hardware_cursor
-  假设 激活配置缺失或携带 editor-padding-x/output-pad/show-hardware-cursor
+  假设 激活配置缺失或携带 editor-padding-x/output-pad/show-hardware-cursor/autocomplete-max-visible
   当 解析显示配置
-  那么 padding 默认 0 并钳制到 3，output-pad 默认 1 并钳制到 1，show-hardware-cursor 默认 false
+  那么 padding 默认 0 并钳制到 3，output-pad 默认 1 并钳制到 1，show-hardware-cursor 默认 false，autocomplete-max-visible 默认 5 并钳制到 3..=20
 
 Scenario: schema 声明显示配置键
   Test:
@@ -1883,7 +1890,7 @@ Scenario: schema 声明显示配置键
     Filter: tui_rail_declares_display_padding_and_cursor_keys
   假设 fr-schema 的 fr-tui rail
   当 校验 schema
-  那么 声明 editor-padding-x(0..3,0)/output-pad(0..1,1)/show-hardware-cursor(false) 且越界值拒绝
+  那么 声明 editor-padding-x(0..3,0)/output-pad(0..1,1)/show-hardware-cursor(false)/autocomplete-max-visible(3..20,5) 且越界值拒绝
 
 
 Scenario: 时间线滚动条与跳底浮层可交互
@@ -1988,6 +1995,50 @@ Scenario: 队列预览逐项显示模式与恢复提示
   当 绘制 pending 区
   那么 显示 Steering:/Follow-up: 标签、多行以 | 连接、Alt+Up 恢复提示与计数/溢出摘要
 
+
+Scenario: Footer 显示缓存/费用/自动压缩/会话标题
+  Test: footer_shows_cache_cost_auto_and_session_title
+  假设 session title、cache 读写、cost、auto_compact 与 route 均有值
+  当 生成 footer 行
+  那么 左段含标题、R200 W50、$0.002 与 ctx ... (auto)，右对齐 model·provider
+
+Scenario: 补全菜单计数、路径双列与匹配高亮
+  Test: completion_menu_shows_count_path_columns_and_match_highlight
+  假设 补全菜单有 8 项命令或一个 file/path 候选
+  当 绘制菜单并按 PageDown
+  那么 显示 (1/8)/(6/8) 计数与 fuzzy 匹配字符高亮，默认 5 行可见、翻页后第 6 项可见；路径候选显示 basename + 完整路径两列
+
+Scenario: 命令补全描述携带当前值
+  Test: command_completion_descriptions_carry_live_values
+  假设 model 有 route/effort、show_reasoning、agent preset 与 permission preset
+  当 为 /model、/details、/preset、/permission 补全项追加动态描述
+  那么 描述以 ` — <当前值>` 后缀显示对应 route/reasoning 状态/preset，其他命令不变
+
+Scenario: 文件补全尊重 .gitignore 并给出路径描述列
+  Test: file_completion_honors_gitignore_and_exposes_the_path_column
+  假设 临时 Git 仓库含 .gitignore 忽略文件与可见文件
+  当 计算 file 补全项
+  那么 候选 description 等于完整路径，git 可用时 ignored 文件不进入候选
+
+
+Scenario: retry 倒计时、压缩原因与 toast 在边框渲染
+  Test: retry_compaction_and_toast_render_in_the_composer_border
+  假设 model 处于 retry/compaction 状态并设置瞬时 toast
+  当 在不同时间点绘制界面
+  那么 上边框显示 `Retrying (2/5) in 4s... (esc to cancel)` 与倒计时秒数、重试清除后显示 compaction reason，toast 在下边框显示并在过期后消失
+
+Scenario: retry 与 compaction 事件驱动状态而非时间线 notice
+  Test: retry_and_compaction_events_feed_the_status_border
+  假设 会话日志含 llm/retry、llm/retry-started 与带 reason 的 compaction/start/end
+  当 Model 折叠这些事件
+  那么 retry 状态记录 attempt/max/到期时间且不追加 transcript notice，started/compaction end 清除对应状态
+
+
+Scenario: 审批卡 hover、滚动条与会话级 a 提示
+  Test: approval_card_shows_hover_scrollbar_and_session_only_note
+  假设 审批卡命令超过可视区且鼠标移到第三个选项
+  当 绘制审批卡并发送 Mouse Moved 与点击事件
+  那么 卡片显示 session-only 说明、waiting for decision、滚动条与 more lines 位置；悬停行显示 › 标记与下划线，点击选中并合成 Enter
 
 ## Questions
 

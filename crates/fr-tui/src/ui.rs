@@ -136,6 +136,47 @@ fn place_focused_cursor(frame: &mut Frame, hardware: bool, x: u16, y: u16) {
     }
 }
 
+/// Splits a completion label into base/matched spans for the fuzzy query's
+/// matched characters (case-insensitive subsequence), keeping unmatched text
+/// in the base style.
+fn completion_label_spans(
+    text: &str,
+    filter: &str,
+    base: Style,
+    matched: Style,
+) -> Vec<Span<'static>> {
+    let query: Vec<char> = filter.chars().flat_map(char::to_lowercase).collect();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut query_index = 0_usize;
+    let mut current = String::new();
+    let mut current_matched = false;
+    for ch in text.chars() {
+        let is_match =
+            query_index < query.len() && ch.to_lowercase().next() == Some(query[query_index]);
+        if is_match {
+            query_index += 1;
+        }
+        if is_match != current_matched && !current.is_empty() {
+            spans.push(Span::styled(
+                std::mem::take(&mut current),
+                if current_matched { matched } else { base },
+            ));
+        }
+        current_matched = is_match;
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        spans.push(Span::styled(
+            current,
+            if current_matched { matched } else { base },
+        ));
+    }
+    if spans.is_empty() {
+        spans.push(Span::styled(String::new(), base));
+    }
+    spans
+}
+
 /// One input visual row's styled spans: a leading `/command` and `@mention`
 /// tokens get distinct visual weight while ordinary text stays in the accent
 /// colour.
@@ -388,6 +429,92 @@ fn queue_band_lines(
     lines
 }
 
+/// The spinner frame for the current 100ms animation tick.
+fn spinner_frame(now_ms: i64) -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let frame_count = i64::try_from(FRAMES.len()).unwrap_or(10);
+    let tick = now_ms.div_euclid(100).rem_euclid(frame_count);
+    let index = usize::try_from(tick).unwrap_or(0).min(FRAMES.len() - 1);
+    FRAMES[index]
+}
+
+/// Formats the active retry wait with its countdown and cancel hint.
+fn retry_status_text(retry: crate::model::RetryStatus, now_ms: i64, spinner: &str) -> String {
+    let remaining =
+        u64::try_from(retry.retry_at_ms.saturating_sub(now_ms).max(0)).unwrap_or(u64::MAX);
+    let seconds = remaining.saturating_add(999) / 1_000;
+    let attempt = retry.max.map_or_else(
+        || format!("Retrying ({})", retry.attempt),
+        |max| format!("Retrying ({}/{max})", retry.attempt),
+    );
+    format!("{spinner} {attempt} in {seconds}s... (esc to cancel)")
+}
+
+/// The non-retry activity text: compaction, working tool, exit hint or idle.
+fn activity_base_text(model: &Model, now_ms: i64, spinner: &str) -> String {
+    let elapsed = model.activity_elapsed_ms(now_ms).unwrap_or(0);
+    if model.compacting {
+        model.compaction_reason.as_ref().map_or_else(
+            || {
+                format!(
+                    "{spinner} compacting · {}",
+                    format_activity_duration(elapsed)
+                )
+            },
+            |reason| {
+                format!(
+                    "{spinner} compacting · {reason} · {}",
+                    format_activity_duration(elapsed)
+                )
+            },
+        )
+    } else if model.running {
+        let detail = model.blocks.iter().rev().find_map(|block| {
+            let TimelineBlock::Tool(card) = block else {
+                return None;
+            };
+            if card.finished_ms.is_some() || card.started_ms.is_none() {
+                return None;
+            }
+            let started = card.started_ms.unwrap_or(card.created_ms);
+            let tool_elapsed =
+                u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
+            Some(format!("{} · {}", card.name, format_elapsed(tool_elapsed)))
+        });
+        detail.map_or_else(
+            || format!("{spinner} running · {}", format_activity_duration(elapsed)),
+            |detail| {
+                format!(
+                    "{spinner} running · {} · {detail}",
+                    format_activity_duration(elapsed)
+                )
+            },
+        )
+    } else if model.exit_armed {
+        "· idle · press Ctrl+C again to exit".to_owned()
+    } else {
+        "· idle".to_owned()
+    }
+}
+
+/// The whole activity/status text embedded in the composer's top border:
+/// retry countdown, compaction, working tool, exit hint and idle marker,
+/// plus the scrolled-up and reasoning-hidden cues.
+fn activity_text(model: &Model, now_ms: i64) -> String {
+    let spinner = spinner_frame(now_ms);
+    let mut text = model.retry.map_or_else(
+        || activity_base_text(model, now_ms, spinner),
+        |retry| retry_status_text(retry, now_ms, spinner),
+    );
+    if !model.follow {
+        text.push_str(" · scrolled up · PageDown to follow");
+    }
+    if !model.show_reasoning {
+        text.push_str(" · reasoning hidden (/details reasoning on)");
+    }
+    text
+}
+
 /// Draws one frame and refreshes the model's per-frame measured extent.
 #[expect(
     clippy::too_many_lines,
@@ -395,6 +522,13 @@ fn queue_band_lines(
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
+    if model
+        .toast
+        .as_ref()
+        .is_some_and(|(_, expires)| now_ms >= *expires)
+    {
+        model.toast = None;
+    }
     // No full-frame Clear: ratatui resets the incoming buffer each draw and
     // diffs it against the previous frame, so a band that shrinks already
     // repaints its vacated cells blank. Clearing the whole area first wrote
@@ -406,7 +540,6 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let short = tight;
     let queue_allowed = !(tight && area.height < 8);
     let help_allowed = !(tight && area.height < 7);
-    let activity_allowed = !(tight && area.height < 6);
     let input_allowed = !(tight && area.height < 5);
     let help_height = if help_allowed && model.help {
         u16::try_from(HELP_ROWS.len()).unwrap_or(0)
@@ -442,7 +575,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         0
     };
-    let activity_height = u16::from(activity_allowed);
+    // The activity band is retired: status lives in the composer's top
+    // border, so idle no longer costs a permanent row.
+    let activity_height = 0_u16;
     let footer_lines = footer_lines(model, area.width, palette, mode, now_ms);
     let footer_height = u16::try_from(footer_lines.len()).unwrap_or(1);
     let dock_height = if short || !model.task_panel || model.todos.is_empty() {
@@ -510,7 +645,6 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let subagent_area = sections[4];
     let job_area = sections[5];
     let delegation_area = sections[6];
-    let activity_area = sections[7];
     let input_band = sections[9];
     let input_area = Rect {
         x: input_band.x.saturating_add(input_pad),
@@ -672,83 +806,6 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         render_job_panel(frame, job_area, model, palette, mode);
     }
 
-    // Activity row.
-    if activity_height > 0 {
-        let activity_elapsed = model.activity_elapsed_ms(now_ms).unwrap_or(0);
-        let (text, style) = if model.compacting {
-            // A manual or automatic compaction runs a long LLM summarize with
-            // no assistant stream of its own; the blinking dot reads as live
-            // progress on the same 500ms phase as a running tool card.
-            let dot = if (now_ms / 500).rem_euclid(2) == 0 {
-                "●"
-            } else {
-                "◉"
-            };
-            (
-                format!(
-                    "{dot} compacting · {}",
-                    format_activity_duration(activity_elapsed)
-                ),
-                fg(palette.accent, mode),
-            )
-        } else if model.running {
-            let dot = if (now_ms / 500).rem_euclid(2) == 0 {
-                "●"
-            } else {
-                "◉"
-            };
-            let detail = model.blocks.iter().rev().find_map(|block| {
-                let TimelineBlock::Tool(card) = block else {
-                    return None;
-                };
-                if card.finished_ms.is_some() || card.started_ms.is_none() {
-                    return None;
-                }
-                let started = card.started_ms.unwrap_or(card.created_ms);
-                let elapsed =
-                    u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
-                Some(format!("{} · {}", card.name, format_elapsed(elapsed)))
-            });
-            let text = detail.map_or_else(
-                || {
-                    format!(
-                        "{dot} running · {}",
-                        format_activity_duration(activity_elapsed)
-                    )
-                },
-                |detail| {
-                    format!(
-                        "{dot} running · {} · {detail}",
-                        format_activity_duration(activity_elapsed)
-                    )
-                },
-            );
-            (text, fg(palette.accent, mode))
-        } else if model.exit_armed {
-            (
-                "· idle · press Ctrl+C again to exit".to_owned(),
-                fg(palette.warn, mode),
-            )
-        } else {
-            ("· idle".to_owned(), fg(palette.dim, mode))
-        };
-        let text = if model.follow {
-            text
-        } else {
-            format!("{text} · scrolled up · PageDown to follow")
-        };
-        let text = if model.show_reasoning {
-            text
-        } else {
-            format!("{text} · reasoning hidden (/details reasoning on)")
-        };
-        let text = truncate_to_width(&text, usize::from(activity_area.width));
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(text, style))),
-            activity_area,
-        );
-    }
-
     // Input rules and editor. The window follows the caret while keeping a
     // stable scroll offset (pi editor `scrollOffset`); the borders embed the
     // hidden-row counts and use the thinking-level colour.
@@ -774,10 +831,28 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             thinking_border_color(model.reasoning_effort.as_deref(), palette),
             mode,
         );
-        let top_hint = (hidden_above > 0).then(|| format!("↑ {hidden_above} more"));
-        let bottom_hint = (hidden_below > 0).then(|| format!("↓ {hidden_below} more"));
-        let top = rule_with_hint(usize::from(area.width), top_hint.as_deref());
-        let bottom = rule_with_hint(usize::from(area.width), bottom_hint.as_deref());
+        // Tight terminals (the degrade ladder) keep the bare rule; normal
+        // frames embed the status text in the top border (pi custom-editor).
+        let status = (!tight).then(|| activity_text(model, now_ms));
+        // Hidden-row hints win the border when the composer is scrolled: they
+        // must never be truncated away by the status toast text.
+        let top_label = if hidden_above > 0 {
+            format!("↑ {hidden_above} more")
+        } else {
+            status.unwrap_or_default()
+        };
+        let toast = model.toast_text(now_ms).map(str::to_owned);
+        let bottom_label = if hidden_below > 0 {
+            format!("↓ {hidden_below} more")
+        } else {
+            toast.unwrap_or_default()
+        };
+        let width = usize::from(area.width);
+        let top = rule_with_hint(width, (!top_label.is_empty()).then_some(top_label.as_str()));
+        let bottom = rule_with_hint(
+            width,
+            (!bottom_label.is_empty()).then_some(bottom_label.as_str()),
+        );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(top, border_style))),
             sections[8],
@@ -832,10 +907,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     }
 
     // Completion menu (the `/`, `@` and ordinary path candidates) as an
-    // overlay directly above the input band: at most eight rows, cleared
-    // background, width-truncated rows, and a loading / no-match status row.
-    // A stale menu keeps rendering — replacing its rows is what the debounce
-    // is for — with a searching status so the old rows are not deceptive.
+    // overlay directly above the input band: at most `autocomplete-max-visible`
+    // candidate rows plus a `(selected/total)` counter, cleared background,
+    // width-truncated rows, and a loading / no-match status row. A stale menu
+    // keeps rendering — replacing its rows is what the debounce is for — with
+    // a searching status so the old rows are not deceptive.
     let completion_visible = model.completion.is_some()
         || ((model.completion_loading || model.completion_empty)
             && model.completion_query.is_some());
@@ -843,31 +919,60 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     if completion_visible && !short && input_area.width > 0 {
         let width = usize::from(input_area.width);
         let searching = model.completion_loading || model.completion_stale;
+        let max_visible = usize::from(model.autocomplete_max_visible.clamp(3, 20)).max(1);
         let mut lines: Vec<Line> = Vec::new();
         let mut hit_indices: Vec<usize> = Vec::new();
         if let Some(menu) = &model.completion {
-            let extra = usize::from(searching);
-            let max_rows = 8usize.saturating_sub(extra).max(1);
-            let height = menu.items.len().min(max_rows);
+            let height = menu.items.len().min(max_visible);
             let (first, end) = menu.viewport(height);
             for (offset, item) in menu.items[first..end].iter().enumerate() {
                 let index = first + offset;
                 hit_indices.push(index);
-                let marker = if index == menu.selected { "> " } else { "  " };
-                let style = if index == menu.selected {
+                let selected = index == menu.selected;
+                let marker = if selected { "> " } else { "  " };
+                let marker_style = if selected {
                     fg(palette.accent, mode).add_modifier(Modifier::BOLD)
                 } else {
                     fg(palette.dim, mode)
                 };
-                let label = format!("{marker}{}", item.label);
-                let label_shown = truncate_to_width(&label, width);
-                let label_width = display_width(&label_shown);
-                let truncated = display_width(&label) > width;
+                let base_style = if selected {
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+                } else {
+                    fg(palette.dim, mode)
+                };
+                let match_style =
+                    fg(palette.ok, mode).add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                // File/path rows carry their path as both label and description;
+                // display them as basename + full path (pi's two columns) while
+                // the applied value stays the full path.
+                let (display_label, display_desc) =
+                    if !item.description.is_empty() && item.description == item.label {
+                        let trimmed = item.label.trim_end_matches('/');
+                        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                        let label = if item.label.ends_with('/') {
+                            format!("{base}/")
+                        } else {
+                            base.to_owned()
+                        };
+                        (label, item.label.clone())
+                    } else {
+                        (item.label.clone(), item.description.clone())
+                    };
+                let label_budget = width.saturating_sub(2);
+                let label_shown = truncate_to_width(&display_label, label_budget);
+                let label_width = display_width(&label_shown).saturating_add(2);
+                let truncated = display_width(&display_label) > label_budget;
                 let desc_room = width.saturating_sub(label_width.saturating_add(2));
-                let mut spans = vec![Span::styled(label_shown, style)];
-                if !truncated && !item.description.is_empty() && desc_room > 0 {
+                let mut spans = vec![Span::styled(marker.to_owned(), marker_style)];
+                spans.extend(completion_label_spans(
+                    &label_shown,
+                    &model.completion_filter,
+                    base_style,
+                    base_style.patch(match_style),
+                ));
+                if !truncated && !display_desc.is_empty() && desc_room > 0 {
                     spans.push(Span::styled(
-                        format!("  {}", truncate_to_width(&item.description, desc_room)),
+                        format!("  {}", truncate_to_width(&display_desc, desc_room)),
                         fg(palette.dim, mode),
                     ));
                 }
@@ -879,6 +984,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
                     fg(palette.dim, mode),
                 )));
             }
+            let selected = menu.selected.min(menu.items.len().saturating_sub(1)) + 1;
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&format!("  ({selected}/{})", menu.items.len()), width),
+                fg(palette.dim, mode),
+            )));
         } else if model.completion_loading {
             lines.push(Line::from(Span::styled(
                 truncate_to_width("  searching…", width),
@@ -976,7 +1086,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         model.frame.question_scroll = rendered.scroll;
         model.question_hits = rendered.hits;
     } else if let Some(approval) = &model.approval {
-        let rendered = draw_approval(frame, area, approval, palette, mode, model.approval_scroll);
+        let rendered = draw_approval(
+            frame,
+            area,
+            approval,
+            palette,
+            mode,
+            model.approval_scroll,
+            model.approval_hover,
+        );
         model.frame.approval_scroll = rendered.scroll;
         model.approval_hits = rendered.hits;
     }
@@ -3273,6 +3391,10 @@ fn pack_footer_segments(
     rows
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the footer builds left stats, right route packing and autocompact markers in one pass"
+)]
 fn footer_lines(
     model: &Model,
     width: u16,
@@ -3286,6 +3408,9 @@ fn footer_lines(
         |branch| format!("{} ({branch})", project_label(&model.cwd)),
     );
     let mut left: Vec<(String, Style)> = vec![(project, footer_style)];
+    if let Some(title) = &model.title {
+        left.push((truncate_to_width(title.trim(), 32), footer_style));
+    }
     left.push((format!("mode {}", model.preset), footer_style));
     if let Some(agent_preset) = &model.agent_preset {
         left.push((format!("agent {agent_preset}"), footer_style));
@@ -3304,6 +3429,19 @@ fn footer_lines(
         ),
         footer_style,
     ));
+    if model.usage_cache_read > 0 || model.usage_cache_write > 0 {
+        left.push((
+            format!(
+                "R{} W{}",
+                format_token_count(model.usage_cache_read),
+                format_token_count(model.usage_cache_write)
+            ),
+            footer_style,
+        ));
+    }
+    if let Some(cost) = model.usage_cost {
+        left.push((format!("${cost:.3}"), footer_style));
+    }
     if let Some(rate) = model.tok_per_sec(now_ms) {
         left.push((format_rate_segment(rate), footer_style));
     }
@@ -3319,9 +3457,10 @@ fn footer_lines(
         };
         left.push((
             format!(
-                "ctx {percent:.0}% {}/{}",
+                "ctx {percent:.0}% {}/{}{}",
                 format_token_count(model.context_used_tokens().unwrap_or(0)),
-                format_token_count(model.ctx_window)
+                format_token_count(model.ctx_window),
+                if model.auto_compact { " (auto)" } else { "" }
             ),
             style,
         ));
@@ -4055,6 +4194,7 @@ fn draw_approval(
     palette: &Palette,
     mode: ColorMode,
     scroll_up: u16,
+    hover: Option<usize>,
 ) -> ApprovalDraw {
     // The card prefers a readable floor, but a floor larger than the frame
     // must be clipped: a 2-row terminal (a pane mid-resize) used to build a
@@ -4108,13 +4248,22 @@ fn draw_approval(
     let mut bottom: Vec<(Line<'static>, Option<usize>)> = Vec::new();
     for (index, option) in options.iter().enumerate() {
         let selected = index == dialog.selected;
-        let marker = if selected { "> " } else { "  " };
+        let hovered = index == hover.unwrap_or(usize::MAX);
+        let marker = if selected {
+            "> "
+        } else if hovered {
+            "› "
+        } else {
+            "  "
+        };
         let style = if selected {
             let mut style = fg(palette.accent, mode).add_modifier(Modifier::BOLD);
             if mode != ColorMode::None {
                 style = style.bg(palette.user_bg);
             }
             style
+        } else if hovered {
+            fg(palette.ok, mode).add_modifier(Modifier::UNDERLINED)
         } else {
             fg(palette.dim, mode)
         };
@@ -4126,7 +4275,19 @@ fn draw_approval(
     let mut hint_lines: Vec<Line<'static>> = Vec::new();
     let _ = push_wrapped_line(
         &mut hint_lines,
-        "enter confirm · up/down select · y/a/n decide · esc deny · ctrl+c cancel request",
+        "enter confirm · up/down select · y/a/n decide",
+        fg(palette.dim, mode),
+        inner_width,
+    );
+    let _ = push_wrapped_line(
+        &mut hint_lines,
+        "esc deny · ctrl+c cancel request · waiting for decision",
+        fg(palette.dim, mode),
+        inner_width,
+    );
+    let _ = push_wrapped_line(
+        &mut hint_lines,
+        "a = this TUI session only (not persisted, not shared with other clients)",
         fg(palette.dim, mode),
         inner_width,
     );
@@ -4144,6 +4305,7 @@ fn draw_approval(
     }
     // Reserve the fixed top and bottom rows first: the options and hint
     // must never be pushed out by command overflow (OV-04).
+    let top_rows = top.len();
     let reserved = top.len().saturating_add(bottom.len());
     let capacity = inner_height.saturating_sub(reserved);
     let overflow = command_rows.len() > capacity;
@@ -4157,9 +4319,12 @@ fn draw_approval(
             .len()
             .saturating_sub(offset.saturating_add(view_height));
         let label = if offset > 0 {
-            format!("… +{offset} more lines")
+            format!("… +{offset} more lines · {offset}/{}", command_rows.len())
         } else {
-            format!("… +{hidden_below} more lines below")
+            format!(
+                "… +{hidden_below} more lines below · 0/{}",
+                command_rows.len()
+            )
         };
         lines.push(Line::from(Span::styled(label, fg(palette.dim, mode))));
     }
@@ -4179,6 +4344,18 @@ fn draw_approval(
     }
     lines.truncate(inner_height);
     frame.render_widget(Paragraph::new(lines), inner);
+    if command_rows.len() > view_height && view_height > 0 && inner.width > 1 {
+        let body_y = inner
+            .y
+            .saturating_add(u16::try_from(top_rows + usize::from(labelled)).unwrap_or(u16::MAX));
+        let body = Rect {
+            x: inner.x,
+            y: body_y,
+            width: inner.width,
+            height: u16::try_from(view_height).unwrap_or(u16::MAX),
+        };
+        render_scrollbar(frame, body, offset, command_rows.len(), palette, mode);
+    }
     ApprovalDraw {
         scroll: u16::try_from(offset).unwrap_or(u16::MAX),
         hits,
@@ -6353,6 +6530,70 @@ mod input_and_overlay_render_tests {
         }
     }
     #[test]
+    fn completion_menu_shows_count_path_columns_and_match_highlight() {
+        let mut model = Model::new("s", "/work");
+        model.input = "/".to_owned();
+        model.caret = 1;
+        model.refresh_completion(0);
+        let _ = model.poll_completion(120).expect("query due");
+        let items = (0..8)
+            .map(|index| crate::complete::CompletionItem {
+                label: format!("/cmd{index}"),
+                description: format!("command {index}"),
+            })
+            .collect();
+        model.set_completion(items);
+        model.completion_filter = "cmd".to_owned();
+        let frame = frame_text(&draw_terminal(&mut model, 60, 30));
+        assert!(
+            frame.contains("(1/8)"),
+            "the menu shows (selected/total): {frame}"
+        );
+        assert!(
+            frame.contains("/cmd4"),
+            "five default rows are visible: {frame}"
+        );
+        assert!(
+            !frame.contains("/cmd5"),
+            "the sixth row waits for paging: {frame}"
+        );
+        let page_down = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::PageDown,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let _ = crate::keys::handle_key(&mut model, page_down, 0);
+        let frame = frame_text(&draw_terminal(&mut model, 60, 30));
+        assert!(frame.contains("(6/8)"), "{frame}");
+        assert!(frame.contains("/cmd5"), "{frame}");
+
+        let palette = Palette::default();
+        let base = fg(palette.dim, ColorMode::Sixteen);
+        let matched =
+            fg(palette.ok, ColorMode::Sixteen).add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+        let spans = completion_label_spans("compact", "cmp", base, matched);
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.content == "c" && span.style.fg == Some(palette.ok)),
+            "matched characters are highlighted: {spans:?}"
+        );
+
+        model.close_completion();
+        model.set_completion(vec![crate::complete::CompletionItem {
+            label: "src/main.rs".to_owned(),
+            description: "src/main.rs".to_owned(),
+        }]);
+        model.completion_filter = "main".to_owned();
+        let frame = frame_text(&draw_terminal(&mut model, 60, 30));
+        assert!(frame.contains("main.rs"), "{frame}");
+        assert!(
+            frame.contains("main.rs  src/main.rs"),
+            "file rows show basename + path columns: {frame}"
+        );
+        assert!(frame.contains("(1/1)"), "{frame}");
+    }
+
+    #[test]
     fn empty_input_shows_a_placeholder_and_highlights_tokens() {
         let mut model = Model::new("s", "/work");
         let frame = frame_text(&draw_terminal(&mut model, 60, 20));
@@ -6426,6 +6667,32 @@ mod input_and_overlay_render_tests {
             .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
             .collect::<String>();
         assert!(joined.contains("↑1.5M ↓2.3M"), "{joined}");
+    }
+
+    #[test]
+    fn footer_shows_cache_cost_auto_and_session_title() {
+        let mut model = Model::new("s", "/work");
+        model.title = Some("Fix login flow".to_owned());
+        model.usage_in = 1_000;
+        model.usage_out = 321;
+        model.usage_cache_read = 200;
+        model.usage_cache_write = 50;
+        model.usage_cost = Some(0.002);
+        model.ctx_used = 42_000;
+        model.ctx_window = 100_000;
+        model.auto_compact = true;
+        model.model = Some("mock-1".to_owned());
+        model.provider = Some("mock".to_owned());
+        let lines = footer_lines(&model, 160, &Palette::default(), ColorMode::None, 0);
+        let joined = lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(joined.contains("Fix login flow"), "{joined}");
+        assert!(joined.contains("R200 W50"), "{joined}");
+        assert!(joined.contains("$0.002"), "{joined}");
+        assert!(joined.contains("ctx 42% 42.0k/100.0k (auto)"), "{joined}");
+        assert!(joined.contains("mock-1·mock"), "{joined}");
     }
 
     #[test]
@@ -7122,6 +7389,119 @@ mod input_and_overlay_render_tests {
         assert!(frame.contains("▣ [image: photo.png 640x480]"), "{frame}");
     }
     #[test]
+    fn retry_compaction_and_toast_render_in_the_composer_border() {
+        let mut model = Model::new("s", "/work");
+        model.retry = Some(crate::model::RetryStatus {
+            attempt: 2,
+            max: Some(5),
+            retry_at_ms: 6_000,
+        });
+        let draw_at = |model: &mut Model, now_ms: i64| -> String {
+            let backend = TestBackend::new(80, 20);
+            let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+            terminal
+                .draw(|frame| {
+                    draw(frame, model, &Palette::default(), ColorMode::None, now_ms);
+                })
+                .expect("draw");
+            frame_text(&terminal)
+        };
+        let frame = draw_at(&mut model, 2_000);
+        assert!(
+            frame.contains("Retrying (2/5) in 4s... (esc to cancel)"),
+            "{frame}"
+        );
+        let frame = draw_at(&mut model, 6_000);
+        assert!(frame.contains("Retrying (2/5) in 0s"), "{frame}");
+        model.retry = None;
+        model.compacting = true;
+        model.compaction_reason = Some("threshold".to_owned());
+        let frame = draw_at(&mut model, 2_000);
+        assert!(frame.contains("compacting · threshold"), "{frame}");
+        model.compacting = false;
+        model.compaction_reason = None;
+        model.set_toast("Tool output: expanded", 1_000);
+        let frame = draw_at(&mut model, 1_000);
+        assert!(frame.contains("Tool output: expanded"), "{frame}");
+        let frame = draw_at(&mut model, 4_000);
+        assert!(
+            !frame.contains("Tool output: expanded"),
+            "an expired toast is cleared: {frame}"
+        );
+        assert!(model.toast.is_none());
+    }
+
+    #[test]
+    fn approval_card_shows_hover_scrollbar_and_session_only_note() {
+        let mut model = Model::new("s", "/work");
+        let command = (1..=30)
+            .map(|index| format!("command line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.approval = Some(ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command,
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        let terminal = draw_terminal(&mut model, 80, 20);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("waiting for decision"), "{frame}");
+        assert!(frame.contains("a = this TUI session only"), "{frame}");
+        assert!(frame.contains("more lines"), "{frame}");
+        assert!(
+            frame.contains('█'),
+            "overflowing command output draws a scrollbar thumb: {frame}"
+        );
+        let option_row = model
+            .approval_hits
+            .iter()
+            .find(|&&(_, index)| index == 2)
+            .map(|&(row, _)| row)
+            .expect("the third option row is mapped");
+        let moved = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 4,
+            row: option_row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, moved);
+        assert_eq!(model.approval_hover, Some(2));
+        let terminal = draw_terminal(&mut model, 80, 20);
+        let buffer = terminal.backend().buffer();
+        let row_text: String = (0..80)
+            .map(|x| buffer[(x, option_row)].symbol().to_owned())
+            .collect();
+        assert!(
+            row_text.contains("› No, don't run it (n)"),
+            "the hovered option gets a distinct marker: {row_text}"
+        );
+        let n_column = row_text
+            .find("No, don't run it")
+            .and_then(|index| u16::try_from(index).ok())
+            .expect("option text column");
+        assert!(
+            buffer[(n_column, option_row)]
+                .modifier
+                .contains(Modifier::UNDERLINED),
+            "the hovered option is underlined"
+        );
+        let click = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 4,
+            row: option_row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let outcome = crate::mouse::handle_mouse_outcome(&mut model, click);
+        assert!(
+            matches!(outcome, crate::mouse::MouseOutcome::Key(key) if key.code == crossterm::event::KeyCode::Enter)
+        );
+        assert_eq!(model.approval.as_ref().expect("dialog").selected, 2);
+    }
+
+    #[test]
     fn ctrl_up_down_jump_between_user_prompts() {
         let mut model = Model::new("s", "/work");
         for index in 0..30 {
@@ -7251,8 +7631,13 @@ mod input_and_overlay_render_tests {
                 _ => {}
             }
         }
-        // And one more Ctrl+O expands every card again.
-        let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
+        // And one more Ctrl+O expands every card again with a transient toast.
+        let _ = crate::keys::handle_key(&mut model, ctrl_o, 1_000);
+        assert_eq!(
+            model.toast_text(1_000),
+            Some("Tool output: expanded"),
+            "the toggle leaves a transient bottom toast"
+        );
         let frame = frame_text(&draw_terminal(&mut model, 80, 24));
         assert!(frame.contains("OLD-TOOL-RESULT"), "{frame}");
         assert!(frame.contains("NEW-TOOL-RESULT"), "{frame}");

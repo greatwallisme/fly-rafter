@@ -569,6 +569,7 @@ Plugins: 44.
 | `editor-padding-x` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Horizontal padding inside the TUI composer, in cells per side. |
 | `output-pad` | integer 或 null 或 表达式（!!js） | 否 | 1 | — | Horizontal transcript padding in cells per side (pi outputPad). |
 | `show-hardware-cursor` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Place the terminal hardware cursor; false draws a reverse-video block cursor. |
+| `autocomplete-max-visible` | integer 或 null 或 表达式（!!js） | 否 | 5 | — | Maximum visible TUI completion rows (3..=20). |
 | `keybindings` | object 或 null 或 表达式（!!js） | 否 | — | — | Action name to key chord overrides, e.g. {"search":"ctrl+shift+f"}. |
 
 ## `fr-web`

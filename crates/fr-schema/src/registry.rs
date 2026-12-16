@@ -1283,6 +1283,13 @@ fn tui_row() -> Schema {
             false,
             "Place the terminal hardware cursor; false draws a reverse-video block cursor.",
         ),
+        integer_property(
+            "autocomplete-max-visible",
+            3,
+            Some(20),
+            5,
+            "Maximum visible TUI completion rows (3..=20).",
+        ),
         Property {
             name: "keybindings".to_owned(),
             required: false,
@@ -2934,6 +2941,7 @@ mod tests {
                 "editor-padding-x",
                 "output-pad",
                 "show-hardware-cursor",
+                "autocomplete-max-visible",
                 "keybindings"
             ]
         );
@@ -3050,6 +3058,21 @@ mod tests {
         assert_eq!(
             validate(schema, &serde_json::json!({"show-hardware-cursor": "yes"})).len(),
             1
+        );
+        let Schema::Integer {
+            min, max, default, ..
+        } = property("autocomplete-max-visible")
+        else {
+            panic!("autocomplete-max-visible is an integer");
+        };
+        assert_eq!((*min, *max, *default), (Some(3), Some(20), Some(5)));
+        assert_eq!(
+            validate(schema, &serde_json::json!({"autocomplete-max-visible": 2})).len(),
+            1
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"autocomplete-max-visible": 20})).len(),
+            0
         );
     }
 

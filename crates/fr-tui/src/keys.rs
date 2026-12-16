@@ -273,16 +273,18 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
                 return KeyAction::None;
             }
             KeyCode::PageUp => {
+                let page = usize::from(model.autocomplete_max_visible.max(3));
                 if let Some(menu) = model.completion.as_mut() {
-                    for _ in 0..8 {
+                    for _ in 0..page {
                         menu.move_up();
                     }
                 }
                 return KeyAction::None;
             }
             KeyCode::PageDown => {
+                let page = usize::from(model.autocomplete_max_visible.max(3));
                 if let Some(menu) = model.completion.as_mut() {
-                    for _ in 0..8 {
+                    for _ in 0..page {
                         menu.move_down();
                     }
                 }
@@ -399,7 +401,16 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let _ = model.toggle_tool_cards();
+            if let Some(expanded) = model.toggle_tool_cards() {
+                model.set_toast(
+                    if expanded {
+                        "Tool output: expanded"
+                    } else {
+                        "Tool output: collapsed"
+                    },
+                    now_ms,
+                );
+            }
             KeyAction::None
         }
         KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -2018,6 +2029,7 @@ fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         model.allow_session.push(dialog.command.clone());
     }
     model.approval = None;
+    model.approval_hover = None;
     KeyAction::AnswerApproval(choice)
 }
 
@@ -3354,11 +3366,19 @@ mod tests {
         handle_key(&mut model, key(KeyCode::PageDown), 0);
         assert_eq!(
             model.completion.as_ref().expect("menu").selected,
-            8,
-            "PageDown moves one eight-row page"
+            5,
+            "PageDown moves one configured page (default 5 rows)"
         );
         handle_key(&mut model, key(KeyCode::PageUp), 0);
         assert_eq!(model.completion.as_ref().expect("menu").selected, 0);
+        model.autocomplete_max_visible = 4;
+        handle_key(&mut model, key(KeyCode::PageDown), 0);
+        assert_eq!(
+            model.completion.as_ref().expect("menu").selected,
+            4,
+            "PageDown follows the configured visible-row count"
+        );
+        model.autocomplete_max_visible = 5;
 
         let mut path = Model::new("s", "/work");
         path.input = "./".to_owned();

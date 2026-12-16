@@ -318,6 +318,7 @@ pub struct ShellState {
     editor_padding_x: Mutex<u16>,
     output_pad: Mutex<u16>,
     show_hardware_cursor: Mutex<bool>,
+    autocomplete_max_visible: Mutex<u16>,
     keybindings: Mutex<crate::keymap::Bindings>,
     bus: Arc<BoundedQueue<BusEvent>>,
     ask_tx: Sender<Ask>,
@@ -349,6 +350,7 @@ impl ShellState {
             editor_padding_x: Mutex::new(0),
             output_pad: Mutex::new(1),
             show_hardware_cursor: Mutex::new(false),
+            autocomplete_max_visible: Mutex::new(5),
             keybindings: Mutex::new(crate::keymap::Bindings::new()),
             bus: Arc::new(BoundedQueue::new(BUS_CAPACITY)),
             ask_tx,
@@ -413,6 +415,7 @@ impl ShellState {
         let editor_padding_x = self.editor_padding_x.lock().map_or(0, |slot| *slot);
         let output_pad = self.output_pad.lock().map_or(1, |slot| *slot);
         let show_hardware_cursor = self.show_hardware_cursor.lock().is_ok_and(|slot| *slot);
+        let autocomplete_max_visible = self.autocomplete_max_visible.lock().map_or(5, |slot| *slot);
         let keybindings = self
             .keybindings
             .lock()
@@ -433,6 +436,7 @@ impl ShellState {
                     editor_padding_x,
                     output_pad,
                     show_hardware_cursor,
+                    autocomplete_max_visible,
                     keybindings,
                 );
             });
@@ -957,6 +961,9 @@ unsafe extern "C" fn setup(
             if let Ok(mut slot) = state.show_hardware_cursor.lock() {
                 *slot = resolve_show_hardware_cursor(section);
             }
+            if let Ok(mut slot) = state.autocomplete_max_visible.lock() {
+                *slot = resolve_autocomplete_max_visible(section);
+            }
             if let Ok(mut slot) = state.keybindings.lock() {
                 *slot = crate::keymap::parse_config(section);
             }
@@ -1237,6 +1244,7 @@ fn run_ui(
     editor_padding_x: u16,
     output_pad: u16,
     show_hardware_cursor: bool,
+    autocomplete_max_visible: u16,
     keybindings: crate::keymap::Bindings,
 ) {
     let argv: Vec<String> = facts
@@ -1436,6 +1444,7 @@ fn run_ui(
         editor_padding_x,
         output_pad,
         show_hardware_cursor,
+        autocomplete_max_visible,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -4811,6 +4820,7 @@ impl UiCore {
                     return None;
                 }
                 self.model.approval_scroll = 0;
+                self.model.approval_hover = None;
                 self.model.approval = Some(ApprovalDialog {
                     tool,
                     kind,
@@ -4918,6 +4928,7 @@ impl UiCore {
             let _ = reply.send(json!({ "delegate": true }));
         }
         self.model.approval = None;
+        self.model.approval_hover = None;
         self.model.question = None;
         deferred.clear();
     }
@@ -4980,6 +4991,7 @@ impl UiCore {
         if reply.items.is_empty() && reply.query.kind == CompletionKind::File {
             self.model.defer_completion(reply.query, now_ms);
         } else {
+            self.model.completion_filter.clone_from(&reply.query.query);
             self.model.set_completion(reply.items);
         }
     }
@@ -5010,15 +5022,48 @@ impl UiCore {
     }
 }
 
+/// Dynamic values shown after command completion descriptions (the pi
+/// `<current value> — ...` hint).
+#[derive(Debug, Clone, Default)]
+struct CompletionHints {
+    route: Option<String>,
+    show_reasoning: Option<bool>,
+    agent_preset: Option<String>,
+    permission: Option<String>,
+}
+
+/// Captures the current route/display values for command completions.
+fn completion_hints(model: &Model) -> CompletionHints {
+    let route = model
+        .provider
+        .as_ref()
+        .zip(model.model.as_ref())
+        .map(|(provider, model_id)| {
+            model.reasoning_effort.as_ref().map_or_else(
+                || format!("{provider}/{model_id}"),
+                |effort| format!("{provider}/{model_id} ({effort})"),
+            )
+        });
+    CompletionHints {
+        route,
+        show_reasoning: Some(model.show_reasoning),
+        agent_preset: model.agent_preset.clone(),
+        permission: Some(model.preset.clone()),
+    }
+}
+
 /// Computes the candidate universe for one due completion query.
 fn completion_items(
     link: &HostLink,
     session: &str,
     cwd: &str,
     query: &CompletionQuery,
+    hints: &CompletionHints,
 ) -> (Vec<CompletionItem>, Option<String>) {
     match query.kind {
-        CompletionKind::Command => command_completion_items(link, session, &query.query),
+        CompletionKind::Command => {
+            command_completion_items_with_hints(link, session, &query.query, hints)
+        }
         CompletionKind::File => (file_completion_items(Path::new(cwd), &query.query), None),
         CompletionKind::Path => (path_completion_items(Path::new(cwd), &query.query), None),
     }
@@ -5092,15 +5137,56 @@ fn resolve_show_hardware_cursor(config: Option<&Value>) -> bool {
         .unwrap_or(false)
 }
 
+/// The completion menu's visible-row ceiling (`autocomplete-max-visible`,
+/// 3..=20, default 5).
+fn resolve_autocomplete_max_visible(config: Option<&Value>) -> u16 {
+    config
+        .and_then(|value| value.get("autocomplete-max-visible"))
+        .and_then(Value::as_u64)
+        .map_or(5, |value| u16::try_from(value.clamp(3, 20)).unwrap_or(5))
+}
+
 /// The commands service descriptors ranked for one `/` query, plus the
 /// diagnostic of a skills-catalog refusal (the commands service itself stays
 /// silent exactly as before — a composition without it is a supported shape,
 /// while a `skills` selector that exists on the export table but refuses is a
 /// wiring signal worth one line).
+#[cfg(test)]
 fn command_completion_items(
     link: &HostLink,
     session: &str,
     query: &str,
+) -> (Vec<CompletionItem>, Option<String>) {
+    command_completion_items_with_hints(link, session, query, &CompletionHints::default())
+}
+
+/// Appends the live current value to known command descriptions.
+fn decorate_command_descriptions(items: &mut [CompletionItem], hints: &CompletionHints) {
+    for item in items {
+        let suffix = match item.label.as_str() {
+            "/model" => hints.route.clone(),
+            "/details" => hints
+                .show_reasoning
+                .map(|on| format!("reasoning {}", if on { "on" } else { "off" })),
+            "/preset" => hints.agent_preset.clone(),
+            "/permission" => hints.permission.clone(),
+            _ => None,
+        };
+        if let Some(suffix) = suffix {
+            if item.description.is_empty() {
+                item.description = format!("— {suffix}");
+            } else {
+                item.description = format!("{} — {suffix}", item.description);
+            }
+        }
+    }
+}
+
+fn command_completion_items_with_hints(
+    link: &HostLink,
+    session: &str,
+    query: &str,
+    hints: &CompletionHints,
 ) -> (Vec<CompletionItem>, Option<String>) {
     let Ok(bytes) = serde_json::to_vec(&json!({ "agent": session })) else {
         return (Vec::new(), None);
@@ -5145,10 +5231,11 @@ fn command_completion_items(
     let (skill_rows, diagnostic) = skill_completion_rows(link, session, query);
     scored.extend(skill_rows);
     scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    let items = scored
+    let mut items: Vec<CompletionItem> = scored
         .into_iter()
         .map(|(_, label, description)| CompletionItem { label, description })
         .collect();
+    decorate_command_descriptions(&mut items, hints);
     (items, diagnostic)
 }
 
@@ -5276,7 +5363,7 @@ fn file_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
         };
         list_directory_candidates(root, directory, fragment)
     } else {
-        let paths = collect_project_paths(root);
+        let paths = project_paths_respecting_ignore(root);
         rank_files(
             &paths
                 .iter()
@@ -5289,10 +5376,54 @@ fn file_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
     items
         .into_iter()
         .map(|path| CompletionItem {
-            label: path,
-            description: String::new(),
+            label: path.clone(),
+            description: path,
         })
         .collect()
+}
+
+/// Project paths for bare `@` queries: `git ls-files` honors `.gitignore`
+/// (cached + untracked non-ignored entries, directories synthesized from
+/// their files), falling back to the in-process bounded traversal when git
+/// is unavailable or the directory is not a repository.
+fn project_paths_respecting_ignore(root: &Path) -> Vec<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .output();
+    if let Ok(output) = output
+        && output.status.success()
+    {
+        let mut paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for raw in output.stdout.split(|&byte| byte == 0) {
+            let Ok(path) = std::str::from_utf8(raw) else {
+                continue;
+            };
+            if path.is_empty() {
+                continue;
+            }
+            paths.insert(path.to_owned());
+            let mut current = path;
+            while let Some((parent, _)) = current.rsplit_once('/') {
+                paths.insert(format!("{parent}/"));
+                current = parent;
+            }
+            if paths.len() >= MAX_FILE_CANDIDATES * 4 {
+                break;
+            }
+        }
+        if !paths.is_empty() {
+            return paths.into_iter().collect();
+        }
+    }
+    collect_project_paths(root)
 }
 
 /// Ordinary path-token completion (`./`, `../`, `~/`, relative or absolute):
@@ -5359,7 +5490,7 @@ fn path_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
         .into_iter()
         .map(|(.., path)| CompletionItem {
             label: path.clone(),
-            description: String::new(),
+            description: path.clone(),
         })
         .collect()
 }
@@ -5543,6 +5674,7 @@ async fn ui_loop(
     editor_padding_x: u16,
     output_pad: u16,
     show_hardware_cursor: bool,
+    autocomplete_max_visible: u16,
 ) -> Result<(u32, String), String> {
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
@@ -5553,6 +5685,7 @@ async fn ui_loop(
     core.model.editor_padding_x = editor_padding_x;
     core.model.output_pad = output_pad;
     core.model.show_hardware_cursor = show_hardware_cursor;
+    core.model.autocomplete_max_visible = autocomplete_max_visible;
     core.model.reasoning_effort = effort.clone();
     // The fresh-session preset resolved before the loop: the boot footer
     // names it rather than waiting for the first session event. An adopted
@@ -6716,12 +6849,13 @@ async fn ui_loop(
                     let session = session_id.clone();
                     let query_cwd = cwd.clone();
                     let in_flight = Arc::clone(&completion_in_flight);
+                    let hints = completion_hints(&core.model);
                     tokio::task::spawn_blocking(move || {
                         let _clear = CompletionGuard(move || {
                             in_flight.store(false, Ordering::SeqCst);
                         });
                         let (items, diagnostic) =
-                            completion_items(&link, &session, &query_cwd, &query);
+                            completion_items(&link, &session, &query_cwd, &query, &hints);
                         if tx
                             .try_send(CompletionReply {
                                 query,
@@ -7588,21 +7722,22 @@ mod tests {
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
         LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, attach_terminal,
         base64_encode, clear_session, close_terminal, coalesce_bus, collect_project_paths,
-        command_completion_items, create_session_with_preset, create_terminal, cycle_preset,
-        decode_event, effort_picker, export_session, file_completion_items, fold_bus_pop,
-        fork_picker, fork_session, frame_spacing, interrupt_subagent, interrupt_turn,
-        local_command_row, model_picker, open_files_picker, open_session_preview,
-        open_subagent_preview, parse_args, path_completion_items, permission_catalog,
-        poll_terminal, preset_roster, queue_notice, queue_picker, read_default_model,
-        read_file_preview, rename_session, rename_terminal, resolve_alternate_screen,
-        resolve_default_agent_preset, resolve_editor_padding_x, resolve_exit_transcript,
-        resolve_output_pad, resolve_show_hardware_cursor, resolve_show_reasoning, resolve_theme,
-        restore_queue, restore_queue_item, resume_picker, run_changes, run_config,
-        run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
-        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
-        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
-        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
-        status_notice, store_credential, submit_prompt, switch_session, teardown, terminal_picker,
+        command_completion_items, completion_hints, create_session_with_preset, create_terminal,
+        cycle_preset, decode_event, decorate_command_descriptions, effort_picker, export_session,
+        file_completion_items, fold_bus_pop, fork_picker, fork_session, frame_spacing,
+        interrupt_subagent, interrupt_turn, local_command_row, model_picker, open_files_picker,
+        open_session_preview, open_subagent_preview, parse_args, path_completion_items,
+        permission_catalog, poll_terminal, preset_roster, queue_notice, queue_picker,
+        read_default_model, read_file_preview, rename_session, rename_terminal,
+        resolve_alternate_screen, resolve_autocomplete_max_visible, resolve_default_agent_preset,
+        resolve_editor_padding_x, resolve_exit_transcript, resolve_output_pad,
+        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_theme, restore_queue,
+        restore_queue_item, resume_picker, run_changes, run_config, run_files_command,
+        run_jobs_command, run_key, schedule_notice, schedule_picker, select_agent_preset,
+        select_model, send_subagent_message, send_terminal_deposit, serve_interaction,
+        session_references, set_session_archive, set_session_pin, setup, show_changes_diff,
+        show_changes_summary, show_config_namespace, show_mcp, show_plugins, status_notice,
+        store_credential, submit_prompt, switch_session, teardown, terminal_picker,
         user_content_blocks,
     };
     use crate::bus::Pop;
@@ -9625,6 +9760,91 @@ mod tests {
     }
 
     #[test]
+    fn command_completion_descriptions_carry_live_values() {
+        let mut model = Model::new("s", "/work");
+        model.provider = Some("deepseek-official".to_owned());
+        model.model = Some("deepseek-pro".to_owned());
+        model.reasoning_effort = Some("max".to_owned());
+        model.show_reasoning = false;
+        model.agent_preset = Some("minimal".to_owned());
+        model.preset = "read-only".to_owned();
+        let hints = completion_hints(&model);
+        let mut items = vec![
+            crate::complete::CompletionItem {
+                label: "/model".to_owned(),
+                description: "Pick or switch the model route".to_owned(),
+            },
+            crate::complete::CompletionItem {
+                label: "/details".to_owned(),
+                description: "Select tool-card visibility and reasoning display".to_owned(),
+            },
+            crate::complete::CompletionItem {
+                label: "/preset".to_owned(),
+                description: "Pick the Agent preset for this session".to_owned(),
+            },
+            crate::complete::CompletionItem {
+                label: "/permission".to_owned(),
+                description: String::new(),
+            },
+            crate::complete::CompletionItem {
+                label: "/compact".to_owned(),
+                description: "Compact history".to_owned(),
+            },
+        ];
+        decorate_command_descriptions(&mut items, &hints);
+        assert_eq!(
+            items[0].description,
+            "Pick or switch the model route — deepseek-official/deepseek-pro (max)"
+        );
+        assert_eq!(
+            items[1].description,
+            "Select tool-card visibility and reasoning display — reasoning off"
+        );
+        assert_eq!(
+            items[2].description,
+            "Pick the Agent preset for this session — minimal"
+        );
+        assert_eq!(items[3].description, "— read-only");
+        assert_eq!(
+            items[4].description, "Compact history",
+            "unrelated commands keep their description"
+        );
+    }
+
+    #[test]
+    fn file_completion_honors_gitignore_and_exposes_the_path_column() {
+        let root = std::env::temp_dir().join(format!("fr-tui-ignore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("temp root");
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").expect("gitignore");
+        std::fs::write(root.join("keep.txt"), "k").expect("keep");
+        std::fs::write(root.join("ignored.txt"), "i").expect("ignored");
+        let git_ok = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&root)
+            .status()
+            .is_ok_and(|status| status.success());
+        let items = file_completion_items(&root, "keep");
+        let item = items
+            .iter()
+            .find(|item| item.label == "keep.txt")
+            .expect("visible file is offered");
+        assert_eq!(
+            item.description, item.label,
+            "path rows carry the full path as the description column"
+        );
+        if git_ok {
+            let ignored = file_completion_items(&root, "ignored");
+            assert!(
+                ignored.iter().all(|item| item.label != "ignored.txt"),
+                "a gitignored file is excluded: {:?}",
+                ignored.iter().map(|item| &item.label).collect::<Vec<_>>()
+            );
+        }
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
     fn details_ranks_in_the_slash_completion() {
         let row = local_command_row(
             "details",
@@ -10229,6 +10449,19 @@ mod tests {
         assert!(resolve_show_hardware_cursor(Some(&json!({
             "show-hardware-cursor": true
         }))));
+        assert_eq!(resolve_autocomplete_max_visible(None), 5);
+        assert_eq!(
+            resolve_autocomplete_max_visible(Some(&json!({"autocomplete-max-visible": 9}))),
+            9
+        );
+        assert_eq!(
+            resolve_autocomplete_max_visible(Some(&json!({"autocomplete-max-visible": 1}))),
+            3
+        );
+        assert_eq!(
+            resolve_autocomplete_max_visible(Some(&json!({"autocomplete-max-visible": 99}))),
+            20
+        );
     }
 
     #[test]
