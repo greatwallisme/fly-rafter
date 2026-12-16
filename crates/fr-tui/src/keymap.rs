@@ -25,6 +25,12 @@ pub const ACTIONS: &[&str] = &[
     "task-panel",
     "subagent-panel",
     "toggle-card",
+    "scroll-half-page-up",
+    "scroll-half-page-down",
+    "scroll-line-up",
+    "scroll-line-down",
+    "scroll-top",
+    "scroll-bottom",
 ];
 
 /// Action name → parsed key event.

@@ -146,6 +146,30 @@ fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Optio
             toggle_latest_tool(model);
             Some(KeyAction::None)
         }
+        "scroll-half-page-up" => {
+            scroll_half_page(model, -1);
+            Some(KeyAction::None)
+        }
+        "scroll-half-page-down" => {
+            scroll_half_page(model, 1);
+            Some(KeyAction::None)
+        }
+        "scroll-line-up" => {
+            model.scroll_by(-1);
+            Some(KeyAction::None)
+        }
+        "scroll-line-down" => {
+            model.scroll_by(1);
+            Some(KeyAction::None)
+        }
+        "scroll-top" => {
+            model.scroll_to_top();
+            Some(KeyAction::None)
+        }
+        "scroll-bottom" => {
+            model.scroll_to_bottom();
+            Some(KeyAction::None)
+        }
         _ => None,
     }
 }
@@ -355,11 +379,11 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         KeyCode::BackTab if model.running => KeyAction::None,
         KeyCode::BackTab => KeyAction::CyclePreset,
         KeyCode::PageUp => {
-            model.scroll_by(-5);
+            scroll_page(model, -1);
             KeyAction::None
         }
         KeyCode::PageDown => {
-            model.scroll_by(5);
+            scroll_page(model, 1);
             KeyAction::None
         }
         KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -514,7 +538,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            move_caret(model, 0);
+            model.scroll_to_top();
             KeyAction::None
         }
         KeyCode::Home => {
@@ -522,8 +546,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             KeyAction::None
         }
         KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let end = model.input.len();
-            move_caret(model, end);
+            model.scroll_to_bottom();
             KeyAction::None
         }
         KeyCode::End => {
@@ -556,6 +579,29 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         }
         _ => KeyAction::None,
     }
+}
+
+/// The overlap kept between two pages of transcript scrolling (pi
+/// `PAGE_SCROLL_OVERLAP`, so a page flip never loses context lines).
+const PAGE_SCROLL_OVERLAP: usize = 4;
+
+/// Scrolls the transcript by one viewport page (with overlap).
+fn scroll_page(model: &mut Model, direction: i8) {
+    let viewport = usize::from(model.frame.timeline.height);
+    let step = viewport.saturating_sub(PAGE_SCROLL_OVERLAP).max(1);
+    scroll_by_step(model, step, direction);
+}
+
+/// Scrolls the transcript by half a viewport page.
+fn scroll_half_page(model: &mut Model, direction: i8) {
+    let step = (usize::from(model.frame.timeline.height) / 2).max(1);
+    scroll_by_step(model, step, direction);
+}
+
+/// Applies a signed scroll step to the model.
+fn scroll_by_step(model: &mut Model, step: usize, direction: i8) {
+    let delta = i32::try_from(step).unwrap_or(i32::MAX);
+    model.scroll_by(if direction < 0 { -delta } else { delta });
 }
 
 /// Normalizes pasted text (line endings, tabs, control bytes).
@@ -2824,14 +2870,8 @@ mod tests {
         assert_eq!(model.caret, 9);
         handle_key(&mut model, ctrl('e'), 0);
         assert_eq!(model.caret, 10);
-        let mut ctrl_home = key(KeyCode::Home);
-        ctrl_home.modifiers = KeyModifiers::CONTROL;
-        handle_key(&mut model, ctrl_home, 0);
-        assert_eq!(model.caret, 0);
-        let mut ctrl_end = key(KeyCode::End);
-        ctrl_end.modifiers = KeyModifiers::CONTROL;
-        handle_key(&mut model, ctrl_end, 0);
-        assert_eq!(model.caret, 10);
+        // Ctrl+Home/Ctrl+End belong to the transcript viewport (pi
+        // `tui.altScreen.top/bottom`); caret buffer edges stay Ctrl+A/E.
     }
 
     #[test]
@@ -3459,6 +3499,69 @@ mod tests {
         assert!(!model.question.as_ref().expect("q").editing_other);
         assert!(model.question.is_some());
         assert_eq!(model.question.as_ref().expect("q").other[0], "oXYe bet!a");
+    }
+
+    #[test]
+    fn viewport_paging_ctrl_home_end_and_optional_scroll_bindings() {
+        let mut model = Model::new("s", "/w");
+        model.max_scroll = 100;
+        model.scroll = 100;
+        model.follow = true;
+        model.frame.timeline = crate::model::CellRect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 13,
+        };
+        handle_key(&mut model, key(KeyCode::PageUp), 0);
+        assert_eq!(
+            model.scroll, 91,
+            "one page is viewport height minus 4 overlap"
+        );
+        assert!(!model.follow);
+        handle_key(&mut model, key(KeyCode::PageDown), 0);
+        assert_eq!(model.scroll, 100);
+        assert!(model.follow);
+        handle_key(&mut model, key(KeyCode::PageUp), 0);
+        let ctrl_home = KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_home, 0), KeyAction::None);
+        assert_eq!(model.scroll, 0);
+        assert!(!model.follow, "Ctrl+Home pauses auto-follow");
+        let ctrl_end = KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_end, 0), KeyAction::None);
+        assert_eq!(model.scroll, 100);
+        assert!(model.follow);
+
+        // The optional half-page/line/top/bottom actions are bindable.
+        let bind = [
+            ("scroll-half-page-up", KeyCode::Char('1')),
+            ("scroll-half-page-down", KeyCode::Char('2')),
+            ("scroll-line-up", KeyCode::Char('3')),
+            ("scroll-line-down", KeyCode::Char('4')),
+            ("scroll-top", KeyCode::Char('5')),
+            ("scroll-bottom", KeyCode::Char('6')),
+        ];
+        for (action, code) in bind {
+            model
+                .keybindings
+                .insert(action.to_owned(), KeyEvent::new(code, KeyModifiers::ALT));
+        }
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+        model.scroll = 50;
+        model.follow = false;
+        handle_key(&mut model, alt(KeyCode::Char('1')), 0);
+        assert_eq!(model.scroll, 44, "half a 13-row page is 6 rows");
+        handle_key(&mut model, alt(KeyCode::Char('2')), 0);
+        assert_eq!(model.scroll, 50);
+        handle_key(&mut model, alt(KeyCode::Char('3')), 0);
+        assert_eq!(model.scroll, 49);
+        handle_key(&mut model, alt(KeyCode::Char('4')), 0);
+        assert_eq!(model.scroll, 50);
+        handle_key(&mut model, alt(KeyCode::Char('5')), 0);
+        assert_eq!(model.scroll, 0);
+        handle_key(&mut model, alt(KeyCode::Char('6')), 0);
+        assert_eq!(model.scroll, 100);
+        assert!(model.follow);
     }
 
     #[test]

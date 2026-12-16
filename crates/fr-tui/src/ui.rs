@@ -466,6 +466,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         full: cell(area),
         input: cell(input_area),
         timeline: cell(content_area),
+        timeline_content: CellRect::default(),
+        timeline_scrollbar: CellRect::default(),
+        jump_latest: CellRect::default(),
         picker: cell(picker_rect),
         picker_inner: cell(bordered_inner(picker_rect)),
         question: cell(area),
@@ -543,6 +546,41 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         height: content_area.height,
     };
     render_timeline(frame, model, timeline_area, palette, mode, now_ms);
+    model.frame.timeline_content = cell(timeline_area);
+    if timeline_area.width > 0 && timeline_area.height > 0 {
+        model.frame.timeline_scrollbar = cell(Rect {
+            x: timeline_area
+                .x
+                .saturating_add(timeline_area.width.saturating_sub(1)),
+            y: timeline_area.y,
+            width: 1,
+            height: timeline_area.height,
+        });
+    }
+    // The bottom-centre clickable "jump to latest" pill while scrolled up.
+    if model.max_scroll > 0 && !model.follow && content_area.width > 2 && content_area.height > 0 {
+        let label = "↓ Jump to latest message · Ctrl+End";
+        let available = usize::from(content_area.width.saturating_sub(2));
+        let shown = truncate_to_width(label, available);
+        let width = u16::try_from(display_width(&shown)).unwrap_or(u16::MAX);
+        if width > 0 {
+            let x = content_area.x + content_area.width.saturating_sub(width) / 2;
+            let rect = Rect {
+                x,
+                y: content_area.y + content_area.height.saturating_sub(1),
+                width,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    shown,
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+                ))),
+                rect,
+            );
+            model.frame.jump_latest = cell(rect);
+        }
+    }
 
     // Docked task panel.
     if dock_height > 0 {
@@ -1569,6 +1607,7 @@ fn render_timeline(
         remaining = remaining.saturating_sub(draw);
         skip = 0;
     }
+    render_scrollbar(frame, area, model.scroll, total, palette, mode);
 }
 
 /// The styled lines of one settled block.
@@ -5248,6 +5287,96 @@ mod input_and_overlay_render_tests {
             frame.contains("No, don't run it"),
             "options stay pinned: {frame}"
         );
+    }
+
+    #[test]
+    fn timeline_scrollbar_and_jump_pill_are_interactive() {
+        let mut model = Model::new("s", "/work");
+        for index in 0..80 {
+            model
+                .blocks
+                .push(crate::model::Block::User(format!("row {index}")));
+        }
+        let _ = draw_terminal(&mut model, 40, 20);
+        assert!(model.max_scroll > 0);
+        let scrollbar = model.frame.timeline_scrollbar;
+        assert_eq!(scrollbar.width, 1);
+        assert_eq!(scrollbar.height, model.frame.timeline.height);
+        handle_key(
+            &mut model,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::PageUp,
+                crossterm::event::KeyModifiers::NONE,
+            ),
+            0,
+        );
+        let terminal = draw_terminal(&mut model, 40, 20);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("↓ Jump to latest message · Ctrl+End"),
+            "the jump pill is visible while scrolled up: {frame}"
+        );
+        let symbols: String = (scrollbar.y..scrollbar.y + scrollbar.height)
+            .map(|y| {
+                terminal.backend().buffer()[(scrollbar.x, y)]
+                    .symbol()
+                    .to_owned()
+            })
+            .collect();
+        assert!(
+            symbols.contains('█') || symbols.contains('│'),
+            "the timeline column carries scrollbar glyphs: {symbols:?}"
+        );
+        let pill = model.frame.jump_latest;
+        assert!(pill.width > 0);
+        let click = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: pill.x + pill.width / 2,
+            row: pill.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, click);
+        assert!(
+            model.follow,
+            "clicking the pill jumps to the latest message"
+        );
+        assert_eq!(model.scroll, model.max_scroll);
+
+        model.scroll_to_top();
+        let _ = draw_terminal(&mut model, 40, 20);
+        let scrollbar = model.frame.timeline_scrollbar;
+        let track_click = |row| crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: scrollbar.x,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            track_click(scrollbar.y + scrollbar.height - 1),
+        );
+        assert!(model.follow);
+        assert_eq!(model.scroll, model.max_scroll);
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, track_click(scrollbar.y));
+        assert_eq!(model.scroll, 0);
+        assert!(!model.follow);
+        assert!(model.scrollbar_drag);
+        let drag = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+            column: scrollbar.x,
+            row: scrollbar.y + scrollbar.height / 2,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, drag);
+        assert!(model.scroll > 0 && model.scroll < model.max_scroll);
+        let up = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: scrollbar.x,
+            row: scrollbar.y + scrollbar.height / 2,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, up);
+        assert!(!model.scrollbar_drag);
     }
 
     #[test]

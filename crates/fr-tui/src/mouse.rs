@@ -58,6 +58,19 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
         MouseEventKind::Down(MouseButton::Left) => {
             click_at(model, mouse.column, mouse.row).map_or(MouseOutcome::None, MouseOutcome::Key)
         }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if model.scrollbar_drag && model.max_scroll > 0 {
+                let rect = model.frame.timeline_scrollbar;
+                if rect.height > 0 {
+                    scrollbar_to_row(model, mouse.row.saturating_sub(rect.y), rect.height);
+                }
+            }
+            MouseOutcome::None
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            model.scrollbar_drag = false;
+            MouseOutcome::None
+        }
         MouseEventKind::Moved => {
             if model.completion.is_some()
                 && let Some(index) = model
@@ -295,10 +308,30 @@ fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
         menu.selected = index;
         return Some(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     }
+    if model.max_scroll > 0 && frame.jump_latest.contains(column, row) {
+        model.scroll_to_bottom();
+        return None;
+    }
+    if model.max_scroll > 0 && frame.timeline_scrollbar.contains(column, row) {
+        model.scrollbar_drag = true;
+        scrollbar_to_row(
+            model,
+            row.saturating_sub(frame.timeline_scrollbar.y),
+            frame.timeline_scrollbar.height,
+        );
+        return None;
+    }
     if frame.input.contains(column, row) {
         click_input(model, column, row, frame);
     }
     None
+}
+
+/// Maps a scrollbar row inside the timeline track onto the scroll range.
+fn scrollbar_to_row(model: &mut Model, row: u16, height: u16) {
+    let span = height.saturating_sub(1);
+    let offset = row.min(span);
+    model.scroll_to_fraction(usize::from(offset), usize::from(span));
 }
 
 fn click_input(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {

@@ -821,15 +821,18 @@ fn history_flips_only_on_the_first_and_last_lines() {
 }
 
 #[test]
-fn pageup_pagedown_and_wheel_scroll_by_five_and_one() {
+fn pageup_pagedown_and_wheel_scroll_by_viewport_and_one() {
     let mut model = Model::new("s1", "/work");
     for index in 0..60 {
         model.blocks.push(Block::User(format!("row {index}")));
     }
     let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
     let bottom = model.max_scroll;
+    let page = usize::from(model.timeline_viewport_height())
+        .saturating_sub(4)
+        .max(1);
     handle_key(&mut model, key(KeyCode::PageUp), 0);
-    assert_eq!(model.scroll, bottom.saturating_sub(5));
+    assert_eq!(model.scroll, bottom.saturating_sub(page));
     handle_key(&mut model, key(KeyCode::PageDown), 0);
     assert_eq!(model.scroll, bottom);
     model.scroll_by(-1);
@@ -1068,17 +1071,22 @@ fn wheel_scrolls_one_row() {
 }
 
 #[test]
-fn pageup_pagedown_page_by_five() {
+fn pageup_pagedown_page_by_viewport() {
     let mut model = Model::new("s1", "/work");
     for index in 0..60 {
         model.blocks.push(Block::User(format!("row {index}")));
     }
     let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
     let bottom = model.max_scroll;
+    let viewport = usize::from(model.timeline_viewport_height());
+    let page = viewport.saturating_sub(4).max(1);
+    assert!(viewport > 5, "the fixture must exercise viewport paging");
     handle_key(&mut model, key(KeyCode::PageUp), 0);
-    assert_eq!(model.scroll, bottom.saturating_sub(5));
+    assert_eq!(model.scroll, bottom.saturating_sub(page));
+    assert!(!model.follow);
     handle_key(&mut model, key(KeyCode::PageDown), 0);
     assert_eq!(model.scroll, bottom);
+    assert!(model.follow);
 }
 
 #[test]

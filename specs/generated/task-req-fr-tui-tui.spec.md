@@ -14,7 +14,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 技术栈 MUST：ratatui 0.29（unstable-rendered-line-info）+ crossterm 0.28 + pulldown-cmark 0.10 + unicode-width 0.2；fr-tui 为纯投影层：`Model::apply(event)` fold 进状态，`draw()` 只读渲染。
 - 事件循环 MUST：spawn_blocking 轮询线程 → tokio mpsc → 主循环 `tokio::select!`（按键 rx / 事件 rx / 审批信号 / 问题信号 / 补全 debounce 120ms / 100ms 重绘 ticker / shutdown watch）；通信全走 channel。
 - 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 footer 的项目段只渲染当前项目的文件夹名（叶子目录名，`/` 根保留自身标签），完整 cwd 不进 footer——`@` mention 解析仍用 model.cwd 全路径（2026-11-29 用户请求）。
-- 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 翻页 ±5 行 / 鼠标滚轮滚动；Shift+Tab 循环 permission mode；Ctrl+O/T/R 展开工具卡/任务面板/子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
+- 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 按 viewport 高度减 4 行重叠翻页 / 鼠标滚轮滚动 / Ctrl+Home 顶 / Ctrl+End 底；Shift+Tab 循环 permission mode；Ctrl+O/T/R 展开工具卡/任务面板/子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
 - 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；代码块按语言做基础语法高亮（关键词/字符串/注释/数字，2026-12-14 fr 扩展见决策 101）；链接文本后显示 `(url)`（OSC 8 超链接受 ratatui 缓冲限制未输出转义）；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
@@ -67,6 +67,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - Question Other 完整编辑器与外部编辑器模式一致性（2026-12-17 fr-tui parity G-02/G-04）：question Other 以字节 caret 编辑（Left/Right/Home/End/Delete/Backspace、Ctrl/Alt 词移动与词删、Ctrl+U/K/A/E、Ctrl+Z 撤销与 Ctrl+Shift+Z 重做、粘贴在 caret 处插入），绘制光标与 `input_layout` 同一折行结果；`$VISUAL/$EDITOR` 退出时按当前 `alternate-screen` 配置对称恢复模式，主屏模式绝不切换 alternate screen。
 
 - 输入区视觉与显示配置（2026-12-17 fr-tui parity G-03）：输入可见行上限随终端高度动态取 `max(5, floor(rows*0.3))`（折行计数、光标与滚动共用 `input_layout`），窗口保持滚动偏移并在上下边框嵌入 `↑ N more` / `↓ N more` 隐藏行提示；边框颜色按 reasoning effort 分级（off/none=dim，low=读蓝，medium=accent 青，high=编辑洋红，xhigh/max=warn）。新增 fr-tui rail 键 `editor-padding-x`（整数 0..=3 默认 0，输入内容左右缩进并减少布局宽度）、`output-pad`（整数 0..=1 默认 1，时间线内容左右留白）、`show-hardware-cursor`（布尔默认 false：默认绘制反显块假光标，true 时定位硬件光标）；三键经 entryConfig 读取并进入 config-catalog。
+
+- 时间线滚动与导航（2026-12-17 fr-tui parity G-05）：PageUp/PageDown 以渲染 viewport 高度减 4 行重叠（pi `PAGE_SCROLL_OVERLAP`）翻页，fallback 最小 1 行；Ctrl+Home/Ctrl+End 滚动到顶/底（全屏模式下覆盖编辑器 buffer 首尾，对齐 pi `tui.altScreen.top/bottom`）；溢出时时间线右缘绘制 1 列滚动条（`│` 轨道、`█` thumb），点击轨道跳转、按住拖动跟随、左键松开结束；离开底部时时间线底部居中绘制可点击 `↓ Jump to latest message · Ctrl+End` 浮层，点击回底并恢复 auto-follow；keybindings 新增可配置动作 `scroll-half-page-up`/`scroll-half-page-down`/`scroll-line-up`/`scroll-line-down`/`scroll-top`/`scroll-bottom`（无默认 chord）。
 
 ## Boundaries
 
@@ -171,9 +173,9 @@ Scenario: 上下方向翻 prompt 历史带 draft 保护
   那么 草稿内容恢复不丢失
 
 Scenario: PageUp PageDown 与滚轮滚动
-  Test: pageup_pagedown_page_by_five
+  Test: pageup_pagedown_page_by_viewport
   当 按 PageUp/PageDown 或滚动滚轮时
-  那么 时间线翻页或滚动，翻页步长 5 行
+  那么 时间线按 viewport 高度减 4 行重叠翻页，滚轮滚动 1 行，Ctrl+Home/End 跳顶/底
 
 Scenario: y a n 单键直判
   Test: approval_y_a_n_are_single_key_decisions
@@ -378,13 +380,13 @@ Scenario: 键位 Esc
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 PageUp
-  Test: pageup_pagedown_page_by_five
+  Test: pageup_pagedown_page_by_viewport
   假设 TUI 运行中
   当 按下 PageUp
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 PageDown
-  Test: pageup_pagedown_page_by_five
+  Test: pageup_pagedown_page_by_viewport
   假设 TUI 运行中
   当 按下 PageDown
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
@@ -1868,6 +1870,19 @@ Scenario: schema 声明显示配置键
   假设 fr-schema 的 fr-tui rail
   当 校验 schema
   那么 声明 editor-padding-x(0..3,0)/output-pad(0..1,1)/show-hardware-cursor(false) 且越界值拒绝
+
+
+Scenario: 时间线滚动条与跳底浮层可交互
+  Test: timeline_scrollbar_and_jump_pill_are_interactive
+  假设 长 transcript 溢出且用户向上翻页
+  当 绘制时间线并点击跳底浮层、点击滚动条轨道、拖动滚动条
+  那么 滚动条在右缘绘制轨道/thumb，跳底浮层显示且点击恢复 follow，轨道点击与拖动映射到滚动范围
+
+Scenario: viewport 翻页与可选滚动键位
+  Test: viewport_paging_ctrl_home_end_and_optional_scroll_bindings
+  假设 时间线有可滚动内容且 keybindings 绑定半页/行/顶底动作
+  当 按 PageUp/PageDown、Ctrl+Home/End 与配置动作
+  那么 翻页步长为 viewport-4、Ctrl+Home/End 到顶/底并更新 follow，可选动作按半页/1 行/顶底生效
 
 
 ## Questions

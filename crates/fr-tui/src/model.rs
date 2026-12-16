@@ -726,6 +726,12 @@ pub(crate) struct FrameGeometry {
     pub input: CellRect,
     /// The transcript viewport.
     pub timeline: CellRect,
+    /// The padded transcript content rect (text width excludes output pad).
+    pub timeline_content: CellRect,
+    /// The timeline scrollbar column, when the transcript overflows.
+    pub timeline_scrollbar: CellRect,
+    /// The clickable `Jump to latest` overlay rect (zero when not shown).
+    pub jump_latest: CellRect,
     /// Picker overlay (outer border).
     pub picker: CellRect,
     /// Picker overlay (inner content).
@@ -898,6 +904,8 @@ pub struct Model {
     pub show_hardware_cursor: bool,
     /// The visible composer window's first visual row (updated by `draw`).
     pub input_scroll: u16,
+    /// Whether a timeline scrollbar drag gesture is active.
+    pub scrollbar_drag: bool,
     /// The sticky display column while moving vertically through visual rows.
     pub(crate) preferred_visual_col: Option<u16>,
     /// Undo snapshots (oldest first).
@@ -1095,6 +1103,7 @@ impl Model {
             output_pad: 1,
             show_hardware_cursor: false,
             input_scroll: 0,
+            scrollbar_drag: false,
             preferred_visual_col: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -2302,6 +2311,35 @@ impl Model {
         self.scroll = usize::try_from(next)
             .unwrap_or(usize::MAX)
             .min(self.max_scroll);
+        self.follow = self.scroll >= self.max_scroll;
+    }
+
+    /// The last rendered timeline viewport height in rows.
+    #[must_use]
+    pub const fn timeline_viewport_height(&self) -> u16 {
+        self.frame.timeline.height
+    }
+
+    /// Scrolls to the transcript top (pausing auto-follow).
+    pub const fn scroll_to_top(&mut self) {
+        self.scroll = 0;
+        self.follow = false;
+    }
+
+    /// Scrolls to the transcript bottom and re-arms auto-follow.
+    pub const fn scroll_to_bottom(&mut self) {
+        self.scroll = self.max_scroll;
+        self.follow = true;
+    }
+
+    /// Maps a scrollbar offset within `span` rows onto the scroll range.
+    pub fn scroll_to_fraction(&mut self, offset: usize, span: usize) {
+        if span == 0 {
+            self.scroll_to_bottom();
+            return;
+        }
+        let target = offset.min(span).saturating_mul(self.max_scroll) / span;
+        self.scroll = target.min(self.max_scroll);
         self.follow = self.scroll >= self.max_scroll;
     }
 
