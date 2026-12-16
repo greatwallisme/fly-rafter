@@ -498,6 +498,32 @@ fn coalesce_bus(tail: &mut BusEvent, incoming: BusEvent) -> Option<BusEvent> {
     }
 }
 
+/// Whether one durable event changes the request-pressure numerator: any
+/// surface mutation, a request envelope/capacity update, turn settlement,
+/// or a compaction replacement claim.
+fn pressure_input_changed(data: &SessionEventData) -> bool {
+    match data {
+        SessionEventData::UserMessage(_)
+        | SessionEventData::DeveloperMessage(_)
+        | SessionEventData::SystemMessage(_)
+        | SessionEventData::AssistantMessage(_)
+        | SessionEventData::AssistantAttempt(_)
+        | SessionEventData::ToolResult(_)
+        | SessionEventData::RequestHeader(_)
+        | SessionEventData::RequestContext(_)
+        | SessionEventData::TurnEnd(_) => true,
+        SessionEventData::Unknown(unknown) => matches!(
+            unknown.type_name.as_str(),
+            "compaction/summary" | "compaction/prune"
+        ),
+        SessionEventData::TurnStart(_)
+        | SessionEventData::StepStart(_)
+        | SessionEventData::StepEnd(_)
+        | SessionEventData::ToolCall(_)
+        | SessionEventData::SessionEndSeed(_) => false,
+    }
+}
+
 /// Folds one popped bus item on the UI thread.
 ///
 /// Returns `Ok(false)` when the queue reported closure (the loop should
@@ -516,10 +542,7 @@ fn fold_bus_pop(
                 &event,
                 BusEvent::SessionEvent { session_id, event }
                     if *session_id == core.model.session_id
-                        && matches!(
-                            &event.data,
-                            SessionEventData::AssistantMessage(_) | SessionEventData::TurnEnd(_)
-                        )
+                        && pressure_input_changed(&event.data)
             );
             let was_running = core.model.running;
             let cancel = match &event {
@@ -10051,6 +10074,34 @@ mod tests {
             service == fr_wire::services::session_projections::SERVICE_NAME
                 && *method == fr_wire::services::session_projections::METHOD_STATE_OF
                 && payload["key"] == json!("contextPressure")
+        }));
+    }
+
+    #[test]
+    fn token_meter_measurement_drives_the_footer_numerator() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::token_meter::SERVICE_NAME,
+            fr_wire::services::token_meter::METHOD_MEASURE,
+            json!({"totalTokens": 550_000, "surfaceTokens": 540_000}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.ctx_window = 1_000_000;
+        model.ctx_used = 400;
+        model.ctx_pressure = Some(32_000);
+        model.ctx_projected = Some(33_000);
+        crate::backfill::resolve_context_pressure(&host, &mut model);
+        assert_eq!(model.ctx_measured, Some(550_000));
+        assert_eq!(model.context_used_tokens(), Some(550_000));
+        let percent = model.context_percent().expect("percent");
+        assert!((percent - 55.0).abs() < 0.01, "{percent}");
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::token_meter::SERVICE_NAME
+                && *method == fr_wire::services::token_meter::METHOD_MEASURE
+                && payload["id"] == json!("s1")
+                && payload["includeNodes"] == json!(false)
         }));
     }
 

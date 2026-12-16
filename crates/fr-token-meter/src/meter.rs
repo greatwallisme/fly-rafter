@@ -302,19 +302,22 @@ pub fn measure(
                     .saturating_add(anchor.assistant_tokens);
             let estimated_anchor_tokens =
                 estimate_tools_tokens(header.as_ref()).saturating_add(anchor_surface_tokens);
-            // Signed heuristic deltas remain conservative only from an
-            // anchor that is at least as large as the matching full
-            // heuristic price.
-            baseline = anchor
-                .usage
-                .filter(|usage| usage_tokens(usage) >= estimated_anchor_tokens)
-                .map(|usage| MeasurementBaseline::Usage {
+            // Provider-reported usage is authoritative for the anchored
+            // request whenever it exists. The heuristic estimate can
+            // overprice content the provider does not receive (for example
+            // reasoning blocks dropped on replay), so preferring it over a
+            // lower usage sample would overstate pressure and trigger
+            // compaction early. The heuristic remains the fallback when no
+            // provider usage was captured for the matching envelope.
+            baseline = anchor.usage.map_or(
+                MeasurementBaseline::Estimated {
+                    tokens: estimated_anchor_tokens,
+                },
+                |usage| MeasurementBaseline::Usage {
                     tokens: usage_tokens(&usage),
                     usage,
-                })
-                .unwrap_or(MeasurementBaseline::Estimated {
-                    tokens: estimated_anchor_tokens,
-                });
+                },
+            );
             surface_delta_tokens = i64::try_from(surface.surface_tokens)
                 .unwrap_or(i64::MAX)
                 .saturating_sub(i64::try_from(anchor_surface_tokens).unwrap_or(i64::MAX));
@@ -509,6 +512,59 @@ mod tests {
         }
         assert_eq!(measurement.total_tokens, expected);
         assert_eq!(measurement.log_revision, 3);
+    }
+
+    /// Provider usage stays authoritative even when it is lower than the
+    /// heuristic anchor (for example dropped reasoning blocks), so the
+    /// baseline uses the sample rather than the full heuristic estimate.
+    #[test]
+    fn usage_below_the_heuristic_anchor_still_wins() {
+        let mut state = ReplayState::default();
+        let header = fr_wire::event::EpochHeader {
+            config: fr_wire::call_config::CallConfig {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+                controls: fr_wire::call_config::CallControls::default(),
+            },
+            adapter_defaults: None,
+            tools: None,
+        };
+        let header_event = SessionEvent {
+            seq: fr_wire::SessionSeq::new(1).unwrap_or_else(|e| panic!("seq: {e}")),
+            time: 1,
+            data: SessionEventData::RequestHeader(fr_wire::event::RequestHeaderData {
+                header,
+                reason: fr_wire::event::RequestHeaderReason::Initial,
+                starts_series: None,
+                extra: RawObject::new(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        let mut user = append_event(2, 1, 0, "");
+        user.data = SessionEventData::UserMessage(text_message("large context input"));
+        let step = step_event(5, "start", 1, 0);
+        let mut settlement = append_event(3, 1, 0, "");
+        if let SessionEventData::AssistantMessage(data) = &mut settlement.data {
+            data.usage = Some(TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+                ..TokenUsage::default()
+            });
+        }
+        let step_end = step_event(6, "end", 1, 0);
+        fold_all(
+            &mut state,
+            &[header_event, user, step, settlement, step_end],
+        )
+        .expect("fold");
+        let measurement = measure(&state, None, &no_resolvers()).expect("measure");
+        match measurement.baseline {
+            MeasurementBaseline::Usage { tokens, .. } => assert_eq!(tokens, 2),
+            other => panic!("usage baseline expected: {other:?}"),
+        }
+        assert!(measurement.total_tokens >= 2);
     }
 
     /// A settlement with usage under a known header arms the usage

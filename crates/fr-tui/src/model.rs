@@ -923,8 +923,11 @@ pub struct Model {
     pub ctx_pressure: Option<u64>,
     /// The `contextPressure` projection's projected next-request tokens
     /// (pressure plus post-sample surface movement), the footer's `ctx`
-    /// numerator once present.
+    /// numerator when the authoritative measurement is unavailable.
     pub ctx_projected: Option<u64>,
+    /// The token-meter measurement total (the same numerator automatic
+    /// compaction compares against its threshold), once measured.
+    pub ctx_measured: Option<u64>,
     /// The latest turn's start time (epoch ms), while one runs.
     turn_started_ms: Option<i64>,
     /// The output tokens produced by the running turn.
@@ -965,6 +968,10 @@ pub struct Model {
 
 impl Model {
     /// Builds an empty model for one session.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive field initializer keeps Default-free model construction auditable"
+    )]
     #[must_use]
     pub fn new(session_id: &str, cwd: &str) -> Self {
         Self {
@@ -1049,6 +1056,7 @@ impl Model {
             ctx_window: 0,
             ctx_pressure: None,
             ctx_projected: None,
+            ctx_measured: None,
             turn_started_ms: None,
             turn_out: 0,
             last_tok_per_sec: None,
@@ -1204,6 +1212,7 @@ impl Model {
         self.ctx_used = 0;
         self.ctx_pressure = None;
         self.ctx_projected = None;
+        self.ctx_measured = None;
         self.turn_started_ms = None;
         self.turn_out = 0;
         self.last_tok_per_sec = None;
@@ -2054,12 +2063,13 @@ impl Model {
         Some(100.0 * used as f64 / self.ctx_window as f64)
     }
 
-    /// The footer's context numerator: the projected next-request pressure
-    /// when the `contextPressure` projection is present, else the provider
-    /// prompt-side usage fallback (the pre-projection behavior).
+    /// The footer's context numerator: the token-meter measurement when
+    /// available, else the `contextPressure` projection, else the provider
+    /// prompt-side usage fallback.
     #[must_use]
     pub fn context_used_tokens(&self) -> Option<u64> {
-        self.ctx_projected
+        self.ctx_measured
+            .or(self.ctx_projected)
             .or(self.ctx_pressure)
             .or_else(|| (self.ctx_used != 0).then_some(self.ctx_used))
     }

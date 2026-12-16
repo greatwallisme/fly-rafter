@@ -139,8 +139,10 @@ pub struct ModelProfile {
     pub name: Option<String>,
     /// Maximum combined request and response context in tokens.
     pub context_window: Option<u64>,
-    /// Maximum output tokens (also this model's per-request default).
+    /// Maximum output tokens (capability only, not a per-request default).
     pub max_tokens: Option<u64>,
+    /// Per-request output default; bounded by the model's `max_tokens`.
+    pub request_max_tokens: Option<u64>,
     /// Request modalities; absent (or empty) states no answer here.
     pub input: Option<Vec<Modality>>,
     /// The reasoning-efforts declaration.
@@ -168,7 +170,7 @@ pub struct ModelDescriptor {
     pub input: Vec<Modality>,
     /// Maximum combined request and response context in tokens.
     pub context_window: u64,
-    /// Maximum output tokens (capability and per-request default).
+    /// Maximum output tokens (capability; per-request default is separate).
     pub max_tokens: u64,
     /// Whether the model reasons at all.
     pub reasoning: bool,
@@ -468,7 +470,26 @@ fn materialize_model(
             ),
         ));
     }
-    if let Some(cap) = entry.max_tokens {
+    if let Some(cap) = entry.request_max_tokens {
+        if cap == 0 {
+            return Err(invalid(
+                provider,
+                &format!(
+                    "model \"{}\" request-max-tokens must be a positive integer",
+                    entry.id
+                ),
+            ));
+        }
+        if cap > max_tokens {
+            return Err(invalid(
+                provider,
+                &format!(
+                    "model \"{}\" request-max-tokens ({cap}) must not exceed max-tokens \
+                     ({max_tokens})",
+                    entry.id
+                ),
+            ));
+        }
         configured_max_tokens.insert(entry.id.clone(), cap);
     }
     let input = match &entry.input {
@@ -554,6 +575,7 @@ mod tests {
     fn materializes_a_hand_declared_route() {
         let mut think = model("acme-think");
         think.max_tokens = Some(8_192);
+        think.request_max_tokens = Some(4_096);
         let catalog =
             resolve_route_models(&request(vec![model("acme-large"), think])).expect("materializes");
         assert_eq!(catalog.models.len(), 2);
@@ -564,12 +586,33 @@ mod tests {
         assert_eq!(first.input, vec![Modality::Text]);
         assert!(!first.reasoning);
         assert_eq!(catalog.configured_max_tokens.len(), 1);
-        assert_eq!(catalog.configured_max_tokens["acme-think"], 8_192);
+        assert_eq!(catalog.configured_max_tokens["acme-think"], 4_096);
+        assert_eq!(catalog.models[1].max_tokens, 8_192);
         let ResolvedCompat::Completions(compat) = &first.compat else {
             panic!("completions compat");
         };
         assert_eq!(compat.max_tokens_field, MaxTokensField::MaxCompletionTokens);
         assert_eq!(compat.thinking_format, ThinkingFormat::Openai);
+    }
+
+    #[test]
+    fn max_tokens_is_capability_only_and_request_cap_is_separate() {
+        let mut sized = model("acme-sized");
+        sized.max_tokens = Some(65_536);
+        let catalog = resolve_route_models(&request(vec![sized.clone()])).expect("capability");
+        assert_eq!(catalog.models[0].max_tokens, 65_536);
+        assert!(catalog.configured_max_tokens.is_empty());
+
+        sized.request_max_tokens = Some(4_096);
+        let catalog = resolve_route_models(&request(vec![sized.clone()])).expect("request cap");
+        assert_eq!(catalog.configured_max_tokens["acme-sized"], 4_096);
+
+        sized.request_max_tokens = Some(100_000);
+        let error = resolve_route_models(&request(vec![sized])).expect_err("over capability");
+        assert!(
+            error.contains("request-max-tokens (100000) must not exceed max-tokens (65536)"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -41,6 +41,8 @@
           - id: deepseek-v4.1-flash
             name: deepseek-v4.1-flash
             context-window: 1000000
+            # 模型输出能力上限（只声明能力，不会自动成为每次请求的 maxTokens；
+            # 若要固定每次请求的默认输出上限，另配 request-max-tokens）
             max-tokens: 383000
             input: [text, image]
             reasoning-efforts: {low: low, high: high, max: max}

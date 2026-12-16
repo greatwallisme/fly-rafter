@@ -223,9 +223,32 @@ pub(crate) fn fetch_context_pressure(
     Some((pressure?, projected, window))
 }
 
-/// Resolves the `contextPressure` projection into the footer fields. A
-/// missing projection leaves the previous provider-usage fallback intact.
+/// Reads the token-meter measurement total: the exact numerator automatic
+/// compaction compares against its threshold. `None` when the service
+/// refused or answered without `totalTokens`.
+pub(crate) fn fetch_context_measure(link: &HostLink, session: &str) -> Option<u64> {
+    let reply = link
+        .require(
+            fr_wire::services::token_meter::SERVICE_NAME,
+            fr_wire::services::token_meter::METHOD_MEASURE,
+            &json!({ "id": session, "includeNodes": false })
+                .to_string()
+                .into_bytes(),
+        )
+        .ok()?;
+    let value: Value = serde_json::from_slice(&reply).ok()?;
+    value.get("totalTokens").and_then(Value::as_u64)
+}
+
+/// Resolves the footer context numerator from the token-meter measurement,
+/// falling back to the `contextPressure` projection when the measurement
+/// face is unavailable. A missing projection leaves the provider-usage
+/// fallback intact.
 pub(crate) fn resolve_context_pressure(link: &HostLink, model: &mut Model) {
+    if let Some(total) = fetch_context_measure(link, &model.session_id) {
+        model.ctx_measured = Some(total);
+        return;
+    }
     if let Some((pressure, projected, window)) = fetch_context_pressure(link, &model.session_id) {
         model.ctx_pressure = Some(pressure);
         model.ctx_projected = projected;

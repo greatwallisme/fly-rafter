@@ -187,6 +187,11 @@ fn parse_model_profile(provider: &str, entry: &serde_json::Value) -> Result<Mode
                         "model \"max-tokens\" must be a positive integer".to_owned()
                     })?);
             }
+            "request-max-tokens" => {
+                profile.request_max_tokens = Some(member.as_u64().ok_or_else(|| {
+                    "model \"request-max-tokens\" must be a positive integer".to_owned()
+                })?);
+            }
             "input" => {
                 let list = member
                     .as_array()
