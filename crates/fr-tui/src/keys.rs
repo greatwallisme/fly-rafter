@@ -44,6 +44,10 @@ pub enum KeyAction {
     None,
     /// Submit the input buffer (plain prompt).
     Submit(String),
+    /// Submit a follow-up prompt while a turn is running (Alt+Enter).
+    FollowUp(String),
+    /// Restore every unclaimed queued prompt to the editor (Alt+Up).
+    RestoreQueue,
     /// Submit one slash command line.
     Command(String),
     /// Request the running turn's cancellation.
@@ -410,6 +414,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             model.help = !model.help;
             KeyAction::None
         }
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) && model.running => {
+            submit_follow_up(model)
+        }
         KeyCode::Enter if is_newline_enter(key) => {
             insert_newline(model, true, now_ms);
             KeyAction::None
@@ -561,14 +568,13 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             move_to_line_edge(model, true);
             KeyAction::None
         }
-        KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => {
-            jump_user_prompt(model, -1);
+        KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let direction = if key.code == KeyCode::Up { -1 } else { 1 };
+            jump_user_prompt(model, direction);
             KeyAction::None
         }
-        KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => {
-            jump_user_prompt(model, 1);
-            KeyAction::None
-        }
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => KeyAction::RestoreQueue,
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => KeyAction::None,
         KeyCode::F(3)
             if model.last_search.is_some()
                 || model
@@ -717,10 +723,11 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
     KeyAction::None
 }
 
-/// Whether this Enter variant means a newline.
+/// Whether this Enter variant means a newline (Shift/Ctrl+Enter; Alt+Enter
+/// is the running follow-up gesture, pi's `app.message.followUp`).
 fn is_newline_enter(key: KeyEvent) -> bool {
     key.modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
 }
 
 /// Inserts a newline (a trailing backslash is consumed with it).
@@ -748,6 +755,15 @@ fn submit(model: &Model) -> KeyAction {
         KeyAction::Command(line)
     } else {
         KeyAction::Submit(line)
+    }
+}
+
+/// Alt+Enter while running: queue a follow-up prompt (slash lines still
+/// execute as commands rather than joining the inbox).
+fn submit_follow_up(model: &Model) -> KeyAction {
+    match submit(model) {
+        KeyAction::Submit(text) => KeyAction::FollowUp(text),
+        other => other,
     }
 }
 
@@ -3646,6 +3662,39 @@ mod tests {
         handle_key(&mut model, alt(KeyCode::Char('6')), 0);
         assert_eq!(model.scroll, 100);
         assert!(model.follow);
+    }
+
+    #[test]
+    fn running_alt_enter_queues_follow_up_and_idle_alt_enter_submits() {
+        let mut model = Model::new("s", "/work");
+        model.input = "next task".to_owned();
+        model.caret = model.input.len();
+        let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+        assert_eq!(
+            handle_key(&mut model, alt_enter, 0),
+            KeyAction::Submit("next task".to_owned()),
+            "idle Alt+Enter equals Enter"
+        );
+        model.running = true;
+        assert_eq!(
+            handle_key(&mut model, alt_enter, 0),
+            KeyAction::FollowUp("next task".to_owned()),
+            "running Alt+Enter queues a follow-up"
+        );
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            handle_key(&mut model, enter, 0),
+            KeyAction::Submit("next task".to_owned()),
+            "running Enter remains steer"
+        );
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(handle_key(&mut model, shift_enter, 0), KeyAction::None);
+        assert_eq!(
+            model.input, "next task\n",
+            "Shift+Enter still inserts a newline"
+        );
+        let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
+        assert_eq!(handle_key(&mut model, alt_up, 0), KeyAction::RestoreQueue);
     }
 
     #[test]

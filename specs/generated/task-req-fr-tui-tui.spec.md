@@ -14,7 +14,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 技术栈 MUST：ratatui 0.29（unstable-rendered-line-info）+ crossterm 0.28 + pulldown-cmark 0.10 + unicode-width 0.2；fr-tui 为纯投影层：`Model::apply(event)` fold 进状态，`draw()` 只读渲染。
 - 事件循环 MUST：spawn_blocking 轮询线程 → tokio mpsc → 主循环 `tokio::select!`（按键 rx / 事件 rx / 审批信号 / 问题信号 / 补全 debounce 120ms / 100ms 重绘 ticker / shutdown watch）；通信全走 channel。
 - 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 footer 的项目段只渲染当前项目的文件夹名（叶子目录名，`/` 根保留自身标签），完整 cwd 不进 footer——`@` mention 解析仍用 model.cwd 全路径（2026-11-29 用户请求）。
-- 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 按 viewport 高度减 4 行重叠翻页 / 鼠标滚轮滚动 / Ctrl+Home 顶 / Ctrl+End 底；Shift+Tab 循环 permission mode；Ctrl+O 全局展开/收起 Tool/Context 卡片（无卡片时切换最新 Reasoning，见 2026-12-17 G-10 决策）/ Ctrl+T 任务面板 / Ctrl+R 子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
+- 键位表 MUST 全项生效（PRD 18.2 表，2026-12-17 G-07 键位覆盖见新决策）：Enter 发送（running 为 steer）；Ctrl+Enter/Shift+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；Alt+Enter running 为 follow-up（idle 等同 Enter）；Alt+Up 取回队列、Ctrl+Up/Down 切换用户提示；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 按 viewport 高度减 4 行重叠翻页 / 鼠标滚轮滚动 / Ctrl+Home 顶 / Ctrl+End 底；Shift+Tab 循环 permission mode；Ctrl+O 全局展开/收起 Tool/Context 卡片（无卡片时切换最新 Reasoning，见 2026-12-17 G-10 决策）/ Ctrl+T 任务面板 / Ctrl+R 子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
 - 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；代码块按语言族做基础语法高亮（关键词/字符串/注释/数字，2026-12-14 fr 扩展见决策 101；语言族注释见 2026-12-17 G-14 决策）；链接文本后显示 `(url)`（OSC 8 超链接受 ratatui 缓冲限制未输出转义）；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
@@ -26,7 +26,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 运行形态（同上）：fr-tui 为 cdylib 入口插件；provide `tui-startup` 与 `tui-interaction`；inject `agent,session-persistence,session-query,session-projections,subagents,approval,user-questions,permission-presets,commands,attachments,session-title,llm,skills,agent-default-model,agentPresets,schedule,workspace,session-projection-cache`；listen `agent/status,agent/error,agent/assistant-stream,session/event,session/created,commands/change,command/executed`。setup MUST：复制 HostExports；`grant("approval","tui-interaction")` 与 `grant("user-questions","tui-interaction")`；require 两个 register-answerer（endpoint `{service:"tui-interaction",method:1|2}`）；teardown 反向 unregister 并 join UI 线程。
 - answerer 契面（同上）：approval-ask 回 `{answer:"allowed-once"|"rejected"|"delegate"}`；question-ask 回 `{answers:[{id,selected,custom?}]}` 或 `{delegate:true}`，匿名问题 Esc 回 `{cancelled:true}`（映射 ASK_CANCELLED）。UI 线程为 current_thread tokio runtime；crossterm 轮询线程经 tokio mpsc；主循环 `tokio::select!`（键/事件/审批 ask/问题 ask/补全 debounce/重绘 ticker/shutdown watch）；answerer serve 端点 park 到 UI 线程取答案，不在 serve 内 require 自身。渲染目标 stderr，stdout 运行期零字节。
 - 审批卡（2026-11-09 用户裁 Q3A）：浮动 modal 独占键盘；标题 `"{tool} ({kind})"`；`tool:`/`kind:` 元信息 + 命令全文手动 wrap、尾部必须可见、超长 `… +N more lines`；选项逐字 `Yes, proceed (y)` / `Yes, and don't ask again this session (a)` / `No, don't run it (n)`；选中 `> ` 前缀 + user_bg；Up/Down 循环 + Enter 确认；Esc=deny；Ctrl+C=cancel request（不中断 turn）。`a` MUST 把该 ask 对应工具调用的命令/操作文本（bash/pwsh 取 `command`，edit/write 取 `file_path`，缺失回退工具名）trim 后加入会话 allowlist；后续 ask 精确或「前缀+空格」命中即直接回 allowed-once 不弹卡；allowlist 仅内存，TUI 退出清除。
-- 命令与提交（会话语义对齐 dsh，2026-11-18 修根因 B）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，**未命中回落为普通消息发送**（dsh 输入机 `machine.ts:174-176` 的 `outcome === undefined` 分支：未知 `/name` 是普通文本，经 `agent.followup`/`steer` 送出，使 agent-loop pre-step 的 `/name` gesture 能识别并注入 skill body），`command/executed` 仅作提交方 ack。本地命令（`/details` `/clear` `/export` `/exit`）仍为三值结算，绝不落到回落分支。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
+- 命令与提交（会话语义对齐 dsh，2026-11-18 修根因 B）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；running Alt+Enter 发送 `agent.followup`（2026-12-17 G-07）；队列区逐项显示 `Steering:` / `Follow-up:` 全文预览、overflow 与 `↳ Alt+Up to edit all queued messages` 提示，并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，**未命中回落为普通消息发送**（dsh 输入机 `machine.ts:174-176` 的 `outcome === undefined` 分支：未知 `/name` 是普通文本，经 `agent.followup`/`steer` 送出，使 agent-loop pre-step 的 `/name` gesture 能识别并注入 skill body），`command/executed` 仅作提交方 ack。本地命令（`/details` `/clear` `/export` `/exit`）仍为三值结算，绝不落到回落分支。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
 - 队列预览消减（2026-11-14 用户裁 Q2=b）：预览行携提交的 message id；Model 折叠有序的 `agent/inbox/spliced` session 事件并维护按 target 的 id 镜像（splice 的 removal 只给位置与计数，镜像把位置还原为 id）——`outcome:canceled`（丢弃）即时移除对应预览行，缺省 outcome（claim）把行标记 claimed；`user/message` 按 message id 消减（外来消息无对应行，不得按文本/位置猜测消减）；`turn/end` 移除仍 claimed 的行（claim 必在本 turn 内被 admission 消费或随 turn 终结）。bus `agent/inbox/discarded` 监听退役：无序 best-effort 事件由上述有序日志路径取代。
 - 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/exit`；用户已裁定不注册 `/quit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
 - 结构说明：TUI 的附件输入走 `@path` 提及（`/attach <path>` 把提及写入草稿）；图片扩展名（png/jpg/jpeg/webp/gif）经 `attachments SAVE_IMAGE` 进 `image` 块，其余文件经 `SAVE_FILE` 进 `file` 块；`@session:<id>` 经 `session-persistence` 分页读（live→cold）投影为有界 `<session_reference>` 文本块。commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
@@ -43,7 +43,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - header 标题副标题（同裁 Q3=c）：boot 经 `session-title` METHOD_GET(1702) `{id}` 读快照；快照含 title → header 品牌行与 session id 行之间插 dim 副标题行（dsh HeaderComponent subtitle 形态）；空快照（`{}`）→ 维持现两行形态。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
 - goal 恢复 dormant 缝（同裁 Q3=c）：回填事件上严格折 goal-source `user/message` 源内嵌的 `goal/change` 变更记录（dsh `decodeGoalEvent` 语义：round 0 的 goal-source 消息在 `source.change` 携完整变更；版本/操作六种/相位四种/块原因/转换链严格解码，非法形状按 dsh 诊断拒绝=启动失败）；折出目标存在且 phase≠complete → notice 逐字 `Goal restored (phase) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.`；fr 无 goal 提供方 → 日志无 goal-source 消息，notice 不可达（dormant；goal 功能面属 19.2 条 45 M2+ backlog，同日志同行为即 1:1）。
 
-- 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：仅当前 cwd——`header.cwd == model.cwd`，2026-12-11 用户明确不跨项目；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-persistence` 分页读（live→cold）打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n> <text>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；edit 选中后把 `/queue edit <n> <text>` 预填到输入行供就地修改；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
+- 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：仅当前 cwd——`header.cwd == model.cwd`，2026-12-11 用户明确不跨项目；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-persistence` 分页读（live→cold）打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；`/queue edit <n>` 与 QueueEdit 选择器把完整文本取回并置于当前草稿之前，不再用首行覆盖草稿或接受行内替换文本；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
 - 选择器交互（2026-12-11 用户裁「交互反思」，替代“把 id 复制回输入行”的旧形态）：凡目标是不可记忆的 opaque id（会话 UUID、provider/model 路由、preset id、reminder id、队列位置、文件路径）的本地命令，裸命令打开可过滤选择器，绝不要求操作者从 notice 复制 id 再输入。选择器纯状态在 `picker.rs`：行携 `value`（opaque 载荷）与 `label`/`detail`（显示），键入对 label/detail/value 做 fuzzy 过滤，↑/↓ 循环且跳过 disabled 行，PageUp/PageDown 步进 5，Home/End 首尾，Enter 确认（关闭覆盖层并交 host 执行），Esc/Ctrl+C 取消，Ctrl+U 清空过滤；Resume 选择器的 Ctrl+V 打开候选会话尾部只读预览（picker 保持打开，预览 Esc 关闭后回来）。覆盖层渲染标题、过滤行、每行 label + detail、当前 `*` 标记与按键提示（按 kind 点名动作：confirm/open/attach/apply/show/delete/drop/steer/edit/fork）；选择器打开时隐藏输入光标；审批/问题 modal 仍优先于选择器。空结果渲染 `No matches.`；文件浏览器超过 500 条截断并给出 disabled 行说明；任何退化尺寸不得 panic。显式参数形式保留给脚本/熟练用户。
 - TUI 服务装配（同裁）：tui bundle 增 `workspace` 与 `schedule` 行（`workspace` 的 `fs` 来自 tools-builtin、`storage-domain` 来自宿主 manifest；`schedule` 恢复四个 `schedule_*` 工具的服务面，消除非 web 入口的 `internal_error` 断链）；descriptor 静态 inject 增 `schedule`、`workspace`、`session-projection-cache`（会话列表的零 I/O 标题来源）、`token-meter`（`/status` 的 contextBreakdown 读面）。forked 会话（`parentSession` 且 `origin` 非 subagent）可被 `--session-id` 采纳；subagent origin 仍拒绝。
 - 会话列表与标题（同裁）：`/resume` 选择器按 `createdAt` 降序，标题来源按 dsh `projectionsFor` 分裂——live 行读 `session-title GET`，cold 行读 `session-projection-cache` 的 `cached-snapshot {header, keys:["title"]}`，绝不为了标题折叠整份冷日志；cache 缺失只让该行无标题，不失败整个列表。选择器行 detail 为 `相对时间 · id8 · [fork]`，操作者按标题与年龄选择，UUID 只作为 payload 不要求输入。
@@ -81,6 +81,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - Markdown 高亮与用户消息（2026-12-17 fr-tui parity G-14/G-15）：Markdown 解析启用 GFM `ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS`，删除线文本以 `CROSSED_OUT` 呈现、任务项显示 `[x]`/`[ ]`；代码高亮按语言族（Rust/Python/JS-TS/Bash/通用）选择关键字表，并按语言选择注释前缀（`//`、`#`、`--`、`<!--`）；用户消息改走 markdown 渲染器并保留 `› ` 首行 gutter、`user_bg` 整宽背景与 padding、附件占位符继续装饰为 `▣` 卡片行。LaTeX/Mermaid/内联图片/OSC 8 原始转义不在本片实现，待 PRD/用户范围裁决。
 
 - 搜索内联高亮与 next/prev（2026-12-17 fr-tui parity G-06）：搜索匹配渲染后的时间线缓存行（冷缓存回退原始块行）与流式尾部（reasoning/text 缓存或原始文本），大小写折叠使用 Unicode `to_lowercase` 并映射回原行字节范围；匹配记录 `(block_index 或 stream, reasoning, line_index, start, end)`，时间线渲染切分 span 着色（当前匹配 `REVERSED/BOLD` 或黑字黄底，其他匹配 `UNDERLINED+BOLD`），`reveal_selected` 按块内行索引的折行高度精确定位；搜索面板内 Enter/Ctrl+G/F3 为下一个、Shift+Enter/Ctrl+Shift+G/Shift+F3 为上一个（保持面板打开），Esc/Ctrl+C 关闭并记住最后查询/选中项；关闭后 F3/Shift+F3 及 keymap 动作 `search-next`/`search-previous` 重开并继续跳转。
+
+- 队列生命周期对齐 pi（2026-12-17 fr-tui parity G-07）：`QueuedPrompt` 携 `id`/首行预览/完整 `full_text`/`mode(Steer|FollowUp)`/`claimed`。运行中 Enter 发 `agent.steer`，Alt+Enter 发 `agent.followup`（idle Alt+Enter 等同 Enter；换行保留 Shift/Ctrl+Enter 与 Ctrl+J）。Alt+Up 取回全部未 claimed 队列：先经 `session-projections STATE_OF` 的 `inbox` key 与 durable 投影对账（`next-step` 为 Steering、`next-turn` 为 Follow-up），按 Steering 后 Follow-up 顺序以空行 `\n\n` 连接并放在当前草稿之前；通过 `INBOX_MUTATE remove` 逐项清理，清空对应预览行、caret 置末尾、清 completion，提示 `Restored N queued message(s) to editor`（单数 message）或 `No queued messages to restore`；宿主拒绝/失败时不丢本地文本，给出 warn 并重算剩余队列；claimed 行不取回。中断（Esc/Ctrl+C running）先按上式恢复队列再发 `agent.cancel`，payload 显式 `keepInbox:false` 清掉宿主剩余 inbox，恢复文本不自动重发。pending 区逐项显示 `Steering:` / `Follow-up:`（最多 4 项 + `… +N more queued`）与 `↳ Alt+Up to edit all queued messages`。`/queue edit <n>` 与 QueueEdit 选择器改为取回完整文本到编辑器（不覆盖草案、保留多行）；带 `<text>` 的 `/queue edit n <text>` 被拒绝并提示改用取回编辑。原 Alt+Up/Alt+Down 用户提示跳转迁移到 Ctrl+Up/Ctrl+Down（含 Shift 组合）。
 
 ## Boundaries
 
@@ -290,16 +292,16 @@ Scenario: 键位 Enter
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+Enter
-  Test: ctrl_enter_and_alt_enter_insert_newlines
+  Test: ctrl_enter_inserts_a_newline_and_alt_enter_queues_follow_up_while_running
   假设 TUI 运行中
   当 按下 Ctrl+Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+  那么 插入换行（与 Shift+Enter/Ctrl+J 同义）
 
 Scenario: 键位 Alt+Enter
-  Test: ctrl_enter_and_alt_enter_insert_newlines
-  假设 TUI 运行中
+  Test: ctrl_enter_inserts_a_newline_and_alt_enter_queues_follow_up_while_running
+  假设 TUI 分别在 idle 与 running
   当 按下 Alt+Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+  那么 running 返回 FollowUp 动作、idle 等同 Enter 的 Submit 动作
 
 Scenario: 键位 Ctrl+J
   Test: ctrl_j_inserts_a_newline
@@ -520,7 +522,7 @@ Scenario: Enter 的 followup 与 steer 语义
   Test: submit_targets_followup_when_idle_and_steer_when_running
   假设 会话分别处于 idle 与 running
   当 Enter 提交普通文本
-  那么 idle 发 agent.followup、running 发 agent.steer；队列行显示 N queued · latest 并在 admission/discard 后消减
+  那么 idle 发 agent.followup、running 发 agent.steer；队列区按 Steering/Follow-up 逐项预览并在 admission/discard 后消减
 
 Scenario: 非 TTY 明确报错
   Test: tui_without_a_tty_fails_closed
@@ -1052,11 +1054,11 @@ Scenario: /queue 无位置的 drop/steer 打开队列选择器
   当 输入 /queue drop 或 /queue steer（不带位置）
   那么 打开 kind 对应的选择器，行 detail 带 #位置 与 message id；确认回 durable id（host 再解析当前位置），队列变化时不会误删别的行
 
-Scenario: /queue edit 无位置时预填编辑行
-  Test: queue_edit_draft_prefills_the_command_with_the_selected_item
-  假设 预览队列有两行
-  当 输入 /queue edit（不带位置）并在选择器确认第二行
-  那么 输入行变为 `/queue edit 2 <原文>` 且光标在末尾，操作者就地修改后 Enter 才提交；缺失 id 时 warn 且不改输入行
+Scenario: /queue edit 取回完整文本到编辑器
+  Test: queue_edit_restores_full_text_in_front_of_the_draft
+  假设 预览队列有一项含多行文本且编辑器已有草稿
+  当 调用 QueueEdit 取回该项
+  那么 完整文本以空行连接置于当前草稿之前、caret 置末尾并清空该队列行；缺失或 claimed 项拒绝且不改草稿
 
 Scenario: 裸 /attach 打开文件浏览器并把选中文件写入草稿
   Test: attach_picker_uses_the_attach_kind_and_title
@@ -1106,11 +1108,11 @@ Scenario: TUI 挂载 schedule 后 /schedule 管理提醒
   当 输入 /schedule、/schedule catalog、/schedule delete <id>
   那么 四个 schedule_* 工具不再回 internal_error；列表/目录/删除结果按 id/title/kind/scheduledAt 渲染，未知子命令给 Usage
 
-Scenario: /queue 按位置删除、编辑或 steer 排队消息
-  Test: queue_notice_drops_edits_and_steers_by_position
-  假设 预览队列有两行且 agent INBOX_MUTATE 接受
-  当 输入 /queue drop 1、/queue edit 1 reworded、/queue steer 1
-  那么 MUTATE 的 itemId 为对应 message id、action.kind 为 remove/edit/steer；接受后删除行、替换预览文本或标 claimed；未接受如实报错
+Scenario: /queue 按位置删除、取回或 steer 排队消息
+  Test: queue_notice_drops_restores_and_steers_by_position
+  假设 预览队列有两项且 agent INBOX_MUTATE 接受
+  当 输入 /queue edit 1、/queue edit 1 lossy 与 /queue steer 1
+  那么 edit 取回完整文本到草稿前并移除队列行（action.kind=remove），带替换文本被拒绝且不改草稿，steer 标 claimed；MUTATE 的 itemId 为对应 message id
 
 Scenario: @图片提及进入 image 内容块
   Test: image_mentions_and_session_references_enter_the_user_content
@@ -1778,11 +1780,11 @@ Scenario: 纯文本退出转录包含对话块
   当 生成退出转录
   那么 输出包含 › 用户消息与 assistant 正文
 
-Scenario: Alt 上下跳转用户提示
-  Test: alt_up_down_jump_between_user_prompts
+Scenario: Ctrl 上下跳转用户提示
+  Test: ctrl_up_down_jump_between_user_prompts
   假设 长 transcript 有多个用户 prompt 且视口在底部
-  当 按 Alt+Up / Alt+Down
-  那么 视口跳到上一个/下一个用户 prompt 块
+  当 按 Ctrl+Up / Ctrl+Down（或 Alt+Up）
+  那么 视口跳到上一个/下一个用户 prompt 块，Alt+Up 返回 RestoreQueue
 
 Scenario: footer 显示 git 分支与附件占位卡片
   Test: footer_shows_git_branch_and_attachment_placeholders_become_cards
@@ -1948,6 +1950,43 @@ Scenario: 搜索在时间线与流式尾部高亮并区分当前匹配
   假设 时间线与流式尾部均含查询词
   当 绘制带搜索覆盖层的时间线并移动选中项
   那么 匹配包含 stream 尾部，当前匹配使用反显样式、其他匹配使用下划线样式，选中项计数随移动更新
+
+
+Scenario: 运行中 Alt+Enter 发 FollowUp 而 idle 等同 Enter
+  Test: running_alt_enter_queues_follow_up_and_idle_alt_enter_submits
+  假设 输入框有文本，会话分别在 idle 与 running
+  当 按 Alt+Enter、Enter、Shift+Enter 与 Alt+Up
+  那么 idle Alt+Enter=Submit，running Enter=Submit(steer)、Alt+Enter=FollowUp，Shift+Enter 仍换行，Alt+Up 返回 RestoreQueue
+
+Scenario: 队列取回顺序与当前草稿合并
+  Test: restore_queue_orders_steer_before_follow_up_and_keeps_the_draft
+  假设 队列混有 Steering/Follow-up 项且编辑器有草稿
+  当 Alt+Up 取回
+  那么 按 Steering 后 Follow-up 以空行连接置于草稿前、INBOX_MUTATE remove 每项、队列清空并提示 Restored 3 queued messages；空队列提示 No queued messages to restore
+
+Scenario: 宿主拒绝队列移除时仍保留本地文本
+  Test: restore_queue_keeps_text_when_the_host_refuses_removal
+  假设 INBOX_MUTATE 回 accepted:false/found:false
+  当 取回队列
+  那么 本地文本仍进入编辑器、队列重算清空并以 Warn 提示无法确认移除
+
+Scenario: 队列取回与 inbox 投影对账
+  Test: restore_queue_recovers_external_items_from_the_inbox_projection
+  假设 session-projections STATE_OF inbox 回答 next-step/next-turn 外部排队消息
+  当 取回队列
+  那么 外部条目重建完整文本并按 Steering 后 Follow-up 顺序合并到草稿前，INBOX_MUTATE 逐项 remove
+
+Scenario: 中断先回填队列再取消且不重发
+  Test: interrupt_restores_queue_before_cancel_and_does_not_resend
+  假设 running 时有排队消息与草稿
+  当 触发中断
+  那么 INBOX_MUTATE remove 先于 CANCEL、CANCEL 显式 keepInbox:false，排队文本留在编辑器且不发送 STEER/FOLLOWUP
+
+Scenario: 队列预览逐项显示模式与恢复提示
+  Test: queue_preview_shows_the_count_and_latest_text
+  假设 队列有 Steering 与 Follow-up 项且含多行文本
+  当 绘制 pending 区
+  那么 显示 Steering:/Follow-up: 标签、多行以 | 连接、Alt+Up 恢复提示与计数/溢出摘要
 
 
 ## Questions

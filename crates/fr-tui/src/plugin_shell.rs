@@ -36,8 +36,8 @@ use crate::details::{LocalEffect, ModelChoice, settle_command_line_with_presets}
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
-    ApprovalDialog, Block, CompletionKind, CompletionQuery, InfoPanel, Level, Model,
-    QuestionDialog, QuestionOptionView, QuestionView, SecretPrompt,
+    ApprovalDialog, Block, CompletionKind, CompletionQuery, EditAction, InfoPanel, Level, Model,
+    QuestionDialog, QuestionOptionView, QuestionView, QueueMode, QueuedPrompt, SecretPrompt,
 };
 use crate::picker::{Picker, PickerKind, PickerRow};
 use crate::theme::{Palette, Theme};
@@ -4069,21 +4069,236 @@ fn delivery_row(record: &Value) -> String {
     format!("{at} · message {message} · {prompt}")
 }
 
-/// Pre-fills the editor with `/queue edit <n> <text>` for the chosen item.
-///
-/// Editing a queued prompt is a text edit, not a list selection: the
-/// picker picks the row, then the operator modifies the prompt in the
-/// normal editor instead of retyping the whole command from memory.
-fn queue_edit_draft(model: &mut Model, item_id: &str) -> Result<(), String> {
-    let Some(position) = model.queue.iter().position(|queued| queued.id == item_id) else {
+/// Merges restored queued texts in front of the current draft, separated by
+/// a blank line (pi `restoreQueuedMessagesToEditor` keeps the live draft).
+fn merge_restored_text(model: &mut Model, texts: &[String]) {
+    if texts.is_empty() {
+        return;
+    }
+    let joined = texts.join("\n\n");
+    if model.input.trim().is_empty() {
+        model.input = joined;
+    } else {
+        model.input = format!("{joined}\n\n{}", model.input);
+    }
+    model.caret = model.input.len();
+    model.preferred_visual_col = None;
+    model.last_edit_action = EditAction::None;
+    model.last_yank = None;
+    model.invalidate_completion();
+}
+
+/// Reads the durable inbox projection state (`{next-step, next-turn}`) for
+/// this session through `session-projections STATE_OF`.
+fn inbox_state(link: &HostLink, session: &str) -> Option<Value> {
+    use fr_wire::services::session_projections;
+    let request = json!({
+        "id": session,
+        "key": fr_wire::inbox::PROJECTION_KEY,
+    });
+    let bytes = serde_json::to_vec(&request).ok()?;
+    let reply = link
+        .require(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &bytes,
+        )
+        .ok()?;
+    let value: Value = serde_json::from_slice(&reply).ok()?;
+    let state = value.get("state")?;
+    (!state.is_null()).then(|| state.clone())
+}
+
+/// Best-effort reconstruction of a queued message's text from its content
+/// blocks (cold/external submissions; local rows keep their exact text).
+fn inbox_message_text(message: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(blocks) = message.get("content").and_then(Value::as_array) {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        parts.push(text.to_owned());
+                    }
+                }
+                Some("file") => {
+                    let path = block
+                        .get("path")
+                        .or_else(|| block.get("name"))
+                        .and_then(Value::as_str);
+                    if let Some(path) = path {
+                        parts.push(format!("@{path}"));
+                    } else {
+                        parts.push("[file]".to_owned());
+                    }
+                }
+                Some("image") => {
+                    let name = block
+                        .get("name")
+                        .or_else(|| block.get("path"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("image");
+                    parts.push(format!("[image: {name}]"));
+                }
+                Some(other) => parts.push(format!("[{other}]")),
+                None => {}
+            }
+        }
+    } else if let Some(text) = message.get("text").and_then(Value::as_str) {
+        parts.push(text.to_owned());
+    }
+    parts.join("\n")
+}
+
+/// Reconciles the local pending preview with the durable `inbox` projection:
+/// `next-step` rows are Steering, `next-turn` rows are Follow-up (pi display
+/// order). Local rows keep their full text; claimed rows stay until their
+/// turn settles. Returns false when the projection cannot be read.
+fn sync_queue_from_inbox(link: &HostLink, model: &mut Model) -> bool {
+    let Some(state) = inbox_state(link, &model.session_id) else {
+        return false;
+    };
+    let mut reconciled: Vec<QueuedPrompt> = Vec::new();
+    for (key, mode) in [
+        ("next-step", QueueMode::Steer),
+        ("next-turn", QueueMode::FollowUp),
+    ] {
+        let Some(list) = state.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for message in list {
+            let Some(id) = message.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if reconciled.iter().any(|row| row.id == id) {
+                continue;
+            }
+            let local = model.queue.iter().find(|row| row.id == id);
+            let full_text = local
+                .map(|row| row.full_text.clone())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| inbox_message_text(message));
+            let text = local
+                .map(|row| row.text.clone())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| full_text.lines().next().unwrap_or("").to_owned());
+            reconciled.push(QueuedPrompt {
+                id: id.to_owned(),
+                text,
+                full_text,
+                mode,
+                claimed: false,
+            });
+        }
+    }
+    for local in &model.queue {
+        if local.claimed && !reconciled.iter().any(|row| row.id == local.id) {
+            reconciled.push(local.clone());
+        }
+    }
+    model.queue = reconciled;
+    true
+}
+
+/// Removes one still-pending item from the durable inbox.
+fn remove_inbox_item(link: &HostLink, session: &str, item_id: &str) -> Result<bool, String> {
+    use fr_wire::services::agent;
+    let request = json!({
+        "sessionId": session,
+        "itemId": item_id,
+        "action": { "kind": "remove" },
+    });
+    let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    let reply = link.require(agent::SERVICE_NAME, agent::METHOD_INBOX_MUTATE, &bytes)?;
+    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
+    Ok(value.get("accepted").and_then(Value::as_bool) == Some(true))
+}
+
+/// Restores every unclaimed queued prompt (Steering first, then Follow-up)
+/// into the editor in front of the current draft. Returns the notice text
+/// and level; host refusals still keep the local text and report them.
+fn restore_queue(link: &HostLink, model: &mut Model) -> (String, Level) {
+    let _ = sync_queue_from_inbox(link, model);
+    let mut ordered: Vec<QueuedPrompt> = model
+        .queue
+        .iter()
+        .filter(|row| !row.claimed && row.mode == QueueMode::Steer)
+        .cloned()
+        .collect();
+    ordered.extend(
+        model
+            .queue
+            .iter()
+            .filter(|row| !row.claimed && row.mode == QueueMode::FollowUp)
+            .cloned(),
+    );
+    if ordered.is_empty() {
+        return ("No queued messages to restore".to_owned(), Level::Info);
+    }
+    let mut texts = Vec::with_capacity(ordered.len());
+    let mut refused = 0_usize;
+    for row in &ordered {
+        let text = if row.full_text.is_empty() {
+            row.text.clone()
+        } else {
+            row.full_text.clone()
+        };
+        texts.push(text);
+        match remove_inbox_item(link, &model.session_id, &row.id) {
+            Ok(true) => {}
+            Ok(false) | Err(_) => refused += 1,
+        }
+    }
+    let restored_ids: Vec<String> = ordered.iter().map(|row| row.id.clone()).collect();
+    model
+        .queue
+        .retain(|row| row.claimed || !restored_ids.contains(&row.id));
+    merge_restored_text(model, &texts);
+    let _ = sync_queue_from_inbox(link, model);
+    let count = texts.len();
+    let noun = if count == 1 { "message" } else { "messages" };
+    let base = format!("Restored {count} queued {noun} to editor");
+    if refused > 0 {
+        (
+            format!("{base} ({refused} could not be confirmed removed from the host)"),
+            Level::Warn,
+        )
+    } else {
+        (base, Level::Info)
+    }
+}
+
+/// Restores one queued item into the editor (the `/queue edit <n>` and
+/// `QueueEdit` picker path) without overwriting the current draft.
+fn restore_queue_item(link: &HostLink, model: &mut Model, item_id: &str) -> Result<String, String> {
+    let _ = sync_queue_from_inbox(link, model);
+    let Some(row) = model.queue.iter().find(|row| row.id == item_id).cloned() else {
         return Err("That queued prompt is no longer pending.".to_owned());
     };
-    let text = model.queue[position].text.clone();
-    model.input = format!("/queue edit {} {text}", position + 1);
-    model.caret = model.input.len();
-    model.history_cursor = None;
-    model.invalidate_completion();
-    Ok(())
+    if row.claimed {
+        return Err(
+            "That queued prompt is already being processed; wait for the turn to consume it."
+                .to_owned(),
+        );
+    }
+    let accepted = remove_inbox_item(link, &model.session_id, &row.id)
+        .map_err(|error| format!("Queue restore failed: {error}"))?;
+    model.queue.retain(|queued| queued.id != row.id);
+    let text = if row.full_text.is_empty() {
+        row.text
+    } else {
+        row.full_text
+    };
+    merge_restored_text(model, &[text]);
+    let _ = sync_queue_from_inbox(link, model);
+    if accepted {
+        Ok("Restored 1 queued message to editor".to_owned())
+    } else {
+        Ok(
+            "Restored 1 queued message to editor (it was no longer pending on the host)."
+                .to_owned(),
+        )
+    }
 }
 
 /// The `/queue drop|steer|edit` picker: the current preview rows.
@@ -4102,7 +4317,7 @@ fn queue_picker(model: &Model, kind: PickerKind) -> Picker {
             } else {
                 queued.text.as_str()
             };
-            let mut detail = format!("#{} · {}", index + 1, queued.id);
+            let mut detail = format!("#{} · {} · {}", index + 1, queued.mode.label(), queued.id);
             if queued.claimed {
                 detail.push_str(" · claimed · no longer pending");
             }
@@ -4135,14 +4350,18 @@ fn queue_notice(link: &HostLink, model: &mut Model, args: &[String]) -> (String,
         let mut lines = vec!["Queued prompts:".to_owned()];
         for (index, queued) in model.queue.iter().enumerate() {
             lines.push(format!(
-                "  {}. {}{}  ({})",
+                "  {}. [{}] {}{}  ({})",
                 index + 1,
+                queued.mode.label(),
                 queued.text,
                 if queued.claimed { " [claimed]" } else { "" },
                 queued.id
             ));
         }
-        lines.push("Use /queue drop|steer|edit (picker) or /queue edit <n> <text>.".to_owned());
+        lines.push(
+            "Use /queue drop|steer (picker) or /queue edit <n> to restore a prompt to the editor."
+                .to_owned(),
+        );
         return (lines.join("\n"), true);
     }
     let Some(raw_index) = args.get(1) else {
@@ -4161,19 +4380,22 @@ fn queue_notice(link: &HostLink, model: &mut Model, args: &[String]) -> (String,
         return (format!("Queue position {index} is out of range."), false);
     };
     let item_id = queued.id.clone();
+    if verb == "edit" {
+        if args.get(2..).is_some_and(|rest| !rest.is_empty()) {
+            return (
+                "Use /queue edit <n> to restore the full prompt to the editor; edit it there."
+                    .to_owned(),
+                false,
+            );
+        }
+        return match restore_queue_item(link, model, &item_id) {
+            Ok(message) => (message, true),
+            Err(message) => (message, false),
+        };
+    }
     let action = match verb {
         "drop" => json!({ "kind": "remove" }),
         "steer" => json!({ "kind": "steer" }),
-        "edit" => {
-            let text = args.get(2..).unwrap_or(&[]).join(" ");
-            if text.trim().is_empty() {
-                return ("/queue edit needs replacement text.".to_owned(), false);
-            }
-            json!({
-                "kind": "edit",
-                "content": [{ "type": "text", "text": text }],
-            })
-        }
         other => {
             return (
                 format!(
@@ -4217,15 +4439,6 @@ fn queue_notice(link: &HostLink, model: &mut Model, args: &[String]) -> (String,
                 && let Some(row) = model.queue.get_mut(position)
             {
                 row.claimed = true;
-            }
-        }
-        "edit" => {
-            let text = args.get(2..).unwrap_or(&[]).join(" ");
-            if let Some(position) = index.checked_sub(1)
-                && let Some(row) = model.queue.get_mut(position)
-            {
-                text.lines().next().unwrap_or("").clone_into(&mut row.text);
-                row.claimed = false;
             }
         }
         _ => {}
@@ -5502,6 +5715,20 @@ async fn ui_loop(
                             KeyAction::Submit(text) => {
                                 submit_prompt(&link, &mut core.model, &text, true)?;
                             }
+                            KeyAction::FollowUp(text) => {
+                                submit_prompt_mode(
+                                    &link,
+                                    &mut core.model,
+                                    &text,
+                                    true,
+                                    QueueMode::FollowUp,
+                                )?;
+                            }
+                            KeyAction::RestoreQueue => {
+                                let (message, level) = restore_queue(&link, &mut core.model);
+                                core.model.notice(message, level);
+                                dirty = true;
+                            }
                             KeyAction::Command(line) => {
                                 // Local commands settle on the UI thread; only
                                 // a non-local line reaches the commands service
@@ -5952,7 +6179,12 @@ async fn ui_loop(
                                 }
                             }
                             KeyAction::Interrupt => {
-                                let _ = cancel_turn(&link, &session_id);
+                                if let Some((message, level)) =
+                                    interrupt_turn(&link, &mut core.model, &session_id)
+                                {
+                                    core.model.notice(message, level);
+                                    dirty = true;
+                                }
                             }
                             KeyAction::Exit(code) => {
                                 exit_code = code;
@@ -6293,11 +6525,14 @@ async fn ui_loop(
                                         );
                                     }
                                     PickerKind::QueueEdit => {
-                                        match queue_edit_draft(&mut core.model, &choice.value) {
-                                            Ok(()) => core.model.notice(
-                                                "Edit the queued prompt and press Enter to apply.",
-                                                Level::Info,
-                                            ),
+                                        match restore_queue_item(
+                                            &link,
+                                            &mut core.model,
+                                            &choice.value,
+                                        ) {
+                                            Ok(message) => {
+                                                core.model.notice(message, Level::Info);
+                                            }
                                             Err(message) => {
                                                 core.model.notice(message, Level::Warn);
                                             }
@@ -7161,13 +7396,29 @@ fn submit_prompt(
     text: &str,
     clear: bool,
 ) -> Result<(), String> {
+    let mode = if model.running {
+        QueueMode::Steer
+    } else {
+        QueueMode::FollowUp
+    };
+    submit_prompt_mode(link, model, text, clear, mode)
+}
+
+/// Submits one prompt with an explicit queue mode (Alt+Enter while running
+/// sends a `FollowUp` even though the default Enter path uses `Steer`).
+fn submit_prompt_mode(
+    link: &HostLink,
+    model: &mut Model,
+    text: &str,
+    clear: bool,
+    mode: QueueMode,
+) -> Result<(), String> {
     if text.trim().is_empty() {
         return Ok(());
     }
-    let method = if model.running {
-        fr_wire::services::agent::METHOD_STEER
-    } else {
-        fr_wire::services::agent::METHOD_FOLLOWUP
+    let method = match mode {
+        QueueMode::Steer => fr_wire::services::agent::METHOD_STEER,
+        QueueMode::FollowUp => fr_wire::services::agent::METHOD_FOLLOWUP,
     };
     // The inbox splice validation requires a stable message id; the
     // preview row carries the same id so the durable splices and the
@@ -7185,7 +7436,7 @@ fn submit_prompt(
     });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     link.require(fr_wire::services::agent::SERVICE_NAME, method, &bytes)?;
-    model.enqueue(&id, text);
+    model.enqueue_with_mode(&id, text, mode);
     model.history.push(text.to_owned());
     model.history_cursor = None;
     if clear {
@@ -7206,9 +7457,28 @@ fn execute_command(link: &HostLink, session: &str, raw_input: &str) -> Result<Va
     serde_json::from_slice(&reply).map_err(|error| error.to_string())
 }
 
-/// Requests one turn cancellation.
+/// Restores queued text to the editor and then cancels the running turn.
+/// The restore completes (or records its warning) before `CANCEL` is sent, so
+/// the queued text survives `Operation aborted` and is never auto-resent.
+fn interrupt_turn(link: &HostLink, model: &mut Model, session: &str) -> Option<(String, Level)> {
+    let (message, level) = restore_queue(link, model);
+    let _ = cancel_turn(link, session);
+    if message.starts_with("No queued") {
+        None
+    } else {
+        Some((message, level))
+    }
+}
+
+/// Requests one turn cancellation. `keepInbox: false` is explicit: the abort
+/// path restores queued text to the editor first and then lets the host clear
+/// anything left in the durable inbox so nothing is auto-delivered twice.
 fn cancel_turn(link: &HostLink, session: &str) -> Result<(), String> {
-    let payload = json!({ "sessionId": session, "cause": { "kind": "user" } });
+    let payload = json!({
+        "sessionId": session,
+        "cause": { "kind": "user" },
+        "keepInbox": false,
+    });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     link.require(
         fr_wire::services::agent::SERVICE_NAME,
@@ -7320,25 +7590,26 @@ mod tests {
         base64_encode, clear_session, close_terminal, coalesce_bus, collect_project_paths,
         command_completion_items, create_session_with_preset, create_terminal, cycle_preset,
         decode_event, effort_picker, export_session, file_completion_items, fold_bus_pop,
-        fork_picker, fork_session, frame_spacing, interrupt_subagent, local_command_row,
-        model_picker, open_files_picker, open_session_preview, open_subagent_preview, parse_args,
-        path_completion_items, permission_catalog, poll_terminal, preset_roster, queue_edit_draft,
-        queue_notice, queue_picker, read_default_model, read_file_preview, rename_session,
-        rename_terminal, resolve_alternate_screen, resolve_default_agent_preset,
-        resolve_editor_padding_x, resolve_exit_transcript, resolve_output_pad,
-        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_theme, resume_picker,
-        run_changes, run_config, run_files_command, run_jobs_command, run_key, schedule_notice,
-        schedule_picker, select_agent_preset, select_model, send_subagent_message,
-        send_terminal_deposit, serve_interaction, session_references, set_session_archive,
-        set_session_pin, setup, show_changes_diff, show_changes_summary, show_config_namespace,
-        show_mcp, show_plugins, status_notice, store_credential, submit_prompt, switch_session,
-        teardown, terminal_picker, user_content_blocks,
+        fork_picker, fork_session, frame_spacing, interrupt_subagent, interrupt_turn,
+        local_command_row, model_picker, open_files_picker, open_session_preview,
+        open_subagent_preview, parse_args, path_completion_items, permission_catalog,
+        poll_terminal, preset_roster, queue_notice, queue_picker, read_default_model,
+        read_file_preview, rename_session, rename_terminal, resolve_alternate_screen,
+        resolve_default_agent_preset, resolve_editor_padding_x, resolve_exit_transcript,
+        resolve_output_pad, resolve_show_hardware_cursor, resolve_show_reasoning, resolve_theme,
+        restore_queue, restore_queue_item, resume_picker, run_changes, run_config,
+        run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
+        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
+        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
+        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
+        status_notice, store_credential, submit_prompt, switch_session, teardown, terminal_picker,
+        user_content_blocks,
     };
     use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
     use crate::keys::{ApprovalChoice, KeyAction};
-    use crate::model::{Block, CompletionKind, CompletionQuery, Model};
+    use crate::model::{Block, CompletionKind, CompletionQuery, Level, Model, QueueMode};
     use crate::theme::Theme;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dougong_abi::HostExports;
@@ -10564,33 +10835,38 @@ mod tests {
     }
 
     #[test]
-    fn queue_notice_drops_edits_and_steers_by_position() {
+    fn queue_notice_drops_restores_and_steers_by_position() {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
         let mut model = Model::new("s1", "/work");
-        model.enqueue("id-1", "first prompt");
-        model.enqueue("id-2", "second prompt");
+        model.enqueue_with_mode("id-1", "first prompt\nsecond line", QueueMode::FollowUp);
+        model.enqueue_with_mode("id-2", "second prompt", QueueMode::Steer);
+        model.input = "draft in editor".to_owned();
+        model.caret = model.input.len();
         link.script(
             fr_wire::services::agent::SERVICE_NAME,
             fr_wire::services::agent::METHOD_INBOX_MUTATE,
             json!({"accepted": true, "found": true}),
         );
-        let (text, ok) = queue_notice(&host, &mut model, &["drop".to_owned(), "1".to_owned()]);
+        let (text, ok) = queue_notice(&host, &mut model, &["edit".to_owned(), "1".to_owned()]);
         assert!(ok, "{text}");
-        assert_eq!(model.queue.len(), 1);
-        assert_eq!(model.queue[0].id, "id-2");
-        link.script(
-            fr_wire::services::agent::SERVICE_NAME,
-            fr_wire::services::agent::METHOD_INBOX_MUTATE,
-            json!({"accepted": true, "found": true}),
+        assert_eq!(
+            model.input, "first prompt\nsecond line\n\ndraft in editor",
+            "edit restores the full multi-line text in front of the draft"
         );
+        assert_eq!(model.queue.len(), 1);
+        assert!(link.calls().iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_INBOX_MUTATE
+                && payload["action"]["kind"] == json!("remove")
+        }));
         let (text, ok) = queue_notice(
             &host,
             &mut model,
-            &["edit".to_owned(), "1".to_owned(), "reworded".to_owned()],
+            &["edit".to_owned(), "1".to_owned(), "lossy".to_owned()],
         );
-        assert!(ok, "{text}");
-        assert_eq!(model.queue[0].text, "reworded");
+        assert!(!ok, "inline replacement text is refused: {text}");
+        assert!(model.input.starts_with("first prompt"));
         link.script(
             fr_wire::services::agent::SERVICE_NAME,
             fr_wire::services::agent::METHOD_INBOX_MUTATE,
@@ -10599,11 +10875,6 @@ mod tests {
         let (text, ok) = queue_notice(&host, &mut model, &["steer".to_owned(), "1".to_owned()]);
         assert!(ok, "{text}");
         assert!(model.queue[0].claimed, "steer claims the preview row");
-        assert!(link.calls().iter().any(|(service, method, payload)| {
-            service == fr_wire::services::agent::SERVICE_NAME
-                && *method == fr_wire::services::agent::METHOD_INBOX_MUTATE
-                && payload["action"]["kind"] == json!("edit")
-        }));
     }
 
     #[test]
@@ -10649,15 +10920,176 @@ mod tests {
     }
 
     #[test]
-    fn queue_edit_draft_prefills_the_command_with_the_selected_item() {
+    fn queue_edit_restores_full_text_in_front_of_the_draft() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
         let mut model = Model::new("s1", "/work");
-        model.enqueue("id-1", "first prompt");
-        model.enqueue("id-2", "second prompt");
-        queue_edit_draft(&mut model, "id-2").expect("the item is queued");
-        assert_eq!(model.input, "/queue edit 2 second prompt");
+        model.enqueue_with_mode("id-2", "line one\nline two", QueueMode::FollowUp);
+        model.input = "draft".to_owned();
+        model.caret = 5;
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INBOX_MUTATE,
+            json!({"accepted": true, "found": true}),
+        );
+        let message = restore_queue_item(&host, &mut model, "id-2").expect("restored");
+        assert!(message.contains("Restored 1 queued message"), "{message}");
+        assert_eq!(model.input, "line one\nline two\n\ndraft");
         assert_eq!(model.caret, model.input.len());
-        let error = queue_edit_draft(&mut model, "gone").expect_err("missing item refuses");
+        assert_eq!(model.queue.len(), 0);
+        let error = restore_queue_item(&host, &mut model, "gone").expect_err("missing refuses");
         assert_eq!(error, "That queued prompt is no longer pending.");
+        model.enqueue("claimed", "busy");
+        model.queue[0].claimed = true;
+        let error = restore_queue_item(&host, &mut model, "claimed").expect_err("claimed refuses");
+        assert!(error.contains("already being processed"), "{error}");
+    }
+
+    #[test]
+    fn restore_queue_orders_steer_before_follow_up_and_keeps_the_draft() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.enqueue_with_mode("f1", "follow one", QueueMode::FollowUp);
+        model.enqueue_with_mode("s1", "steer one", QueueMode::Steer);
+        model.enqueue_with_mode("f2", "follow two", QueueMode::FollowUp);
+        model.input = "live draft".to_owned();
+        for _ in 0..3 {
+            link.script(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_INBOX_MUTATE,
+                json!({"accepted": true, "found": true}),
+            );
+        }
+        let (message, level) = restore_queue(&host, &mut model);
+        assert_eq!(level, Level::Info, "{message}");
+        assert!(message.contains("Restored 3 queued messages"), "{message}");
+        assert_eq!(
+            model.input,
+            "steer one\n\nfollow one\n\nfollow two\n\nlive draft"
+        );
+        assert_eq!(model.queue.len(), 0);
+        // Empty queue notice.
+        let (message, _) = restore_queue(&host, &mut model);
+        assert_eq!(message, "No queued messages to restore");
+    }
+
+    #[test]
+    fn restore_queue_keeps_text_when_the_host_refuses_removal() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.enqueue_with_mode("id-1", "queued text", QueueMode::Steer);
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INBOX_MUTATE,
+            json!({"accepted": false, "found": false}),
+        );
+        let (message, level) = restore_queue(&host, &mut model);
+        assert_eq!(level, Level::Warn, "{message}");
+        assert!(
+            message.contains("Restored 1 queued message"),
+            "the local text is not lost: {message}"
+        );
+        assert_eq!(model.input, "queued text");
+        assert_eq!(model.queue.len(), 0);
+    }
+
+    #[test]
+    fn interrupt_restores_queue_before_cancel_and_does_not_resend() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.running = true;
+        model.enqueue_with_mode("id-1", "queued to restore", QueueMode::Steer);
+        model.input = "draft in editor".to_owned();
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INBOX_MUTATE,
+            json!({"accepted": true, "found": true}),
+        );
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_CANCEL,
+            json!({}),
+        );
+        let notice = interrupt_turn(&host, &mut model, "s1");
+        assert!(notice.is_some(), "restoring reports a notice");
+        assert_eq!(model.input, "queued to restore\n\ndraft in editor");
+        assert_eq!(model.queue.len(), 0);
+        let calls = link.calls();
+        let remove_at = calls
+            .iter()
+            .position(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_INBOX_MUTATE
+            })
+            .expect("inbox mutation was called");
+        let cancel_at = calls
+            .iter()
+            .position(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_CANCEL
+            })
+            .expect("cancel was called");
+        assert!(remove_at < cancel_at, "restore precedes cancel");
+        assert_eq!(calls[cancel_at].2["keepInbox"], json!(false));
+        assert!(
+            !calls.iter().any(|(_, method, _)| {
+                *method == fr_wire::services::agent::METHOD_STEER
+                    || *method == fr_wire::services::agent::METHOD_FOLLOWUP
+            }),
+            "restored text is not automatically resubmitted"
+        );
+    }
+
+    #[test]
+    fn restore_queue_recovers_external_items_from_the_inbox_projection() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.input = "draft".to_owned();
+        link.script(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            json!({
+                "state": {
+                    "next-step": [{
+                        "role": "user",
+                        "id": "ext-1",
+                        "content": [{"type": "text", "text": "external steer\nsecond line"}]
+                    }],
+                    "next-turn": [{
+                        "role": "user",
+                        "id": "ext-2",
+                        "content": [{"type": "text", "text": "external follow-up"}]
+                    }]
+                }
+            }),
+        );
+        for _ in 0..2 {
+            link.script(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_INBOX_MUTATE,
+                json!({"accepted": true, "found": true}),
+            );
+        }
+        let (message, level) = restore_queue(&host, &mut model);
+        assert_eq!(level, Level::Info, "{message}");
+        assert_eq!(
+            model.input,
+            "external steer\nsecond line\n\nexternal follow-up\n\ndraft"
+        );
+        assert_eq!(model.queue.len(), 0);
+        let calls = link.calls();
+        assert!(calls.iter().any(|(_, method, payload)| {
+            *method == fr_wire::services::agent::METHOD_INBOX_MUTATE
+                && payload["itemId"] == json!("ext-1")
+        }));
+        assert!(calls.iter().any(|(_, method, payload)| {
+            *method == fr_wire::services::agent::METHOD_INBOX_MUTATE
+                && payload["itemId"] == json!("ext-2")
+        }));
     }
 
     #[test]

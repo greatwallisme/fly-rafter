@@ -194,14 +194,40 @@ pub enum Block {
     Steer(String),
 }
 
-/// One queued prompt (the preview line).
+/// The delivery mode of one queued prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QueueMode {
+    /// Steering: delivered at the next step boundary of the running turn.
+    #[default]
+    Steer,
+    /// Follow-up: delivered after the current turn's outstanding work ends.
+    FollowUp,
+}
+
+impl QueueMode {
+    /// The pending-area label (pi `Steering:` / `Follow-up:`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Steer => "Steering",
+            Self::FollowUp => "Follow-up",
+        }
+    }
+}
+
+/// One queued prompt (the preview line plus its full restore content).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedPrompt {
     /// The submitted message id (the join key against the durable inbox
     /// splices and the admission `user/message` events).
     pub id: String,
-    /// The first line shown by the preview.
+    /// The first line shown by the compact preview.
     pub text: String,
+    /// The complete submitted text (multi-line, with its original `@path`
+    /// attachment mentions); restoration uses this, never the preview.
+    pub full_text: String,
+    /// The delivery mode (steer vs follow-up).
+    pub mode: QueueMode,
     /// Whether a splice claimed the message (the running turn consumed
     /// it; a claim with no admission by the turn's end is dead).
     pub claimed: bool,
@@ -2079,11 +2105,18 @@ impl Model {
         self.notice(message, Level::Error);
     }
 
-    /// Queues one locally submitted prompt (the preview line).
+    /// Queues one locally submitted prompt (steer mode, the legacy helper).
     pub fn enqueue(&mut self, id: &str, text: &str) {
+        self.enqueue_with_mode(id, text, QueueMode::Steer);
+    }
+
+    /// Queues one locally submitted prompt with its full text and mode.
+    pub fn enqueue_with_mode(&mut self, id: &str, text: &str, mode: QueueMode) {
         self.queue.push(QueuedPrompt {
             id: id.to_owned(),
             text: text.lines().next().unwrap_or("").to_owned(),
+            full_text: text.to_owned(),
+            mode,
             claimed: false,
         });
     }

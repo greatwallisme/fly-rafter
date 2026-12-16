@@ -14,7 +14,7 @@ use fr_tui::env::{
 use fr_tui::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use fr_tui::model::{
     ApprovalDialog, Block, CompletionKind, Level, Model, PlanPreview, QuestionDialog,
-    QuestionOptionView, QuestionView, StreamBuffer, ToolCard, ToolStatus,
+    QuestionOptionView, QuestionView, QueueMode, StreamBuffer, ToolCard, ToolStatus,
 };
 use fr_tui::picker::{Picker, PickerKind, PickerRow};
 use fr_tui::plugin_shell::file_completion_items_for_tests;
@@ -259,6 +259,8 @@ fn short_terminal_degrades_in_order_without_panicking() {
         model.queue.push(fr_tui::model::QueuedPrompt {
             id: "m1".to_owned(),
             text: "queued".to_owned(),
+            full_text: "queued".to_owned(),
+            mode: QueueMode::Steer,
             claimed: false,
         });
         let frame = screen(&mut model, 40, height, ColorMode::None, 0);
@@ -748,7 +750,8 @@ fn multiline_keys_and_whole_paste() {
     let mut model = Model::new("s1", "/work");
     handle_key(&mut model, ctrl('j'), 0);
     assert_eq!(model.input, "\n");
-    handle_key(&mut model, alt(KeyCode::Enter), 0);
+    let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+    handle_key(&mut model, shift_enter, 0);
     assert_eq!(model.input, "\n\n");
     model.input.clear();
     model.caret = 0;
@@ -952,16 +955,25 @@ fn enter_submits_the_input() {
 }
 
 #[test]
-fn ctrl_enter_and_alt_enter_insert_newlines() {
+fn ctrl_enter_inserts_a_newline_and_alt_enter_queues_follow_up_while_running() {
     let mut model = Model::new("s1", "/work");
     let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
     assert_eq!(handle_key(&mut model, ctrl_enter, 0), KeyAction::None);
     assert_eq!(model.input, "\n");
+    model.input = "next task".to_owned();
+    model.caret = model.input.len();
+    model.running = true;
     assert_eq!(
         handle_key(&mut model, alt(KeyCode::Enter), 0),
-        KeyAction::None
+        KeyAction::FollowUp("next task".to_owned()),
+        "running Alt+Enter queues a follow-up"
     );
-    assert_eq!(model.input, "\n\n");
+    model.running = false;
+    assert_eq!(
+        handle_key(&mut model, alt(KeyCode::Enter), 0),
+        KeyAction::Submit("next task".to_owned()),
+        "idle Alt+Enter equals plain Enter"
+    );
 }
 
 #[test]
@@ -1539,12 +1551,14 @@ fn queue_preview_shows_the_count_and_latest_text() {
     model.enqueue("m1", "first");
     model.queue.push(fr_tui::model::QueuedPrompt {
         id: "m2".to_owned(),
-        text: "second\nfolded".to_owned(),
+        text: "second".to_owned(),
+        full_text: "second\nfolded".to_owned(),
+        mode: QueueMode::FollowUp,
         claimed: false,
     });
     let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
-    assert!(frame.contains("2 queued"));
-    assert!(frame.contains("second | folded"));
+    assert!(frame.contains("Steering: first"), "{frame}");
+    assert!(frame.contains("Follow-up: second | folded"), "{frame}");
 }
 
 #[test]

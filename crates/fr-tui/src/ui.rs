@@ -18,7 +18,7 @@ use crate::env::ColorMode;
 use crate::input_layout;
 use crate::model::{
     ApprovalDialog, Block as TimelineBlock, CellRect, FrameGeometry, InfoPanel, Level, Model,
-    QuestionDialog, QuestionHit, QuestionHitRow, SecretPrompt, ToolStatus,
+    QuestionDialog, QuestionHit, QuestionHitRow, QueueMode, SecretPrompt, ToolStatus,
 };
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
 use crate::render::markdown::{
@@ -49,10 +49,10 @@ pub fn max_input_rows(terminal_height: u16) -> u16 {
 /// include the reasoning toggle, Agent preset, model/status/resume and
 /// schedule/queue pointers, PRD 19.2 item 52).
 pub const HELP_ROWS: [&str; 11] = [
-    "↑/↓  history / picker · PageUp/PageDown  page · wheel  scroll",
-    "Enter send · Shift/Alt/Ctrl+Enter · Ctrl+J newline · Ctrl+- undo · Ctrl+Shift+F search",
+    "↑/↓ history/picker · Ctrl+↑/↓ prompt · PgUp/PgDn page · wheel scroll",
+    "Enter send/steer · Alt+Enter follow-up · Shift/Ctrl+Enter or Ctrl+J newline · Ctrl+- undo",
     "Ctrl+C interrupt/clear · Esc close/clear · Ctrl+D exit · Ctrl+W/K/U/Y kill/yank",
-    "Shift+Tab  permission · Ctrl+O/T/R card/task/subagent · panel enter/i/p",
+    "Shift+Tab permission · Ctrl+O/T/R card/task/subagent · Ctrl+Home/End top/bottom · Alt+Up restore queue · Ctrl+Shift+F search",
     "/model · /status · /resume · /rename <title>  (bare = picker)",
     "/schedule · /jobs · /queue · /attach · /pin · /archive",
     "/config · /plugins · /mcp  read-only management",
@@ -324,6 +324,70 @@ fn subagent_prompt_rect(area: Rect, height: u16) -> Rect {
     }
 }
 
+/// The pending-queue band's visible row count (up to four rows, an overflow
+/// summary row, and the restore hint row).
+fn queue_band_rows(model: &Model) -> usize {
+    if model.queue.is_empty() {
+        return 0;
+    }
+    let shown = model.queue.len().min(4);
+    shown + usize::from(model.queue.len() > 4) + 1
+}
+
+/// The pending queue rows: per-item `Steering:` / `Follow-up:` labels with
+/// full-text previews, overflow count, and the Alt+Up restore hint.
+fn queue_band_lines(
+    model: &Model,
+    width: usize,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for queued in model.queue.iter().take(4) {
+        let preview_source = if queued.full_text.is_empty() {
+            queued.text.as_str()
+        } else {
+            queued.full_text.as_str()
+        };
+        let preview = preview_source
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let claimed = if queued.claimed { " (claimed)" } else { "" };
+        let text = format!("{}: {preview}{claimed}", queued.mode.label());
+        let color = if queued.claimed {
+            palette.dim
+        } else {
+            match queued.mode {
+                QueueMode::Steer => palette.accent,
+                QueueMode::FollowUp => palette.warn,
+            }
+        };
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(&text, width),
+            fg(color, mode),
+        )));
+    }
+    let hidden = model.queue.len().saturating_sub(4);
+    if hidden > 0 {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(&format!("… +{hidden} more queued"), width),
+            fg(palette.dim, mode),
+        )));
+    }
+    let hint = if model.queue.iter().any(|queued| !queued.claimed) {
+        "↳ Alt+Up to edit all queued messages"
+    } else {
+        "↳ queued messages are being processed"
+    };
+    lines.push(Line::from(Span::styled(
+        truncate_to_width(hint, width),
+        fg(palette.dim, mode),
+    )));
+    lines
+}
+
 /// Draws one frame and refreshes the model's per-frame measured extent.
 #[expect(
     clippy::too_many_lines,
@@ -373,7 +437,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     };
     let focus = input_focus(model);
     let rule_height = u16::from(input_height > 0);
-    let queue_height = u16::from(queue_allowed && !model.queue.is_empty());
+    let queue_height = if queue_allowed {
+        u16::try_from(queue_band_rows(model)).unwrap_or(0)
+    } else {
+        0
+    };
     let activity_height = u16::from(activity_allowed);
     let footer_lines = footer_lines(model, area.width, palette, mode, now_ms);
     let footer_height = u16::try_from(footer_lines.len()).unwrap_or(1);
@@ -854,19 +922,10 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         render_delegation_card(frame, delegation_area, &delegations, now_ms, palette, mode);
     }
 
-    // Queued preview.
+    // Queued pending preview.
     if queue_height > 0 {
-        let latest = model.queue.last().map_or("", |queued| queued.text.as_str());
-        let text = format!(
-            "{} queued · {}",
-            model.queue.len(),
-            latest.replace('\n', " | ")
-        );
-        let text = truncate_to_width(&text, usize::from(queue_area.width));
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(text, fg(palette.dim, mode)))),
-            queue_area,
-        );
+        let lines = queue_band_lines(model, usize::from(queue_area.width), palette, mode);
+        frame.render_widget(Paragraph::new(lines), queue_area);
     }
 
     // Help rows.
@@ -7063,7 +7122,7 @@ mod input_and_overlay_render_tests {
         assert!(frame.contains("▣ [image: photo.png 640x480]"), "{frame}");
     }
     #[test]
-    fn alt_up_down_jump_between_user_prompts() {
+    fn ctrl_up_down_jump_between_user_prompts() {
         let mut model = Model::new("s", "/work");
         for index in 0..30 {
             model
@@ -7073,19 +7132,28 @@ mod input_and_overlay_render_tests {
         let _ = draw_terminal(&mut model, 60, 12);
         let bottom = model.scroll;
         assert!(bottom > 0);
+        let ctrl_up = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Up,
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        let _ = crate::keys::handle_key(&mut model, ctrl_up, 0);
+        assert!(model.scroll < bottom, "Ctrl+Up jumps to an earlier prompt");
+        let after_up = model.scroll;
+        let ctrl_down = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        let _ = crate::keys::handle_key(&mut model, ctrl_down, 0);
+        assert!(model.scroll >= after_up, "Ctrl+Down moves forward");
         let alt_up = crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Up,
             crossterm::event::KeyModifiers::ALT,
         );
-        let _ = crate::keys::handle_key(&mut model, alt_up, 0);
-        assert!(model.scroll < bottom, "Alt+Up jumps to an earlier prompt");
-        let after_up = model.scroll;
-        let alt_down = crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Down,
-            crossterm::event::KeyModifiers::ALT,
+        assert_eq!(
+            crate::keys::handle_key(&mut model, alt_up, 0),
+            KeyAction::RestoreQueue,
+            "Alt+Up is the queue restore gesture"
         );
-        let _ = crate::keys::handle_key(&mut model, alt_down, 0);
-        assert!(model.scroll >= after_up, "Alt+Down moves forward");
     }
     #[test]
     fn ctrl_o_toggles_all_cards_and_clicks_expand_old_blocks() {
