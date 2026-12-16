@@ -5774,6 +5774,20 @@ async fn ui_loop(
                                 dispatch_terminal_send(&link, &mut core.model, &data);
                                 None
                             }
+                            crate::mouse::MouseOutcome::Action(
+                                KeyAction::CopySelection(text),
+                            ) => {
+                                let notice = match copy_text(
+                                    terminal.backend_mut().writer_mut(),
+                                    &text,
+                                ) {
+                                    Ok(()) => ("Copied selection.".to_owned(), Level::Info),
+                                    Err(message) => (message, Level::Error),
+                                };
+                                core.model.notice(notice.0, notice.1);
+                                dirty = true;
+                                None
+                            }
                             crate::mouse::MouseOutcome::Action(_)
                             | crate::mouse::MouseOutcome::None => None,
                         }
@@ -5838,6 +5852,17 @@ async fn ui_loop(
                                         "Copied the last assistant message.".to_owned(),
                                         Level::Info,
                                     ),
+                                    Err(message) => (message, Level::Error),
+                                };
+                                core.model.notice(notice.0, notice.1);
+                                dirty = true;
+                            }
+                            KeyAction::CopySelection(text) => {
+                                let notice = match copy_text(
+                                    terminal.backend_mut().writer_mut(),
+                                    &text,
+                                ) {
+                                    Ok(()) => ("Copied selection.".to_owned(), Level::Info),
                                     Err(message) => (message, Level::Error),
                                 };
                                 core.model.notice(notice.0, notice.1);

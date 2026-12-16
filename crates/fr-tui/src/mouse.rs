@@ -9,7 +9,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use crate::input_layout;
-use crate::model::{EditAction, FrameGeometry, Model, QuestionHit};
+use crate::model::{EditAction, FrameGeometry, Model, QuestionHit, Selection, SelectionPoint};
 
 /// The result of routing one pointer event.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,10 @@ pub fn handle_mouse(model: &mut Model, mouse: MouseEvent) -> Option<KeyEvent> {
 }
 
 /// Routes one pointer event, including terminal attach mouse forwarding.
+#[expect(
+    clippy::too_many_lines,
+    reason = "pointer routing covers terminal forwarding, wheel, clicks, scrollbar drag, selection drag and hover"
+)]
 pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
     if let Some(view) = model.terminal.as_ref() {
         let writable = view.writable;
@@ -56,6 +60,14 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
             MouseOutcome::None
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            let selectable = model.selection_allowed()
+                && (model.frame.timeline.contains(mouse.column, mouse.row)
+                    || model.frame.input.contains(mouse.column, mouse.row));
+            model.selection = None;
+            model.selection_armed = selectable.then_some(SelectionPoint {
+                column: mouse.column,
+                row: mouse.row,
+            });
             click_at(model, mouse.column, mouse.row).map_or(MouseOutcome::None, MouseOutcome::Key)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
@@ -64,11 +76,48 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
                 if rect.height > 0 {
                     scrollbar_to_row(model, mouse.row.saturating_sub(rect.y), rect.height);
                 }
+            } else if model.selection_allowed() {
+                let point = SelectionPoint {
+                    column: mouse.column,
+                    row: mouse.row,
+                };
+                if model.selection.is_none()
+                    && let Some(anchor) = model.selection_armed.take()
+                {
+                    model.selection = Some(Selection {
+                        anchor,
+                        focus: point,
+                        dragging: true,
+                    });
+                }
+                if let Some(selection) = model.selection.as_mut() {
+                    selection.focus = point;
+                    selection.dragging = true;
+                }
+                let timeline = model.frame.timeline;
+                if timeline.contains(mouse.column, mouse.row) && timeline.height > 1 {
+                    if mouse.row <= timeline.y {
+                        model.scroll_by(-1);
+                    } else if mouse.row >= timeline.y.saturating_add(timeline.height - 1) {
+                        model.scroll_by(1);
+                    }
+                }
             }
             MouseOutcome::None
         }
         MouseEventKind::Up(MouseButton::Left) => {
             model.scrollbar_drag = false;
+            if let Some(mut selection) = model.selection
+                && selection.dragging
+            {
+                selection.dragging = false;
+                model.selection = Some(selection);
+                model.selection_armed = None;
+                if let Some(text) = model.selected_text() {
+                    return MouseOutcome::Action(crate::keys::KeyAction::CopySelection(text));
+                }
+            }
+            model.selection_armed = None;
             MouseOutcome::None
         }
         MouseEventKind::Moved => {

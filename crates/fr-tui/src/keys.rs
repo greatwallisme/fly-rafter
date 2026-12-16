@@ -96,8 +96,12 @@ pub enum KeyAction {
     TerminalSend(String),
     /// Open the current composed text in `$VISUAL`/`$EDITOR`.
     EditExternal(String),
-    /// Copy text to the system clipboard (Ctrl+X).
+    /// Copy text to the system clipboard (Ctrl+X fallback to the last
+    /// assistant message).
     CopyText(String),
+    /// Copy the active screen selection to the clipboard (Ctrl+X or
+    /// copy-on-select after a mouse drag).
+    CopySelection(String),
     /// Paste a raster image from the system clipboard (Ctrl+V).
     PasteClipboardImage,
 }
@@ -349,15 +353,23 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             KeyAction::PasteClipboardImage
         }
-        KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => model
-            .blocks
-            .iter()
-            .rev()
-            .find_map(|block| match block {
-                crate::model::Block::Assistant(text) => Some(KeyAction::CopyText(text.clone())),
-                _ => None,
-            })
-            .unwrap_or(KeyAction::None),
+        KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if let Some(text) = model.selected_text() {
+                KeyAction::CopySelection(text)
+            } else {
+                model
+                    .blocks
+                    .iter()
+                    .rev()
+                    .find_map(|block| match block {
+                        crate::model::Block::Assistant(text) => {
+                            Some(KeyAction::CopyText(text.clone()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(KeyAction::None)
+            }
+        }
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if model.running {
                 KeyAction::Interrupt

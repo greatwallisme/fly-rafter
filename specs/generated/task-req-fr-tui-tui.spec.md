@@ -94,6 +94,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 会话选择器范围/排序/精确搜索（2026-12-17 fr-tui parity G-08 部分）：resume 选择器改为内容自适应高度；host 收集所有 cwd 候选并带 cwd 标记，默认 `Current Folder` 范围（保持 2026-12-11 默认不跨项目），Tab 切换 `All`；Ctrl+S 切换 `Sort: Threaded/Name`，Ctrl+N 隐藏 untitled，Ctrl+P 在 detail 追加 cwd 路径，Ctrl+V 预览保留；过滤语法支持 `re:<pattern>`（大小写不敏感正则）、`"phrase"`（精确子串），其余保持 fuzzy/id 子串；标题渲染 `Resume Session (<scope>) · Sort: ...`。只读 `/tree` 会话树仍未实现（留待后续评估 `SESSION_FORK_SEED` 映射）。
 - 覆盖层/列表层（2026-12-17 fr-tui parity G-09）：新增 `adaptive_overlay_rect` 内容自适应居中卡片；picker 高度随可见行数自适应（最多 10 行/24 高，不再固定 24 行），picker 与 question 绘制滚动条，鼠标 Moved 命中记录 `picker_hover`/`question_hover` 并以 `›` + 下划线显示 hover；审批卡 hover/滚动条见 G-24；焦点优先级继续由 `input_focus` 统一。
 
+- 屏幕选区与复制（2026-12-17 fr-tui parity G-01 部分）：新增 `Selection { anchor, focus, dragging }` 与 `selection_armed`；无模态/覆盖层时在时间线或输入区按下并拖拽创建屏幕选区（拖到时间线上下边缘自动滚动），draw 在基础层对选区委派 `REVERSED` 高亮并保存最后一帧 cell symbols 供 `selected_text` 精确提取（逐行 trim_end）；鼠标释放 copy-on-select 返回 `CopySelection` 经既有 `copy_text` 写剪贴板（含 OSC 52）；Ctrl+X 优先 `CopySelection`，无选区回退最后 assistant `CopyText`；点击区域外/滚动（非拖拽中）清空选区；键盘 Shift+方向输入内选区尚未实现（留待后续）。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2060,6 +2062,19 @@ Scenario: 覆盖层卡片内容自适应、hover 与滚动条
   假设 picker 有两行/多行，question 有超长 detail
   当 绘制覆盖层并用鼠标 hover
   那么 两行 picker 卡片高度为 8，多行 picker 与 question 绘制滚动条 thumb，Moved 设置 picker_hover/question_hover 并显示 › 标记
+
+Scenario: 拖拽屏幕选区并 copy-on-select / Ctrl+X 优先
+  Test: drag_selection_copies_screen_text_and_ctrl_x_prefers_selection
+  假设 时间线有用户消息与 assistant 消息且无覆盖层
+  当 在用户消息上按下拖拽到词尾并释放，再按 Ctrl+X 与点击外部
+  那么 释放返回 CopySelection("hello world")、选区高亮反显；Ctrl+X 优先返回选区文本，清空选区后回退 CopyText 最后 assistant
+
+Scenario: 输入区拖拽选区复制草稿片段
+  Test: drag_selection_inside_the_composer_copies_the_draft_slice
+  假设 输入框内容为 draft text
+  当 在输入区拖拽选中 draft 并释放
+  那么 copy-on-select 返回 CopySelection("draft")
+
 
 ## Questions
 

@@ -543,6 +543,66 @@ fn activity_text(model: &Model, now_ms: i64) -> String {
     text
 }
 
+/// Paints the active screen selection over already-rendered base cells.
+fn apply_selection_highlight(frame: &mut Frame, model: &Model) {
+    let Some(selection) = model.selection else {
+        return;
+    };
+    if !model.selection_allowed() {
+        return;
+    }
+    let area = frame.area();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let (start, end) = selection.ordered();
+    let last_row = area.y + area.height - 1;
+    let last_column = area.x + area.width - 1;
+    let start_row = start.row.max(area.y).min(last_row);
+    let end_row = end.row.max(area.y).min(last_row);
+    for row in start_row..=end_row {
+        let first = if row == start.row {
+            start.column
+        } else {
+            area.x
+        }
+        .max(area.x)
+        .min(last_column);
+        let last = if row == end.row {
+            end.column
+        } else {
+            last_column
+        }
+        .max(area.x)
+        .min(last_column);
+        if last < first {
+            continue;
+        }
+        for column in first..=last {
+            if let Some(cell) = frame.buffer_mut().cell_mut((column, row)) {
+                let style = cell.style().add_modifier(Modifier::REVERSED);
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
+/// Captures the final frame's cell symbols so a selection can be copied from
+/// the exact on-screen text without re-implementing ratatui word wrapping.
+fn capture_frame_rows(frame: &mut Frame, model: &mut Model) {
+    let area = frame.area();
+    let buffer = frame.buffer_mut();
+    let mut rows = Vec::with_capacity(usize::from(area.height));
+    for y in area.y..area.y + area.height {
+        let mut row = Vec::with_capacity(usize::from(area.width));
+        for x in area.x..area.x + area.width {
+            row.push(buffer[(x, y)].symbol().to_owned());
+        }
+        rows.push(row);
+    }
+    model.frame_rows = rows;
+}
+
 /// Draws one frame and refreshes the model's per-frame measured extent.
 #[expect(
     clippy::too_many_lines,
@@ -1086,6 +1146,10 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     // Footer.
     frame.render_widget(Paragraph::new(footer_lines), footer_area);
 
+    // Screen selection highlight over the base bands (before overlays so a
+    // stray selection never tints a modal card).
+    apply_selection_highlight(frame, model);
+
     // Overlays (the dialogs own the keyboard while open). The info panel
     // sits below the picker so a `/changes` summary can open its file
     // chooser on top.
@@ -1188,6 +1252,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             );
         }
     }
+    capture_frame_rows(frame, model);
 }
 
 /// Which text input owns the keyboard focus this frame.
@@ -7736,6 +7801,149 @@ mod input_and_overlay_render_tests {
             matches!(outcome, crate::mouse::MouseOutcome::Key(key) if key.code == crossterm::event::KeyCode::Enter)
         );
         assert_eq!(model.approval.as_ref().expect("dialog").selected, 2);
+    }
+
+    #[test]
+    fn drag_selection_copies_screen_text_and_ctrl_x_prefers_selection() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::User("hello world".to_owned()));
+        model
+            .blocks
+            .push(TimelineBlock::Assistant("assistant answer".to_owned()));
+        let _ = draw_terminal(&mut model, 70, 24);
+        let row_index = model
+            .frame_rows
+            .iter()
+            .position(|row| {
+                row.iter()
+                    .map(String::as_str)
+                    .collect::<String>()
+                    .contains("hello world")
+            })
+            .expect("the user row is in the frame");
+        let row_text: String = model.frame_rows[row_index]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let cell_of = |byte_index: usize| row_text[..byte_index].chars().count();
+        let start_col = cell_of(row_text.find("hello").expect("hello column"));
+        let end_col = cell_of(row_text.find("world").expect("world column") + "world".len() - 1);
+        let y = u16::try_from(row_index).expect("row fits");
+        let x0 = u16::try_from(start_col).expect("col fits");
+        let x1 = u16::try_from(end_col).expect("col fits");
+        let event = |kind: MouseEventKind, column: u16| crossterm::event::MouseEvent {
+            kind,
+            column,
+            row: y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                x0,
+            ),
+        );
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+                x1,
+            ),
+        );
+        let outcome = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(MouseEventKind::Up(crossterm::event::MouseButton::Left), x1),
+        );
+        assert!(
+            matches!(
+                outcome,
+                crate::mouse::MouseOutcome::Action(KeyAction::CopySelection(ref text))
+                    if text == "hello world"
+            ),
+            "copy-on-select returns the dragged text: {outcome:?}"
+        );
+        let terminal = draw_terminal(&mut model, 70, 24);
+        assert!(
+            terminal.backend().buffer()[(x0, y)]
+                .modifier
+                .contains(Modifier::REVERSED),
+            "the selection is highlighted in the frame"
+        );
+        let ctrl_x = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_x, 0),
+            KeyAction::CopySelection("hello world".to_owned()),
+            "Ctrl+X prefers the active selection"
+        );
+        // Clicking outside the timeline/input clears the selection so Ctrl+X
+        // falls back to the last assistant message.
+        let header = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 1,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, header);
+        assert!(model.selection.is_none());
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_x, 0),
+            KeyAction::CopyText("assistant answer".to_owned())
+        );
+    }
+
+    #[test]
+    fn drag_selection_inside_the_composer_copies_the_draft_slice() {
+        let mut model = Model::new("s", "/work");
+        model.input = "draft text".to_owned();
+        model.caret = model.input.len();
+        let _ = draw_terminal(&mut model, 70, 24);
+        let y = model.frame.input.y;
+        let row_text: String = model.frame_rows[usize::from(y)]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let start = row_text.find("draft").expect("draft column");
+        let end = start + "draft".len() - 1;
+        let x0 = u16::try_from(start).expect("col fits");
+        let x1 = u16::try_from(end).expect("col fits");
+        let event = |kind: MouseEventKind, column: u16| crossterm::event::MouseEvent {
+            kind,
+            column,
+            row: y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                x0,
+            ),
+        );
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+                x1,
+            ),
+        );
+        let outcome = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(MouseEventKind::Up(crossterm::event::MouseButton::Left), x1),
+        );
+        assert!(
+            matches!(
+                outcome,
+                crate::mouse::MouseOutcome::Action(KeyAction::CopySelection(ref text))
+                    if text == "draft"
+            ),
+            "composer selection copies the visible draft slice: {outcome:?}"
+        );
     }
 
     #[test]

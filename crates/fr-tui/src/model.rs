@@ -772,6 +772,40 @@ impl CellRect {
     }
 }
 
+/// One screen cell coordinate for a screen selection anchor/focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionPoint {
+    /// Terminal column (0-based).
+    pub column: u16,
+    /// Terminal row (0-based).
+    pub row: u16,
+}
+
+/// The active screen selection (terminal-cell coordinates captured by drag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    /// Where the drag started.
+    pub anchor: SelectionPoint,
+    /// Where the pointer/caret currently ends.
+    pub focus: SelectionPoint,
+    /// Whether a drag gesture is still in progress.
+    pub dragging: bool,
+}
+
+impl Selection {
+    /// The normalized (top-left, bottom-right) corners in row-major order.
+    #[must_use]
+    pub const fn ordered(self) -> (SelectionPoint, SelectionPoint) {
+        let anchor_first = self.anchor.row < self.focus.row
+            || (self.anchor.row == self.focus.row && self.anchor.column <= self.focus.column);
+        if anchor_first {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+}
+
 /// The interactive rectangles and effective scroll offsets of the last frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FrameGeometry {
@@ -993,6 +1027,12 @@ pub struct Model {
     pub(crate) last_edit_action: EditAction,
     /// Last frame geometry for pointer hit-testing.
     pub(crate) frame: FrameGeometry,
+    /// The active screen selection, when any.
+    pub selection: Option<Selection>,
+    /// A pending click point that becomes a selection anchor on drag.
+    pub(crate) selection_armed: Option<SelectionPoint>,
+    /// The last drawn frame's cell symbols (rows of cell strings) for copy.
+    pub(crate) frame_rows: Vec<Vec<String>>,
     /// User scroll offset for the question dialog.
     pub(crate) question_scroll: u16,
     /// User scroll offset for the approval dialog.
@@ -1206,6 +1246,9 @@ impl Model {
             kill_ring: Vec::new(),
             last_edit_action: EditAction::None,
             frame: FrameGeometry::default(),
+            selection: None,
+            selection_armed: None,
+            frame_rows: Vec::new(),
             question_scroll: 0,
             approval_scroll: 0,
             approval_hover: None,
@@ -1425,6 +1468,9 @@ impl Model {
         self.turn_out = 0;
         self.last_tok_per_sec = None;
         self.failure = None;
+        self.selection = None;
+        self.selection_armed = None;
+        self.frame_rows.clear();
         self.todos.clear();
         self.plan_active = false;
         self.goal_phase = None;
@@ -2453,6 +2499,10 @@ impl Model {
 
     /// Scrolls by a delta, pausing auto-follow when leaving the bottom.
     pub fn scroll_by(&mut self, delta: i32) {
+        if self.selection.is_some_and(|selection| !selection.dragging) {
+            self.selection = None;
+            self.selection_armed = None;
+        }
         let next = i64::try_from(self.scroll)
             .unwrap_or(i64::MAX)
             .saturating_add(i64::from(delta))
@@ -2527,6 +2577,67 @@ impl Model {
         }
         self.mark_blocks_dirty();
         Some(expand)
+    }
+
+    /// Whether screen selection is allowed in the current UI state (no modal
+    /// or overlay owns the screen).
+    #[must_use]
+    pub const fn selection_allowed(&self) -> bool {
+        self.plan_preview.is_none()
+            && self.file_preview.is_none()
+            && self.job_output.is_none()
+            && self.subagent_preview.is_none()
+            && self.info_panel.is_none()
+            && self.terminal.is_none()
+            && self.picker.is_none()
+            && self.approval.is_none()
+            && self.question.is_none()
+            && self.secret_prompt.is_none()
+            && self.subagent_prompt.is_none()
+            && !self.help
+            && self.search.is_none()
+            && self.completion.is_none()
+    }
+
+    /// The text covered by the active screen selection, read from the last
+    /// drawn frame's cell symbols (trailing blanks trimmed per row).
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let selection = self.selection?;
+        let (start, end) = selection.ordered();
+        let mut lines = Vec::new();
+        for row_index in start.row..=end.row {
+            let Some(row) = self.frame_rows.get(usize::from(row_index)) else {
+                continue;
+            };
+            if row.is_empty() {
+                continue;
+            }
+            let first_column = if row_index == start.row {
+                usize::from(start.column)
+            } else {
+                0
+            };
+            let last_column = if row_index == end.row {
+                usize::from(end.column)
+            } else {
+                row.len().saturating_sub(1)
+            };
+            if last_column < first_column {
+                continue;
+            }
+            let mut line = String::new();
+            for cell in row.iter().take(last_column + 1).skip(first_column) {
+                line.push_str(cell);
+            }
+            lines.push(line.trim_end().to_owned());
+        }
+        let text = lines.join("\n");
+        if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        }
     }
 
     /// The last rendered timeline viewport height in rows.
