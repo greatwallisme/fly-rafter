@@ -1669,9 +1669,12 @@ fn block_lines(
                 .copied()
                 .unwrap_or(model.show_reasoning) =>
         {
-            reasoning_lines(text, palette, mode)
+            reasoning_markdown_lines(text, width, palette, mode)
         }
-        TimelineBlock::Reasoning(_) => Vec::new(),
+        TimelineBlock::Reasoning(_) => vec![Line::from(Span::styled(
+            "Thinking...",
+            reasoning_style(palette, mode),
+        ))],
         TimelineBlock::Notice(notice) => {
             let color = match notice.level {
                 Level::Info => palette.accent,
@@ -2149,8 +2152,8 @@ fn reasoning_style(palette: &Palette, mode: ColorMode) -> Style {
 }
 
 /// Reasoning lines: one dim-italic `Reasoning` header followed by the
-/// dim-italic body (the dsh transcript section shape, `transcript.ts:210-213`;
-/// the old `… ` line prefix is retired).
+/// dim-italic body (the streaming cache's incremental renderer).
+#[cfg(test)]
 fn reasoning_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'static>> {
     let style = reasoning_style(palette, mode);
     let mut lines = vec![Line::from(Span::styled("Reasoning", style))];
@@ -2158,6 +2161,42 @@ fn reasoning_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'
         text.lines()
             .map(|line| Line::from(Span::styled(line.to_owned(), style))),
     );
+    lines
+}
+
+/// Settled reasoning lines rendered through the Markdown renderer in the
+/// dim-italic thinking style (pi thinking blocks render through Markdown).
+/// Hidden blocks render a clickable `Thinking...` label instead of vanishing
+/// (G-13).
+fn reasoning_markdown_lines(
+    text: &str,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let style = reasoning_style(palette, mode);
+    let mut lines = vec![Line::from(Span::styled("Reasoning", style))];
+    let colors = if mode == ColorMode::None {
+        MdColors {
+            code: ratatui::style::Color::Reset,
+            quote: ratatui::style::Color::Reset,
+            accent: ratatui::style::Color::Reset,
+        }
+    } else {
+        MdColors {
+            code: palette.dim,
+            quote: palette.dim,
+            accent: palette.dim,
+        }
+    };
+    let mut body = render_markdown_with(text, colors, width.max(1)).lines;
+    for line in &mut body {
+        line.style = line.style.add_modifier(Modifier::ITALIC);
+        for span in &mut line.spans {
+            span.style = span.style.add_modifier(Modifier::ITALIC);
+        }
+    }
+    lines.extend(body);
     lines
 }
 
@@ -6102,6 +6141,60 @@ mod input_and_overlay_render_tests {
         assert!(frame.contains("OLD-TOOL-RESULT"), "{frame}");
         assert!(frame.contains("NEW-TOOL-RESULT"), "{frame}");
         assert!(frame.contains("CONTEXT-BODY"), "{frame}");
+    }
+
+    #[test]
+    fn hidden_reasoning_label_expands_on_click_and_renders_markdown() {
+        let mut model = Model::new("s", "/work");
+        model.blocks.push(TimelineBlock::Reasoning(
+            "**bold** thought\n\n- item one".to_owned(),
+        ));
+        model.show_reasoning = false;
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(frame.contains("Thinking..."), "{frame}");
+        assert!(
+            !frame.contains("bold"),
+            "hidden body is not rendered: {frame}"
+        );
+        let hit = model
+            .block_hits
+            .iter()
+            .find(|hit| hit.block_index == 0)
+            .copied()
+            .expect("the hidden reasoning block is clickable");
+        let click = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, click);
+        assert_eq!(model.reasoning_overrides.get(&0), Some(&true));
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(frame.contains("Reasoning"), "{frame}");
+        assert!(frame.contains("bold thought"), "{frame}");
+        assert!(
+            !frame.contains("**bold**"),
+            "thinking uses markdown rendering: {frame}"
+        );
+        assert!(frame.contains("item one"), "{frame}");
+        let hit = model
+            .block_hits
+            .iter()
+            .find(|hit| hit.block_index == 0)
+            .copied()
+            .expect("the expanded block stays clickable");
+        let click = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, click);
+        assert_eq!(model.reasoning_overrides.get(&0), Some(&false));
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(frame.contains("Thinking..."), "{frame}");
+        assert!(!frame.contains("bold thought"), "{frame}");
     }
 
     #[test]
