@@ -46,7 +46,8 @@ pub fn render_markdown(source: &str) -> MarkdownRender {
 #[must_use]
 pub fn render_markdown_with(source: &str, colors: MdColors, width: u16) -> MarkdownRender {
     let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
+    options
+        .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
     let mut renderer = LineBuilder::new(colors, width);
     for event in Parser::new_ext(source, options) {
         renderer.push(event);
@@ -93,7 +94,8 @@ pub fn render_markdown_with(source: &str, colors: MdColors, width: u16) -> Markd
 #[must_use]
 pub fn top_level_block_ranges(source: &str) -> Vec<Range<usize>> {
     let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
+    options
+        .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
     let mut ranges = Vec::new();
     let mut depth = 0_usize;
     let mut start = 0_usize;
@@ -226,6 +228,8 @@ struct LineBuilder {
     strong: u8,
     /// Emphasis (italic) depth.
     em: u8,
+    /// GFM strikethrough depth.
+    strike: u8,
     /// Prefix depth of nested blockquotes.
     quote_depth: u8,
     /// List-item marker for the current list nesting. An ordered list
@@ -305,6 +309,9 @@ impl LineBuilder {
         }
         if self.em > 0 {
             style = style.add_modifier(Modifier::ITALIC);
+        }
+        if self.strike > 0 {
+            style = style.add_modifier(Modifier::CROSSED_OUT);
         }
         if self.link {
             style = style
@@ -408,10 +415,16 @@ impl LineBuilder {
                 self.close_line();
                 self.lines.push(Line::from(Span::raw("───")));
             }
-            Event::TaskListMarker(_)
-            | Event::Html(_)
-            | Event::InlineHtml(_)
-            | Event::FootnoteReference(_) => {}
+            Event::TaskListMarker(checked) => {
+                let marker = if checked { "[x] " } else { "[ ] " };
+                if self.table_depth > 0 {
+                    self.table_cell_text.push_str(marker);
+                } else {
+                    let style = self.inline_style(false);
+                    self.ensure_open().push_text(marker, style);
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_) => {}
         }
     }
 
@@ -425,10 +438,12 @@ impl LineBuilder {
                 // without the raw markers.
                 self.heading_level = Some(level_number(level));
             }
+            Tag::Strikethrough => {
+                self.strike = self.strike.saturating_add(1);
+            }
             Tag::Paragraph
             | Tag::Image { .. }
             | Tag::FootnoteDefinition(_)
-            | Tag::Strikethrough
             | Tag::MetadataBlock(_)
             | Tag::HtmlBlock => {}
             Tag::CodeBlock(kind) => {
@@ -576,9 +591,11 @@ impl LineBuilder {
                 let rows = std::mem::take(&mut self.table_rows);
                 self.draw_table(&rows);
             }
+            TagEnd::Strikethrough => {
+                self.strike = self.strike.saturating_sub(1);
+            }
             TagEnd::Image
             | TagEnd::FootnoteDefinition
-            | TagEnd::Strikethrough
             | TagEnd::MetadataBlock(_)
             | TagEnd::HtmlBlock => {}
         }
@@ -836,6 +853,88 @@ fn wrap_cell(text: &str, limit: usize) -> Vec<String> {
     segments
 }
 
+/// Keyword families for the lightweight per-line syntax colourer.
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "else", "enum", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "return", "self",
+    "Self", "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while",
+    "true", "false", "Ok", "Err", "Some", "None",
+];
+const PYTHON_KEYWORDS: &[&str] = &[
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif",
+    "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+    "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "True",
+    "False", "None",
+];
+const JS_KEYWORDS: &[&str] = &[
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "of",
+    "return",
+    "switch",
+    "this",
+    "throw",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+    "true",
+    "false",
+];
+const SH_KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "in",
+    "function", "return", "exit", "export", "local", "readonly", "shift", "source", "true",
+    "false",
+];
+const GENERIC_KEYWORDS: &[&str] = &[
+    "as", "break", "case", "catch", "class", "const", "continue", "def", "else", "enum", "export",
+    "fn", "for", "from", "func", "function", "if", "impl", "import", "in", "let", "loop", "match",
+    "mod", "mut", "new", "nil", "none", "not", "null", "or", "package", "pub", "return", "self",
+    "static", "struct", "switch", "then", "this", "throw", "trait", "true", "false", "try", "type",
+    "use", "var", "while", "with", "yield",
+];
+
+/// The keyword family for a fenced-code language hint.
+fn language_keywords(lang: Option<&str>) -> &'static [&'static str] {
+    match lang.map(str::to_ascii_lowercase).as_deref() {
+        Some("rust" | "rs") => RUST_KEYWORDS,
+        Some("python" | "py") => PYTHON_KEYWORDS,
+        Some("javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx") => {
+            JS_KEYWORDS
+        }
+        Some("sh" | "bash" | "zsh" | "shell") => SH_KEYWORDS,
+        _ => GENERIC_KEYWORDS,
+    }
+}
+
 /// Basic per-line syntax colouring for fenced code blocks: keywords,
 /// strings, comments and numbers use the existing semantic colors (no new
 /// palette roles), while ordinary code keeps the dim code voice.
@@ -848,13 +947,7 @@ pub(crate) fn code_line_spans(
     lang: Option<&str>,
     colors: MdColors,
 ) -> Vec<Span<'static>> {
-    const KEYWORDS: &[&str] = &[
-        "as", "break", "case", "catch", "class", "const", "continue", "def", "else", "enum",
-        "export", "fn", "for", "from", "func", "function", "if", "impl", "import", "in", "let",
-        "loop", "match", "mod", "mut", "new", "nil", "none", "not", "null", "or", "package", "pub",
-        "return", "self", "static", "struct", "switch", "then", "this", "throw", "trait", "true",
-        "false", "try", "type", "use", "var", "while", "with", "yield",
-    ];
+    let keywords = language_keywords(lang);
     let base = Style::new().add_modifier(Modifier::DIM);
     let keyword = Style::new().fg(colors.accent).add_modifier(Modifier::BOLD);
     let string = Style::new().fg(colors.quote);
@@ -862,10 +955,26 @@ pub(crate) fn code_line_spans(
         .fg(colors.quote)
         .add_modifier(Modifier::DIM | Modifier::ITALIC);
     let number = Style::new().fg(colors.accent);
+    let lower_lang = lang.map(str::to_ascii_lowercase);
+    let lower_lang = lower_lang.as_deref();
     let hash_comments = matches!(
-        lang,
-        Some("py" | "python" | "sh" | "bash" | "zsh" | "shell" | "toml" | "yaml" | "yml")
+        lower_lang,
+        Some(
+            "py" | "python"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "shell"
+                | "toml"
+                | "yaml"
+                | "yml"
+                | "rb"
+                | "ruby"
+                | "dockerfile"
+        )
     );
+    let dash_comments = matches!(lower_lang, Some("sql" | "lua" | "haskell" | "hs"));
+    let markup_comments = matches!(lower_lang, Some("html" | "xml" | "svg"));
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut plain = String::new();
     let push_plain = |spans: &mut Vec<Span<'static>>, plain: &mut String| {
@@ -880,7 +989,11 @@ pub(crate) fn code_line_spans(
     while index < line.len() {
         let rest = &line[index..];
         let ch = rest.chars().next().unwrap_or_default();
-        if rest.starts_with("//") || (hash_comments && ch == '#') {
+        if rest.starts_with("//")
+            || (hash_comments && ch == '#')
+            || (dash_comments && rest.starts_with("--"))
+            || (markup_comments && rest.starts_with("<!--"))
+        {
             push_plain(&mut spans, &mut plain);
             spans.push(Span::styled(rest.to_owned(), comment));
             break;
@@ -935,7 +1048,7 @@ pub(crate) fn code_line_spans(
                 }
             }
             let word = &line[index..end];
-            let is_keyword = KEYWORDS.contains(&word);
+            let is_keyword = keywords.contains(&word);
             if is_keyword {
                 push_plain(&mut spans, &mut plain);
                 spans.push(Span::styled(word.to_owned(), keyword));
@@ -964,7 +1077,7 @@ mod tests {
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::Line;
 
-    use super::{LineBuilder, MdColors, render_markdown, render_markdown_with};
+    use super::{LineBuilder, MdColors, code_line_spans, render_markdown, render_markdown_with};
 
     /// Plain text of a line, spans concatenated.
     fn text(line: &Line<'_>) -> String {
@@ -1198,6 +1311,68 @@ mod tests {
                 .any(|span| span.content.contains("https://x.dev")),
             "the URL is rendered after the link text"
         );
+    }
+
+    #[test]
+    fn markdown_renders_strikethrough_task_lists_and_language_comments() {
+        let out = render_markdown("~~gone~~ stays\n\n- [x] done\n- [ ] todo\n");
+        let joined: String = out.lines.iter().map(text).collect::<Vec<_>>().join("\n");
+        assert!(
+            joined.contains("gone") && joined.contains("stays"),
+            "{joined}"
+        );
+        assert!(
+            !joined.contains('~'),
+            "strikethrough markers are consumed: {joined}"
+        );
+        let strike_span = out.lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("gone"))
+            .expect("strike span");
+        assert!(
+            strike_span
+                .style
+                .add_modifier
+                .contains(Modifier::CROSSED_OUT),
+            "strikethrough text is crossed out"
+        );
+        assert!(joined.contains("[x] done"), "{joined}");
+        assert!(joined.contains("[ ] todo"), "{joined}");
+
+        let palette = MdColors::default();
+        let rust = code_line_spans("let x = 1; // note", Some("rust"), palette);
+        assert!(
+            rust.iter()
+                .any(|span| span.content == "let"
+                    && span.style.add_modifier.contains(Modifier::BOLD))
+        );
+        assert!(
+            rust.iter().any(|span| span.content.contains("// note")
+                && span.style.add_modifier.contains(Modifier::ITALIC)),
+            "rust line comments are separate spans"
+        );
+        let python = code_line_spans("# note", Some("python"), palette);
+        assert!(python.iter().any(|span| span.content.contains("# note")
+            && span.style.add_modifier.contains(Modifier::ITALIC)));
+        let python_let = code_line_spans("let x", Some("python"), palette);
+        assert!(
+            !python_let
+                .iter()
+                .any(|span| span.content == "let"
+                    && span.style.add_modifier.contains(Modifier::BOLD)),
+            "rust keywords are not python keywords"
+        );
+        let bash = code_line_spans("if true; then # c", Some("bash"), palette);
+        assert!(
+            bash.iter().any(
+                |span| span.content == "if" && span.style.add_modifier.contains(Modifier::BOLD)
+            )
+        );
+        let typescript = code_line_spans("const x = 1; // c", Some("typescript"), palette);
+        assert!(typescript.iter().any(
+            |span| span.content == "const" && span.style.add_modifier.contains(Modifier::BOLD)
+        ));
     }
 
     #[test]

@@ -1939,34 +1939,79 @@ fn render_bottom_rows(
     }
 }
 
-/// A user block (the user background).
+/// Wraps one styled markdown line into visual rows at `width` display
+/// cells, preserving every span's style.
+fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Vec<Span<'static>>> {
+    let width = width.max(1);
+    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut column = 0_usize;
+    for span in &line.spans {
+        let mut chunk = String::new();
+        let chunk_style = span.style;
+        for grapheme in span.content.as_ref().graphemes(true) {
+            let cells = display_width(grapheme);
+            if column > 0 && column + cells > width {
+                if !chunk.is_empty()
+                    && let Some(row) = rows.last_mut()
+                {
+                    row.push(Span::styled(std::mem::take(&mut chunk), chunk_style));
+                }
+                rows.push(Vec::new());
+                column = 0;
+            }
+            chunk.push_str(grapheme);
+            column += cells;
+        }
+        if !chunk.is_empty()
+            && let Some(row) = rows.last_mut()
+        {
+            row.push(Span::styled(chunk, chunk_style));
+        }
+    }
+    rows
+}
+
+/// A user block: Markdown rendered over the user background with the `› `
+/// gutter, wrapped rows padded to the full band width, and attachment
+/// placeholders decorated as cards (G-14/G-15).
 fn user_lines(text: &str, palette: &Palette, mode: ColorMode, width: u16) -> Vec<Line<'static>> {
+    let total_width = usize::from(width).max(1);
+    let content_width = total_width.saturating_sub(2).max(1);
+    let content_u16 = u16::try_from(content_width).unwrap_or(u16::MAX);
+    let rendered = render_markdown_with(text, md_colors(palette, mode), content_u16);
     let style = if mode == ColorMode::None {
+        Style::default()
+    } else {
+        Style::new().bg(palette.user_bg)
+    };
+    let prefix_style = if mode == ColorMode::None {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
         Style::new()
             .bg(palette.user_bg)
             .add_modifier(Modifier::BOLD)
     };
-    let total_width = usize::from(width).max(1);
-    let content_width = u16::try_from(total_width.saturating_sub(2).max(1)).unwrap_or(1);
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line<'static>> = Vec::new();
     let mut first = true;
-    for logical in text.split('\n') {
-        for part in input_layout::wrap_line(logical, content_width) {
+    for line in &rendered.lines {
+        for row in wrap_styled_line(line, content_width) {
             let prefix = if first { "› " } else { "  " };
             first = false;
-            let mut row = format!("{prefix}{part}");
-            let cells = display_width(&row);
-            if cells > total_width {
-                row = truncate_to_width(&row, total_width);
+            let mut spans = vec![Span::styled(prefix.to_owned(), prefix_style)];
+            let mut used = 2_usize;
+            for mut span in row {
+                span.style = style.patch(span.style);
+                used += display_width(&span.content);
+                spans.push(span);
             }
-            let padded = display_width(&row);
-            if mode != ColorMode::None && padded < total_width {
-                row.push_str(&" ".repeat(total_width - padded));
+            if mode != ColorMode::None && used < total_width {
+                spans.push(Span::styled(" ".repeat(total_width - used), style));
             }
-            lines.push(Line::from(Span::styled(row, style)));
+            lines.push(Line::from(spans));
         }
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled("› ".to_owned(), prefix_style)));
     }
     decorate_attachment_lines(lines, palette, mode)
 }
@@ -6510,6 +6555,54 @@ mod input_and_overlay_render_tests {
             assert!(text.starts_with("› ") || text.starts_with("  "), "{text:?}");
             assert!(display_width(&text) <= 14, "{text:?}");
         }
+    }
+
+    #[test]
+    fn user_messages_render_markdown_and_keep_attachment_cards() {
+        let palette = Palette::default();
+        let lines = user_lines(
+            "**bold** text\n\n- first\n- second\n\n[image: shot.png 360x240]",
+            &palette,
+            ColorMode::Sixteen,
+            40,
+        );
+        let rows: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        let joined = rows.join("\n");
+        assert!(joined.contains("bold text"), "{joined}");
+        assert!(
+            !joined.contains("**bold**"),
+            "user markdown is rendered, not printed raw: {joined}"
+        );
+        assert!(
+            joined.contains("first") && joined.contains("second"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("▣ [image: shot.png 360x240]"),
+            "attachment placeholder becomes a card: {joined}"
+        );
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.style.bg == Some(palette.user_bg)),
+            "regular user rows keep the user background"
+        );
+        assert!(lines.iter().all(|line| {
+            line.spans
+                .iter()
+                .map(|span| display_width(&span.content))
+                .sum::<usize>()
+                <= 40
+        }));
     }
 
     #[test]

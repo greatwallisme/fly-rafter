@@ -17,7 +17,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 按 viewport 高度减 4 行重叠翻页 / 鼠标滚轮滚动 / Ctrl+Home 顶 / Ctrl+End 底；Shift+Tab 循环 permission mode；Ctrl+O 全局展开/收起 Tool/Context 卡片（无卡片时切换最新 Reasoning，见 2026-12-17 G-10 决策）/ Ctrl+T 任务面板 / Ctrl+R 子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
-- 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；代码块按语言做基础语法高亮（关键词/字符串/注释/数字，2026-12-14 fr 扩展见决策 101）；链接文本后显示 `(url)`（OSC 8 超链接受 ratatui 缓冲限制未输出转义）；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
+- 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；代码块按语言族做基础语法高亮（关键词/字符串/注释/数字，2026-12-14 fr 扩展见决策 101；语言族注释见 2026-12-17 G-14 决策）；链接文本后显示 `(url)`（OSC 8 超链接受 ratatui 缓冲限制未输出转义）；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
 - 终端生命周期 MUST：TerminalGuard RAII（raw mode + alternate screen + bracketed paste + kitty 探测）；信号处理；SSH/tmux/CI 降级。
 - 四搬运模块 MUST 保留出处头注释：自 ~/project/shadow/crates/shadow-tui 拷入 src/render/markdown.rs（1440 行）、src/render/diff.rs（289 行）、src/complete.rs（725 行：fuzzy 补全与 @ mention 语法）、src/env/（1639 行：TermContext/TerminalGuard/kitty/信号）；其余按规格重写，禁止依赖 shadow-tui crate 本体。
 - 斜杠与补全 MUST：`/` 命令补全与 `@` 文件补全，fuzzy 评分 + 120ms debounce；键位表逐项有 TestBackend 测试；tmux capture-pane 实机验证脚本入库。
@@ -77,6 +77,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 工具专用渲染器与状态背景（2026-12-17 fr-tui parity G-11）：bash 展开显示 `$ command` 与输出（错误行用 error 色、截断提示用 warn 色），收起保留末尾 5 行并提示 `... (N earlier lines, ctrl+o to expand)`；read 解析 `<content>` 的编号行并用共享 `code_line_spans` 按路径扩展名高亮，收起显示 10 行预览 + `… +N more lines · ctrl+o expand`，展开 400 行封顶；write 渲染 `file <path>` 与 `+ N │` 新增行（含高亮），收起 5 行预览；edit 支持 `edits` 数组多段替换（单一 `file` 头与 `edit k` 分节），单段仍生成行号+词级反显 diff；工具卡按状态应用背景色（toolPendingBg/toolSuccessBg/toolErrorBg，ColorMode::None 不画背景），通用工具错误结果用 error 色。
 
 - 只读预览统一框架（2026-12-17 fr-tui parity G-12）：job/file/subagent 预览共享 `draw_preview_card`（边框标题、滚动条、位置/百分比状态行、esc 关闭提示）；内容按卡片内宽折行（长行不再直接裁剪），file 预览增加随行数自适应宽度的行号 gutter 并按路径扩展名复用 `code_line_spans` 语法高亮；滚动偏移以折行后的视觉行为单位。
+
+- Markdown 高亮与用户消息（2026-12-17 fr-tui parity G-14/G-15）：Markdown 解析启用 GFM `ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS`，删除线文本以 `CROSSED_OUT` 呈现、任务项显示 `[x]`/`[ ]`；代码高亮按语言族（Rust/Python/JS-TS/Bash/通用）选择关键字表，并按语言选择注释前缀（`//`、`#`、`--`、`<!--`）；用户消息改走 markdown 渲染器并保留 `› ` 首行 gutter、`user_bg` 整宽背景与 padding、附件占位符继续装饰为 `▣` 卡片行。LaTeX/Mermaid/内联图片/OSC 8 原始转义不在本片实现，待 PRD/用户范围裁决。
 
 ## Boundaries
 
@@ -1664,7 +1666,7 @@ Scenario: 用户消息折行缩进与背景行
   Test: user_message_wraps_with_indented_background_rows
   假设 用户消息超过显示宽度
   当 绘制用户消息
-  那么 续行以两空格缩进且每行不超过宽度
+  那么 消息走 markdown 渲染，首行以 `› ` 起、续行以两空格缩进、保留 user_bg 背景且每行不超过宽度
 
 Scenario: 双击退出等待态显示提示
   Test: armed_exit_shows_a_second_ctrl_c_hint
@@ -1918,6 +1920,19 @@ Scenario: 只读预览折行、文件行号与高亮
   假设 job/file/subagent 预览含超过卡片宽度的长行且 file 路径为 .rs
   当 渲染预览卡片
   那么 长行按卡片宽度折行且尾部可见（不裁剪），file 预览显示行号并对关键字着色，行宽不超过卡片宽度
+
+
+Scenario: Markdown 删除线、任务列表与语言族高亮
+  Test: markdown_renders_strikethrough_task_lists_and_language_comments
+  假设 Markdown 含 ~~删除线~~、任务列表和带语言的代码块
+  当 渲染 Markdown
+  那么 删除线带 CROSSED_OUT、任务项显示 [x]/[ ]，Rust/Python/Bash/TypeScript 关键字与注释按语言族区分
+
+Scenario: 用户消息 Markdown 渲染与附件卡片
+  Test: user_messages_render_markdown_and_keep_attachment_cards
+  假设 用户消息含粗体、列表和 [image: ...] 占位符
+  当 渲染用户消息行
+  那么 粗体/列表按 markdown 呈现且不出现原始 ** 标记，占位符变为 ▣ 卡片行，常规行保留 user_bg 背景且不超宽
 
 
 ## Questions
