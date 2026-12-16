@@ -1503,6 +1503,10 @@ fn md_colors(palette: &Palette, mode: ColorMode) -> MdColors {
 /// stream tail. Only blocks intersecting the viewport are cloned into a
 /// Paragraph, so a frame costs one tail rebuild instead of a full
 /// transcript re-render (the token-stream hot path).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the timeline renderer lays out cached blocks, stream tail, hit regions and scrollbar in one pass"
+)]
 fn render_timeline(
     frame: &mut Frame,
     model: &mut Model,
@@ -1546,6 +1550,39 @@ fn render_timeline(
         model.scroll = model.max_scroll;
     } else {
         model.scroll = model.scroll.min(model.max_scroll);
+    }
+    // Record the visible block rectangles so pointer clicks can toggle the
+    // block under the pointer (not only the newest card).
+    model.block_hits.clear();
+    let viewport = usize::from(area.height);
+    let view_start = model.scroll;
+    let view_end = view_start.saturating_add(viewport);
+    let mut block_offset = 0_usize;
+    for entry in &model.timeline_cache.blocks {
+        let start = block_offset;
+        let end = block_offset.saturating_add(entry.height);
+        block_offset = end;
+        if entry.height == 0 || end <= view_start || start >= view_end {
+            continue;
+        }
+        let visible_start = start.max(view_start);
+        let visible_end = end.min(view_end);
+        if visible_end <= visible_start {
+            continue;
+        }
+        let y = area
+            .y
+            .saturating_add(u16::try_from(visible_start - view_start).unwrap_or(u16::MAX));
+        let height = u16::try_from(visible_end - visible_start).unwrap_or(u16::MAX);
+        model.block_hits.push(crate::model::BlockHit {
+            block_index: entry.block_index,
+            rect: crate::model::CellRect {
+                x: area.x,
+                y,
+                width: area.width,
+                height,
+            },
+        });
     }
     let mut skip = model.scroll;
     let mut y = area.y;
@@ -5963,6 +6000,110 @@ mod input_and_overlay_render_tests {
         let _ = crate::keys::handle_key(&mut model, alt_down, 0);
         assert!(model.scroll >= after_up, "Alt+Down moves forward");
     }
+    #[test]
+    fn ctrl_o_toggles_all_cards_and_clicks_expand_old_blocks() {
+        let mut model = Model::new("s", "/work");
+        let tool = |call: &str, command: &str, result: &str| {
+            TimelineBlock::Tool(crate::model::ToolCard {
+                call_id: call.to_owned(),
+                name: "bash".to_owned(),
+                arguments: format!("{{\"command\":\"{command}\"}}"),
+                created_ms: 0,
+                started_ms: Some(0),
+                finished_ms: Some(1),
+                error: Some(false),
+                result: Some(result.to_owned()),
+                expanded: false,
+            })
+        };
+        model
+            .blocks
+            .push(tool("old", "echo old", "OLD-TOOL-RESULT"));
+        model
+            .blocks
+            .push(TimelineBlock::Assistant("between".to_owned()));
+        model
+            .blocks
+            .push(tool("new", "echo new", "NEW-TOOL-RESULT"));
+        model
+            .blocks
+            .push(TimelineBlock::Context(crate::model::ContextCard {
+                label: "ctx".to_owned(),
+                text: "CONTEXT-BODY".to_owned(),
+                expanded: false,
+            }));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(!frame.contains("OLD-TOOL-RESULT"), "{frame}");
+        assert!(!frame.contains("NEW-TOOL-RESULT"), "{frame}");
+        assert!(!frame.contains("CONTEXT-BODY"), "{frame}");
+
+        // Click the OLD card (not the newest one): only that card expands.
+        let first = model
+            .block_hits
+            .iter()
+            .find(|hit| hit.block_index == 0)
+            .copied()
+            .expect("the old card is visible");
+        let click = |rect: crate::model::CellRect| crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: rect.x + 2,
+            row: rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, click(first.rect));
+        let TimelineBlock::Tool(card) = &model.blocks[0] else {
+            panic!("old tool card");
+        };
+        assert!(card.expanded, "clicking the old card expands it");
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("OLD-TOOL-RESULT"), "{frame}");
+        assert!(
+            !frame.contains("NEW-TOOL-RESULT"),
+            "the newest card stays collapsed: {frame}"
+        );
+        let second = model
+            .block_hits
+            .iter()
+            .find(|hit| hit.block_index == 2)
+            .copied()
+            .expect("the new card is visible");
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, click(second.rect));
+        let TimelineBlock::Tool(card) = &model.blocks[2] else {
+            panic!("new tool card");
+        };
+        assert!(card.expanded);
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("NEW-TOOL-RESULT"), "{frame}");
+
+        let ctrl_o = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('o'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        // Any collapsed card expands all cards (the context card was closed).
+        let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
+        let TimelineBlock::Context(ctx) = &model.blocks[3] else {
+            panic!("context card");
+        };
+        assert!(ctx.expanded, "Ctrl+O expands the remaining collapsed card");
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("CONTEXT-BODY"), "{frame}");
+        // Every card is open now, so the next Ctrl+O collapses all of them.
+        let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
+        for (index, block) in model.blocks.iter().enumerate() {
+            match block {
+                TimelineBlock::Tool(card) => assert!(!card.expanded, "tool {index} collapses"),
+                TimelineBlock::Context(card) => assert!(!card.expanded, "context collapses"),
+                _ => {}
+            }
+        }
+        // And one more Ctrl+O expands every card again.
+        let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("OLD-TOOL-RESULT"), "{frame}");
+        assert!(frame.contains("NEW-TOOL-RESULT"), "{frame}");
+        assert!(frame.contains("CONTEXT-BODY"), "{frame}");
+    }
+
     #[test]
     fn ctrl_o_toggles_per_block_reasoning_visibility() {
         let mut model = Model::new("s", "/work");

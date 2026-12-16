@@ -758,6 +758,15 @@ pub(crate) struct FrameGeometry {
     pub approval_scroll: u16,
 }
 
+/// One visible timeline block's screen rectangle for pointer hit-testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlockHit {
+    /// The `blocks` index of the block.
+    pub block_index: usize,
+    /// The visible screen rows the block occupies.
+    pub rect: CellRect,
+}
+
 /// One interactive row in the question dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuestionHit {
@@ -922,6 +931,8 @@ pub struct Model {
     pub(crate) question_scroll: u16,
     /// User scroll offset for the approval dialog.
     pub(crate) approval_scroll: u16,
+    /// Visible timeline block rectangles mapped to `blocks` indices.
+    pub(crate) block_hits: Vec<BlockHit>,
     /// Question rows mapped to actions for pointer clicks.
     pub(crate) question_hits: Vec<QuestionHitRow>,
     /// Approval option rows mapped to their option index for pointer clicks.
@@ -1112,6 +1123,7 @@ impl Model {
             frame: FrameGeometry::default(),
             question_scroll: 0,
             approval_scroll: 0,
+            block_hits: Vec::new(),
             question_hits: Vec::new(),
             approval_hits: Vec::new(),
             completion_hits: Vec::new(),
@@ -2312,6 +2324,72 @@ impl Model {
             .unwrap_or(usize::MAX)
             .min(self.max_scroll);
         self.follow = self.scroll >= self.max_scroll;
+    }
+
+    /// Toggles one timeline block's expanded state (a pointer click or a
+    /// per-block key action). Non-expandable blocks are ignored.
+    pub fn toggle_timeline_block(&mut self, block_index: usize) {
+        let Some(block) = self.blocks.get_mut(block_index) else {
+            return;
+        };
+        match block {
+            Block::Tool(card) => card.expanded = !card.expanded,
+            Block::Context(card) => card.expanded = !card.expanded,
+            Block::Reasoning(_) => {
+                let current = self
+                    .reasoning_overrides
+                    .get(&block_index)
+                    .copied()
+                    .unwrap_or(self.show_reasoning);
+                self.reasoning_overrides.insert(block_index, !current);
+                self.timeline_cache.valid = false;
+            }
+            _ => return,
+        }
+        self.mark_blocks_dirty();
+    }
+
+    /// The global Ctrl+O toggle over Tool/Context cards: expands every card
+    /// when any is collapsed, otherwise collapses every card. When the
+    /// timeline has no cards it falls back to toggling the latest Reasoning
+    /// block (the previous single-card behaviour). Returns the new expanded
+    /// state for a toast when at least one card existed.
+    pub fn toggle_tool_cards(&mut self) -> Option<bool> {
+        let mut found = false;
+        let mut any_collapsed = false;
+        for block in &self.blocks {
+            match block {
+                Block::Tool(card) => {
+                    found = true;
+                    any_collapsed |= !card.expanded;
+                }
+                Block::Context(card) => {
+                    found = true;
+                    any_collapsed |= !card.expanded;
+                }
+                _ => {}
+            }
+        }
+        if !found {
+            if let Some(index) = self
+                .blocks
+                .iter()
+                .rposition(|block| matches!(block, Block::Reasoning(_)))
+            {
+                self.toggle_timeline_block(index);
+            }
+            return None;
+        }
+        let expand = any_collapsed;
+        for block in &mut self.blocks {
+            match block {
+                Block::Tool(card) => card.expanded = expand,
+                Block::Context(card) => card.expanded = expand,
+                _ => {}
+            }
+        }
+        self.mark_blocks_dirty();
+        Some(expand)
     }
 
     /// The last rendered timeline viewport height in rows.

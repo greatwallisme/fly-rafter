@@ -387,7 +387,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            toggle_latest_tool(model);
+            let _ = model.toggle_tool_cards();
             KeyAction::None
         }
         KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {

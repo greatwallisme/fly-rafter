@@ -226,6 +226,10 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "pointer routing walks the modal precedence chain before timeline and composer hits"
+)]
 fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
     let frame = model.frame;
     if model.terminal.is_some()
@@ -319,6 +323,16 @@ fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
             row.saturating_sub(frame.timeline_scrollbar.y),
             frame.timeline_scrollbar.height,
         );
+        return None;
+    }
+    if model.search.is_none()
+        && let Some(hit) = model
+            .block_hits
+            .iter()
+            .find(|hit| hit.rect.contains(column, row))
+            .copied()
+    {
+        model.toggle_timeline_block(hit.block_index);
         return None;
     }
     if frame.input.contains(column, row) {
