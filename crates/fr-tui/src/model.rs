@@ -785,6 +785,9 @@ pub struct Model {
     /// long LLM summarize, so the activity row surfaces it above the editor
     /// instead of leaving the operator staring at an idle-looking frame.
     pub compacting: bool,
+    /// When the open compaction transaction started (epoch ms), for the
+    /// activity row's elapsed duration.
+    compact_started_ms: Option<i64>,
     /// The queued prompts (FIFO preview).
     pub queue: Vec<QueuedPrompt>,
     /// The pending-inbox mirror: per splice target, the message ids the
@@ -981,6 +984,7 @@ impl Model {
             stream: None,
             running: false,
             compacting: false,
+            compact_started_ms: None,
             queue: Vec::new(),
             inbox_mirror: HashMap::new(),
             show_reasoning: true,
@@ -1191,6 +1195,7 @@ impl Model {
         self.stream = None;
         self.running = false;
         self.compacting = false;
+        self.compact_started_ms = None;
         self.turn = 0;
         self.usage_in = 0;
         self.usage_out = 0;
@@ -1334,7 +1339,7 @@ impl Model {
             | SessionEventData::DeveloperMessage(_)
             | SessionEventData::SystemMessage(_) => {}
             SessionEventData::Unknown(unknown) => {
-                self.apply_unknown(&unknown.type_name, &unknown.data);
+                self.apply_unknown(&unknown.type_name, &unknown.data, event.time);
             }
         }
         self.scroll_to_bottom_if_following();
@@ -1353,7 +1358,12 @@ impl Model {
         clippy::too_many_lines,
         reason = "the unknown-event fold is one match over the session event vocabulary"
     )]
-    fn apply_unknown(&mut self, type_name: &str, data: &serde_json::Map<String, Value>) {
+    fn apply_unknown(
+        &mut self,
+        type_name: &str,
+        data: &serde_json::Map<String, Value>,
+        event_time_ms: i64,
+    ) {
         match type_name {
             "command/run" => {
                 let name = data
@@ -1413,8 +1423,14 @@ impl Model {
                     }));
                 }
             }
-            "compaction/start" => self.compacting = true,
-            "compaction/end" => self.compacting = false,
+            "compaction/start" => {
+                self.compacting = true;
+                self.compact_started_ms = Some(event_time_ms);
+            }
+            "compaction/end" => {
+                self.compacting = false;
+                self.compact_started_ms = None;
+            }
             "plan/mode" => {
                 self.plan_active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
             }
@@ -1814,6 +1830,22 @@ impl Model {
             }
         }
         self.scroll_to_bottom_if_following();
+    }
+
+    /// The elapsed duration of the active activity-row state (compaction
+    /// takes precedence over a running turn, matching the renderer). `Some(0)`
+    /// while active without a recorded start instant so the row always shows
+    /// a duration.
+    #[must_use]
+    pub fn activity_elapsed_ms(&self, now_ms: i64) -> Option<u64> {
+        let started = if self.compacting {
+            Some(self.compact_started_ms.unwrap_or(now_ms))
+        } else if self.running {
+            Some(self.turn_started_ms.unwrap_or(now_ms))
+        } else {
+            None
+        }?;
+        Some(u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX))
     }
 
     /// Records one `agent/status` flip.
@@ -2604,6 +2636,11 @@ mod tests {
         });
         model.apply_event(&event(1, start));
         assert!(model.compacting, "an open transaction flags compacting");
+        assert_eq!(
+            model.activity_elapsed_ms(60_001),
+            Some(60_000),
+            "the activity clock starts at compaction/start"
+        );
         let end = SessionEventData::Unknown(fr_wire::event::UnknownEventData {
             type_name: "compaction/end".to_owned(),
             data: json!({"compactionId": "c1", "turn": null})
@@ -2613,6 +2650,11 @@ mod tests {
         });
         model.apply_event(&event(2, end));
         assert!(!model.compacting, "the end event clears the flag");
+        assert_eq!(
+            model.activity_elapsed_ms(60_001),
+            None,
+            "the end event clears the activity clock"
+        );
         // A resync replay re-derives the flag from the durable log.
         model.apply_event(&event(
             3,

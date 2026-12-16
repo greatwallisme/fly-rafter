@@ -489,6 +489,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
 
     // Activity row.
     if activity_height > 0 {
+        let activity_elapsed = model.activity_elapsed_ms(now_ms).unwrap_or(0);
         let (text, style) = if model.compacting {
             // A manual or automatic compaction runs a long LLM summarize with
             // no assistant stream of its own; the blinking dot reads as live
@@ -498,7 +499,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             } else {
                 "◉"
             };
-            (format!("{dot} compacting…"), fg(palette.accent, mode))
+            (
+                format!(
+                    "{dot} compacting · {}",
+                    format_activity_duration(activity_elapsed)
+                ),
+                fg(palette.accent, mode),
+            )
         } else if model.running {
             let dot = if (now_ms / 500).rem_euclid(2) == 0 {
                 "●"
@@ -518,8 +525,18 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
                 Some(format!("{} · {}", card.name, format_elapsed(elapsed)))
             });
             let text = detail.map_or_else(
-                || format!("{dot} running"),
-                |detail| format!("{dot} running · {detail}"),
+                || {
+                    format!(
+                        "{dot} running · {}",
+                        format_activity_duration(activity_elapsed)
+                    )
+                },
+                |detail| {
+                    format!(
+                        "{dot} running · {} · {detail}",
+                        format_activity_duration(activity_elapsed)
+                    )
+                },
             );
             (text, fg(palette.accent, mode))
         } else if model.exit_armed {
@@ -2271,6 +2288,22 @@ fn project_label(cwd: &str) -> String {
     leaf.to_owned()
 }
 
+/// Compact elapsed duration for the activity row: `*s` under a minute,
+/// `*min*s` under an hour, then `*h*min*s`.
+fn format_activity_duration(ms: u64) -> String {
+    let total_seconds = ms / 1_000;
+    let hours = total_seconds / 3_600;
+    let minutes = (total_seconds % 3_600) / 60;
+    let seconds = total_seconds % 60;
+    if hours > 0 {
+        format!("{hours}h{minutes}min{seconds}s")
+    } else if minutes > 0 {
+        format!("{minutes}min{seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 /// Human-readable token count for the context footer segment.
 fn format_token_count(tokens: u64) -> String {
     if tokens >= 1_000_000 {
@@ -2344,7 +2377,11 @@ fn footer_lines(
         left.push((format!("goal {phase}"), footer_style));
     }
     left.push((
-        format!("↑{} ↓{}", model.usage_in, model.usage_out),
+        format!(
+            "↑{} ↓{}",
+            format_token_count(model.usage_in),
+            format_token_count(model.usage_out)
+        ),
         footer_style,
     ));
     if let Some(rate) = model.tok_per_sec(now_ms) {
@@ -5201,6 +5238,37 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
+    fn footer_formats_usage_tokens_compactly() {
+        let mut model = Model::new("s", "/work");
+        model.usage_in = 999;
+        model.usage_out = 1_500;
+        let lines = footer_lines(&model, 100, &Palette::default(), ColorMode::None, 0);
+        let joined = lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(joined.contains("↑999 ↓1.5k"), "{joined}");
+        model.usage_in = 1_500_000;
+        model.usage_out = 2_340_000;
+        let lines = footer_lines(&model, 100, &Palette::default(), ColorMode::None, 0);
+        let joined = lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(joined.contains("↑1.5M ↓2.3M"), "{joined}");
+    }
+
+    #[test]
+    fn activity_duration_formats_seconds_minutes_and_hours() {
+        assert_eq!(format_activity_duration(0), "0s");
+        assert_eq!(format_activity_duration(59_999), "59s");
+        assert_eq!(format_activity_duration(60_000), "1min0s");
+        assert_eq!(format_activity_duration(125_000), "2min5s");
+        assert_eq!(format_activity_duration(3_600_000), "1h0min0s");
+        assert_eq!(format_activity_duration(3_661_000), "1h1min1s");
+    }
+
+    #[test]
     fn activity_row_names_the_running_tool_and_elapsed_time() {
         let mut model = Model::new("s", "/work");
         model.running = true;
@@ -5220,6 +5288,10 @@ mod input_and_overlay_render_tests {
         let frame = frame_text(&draw_terminal(&mut model, 80, 20));
         assert!(frame.contains("bash"), "{frame}");
         assert!(frame.contains("running"), "{frame}");
+        assert!(
+            frame.contains("0s"),
+            "the row carries the running duration: {frame}"
+        );
     }
     #[test]
     fn tool_cards_summarize_arguments_and_show_expand_hints() {

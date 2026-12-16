@@ -1239,7 +1239,7 @@ fn the_activity_row_renders_the_idle_marker() {
         json!({"compactionId": "c1", "turn": null}),
     ));
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
-    assert!(frame.contains("compacting…"), "{frame}");
+    assert!(frame.contains("compacting · 0s"), "{frame}");
     assert!(!frame.contains("● running"), "compacting outranks running");
     model.apply_event(&unknown(
         3,

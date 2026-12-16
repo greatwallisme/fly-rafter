@@ -6415,7 +6415,10 @@ async fn ui_loop(
                     last_trim = std::time::Instant::now();
                 }
                 was_running = running;
-                if core.model.running || core.model.completion.is_some() {
+                if core.model.running
+                    || core.model.compacting
+                    || core.model.completion.is_some()
+                {
                     let bucket = now_ms().div_euclid(500);
                     if core.model.completion.is_some() || last_clock_bucket != Some(bucket) {
                         last_clock_bucket = Some(bucket);
