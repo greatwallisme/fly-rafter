@@ -76,6 +76,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 工具专用渲染器与状态背景（2026-12-17 fr-tui parity G-11）：bash 展开显示 `$ command` 与输出（错误行用 error 色、截断提示用 warn 色），收起保留末尾 5 行并提示 `... (N earlier lines, ctrl+o to expand)`；read 解析 `<content>` 的编号行并用共享 `code_line_spans` 按路径扩展名高亮，收起显示 10 行预览 + `… +N more lines · ctrl+o expand`，展开 400 行封顶；write 渲染 `file <path>` 与 `+ N │` 新增行（含高亮），收起 5 行预览；edit 支持 `edits` 数组多段替换（单一 `file` 头与 `edit k` 分节），单段仍生成行号+词级反显 diff；工具卡按状态应用背景色（toolPendingBg/toolSuccessBg/toolErrorBg，ColorMode::None 不画背景），通用工具错误结果用 error 色。
 
+- 只读预览统一框架（2026-12-17 fr-tui parity G-12）：job/file/subagent 预览共享 `draw_preview_card`（边框标题、滚动条、位置/百分比状态行、esc 关闭提示）；内容按卡片内宽折行（长行不再直接裁剪），file 预览增加随行数自适应宽度的行号 gutter 并按路径扩展名复用 `code_line_spans` 语法高亮；滚动偏移以折行后的视觉行为单位。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -1910,6 +1912,13 @@ Scenario: 工具专用渲染器（read/bash/write/edit 多段）
   假设 时间线工具卡分别为 read/bash/write/edit（含 edits 数组）且带成功/错误结果
   当 渲染展开与收起内容
   那么 read 显示行号与关键字高亮并限制预览，bash 显示命令/尾行预览/错误色，write 显示新增行与文件头，edit 渲染多段 diff，错误卡带错误背景
+
+Scenario: 只读预览折行、文件行号与高亮
+  Test: preview_panels_wrap_long_lines_and_file_preview_highlights
+  假设 job/file/subagent 预览含超过卡片宽度的长行且 file 路径为 .rs
+  当 渲染预览卡片
+  那么 长行按卡片宽度折行且尾部可见（不裁剪），file 预览显示行号并对关键字着色，行宽不超过卡片宽度
+
 
 ## Questions
 

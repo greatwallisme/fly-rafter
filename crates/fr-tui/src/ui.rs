@@ -3279,11 +3279,15 @@ fn scroll_status(scroll: usize, total: usize, height: usize) -> String {
     format!("{first}-{last}/{total} {percent}%")
 }
 
-/// The read-only job-output preview overlay.
-fn draw_job_output(
+/// Draws one read-only preview card: bordered title, scrollable body with
+/// the shared scrollbar and status footer. The caller wraps its lines to the
+/// card's inner width (so scroll offsets are visual rows).
+fn draw_preview_card(
     frame: &mut Frame,
     area: Rect,
-    preview: &crate::model::JobOutputPreview,
+    title: String,
+    lines: &[Line<'static>],
+    scroll: usize,
     palette: &Palette,
     mode: ColorMode,
 ) {
@@ -3296,30 +3300,29 @@ fn draw_job_output(
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .title(Span::styled(
-            format!(" Job · {} ", preview.title),
+            title,
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(overlay);
     frame.render_widget(block, overlay);
-    if inner.height == 0 || inner.width == 0 {
+    if inner.width == 0 || inner.height == 0 {
         return;
     }
     let body = Rect {
         height: inner.height.saturating_sub(1),
         ..inner
     };
-    let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
-    let scroll = usize::from(preview.scroll).min(max_scroll);
-    let status = scroll_status(scroll, preview.lines.len(), usize::from(body.height));
-    let lines: Vec<Line> = preview
-        .lines
+    let max_scroll = lines.len().saturating_sub(usize::from(body.height));
+    let scroll = scroll.min(max_scroll);
+    let status = scroll_status(scroll, lines.len(), usize::from(body.height));
+    let visible: Vec<Line> = lines
         .iter()
         .skip(scroll)
         .take(usize::from(body.height))
-        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .map(borrow_line)
         .collect();
-    frame.render_widget(Paragraph::new(lines), body);
-    render_scrollbar(frame, body, scroll, preview.lines.len(), palette, mode);
+    frame.render_widget(Paragraph::new(visible), body);
+    render_scrollbar(frame, body, scroll, lines.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
@@ -3333,6 +3336,80 @@ fn draw_job_output(
     );
 }
 
+/// Wraps plain preview lines to the card width in the dim voice.
+fn wrapped_plain_preview(
+    lines: &[String],
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    input_layout::wrap_lines(lines, width.max(1))
+        .into_iter()
+        .map(|line| Line::from(Span::styled(line, fg(palette.dim, mode))))
+        .collect()
+}
+
+/// Builds the file preview's wrapped, numbered, highlighted rows.
+fn file_preview_lines(
+    path: &str,
+    lines: &[String],
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let lang = language_for_path(path);
+    let colors = md_colors(palette, mode);
+    let gutter_width = lines.len().to_string().len().max(3);
+    let gutter_cells = u16::try_from(gutter_width + 3).unwrap_or(u16::MAX);
+    let content_width = width.saturating_sub(gutter_cells).max(1);
+    let mut out = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let parts = input_layout::wrap_line(line, content_width);
+        for (row, part) in parts.iter().enumerate() {
+            let mut spans = Vec::new();
+            if row == 0 {
+                spans.push(Span::styled(
+                    format!("{:>gutter_width$} │ ", index + 1),
+                    fg(palette.dim, mode),
+                ));
+            } else {
+                spans.push(Span::styled(
+                    " ".repeat(usize::from(gutter_cells)),
+                    fg(palette.dim, mode),
+                ));
+            }
+            if lang.is_some() && !part.is_empty() {
+                spans.extend(code_line_spans(part, lang, colors));
+            } else {
+                spans.push(Span::styled(part.clone(), fg(palette.dim, mode)));
+            }
+            out.push(Line::from(spans));
+        }
+    }
+    out
+}
+
+/// The read-only job-output preview overlay.
+fn draw_job_output(
+    frame: &mut Frame,
+    area: Rect,
+    preview: &crate::model::JobOutputPreview,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
+    let lines = wrapped_plain_preview(&preview.lines, width, palette, mode);
+    draw_preview_card(
+        frame,
+        area,
+        format!(" Job · {} ", preview.title),
+        &lines,
+        usize::from(preview.scroll),
+        palette,
+        mode,
+    );
+}
+
 /// The read-only text-file preview overlay.
 fn draw_file_preview(
     frame: &mut Frame,
@@ -3341,49 +3418,16 @@ fn draw_file_preview(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let overlay = preview_overlay_rect(area);
-    if overlay.width == 0 || overlay.height == 0 {
-        return;
-    }
-    frame.render_widget(Clear, overlay);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .title(Span::styled(
-            format!(" File · {} ", preview.path),
-            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(overlay);
-    frame.render_widget(block, overlay);
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-    let body = Rect {
-        height: inner.height.saturating_sub(1),
-        ..inner
-    };
-    let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
-    let scroll = usize::from(preview.scroll).min(max_scroll);
-    let status = scroll_status(scroll, preview.lines.len(), usize::from(body.height));
-    let lines: Vec<Line> = preview
-        .lines
-        .iter()
-        .skip(scroll)
-        .take(usize::from(body.height))
-        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
-        .collect();
-    frame.render_widget(Paragraph::new(lines), body);
-    render_scrollbar(frame, body, scroll, preview.lines.len(), palette, mode);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
-            fg(palette.dim, mode),
-        ))),
-        Rect {
-            y: inner.y + inner.height.saturating_sub(1),
-            height: 1,
-            ..inner
-        },
+    let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
+    let lines = file_preview_lines(&preview.path, &preview.lines, width, palette, mode);
+    draw_preview_card(
+        frame,
+        area,
+        format!(" File · {} ", preview.path),
+        &lines,
+        usize::from(preview.scroll),
+        palette,
+        mode,
     );
 }
 
@@ -3605,49 +3649,16 @@ fn draw_subagent_preview(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let overlay = preview_overlay_rect(area);
-    if overlay.width == 0 || overlay.height == 0 {
-        return;
-    }
-    frame.render_widget(Clear, overlay);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .title(Span::styled(
-            format!(" {} · {} ", preview.heading, preview.title),
-            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(overlay);
-    frame.render_widget(block, overlay);
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-    let body = Rect {
-        height: inner.height.saturating_sub(1),
-        ..inner
-    };
-    let max_scroll = preview.lines.len().saturating_sub(usize::from(body.height));
-    let scroll = usize::from(preview.scroll).min(max_scroll);
-    let status = scroll_status(scroll, preview.lines.len(), usize::from(body.height));
-    let lines: Vec<Line> = preview
-        .lines
-        .iter()
-        .skip(scroll)
-        .take(usize::from(body.height))
-        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
-        .collect();
-    frame.render_widget(Paragraph::new(lines), body);
-    render_scrollbar(frame, body, scroll, preview.lines.len(), palette, mode);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
-            fg(palette.dim, mode),
-        ))),
-        Rect {
-            y: inner.y + inner.height.saturating_sub(1),
-            height: 1,
-            ..inner
-        },
+    let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
+    let lines = wrapped_plain_preview(&preview.lines, width, palette, mode);
+    draw_preview_card(
+        frame,
+        area,
+        format!(" {} · {} ", preview.heading, preview.title),
+        &lines,
+        usize::from(preview.scroll),
+        palette,
+        mode,
     );
 }
 
@@ -6357,6 +6368,88 @@ mod input_and_overlay_render_tests {
                 .flat_map(|line| line.spans.iter())
                 .any(|span| span.style.bg == Some(palette.tool_error_bg)),
             "error tool cards carry the error background"
+        );
+    }
+
+    #[test]
+    fn preview_panels_wrap_long_lines_and_file_preview_highlights() {
+        let palette = Palette::default();
+        let mode = ColorMode::Sixteen;
+        let long = format!("START {} TAIL", "x".repeat(90));
+        let rows = file_preview_lines(
+            "src/main.rs",
+            &["fn main() {".to_owned(), long.clone()],
+            30,
+            &palette,
+            mode,
+        );
+        let text: String = rows
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(text.contains("  1 │ fn main() {"), "{text}");
+        assert!(text.contains("  2 │ START"), "{text}");
+        assert!(
+            text.contains("TAIL"),
+            "long lines wrap instead of clipping: {text}"
+        );
+        assert!(rows.iter().all(|row| {
+            row.spans
+                .iter()
+                .map(|span| display_width(&span.content))
+                .sum::<usize>()
+                <= 30
+        }));
+        assert!(
+            rows[0].spans.iter().any(|span| {
+                span.content.contains("fn") && span.style.add_modifier.contains(Modifier::BOLD)
+            }),
+            "the file preview shares the syntax highlighter"
+        );
+
+        let mut model = Model::new("s", "/work");
+        model.file_preview = Some(crate::model::FilePreview {
+            path: "src/main.rs".to_owned(),
+            lines: vec![long],
+            scroll: 0,
+        });
+        let terminal = draw_terminal(&mut model, 50, 20);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("File · src/main.rs"), "{frame}");
+        assert!(
+            frame.contains("START") && frame.contains("TAIL"),
+            "the wrapped tail is visible: {frame}"
+        );
+        for y in 0..20 {
+            assert!(display_width(row_text(&terminal, y).trim_end()) <= 50);
+        }
+
+        model.file_preview = None;
+        model.job_output = Some(crate::model::JobOutputPreview {
+            id: "j1".to_owned(),
+            title: "job one".to_owned(),
+            lines: vec![format!("JOBSTART {} JOBTAIL", "y".repeat(90))],
+            scroll: 0,
+        });
+        let frame = frame_text(&draw_terminal(&mut model, 50, 20));
+        assert!(frame.contains("Job · job one"), "{frame}");
+        assert!(
+            frame.contains("JOBSTART") && frame.contains("JOBTAIL"),
+            "job output wraps: {frame}"
+        );
+        model.job_output = None;
+        model.subagent_preview = Some(crate::model::SubagentPreview {
+            heading: "Subagent".to_owned(),
+            id: "c1".to_owned(),
+            title: "child".to_owned(),
+            lines: vec![format!("SUBSTART {} SUBTAIL", "z".repeat(90))],
+            scroll: 0,
+        });
+        let frame = frame_text(&draw_terminal(&mut model, 50, 20));
+        assert!(frame.contains("Subagent · child"), "{frame}");
+        assert!(
+            frame.contains("SUBSTART") && frame.contains("SUBTAIL"),
+            "subagent preview wraps: {frame}"
         );
     }
 
