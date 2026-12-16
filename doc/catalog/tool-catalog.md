@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`) are not listed; a deployment patch enables them (PRD 19.2 条 55).
 
-Tools: 38.
+Tools: 39.
 
 ## `bash`
 
@@ -470,5 +470,16 @@ List subagents you started, with their ids, labels, and status. running means it
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `scope` | string | 否 | — | children, descendants | children (default) lists direct children, which accept send_message in any status. descendants lists the whole tree below you with each entry's parent session id and depth; entries deeper than 1 accept only interrupt_agent. |
+
+输出 schema：有。
+
+## `list_subagent_models`
+
+Discover LLM routes for subagents without changing the current Agent. Call with no arguments to list registered providers, with `provider` to list its advertised models, or with `provider` and `model` to inspect that exact model and its reasoning efforts. Catalog membership is advisory: an adapter may accept an unlisted model id. Use the returned ids with a delegation tool's `provider`, `model`, and `reasoning_effort` fields.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `provider` | string | 否 | — | — | Registered LLM provider id. Omit to list providers. |
+| `model` | string | 否 | — | — | Exact model id to inspect. Requires provider; omit to list that provider's advertised models. |
 
 输出 schema：有。

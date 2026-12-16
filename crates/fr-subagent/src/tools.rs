@@ -480,6 +480,12 @@ pub fn tool_registration_specs(tool_name: &str) -> Vec<Value> {
             wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
             wire::METHOD_LIST_AGENTS_TOOL_RENDER,
         ),
+        spec(
+            "list_subagent_models",
+            &list_subagent_models_definition(),
+            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE,
+            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_RENDER,
+        ),
     ]
 }
 

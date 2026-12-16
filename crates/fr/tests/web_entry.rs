@@ -2268,7 +2268,7 @@ async fn assert_minimal_bash_is_persistent(tools: &Invoker, session: &str) {
         bash["description"]
             .as_str()
             .unwrap_or_default()
-            .contains("persistent bash"),
+            .contains("State is persistent across command calls"),
         "minimal's bash is the persistent twin, not the plain global: {bash:?}"
     );
 }

@@ -135,6 +135,7 @@
       name: fr-subagent
       config:
         provider: spawn
+        model-selection: true
     - id: commands
       name: fr-commands
     # The workspace registry backs `/pin` / `/archive` (the web bundle's

@@ -141,6 +141,7 @@
       name: fr-subagent
       config:
         provider: spawn
+        model-selection: true
     # The sdk-entry row (Q1A, decision 48): max-tokens-as-success maps the
     # FR_MAX_TOKENS_AS_SUCCESS environment variable the shipped way —
     # unset -> jsonParse('true') -> true, a given value -> jsonParse(value)

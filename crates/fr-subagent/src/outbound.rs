@@ -671,8 +671,9 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Registers the five global tool arms and the scoped structured tool
-/// provider with the tools service and the system-prompt tool provider.
+/// Registers the six global tool arms (the advisory model list included
+/// when `model_selection` is on) and the scoped structured tool provider
+/// with the tools service and the system-prompt tool provider.
 fn register_tools(
     outbound: &Outbound,
     _manager: &crate::manager::Manager,
