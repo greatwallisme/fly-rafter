@@ -10,7 +10,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::input_layout;
-use crate::model::{EditAction, InputSnapshot, JumpDirection, Model, QuestionDialog};
+use crate::model::{
+    EditAction, InputSnapshot, JumpDirection, Model, QuestionDialog, QuestionOtherEdit,
+};
 use crate::paste;
 use crate::picker::{PickerChoice, PickerKind};
 
@@ -593,11 +595,9 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         return KeyAction::None;
     }
     if let Some(dialog) = model.question.as_mut() {
-        if !dialog.on_review()
-            && dialog.editing_other
-            && let Some(other) = dialog.other.get_mut(dialog.page)
-        {
-            other.push_str(&text);
+        if !dialog.on_review() && dialog.editing_other {
+            let page = dialog.page;
+            question_other_insert(dialog, page, &text);
         }
         return KeyAction::None;
     }
@@ -1971,11 +1971,38 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     } else {
         let page = dialog.page;
         let option_count = dialog.questions[page].options.len();
-        match key.code {
-            KeyCode::Esc if dialog.editing_other => {
-                dialog.editing_other = false;
-                KeyAction::None
+        if dialog.editing_other {
+            match key.code {
+                KeyCode::Esc => {
+                    dialog.editing_other = false;
+                    return KeyAction::None;
+                }
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    model.question = None;
+                    return KeyAction::CancelQuestion;
+                }
+                KeyCode::Enter => {
+                    dialog.editing_other = false;
+                    return advance_after_other(model)
+                        .map_or(KeyAction::None, QuestionOutcome::into_action);
+                }
+                KeyCode::Tab => {
+                    dialog.next_page();
+                    model.question_scroll = 0;
+                    return KeyAction::None;
+                }
+                KeyCode::BackTab => {
+                    dialog.prev_page();
+                    model.question_scroll = 0;
+                    return KeyAction::None;
+                }
+                _ => {
+                    handle_question_other_key(dialog, page, key);
+                    return KeyAction::None;
+                }
             }
+        }
+        match key.code {
             KeyCode::Esc => {
                 model.question = None;
                 KeyAction::CancelQuestion
@@ -2010,28 +2037,16 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 };
                 KeyAction::None
             }
-            KeyCode::Char(ch @ '1'..='9') if !dialog.editing_other => {
+            KeyCode::Char(ch @ '1'..='9') => {
                 let row = usize::from(u8::try_from(ch).unwrap_or(b'1') - b'1');
                 dialog.cursor = row.min(option_count);
                 activate_row(model, row)
             }
-            KeyCode::Char(' ') if !dialog.editing_other => {
+            KeyCode::Char(' ') => {
                 if dialog.cursor < option_count && dialog.questions[page].multi_select {
                     let selected = &mut dialog.selected[page];
                     selected[dialog.cursor] = !selected[dialog.cursor];
                 }
-                KeyAction::None
-            }
-            KeyCode::Enter if dialog.editing_other => {
-                dialog.editing_other = false;
-                advance_after_other(model).map_or(KeyAction::None, QuestionOutcome::into_action)
-            }
-            KeyCode::Char(ch) if dialog.editing_other => {
-                dialog.other[page].push(ch);
-                KeyAction::None
-            }
-            KeyCode::Backspace if dialog.editing_other => {
-                dialog.other[page].pop();
                 KeyAction::None
             }
             KeyCode::Enter => {
@@ -2051,7 +2066,7 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                             *flag = false;
                         }
                         selected[dialog.cursor] = true;
-                        dialog.other[page].clear();
+                        clear_question_other(dialog, page);
                         advance_after_other(model)
                             .map_or(KeyAction::None, QuestionOutcome::into_action)
                     }
@@ -2062,6 +2077,171 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             }
             _ => KeyAction::None,
         }
+    }
+}
+
+/// Ensures the per-question Other editor state exists for `page`.
+fn ensure_question_other_edit(dialog: &mut QuestionDialog, page: usize) {
+    while dialog.other_edit.len() <= page {
+        dialog.other_edit.push(QuestionOtherEdit::default());
+    }
+}
+
+/// Clears the Other answer and its editor history.
+fn clear_question_other(dialog: &mut QuestionDialog, page: usize) {
+    if let Some(other) = dialog.other.get_mut(page) {
+        other.clear();
+    }
+    if let Some(edit) = dialog.other_edit.get_mut(page) {
+        *edit = QuestionOtherEdit::default();
+    }
+}
+
+/// Inserts `text` at the Other field's caret (undoable).
+fn question_other_insert(dialog: &mut QuestionDialog, page: usize, text: &str) {
+    question_other_insert_with(dialog, page, text, true);
+}
+
+/// Inserts `text` at the Other field's caret; `record_undo` lets a typed
+/// word coalesce into one snapshot instead of one per character.
+fn question_other_insert_with(
+    dialog: &mut QuestionDialog,
+    page: usize,
+    text: &str,
+    record_undo: bool,
+) {
+    if dialog.other.get(page).is_none() {
+        return;
+    }
+    ensure_question_other_edit(dialog, page);
+    let caret = dialog.other_edit[page].caret_in(&dialog.other[page]);
+    if record_undo {
+        dialog.other_edit[page].push_undo(&dialog.other[page], caret);
+    }
+    dialog.other[page].insert_str(caret, text);
+    dialog.other_edit[page].set_caret(&dialog.other[page], caret + text.len());
+}
+
+/// Deletes `start..end` from the Other field (undoable).
+fn question_other_delete(dialog: &mut QuestionDialog, page: usize, start: usize, end: usize) {
+    if start >= end || dialog.other.get(page).is_none() {
+        return;
+    }
+    ensure_question_other_edit(dialog, page);
+    dialog.other_edit[page].push_undo(&dialog.other[page], start);
+    dialog.other[page].replace_range(start..end, "");
+    dialog.other_edit[page].set_caret(&dialog.other[page], start);
+}
+
+/// The start of the logical line containing `caret`.
+fn other_line_start(text: &str, caret: usize) -> usize {
+    text[..caret].rfind('\n').map_or(0, |index| index + 1)
+}
+
+/// The end of the logical line containing `caret`.
+fn other_line_end(text: &str, caret: usize) -> usize {
+    text[caret..]
+        .find('\n')
+        .map_or(text.len(), |offset| caret + offset)
+}
+
+/// Routes one key to the question Other editor (readline-style editing,
+/// word deletion, line kills, undo/redo, and grapheme movement).
+fn handle_question_other_key(dialog: &mut QuestionDialog, page: usize, key: KeyEvent) {
+    if dialog.other.get(page).is_none() {
+        return;
+    }
+    ensure_question_other_edit(dialog, page);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let text = dialog.other[page].clone();
+    let caret = dialog.other_edit[page].caret_in(&text);
+    match key.code {
+        KeyCode::Left if ctrl || alt => {
+            let target = word_left(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Left => {
+            let target = previous_boundary(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Right if ctrl || alt => {
+            let target = word_right(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Right => {
+            let target = next_boundary(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Home if ctrl => dialog.other_edit[page].set_caret(&text, 0),
+        KeyCode::Home => {
+            let target = other_line_start(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::End if ctrl => dialog.other_edit[page].set_caret(&text, text.len()),
+        KeyCode::End => {
+            let target = other_line_end(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Backspace if alt || ctrl => {
+            let start = word_left(&text, caret);
+            question_other_delete(dialog, page, start, caret);
+        }
+        KeyCode::Backspace => {
+            let start = previous_boundary(&text, caret);
+            question_other_delete(dialog, page, start, caret);
+        }
+        KeyCode::Delete if alt => {
+            let end = word_right(&text, caret);
+            question_other_delete(dialog, page, caret, end);
+        }
+        KeyCode::Delete => {
+            let end = next_boundary(&text, caret);
+            question_other_delete(dialog, page, caret, end);
+        }
+        KeyCode::Char('a') if ctrl => {
+            let target = other_line_start(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Char('e') if ctrl => {
+            let target = other_line_end(&text, caret);
+            dialog.other_edit[page].set_caret(&text, target);
+        }
+        KeyCode::Char('w') if ctrl => {
+            let start = word_left(&text, caret);
+            question_other_delete(dialog, page, start, caret);
+        }
+        KeyCode::Char('u') if ctrl => {
+            let start = other_line_start(&text, caret);
+            question_other_delete(dialog, page, start, caret);
+        }
+        KeyCode::Char('k') if ctrl => {
+            let end = other_line_end(&text, caret);
+            question_other_delete(dialog, page, caret, end);
+        }
+        KeyCode::Char('z' | 'Z') if ctrl && shift => {
+            let mut text = dialog.other[page].clone();
+            let _ = dialog.other_edit[page].redo(&mut text);
+            dialog.other[page] = text;
+        }
+        KeyCode::Char('z' | '-' | '_') if ctrl => {
+            let mut text = dialog.other[page].clone();
+            let _ = dialog.other_edit[page].undo(&mut text);
+            dialog.other[page] = text;
+        }
+        KeyCode::Char(ch) if !ctrl => {
+            // Keep the same undo granularity as the main editor: a run of
+            // word characters coalesces into one snapshot.
+            let coalesce = !ch.is_whitespace()
+                && caret > 0
+                && text[..caret]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|previous| !previous.is_whitespace());
+            question_other_insert_with(dialog, page, &ch.to_string(), !coalesce);
+        }
+        _ => {}
     }
 }
 
@@ -2106,7 +2286,7 @@ fn activate_row(model: &mut Model, row: usize) -> KeyAction {
         *flag = false;
     }
     selected[row] = true;
-    dialog.other[page].clear();
+    clear_question_other(dialog, page);
     advance_after_other(model).map_or(KeyAction::None, QuestionOutcome::into_action)
 }
 
@@ -2280,6 +2460,7 @@ mod tests {
             cursor: 0,
             selected: vec![vec![false, false]],
             other: vec![String::new()],
+            other_edit: Vec::new(),
             editing_other: false,
             review_selected: 0,
             agent: "s".to_owned(),
@@ -2528,6 +2709,7 @@ mod tests {
             cursor: 1,
             selected: vec![vec![false]],
             other: vec![String::new()],
+            other_edit: Vec::new(),
             editing_other: true,
             review_selected: 0,
             agent: "s".to_owned(),
@@ -3206,6 +3388,79 @@ mod tests {
             KeyAction::CopyText("last answer".to_owned())
         );
     }
+    #[test]
+    fn question_other_editor_supports_caret_movement_delete_undo_and_paste() {
+        let mut model = Model::new("s", "/work");
+        let dialog = crate::model::QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q1".to_owned(),
+                header: None,
+                question: "Q".to_owned(),
+                detail: None,
+                options: vec![crate::model::QuestionOptionView {
+                    label: "A".to_owned(),
+                    description: None,
+                }],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 1,
+            selected: vec![vec![false]],
+            other: vec!["alpha beta".to_owned()],
+            other_edit: vec![crate::model::QuestionOtherEdit {
+                caret: Some(5),
+                ..crate::model::QuestionOtherEdit::default()
+            }],
+            editing_other: true,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        };
+        model.question = Some(dialog);
+        // Ctrl+W deletes the word before the caret.
+        assert_eq!(handle_key(&mut model, ctrl('w'), 0), KeyAction::None);
+        assert_eq!(model.question.as_ref().expect("q").other[0], " beta");
+        // Typing a word coalesces into one undo snapshot.
+        for ch in "one".chars() {
+            handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        assert_eq!(model.question.as_ref().expect("q").other[0], "one beta");
+        handle_key(&mut model, ctrl('z'), 0);
+        assert_eq!(model.question.as_ref().expect("q").other[0], " beta");
+        let redo = KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        handle_key(&mut model, redo, 0);
+        assert_eq!(model.question.as_ref().expect("q").other[0], "one beta");
+        // Home/End and Left/Right move by grapheme boundaries.
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        assert_eq!(
+            model.question.as_ref().expect("q").other_edit[0]
+                .caret_in(&model.question.as_ref().expect("q").other[0]),
+            0
+        );
+        handle_key(&mut model, key(KeyCode::End), 0);
+        handle_key(&mut model, key(KeyCode::Left), 0);
+        handle_key(&mut model, key(KeyCode::Char('!')), 0);
+        assert_eq!(model.question.as_ref().expect("q").other[0], "one bet!a");
+        // Paste inserts at the caret instead of appending at the end.
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        handle_key(&mut model, key(KeyCode::Right), 0);
+        handle_paste(&mut model, "XY", 0);
+        assert_eq!(model.question.as_ref().expect("q").other[0], "oXYne bet!a");
+        // Delete removes the character after the caret.
+        handle_key(&mut model, key(KeyCode::Delete), 0);
+        assert_eq!(model.question.as_ref().expect("q").other[0], "oXYe bet!a");
+        // Esc leaves the field without cancelling the dialog.
+        handle_key(&mut model, key(KeyCode::Esc), 0);
+        assert!(!model.question.as_ref().expect("q").editing_other);
+        assert!(model.question.is_some());
+        assert_eq!(model.question.as_ref().expect("q").other[0], "oXYe bet!a");
+    }
+
     #[test]
     fn ctrl_v_requests_clipboard_image_paste() {
         let mut model = Model::new("s", "/work");

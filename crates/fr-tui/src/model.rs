@@ -266,6 +266,82 @@ pub struct QuestionView {
     pub plan_review: bool,
 }
 
+/// One free-text editor state (the question dialog's `Other` field).
+///
+/// The caret is a byte offset into the text; the undo/redo stacks hold
+/// `(text, caret)` snapshots so an accidental edit can be reverted without
+/// leaving the field. `None` in `caret` means "end of text".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuestionOtherEdit {
+    /// Caret byte offset (`None` = end of text).
+    pub caret: Option<usize>,
+    /// Undo snapshots (oldest first).
+    pub(crate) undo: Vec<(String, usize)>,
+    /// Redo snapshots (oldest first).
+    pub(crate) redo: Vec<(String, usize)>,
+}
+
+impl QuestionOtherEdit {
+    /// The effective caret clamped to `text`.
+    #[must_use]
+    pub fn caret_in(&self, text: &str) -> usize {
+        let mut caret = self.caret.unwrap_or(text.len()).min(text.len());
+        while caret > 0 && !text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        caret
+    }
+
+    /// Places the caret at `caret` (clamped to a character boundary).
+    pub fn set_caret(&mut self, text: &str, mut caret: usize) {
+        caret = caret.min(text.len());
+        while caret > 0 && !text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        self.caret = Some(caret);
+    }
+
+    /// Pushes one undo snapshot (bounded, clears redo).
+    pub fn push_undo(&mut self, text: &str, caret: usize) {
+        const UNDO_LIMIT: usize = 1000;
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push((text.to_owned(), caret));
+        self.redo.clear();
+    }
+
+    /// Restores the previous undo snapshot into `text`.
+    pub fn undo(&mut self, text: &mut String) -> bool {
+        const UNDO_LIMIT: usize = 1000;
+        let Some((previous, caret)) = self.undo.pop() else {
+            return false;
+        };
+        if self.redo.len() >= UNDO_LIMIT {
+            self.redo.remove(0);
+        }
+        self.redo.push((text.clone(), self.caret_in(text)));
+        *text = previous;
+        self.set_caret(text, caret);
+        true
+    }
+
+    /// Re-applies the most recent undone snapshot into `text`.
+    pub fn redo(&mut self, text: &mut String) -> bool {
+        const UNDO_LIMIT: usize = 1000;
+        let Some((next, caret)) = self.redo.pop() else {
+            return false;
+        };
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push((text.clone(), self.caret_in(text)));
+        *text = next;
+        self.set_caret(text, caret);
+        true
+    }
+}
+
 /// The full-screen question dialog state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionDialog {
@@ -279,6 +355,8 @@ pub struct QuestionDialog {
     pub selected: Vec<Vec<bool>>,
     /// Per-question free-text answers.
     pub other: Vec<String>,
+    /// Per-question free-text caret/undo state.
+    pub other_edit: Vec<QuestionOtherEdit>,
     /// Whether the Other row is being edited.
     pub editing_other: bool,
     /// The review page's highlighted button (0 submit, 1 cancel).

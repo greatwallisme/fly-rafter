@@ -64,6 +64,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - TUI 编辑器/鼠标/覆盖层修复（2026-12-14，fr 自有 UX 增强）：输入绘制、行数测量、光标定位与鼠标命中共用 `src/input_layout.rs` 的视觉行布局（按显示宽度贪心折行，宽度预留 1 列给光标；CJK/组合字符/宽字符安全；超过 `MAX_INPUT_ROWS` 时输入区跟随光标滚动）；引入 `unicode-segmentation`（=1.13.3），移动/删除按字素簇；主编辑器支持视觉行 ↑/↓（粘性列）、词级移动/删除、kill-ring/yank/yank-pop、撤销/重做（Ctrl+-、Ctrl+Z，重做 Ctrl+Shift+Z）、Ctrl+] 字符跳转、Shift+Enter/Ctrl+J 换行（统一反斜杠续行语义）；粘贴按当前焦点路由并规范化 CRLF/CR；焦点模型隐藏覆盖层下的主输入光标，并在 picker 过滤行/question Other/secret/subagent prompt 显示自身光标；question/approval 支持 PageUp/PageDown 与滚轮滚动、长 detail/命令可达且 approval 固定选项可见；帮助层模态化（Esc/?/q 关闭，Ctrl+C 穿透）；鼠标滚轮按坐标命中覆盖层或时间线，点击输入放置光标、点击 picker/question/approval 行合成 Enter 走同一键路由；时间线上滚暂停跟随时活动行显示提示。可观察差异相对 dsh：这些键位/鼠标/滚动属于 fr 对 pi 参照的 TUI 交互补齐，不改变会话日志、协议 wire 或服务语义（PRD 19.2 条 90）。
 
+- Question Other 完整编辑器与外部编辑器模式一致性（2026-12-17 fr-tui parity G-02/G-04）：question Other 以字节 caret 编辑（Left/Right/Home/End/Delete/Backspace、Ctrl/Alt 词移动与词删、Ctrl+U/K/A/E、Ctrl+Z 撤销与 Ctrl+Shift+Z 重做、粘贴在 caret 处插入），绘制光标与 `input_layout` 同一折行结果；`$VISUAL/$EDITOR` 退出时按当前 `alternate-screen` 配置对称恢复模式，主屏模式绝不切换 alternate screen。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -1813,6 +1815,25 @@ Scenario: Ctrl+O 切换逐块 reasoning 可见性
   假设 reasoning 块全局隐藏
   当 按 Ctrl+O
   那么 当前块显示 reasoning 正文；再按一次恢复隐藏
+
+Scenario: Question Other 完整文本编辑
+  Test: question_other_editor_supports_caret_movement_delete_undo_and_paste
+  假设 question 的 Other 字段处于编辑态且已有文本
+  当 使用词删除、输入、撤销/重做、Home/End/方向键、粘贴与 Delete 编辑
+  那么 文本按 caret 位置修改并可撤销重做，粘贴插入 caret 处；Esc 退出编辑而不取消问题
+
+Scenario: Question Other 光标按存储偏移绘制
+  Test: question_other_caret_tracks_mid_text_position
+  假设 question Other 正在编辑且 caret 位于文本中间
+  当 渲染问题对话框
+  那么 终端光标落在对应折行行的 caret 列
+
+Scenario: 外部编辑器保持主屏模式
+  Test: external_editor_preserves_main_screen_mode
+  假设 TUI 以 alternate-screen=false 主屏模式运行
+  当 打开并退出外部编辑器
+  那么 挂起/恢复序列不包含 alternate screen 切换，只恢复 paste/mouse 模式；alternate-screen=true 时对称 leave/enter
+
 
 ## Questions
 

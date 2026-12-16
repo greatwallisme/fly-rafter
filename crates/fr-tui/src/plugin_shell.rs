@@ -1404,6 +1404,7 @@ fn run_ui(
         host_preset_lister(link),
         exit_transcript,
         keybindings,
+        alternate_screen,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -3509,15 +3510,55 @@ fn copy_text<W: std::io::Write>(out: &mut W, text: &str) -> Result<(), String> {
         .map_err(|error| format!("clipboard flush failed: {error}"))
 }
 
+/// Suspends the TUI terminal modes for an external editor. The alternate
+/// screen is toggled only when the TUI itself owns one; main-screen mode
+/// keeps the terminal scrollback the operator was looking at.
+fn suspend_terminal_for_editor<W: std::io::Write>(
+    out: &mut W,
+    alternate_screen: bool,
+) -> std::io::Result<()> {
+    use crossterm::event::{DisableBracketedPaste, DisableMouseCapture};
+    use crossterm::terminal::LeaveAlternateScreen;
+    if alternate_screen {
+        crossterm::execute!(
+            out,
+            LeaveAlternateScreen,
+            DisableBracketedPaste,
+            DisableMouseCapture
+        )
+    } else {
+        crossterm::execute!(out, DisableBracketedPaste, DisableMouseCapture)
+    }
+}
+
+/// Restores the terminal modes after the external editor exits, mirroring
+/// [`suspend_terminal_for_editor`].
+fn resume_terminal_after_editor<W: std::io::Write>(
+    out: &mut W,
+    alternate_screen: bool,
+) -> std::io::Result<()> {
+    use crossterm::event::{EnableBracketedPaste, EnableMouseCapture};
+    use crossterm::terminal::EnterAlternateScreen;
+    if alternate_screen {
+        crossterm::execute!(
+            out,
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        )
+    } else {
+        crossterm::execute!(out, EnableBracketedPaste, EnableMouseCapture)
+    }
+}
+
 /// Runs `$VISUAL`/`$EDITOR` on the draft text, temporarily suspending the
-/// alternate screen/raw modes and restoring them when the editor exits.
-fn run_external_editor<W: std::io::Write>(out: &mut W, initial: &str) -> Result<String, String> {
-    use crossterm::event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    };
-    use crossterm::terminal::{
-        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-    };
+/// terminal modes and restoring the same modes when the editor exits.
+fn run_external_editor<W: std::io::Write>(
+    out: &mut W,
+    initial: &str,
+    alternate_screen: bool,
+) -> Result<String, String> {
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".to_owned());
@@ -3527,24 +3568,14 @@ fn run_external_editor<W: std::io::Write>(out: &mut W, initial: &str) -> Result<
     let path = std::env::temp_dir().join(format!("fr-tui-draft-{}.md", uuid::Uuid::new_v4()));
     std::fs::write(&path, initial).map_err(|error| format!("draft write failed: {error}"))?;
     let _ = disable_raw_mode();
-    let _ = crossterm::execute!(
-        out,
-        LeaveAlternateScreen,
-        DisableBracketedPaste,
-        DisableMouseCapture
-    );
+    let _ = suspend_terminal_for_editor(out, alternate_screen);
     let status = std::process::Command::new("sh")
         .arg("-c")
         .arg(format!("{editor} \"$1\""))
         .arg("sh")
         .arg(&path)
         .status();
-    let _ = crossterm::execute!(
-        out,
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        EnableMouseCapture
-    );
+    let _ = resume_terminal_after_editor(out, alternate_screen);
     let _ = enable_raw_mode();
     let result = match status {
         Ok(status) if status.success() => std::fs::read_to_string(&path)
@@ -4559,6 +4590,7 @@ impl UiCore {
                 self.model.question = Some(QuestionDialog {
                     selected,
                     other: vec![String::new(); questions.len()],
+                    other_edit: vec![crate::model::QuestionOtherEdit::default(); questions.len()],
                     questions,
                     page: 0,
                     cursor: 0,
@@ -5234,6 +5266,7 @@ async fn ui_loop(
     presets: crate::details::PresetLister,
     exit_transcript: bool,
     keybindings: crate::keymap::Bindings,
+    alternate_screen: bool,
 ) -> Result<(u32, String), String> {
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
@@ -5360,6 +5393,7 @@ async fn ui_loop(
                                 match run_external_editor(
                                     terminal.backend_mut().writer_mut(),
                                     &text,
+                                    alternate_screen,
                                 ) {
                                     Ok(edited) => {
                                         core.model.input = edited;
@@ -11784,6 +11818,35 @@ mod tests {
         // SAFETY: reclaim the handle once.
         drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
     }
+    #[test]
+    fn external_editor_preserves_main_screen_mode() {
+        use super::{resume_terminal_after_editor, suspend_terminal_for_editor};
+        let mut main_screen = Vec::new();
+        suspend_terminal_for_editor(&mut main_screen, false).expect("suspend main");
+        resume_terminal_after_editor(&mut main_screen, false).expect("resume main");
+        let main_text = String::from_utf8_lossy(&main_screen);
+        assert!(
+            !main_text.contains("?1049"),
+            "main-screen mode must never toggle the alternate screen: {main_text:?}"
+        );
+        assert!(
+            main_text.contains("?2004") || main_text.contains("?1000"),
+            "paste/mouse modes are still restored"
+        );
+        let mut alternate = Vec::new();
+        suspend_terminal_for_editor(&mut alternate, true).expect("suspend alt");
+        resume_terminal_after_editor(&mut alternate, true).expect("resume alt");
+        let alternate_text = String::from_utf8_lossy(&alternate);
+        assert!(
+            alternate_text.contains("\u{1b}[?1049l"),
+            "alternate-screen mode leaves the screen: {alternate_text:?}"
+        );
+        assert!(
+            alternate_text.contains("\u{1b}[?1049h"),
+            "alternate-screen mode re-enters the screen: {alternate_text:?}"
+        );
+    }
+
     #[test]
     fn base64_clipboard_encoding_matches_rfc4648() {
         assert_eq!(base64_encode(b""), "");

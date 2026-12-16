@@ -187,6 +187,7 @@ fn question_dialog(questions: Vec<QuestionView>) -> QuestionDialog {
             .map(|question| vec![false; question.options.len()])
             .collect(),
         other: vec![String::new(); questions.len()],
+        other_edit: Vec::new(),
         questions,
         page: 0,
         cursor: 0,

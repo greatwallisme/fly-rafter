@@ -3851,15 +3851,26 @@ fn draw_question(
         );
         record_question_hit(&mut hits, other_start, lines.len(), QuestionHit::Other);
         if focused {
+            let edit_caret = dialog
+                .other_edit
+                .get(dialog.page)
+                .map_or(other.len(), |edit| edit.caret_in(other));
             let caret_text = if other.is_empty() {
-                other_prefix
+                other_prefix.clone()
             } else {
                 format!("{other_prefix}{other}")
             };
-            let parts = input_layout::wrap_line(&caret_text, other_width);
-            let last_row = other_start + parts.len().saturating_sub(1);
-            let last_width = parts.last().map_or(0, |part| display_width(part));
-            other_cursor = Some((last_row, last_width));
+            let caret_byte = if other.is_empty() {
+                other_prefix.len()
+            } else {
+                other_prefix.len() + edit_caret
+            };
+            let placed =
+                input_layout::layout(&caret_text, caret_byte, other_width.saturating_add(1));
+            other_cursor = Some((
+                other_start + usize::from(placed.caret_row),
+                usize::from(placed.caret_col),
+            ));
         }
         let hint = if question.plan_review {
             "1-9 select · space toggle · enter activate · tab pages · esc reject · ctrl+p plan · pgup/pgdn scroll"
@@ -4632,6 +4643,7 @@ mod input_and_overlay_render_tests {
             cursor: 1,
             selected: vec![vec![false]],
             other: vec!["abc".to_owned()],
+            other_edit: Vec::new(),
             editing_other: true,
             review_selected: 0,
             agent: "s".to_owned(),
@@ -4653,6 +4665,45 @@ mod input_and_overlay_render_tests {
             scroll: 0,
         });
         assert_eq!(input_focus(&model), InputFocus::None);
+    }
+
+    #[test]
+    fn question_other_caret_tracks_mid_text_position() {
+        let mut model = Model::new("s", "/work");
+        model.question = Some(QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q1".to_owned(),
+                header: None,
+                question: "Q".to_owned(),
+                detail: None,
+                options: vec![crate::model::QuestionOptionView {
+                    label: "A".to_owned(),
+                    description: None,
+                }],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 1,
+            selected: vec![vec![false]],
+            other: vec!["abc".to_owned()],
+            other_edit: vec![crate::model::QuestionOtherEdit {
+                caret: Some(1),
+                ..crate::model::QuestionOtherEdit::default()
+            }],
+            editing_other: true,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        let mut terminal = draw_terminal(&mut model, 40, 20);
+        let cursor = terminal
+            .backend_mut()
+            .get_cursor_position()
+            .expect("cursor position");
+        // inner (1,1); row 3; prefix "> 2. Other: " is 12 cells, caret 1 -> 13.
+        assert_eq!((cursor.x, cursor.y), (14, 3));
     }
 
     #[test]
@@ -4799,6 +4850,7 @@ mod input_and_overlay_render_tests {
             cursor: 0,
             selected: vec![vec![false, false]],
             other: vec![String::new()],
+            other_edit: Vec::new(),
             editing_other: false,
             review_selected: 0,
             agent: "s".to_owned(),
@@ -4906,6 +4958,7 @@ mod input_and_overlay_render_tests {
             cursor: 0,
             selected: vec![vec![false]],
             other: vec![String::new()],
+            other_edit: Vec::new(),
             editing_other: false,
             review_selected: 0,
             agent: "s".to_owned(),
