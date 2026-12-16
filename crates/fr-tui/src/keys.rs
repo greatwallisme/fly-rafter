@@ -170,6 +170,14 @@ fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Optio
             model.scroll_to_bottom();
             Some(KeyAction::None)
         }
+        "search-next" => {
+            search_step(model, 1);
+            Some(KeyAction::None)
+        }
+        "search-previous" => {
+            search_step(model, -1);
+            Some(KeyAction::None)
+        }
         _ => None,
     }
 }
@@ -559,6 +567,21 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         }
         KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => {
             jump_user_prompt(model, 1);
+            KeyAction::None
+        }
+        KeyCode::F(3)
+            if model.last_search.is_some()
+                || model
+                    .search
+                    .as_ref()
+                    .is_some_and(|state| !state.matches.is_empty()) =>
+        {
+            let direction = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                -1
+            } else {
+                1
+            };
+            search_step(model, direction);
             KeyAction::None
         }
         KeyCode::Up => {
@@ -1785,93 +1808,122 @@ fn handle_search_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     let closes = key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
     if closes {
+        if let Some(state) = model.search.as_ref()
+            && !state.query.trim().is_empty()
+        {
+            model.last_search = Some((state.query.clone(), state.selected));
+        }
         model.search = None;
         return KeyAction::None;
     }
     crate::search::refresh(model);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let mut edited = false;
-    let mut enter = false;
-    let mut moved = false;
+    let mut moved: i8 = 0;
     if let Some(state) = model.search.as_mut() {
         let mut caret = state.caret.min(state.query.len());
         while caret > 0 && !state.query.is_char_boundary(caret) {
             caret -= 1;
         }
-        match key.code {
-            KeyCode::Up => {
-                let len = state.matches.len();
-                if len > 0 {
-                    state.selected = (state.selected + len - 1) % len;
-                    moved = true;
+        let direction = match key.code {
+            KeyCode::Up => Some(-1_i8),
+            KeyCode::Down => Some(1),
+            KeyCode::Enter | KeyCode::F(3) => Some(if shift { -1 } else { 1 }),
+            KeyCode::Char('g') if ctrl => Some(if shift { -1 } else { 1 }),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            moved = direction;
+        } else {
+            match key.code {
+                KeyCode::Left => {
+                    state.caret = previous_boundary(&state.query, caret);
                 }
-            }
-            KeyCode::Down => {
-                let len = state.matches.len();
-                if len > 0 {
-                    state.selected = (state.selected + 1) % len;
-                    moved = true;
+                KeyCode::Right => {
+                    state.caret = next_boundary(&state.query, caret);
                 }
-            }
-            KeyCode::Enter => enter = true,
-            KeyCode::Left => {
-                state.caret = previous_boundary(&state.query, caret);
-            }
-            KeyCode::Right => {
-                state.caret = next_boundary(&state.query, caret);
-            }
-            KeyCode::Home => state.caret = 0,
-            KeyCode::End => state.caret = state.query.len(),
-            KeyCode::Backspace => {
-                let previous = previous_boundary(&state.query, caret);
-                if previous < caret {
-                    state.query.replace_range(previous..caret, "");
-                    state.caret = previous;
+                KeyCode::Home => state.caret = 0,
+                KeyCode::End => state.caret = state.query.len(),
+                KeyCode::Backspace => {
+                    let previous = previous_boundary(&state.query, caret);
+                    if previous < caret {
+                        state.query.replace_range(previous..caret, "");
+                        state.caret = previous;
+                        state.selected = 0;
+                        state.invalidate();
+                        edited = true;
+                    }
+                }
+                KeyCode::Delete => {
+                    let next = next_boundary(&state.query, caret);
+                    if next > caret {
+                        state.query.replace_range(caret..next, "");
+                        state.caret = caret;
+                        state.selected = 0;
+                        state.invalidate();
+                        edited = true;
+                    }
+                }
+                KeyCode::Char('u') if ctrl => {
+                    state.query.clear();
+                    state.caret = 0;
                     state.selected = 0;
                     state.invalidate();
                     edited = true;
                 }
-            }
-            KeyCode::Delete => {
-                let next = next_boundary(&state.query, caret);
-                if next > caret {
-                    state.query.replace_range(caret..next, "");
-                    state.caret = caret;
+                KeyCode::Char(ch)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT)
+                        && !key.modifiers.contains(KeyModifiers::META) =>
+                {
+                    state.query.insert(caret, ch);
+                    state.caret = caret + ch.len_utf8();
                     state.selected = 0;
                     state.invalidate();
                     edited = true;
                 }
+                _ => {}
             }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                state.query.clear();
-                state.caret = 0;
-                state.selected = 0;
-                state.invalidate();
-                edited = true;
-            }
-            KeyCode::Char(ch)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT)
-                    && !key.modifiers.contains(KeyModifiers::META) =>
-            {
-                state.query.insert(caret, ch);
-                state.caret = caret + ch.len_utf8();
-                state.selected = 0;
-                state.invalidate();
-                edited = true;
-            }
-            _ => {}
         }
     }
     if edited {
         crate::search::refresh(model);
         crate::search::reveal_selected(model);
-    } else if enter {
-        crate::search::reveal_selected(model);
-        model.search = None;
-    } else if moved {
-        crate::search::reveal_selected(model);
+    } else if moved != 0 {
+        search_step(model, moved);
     }
     KeyAction::None
+}
+
+/// Advances the search selection by one match in `direction` (wrapping).
+/// When the overlay is closed, the last saved query reopens with its next
+/// (or previous) match so jumping can continue without retyping.
+fn search_step(model: &mut Model, direction: i8) {
+    if model.search.is_none()
+        && let Some((query, selected)) = model.last_search.clone()
+    {
+        model.search = Some(crate::search::SearchState {
+            caret: query.len(),
+            query,
+            selected,
+            ..crate::search::SearchState::default()
+        });
+    }
+    crate::search::refresh(model);
+    let len = model.search.as_ref().map_or(0, |state| state.matches.len());
+    if len == 0 {
+        return;
+    }
+    if let Some(state) = model.search.as_mut() {
+        let current = state.selected.min(len - 1);
+        state.selected = if direction < 0 {
+            (current + len - 1) % len
+        } else {
+            (current + 1) % len
+        };
+    }
+    crate::search::reveal_selected(model);
 }
 
 /// Routes one key inside the read-only plan preview overlay.
@@ -3403,7 +3455,39 @@ mod tests {
         handle_paste(&mut model, "e", 0);
         assert_eq!(model.search.as_ref().expect("search").query, "needle");
         handle_key(&mut model, key(KeyCode::Enter), 0);
-        assert!(model.search.is_none(), "Enter jumps and closes search");
+        assert!(
+            model.search.is_some(),
+            "Enter advances and keeps search open"
+        );
+        assert_eq!(model.search.as_ref().expect("search").selected, 1);
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        handle_key(&mut model, shift_enter, 0);
+        assert_eq!(model.search.as_ref().expect("search").selected, 0);
+        let ctrl_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_g, 0);
+        assert_eq!(
+            model.search.as_ref().expect("search").selected,
+            1,
+            "Ctrl+G selects the next match"
+        );
+        handle_key(&mut model, key(KeyCode::Esc), 0);
+        assert!(model.search.is_none(), "Esc closes search");
+        assert_eq!(
+            model.last_search,
+            Some(("needle".to_owned(), 1)),
+            "the closed search remembers its query and position"
+        );
+        let f3 = KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE);
+        assert_eq!(handle_key(&mut model, f3, 0), KeyAction::None);
+        assert!(model.search.is_some(), "F3 reopens the last search");
+        assert_eq!(
+            model.search.as_ref().expect("search").selected,
+            0,
+            "F3 continues to the next match after closing (wrapping)"
+        );
+        let shift_f3 = KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT);
+        handle_key(&mut model, shift_f3, 0);
+        assert_eq!(model.search.as_ref().expect("search").selected, 1);
     }
     #[test]
     fn external_editor_and_copy_assistant_actions() {

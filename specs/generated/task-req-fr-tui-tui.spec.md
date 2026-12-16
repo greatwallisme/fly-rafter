@@ -80,6 +80,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - Markdown 高亮与用户消息（2026-12-17 fr-tui parity G-14/G-15）：Markdown 解析启用 GFM `ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS`，删除线文本以 `CROSSED_OUT` 呈现、任务项显示 `[x]`/`[ ]`；代码高亮按语言族（Rust/Python/JS-TS/Bash/通用）选择关键字表，并按语言选择注释前缀（`//`、`#`、`--`、`<!--`）；用户消息改走 markdown 渲染器并保留 `› ` 首行 gutter、`user_bg` 整宽背景与 padding、附件占位符继续装饰为 `▣` 卡片行。LaTeX/Mermaid/内联图片/OSC 8 原始转义不在本片实现，待 PRD/用户范围裁决。
 
+- 搜索内联高亮与 next/prev（2026-12-17 fr-tui parity G-06）：搜索匹配渲染后的时间线缓存行（冷缓存回退原始块行）与流式尾部（reasoning/text 缓存或原始文本），大小写折叠使用 Unicode `to_lowercase` 并映射回原行字节范围；匹配记录 `(block_index 或 stream, reasoning, line_index, start, end)`，时间线渲染切分 span 着色（当前匹配 `REVERSED/BOLD` 或黑字黄底，其他匹配 `UNDERLINED+BOLD`），`reveal_selected` 按块内行索引的折行高度精确定位；搜索面板内 Enter/Ctrl+G/F3 为下一个、Shift+Enter/Ctrl+Shift+G/Shift+F3 为上一个（保持面板打开），Esc/Ctrl+C 关闭并记住最后查询/选中项；关闭后 F3/Shift+F3 及 keymap 动作 `search-next`/`search-previous` 重开并继续跳转。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -1701,14 +1703,14 @@ Scenario: transcript 搜索大小写不敏感且有界
 Scenario: 搜索覆盖层编辑查询并选择匹配
   Test: search_overlay_edits_query_and_selects_matches
   假设 按 Ctrl+Shift+F 打开搜索
-  当 输入查询、Down、Backspace、粘贴并 Enter
-  那么 匹配数/选中项实时更新，查询可编辑粘贴，Enter 跳转并关闭
+  当 输入查询、Down、Backspace、粘贴并 Enter/Shift+Enter/Ctrl+G/Esc/F3
+  那么 匹配数/选中项实时更新，Enter/Ctrl+G 下一个、Shift+Enter 上一个且面板保持打开，Esc 关闭并记住查询与选中项，F3/Shift+F3 关闭后重开并继续跳转
 
 Scenario: 搜索覆盖层渲染匹配并跳转时间线
   Test: search_overlay_renders_matches_and_reveals_timeline
   假设 长 transcript 中某块含查询词
-  当 绘制搜索覆盖层并按 Enter
-  那么 面板显示 Search/匹配计数/高亮片段，跳转后时间线滚动到匹配块
+  当 绘制搜索覆盖层并按 Enter 再 Esc
+  那么 面板显示 Search/匹配计数/高亮片段，Enter 跳到匹配行且面板保持打开，Esc 关闭
 
 Scenario: 预览覆盖层居中卡片与滚动条
   Test: preview_overlays_are_centered_cards_with_scrollbars
@@ -1933,6 +1935,19 @@ Scenario: 用户消息 Markdown 渲染与附件卡片
   假设 用户消息含粗体、列表和 [image: ...] 占位符
   当 渲染用户消息行
   那么 粗体/列表按 markdown 呈现且不出现原始 ** 标记，占位符变为 ▣ 卡片行，常规行保留 user_bg 背景且不超宽
+
+
+Scenario: 搜索非 ASCII 大小写折叠与原始字节范围
+  Test: search_folds_non_ascii_case_and_maps_original_byte_ranges
+  假设 行文本含 Ärger/ÄRGER 且查询为 ärger
+  当 刷新搜索匹配
+  那么 两个大小写变体都被命中，匹配字节范围切回原始行文本
+
+Scenario: 搜索在时间线与流式尾部高亮并区分当前匹配
+  Test: search_highlights_rendered_matches_and_stream_tail
+  假设 时间线与流式尾部均含查询词
+  当 绘制带搜索覆盖层的时间线并移动选中项
+  那么 匹配包含 stream 尾部，当前匹配使用反显样式、其他匹配使用下划线样式，选中项计数随移动更新
 
 
 ## Questions

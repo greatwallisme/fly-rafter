@@ -31,6 +31,8 @@ pub const ACTIONS: &[&str] = &[
     "scroll-line-down",
     "scroll-top",
     "scroll-bottom",
+    "search-next",
+    "search-previous",
 ];
 
 /// Action name → parsed key event.

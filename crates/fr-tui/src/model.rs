@@ -1070,6 +1070,8 @@ pub struct Model {
     pub keybindings: crate::keymap::Bindings,
     /// The open transcript search overlay, when any.
     pub search: Option<crate::search::SearchState>,
+    /// The last closed search query and selected match (global next/prev).
+    pub last_search: Option<(String, usize)>,
 }
 
 impl Model {
@@ -1186,6 +1188,7 @@ impl Model {
             git_branch: None,
             keybindings: crate::keymap::Bindings::new(),
             search: None,
+            last_search: None,
         }
     }
 

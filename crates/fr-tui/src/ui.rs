@@ -536,6 +536,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         sections[1],
     );
 
+    // Search matches must be current before the timeline cache renders the
+    // highlighted rows (the overlay itself is drawn after the timeline).
+    if model.search.is_some() {
+        crate::search::refresh(model);
+    }
     // Timeline. The output padding is a 0/1 cell gutter per side (pi
     // `outputPad`); degenerate widths fall back to the full band.
     let timeline_pad = u16::from(content_area.width > 2 && model.output_pad > 0);
@@ -1589,36 +1594,112 @@ fn render_timeline(
     let mut skip = model.scroll;
     let mut y = area.y;
     let mut remaining = area.height;
-    // The stream is rendered as its three cached pieces (reasoning, the
-    // inter-block separator, and the text) instead of one concatenated
-    // vector, so an unchanged piece is never copied. In follow mode every
-    // rendered piece ends at (or above) the viewport bottom, so only its
-    // bottom rows need laying out — this keeps a 1 MiB answer or a long
-    // reasoning prefix from being re-wrapped on every frame.
+    // Each rendered piece borrows its cached lines unless the active search
+    // has matches in it (then an owning highlighted copy is rendered).
+    let search_state = model
+        .search
+        .as_ref()
+        .map(|state| (state.matches.clone(), state.selected));
+    let stream_block = model.blocks.len();
     let blank = Line::default();
-    let mut stream_parts: Vec<(&[Line<'static>], usize)> = Vec::with_capacity(3);
+    let mut pieces: Vec<(std::borrow::Cow<'_, [Line<'static>]>, usize)> = Vec::new();
+    for entry in &model.timeline_cache.blocks {
+        let owned = search_state.as_ref().and_then(|(matches, selected)| {
+            let any = matches.iter().any(|entry_match| {
+                !entry_match.stream && entry_match.block_index == entry.block_index
+            });
+            any.then(|| {
+                entry
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(line_index, line)| {
+                        let ranges = search_ranges_for(
+                            matches,
+                            *selected,
+                            entry.block_index,
+                            false,
+                            false,
+                            line_index,
+                        );
+                        if ranges.is_empty() {
+                            own_line(line)
+                        } else {
+                            highlight_search_line(line, &ranges, palette, mode)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        match owned {
+            Some(lines) => pieces.push((std::borrow::Cow::Owned(lines), entry.height)),
+            None => pieces.push((
+                std::borrow::Cow::Borrowed(entry.lines.as_slice()),
+                entry.height,
+            )),
+        }
+    }
+    let highlighted_stream = |reasoning: bool| -> Option<Vec<Line<'static>>> {
+        let (matches, selected) = search_state.as_ref()?;
+        let any = matches
+            .iter()
+            .any(|entry_match| entry_match.stream && entry_match.reasoning == reasoning);
+        if !any {
+            return None;
+        }
+        let lines = if reasoning {
+            &model.stream_cache.reasoning_lines
+        } else {
+            &model.stream_cache.text_lines
+        };
+        Some(
+            lines
+                .iter()
+                .enumerate()
+                .map(|(line_index, line)| {
+                    let ranges = search_ranges_for(
+                        matches,
+                        *selected,
+                        stream_block,
+                        true,
+                        reasoning,
+                        line_index,
+                    );
+                    if ranges.is_empty() {
+                        own_line(line)
+                    } else {
+                        highlight_search_line(line, &ranges, palette, mode)
+                    }
+                })
+                .collect(),
+        )
+    };
     if !model.stream_cache.reasoning_lines.is_empty() {
-        stream_parts.push((
-            model.stream_cache.reasoning_lines.as_slice(),
-            model.stream_cache.reasoning_height,
-        ));
+        let highlighted = highlighted_stream(true);
+        let height = model.stream_cache.reasoning_height;
+        match highlighted {
+            Some(lines) => pieces.push((std::borrow::Cow::Owned(lines), height)),
+            None => pieces.push((
+                std::borrow::Cow::Borrowed(model.stream_cache.reasoning_lines.as_slice()),
+                height,
+            )),
+        }
     }
     if !model.stream_cache.text_lines.is_empty() {
         if !model.stream_cache.reasoning_lines.is_empty() || separator {
-            stream_parts.push((std::slice::from_ref(&blank), 1));
+            pieces.push((std::borrow::Cow::Borrowed(std::slice::from_ref(&blank)), 1));
         }
-        stream_parts.push((
-            model.stream_cache.text_lines.as_slice(),
-            model.stream_cache.text_height,
-        ));
+        let highlighted = highlighted_stream(false);
+        let height = model.stream_cache.text_height;
+        match highlighted {
+            Some(lines) => pieces.push((std::borrow::Cow::Owned(lines), height)),
+            None => pieces.push((
+                std::borrow::Cow::Borrowed(model.stream_cache.text_lines.as_slice()),
+                height,
+            )),
+        }
     }
-    let settled = model
-        .timeline_cache
-        .blocks
-        .iter()
-        .map(|entry| (entry.lines.as_slice(), entry.height))
-        .chain(stream_parts);
-    for (lines, height) in settled {
+    for (lines, height) in pieces {
         if remaining == 0 {
             break;
         }
@@ -1638,9 +1719,9 @@ fn render_timeline(
             height: draw,
         };
         if model.follow {
-            render_bottom_rows(frame, lines, draw, target, area.width);
+            render_bottom_rows(frame, lines.as_ref(), draw, target, area.width);
         } else {
-            render_scrolled_rows(frame, lines, skip, target, area.width);
+            render_scrolled_rows(frame, lines.as_ref(), skip, target, area.width);
         }
         y = y.saturating_add(draw);
         remaining = remaining.saturating_sub(draw);
@@ -1732,9 +1813,132 @@ fn borrow_lines<'a>(lines: &'a [Line<'_>]) -> Vec<Line<'a>> {
     lines.iter().map(borrow_line).collect()
 }
 
+/// Owns one styled line (for search-highlighted copies of cached lines).
+fn own_line(line: &Line<'_>) -> Line<'static> {
+    let spans: Vec<Span<'static>> = line
+        .spans
+        .iter()
+        .map(|span| Span::styled(span.content.to_string(), span.style))
+        .collect();
+    let mut owned = Line::from(spans).style(line.style);
+    if let Some(alignment) = line.alignment {
+        owned = owned.alignment(alignment);
+    }
+    owned
+}
+
+/// The search ranges for one rendered logical line.
+fn search_ranges_for(
+    matches: &[crate::search::SearchMatch],
+    selected: usize,
+    block_index: usize,
+    stream: bool,
+    reasoning: bool,
+    line_index: usize,
+) -> Vec<(usize, usize, bool)> {
+    matches
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry.block_index == block_index
+                && entry.stream == stream
+                && (!stream || entry.reasoning == reasoning)
+                && entry.line_index == line_index
+        })
+        .map(|(index, entry)| (entry.start, entry.end, index == selected))
+        .collect()
+}
+
+/// Highlight style for non-selected search matches.
+fn search_match_style(palette: &Palette, mode: ColorMode) -> Style {
+    if mode == ColorMode::None {
+        Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::new()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+}
+
+/// Highlight style for the selected search match.
+fn search_current_style(palette: &Palette, mode: ColorMode) -> Style {
+    if mode == ColorMode::None {
+        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    } else {
+        Style::new()
+            .fg(ratatui::style::Color::Black)
+            .bg(palette.warn)
+            .add_modifier(Modifier::BOLD)
+    }
+}
+
+/// Splits one rendered line at the search-match byte ranges and applies the
+/// match styles, preserving every non-matched span's style.
+fn highlight_search_line(
+    line: &Line<'_>,
+    ranges: &[(usize, usize, bool)],
+    palette: &Palette,
+    mode: ColorMode,
+) -> Line<'static> {
+    let match_style = search_match_style(palette, mode);
+    let current_style = search_current_style(palette, mode);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut offset = 0_usize;
+    for span in &line.spans {
+        let content = span.content.as_ref();
+        let len = content.len();
+        let span_start = offset;
+        let span_end = offset.saturating_add(len);
+        offset = span_end;
+        if len == 0 {
+            continue;
+        }
+        let mut cuts = vec![0_usize, len];
+        for &(start, end, _) in ranges {
+            if end <= span_start || start >= span_end {
+                continue;
+            }
+            let a = start.saturating_sub(span_start).min(len);
+            let b = end.saturating_sub(span_start).min(len);
+            if content.is_char_boundary(a) {
+                cuts.push(a);
+            }
+            if content.is_char_boundary(b) {
+                cuts.push(b);
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for pair in cuts.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a == b {
+                continue;
+            }
+            let abs_start = span_start.saturating_add(a);
+            let abs_end = span_start.saturating_add(b);
+            let matched = ranges
+                .iter()
+                .find(|&&(start, end, _)| abs_start >= start && abs_end <= end);
+            let style = match matched {
+                Some(&(_, _, current)) => {
+                    span.style
+                        .patch(if current { current_style } else { match_style })
+                }
+                None => span.style,
+            };
+            spans.push(Span::styled(content[a..b].to_owned(), style));
+        }
+    }
+    let mut out = Line::from(spans).style(line.style);
+    if let Some(alignment) = line.alignment {
+        out = out.alignment(alignment);
+    }
+    out
+}
+
 /// The wrapped height of one line set at `width` (the renderer's own
 /// wrap measure, so heights and rendering cannot drift).
-fn wrapped_height(lines: &[Line<'_>], width: u16) -> usize {
+pub(crate) fn wrapped_height(lines: &[Line<'_>], width: u16) -> usize {
     if lines.is_empty() {
         return 0;
     }
@@ -6664,8 +6868,88 @@ mod input_and_overlay_render_tests {
             crossterm::event::KeyModifiers::NONE,
         );
         let _ = crate::keys::handle_key(&mut model, enter, 0);
-        assert!(model.search.is_none());
+        assert!(
+            model.search.is_some(),
+            "Enter keeps the search overlay open and advances"
+        );
         assert!(model.scroll > 0, "jump scrolls to the matching block");
+        let esc = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let _ = crate::keys::handle_key(&mut model, esc, 0);
+        assert!(model.search.is_none());
+    }
+
+    #[test]
+    fn search_highlights_rendered_matches_and_stream_tail() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::User("needle one".to_owned()));
+        model
+            .blocks
+            .push(TimelineBlock::Assistant("other needle".to_owned()));
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "a1".to_owned(),
+            text: "live needle tail".to_owned(),
+            reasoning: String::new(),
+        });
+        // Build the rendered caches before searching (real UI order).
+        let _ = draw_terminal(&mut model, 60, 40);
+        model.search = Some(crate::search::SearchState {
+            query: "needle".to_owned(),
+            caret: 6,
+            selected: 0,
+            ..crate::search::SearchState::default()
+        });
+        let terminal = draw_terminal(&mut model, 60, 40);
+        let state = model.search.as_ref().expect("search");
+        assert_eq!(
+            state.matches.len(),
+            3,
+            "two settled blocks plus the stream tail"
+        );
+        assert!(state.matches.iter().any(|entry| entry.stream));
+        let timeline = model.frame.timeline;
+        let needle_modifiers = |terminal: &ratatui::Terminal<TestBackend>| {
+            let buffer = terminal.backend().buffer();
+            let mut found = Vec::new();
+            // The top settled blocks sit above the centered search overlay.
+            for y in timeline.y..timeline.y + 8 {
+                for x in 0..buffer.area.width.saturating_sub(6) {
+                    let text: String = (0..6)
+                        .map(|offset| {
+                            buffer[(x + u16::try_from(offset).unwrap_or(0), y)]
+                                .symbol()
+                                .to_owned()
+                        })
+                        .collect();
+                    if text == "needle" {
+                        found.push(buffer[(x, y)].modifier);
+                    }
+                }
+            }
+            found
+        };
+        let modifiers = needle_modifiers(&terminal);
+        assert!(
+            modifiers.iter().any(|m| m.contains(Modifier::REVERSED)),
+            "the selected match is reversed: {modifiers:?}"
+        );
+        assert!(
+            modifiers
+                .iter()
+                .any(|m| m.contains(Modifier::UNDERLINED) && !m.contains(Modifier::REVERSED)),
+            "other matches are underlined: {modifiers:?}"
+        );
+        // Move selection to the stream match: the footer follows the match.
+        if let Some(state) = model.search.as_mut() {
+            state.selected = 2;
+        }
+        let terminal = draw_terminal(&mut model, 60, 40);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("3/3 matches"), "{frame}");
     }
     #[test]
     fn preview_overlays_are_centered_cards_with_scrollbars() {
