@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod message;
 pub mod outbound;
 pub mod services;
+pub mod session_read;
 pub mod stream;
 pub mod sync;
 pub mod vtable;

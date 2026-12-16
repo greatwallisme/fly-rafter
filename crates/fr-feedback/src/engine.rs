@@ -127,20 +127,56 @@ impl Engine {
     /// Reads one stored session's raw log events (the dsh
     /// `handle.read()` on the cold path); `None` for an absent session.
     fn read_events(&self, session_id: &str) -> Result<Option<Vec<Value>>, String> {
-        let reply = self.host.call(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            &json!({ "id": session_id }),
-        )?;
-        let log = reply.get("log");
-        if log.is_none() {
+        let call = |payload: &Value| {
+            self.host.call(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_COLD_READ,
+                payload,
+            )
+        };
+        let probe = call(&json!({ "id": session_id, "includeEvents": false }))?;
+        let Some(log) = probe.get("log") else {
             return Ok(None);
+        };
+        let Some(total) = log.get("total").and_then(Value::as_u64) else {
+            let events = log
+                .get("events")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            return Ok(Some(events));
+        };
+        let mut events = Vec::new();
+        let mut from = 0_u64;
+        let mut page = 128_u64.min(total.max(1));
+        while from < total {
+            let to = from.saturating_add(page).min(total);
+            let reply = match call(&json!({ "id": session_id, "from": from, "to": to })) {
+                Ok(reply) => reply,
+                Err(error)
+                    if page > 1
+                        && (error.contains("ABI reply ceiling")
+                            || error.contains("reply still exceeds")) =>
+                {
+                    page = ((to - from) / 2).max(1);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let raw = reply
+                .get("log")
+                .and_then(|log| log.get("events"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "feedback cold read page requires events".to_owned())?;
+            if raw.is_empty() {
+                return Err(format!(
+                    "feedback cold read page {from}..{to} returned no events"
+                ));
+            }
+            let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
+            events.extend(raw.iter().cloned());
+            from = from.saturating_add(page_len);
         }
-        let events = log
-            .and_then(|log| log.get("events"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         Ok(Some(events))
     }
 

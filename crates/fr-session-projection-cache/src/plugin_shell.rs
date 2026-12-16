@@ -252,8 +252,11 @@ impl SessionSeam for SessionWire {
                 inherited_event_count: inherited,
             }));
         }
-        let payload = serde_json::to_vec(&json!({ "id": id }))
-            .map_err(|error| format!("session cold read encode failed: {error}"))?;
+        let payload = serde_json::to_vec(&json!({
+            "id": id,
+            "includeEvents": false,
+        }))
+        .map_err(|error| format!("session cold read encode failed: {error}"))?;
         let reply = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_PERSISTED_COLD_READ,

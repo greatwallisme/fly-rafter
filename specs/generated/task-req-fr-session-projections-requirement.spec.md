@@ -13,13 +13,13 @@ dougong 0.9.0 lane 根修后等待图全盲区消失，正确拒绝一类真死�
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - `session-projections` 服务缝 MUST 由独立插件激活 fr-session-projections provide（cdylib 工件；descriptor provide ["session-projections"]、inject ["session-persistence"]、listen {}；fr-wire 常量真源不动、选择子号段不变）。fr-session 退化为纯日志插件：descriptor 仅 provide `session-persistence`，跨实例 require 面为零。
 - 六方法（register/state-of/update/checkpoint/hydrate/view）行为面与 wire 形状 MUST 不变（REQ-FR-SESSION-23 场景继续钉住）。注册表迁新激活后，全体注册族与读者的 require/grant（按目标服务名寻址）MUST 零改自动重定向：各族注册者的 grant("session-projections"→自身服务) 经内核按名解析落新激活（消费者 inject 已声明该缝，提交序保证新激活先 committed 后 grant 落位；presets plugin_shell grant 判例）。
-- 投影激活的冷读腿（STATE_OF relay 未命中与 CHECKPOINT 物化两处）MUST 经 `session-persistence` 的 persisted cold-read 读面（回复 `{log: {header, inheritedEventCount, events}}`；根配置单源：sp 行 root 覆盖自动生效）；投影激活不直读磁盘、不持独立词表聚合（2026-11-12 用户裁 Q1A）。
+- 投影激活的冷读腿（STATE_OF relay 未命中与 CHECKPOINT 物化两处）MUST 经 `session-persistence` 的 persisted cold-read 读面（回复 `{log: {header, inheritedEventCount, events}}`；分页请求可带 `from`/`to`/`includeEvents` 并附 `total`，旧 `{id}` 回复保持原形；根配置单源：sp 行 root 覆盖自动生效）；投影激活不直读磁盘、不持独立词表聚合（2026-11-12 用户裁 Q1A）。
 - 装配 MUST：四个入口 bundle（headless/tui/sdk/acp）在 session-persistence 行后各增投影激活行（id: session-projections，无 config）；工件进 host_boot REQUIRED_ARTIFACTS 清单；cache 插件对投影缝的 require 零改（按名解析跟随）。
 - 反环验收 MUST：serial acp_delegate ≥6 连绿（挂死绝迹+reentrancy_cycle 快败绝迹）；golden 对拍复跑日志结构不变。
 
 - 2026-11-15 用户裁 F3=C（内核 effect 化）：投影注册记录入站 `caller_activation` 为 owner；新增 `RELEASE_BY_OWNER {owner}` 作为 ABI v8 `watch` 交付目标，按引用计数递减（共享 key 仍由其它 owner 持有），最后一个引用释放时移除 key 与其 per-session cells。
 
-- 投影 checkpoint/state-of 增量续读与尾折（2026-12-14 性能根修）：checkpoint 先取全部 fold unit 的最小未折叠水位，经 `SESSION_READ {id, from}` 只读该水位之后的事件（无 cell 或首次冷载才从 0 读全量；persisted 冷读仍走全量回落）；`advance` 对已有 cell 同样从 observedSeq+1 续读。fold 端点请求在 `fromSeq` 存在时只携 `seq > fromSeq` 的事件（`seed` 已含此前状态，所有端点本就跳过 `seq <= fromSeq`），不再每次把整份会话日志（当前会话约 7MB/2000+ 事件）向每个 fold 单元重复 JSON 编码/解码 15 次。可观察状态（checkpoint rows、state-of 值、wire 方法面/字段面）保持不变；host `SESSION_READ` 本已支持 `from`/`to` 切片，不新增选择子或事件。
+- 投影 checkpoint/state-of 增量续读与尾折（2026-12-14 性能根修）：checkpoint 先取全部 fold unit 的最小未折叠水位，经 `SESSION_READ {id, from}` 只读该水位之后的事件（无 cell 或首次冷载才从 0 开始；persisted 冷读同样经共享分页 helper 以 metadata probe + `from`/`to` 分页读，超 16MiB 单页自动减半，不再按全量单回复回落）；`advance` 对已有 cell 同样从 observedSeq+1 续读。fold 端点请求在 `fromSeq` 存在时只携 `seq > fromSeq` 的事件（`seed` 已含此前状态，所有端点本就跳过 `seq <= fromSeq`），不再每次把整份会话日志（当前会话约 7MB/2000+ 事件）向每个 fold 单元重复 JSON 编码/解码 15 次。可观察状态（checkpoint rows、state-of 值、wire 方法面/字段面）保持不变；host `SESSION_READ` 本已支持 `from`/`to` 切片，不新增选择子或事件。
 
 ## Boundaries
 
@@ -98,7 +98,7 @@ Scenario: state-of 复用覆盖 cell 并只请求尾部
   Test: state_of_reuses_the_folded_cell_and_requests_only_the_tail
   假设 同一 (session, key) 已由前一次 STATE_OF 折叠并缓存 cell
   当 再次执行 STATE_OF
-  那么 第二次 SESSION_READ 携 from=observedSeq+1 的尾部起点，覆盖 cell 时不再调用 fold 端点
+  那么 第二次 SESSION_READ 携 from=observedSeq+1 的尾部起点并按页收敛，覆盖 cell 时不再调用 fold 端点
 
 ## Questions
 

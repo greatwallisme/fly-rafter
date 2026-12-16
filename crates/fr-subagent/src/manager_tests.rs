@@ -122,6 +122,10 @@ impl Seams for FakeSeams {
             .entry(id.to_owned())
             .or_default()
             .push((event_type.to_owned(), data.clone()));
+        self.timeline
+            .lock()
+            .expect("timeline lock")
+            .push(format!("append:{id}:{event_type}"));
         Ok(())
     }
 
@@ -232,7 +236,11 @@ impl Seams for FakeSeams {
         Ok(())
     }
 
-    fn session_flush(&self, _id: &str) -> Result<(), String> {
+    fn session_flush(&self, id: &str) -> Result<(), String> {
+        self.timeline
+            .lock()
+            .expect("timeline lock")
+            .push(format!("flush:{id}"));
         Ok(())
     }
 
@@ -471,6 +479,18 @@ fn the_creation_start_edge_precedes_the_initial_input_enqueue() {
         .position(|row| row == &format!("followup:{}", receipt.child_id))
         .expect("the initial followup on the timeline");
     assert!(start_index < followup_index, "timeline order: {timeline:?}");
+    let flush_index = timeline
+        .iter()
+        .position(|row| row == &format!("flush:{}", receipt.child_id))
+        .expect("the materialization flush on the timeline");
+    let descriptor_index = timeline
+        .iter()
+        .position(|row| row == &format!("append:{}:{}", receipt.child_id, wire::DESCRIPTOR_EVENT))
+        .expect("the descriptor append on the timeline");
+    assert!(
+        descriptor_index < flush_index && flush_index < start_index,
+        "the child log flush must land after creation rows and before start: {timeline:?}"
+    );
 }
 
 #[test]

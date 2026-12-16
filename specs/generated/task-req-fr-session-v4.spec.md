@@ -36,6 +36,7 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - headerEquals 归属与 18f 归属核对 MUST（2026-11-06 18f Q1A 兑现）：dsh `headerEquals`（core/session/src/request-header.ts:43-52，dsh-session 导出）在 fr 的归位=fr-session（与 canonical_header 同模块）；fr-token-meter 本地副本删除、改用 fr-session 实现（其唯一内部消费点 meter 锚跟踪不变）；fr-agent-loop 的 request/header change 判定与 toolsChanged 两处比较切换为 headerEquals 语义（tool schema JSON.stringify 键序敏感）。session 批 15 枚（approval 9+杂 6）+header_reason+两级补偿码的归属核对结论：approval/asked+decided 触发面=fr-approval（字段与 dsh types.ts 逐字）、approval/policy 触发面=fr-approval set_policy 与 fr-permission-presets DirectApproval、三事件表面归属与回环=fr-session 层（ignorable unknown 记录）、in-history/first-node/空渲染三路由投影面=fr-agent-loop runtime_context 纯核、工具增删 developer 门控面=fr-agent-loop driver、tool schema 顺序敏感面=headerEquals（fr-session）。Allowed += crates/fr-approval/**、crates/fr-permission-presets/**、crates/fr-agent-loop/**、crates/fr-token-meter/**（各仅测试与上述归属核对所指实现面）。
 - 投影缓存 MUST（2026-11-09 用户裁「新开功能切片」，dsh session-projection-cache 1:1）：fr-session 投影注册表按 (sessionId, key) 持有单元状态与 observedSeq；fr-session-projection-cache 插件在 storage-domain 的 `session_projcache` 域（v7、表 `sessions`、per-record 布局）持久化每会话 checkpoint `{identity, rows: {key: {ver, seq, val}}}`；三个 mandatory 写点 = `session/created`、`turn/end`、`session/disposed`，其余事件按 `write-every-events`/`write-interval-ms`（默认 bundle 200/5000，kebab 键）节流；写失败 fail-soft（警告后自愈，不损事件路径）；读路径按身份（formatVersion/createdAt/cwd/isSeeded/inheritedEventCount）与 ver 匹配接受记录，不匹配即丢并回落全量冷读；coldSnapshot 从 checkpoint 水位补尾事件并回写；hydratePrepared 播种并在 malformed 时回退全量；cachedSnapshot/cachedPredecessorTitle 提供零 I/O listing 视图；缓存永不作为权威，不得产生错误值。
 - 会话标题生成面 MUST（2026-11-10 用户裁「session-title,session-title-llm 要实现」+批 2 定稿，dsh packages/session/{session-title,session-title-llm,session-title-first-prompt-llm} 1:1）：三 crate 布局=fr-session-title（服务插件，provide `session-title` 缝：get/rename/refresh/register 四法 seam 级全量、单槽 provider 注册、title/titleInput 两投影注册、session/event 监听与并发账 revision/pending/active、teardown drain）+ fr-session-title-llm（纯库：辅助标题 LLM 执行策略——route 解析（显式对→logged route→报错）、字节上限在 log/dispatch 之前抛、先 append `session/title-llm-request` 后流式、purpose=session-title、deadline 组合、迟到成功拒绝、finish 分类）+ fr-session-title-first-prompt-llm（provider 插件：automatic=first-prompt，五行系统提示逐字（脚本抽取）、target-words/target-cjk-characters 与五共享键全必填、EMPHASIS_WRAPPER 解析、只收 finish=stop、reasoning effort 取 efforts[0] 地板）；事件两 kind `session/title`+`session/title-llm-request` 经词表 declare 激活（v4 校验器已预留，fr-session 零改动）；config 三键 fallback-max-words/fallback-max-bytes/max-title-bytes 全必填+跨字段 fallback-max-bytes≤max-title-bytes 激活期再校验；装配=base/headless/tui 双行启用（session-title 5/40/80 + session-title-llm 挂 first-prompt provider 5/10/4096/4096/60000 含 dsh 注释行），sdk/acp 双行 disabled:true（dsh sdk-app/acp-app 同型）；触发=path 1 单路（合格用户消息→pending 调度+异步保底 fallback；provider 启动=request/header 晚于消息且 route 匹配；fork 不触发；user 钉住）；dsh onMainRequest（llm/stream 全局前置观测）不移植（其唯一实载面=all-prompts 中途修订，fr all-prompts 延后同 dsh 实验态口径）；服务四法不新增入口 rename wire 面（fr 无 session-controller/gateway，web M5 延后）；golden 对拍升级含标题行（22e fixture 重生成）。
+- 持久化读取面的分页与兼容 MUST（2026-12-16 缺陷修复）：`SESSION_READ`（method 9）维持可选 `from`/`to`/`includeEvents`/`includeSurface`/`types`/`dataFields` 与 `total`；`PERSISTED_COLD_READ`（method 1003）additive 支持 `{id, from?, to?, includeEvents?}`，回复仍为均衡日志（含 interrupted-turn closers）`{log:{header, inheritedEventCount, events}}`，任一显式分页/投影参数出现时附 `total`；无这些字段的旧 `{id}` 请求回复逐字节不变（不附 total）。`from`/`to` 为半开事件下标，`from<=to<=total` 违者 `persisted cold read range {from}..{to} is outside the log (0..{total})`；`includeEvents:false` 为只读 metadata probe；分页切片拼接与全量均衡日志逐事件一致。客户端共享分页 helper 先探 total，按 128 条分页，单页触发 16MiB ABI ceiling 时按实际跨度减半重试，保证长会话读取不触碰单回复上限。
 - storage-domain 重开 global 回植 MUST（2026-11-30 用户实测 web 启动报障根修，dsh storage-domain facility 1:1）：`Domain::open` 从 facility 拿到的已加载 global 必须回植内存态（dsh `index.ts` 的 `globalValue = snapshot.global === null ? spec.global.initial : parse(...)`）；单文件布局每次写整份重写，缺失 global 会把该槽清空——workspace 域 bootstrap 的 `initialized` 写因此清掉 `workspaceIds` 顺序表、第二次启动即 `absent from registry order` fail-closed。修复=`Domain::open` 增 `global` 入参并先注入 `MemoryState`，`PreparedDomain::commit` 传 `self.global`；回归钉测 `a_reopened_domain_seeds_the_stored_global_before_its_first_write`（域层）与 `a_reopened_domain_republishes_the_stored_global_after_a_record_write`（wire 层）。
 
 ## Boundaries
@@ -857,7 +858,7 @@ Scenario: hydration 播种与回退
   那么 返回该记录状态；记录 malformed 时回退全量日志折叠
 
 Scenario: listing 最低水位视图
-  Test: view_serves_only_version_matching_rows_at_the_lowest_watermark
+  Test: view_serves_only_version_matching_view_bearing_rows_at_the_lowest_watermark
   假设 记录的多个单元行水位不同且部分行版本不匹配
   当 读取 listing 视图时
   那么 只返回版本匹配的 wire 行，asOfSeq 取所服务行的最低水位
@@ -1067,6 +1068,28 @@ Scenario: 重开的域记录写入后 global 槽经 wire 存活
   假设 经 wire 打开并提交一个 hasGlobal=true 的域，设置含 workspaceIds 的 global，随后关闭
   当 以同一 name 重新打开、提交，读取 global 后向其 workspaces 表写入一条记录
   那么 重开时的 prepare 快照携带已存 global，global_get 在写入前后都返回同一 workspaceIds——工作区第二次启动丢失 registry 顺序的缺陷即本场景的失败面
+
+Scenario: 冷读分页与旧形兼容
+  Test: persisted_cold_read_answers_balanced_log_and_absence
+  假设 持久会话含均衡日志
+  当 分别以旧 {id} 与 includeEvents:false/from-to 分页请求 PERSISTED_COLD_READ
+  那么 旧请求回复不含 total 且为全量均衡日志；probe 回 total 与空 events；分页回对应切片并带 total，越界范围拒绝
+
+Scenario: 分页读取 helper 支持旧回复与超限减半
+  Test:
+    Package: fr-wire
+    Filter: live_read_pages_until_total_and_accepts_legacy_reply
+  假设 调用方经共享分页 helper 读取 live 会话日志
+  当 同时面对带 total 的多页回复与旧式无 total 全量回复时
+  那么 多页按 from/to 拉全并校验 total 一致；旧回复按单页全量返回
+
+Scenario: 分页读取 helper 对缺失与超限页收敛
+  Test:
+    Package: fr-wire
+    Filter: live_read_returns_none_for_not_live_and_shrinks_on_ceiling
+  假设 live 读取遇到 is not live in this store 或单页回复触发 ABI reply ceiling
+  当 helper 处理该拒绝时
+  那么 非存活返回 None（调用方转 cold 读）；超限页将实际跨度减半重试并收敛到完整事件
 
 ## Questions
 

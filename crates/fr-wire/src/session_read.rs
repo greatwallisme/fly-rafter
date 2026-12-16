@@ -1,0 +1,432 @@
+// Rust guideline compliant 2026-12-16
+//! Paged live and cold log reads over the session-persistence wire face.
+//!
+//! The dougong ABI caps one reply at 16 MiB, so long session logs cannot be
+//! fetched in a single `SESSION_READ` or `PERSISTED_COLD_READ` reply. These
+//! helpers probe the balanced log length, fetch bounded pages, and shrink a
+//! page that still crosses the cap. The legacy full-reply shape (no `total`)
+//! is still accepted for compatibility with older peers and scripted tests.
+
+use serde_json::{Value, json};
+
+use crate::services::session_persistence;
+
+/// One complete session log read over the persistence wire faces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLog {
+    /// The session header object verbatim (`None` when the reply omitted it).
+    pub header: Option<Value>,
+    /// The inherited event count reported by the log envelope.
+    pub inherited_event_count: u64,
+    /// The durable events in ascending order, verbatim JSON values.
+    pub events: Vec<Value>,
+    /// The number of balanced events in the complete log.
+    pub total: u64,
+}
+
+/// The initial page width in events for each paged read.
+const PAGE_EVENTS: u64 = 128;
+
+/// The caller-supplied persistence wire require closure.
+type RequireFn<'a> = dyn FnMut(u32, &[u8]) -> Result<Vec<u8>, String> + 'a;
+
+/// The decoded fields shared by live and cold log envelopes.
+struct LogFields {
+    /// The header object when present.
+    header: Option<Value>,
+    /// The inherited event count.
+    inherited_event_count: u64,
+    /// The balanced event count when the peer reports it.
+    total: Option<u64>,
+    /// The verbatim event array when the reply carries it.
+    events: Option<Vec<Value>>,
+}
+
+/// Whether one wire refusal is the ABI reply-ceiling family.
+fn is_reply_ceiling(error: &str) -> bool {
+    error.contains("ABI reply ceiling") || error.contains("reply still exceeds")
+}
+
+/// Encodes one JSON request body.
+fn encode_request(method: &str, value: &Value) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(value)
+        .map_err(|error| format!("session {method} request encode failed: {error}"))
+}
+
+/// Decodes one reply body with a stable diagnostic prefix.
+fn decode_reply(prefix: &str, reply: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(reply).map_err(|error| format!("{prefix} decode failed: {error}"))
+}
+
+/// Extracts the shared log fields from one log object.
+fn log_fields(log: &Value) -> Result<LogFields, String> {
+    let header = log.get("header").cloned();
+    let inherited_event_count = log
+        .get("inheritedEventCount")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let total = log.get("total").and_then(Value::as_u64);
+    let events = match log.get("events") {
+        Some(Value::Array(items)) => Some(items.clone()),
+        Some(_) => return Err("session read reply events must be an array".to_owned()),
+        None => None,
+    };
+    Ok(LogFields {
+        header,
+        inherited_event_count,
+        total,
+        events,
+    })
+}
+
+/// Fetches the bounded event pages for one live log.
+fn fetch_live_pages(
+    id: &str,
+    initial_page: u64,
+    start: u64,
+    total: u64,
+    require: &mut RequireFn<'_>,
+) -> Result<Vec<Value>, String> {
+    if start > total {
+        return Err(format!(
+            "session read range {start}..{total} is outside the log (0..{total})"
+        ));
+    }
+    let mut events = Vec::new();
+    let mut from = start;
+    let mut page = initial_page.min((total - start).max(1));
+    while from < total {
+        let to = from.saturating_add(page).min(total);
+        let payload = encode_request(
+            "live read",
+            &json!({
+                "id": id,
+                "from": from,
+                "to": to,
+                "includeSurface": false,
+            }),
+        )?;
+        let reply = match require(session_persistence::METHOD_SESSION_READ, &payload) {
+            Ok(reply) => reply,
+            Err(error) if page > 1 && is_reply_ceiling(&error) => {
+                page = ((to - from) / 2).max(1);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let parsed = decode_reply("session read", &reply)?;
+        let raw = parsed
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "session read reply requires an events array".to_owned())?;
+        if raw.is_empty() {
+            return Err(format!(
+                "session read page {from}..{to} returned no events (total {total})"
+            ));
+        }
+        let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
+        events.extend(raw.iter().cloned());
+        from = from.saturating_add(page_len);
+    }
+    if u64::try_from(events.len()).ok() != Some(total.saturating_sub(start)) {
+        return Err(format!(
+            "session read collected {} events, expected {}",
+            events.len(),
+            total.saturating_sub(start)
+        ));
+    }
+    Ok(events)
+}
+
+/// Reads one live session log without crossing the ABI reply ceiling.
+///
+/// `require(method, payload)` invokes the persistence service face. The
+/// function returns `Ok(None)` for the store's `is not live in this store`
+/// refusal and propagates every other wire or decode failure.
+///
+/// # Errors
+///
+/// Returns the request encode, wire, decode, range, or incomplete-page refusal.
+pub fn read_live_log(id: &str, require: &mut RequireFn<'_>) -> Result<Option<SessionLog>, String> {
+    read_live_log_from(id, 0, require)
+}
+
+/// Reads one live session log starting at `start` (an event index).
+///
+/// # Errors
+///
+/// Returns the same refusal family as [`read_live_log`].
+pub fn read_live_log_from(
+    id: &str,
+    start: u64,
+    require: &mut RequireFn<'_>,
+) -> Result<Option<SessionLog>, String> {
+    let mut probe_request = json!({
+        "id": id,
+        "includeEvents": false,
+        "includeSurface": false,
+    });
+    if start > 0 {
+        probe_request["from"] = json!(start);
+    }
+    let probe = encode_request("live probe", &probe_request)?;
+    let reply = match require(session_persistence::METHOD_SESSION_READ, &probe) {
+        Ok(reply) => reply,
+        Err(error) if error.contains("is not live in this store") => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let parsed = decode_reply("session read", &reply)?;
+    let fields = log_fields(&parsed)?;
+    let LogFields {
+        header,
+        inherited_event_count,
+        total,
+        events: legacy_events,
+    } = fields;
+    let Some(total) = total else {
+        let events = legacy_events.unwrap_or_default();
+        let total = u64::try_from(events.len()).map_err(|error| error.to_string())?;
+        return Ok(Some(SessionLog {
+            header,
+            inherited_event_count,
+            events,
+            total,
+        }));
+    };
+    let events = fetch_live_pages(id, PAGE_EVENTS, start, total, require)?;
+    Ok(Some(SessionLog {
+        header,
+        inherited_event_count,
+        events,
+        total,
+    }))
+}
+
+/// Fetches the bounded event pages for one stored (cold) log.
+fn fetch_cold_pages(
+    id: &str,
+    initial_page: u64,
+    start: u64,
+    total: u64,
+    require: &mut RequireFn<'_>,
+) -> Result<Vec<Value>, String> {
+    let start = start.min(total);
+    let mut events = Vec::new();
+    let mut from = start;
+    let mut page = initial_page.min((total - start).max(1));
+    while from < total {
+        let to = from.saturating_add(page).min(total);
+        let payload = encode_request("cold read", &json!({ "id": id, "from": from, "to": to }))?;
+        let reply = match require(session_persistence::METHOD_PERSISTED_COLD_READ, &payload) {
+            Ok(reply) => reply,
+            Err(error) if page > 1 && is_reply_ceiling(&error) => {
+                page = ((to - from) / 2).max(1);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let parsed = decode_reply("session cold read", &reply)?;
+        let log = parsed
+            .get("log")
+            .ok_or_else(|| "session cold read page reply requires a log object".to_owned())?;
+        let raw = log
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "session cold read page reply requires an events array".to_owned())?;
+        if raw.is_empty() {
+            return Err(format!(
+                "session cold read page {from}..{to} returned no events (total {total})"
+            ));
+        }
+        let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
+        events.extend(raw.iter().cloned());
+        from = from.saturating_add(page_len);
+    }
+    if u64::try_from(events.len()).ok() != Some(total.saturating_sub(start)) {
+        return Err(format!(
+            "session cold read collected {} events, expected {}",
+            events.len(),
+            total.saturating_sub(start)
+        ));
+    }
+    Ok(events)
+}
+
+/// Reads one stored (cold) balanced session log under the ABI reply ceiling.
+///
+/// Returns `Ok(None)` for the absent-log `{}` reply. The legacy full-reply
+/// shape without `total` is returned as-is.
+///
+/// # Errors
+///
+/// Returns the request encode, wire, decode, range, or incomplete-page refusal.
+pub fn read_cold_log(id: &str, require: &mut RequireFn<'_>) -> Result<Option<SessionLog>, String> {
+    read_cold_log_from(id, 0, require)
+}
+
+/// Reads one stored (cold) balanced-only log starting at `start`.
+///
+/// # Errors
+///
+/// Returns the same refusal family as [`read_cold_log`].
+pub fn read_cold_log_from(
+    id: &str,
+    start: u64,
+    require: &mut RequireFn<'_>,
+) -> Result<Option<SessionLog>, String> {
+    let probe = encode_request("cold probe", &json!({ "id": id, "includeEvents": false }))?;
+    let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &probe)?;
+    let parsed = decode_reply("session cold read", &reply)?;
+    let Some(log) = parsed.get("log") else {
+        return Ok(None);
+    };
+    let fields = log_fields(log)?;
+    let LogFields {
+        header,
+        inherited_event_count,
+        total,
+        events: legacy_events,
+    } = fields;
+    let Some(total) = total else {
+        let events = legacy_events.unwrap_or_default();
+        let total = u64::try_from(events.len()).map_err(|error| error.to_string())?;
+        return Ok(Some(SessionLog {
+            header,
+            inherited_event_count,
+            events,
+            total,
+        }));
+    };
+    let events = fetch_cold_pages(id, PAGE_EVENTS, start, total, require)?;
+    Ok(Some(SessionLog {
+        header,
+        inherited_event_count,
+        events,
+        total,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_cold_log, read_live_log};
+    use crate::services::session_persistence as fr_wire_services;
+    use serde_json::{Value, json};
+    use std::collections::VecDeque;
+
+    fn event(seq: u64) -> Value {
+        json!({
+            "type": "user/message",
+            "seq": seq,
+            "time": seq,
+            "data": { "role": "user", "id": format!("m-{seq}") },
+        })
+    }
+
+    #[test]
+    fn live_read_pages_until_total_and_accepts_legacy_reply() {
+        let all: Vec<Value> = (0..130).map(event).collect();
+        let mut queue: VecDeque<Value> = VecDeque::new();
+        queue.push_back(
+            json!({"header": {"id": "s1"}, "inheritedEventCount": 0, "total": 130, "events": []}),
+        );
+        queue.push_back(json!({"events": all[..128], "total": 130}));
+        queue.push_back(json!({"events": all[128..], "total": 130}));
+        let mut payloads = Vec::new();
+        let mut require = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_SESSION_READ);
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            payloads.push(parsed);
+            Ok(
+                serde_json::to_vec(&queue.pop_front().expect("scripted reply"))
+                    .expect("reply json"),
+            )
+        };
+        let log = read_live_log("s1", &mut require)
+            .expect("live read")
+            .expect("live session");
+        assert_eq!(log.events.len(), 130);
+        assert_eq!(log.total, 130);
+        assert_eq!(log.header, Some(json!({"id": "s1"})));
+        assert_eq!(payloads[0]["includeEvents"], json!(false));
+        assert_eq!(payloads[1]["from"], json!(0));
+        assert_eq!(payloads[1]["to"], json!(128));
+        assert_eq!(payloads[2]["from"], json!(128));
+        assert_eq!(payloads[2]["to"], json!(130));
+
+        let mut legacy = |_method: u32, _payload: &[u8]| {
+            Ok(serde_json::to_vec(&json!({"events": [event(0)]})).expect("legacy"))
+        };
+        let log = read_live_log("s1", &mut legacy)
+            .expect("legacy read")
+            .expect("live");
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.total, 1);
+    }
+
+    #[test]
+    fn live_read_returns_none_for_not_live_and_shrinks_on_ceiling() {
+        let mut absent = |_method: u32, _payload: &[u8]| {
+            Err("session \"s1\" is not live in this store".to_owned())
+        };
+        assert_eq!(read_live_log("s1", &mut absent).expect("absence"), None);
+
+        let all: Vec<Value> = (0..200).map(event).collect();
+        let mut first = true;
+        let mut require = |_method: u32, payload: &[u8]| {
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            if parsed.get("includeEvents") == Some(&json!(false)) {
+                return Ok(serde_json::to_vec(&json!({
+                    "header": {"id": "s1"}, "total": 200, "events": []
+                }))
+                .expect("probe"));
+            }
+            if first {
+                first = false;
+                return Err(
+                    "dylib call(method=9) output exceeds the 16777216 byte ABI reply ceiling"
+                        .to_owned(),
+                );
+            }
+            let from = usize::try_from(parsed["from"].as_u64().expect("from"))
+                .expect("test page from fits usize");
+            let to = usize::try_from(parsed["to"].as_u64().expect("to"))
+                .expect("test page to fits usize");
+            Ok(serde_json::to_vec(&json!({"events": all[from..to]})).expect("page"))
+        };
+        let log = read_live_log("s1", &mut require)
+            .expect("paged read")
+            .expect("live");
+        assert_eq!(log.events.len(), 200);
+    }
+
+    #[test]
+    fn cold_read_pages_and_returns_none_for_absent_log() {
+        let all: Vec<Value> = (0..3).map(event).collect();
+        let mut queue: VecDeque<Value> = VecDeque::new();
+        queue.push_back(
+            json!({"log": {"header": {"id": "s1"}, "inheritedEventCount": 1, "total": 3, "events": []}}),
+        );
+        queue.push_back(json!({"log": {"events": all}}));
+        let mut require = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_PERSISTED_COLD_READ);
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            if queue.len() == 1 {
+                assert_eq!(parsed["from"], json!(0));
+                assert_eq!(parsed["to"], json!(3));
+            }
+            Ok(
+                serde_json::to_vec(&queue.pop_front().expect("scripted reply"))
+                    .expect("reply json"),
+            )
+        };
+        let log = read_cold_log("s1", &mut require)
+            .expect("cold read")
+            .expect("stored");
+        assert_eq!(log.events.len(), 3);
+        assert_eq!(log.inherited_event_count, 1);
+
+        let mut absent =
+            |_method: u32, _payload: &[u8]| Ok(serde_json::to_vec(&json!({})).expect("absence"));
+        assert_eq!(read_cold_log("gone", &mut absent).expect("absence"), None);
+    }
+}

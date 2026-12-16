@@ -31,7 +31,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-subagent\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"subagents\"],\"inject\":[",
-    "\"session-persistence\",\"session-query\",\"agent\",\"working-directory\",",
+    "\"session-persistence\",\"agent\",\"working-directory\",",
     "\"system-prompt\",\"tools\",\"session-projections\",\"llm\"],\"listen\":{",
     "\"agent/status\":1,\"agent/error\":2,\"tools/result\":3,",
     "\"subagents/external-settled\":4}}"
@@ -1749,8 +1749,24 @@ mod tests {
 /// rows (dsh `view: subagentCatalogEntries`).
 #[cfg(test)]
 mod view_tests {
-    use super::{fold_agent_preset_projection, view_catalog, view_identity, view_timing};
-    use serde_json::json;
+    use super::{
+        DESCRIPTOR, fold_agent_preset_projection, view_catalog, view_identity, view_timing,
+    };
+    use serde_json::{Value, json};
+
+    #[test]
+    fn descriptor_does_not_depend_on_tools_builtin_session_query() {
+        let parsed: Value = serde_json::from_slice(DESCRIPTOR).expect("descriptor json");
+        let inject = parsed["inject"].as_array().expect("inject list");
+        assert!(
+            inject.iter().all(|name| name != "session-query"),
+            "subagent observes persistence directly to keep the projection cycle open: {inject:?}"
+        );
+        assert!(
+            inject.iter().any(|name| name == "session-persistence"),
+            "the direct observation face stays declared"
+        );
+    }
 
     #[test]
     fn the_catalog_view_materializes_the_chunked_rows() {

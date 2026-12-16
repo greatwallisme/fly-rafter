@@ -2020,6 +2020,19 @@ impl Manager {
         let _ = self
             .seams
             .working_directory_set(&create.session_id, &create.cwd);
+        // The creation-window rows (header + preset + descriptor + policy)
+        // must be on disk before `subagent/start` reaches consumers: a
+        // root-realm TUI preview reads the child through the cold face, and
+        // the persistence write buffer would otherwise hide the new session
+        // for up to one batch window (`SESSION_QUERY_SESSION_NOT_FOUND`).
+        self.seams
+            .session_flush(&create.session_id)
+            .map_err(|detail| {
+                SubagentError::new(
+                    "NOT_RESUMABLE",
+                    format!("child materialization flush failed: {detail}"),
+                )
+            })?;
         Ok(())
     }
 

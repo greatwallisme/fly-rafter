@@ -12,7 +12,7 @@ satisfies: [REQ-FR-COMPACTION]
 
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - 压缩契约与默认后端 MUST 对齐 dsh compaction / compaction-basic；summarizer 提示词常量 COMPACTION_INSTRUCTION MUST 逐字引用 dsh summarizer.ts:32-147（9 个固定 ## 节名与合并非复制既有 <compacted-summary> 规则在内）。
-- 触发数学 MUST：thresholdTokens = floor(min(contextWindow × 0.8, messageBudget − 65536))；messageBudget = contextWindow − reservedCompletionTokens；reserved = routed requestHeader maxTokens ?? adapter defaultMaxTokens ?? 0；缺上下文窗 → 警告一次后跳过；自动触发挂 agent/pre-step，仅 measured totalTokens ≥ thresholdTokens 时触发且剪枝后复查；pre-step 压缩失败警告 `step compaction failed: <msg>; continuing the turn` 后继续 turn。
+- 触发数学 MUST：thresholdTokens = floor(min(contextWindow × 0.8, messageBudget − 65536))；messageBudget = contextWindow − reservedCompletionTokens；reserved = routed requestHeader maxTokens ?? adapter defaultMaxTokens ?? 0；缺上下文窗 → 警告一次后跳过；自动触发挂 agent/pre-step，仅 measured totalTokens ≥ thresholdTokens 时触发且剪枝后复查；pre-step 压缩失败警告 `step compaction failed: <msg>; continuing the turn` 后继续 turn；会话已 dispose 的迟到 pre-step（读 header/view 返回 `is not live in this store`）静默跳过，不产生失败压缩警告（`/clear` 生命周期竞态）。
 - 摘要请求 MUST：消息组成为（表面节点 0 为 system/message 时的 system head）+ 影子区消息按表面序 + 会话工具（自 request header）+ 恰一条 user 消息全文为 COMPACTION_INSTRUCTION；摘要目标 = 配置 summarizationProvider/Model 对 > 最新 routed request header > agent options，全无报错 "no provider/model available for summarization: ..."；provider/model 必须成对设置；调用 maxTokens = config.maxTokens（默认 headroomTokens 65536）。
 - 摘要 fail-closed MUST：finish error/aborted → LlmError；max-tokens → 错误码 'MAX_TOKENS' 文案 "summarization truncated at the token cap (incomplete checkpoint)"；image 输出拒绝 UNSUPPORTED_CONTENT；空文本 → "summarization produced no text summary content"。
 - 替换消息 MUST 为 CHECKPOINT_PREAMBLE（"This is an automatically generated checkpoint condensing an earlier span..."）+ `<compacted-summary>` 包裹摘要 + 收尾标记；收缩门：框架后估算 MUST 小于影子区 tokens 否则 "summary is not smaller than the shadowed content (N estimated framed tokens >= M)"；摘要错误经 waterfall 'compaction/summary-error'（recover 默认 false）裁决，重试时重备输入。
@@ -20,7 +20,7 @@ satisfies: [REQ-FR-COMPACTION]
 - 溢出恢复 MUST：agent/request-error 码 CONTEXT_WINDOW_EXCEEDED → 剪枝 + retainTokens 0 强制压缩，成功 {kind:'retry'}；计数器在 idle 与每 assistant/message 重置；耗尽透传原错误；表面已收缩后压缩失败仍重试；自动压缩仍超限报 "compaction still above threshold after N compaction attempts (X estimated tokens >= threshold Y)"。
 - 压缩 MUST 以持久括弧落地：compaction/start … compaction/summary + replace-surface user/message … compaction/end；失败 close 留可检测未配对 start；摘要结算后 MUST 全表面稳定性复查。
 - 工具结果剪枝 MUST：仅触 tool/result 表面事件；度量=文本块 Unicode 码点（非文本块计 0）；total > 8192 才剪；移除段 = [4096, total−1024) 码点区间；标记仅在首个相交块插入一次，文本逐字 `\n\n[... tool result middle pruned ...]\n\n`；非文本块保序；替换结果须更小且 ≤ threshold；每次替换 append compaction/prune 影子事件 + surfaceOp replace 的 tool/result（sourceEventSeqs=[seq]）；配置校验 head+marker+tail ≤ threshold。
-- spill MUST：max-inline-tokens 12500（省略=禁用）；挂 tools/post-execute 的 accepted 结果（跳过 exec.name==='read' 与纯文本 PTC 子调用）并限界 PTC dispatch 日志；定价=文本估算 + 每图模型 adapter 图像定价；超限全文落盘（图片渲染为 `[Image: <readonlyPath>; <mediaType>; <w>x<h>. Use read_image to view it.]`）；模型面替换 = 保留头 + `\n\n[...]\n\n` + 保留尾 + footer `(Omitted N bytes.[ Omitted M images.] Full formatted result stored at: <locator>. <retrievalHint>)`；预算预留最坏 notice 后头尾对半、图片不可分、surrogate 安全切片；任一步失败警告 `spill-policy: ...; keeping the inline content` 保留内联；存储布局 `<root>/session-<sha256(sessionId) 前 12hex>/<12hex 随机>-<encodedName>`、文件 0600 目录 0700、缺省 root=OS temp 下 mkdtemp `dsh-spill-XXXXXX`；启动清扫删 mtime 超清理期（默认 30 天、0 禁用）并剪空目录。
+- spill MUST：max-inline-tokens 12500（省略=禁用）；挂 tools/post-execute 的 accepted 结果（跳过 exec.name==='read' 与纯文本 PTC 子调用）并限界 PTC dispatch 日志；定价=文本估算 + 每图模型 adapter 图像定价；超限全文落盘（图片渲染为 `[Image: <readonlyPath>; <mediaType>; <w>x<h>. Use read_image to view it.]`）；模型面替换 = 保留头 + `\n\n[...]\n\n` + 保留尾 + footer `(Omitted N bytes.[ Omitted M images.] Full formatted result stored at: <locator>. <retrievalHint>)`；预算预留最坏 notice 后头尾对半、图片不可分、surrogate 安全切片；任一步失败警告 `spill-policy: ...; keeping the inline content` 保留内联；存储布局 `<root>/session-<sha256(sessionId) 前 12hex>/<12hex 随机>-<encodedName>`、文件 0600 目录 0700、缺省 root=OS temp 下 mkdtemp `dsh-spill-XXXXXX`；启动清扫删 mtime 超清理期（默认 30 天、0 禁用）并剪空目录；激活 setup MUST 经 D31 grant `builtin-tools -> spill-store` 与 `tools -> compaction` 并向 `tools` 注册 `post-execute`/`dispatch-log` 两个端点；endpoint enter 帧镜像对齐 fr-tools 真实 wire（post-execute `call.parent` 数字 token；dispatch-log 帧 `{dispatch:{exec,subCallId,name,isError,content}}`），两臂按 `(arm, token)` 配对。
 - /compact MUST：仅空闲 agent（busy → "manual compaction requires an idle agent with no waking queued work"）；选区 retainTokens 0；成功 → `Compacted N history items (~M tokens).`；无可压缩 → 'No compactable history yet.'；取消 → "Compaction cancelled."；错误码 busy/cancelled/changed/summary/commit/persistence 各有固定文案；落地前 ctx.sessions.flush 确保持久。
 - 图片卸载恢复 MUST（dsh compaction-image-offload 1:1）：agent/request-error 码 IMAGE_OFFLOAD_REQUIRED 且 failure.offloadImages 已定义且未中止 → 按 failed 请求输入序扫 user/message|tool/result 表面事件，深度优先图序（含已卸载与嵌套）选最旧未卸载 occurrence，append 持久 `image/offload` 决策事件 `{targets:[{seq,imageIndexes}]}`（索引严格递增、每 seq 至多一 target），返回 {kind:'retry'}（持久表面修复：不耗重试预算、不记 retry 事件）；无可卸载或中止 → next()。compaction/summary-error waterfall：LlmError 同码同位 → 对 sourceEventSeqs 同法卸载 → recover=true；非该码/未定义/不可卸载 → next()（默认 false）。image/offload 投影 MUST fail-closed：data 单键 targets 非空数组、target 恰 {seq,imageIndexes}、索引严格递增非负安全整数、seq 为当前表面节点、源为 user/message|tool/result、无重复 seq、选中 occurrence 未卸载且存在——违者报错；合法 targets 将选中图置 offloaded:true，消息身份与节点不变；后续请求对已卸载 occurrence 发送占位文本（PRD 19.2 条 14 的 message projection 机制随本消费方补加）。
 
@@ -211,6 +211,18 @@ Scenario: 手动压缩的维护窗口关闭义务是结构属性
   假设 手动压缩已开启维护窗口（BEGIN 成功返回 token）
   当 事务正常结束或守卫被丢弃（未来的提前返回或 unwind 路径）时
   那么 显式 close 与 Drop 两条腿都会向循环面发 END 结束该窗口，随后同会话的 BEGIN 重新被接纳；关闭义务不依赖调用点的线性顺序（dsh runMaintenance 的 finally 语义）
+
+Scenario: spill D31 授权与 tools 端点注册
+  Test: spill_endpoints_register_into_the_tools_face
+  假设 fr-compaction 以配置的 max-inline-tokens 激活且 tools/builtin-tools 已提交
+  当 setup 完成 spill 接线时
+  那么 发出 builtin-tools -> spill-store 与 tools -> compaction 两条 D31 grant，并向 tools 注册 post-execute 与 dispatch-log 两个端点（禁用 cap 时仍授权 spill-store 但注册 no-op）
+
+Scenario: 已销毁会话的迟到 pre-step 静默跳过
+  Test: pre_step_skips_a_disposed_session_quietly
+  假设 旧会话已从 session-persistence dispose
+  当 agent/pre-step 仍以该 sessionId 触发 compaction 监听器时
+  那么 监听器照常 defer 且不调用 summarizer、不记失败压缩警告（is not live in this store 视为正常跳过）
 
 ## Questions
 

@@ -2253,26 +2253,53 @@ fn rename_session(link: &HostLink, model: &mut Model, title: &str) -> Result<Str
     Ok(accepted)
 }
 
+/// One session observation read for TUI display paths.
+struct ObservedSession {
+    header: Option<Value>,
+    events: Vec<Value>,
+}
+
+/// Reads one session through the persistence face (live then cold).
+///
+/// The TUI deliberately bypasses the `session-query` service here: that
+/// service lives in `fr-tools-builtin`, whose instance lock can be held
+/// while a built-in tool waits for the TUI approval/question answerer. A
+/// synchronous query from this UI thread would then park the answerer
+/// itself until the interaction budget expires. Persistence is a pure-log
+/// face with no outbound callback, so this path can never close that loop.
+fn observe_session_via_persistence(link: &HostLink, id: &str) -> Result<ObservedSession, String> {
+    let mut require = |method: u32, payload: &[u8]| {
+        link.require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            method,
+            payload,
+        )
+    };
+    let log = match fr_wire::session_read::read_live_log(id, &mut require)? {
+        Some(log) => log,
+        None => fr_wire::session_read::read_cold_log(id, &mut require)?.ok_or_else(|| {
+            format!("SESSION_QUERY_SESSION_NOT_FOUND: session \"{id}\" not found")
+        })?,
+    };
+    Ok(ObservedSession {
+        header: log.header,
+        events: log.events,
+    })
+}
+
 /// The `/fork` picker: fork at the end (the old bare behavior) or at one
 /// of this session's user prompts.
 ///
 /// Rows are newest-first and carry the durable event seq; the `end` row
 /// is selected first so the common action stays one Enter away.
 fn fork_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
-    let reply = link.require(
-        fr_wire::services::session_query::SERVICE_NAME,
-        fr_wire::services::session_query::METHOD_OBSERVE,
-        &json!({ "id": model.session_id }).to_string().into_bytes(),
-    )?;
-    let value: Value = serde_json::from_slice(&reply)
-        .map_err(|error| format!("fork points decode failed: {error}"))?;
-    let events: Vec<fr_wire::event::SessionEvent> = value
-        .get("events")
-        .cloned()
+    let observed = observe_session_via_persistence(link, &model.session_id)?;
+    let events: Vec<fr_wire::event::SessionEvent> = observed
+        .events
+        .into_iter()
         .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("fork points events decode failed: {error}"))?
-        .unwrap_or_default();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("fork points events decode failed: {error}"))?;
     let mut rows = vec![PickerRow::new(
         "end",
         "Fork at the end",
@@ -3681,20 +3708,13 @@ fn message_preview_lines(events: &[fr_wire::event::SessionEvent]) -> Vec<String>
 }
 
 fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Result<(), String> {
-    let reply = link.require(
-        fr_wire::services::session_query::SERVICE_NAME,
-        fr_wire::services::session_query::METHOD_OBSERVE,
-        &json!({ "id": target }).to_string().into_bytes(),
-    )?;
-    let value: Value = serde_json::from_slice(&reply)
-        .map_err(|error| format!("preview decode failed: {error}"))?;
-    let events: Vec<fr_wire::event::SessionEvent> = value
-        .get("events")
-        .cloned()
+    let observed = observe_session_via_persistence(link, target)?;
+    let events: Vec<fr_wire::event::SessionEvent> = observed
+        .events
+        .into_iter()
         .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("preview events decode failed: {error}"))?
-        .unwrap_or_default();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("preview events decode failed: {error}"))?;
     let lines = message_preview_lines(&events);
     let title = model
         .subagents
@@ -3717,20 +3737,13 @@ fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Re
 /// The picker stays open underneath; Esc closes the preview and returns
 /// to the same filtered row list.
 fn open_session_preview(link: &HostLink, model: &mut Model, target: &str) -> Result<(), String> {
-    let reply = link.require(
-        fr_wire::services::session_query::SERVICE_NAME,
-        fr_wire::services::session_query::METHOD_OBSERVE,
-        &json!({ "id": target }).to_string().into_bytes(),
-    )?;
-    let value: Value = serde_json::from_slice(&reply)
-        .map_err(|error| format!("preview decode failed: {error}"))?;
-    let events: Vec<fr_wire::event::SessionEvent> = value
-        .get("events")
-        .cloned()
+    let observed = observe_session_via_persistence(link, target)?;
+    let events: Vec<fr_wire::event::SessionEvent> = observed
+        .events
+        .into_iter()
         .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("preview events decode failed: {error}"))?
-        .unwrap_or_default();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("preview events decode failed: {error}"))?;
     let lines = message_preview_lines(&events);
     let title = crate::backfill::fetch_title(link, target)
         .ok()
@@ -4295,21 +4308,14 @@ fn adopt_session(
             "session \"{session_id}\" is live in this process, so the TUI runner cannot own an exclusive run interval"
         ));
     }
-    let observe = json!({ "id": session_id });
-    let observe_bytes = serde_json::to_vec(&observe).map_err(|error| error.to_string())?;
-    let reply = link.require(
-        fr_wire::services::session_query::SERVICE_NAME,
-        fr_wire::services::session_query::METHOD_OBSERVE,
-        &observe_bytes,
-    )?;
-    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
-    let Some(header) = value.get("header").filter(|header| !header.is_null()) else {
+    let observed = observe_session_via_persistence(link, session_id)?;
+    let Some(header) = observed.header.filter(|header| !header.is_null()) else {
         return Err(format!(
             "session \"{session_id}\" does not exist; omit --session-id to start a new Session"
         ));
     };
     let header: fr_wire::event::SessionHeader =
-        serde_json::from_value(header.clone()).map_err(|error| error.to_string())?;
+        serde_json::from_value(header).map_err(|error| error.to_string())?;
     // A preset-carrying session is adoptable: the registry row ships in
     // every entry bundle and the driver mount re-applies the recorded
     // preset's restriction/presentation/caps faces on attach (Phase 9f;
@@ -6987,23 +6993,15 @@ fn session_references(text: &str) -> Vec<String> {
 /// the last message texts, never the whole log).
 fn session_reference_text(link: &HostLink, id: &str) -> Option<String> {
     use fr_wire::event::SessionEvent;
-    let reply = link
-        .require(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
-            &json!({ "id": id }).to_string().into_bytes(),
-        )
-        .ok()?;
-    let value: Value = serde_json::from_slice(&reply).ok()?;
-    let header = value.get("header").filter(|header| !header.is_null())?;
+    let observed = observe_session_via_persistence(link, id).ok()?;
+    let header = observed.header.filter(|header| !header.is_null())?;
     let cwd = header
         .get("cwd")
         .and_then(Value::as_str)
         .unwrap_or("(unknown)");
-    let events = value.get("events").and_then(Value::as_array)?;
     let mut lines: Vec<String> = Vec::new();
-    for event in events {
-        let Ok(event) = serde_json::from_value::<SessionEvent>(event.clone()) else {
+    for event in observed.events {
+        let Ok(event) = serde_json::from_value::<SessionEvent>(event) else {
             continue;
         };
         let (role, message) = match &event.data {
@@ -8123,8 +8121,8 @@ mod tests {
             value
         };
         let observe = (
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
         );
         link.script(
             observe.0,
@@ -8196,8 +8194,8 @@ mod tests {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
         link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             json!({"header": {
                 "version": 4,
                 "id": "s1",
@@ -8468,8 +8466,8 @@ mod tests {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
         link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             json!({"header": {
                 "version": 4,
                 "id": "s1",
@@ -8552,6 +8550,55 @@ mod tests {
         });
         events.push(json!({"type": "tool/result", "seq": 4, "time": 0, "data": result}));
         events
+    }
+
+    #[test]
+    fn backfill_pages_a_long_live_log() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let event = json!({
+            "type": "user/message",
+            "seq": 0,
+            "time": 0,
+            "data": {
+                "id": "m1",
+                "role": "user",
+                "content": [{"type": "text", "text": "paged"}],
+                "source": {"kind": "user"},
+            },
+            "surfaceOp": "append",
+        });
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({
+                "header": {"id": "s1"},
+                "inheritedEventCount": 0,
+                "total": 1,
+                "events": [],
+            }),
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": [event], "total": 1}),
+        );
+        let events = crate::backfill::read_session_log(&host, "s1").expect("paged log read");
+        assert_eq!(events.len(), 1);
+        let reads: Vec<Value> = link
+            .calls()
+            .into_iter()
+            .filter_map(|(service, method, payload)| {
+                (service == fr_wire::services::session_persistence::SERVICE_NAME
+                    && method == fr_wire::services::session_persistence::METHOD_SESSION_READ)
+                    .then_some(payload)
+            })
+            .collect();
+        assert_eq!(reads.len(), 2, "probe plus one event page");
+        assert_eq!(reads[0]["includeEvents"], json!(false));
+        assert_eq!(reads[0]["includeSurface"], json!(false));
+        assert_eq!(reads[1]["from"], json!(0));
+        assert_eq!(reads[1]["to"], json!(1));
     }
 
     #[test]
@@ -10239,23 +10286,24 @@ mod tests {
             fr_wire::services::session_persistence::METHOD_SESSION_READ,
             "dylib call(method=9) failed: {\"error\":\"session \\\"s2\\\" is not live in this store\"}",
         );
+        let cold_reply = json!({"log": {"header": {
+            "version": 4, "id": "s2", "createdAt": 1,
+            "cwd": "/work", "isSeeded": false, "agentPreset": "minimal",
+        }, "inheritedEventCount": 0, "events": []}});
         link.script(
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
-            json!({"log": {"header": {"id": "s2"}, "inheritedEventCount": 0, "events": []}}),
+            cold_reply.clone(),
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            cold_reply,
         );
         link.script(
             fr_wire::services::session_title::SERVICE_NAME,
             fr_wire::services::session_title::METHOD_GET,
             json!({"snapshot": {"title": "Target title"}}),
-        );
-        link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
-            json!({"header": {
-                "version": 4, "id": "s2", "createdAt": 1,
-                "cwd": "/work", "isSeeded": false, "agentPreset": "minimal",
-            }}),
         );
         let mut model = Model::new("s1", "/work");
         model.show_reasoning = false;
@@ -10568,8 +10616,8 @@ mod tests {
             source_event_seqs: None,
         };
         link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             json!({
                 "header": {"version": 4, "id": "s2", "createdAt": 1, "cwd": "/work", "isSeeded": false},
                 "events": [serde_json::to_value(referenced).expect("event json")],
@@ -10749,8 +10797,8 @@ mod tests {
             source_event_seqs: None,
         };
         link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             json!({
                 "header": {"version": 4, "id": "child-1", "createdAt": 1, "cwd": "/work", "isSeeded": false},
                 "events": [serde_json::to_value(message(1, "child says hi")).expect("event")],
@@ -10816,8 +10864,8 @@ mod tests {
             source_event_seqs: None,
         };
         link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             json!({
                 "header": {"version": 4, "id": "s-2", "createdAt": 1, "cwd": "/work", "isSeeded": false},
                 "events": [serde_json::to_value(user(1, "hello there")).expect("event")],
@@ -10834,6 +10882,12 @@ mod tests {
         assert_eq!(preview.heading, "Session");
         assert_eq!(preview.title, "Candidate title");
         assert!(preview.lines.iter().any(|line| line == "user: hello there"));
+        assert!(
+            link.calls().iter().all(|(service, _, _)| {
+                service != fr_wire::services::session_query::SERVICE_NAME
+            }),
+            "TUI display observation reads persistence directly, never tools-builtin session-query"
+        );
     }
 
     #[test]
@@ -10861,8 +10915,8 @@ mod tests {
             source_event_seqs: None,
         };
         link.script(
-            fr_wire::services::session_query::SERVICE_NAME,
-            fr_wire::services::session_query::METHOD_OBSERVE,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             json!({
                 "header": {"version": 4, "id": "s1", "createdAt": 1, "cwd": "/work", "isSeeded": false},
                 "events": [

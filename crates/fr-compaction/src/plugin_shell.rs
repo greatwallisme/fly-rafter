@@ -497,7 +497,7 @@ struct SpillEnterFacts {
     /// The model-issued call identity.
     call_id: String,
     /// Token of the enclosing transport execution, when nested.
-    parent: Option<String>,
+    parent: Option<serde_json::Value>,
     /// Whether the dispatch-stage result failed.
     is_error: bool,
     /// The dispatch-stage result content (the `decision.content ??
@@ -574,6 +574,33 @@ impl ShellState {
         if let Some(sweep) = self.sweep.take() {
             let _joined = sweep.join();
         }
+    }
+
+    /// Grants the `builtin-tools` face access to the `spill-store` service.
+    ///
+    /// `fr-tools-builtin` cannot declare `spill-store` in its descriptor
+    /// inject: that would close the cycle `builtin-tools -> compaction ->
+    /// agent -> skills/builtin-tools`. The D31 grant keeps the edge one-way
+    /// and authorizes the capped-search spill save path.
+    ///
+    /// # Errors
+    ///
+    /// Returns the grant transport refusal.
+    pub fn grant_spill_store(&self) -> Result<(), String> {
+        self.link.grant(
+            fr_wire::services::builtin::SERVICE_NAME,
+            fr_wire::services::spill_store::SERVICE_NAME,
+        )
+    }
+
+    /// Wires both spill capabilities into their consumer faces.
+    ///
+    /// # Errors
+    ///
+    /// Returns the grant or endpoint-registration refusal.
+    pub fn wire_spill_services(&mut self) -> Result<(), String> {
+        self.grant_spill_store()?;
+        self.register_spill_endpoints()
     }
 
     /// Registers the spill endpoints into the `tools` decision stages
@@ -993,21 +1020,39 @@ fn serve_spill_endpoint(
         .map_err(|error| format!("spill frame is invalid: {error}"))?;
     match frame.get("leg").and_then(Value::as_str) {
         Some("enter") => {
-            let enter: SpillEnterMirror = serde_json::from_value(frame)
-                .map_err(|error| format!("spill enter frame is invalid: {error}"))?;
-            let facts = SpillEnterFacts {
-                agent: enter.call.agent,
-                name: enter.call.name,
-                call_id: enter.call.call_id,
-                parent: enter.call.parent,
-                is_error: enter.result.is_error(),
-                content: enter.result.content(),
+            let (token, facts) = match arm {
+                SpillArm::PostExecute => {
+                    let enter: SpillEnterMirror = serde_json::from_value(frame)
+                        .map_err(|error| format!("spill enter frame is invalid: {error}"))?;
+                    let facts = SpillEnterFacts {
+                        agent: enter.call.agent,
+                        name: enter.call.name,
+                        call_id: enter.call.call_id,
+                        parent: enter.call.parent,
+                        is_error: enter.result.is_error(),
+                        content: enter.result.content(),
+                    };
+                    (enter.token, facts)
+                }
+                SpillArm::DispatchLog => {
+                    let enter: SpillLogEnterMirror = serde_json::from_value(frame)
+                        .map_err(|error| format!("spill enter frame is invalid: {error}"))?;
+                    let facts = SpillEnterFacts {
+                        agent: enter.dispatch.exec.agent,
+                        name: enter.dispatch.name,
+                        call_id: enter.dispatch.sub_call_id,
+                        parent: enter.dispatch.exec.parent,
+                        is_error: enter.dispatch.is_error,
+                        content: enter.dispatch.content,
+                    };
+                    (enter.token, facts)
+                }
             };
             state
                 .pending_spill
                 .lock()
                 .expect("pending spill lock")
-                .insert((arm, enter.token), facts);
+                .insert((arm, token), facts);
             serde_json::to_vec(&serde_json::json!({ "kind": "delegate" }))
                 .map_err(|error| format!("spill reply encode failed: {error}"))
         }
@@ -1238,7 +1283,7 @@ struct SpillEnterMirror {
 
 /// The execution view the spill listener reads (the dsh `exec`:
 /// owner, tool name, call identity, and the PTC parent token).
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpillCallMirror {
     #[serde(default)]
@@ -1248,7 +1293,33 @@ struct SpillCallMirror {
     #[serde(default)]
     agent: Option<String>,
     #[serde(default)]
-    parent: Option<String>,
+    parent: Option<Value>,
+}
+
+/// The consumer-side mirror of the dispatch-log enter frame (the
+/// fr-tools `LogEnter` shape; the outer execution plus the sub-dispatch
+/// facts the spill bound composes against).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpillLogEnterMirror {
+    token: u64,
+    dispatch: SpillDispatchMirror,
+}
+
+/// The sub-dispatch facts inside the dispatch-log enter frame.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpillDispatchMirror {
+    #[serde(default)]
+    exec: SpillCallMirror,
+    #[serde(default)]
+    sub_call_id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    is_error: bool,
+    #[serde(default)]
+    content: Vec<fr_wire::ContentBlock>,
 }
 
 /// The result view the spill listener reads (the dsh `result`:
@@ -1424,7 +1495,14 @@ fn run_pressure_compaction(
     // pre-step would turn a normal turn into an O(session length) scan. Only
     // when the threshold is actually crossed do we materialize the full view
     // for the compaction transaction itself.
-    let header = read_request_header(state.link, session_id).map_err(EngineError::Plain)?;
+    let header = match read_request_header(state.link, session_id) {
+        Ok(header) => header,
+        // `/clear` and session switching dispose the old session while a
+        // turn's pre-step may still be winding down. A late probe must skip
+        // quietly instead of reporting a failed compaction on a dead id.
+        Err(error) if error.contains("is not live in this store") => return Ok(None),
+        Err(error) => return Err(Box::new(EngineError::Plain(error))),
+    };
     let probe = HeaderOnlyView { header };
     let capacity = CapacityHook { link: state.link };
     let mut capacity_run = |provider: &str, model: &str| capacity.run(provider, model);
@@ -1436,7 +1514,11 @@ fn run_pressure_compaction(
     )? {
         return Ok(None);
     }
-    let mut view = state.open_session(session_id).map_err(EngineError::Plain)?;
+    let mut view = match state.open_session(session_id) {
+        Ok(view) => view,
+        Err(error) if error.contains("is not live in this store") => return Ok(None),
+        Err(error) => return Err(Box::new(EngineError::Plain(error))),
+    };
     let summarize = SummarizeHook::capture(state.link, &state.config, &view, session_id, None);
     let recover = RecoverHook {
         session_id: session_id.to_owned(),
@@ -2341,7 +2423,18 @@ unsafe extern "C" fn setup(
         eprintln!("fr-compaction: activation refused: event-type declaration failed: {error}");
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(ShellState::assembled(link, resolved))).cast::<std::os::raw::c_void>()
+    let mut state = ShellState::assembled(link, resolved);
+    if let Err(error) = state.grant_spill_store() {
+        eprintln!("fr-compaction: activation refused: spill-store grant failed: {error}");
+        state.join_threads();
+        return std::ptr::null_mut();
+    }
+    if let Err(error) = state.register_spill_endpoints() {
+        eprintln!(
+            "fr-compaction: spill endpoint registration failed: {error}; continuing without tools spill listeners"
+        );
+    }
+    Box::into_raw(Box::new(state)).cast::<std::os::raw::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -3221,6 +3314,41 @@ mod tests {
         assert!(types.contains(&"compaction/start".to_owned()));
         assert!(types.contains(&"compaction/summary".to_owned()));
         assert!(types.contains(&"compaction/end".to_owned()));
+        state.join_relay();
+    }
+
+    /// A disposed session (the `/clear` race) is skipped quietly by the
+    /// pressure listener instead of opening a dead session and logging a
+    /// failed compaction.
+    #[test]
+    fn pre_step_skips_a_disposed_session_quietly() {
+        let (_sessions_root, mut state, host) = harness(
+            "pressure-disposed",
+            vec![checkpoint_batch("checkpoint body")],
+            true,
+        );
+        {
+            let mut sessions = host.sessions.lock().expect("host session lock");
+            session_dispatch(
+                fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE,
+                br#"{"id":"s1"}"#,
+                &mut sessions,
+            )
+            .expect("dispose");
+        }
+        let pre_step_payload = br#"{"sessionId":"s1","messages":[],"turn":1,"step":1}"#.to_vec();
+        let (status, reply) = drive(&mut state, EV_PRE_STEP, &pre_step_payload);
+        assert_eq!(status, STATUS_OK, "the late pre-step defers normally");
+        assert_eq!(reply, pre_step_payload, "the chain value stays untouched");
+        assert!(
+            host.begin_log.lock().expect("begin log").is_empty(),
+            "no summarizer call runs for a disposed session"
+        );
+        assert_eq!(
+            state.warned_pressure_target_count(),
+            0,
+            "the disposed-session skip is not a pressure failure"
+        );
         state.join_relay();
     }
 
@@ -4125,7 +4253,7 @@ mod tests {
         let reply = spill_post_execute_round(
             &mut state,
             22,
-            &serde_json::json!({ "callId": "c-ptc", "name": "huge_read", "agent": "s1", "parent": "t1" }),
+            &serde_json::json!({ "callId": "c-ptc", "name": "huge_read", "agent": "s1", "parent": 1 }),
         );
         assert_eq!(
             reply["decision"]["content"],
@@ -4279,8 +4407,13 @@ mod tests {
             "stage": "dispatch-log",
             "leg": "enter",
             "token": 7,
-            "call": { "callId": "parent-1:ptc:1", "name": "huge_read", "agent": "s1" },
-            "result": oversized_result(),
+            "dispatch": {
+                "exec": { "callId": "parent-1", "name": "run_code", "agent": "s1" },
+                "subCallId": "parent-1:ptc:1",
+                "name": "huge_read",
+                "isError": false,
+                "content": oversized_result()["content"],
+            },
         });
         let reply = spill_frame(
             &mut state,
@@ -4317,8 +4450,13 @@ mod tests {
             "stage": "dispatch-log",
             "leg": "enter",
             "token": 8,
-            "call": { "callId": "parent-1:ptc:2", "name": "mixed", "agent": "s1" },
-            "result": { "kind": "success", "content": [{ "type": "reasoning", "text": "why" }] },
+            "dispatch": {
+                "exec": { "callId": "parent-1", "name": "run_code", "agent": "s1" },
+                "subCallId": "parent-1:ptc:2",
+                "name": "mixed",
+                "isError": false,
+                "content": [{ "type": "reasoning", "text": "why" }],
+            },
         });
         let reply = spill_frame(
             &mut state,
@@ -4364,8 +4502,13 @@ mod tests {
             "stage": "dispatch-log",
             "leg": "enter",
             "token": 1,
-            "call": { "callId": "log-call", "name": "huge_read", "agent": "log-session", "parent": "t1" },
-            "result": oversized_result(),
+            "dispatch": {
+                "exec": { "callId": "log-call", "name": "run_code", "agent": "log-session", "parent": 1 },
+                "subCallId": "log-sub-call",
+                "name": "huge_read",
+                "isError": false,
+                "content": oversized_result()["content"],
+            },
         });
         let reply = spill_frame(
             &mut state,
@@ -4475,14 +4618,21 @@ mod tests {
         }
     }
 
-    /// The endpoint registration: the grant plus the two tools calls in
+    /// The endpoint registration: the grants plus the two tools calls in
     /// the dsh order, gated on the configured cap.
     #[test]
     fn spill_endpoints_register_into_the_tools_face() {
         let (_root, _sessions_root, mut state, host) = spill_harness("spill-register");
-        state.register_spill_endpoints().expect("registers");
+        state.wire_spill_services().expect("registers");
         let grants = host.grants.lock().expect("grants").clone();
-        assert_eq!(grants, vec![("tools".to_owned(), "compaction".to_owned())]);
+        assert_eq!(
+            grants,
+            vec![
+                ("builtin-tools".to_owned(), "spill-store".to_owned()),
+                ("tools".to_owned(), "compaction".to_owned()),
+            ],
+            "the search spill face and the tools callback face are both authorized"
+        );
         let calls = host.tools_calls.lock().expect("tools").clone();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["stage"], "post-execute");
@@ -4502,9 +4652,13 @@ mod tests {
         let inert_gate = serde_json::json!({ "auto": false, "cleanup-period-days": 0 });
         let (_sessions_root, mut inert, inert_host) =
             harness_with_config("spill-inert", Vec::new(), &inert_gate);
-        inert.register_spill_endpoints().expect("no-op");
+        inert.wire_spill_services().expect("no-op");
         assert!(inert_host.tools_calls.lock().expect("tools").is_empty());
-        assert!(inert_host.grants.lock().expect("grants").is_empty());
+        assert_eq!(
+            inert_host.grants.lock().expect("grants").as_slice(),
+            [("builtin-tools".to_owned(), "spill-store".to_owned())],
+            "the spill-store grant is independent of the inline cap"
+        );
     }
 
     /// The shipped descriptor pins the two provided services, the five

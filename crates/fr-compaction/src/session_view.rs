@@ -115,10 +115,14 @@ impl RemoteSessionView {
                 &payload,
             ) {
                 Ok(read) => read,
-                Err(error) if page > 1 && error.contains("reply still exceeds") => {
-                    // The slice crossed the reply ceiling: halve it and
-                    // retry the same range boundary.
-                    page = (page / 2).max(1);
+                Err(error)
+                    if page > 1
+                        && (error.contains("ABI reply ceiling")
+                            || error.contains("reply still exceeds")) =>
+                {
+                    // The slice crossed the reply ceiling: halve the actual
+                    // span and retry the same range boundary.
+                    page = ((to - from) / 2).max(1);
                     continue;
                 }
                 Err(error) => return Err(error),

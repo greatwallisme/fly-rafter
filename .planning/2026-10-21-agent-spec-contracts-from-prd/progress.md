@@ -3908,3 +3908,14 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - 收口建议：单一切片，顺序为 P1-4 的 (a) → `METHOD_READ_FILE` → descendant DFS 导出 → 图片/文件按 `attachmentId` 去重；输出形态建议**目录**（`<tmp>/fr-session-<id>/`）而非 ZIP，布局与 dsh ZIP 内路径一一对应；真做 ZIP 需引入压缩依赖，需重新评估。
 
 **未改动生产代码**（本轮仅文档）。`doc/review/entries.md` 的结论行已更新为「P0 0，P1 四条，P2 七条，P3 四条」。
+
+
+## 2026-12-16 — 日志缺陷修复与七步合约流补齐
+
+- 用户要求修复 ~/.fly-rafter/logs 暴露的问题；首轮只改了代码/测试，未先走七步合约流，用户指出违规后补齐相关 spec 与门禁回执。
+- 更新的合约（specs/generated）：TUI（分页回填、展示面直连 persistence 观察）、session-v4（`PERSISTED_COLD_READ` additive 分页与旧形兼容）、session-projections（live/cold 分页与尾折）、compaction（spill D31 授权/端点注册、真实 wire 帧、disposed 迟到 pre-step 静默跳过）、subagent（创建窗口 flush 先于 subagent/start、observe 直连 persistence 且不 inject session-query）、agent-loop（create 后立即 flush）、builtin-tools（session-query 分页读）。
+- 阶段 2 lint：7 份更新合约 `agent-spec lint --min-score 0.7` 全部 EXIT=0。
+- 阶段 4 lifecycle：TUI 277/277、projections 10/10、compaction 31/31、subagent 38/38、agent-loop 57/57、builtin-tools 435/435 全绿；session-v4 166/167（0 failed，1 skipped=既定 `pending_req_session_provider` 队列；顺手修正 `view_serves_only_version_matching_view_bearing_rows_at_the_lowest_watermark` 过期选择子）。
+- 阶段 5 guard（全量 `specs/generated`，worktree scope）：55 checks failed，均为各合约对 worktree 变更范围的 1 项 boundary 失败（跨 7 份 contract 的共享修复落在单合约 Allowed Changes 之外，结构性判例；非本切片单合约验证失败）。
+- 阶段 6 explain / 阶段 7 stamp --dry-run：7 份更新合约全部 EXIT=0；除 session-v4 因既定 skip 显示 `Spec-Passing: false` 外其余 `Spec-Passing: true`。
+- 代码门：`scripts/check.sh` build/fmt/clippy 全绿；workspace 测试仅余沙箱环境 `openpty/fork: Permission denied` 的既有 PTY/tmux 用例（与本切片无关）。

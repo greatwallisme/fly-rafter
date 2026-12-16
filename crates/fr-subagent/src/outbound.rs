@@ -10,7 +10,7 @@
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 use fr_wire::services::working_directory;
 use fr_wire::services::{
-    agent, approval, session_persistence, session_projections, session_query, system_prompt, tools,
+    agent, approval, session_persistence, session_projections, system_prompt, tools,
 };
 use serde_json::{Value, json};
 
@@ -205,39 +205,29 @@ impl WireSeams {
             })?;
         serde_json::from_slice(&reply).map_err(|error| format!("reply decode failed: {error}"))
     }
-
-    /// The observation cut decoded from a read or observe reply.
-    fn observation_of(parsed: &Value) -> Observation {
-        Observation {
-            source: parsed
-                .get("source")
-                .and_then(Value::as_str)
-                .unwrap_or("live")
-                .to_owned(),
-            header: parsed.get("header").cloned().unwrap_or(Value::Null),
-            inherited_event_count: parsed
-                .get("inheritedEventCount")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            events: parsed
-                .get("events")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-        }
-    }
 }
 
 impl Seams for WireSeams {
     fn session_read(&self, id: &str) -> Result<Observation, String> {
-        let parsed = self.require_json(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_READ,
-            &json!({ "id": id, "includeSurface": false }),
-        )?;
-        let mut observation = Self::observation_of(&parsed);
-        "live".clone_into(&mut observation.source);
-        Ok(observation)
+        let mut require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| {
+                    format!(
+                        "require {}.{method} failed: {}",
+                        session_persistence::SERVICE_NAME,
+                        Outbound::message_of(&detail)
+                    )
+                })
+        };
+        let log = fr_wire::session_read::read_live_log(id, &mut require)?
+            .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
+        Ok(Observation {
+            source: "live".to_owned(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            events: log.events,
+        })
     }
 
     fn request_header(&self, id: &str) -> Result<Option<Value>, String> {
@@ -387,21 +377,43 @@ impl Seams for WireSeams {
         let parsed = self.require_json(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_PERSISTED_COLD_READ,
-            &json!({ "id": id }),
+            &json!({ "id": id, "includeEvents": false }),
         )?;
-        Ok(!parsed
-            .get("absent")
-            .and_then(Value::as_bool)
-            .unwrap_or(false))
+        Ok(parsed.get("log").is_some())
     }
 
     fn observe(&self, id: &str) -> Result<Observation, String> {
-        let parsed = self.require_json(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            &json!({ "id": id }),
-        )?;
-        Ok(Self::observation_of(&parsed))
+        // Read the persistence face directly instead of calling the
+        // `session-query` service in `fr-tools-builtin`. The latter would
+        // close a lock cycle whenever the projection relay folds a subagent
+        // projection while builtin tools concurrently call that projection:
+        // tools-builtin -> session-projections -> subagent -> tools-builtin.
+        let mut require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| {
+                    format!(
+                        "require {}.{method} failed: {}",
+                        session_persistence::SERVICE_NAME,
+                        Outbound::message_of(&detail)
+                    )
+                })
+        };
+        let (source, log) =
+            if let Some(log) = fr_wire::session_read::read_live_log(id, &mut require)? {
+                ("live", log)
+            } else {
+                let Some(log) = fr_wire::session_read::read_cold_log(id, &mut require)? else {
+                    return Err(format!("session \"{id}\" not found"));
+                };
+                ("prepared", log)
+            };
+        Ok(Observation {
+            source: source.to_owned(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            events: log.events,
+        })
     }
 
     fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String> {

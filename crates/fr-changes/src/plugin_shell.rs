@@ -484,8 +484,11 @@ fn recorder_for_header_cwd(
             .map_err(|error| format!("header read decode failed: {error}"))?;
         document.get("header").cloned().unwrap_or(Value::Null)
     } else {
-        let payload = serde_json::to_vec(&json!({ "id": session_id }))
-            .map_err(|error| format!("header read encode failed: {error}"))?;
+        let payload = serde_json::to_vec(&json!({
+            "id": session_id,
+            "includeEvents": false,
+        }))
+        .map_err(|error| format!("header read encode failed: {error}"))?;
         let reply = link
             .require(
                 session_persistence::SERVICE_NAME,

@@ -11,7 +11,7 @@ satisfies: [REQ-FR-SUBAGENT]
 ## Decisions
 
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
-- 进程内 spawn MUST：child id = randomUUID 会话 id（external = provider 铸造、跨父跨 provider 唯一）；重复 id → `subagent "X" already exists` 码 DUPLICATE_CHILD；subagent 工具即时返回 `{kind:'activation', subagentId}` 渲染 `started subagent <id>`；父 durable log 收 subagent/catalog 分块清单记录（childId/label/mode）；生命周期边为事件 subagent/start（{runId,provider,id,local}）与 subagent/end（+stopReason,lastAssistantMessage?）作用于委派父；spawn 不共享任何对话上下文（inheritsParentContext:false、agentPreset 能力 true）。
+- 进程内 spawn MUST：child id = randomUUID 会话 id（external = provider 铸造、跨父跨 provider 唯一）；重复 id → `subagent "X" already exists` 码 DUPLICATE_CHILD；subagent 工具即时返回 `{kind:'activation', subagentId}` 渲染 `started subagent <id>`；父 durable log 收 subagent/catalog 分块清单记录（childId/label/mode）；生命周期边为事件 subagent/start（{runId,provider,id,local}）与 subagent/end（+stopReason,lastAssistantMessage?）作用于委派父；spawn 不共享任何对话上下文（inheritsParentContext:false、agentPreset 能力 true）；子会话创建窗口事件（header/preset/descriptor/policy）MUST 在 `subagent/start` 生命周期边发射前同步 flush 落盘（跨 realm 冷读即时可见）；子代理 observe/read MUST 直接经 `session-persistence` 分页读，不经 `session-query` 服务，descriptor inject 不声明 `session-query`（切断 tools-builtin → session-projections → subagent → tools-builtin 锁环）。
 - 结果送达 MUST：manager 清理后以 user 消息投递（父空闲 queue、运行中 steer）；文案族逐字 `Background subagent <id> finished and will do no further work unless you send it more.` / `…finished. It cannot receive follow-up messages.` / `…was stopped before it finished.` / `…ran out of room…` / `…declined the task.` / `…failed before it finished.`，后接 `Its closing message:`（无则 `It left no closing message.`）与可选 `Structured result: <json>`；source {kind:'subagent-settled',form:'notice',summary,senderSessionId}；stop reasons completed/aborted/error/max-tokens/refusal；可续 provider 的子初始 prompt 追加返回指引（父 id 与 send_message 指令）。
 - fork MUST：种子 = 父日志最后一个 turn/end 为止的均衡完成 turn 前缀（in-flight turn 排除、无完成 turn 则空），创建时一次捕获为子自有持久 transcript；子继承 preset 组合与委托策略；cwd 默认父生效目录；fork agentPreset:false、inheritsParentContext:true。
 - interrupt_agent MUST：同步输出 `interrupt requested for agent <id>` 与 {accepted:true}，不等待；取消信号下目标可继续运行至观察点；未领取 inbox、Activation 与已发布后代保留；external 目标永久停止；local 目标 cancel({kind:'user'|'parent'},{keepInbox:true})；目标不存在为 accepted no-op；UNAUTHORIZED 判四情形：非活跃祖先、self-interrupt、他父子代、非活跃后代。
@@ -267,6 +267,18 @@ Scenario: 冷恢复子会话保留委派身份
   假设 一个已结算的子会话被冷恢复，其持久 header 标记 origin: subagent 且不再驻留
   当 组装委派上下文时
   那么 仍组装固定委派陈述（按持久 origin 判定，不按 resident 成员资格）；顶层会话与不可读会话不组装
+
+Scenario: 创建窗口日志在 subagent/start 前落盘
+  Test: the_creation_start_edge_precedes_the_initial_input_enqueue
+  假设 本地子代理启动并追加 descriptor/policy 等创建窗口事件
+  当 发出 subagent/start 与初始 followup 时
+  那么 session_flush 落在 descriptor append 之后、start 边之前，且 start 仍先于初始输入入队
+
+Scenario: 子代理观察面不依赖 tools-builtin session-query
+  Test: descriptor_does_not_depend_on_tools_builtin_session_query
+  假设 检查 fr-subagent descriptor 与服务注入表
+  当 解析 inject 列表时
+  那么 声明 session-persistence 且不含 session-query；observe 直接读持久化分页面以保持投影锁环开口
 
 ## Questions
 

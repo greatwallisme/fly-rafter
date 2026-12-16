@@ -3949,44 +3949,24 @@ impl std::fmt::Debug for WireSessionQuery {
 
 impl crate::session_query::QueryWire for WireSessionQuery {
     fn session_read(&self, id: &str) -> Result<Option<crate::session_query::QueryLog>, String> {
-        let bytes = serde_json::to_vec(&json!({ "id": id, "includeSurface": false }))
-            .map_err(|error| format!("session read encode failed: {error}"))?;
-        let reply = match self.link.require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_SESSION_READ,
-            &bytes,
-        ) {
-            Ok(reply) => reply,
-            Err(error) => {
-                // An absent session is not a transport failure: the
-                // store's refusal for a session with no live entry names
-                // it verbatim, and the query face maps that to the
-                // absence option (the observe face then answers through
-                // the cold read's not-found taxonomy instead of a
-                // spurious persistence failure).
-                if error.contains("is not live in this store") {
-                    return Ok(None);
-                }
-                return Err(error);
-            }
+        let mut require = |method: u32, payload: &[u8]| {
+            self.link.require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                method,
+                payload,
+            )
         };
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("session read decode failed: {error}"))?;
-        if parsed.get("header").is_none() {
+        let Some(log) = fr_wire::session_read::read_live_log(id, &mut require)? else {
+            return Ok(None);
+        };
+        if log.header.is_none() {
             // The read face answers nothing for an absent session.
             return Ok(None);
         }
         Ok(Some(crate::session_query::QueryLog {
-            header: parsed.get("header").cloned().unwrap_or(Value::Null),
-            inherited_event_count: parsed
-                .get("inheritedEventCount")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            events: parsed
-                .get("events")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            events: log.events,
         }))
     }
 
@@ -4061,30 +4041,20 @@ impl crate::session_query::QueryWire for WireSessionQuery {
         &self,
         id: &str,
     ) -> Result<Option<crate::session_query::QueryLog>, String> {
-        let bytes = serde_json::to_vec(&json!({ "id": id }))
-            .map_err(|error| format!("cold read encode failed: {error}"))?;
-        let reply = self.link.require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
-            &bytes,
-        )?;
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("cold read decode failed: {error}"))?;
-        let Some(log) = parsed.get("log") else {
-            // The absent-log reply.
+        let mut require = |method: u32, payload: &[u8]| {
+            self.link.require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                method,
+                payload,
+            )
+        };
+        let Some(log) = fr_wire::session_read::read_cold_log(id, &mut require)? else {
             return Ok(None);
         };
         Ok(Some(crate::session_query::QueryLog {
-            header: log.get("header").cloned().unwrap_or(Value::Null),
-            inherited_event_count: log
-                .get("inheritedEventCount")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            events: log
-                .get("events")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            events: log.events,
         }))
     }
 

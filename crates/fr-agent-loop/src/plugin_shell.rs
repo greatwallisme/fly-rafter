@@ -1791,6 +1791,15 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             request.session_id
         ));
     }
+    let flush_body = serde_json::to_vec(&serde_json::json!({ "id": request.session_id }))
+        .map_err(|error| format!("session flush encode failed: {error}"))?;
+    outbound
+        .require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_FLUSH,
+            &flush_body,
+        )
+        .map_err(|error| format!("session create flush failed: {error}"))?;
     attach_session_driver(
         state,
         &request.session_id,
@@ -3678,6 +3687,24 @@ mod tests {
         };
         let store_read: serde_json::Value = serde_json::from_slice(&store_read).expect("read json");
         assert_eq!(store_read["header"]["cwd"], "/repo");
+        let cold_read = {
+            // SAFETY: the raw service box aliases the vtable handle; it
+            // outlives this read (reclaimed in `lifecycle_teardown`).
+            let service_ref = unsafe { &*service };
+            let mut service = service_ref.lock().expect("service lock");
+            fr_session::service::dispatch(
+                fr_session::service::METHOD_PERSISTED_COLD_READ,
+                br#"{"id":"s1"}"#,
+                &mut service,
+            )
+            .expect("the create flush materializes the stored log")
+        };
+        let cold_read: serde_json::Value =
+            serde_json::from_slice(&cold_read).expect("cold read json");
+        assert_eq!(
+            cold_read["log"]["header"]["id"], "s1",
+            "create flushes the session header before returning"
+        );
 
         lifecycle_teardown(&state, service);
     }

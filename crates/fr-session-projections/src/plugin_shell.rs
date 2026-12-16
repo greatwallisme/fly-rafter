@@ -19,8 +19,7 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 use fr_wire::services::session_persistence;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::projections::{
     ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, Projections, ViewCaller, ViewEndpoint,
@@ -185,98 +184,50 @@ struct SpColdRead {
     link: HostLink,
 }
 
-/// Typed live session read reply (the exact wire members the relay uses).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveReadReply {
-    #[serde(default)]
-    header: Option<Value>,
-    #[serde(default)]
-    inherited_event_count: Option<u64>,
-    #[serde(default)]
-    events: Option<Vec<Value>>,
-}
-
-/// Typed detached persisted-log reply.
-#[derive(Deserialize)]
-struct PersistedColdReadReply {
-    #[serde(default)]
-    log: Option<PersistedLog>,
-}
-
-/// One detached persisted log.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedLog {
-    #[serde(default)]
-    header: Option<Value>,
-    #[serde(default)]
-    inherited_event_count: Option<u64>,
-    #[serde(default)]
-    events: Option<Vec<Value>>,
-}
-
 impl SpColdRead {
     /// Reads the live log (or the detached persisted log when the session is
     /// not live), optionally only the tail starting at `from_seq`.
     fn read(&self, id: &str, from_seq: Option<i64>) -> Result<Option<ColdLog>, String> {
         // Live-first (the dsh fold reads the live in-memory Session): an
-        // attached session's log is read through `SESSION_READ`, whose reply
-        // carries the requested event slice. A stored (detached) session
-        // refuses that face with `not live`, which falls through to the
-        // durable `PERSISTED_COLD_READ`. Reading disk first would fold a log
-        // the persistence write buffer has not yet flushed, so a checkpoint
-        // taken right after a commit could cite a seq the tail has already
-        // moved past (the stale-title shape this drive exists to prevent).
-        let payload = match from_seq.filter(|from| *from > 0) {
-            Some(from) => serde_json::to_vec(&json!({
-                "id": id,
-                "from": from,
-                "includeSurface": false,
-            }))
-            .map_err(|error| format!("projection cold read encode failed: {error}"))?,
-            None => serde_json::to_vec(&json!({ "id": id, "includeSurface": false }))
-                .map_err(|error| format!("projection cold read encode failed: {error}"))?,
+        // attached session's log is read through paged `SESSION_READ` frames.
+        // A stored (detached) session refuses that face with `not live`,
+        // which falls through to the paged durable `PERSISTED_COLD_READ`.
+        // Reading disk first would fold a log the persistence write buffer
+        // has not yet flushed (the stale-title shape this drive prevents).
+        let mut require = |method: u32, payload: &[u8]| {
+            self.link
+                .require(session_persistence::SERVICE_NAME, method, payload)
         };
-        // Only the liveness refusal reads as "detached -> fall through"; every
-        // other failure (a transient busy, an unreachable service, a decode
-        // refusal) is a genuine error and MUST propagate. Swallowing it would
-        // fold the not-yet-flushed on-disk tail (a stale watermark/state) — the
-        // exact stale-seq shape the live-first read exists to prevent (the
-        // sibling cache plugin's `classify_liveness` splits the same two ways).
-        match self.link.require(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_READ,
-            &payload,
-        ) {
-            Ok(reply) => {
-                let parsed: LiveReadReply = serde_json::from_slice(&reply)
-                    .map_err(|error| format!("projection live read decode failed: {error}"))?;
-                return Ok(Some(ColdLog {
-                    header: parsed.header.unwrap_or(Value::Null),
-                    inherited_event_count: parsed.inherited_event_count.unwrap_or(0),
-                    events: parsed.events.unwrap_or_default(),
-                }));
-            }
-            Err(reason) if reason.contains("is not live in this store") => {}
-            Err(reason) => return Err(format!("projection live read failed: {reason}")),
-        }
-        let cold_payload = serde_json::to_vec(&json!({ "id": id }))
-            .map_err(|error| format!("projection cold read encode failed: {error}"))?;
-        let reply = self.link.require(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            &cold_payload,
-        )?;
-        let parsed: PersistedColdReadReply = serde_json::from_slice(&reply)
-            .map_err(|error| format!("projection cold read decode failed: {error}"))?;
-        let Some(log) = parsed.log else {
+        let from = from_seq
+            .filter(|from| *from > 0)
+            .and_then(|from| u64::try_from(from).ok());
+        let start = from.unwrap_or(0);
+        let log = match fr_wire::session_read::read_live_log_from(id, start, &mut require)
+            .map_err(|reason| format!("projection live read failed: {reason}"))?
+        {
+            Some(log) => Some(log),
+            None => fr_wire::session_read::read_cold_log_from(id, start, &mut require)
+                .map_err(|reason| format!("projection cold read failed: {reason}"))?,
+        };
+        let Some(log) = log else {
             return Ok(None);
         };
+        let events = log
+            .events
+            .into_iter()
+            .filter(|event| {
+                from.is_none_or(|from| {
+                    event
+                        .get("seq")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|seq| seq > from)
+                })
+            })
+            .collect();
         Ok(Some(ColdLog {
             header: log.header.unwrap_or(Value::Null),
-            inherited_event_count: log.inherited_event_count.unwrap_or(0),
-            events: log.events.unwrap_or_default(),
+            inherited_event_count: log.inherited_event_count,
+            events,
         }))
     }
 }

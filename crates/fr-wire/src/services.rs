@@ -204,13 +204,16 @@ pub mod session_persistence {
     /// artifact: the in-process service serves this face, while the
     /// dylib shell stays declare/describe/projections only.
     pub const METHOD_PERSISTED_LIST: u32 = 1002;
-    /// `{"id"}` → `{"log": {"header", "inheritedEventCount", "events"}}`
+    /// `{"id", "from"?, "to"?, "includeEvents"?}` →
+    /// `{"log": {"header", "inheritedEventCount", "events", "total"}}`
     /// or `{}` — the balanced cold log (dsh `readColdSessionLog`).
     ///
     /// The log carries the stored events plus the interrupted-turn
     /// closers; a corrupt artifact fails with the
     /// `SessionPersistenceCorruptionError` text prefix (the dsh
-    /// error-name check's wire form).
+    /// error-name check's wire form). The optional `from`/`to` slice and
+    /// `includeEvents: false` probe keep long cold logs under the dsh ABI
+    /// reply ceiling; the default (no range) remains the full balanced log.
     pub const METHOD_PERSISTED_COLD_READ: u32 = 1003;
     /// `{"types": ["...", ...]}` → `{"declared": n}` — the idempotent
     /// activation-time declare (the Q34A twin for re-activations).

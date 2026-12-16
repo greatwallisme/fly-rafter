@@ -211,20 +211,15 @@ impl TitleSeams for WireSeams {
     }
 }
 
-/// Reads one session's balanced log through the durable cold-read face
-/// (`{id}` → `{log: {header, events}}`); `None` when the row is absent or the
-/// read refuses. Only `WireSeams::read_events` consumes it.
+/// Reads one session's balanced log through the paged durable cold-read face.
+/// `None` when the row is absent or the read refuses. Only
+/// `WireSeams::read_events` consumes it.
 fn cold_read(link: &HostLink, session: &str) -> Option<(Value, Vec<Value>)> {
-    let reply = link
-        .require(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            &json!({ "id": session }),
-        )
-        .ok()?;
-    let log = reply.get("log")?;
-    let events = log.get("events").and_then(Value::as_array).cloned()?;
-    Some((log.get("header").cloned().unwrap_or(Value::Null), events))
+    let mut require = |method: u32, payload: &[u8]| {
+        link.require_raw(session_persistence::SERVICE_NAME, method, payload)
+    };
+    let log = fr_wire::session_read::read_cold_log(session, &mut require).ok()??;
+    Some((log.header.unwrap_or(Value::Null), log.events))
 }
 
 /// Resolves a session read: the live reply, or — when the live face refused

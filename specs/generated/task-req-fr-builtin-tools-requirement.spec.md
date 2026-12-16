@@ -28,6 +28,8 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - 2026-11-15 用户裁 F3=C（内核 effect 化）：激活的跨插件注册由 ABI v8 `watch` 回滚——setup 先登记三个 `RELEASE_BY_OWNER` 交付目标，再执行 section/投影/工具注册；本地可失败构造前移、vocabulary ensure 与存储域打开置末、插件自有 worker 最后 spawn。失败 setup 的 effect 回滚由内核投递释放，无需手写补偿日志。成功 teardown 在 join 调度 worker 后向 storage-domain 发 `METHOD_CLOSE {domain: schedule}`；域名的 on_close 释放使同进程再激活可重开。
 - BUILTIN-TOOLS-7 attachments 文件宿主路径选择子（2026-11-22 缺陷修复补遗）：`attachments` face 增 `METHOD_FILE_HOST_PATH`(9)（fr-wire services.rs，既有 1-8 不动）——`{ref: FileAttachmentRef}` → `{path: string|null}`，宿主路径来自 fr-attachment `LocalFileStore::file_host_path`（dsh attachment fileHostPath 对位）；无效引用拒绝 ATTACHMENT_NOT_FOUND 族（READ_FILE 同族）；fr-attachment 本地选择子与 fr-wire 表等值钉测绑定；消费方为 provider adapter 的 file 句柄文本投影链（REQ-FR-LLM-14）。
 
+- session-query 观察面分页 MUST（2026-12-16 缺陷修复）：`WireSessionQuery` 的 live read / persisted cold read 经 fr-wire 共享分页 helper（metadata probe 取 total，128 条分页，单页触发 16MiB ABI ceiling 时按实际跨度减半重试，兼容旧无 total 全量回复）累加完整事件；observe/preview/corpus 的全量事件语义不变，不再以单次回复读取超过上限的长日志。
+
 ## Boundaries
 
 ### Allowed Changes

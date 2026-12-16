@@ -6,7 +6,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`subagents`。
-- inject：`session-persistence`, `session-query`, `agent`, `working-directory`, `system-prompt`, `tools`, `session-projections`, `llm`。
+- inject：`session-persistence`, `agent`, `working-directory`, `system-prompt`, `tools`, `session-projections`, `llm`（observe 直接读 persistence 的分页面，不经 `session-query`，切断 tools-builtin → projections → subagent → tools-builtin 锁环）。
 - listen：`agent/status`, `agent/error`, `subagents/external-settled`, `tools/result`。
 
 ## 关键文件

@@ -1598,12 +1598,34 @@ fn service_persisted_cold_read(
         balanced.extend(closers);
         &balanced
     };
-    // Serialize the balanced log in one pass (borrowed typed events).
+    let total = u64::try_from(events.len())
+        .map_err(|error| format!("cold read event count overflow: {error}"))?;
+    let from = optional_u64(request, "from")?.unwrap_or(0);
+    let to = optional_u64(request, "to")?.unwrap_or(total);
+    if from > to || to > total {
+        return Err(format!(
+            "persisted cold read range {from}..{to} is outside the log (0..{total})"
+        ));
+    }
+    let include_events = optional_bool(request, "includeEvents")?.unwrap_or(true);
+    let paged = request.get("from").is_some()
+        || request.get("to").is_some()
+        || request.get("includeEvents").is_some();
+    let from_index = usize::try_from(from).map_err(|error| error.to_string())?;
+    let to_index = usize::try_from(to).map_err(|error| error.to_string())?;
+    let slice: &[SessionEvent] = if include_events {
+        &events[from_index..to_index]
+    } else {
+        &[]
+    };
+    // Serialize the balanced log slice in one pass (borrowed typed events).
+    // The legacy `{id}` request keeps its exact reply shape (no `total`).
     let reply = ColdReadReply {
         log: ColdReadLog {
             header: &loaded.meta,
             inherited_event_count: loaded.inherited_event_count,
-            events,
+            events: slice,
+            total: paged.then_some(total),
         },
     };
     serde_json::to_vec(&reply).map_err(|error| format!("cold read reply encode failed: {error}"))
@@ -1622,6 +1644,8 @@ struct ColdReadLog<'a> {
     header: &'a SessionHeader,
     inherited_event_count: u64,
     events: &'a [SessionEvent],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
 }
 
 /// Serves one stored session's latest `request/header` snapshot (the M3
@@ -3564,6 +3588,42 @@ mod tests {
             "the interrupted closer balances the open turn: {types:?}"
         );
         assert_eq!(types.first().copied(), Some("user/message"));
+        assert!(
+            log.get("total").is_none(),
+            "the legacy {{id}} reply keeps its exact shape"
+        );
+
+        let probe = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_READ,
+            &serde_json::json!({ "id": "s1", "includeEvents": false }),
+        )
+        .expect("cold probe");
+        assert_eq!(
+            probe["log"]["total"],
+            serde_json::json!(events.len() as u64)
+        );
+        assert_eq!(probe["log"]["events"], serde_json::json!([]));
+        assert_eq!(probe["log"]["header"]["id"], "s1");
+
+        let page = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_READ,
+            &serde_json::json!({ "id": "s1", "from": 1, "to": 2 }),
+        )
+        .expect("cold page");
+        let page_events = page["log"]["events"].as_array().expect("page events");
+        assert_eq!(page_events.len(), 1);
+        assert_eq!(page_events[0]["seq"], events[1]["seq"]);
+        assert_eq!(page["log"]["total"], serde_json::json!(events.len() as u64));
+
+        let outside = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_READ,
+            &serde_json::json!({ "id": "s1", "from": 0, "to": 99 }),
+        )
+        .expect_err("out-of-range page refuses");
+        assert!(outside.contains("outside the log"), "{outside}");
     }
 
     /// The cold append persists a log-only event on a stored session and
