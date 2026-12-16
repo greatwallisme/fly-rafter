@@ -512,6 +512,15 @@ fn fold_bus_pop(
 ) -> bool {
     match pop {
         Pop::Event(event) => {
+            let refresh_pressure = matches!(
+                &event,
+                BusEvent::SessionEvent { session_id, event }
+                    if *session_id == core.model.session_id
+                        && matches!(
+                            &event.data,
+                            SessionEventData::AssistantMessage(_) | SessionEventData::TurnEnd(_)
+                        )
+            );
             let was_running = core.model.running;
             let cancel = match &event {
                 BusEvent::Error { .. } => true,
@@ -526,6 +535,9 @@ fn fold_bus_pop(
                 | BusEvent::SubagentEnd(_) => false,
             };
             core.apply_bus(event);
+            if refresh_pressure {
+                crate::backfill::resolve_context_pressure(link, &mut core.model);
+            }
             if cancel {
                 core.cancel_pending_interactions(deferred);
             }
@@ -1912,15 +1924,16 @@ fn status_notice(link: &HostLink, model: &Model) -> String {
         .reasoning_effort
         .as_deref()
         .map_or_else(|| "default".to_owned(), str::to_owned);
+    let context_used = model.context_used_tokens().unwrap_or(0);
     let context = model.context_percent().map_or_else(
         || {
             if model.ctx_window == 0 {
-                format!("used {} · window not declared", model.ctx_used)
+                format!("used {context_used} · window not declared")
             } else {
-                format!("used {} / {}", model.ctx_used, model.ctx_window)
+                format!("used {context_used} / {}", model.ctx_window)
             }
         },
-        |percent| format!("{} / {} ({percent:.0}%)", model.ctx_used, model.ctx_window),
+        |percent| format!("{context_used} / {} ({percent:.0}%)", model.ctx_window),
     );
     let cache = model.cache_hit_percent().map_or_else(
         || {
@@ -5206,6 +5219,7 @@ async fn ui_loop(
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     crate::backfill::resolve_context_window(&link, &mut core.model);
+    crate::backfill::resolve_context_pressure(&link, &mut core.model);
     let (cmd_tx, mut cmd_rx) = channel::<CommandReply>(COMMAND_CAPACITY);
     let (completion_tx, mut completion_rx) = channel::<CompletionReply>(COMPLETION_CAPACITY);
     // At most one completion universe computes at a time. A query needs a
@@ -9997,6 +10011,40 @@ mod tests {
             service == fr_wire::services::agent::SERVICE_NAME
                 && *method == fr_wire::services::agent::METHOD_SET_OPTIONS
                 && payload["provider"] == json!("nope")
+        }));
+    }
+
+    #[test]
+    fn context_pressure_projection_drives_the_footer_numerator() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            json!({"state": {"pressureTokens": 32000, "sampledSurfaceTokens": 1000, "surfaceTokens": 2000, "contextWindow": 128_000}}),
+        );
+        link.script(
+            fr_wire::services::token_meter::SERVICE_NAME,
+            fr_wire::services::token_meter::METHOD_VIEW_CONTEXT_PRESSURE,
+            json!({"value": {"pressureTokens": 32000, "projectedTokens": 33000, "contextWindow": 128_000}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.ctx_window = 128_000;
+        model.ctx_used = 400;
+        crate::backfill::resolve_context_pressure(&host, &mut model);
+        assert_eq!(model.ctx_pressure, Some(32_000));
+        assert_eq!(model.ctx_projected, Some(33_000));
+        assert_eq!(model.context_used_tokens(), Some(33_000));
+        let percent = model.context_percent().expect("percent");
+        assert!(
+            (percent - (100.0 * 33_000.0 / 128_000.0)).abs() < 0.01,
+            "{percent}"
+        );
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::session_projections::SERVICE_NAME
+                && *method == fr_wire::services::session_projections::METHOD_STATE_OF
+                && payload["key"] == json!("contextPressure")
         }));
     }
 

@@ -203,7 +203,7 @@ DeepSeek 适配器的端点与密钥走环境变量：`DEEPSEEK_BASE_URL`（boot
         api-key-env: MY_GATEWAY_KEY
         models:
           - id: qwen3-max
-        # 可选：headers / compat / retry-policy / timeout-ms /
+        # 可选：headers / session-id-header / compat / retry-policy / timeout-ms /
         #       stream-idle-timeout-ms / default-context-window /
         #       default-max-tokens / default-input
 ```

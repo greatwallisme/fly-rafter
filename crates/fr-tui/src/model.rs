@@ -915,6 +915,13 @@ pub struct Model {
     /// route declared none (the percentage stays hidden rather than
     /// rendering against a fabricated default).
     pub ctx_window: u64,
+    /// The `contextPressure` projection's provider pressure sample (prompt
+    /// side of the latest reported usage), when the projection has one.
+    pub ctx_pressure: Option<u64>,
+    /// The `contextPressure` projection's projected next-request tokens
+    /// (pressure plus post-sample surface movement), the footer's `ctx`
+    /// numerator once present.
+    pub ctx_projected: Option<u64>,
     /// The latest turn's start time (epoch ms), while one runs.
     turn_started_ms: Option<i64>,
     /// The output tokens produced by the running turn.
@@ -1036,6 +1043,8 @@ impl Model {
             usage_cache_write: 0,
             ctx_used: 0,
             ctx_window: 0,
+            ctx_pressure: None,
+            ctx_projected: None,
             turn_started_ms: None,
             turn_out: 0,
             last_tok_per_sec: None,
@@ -1188,6 +1197,8 @@ impl Model {
         self.usage_cache_read = 0;
         self.usage_cache_write = 0;
         self.ctx_used = 0;
+        self.ctx_pressure = None;
+        self.ctx_projected = None;
         self.turn_started_ms = None;
         self.turn_out = 0;
         self.last_tok_per_sec = None;
@@ -2004,10 +2015,21 @@ impl Model {
     )]
     #[must_use]
     pub fn context_percent(&self) -> Option<f64> {
-        if self.ctx_window == 0 || self.ctx_used == 0 {
+        let used = self.context_used_tokens()?;
+        if self.ctx_window == 0 || used == 0 {
             return None;
         }
-        Some(100.0 * self.ctx_used as f64 / self.ctx_window as f64)
+        Some(100.0 * used as f64 / self.ctx_window as f64)
+    }
+
+    /// The footer's context numerator: the projected next-request pressure
+    /// when the `contextPressure` projection is present, else the provider
+    /// prompt-side usage fallback (the pre-projection behavior).
+    #[must_use]
+    pub fn context_used_tokens(&self) -> Option<u64> {
+        self.ctx_projected
+            .or(self.ctx_pressure)
+            .or_else(|| (self.ctx_used != 0).then_some(self.ctx_used))
     }
 
     /// The steady-state prompt-cache hit percentage (cached reads over

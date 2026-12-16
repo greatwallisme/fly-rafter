@@ -29,7 +29,7 @@ use crate::codes::{
     NO_ADAPTER_CODE, UNKNOWN_MODEL_CODE, UNSUPPORTED_CONTENT_CODE, UNSUPPORTED_OPTION_CODE,
     UNSUPPORTED_REASONING_EFFORT_CODE,
 };
-use crate::compat::{Api, ResolvedCompat, SessionAffinityFormat, is_opencode_route};
+use crate::compat::{Api, ResolvedCompat, SessionAffinityFormat};
 use crate::config::{CacheRetention, ResolvedRouteProfile};
 use crate::convert::{ConvertContext, convert_messages};
 use crate::error_body::{format_provider_error, normalize as normalize_error_body};
@@ -1162,10 +1162,11 @@ fn stainless_arch() -> String {
 
 /// The request headers (dsh `createClient` plus the SDK's own auth and
 /// content negotiation): attribution first and collision-immune, the
-/// `OpenCode` session header on `OpenCode` routes, the session-affinity trio
-/// per protocol gate, the bearer credential, the JSON content negotiation
-/// and content type, and the route headers merged last so they override
-/// everything but attribution. The accept value is the SDK's unconditional
+/// configured session-id header (a route-level convention; none when the
+/// route does not declare one), the session-affinity trio per protocol gate,
+/// the bearer credential, the JSON content negotiation and content type,
+/// and the route headers merged last so they override everything but
+/// attribution. The accept value is the SDK's unconditional
 /// `application/json` (it never negotiates `text/event-stream`: the body's
 /// `stream` flag decides the response face, client.js:1206), the
 /// `x-stainless-*` telemetry family with fr's own facts, and no
@@ -1179,7 +1180,7 @@ fn build_headers(
     send_session_affinity_headers: bool,
     session_affinity_format: SessionAffinityFormat,
     cache_session_id: Option<&str>,
-    opencode_session_id: Option<&str>,
+    session_id_header: Option<(&str, &str)>,
     key_face: &KeyFace<'_>,
     timeout_ms: Option<u64>,
     route_headers: &[(String, String)],
@@ -1188,8 +1189,8 @@ fn build_headers(
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect();
-    if let Some(session) = opencode_session_id {
-        headers.push(("x-opencode-session".to_owned(), session.to_owned()));
+    if let Some((name, session)) = session_id_header {
+        headers.push((name.to_owned(), session.to_owned()));
     }
     if let Some(session) = cache_session_id {
         let gated = match api {
@@ -1223,7 +1224,7 @@ fn build_headers(
         if name.eq_ignore_ascii_case("user-agent") {
             continue;
         }
-        if opencode_session_id.is_some() && name.eq_ignore_ascii_case("x-opencode-session") {
+        if session_id_header.is_some_and(|(header, _)| name.eq_ignore_ascii_case(header)) {
             continue;
         }
         headers.push((name.clone(), value.clone()));
@@ -1359,15 +1360,13 @@ fn run_completions(
     let cache_session_id = (retention != CacheRetention::None)
         .then_some(session_id)
         .flatten();
-    let opencode_session_id = is_opencode_route(&plan.model.provider, &plan.model.base_url)
-        .then_some(session_id)
-        .flatten();
+    let session_id_header = plan.profile.session_id_header.as_deref().zip(session_id);
     let headers = build_headers(
         plan.model.api,
         compat.send_session_affinity_headers,
         compat.session_affinity_format,
         cache_session_id,
-        opencode_session_id,
+        session_id_header,
         key_face,
         plan.profile.timeout_ms,
         &plan.profile.headers,
@@ -1483,9 +1482,7 @@ fn run_responses(
     let cache_session_id = (retention != CacheRetention::None)
         .then_some(session_id)
         .flatten();
-    let opencode_session_id = is_opencode_route(&plan.model.provider, &plan.model.base_url)
-        .then_some(session_id)
-        .flatten();
+    let session_id_header = plan.profile.session_id_header.as_deref().zip(session_id);
     // The responses client gates affinity on the session id alone (no
     // `sendSessionAffinityHeaders` compat switch exists there).
     let headers = build_headers(
@@ -1493,7 +1490,7 @@ fn run_responses(
         true,
         compat.session_affinity_format,
         cache_session_id,
-        opencode_session_id,
+        session_id_header,
         key_face,
         plan.profile.timeout_ms,
         &plan.profile.headers,
@@ -2843,33 +2840,32 @@ mod tests {
         assert_eq!(header("x-client-request-id"), None);
     }
 
-    /// `OpenCode Go` requires a stable session id in `x-opencode-session` on
-    /// every text request. An `OpenCode` route (provider key or endpoint)
-    /// stamps the conversation's session id on both protocols, independent
-    /// of cache retention, and the dynamic id wins over a static route
-    /// header.
+    /// A route-level `session-id-header` stamps the conversation's session
+    /// id on both protocols, independent of cache retention, and the dynamic
+    /// id wins over a static route header.
     #[test]
-    fn opencode_session_header_pins_conversation_id_on_both_protocols() {
+    fn configured_session_id_header_pins_conversation_id_on_both_protocols() {
         let fetch = RecordedFetch::new(200, RECORDED_TOOL_RUN);
         let completions_profile = {
             let raw = serde_json::json!({
                 "api": "openai-completions",
-                "base-url": "https://opencode.ai/inference/go/openai/v1",
+                "base-url": "https://gw.example/v1",
                 "cache-retention": "none",
-                "headers": { "x-opencode-session": "static-route-value" },
-                "models": [{ "id": "kimi-k3" }],
+                "session-id-header": "x-session-conversation",
+                "headers": { "x-session-conversation": "static-route-value" },
+                "models": [{ "id": "acme-k" }],
             });
             with_key(
-                resolve_route_profile("opencode-go", &raw).expect("route resolves"),
-                "OPENCODE_API_KEY",
+                resolve_route_profile("acme", &raw).expect("route resolves"),
+                "ACME_API_KEY",
             )
         };
         let adapter = OpenAiAdapter::new(keyed_options(
             Arc::clone(&fetch) as Arc<dyn Fetch>,
             vec![completions_profile],
-            BTreeMap::from([("OPENCODE_API_KEY".to_owned(), "oc_sk_test".to_owned())]),
+            BTreeMap::from([("ACME_API_KEY".to_owned(), "sk_test".to_owned())]),
         ));
-        let mut options = bare_options("opencode-go", "kimi-k3");
+        let mut options = bare_options("acme", "acme-k");
         options.session_id = Some(fr_wire::SessionId::new("ses_conversation_1"));
         let mut stream = adapter.stream(options);
         collect(&mut stream);
@@ -2882,26 +2878,27 @@ mod tests {
                 .map(|(_, value)| value.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(values("x-opencode-session"), vec!["ses_conversation_1"]);
+        assert_eq!(values("x-session-conversation"), vec!["ses_conversation_1"]);
 
         let responses_profile = {
             let raw = serde_json::json!({
                 "api": "openai-responses",
-                "base-url": "https://opencode.ai/inference/go/openai/v1",
-                "models": [{ "id": "kimi-k3" }],
+                "base-url": "https://gw.example/v1",
+                "session-id-header": "x-session-conversation",
+                "models": [{ "id": "acme-k" }],
             });
             with_key(
-                resolve_route_profile("opencode", &raw).expect("route resolves"),
-                "OPENCODE_API_KEY",
+                resolve_route_profile("acme", &raw).expect("route resolves"),
+                "ACME_API_KEY",
             )
         };
         let fetch = RecordedFetch::new(200, "");
         let adapter = OpenAiAdapter::new(keyed_options(
             Arc::clone(&fetch) as Arc<dyn Fetch>,
             vec![responses_profile],
-            BTreeMap::from([("OPENCODE_API_KEY".to_owned(), "oc_sk_test".to_owned())]),
+            BTreeMap::from([("ACME_API_KEY".to_owned(), "sk_test".to_owned())]),
         ));
-        let mut options = bare_options("opencode", "kimi-k3");
+        let mut options = bare_options("acme", "acme-k");
         options.session_id = Some(fr_wire::SessionId::new("ses_conversation_2"));
         let mut stream = adapter.stream(options);
         collect(&mut stream);
@@ -2913,7 +2910,7 @@ mod tests {
                 .find(|(candidate, _)| candidate == name)
                 .map(|(_, value)| value.as_str())
         };
-        assert_eq!(header("x-opencode-session"), Some("ses_conversation_2"));
+        assert_eq!(header("x-session-conversation"), Some("ses_conversation_2"));
     }
 
     /// The unnamed-route credential face: no key and no authorization

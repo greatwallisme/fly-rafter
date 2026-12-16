@@ -18,7 +18,7 @@ use std::sync::Arc;
 use dougong_abi::{STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
-use crate::bridge::tool::{self, Bridge, BridgeHost, ExecuteReply, DISPATCH_WAIT_SLICE_MS};
+use crate::bridge::tool::{self, Bridge, BridgeHost, DISPATCH_WAIT_SLICE_MS, ExecuteReply};
 use crate::calls::PtcCalls;
 use crate::config::PtcConfig;
 use crate::escalation;
@@ -455,7 +455,10 @@ impl BridgeHost for OutboundHost {
             tools_wire::METHOD_ABORT_STATE,
             &json!({ "token": token }),
         )?;
-        Ok(reply.get("aborted").and_then(Value::as_bool).unwrap_or(false))
+        Ok(reply
+            .get("aborted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
     }
 
     fn finalize(&self, token: u64, result: &Value) -> Result<Value, String> {

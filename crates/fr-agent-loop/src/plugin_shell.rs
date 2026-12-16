@@ -1056,6 +1056,43 @@ fn enqueue_followup(sessions: &SessionMap, request: &MessageRequest) {
     });
 }
 
+/// Builds the `status` reply for one session.
+///
+/// Scheduled work folds into Running on both legs: an undrained inbound
+/// command awaits the driver's wake (the dsh whenIdle contract — resolve
+/// only on drained work), and a message already spliced into the inbox
+/// awaits a turn boundary's claim — the window between the driver draining
+/// the command and the claim is exactly the settlement-notice
+/// closing-message race the whenIdle fence must cover. `cancelPending` is
+/// the additive read the compaction abort probe polls.
+fn status_reply(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: StatusRequest = parse(payload, "status")?;
+    let mailbox = session_mailbox(sessions, &request.session_id);
+    let published = mailbox.status();
+    let status = if mailbox.has_commands() || mailbox.pending_inbox() {
+        crate::phase::AgentStatus::Running
+    } else {
+        published
+    };
+    let route = mailbox.route();
+    let mut reply = serde_json::json!({ "status": status });
+    if mailbox.cancel_pending() {
+        reply["cancelPending"] = serde_json::Value::Bool(true);
+    }
+    if let Some(route) = route {
+        // Additive route fields (the 17f Q1 ruling): the dsh summarizer
+        // reads `agent.options` as its third target fallback; `None` stays
+        // absent (the dsh `undefined`).
+        if let Some(provider) = route.provider {
+            reply["provider"] = serde_json::Value::String(provider);
+        }
+        if let Some(model) = route.model {
+            reply["model"] = serde_json::Value::String(model);
+        }
+    }
+    Ok(serde_json::to_vec(&reply).unwrap_or_default())
+}
+
 /// Applies one live selection to a registered session (the M3 ACP
 /// `SET_OPTIONS` arm); unknown sessions refuse without minting a mailbox.
 fn set_options(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -1148,38 +1185,7 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
             return set_options(sessions, payload);
         }
         METHOD_STATUS => {
-            let request: StatusRequest = parse(payload, "status")?;
-            let mailbox = session_mailbox(sessions, &request.session_id);
-            // Scheduled work folds into Running on both legs: an undrained
-            // inbound command awaits the driver's wake (the dsh whenIdle
-            // contract — resolve only on drained work), and a message
-            // already spliced into the inbox awaits a turn boundary's
-            // claim — the window between the driver draining the command
-            // and the claim is exactly the settlement-notice
-            // closing-message race the whenIdle fence must cover.
-            let published = mailbox.status();
-            let status = if mailbox.has_commands() || mailbox.pending_inbox() {
-                crate::phase::AgentStatus::Running
-            } else {
-                published
-            };
-            let route = mailbox.route();
-            let mut reply = serde_json::json!({ "status": status });
-            if mailbox.cancel_pending() {
-                reply["cancelPending"] = serde_json::Value::Bool(true);
-            }
-            if let Some(route) = route {
-                // Additive route fields (the 17f Q1 ruling): the dsh
-                // summarizer reads `agent.options` as its third target
-                // fallback; `None` stays absent (the dsh `undefined`).
-                if let Some(provider) = route.provider {
-                    reply["provider"] = serde_json::Value::String(provider);
-                }
-                if let Some(model) = route.model {
-                    reply["model"] = serde_json::Value::String(model);
-                }
-            }
-            return Ok(serde_json::to_vec(&reply).unwrap_or_default());
+            return status_reply(sessions, payload);
         }
         METHOD_MAINTENANCE_BEGIN => {
             let request: SessionRequest = parse(payload, "maintenance-begin")?;

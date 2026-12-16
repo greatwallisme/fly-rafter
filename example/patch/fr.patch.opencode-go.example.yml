@@ -15,8 +15,8 @@
 #
 # 说明：
 # - fr 的 fr-llm-openai 没有内置模型目录，models 必须手工声明。
-# - 路由键 opencode-go（或 base-url 含 opencode.ai）会被识别为 OpenCode
-#   路由，请求会自动附带 x-opencode-session: <当前会话 session_id>。
+# - 若端点需要按对话携带 session id 的头，在路由里配置通用的
+#   session-id-header: <header 名>，请求会自动附带该头 = 当前会话 session_id。
 # - User-Agent 固定为 fly-rafter/<version> (+github url)，不可覆盖。
 # - 若要使用 OpenAI Responses 协议，把 api 改为 openai-responses，
 #   base-url 保持不变。
@@ -36,13 +36,14 @@
         api: openai-completions
         base-url: https://opencode.ai/inference/go/openai/v1
         api-key-env: OPENCODE_API_KEY
+        session-id-header: x-opencode-session
         models:
           - id: deepseek-v4.1-flash
             name: deepseek-v4.1-flash
-            context-window: 1028000
-            max-tokens: 32768
+            context-window: 1000000
+            max-tokens: 383000
             input: [text, image]
-            # reasoning-efforts: {low: low, high: high}
+            reasoning-efforts: {low: low, high: high, max: max}
         # 可选配置：
         # timeout-ms: 120000
         # stream-idle-timeout-ms: 300000

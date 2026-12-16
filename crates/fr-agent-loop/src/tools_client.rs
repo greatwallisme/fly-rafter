@@ -27,9 +27,9 @@
 use std::collections::HashMap;
 
 use fr_tools::service::{
-    DispatchRequest, ExecutionModeRequest, FinalizeRequest, FinishRequest, METHOD_DISPATCH,
-    METHOD_EXECUTION_MODE, METHOD_FINALIZE, METHOD_FINISH, METHOD_PREPARE, METHOD_SETTLED,
-    CancelRequest, METHOD_CANCEL, SERVICE_NAME, WireCall, WireExecution, WirePreparation,
+    CancelRequest, DispatchRequest, ExecutionModeRequest, FinalizeRequest, FinishRequest,
+    METHOD_CANCEL, METHOD_DISPATCH, METHOD_EXECUTION_MODE, METHOD_FINALIZE, METHOD_FINISH,
+    METHOD_PREPARE, METHOD_SETTLED, SERVICE_NAME, WireCall, WireExecution, WirePreparation,
     WireSettle, WireSettleKind,
 };
 use fr_tools::types::ToolExecutionMode as WireToolMode;

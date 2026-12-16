@@ -108,6 +108,10 @@ pub struct ResolvedRouteProfile {
     pub catalog: RouteCatalog,
     /// Provider request headers in declaration order.
     pub headers: Vec<(String, String)>,
+    /// Optional header name that receives the conversation's session id on
+    /// each request (a generic provider convention such as a session
+    /// affinity header); `None` leaves session-id headers to `headers`.
+    pub session_id_header: Option<String>,
     /// Provider-neutral reasoning level.
     pub reasoning: Option<ThinkingLevel>,
     /// Token budgets for reasoning providers that take them.
@@ -507,6 +511,7 @@ pub fn resolve_route_profile(
     let mut default_max_tokens = DEFAULT_MAX_TOKENS;
     let mut default_input: Option<Vec<Modality>> = None;
     let mut headers: Vec<(String, String)> = Vec::new();
+    let mut session_id_header: Option<String> = None;
     let mut reasoning: Option<ThinkingLevel> = None;
     let mut thinking_budgets: Option<ThinkingBudgets> = None;
     let mut cache_retention: Option<CacheRetention> = None;
@@ -577,6 +582,16 @@ pub fn resolve_route_profile(
             }
             "default-input" => default_input = Some(parse_modality_list(provider, member)?),
             "headers" => headers.extend(parse_headers(provider, member)?),
+            "session-id-header" => {
+                let name = member.as_str().ok_or_else(|| {
+                    invalid(
+                        provider,
+                        "profile key \"session-id-header\" must be a string",
+                    )
+                })?;
+                assert_valid_header(provider, name, "session-id")?;
+                session_id_header = Some(name.to_owned());
+            }
             "reasoning" => {
                 let literal = member.as_str().ok_or_else(|| {
                     invalid(provider, "profile key \"reasoning\" must be a string")
@@ -726,6 +741,7 @@ pub fn resolve_route_profile(
             .map_or(String::new(), |m| m.base_url.clone()),
         catalog,
         headers,
+        session_id_header,
         reasoning,
         thinking_budgets,
         cache_retention,
@@ -832,6 +848,24 @@ mod tests {
                  recovery with the provider retry-policy executor"
             ),
             "got: {err}"
+        );
+    }
+
+    #[test]
+    fn session_id_header_accepts_a_valid_header_name() {
+        let mut profile = minimal();
+        profile["session-id-header"] = json!("x-session-conversation");
+        let route = resolve("acme", &profile).expect("resolves");
+        assert_eq!(
+            route.session_id_header.as_deref(),
+            Some("x-session-conversation")
+        );
+        let mut profile = minimal();
+        profile["session-id-header"] = json!("bad header");
+        let err = resolve("acme", &profile).expect_err("invalid header");
+        assert!(
+            err.contains("header \"bad header\" is not valid for Fetch"),
+            "{err}"
         );
     }
 

@@ -4218,10 +4218,7 @@ mod tests {
         }
 
         fn cancel_in_flight(&mut self) {
-            self.0
-                .lock()
-                .expect("tools double lock")
-                .cancel_in_flight();
+            self.0.lock().expect("tools double lock").cancel_in_flight();
         }
     }
 

@@ -189,6 +189,54 @@ pub(crate) fn resolve_context_window(link: &HostLink, model: &mut Model) {
     }
 }
 
+/// Reads the `contextPressure` projection through the projections relay,
+/// then materializes it with the token-meter owner's view. `None` when the
+/// unit has not published a cell yet or either face refused.
+pub(crate) fn fetch_context_pressure(
+    link: &HostLink,
+    session: &str,
+) -> Option<(u64, Option<u64>, Option<u64>)> {
+    use fr_wire::services::{session_projections, token_meter};
+    let state_reply = link
+        .require(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &json!({ "id": session, "key": "contextPressure" })
+                .to_string()
+                .into_bytes(),
+        )
+        .ok()?;
+    let state_value: Value = serde_json::from_slice(&state_reply).ok()?;
+    let state = state_value.get("state").filter(|state| !state.is_null())?;
+    let view_reply = link
+        .require(
+            token_meter::SERVICE_NAME,
+            token_meter::METHOD_VIEW_CONTEXT_PRESSURE,
+            &json!({ "state": state }).to_string().into_bytes(),
+        )
+        .ok()?;
+    let view: Value = serde_json::from_slice(&view_reply).ok()?;
+    let value = view.get("value").unwrap_or(&view);
+    let pressure = value.get("pressureTokens").and_then(Value::as_u64);
+    let projected = value.get("projectedTokens").and_then(Value::as_u64);
+    let window = value.get("contextWindow").and_then(Value::as_u64);
+    Some((pressure?, projected, window))
+}
+
+/// Resolves the `contextPressure` projection into the footer fields. A
+/// missing projection leaves the previous provider-usage fallback intact.
+pub(crate) fn resolve_context_pressure(link: &HostLink, model: &mut Model) {
+    if let Some((pressure, projected, window)) = fetch_context_pressure(link, &model.session_id) {
+        model.ctx_pressure = Some(pressure);
+        model.ctx_projected = projected;
+        if model.ctx_window == 0
+            && let Some(window) = window
+        {
+            model.ctx_window = window;
+        }
+    }
+}
+
 /// The latest logged model route: the last `request/header` config, else the
 /// last committed assistant message's source route (the dsh `resumeRoute`).
 #[must_use]

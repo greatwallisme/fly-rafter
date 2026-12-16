@@ -528,6 +528,106 @@ pub enum ExecuteReply {
     },
 }
 
+/// Maps one finished run outcome to the `run_code` tool reply (success
+/// payload or the structured `CODE_RUN_FAILED` error).
+fn map_run_outcome(outcome: RunOutcome) -> Result<Value, ExecuteReply> {
+    let Some(failure) = outcome.error else {
+        let mut value = json!({
+            "logs": outcome.logs,
+            "sandbox": {
+                "mode": outcome.sandbox.mode,
+                "denied": outcome.sandbox.denied,
+            },
+        });
+        if let Some(enforcement) = outcome.sandbox.enforcement {
+            value["sandbox"]["enforcement"] = json!(enforcement);
+        }
+        if let Some(result) = outcome.value {
+            value["result"] = result;
+        }
+        return Ok(value);
+    };
+    let logs_text = if outcome.logs.is_empty() {
+        String::new()
+    } else {
+        format!("\nCaptured output:\n{}", outcome.logs.join("\n"))
+    };
+    let enforcement_text = outcome
+        .sandbox
+        .enforcement
+        .as_ref()
+        .map_or_else(String::new, |enforcement| {
+            format!("; enforcement: {enforcement}")
+        });
+    let denied_text = if outcome.sandbox.denied {
+        "; operation denied"
+    } else {
+        ""
+    };
+    let sandbox_text = format!(
+        "\nFile sandbox: {}{enforcement_text}{denied_text}.",
+        outcome.sandbox.mode
+    );
+    let guidance = if outcome.sandbox.denied {
+        ESCALATION_GUIDANCE
+    } else {
+        ""
+    };
+    Err(ExecuteReply::Error {
+        code: Some("CODE_RUN_FAILED"),
+        message: format!(
+            "code run failed ({}): {}{}{}{guidance}",
+            failure.kind.as_str(),
+            failure.message,
+            logs_text,
+            sandbox_text
+        ),
+    })
+}
+
+/// The outer-token cancellation watcher spawned for one admitted run: it
+/// polls the tools execution's abort state at the scheduler slice cadence
+/// and cancels both the run lane and its fused handle when the caller's
+/// signal is set. It joins on drop/stop so no watcher outlives the run.
+struct AbortWatch {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AbortWatch {
+    fn start(
+        host: Arc<dyn BridgeHost>,
+        lane: Arc<DriverLane>,
+        fused: Cancellation,
+        token: u64,
+    ) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("fr-ptc-abort-watch".to_owned())
+            .spawn(move || {
+                while !thread_stop.load(std::sync::atomic::Ordering::Acquire) {
+                    if host.abort_state(token).unwrap_or(false) {
+                        let reason = "run_code aborted";
+                        lane.abort(reason);
+                        fused.cancel(reason);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(DISPATCH_WAIT_SLICE_MS));
+                }
+            })
+            .ok();
+        Self { stop, handle }
+    }
+
+    fn stop(mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// The `run_code` execution bridge (dsh `createRunCodeTool`'s closure
 /// group, reified with the run-scoped state).
 pub struct Bridge {
@@ -770,96 +870,23 @@ impl Bridge {
             agent,
             owner_allowed,
         };
-        let abort_watch = if token != 0 {
-            let host = Arc::clone(&self.host);
-            let lane_watch = Arc::clone(&lane);
-            let cancel_watch = fused.clone();
-            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let thread_stop = Arc::clone(&stop);
-            let handle = std::thread::Builder::new()
-                .name("fr-ptc-abort-watch".to_owned())
-                .spawn(move || {
-                    while !thread_stop.load(std::sync::atomic::Ordering::Acquire) {
-                        if host.abort_state(token).unwrap_or(false) {
-                            let reason = "run_code aborted";
-                            lane_watch.abort(reason);
-                            cancel_watch.cancel(reason);
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            DISPATCH_WAIT_SLICE_MS,
-                        ));
-                    }
-                })
-                .ok();
-            Some((stop, handle))
-        } else {
-            None
-        };
+        let abort_watch = (token != 0).then(|| {
+            AbortWatch::start(
+                Arc::clone(&self.host),
+                Arc::clone(&lane),
+                fused.clone(),
+                token,
+            )
+        });
         let outcome = self.run_program(&plan);
-        if let Some((stop, handle)) = abort_watch {
-            stop.store(true, std::sync::atomic::Ordering::Release);
-            if let Some(handle) = handle {
-                let _ = handle.join();
-            }
+        if let Some(watch) = abort_watch {
+            watch.stop();
         }
         lane.finish("run_code settled");
-        let outcome = outcome.map_err(|message| ExecuteReply::Error {
+        map_run_outcome(outcome.map_err(|message| ExecuteReply::Error {
             code: None,
             message,
-        })?;
-        let Some(failure) = outcome.error else {
-            let mut value = json!({
-                "logs": outcome.logs,
-                "sandbox": {
-                    "mode": outcome.sandbox.mode,
-                    "denied": outcome.sandbox.denied,
-                },
-            });
-            if let Some(enforcement) = outcome.sandbox.enforcement {
-                value["sandbox"]["enforcement"] = json!(enforcement);
-            }
-            if let Some(result) = outcome.value {
-                value["result"] = result;
-            }
-            return Ok(value);
-        };
-        let logs_text = if outcome.logs.is_empty() {
-            String::new()
-        } else {
-            format!("\nCaptured output:\n{}", outcome.logs.join("\n"))
-        };
-        let enforcement_text = outcome
-            .sandbox
-            .enforcement
-            .as_ref()
-            .map_or_else(String::new, |enforcement| {
-                format!("; enforcement: {enforcement}")
-            });
-        let denied_text = if outcome.sandbox.denied {
-            "; operation denied"
-        } else {
-            ""
-        };
-        let sandbox_text = format!(
-            "\nFile sandbox: {}{enforcement_text}{denied_text}.",
-            outcome.sandbox.mode
-        );
-        let guidance = if outcome.sandbox.denied {
-            ESCALATION_GUIDANCE
-        } else {
-            ""
-        };
-        Err(ExecuteReply::Error {
-            code: Some("CODE_RUN_FAILED"),
-            message: format!(
-                "code run failed ({}): {}{}{}{guidance}",
-                failure.kind.as_str(),
-                failure.message,
-                logs_text,
-                sandbox_text
-            ),
-        })
+        })?)
     }
 
     /// Builds the run-scoped `tools` binding namespace (dsh

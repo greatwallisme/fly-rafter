@@ -224,11 +224,12 @@ unused_result_ok = "warn"
 multiple_crate_versions = "allow"
 literal_string_with_formatting_args = "allow"
 
-# The release artifacts ship as dylib plugins plus the host binary; the
-# symbol tables buy no runtime capability but cost file size and mapped
-# pages across the 38-artifact assembly.
+# The release artifacts ship as dylib plugins plus the host binary; keep the
+# symbol tables so a hang backtrace names functions (the 2026-12-16 gdb dumps
+# were all `??` with `strip = "symbols"`). Debug info stays stripped; only the
+# symbol names ride along.
 [profile.release]
-strip = "symbols"
+strip = "debuginfo"
 # Thin LTO shrinks the per-plugin cdylib text (each plugin statically links
 # its dependency graph) and lets cross-crate calls inline. The plugin set is
 # ~50MB of resident text after boot, so size is a memory lever, not just a

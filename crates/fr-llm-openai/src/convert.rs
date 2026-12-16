@@ -309,8 +309,9 @@ fn convert_assistant(
             }
             // Replay signatures: the fr-llm-deepseek `read_replay` degrade
             // semantics over the D12 envelope; kind `fr-openai`.
-            let signature_field = thinking_signature_field(source, ctx);
-            if let Some(field) = signature_field {
+            if let Some(details) = thinking_reasoning_details(source, ctx) {
+                message.insert("reasoning_details".to_owned(), Value::Array(details));
+            } else if let Some(field) = thinking_signature_field(source, ctx) {
                 message.insert(field.to_owned(), Value::String(thinking_blocks.join("\n")));
             }
         }
@@ -340,18 +341,13 @@ fn convert_assistant(
     params.push(Value::Object(message));
 }
 
-/// The reasoning replay field the provider used for a block (dsh
-/// `thinkingSignature` routed over
-/// `OPENAI_COMPLETIONS_REASONING_FIELDS`): the D12 envelope's reasoning
-/// block signature. Degrades to `None` on any envelope mismatch (dsh
-/// `read_replay` degrade → drop the replay face). The `opencode-go`
-/// `"reasoning" → "reasoning_content"` correction arm is dead here (that
-/// provider never appears in fr route tables).
-fn thinking_signature_field(
-    source: &MessageSource,
+/// The reasoning replay signature from the D12 envelope's reasoning block
+/// (the pre-replay pi-ai `thinkingSignature` slot): the first string
+/// signature. Every envelope mismatch degrades to `None`.
+fn replay_reasoning_signature<'a>(
+    source: &'a MessageSource,
     ctx: &ConvertContext<'_>,
-) -> Option<&'static str> {
-    const REASONING_FIELDS: [&str; 3] = ["reasoning", "reasoning_content", "reasoning_text"];
+) -> Option<&'a str> {
     let MessageSource::Known(KnownMessageSource::Model {
         replay_state: Some(replay),
         ..
@@ -367,14 +363,65 @@ fn thinking_signature_field(
         return None;
     }
     let blocks = replay.get("blocks")?.as_array()?;
-    blocks
+    blocks.iter().find_map(|block| {
+        let type_matches = block.get("type")?.as_str()? == "reasoning";
+        type_matches.then(|| block.get("signature")?.as_str())?
+    })
+}
+
+/// Whether one value is a well-formed `reasoning_details` entry (pi-ai
+/// `isOpenAIReasoningDetail`, verbatim field gates).
+fn is_reasoning_detail(detail: &Value) -> bool {
+    let Some(object) = detail.as_object() else {
+        return false;
+    };
+    let common_ok = object
+        .get("id")
+        .is_none_or(|value| value.is_null() || value.is_string())
+        && object.get("format").is_none_or(Value::is_string)
+        && object.get("index").is_none_or(Value::is_number);
+    if !common_ok {
+        return false;
+    }
+    match object.get("type").and_then(Value::as_str) {
+        Some("reasoning.summary") => object.get("summary").is_some_and(Value::is_string),
+        Some("reasoning.encrypted") => object.get("data").is_some_and(Value::is_string),
+        Some("reasoning.text") => {
+            object.get("text").is_some_and(Value::is_string)
+                && object
+                    .get("signature")
+                    .is_none_or(|value| value.is_null() || value.is_string())
+        }
+        _ => false,
+    }
+}
+
+/// The streamed `reasoning_details` replay face (pi-ai
+/// `parseOpenAIReasoningDetails`): a non-empty JSON array whose every entry
+/// validates; anything else degrades to the signature-field arm.
+fn thinking_reasoning_details(
+    source: &MessageSource,
+    ctx: &ConvertContext<'_>,
+) -> Option<Vec<Value>> {
+    let signature = replay_reasoning_signature(source, ctx)?;
+    let parsed: Vec<Value> = serde_json::from_str(signature).ok()?;
+    (!parsed.is_empty() && parsed.iter().all(is_reasoning_detail)).then_some(parsed)
+}
+
+/// The reasoning replay field the provider used for a block (dsh
+/// `thinkingSignature` routed over
+/// `OPENAI_COMPLETIONS_REASONING_FIELDS`): the D12 envelope's reasoning
+/// block signature. Degrades to `None` on any envelope mismatch (dsh
+/// `read_replay` degrade → drop the replay face).
+fn thinking_signature_field(
+    source: &MessageSource,
+    ctx: &ConvertContext<'_>,
+) -> Option<&'static str> {
+    const REASONING_FIELDS: [&str; 3] = ["reasoning", "reasoning_content", "reasoning_text"];
+    let signature = replay_reasoning_signature(source, ctx)?;
+    REASONING_FIELDS
         .iter()
-        .find_map(|block| {
-            let type_matches = block.get("type")?.as_str()? == "reasoning";
-            let signature = block.get("signature")?.as_str()?;
-            type_matches.then_some(signature)
-        })
-        .and_then(|signature| REASONING_FIELDS.iter().find(|field| *field == &signature))
+        .find(|field| *field == &signature)
         .copied()
 }
 
@@ -634,6 +681,89 @@ mod tests {
         assert_eq!(arguments.as_str(), Some(r#"{"cmd":"ls"}"#));
         // The bridge text.
         assert_eq!(params[3]["content"], "I have processed the tool results.");
+    }
+
+    /// Streamed `reasoning_details` replay as the structured field; a plain
+    /// field-name signature replays as the same legacy field.
+    #[test]
+    fn replays_reasoning_details_and_field_signatures() {
+        let assistant = |signature: &str, provider: &'static str| {
+            let replay = serde_json::json!({
+                "response": {"kind": "fr-openai", "version": 1, "model": "m"},
+                "blocks": [{"type": "reasoning", "signature": signature}],
+            });
+            let source = MessageSource::Known(KnownMessageSource::Model {
+                provider: provider.to_owned(),
+                model: "m".to_owned(),
+                replay_state: Some(replay),
+                extra: RawObject::new(),
+            });
+            RequestMessage::Durable(fr_wire::Message::Known(Box::new(KnownMessage::Assistant {
+                id: MessageId::new("a"),
+                content: vec![
+                    ContentBlock::Known(KnownContentBlock::Reasoning {
+                        text: "ponder".to_owned(),
+                    }),
+                    ContentBlock::Known(KnownContentBlock::Text {
+                        text: "visible".to_owned(),
+                    }),
+                ],
+                source,
+                extra: RawObject::new(),
+            })))
+        };
+        let options = |message: RequestMessage| GenerateOptions {
+            provider: "acme".to_owned(),
+            model: "m".to_owned(),
+            reasoning_effort: None,
+            messages: vec![message],
+            system: None,
+            tools: None,
+            tool_history: None,
+            temperature: None,
+            max_tokens: None,
+            stop: None,
+            signal: None,
+            session_id: None,
+            purpose: None,
+        };
+        let mut profile = compat();
+        profile.requires_thinking_as_text = false;
+        let route = RouteIdentity {
+            provider: "acme",
+            model: "m",
+        };
+        let ctx = ConvertContext {
+            route,
+            compat: &profile,
+            reasoning: true,
+            images: &no_images,
+        };
+        let details = r#"[{"type":"reasoning.text","text":"ponder"}]"#;
+        let details_options = options(assistant(details, "acme"));
+        let folded = fold_transcript(&details_options);
+        let turns = transform_history(
+            &folded.messages,
+            &ctx.route,
+            true,
+            crate::history_transform::IdNormalization::Completions,
+        );
+        let params = convert_messages(&turns, &ctx);
+        assert_eq!(
+            params[0]["reasoning_details"][0]["text"],
+            Value::String("ponder".to_owned())
+        );
+
+        let field_options = options(assistant("reasoning", "acme"));
+        let folded = fold_transcript(&field_options);
+        let turns = transform_history(
+            &folded.messages,
+            &ctx.route,
+            true,
+            crate::history_transform::IdNormalization::Completions,
+        );
+        let params = convert_messages(&turns, &ctx);
+        assert_eq!(params[0]["reasoning"], Value::String("ponder".to_owned()));
     }
 
     /// `convert_tools`: plain function schemas; `strict: false` appears

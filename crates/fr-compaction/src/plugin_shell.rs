@@ -748,7 +748,8 @@ impl WindowAbortProbe {
             // A poll refusal means the window no longer matches (an fr bug,
             // not a cancellation): the probe stays unraised and the failure
             // surfaces at the window close.
-            return maintenance_poll(&self.link, &window.session_id, &window.token).unwrap_or(false);
+            return maintenance_poll(&self.link, &window.session_id, &window.token)
+                .unwrap_or(false);
         }
         let request = serde_json::json!({ "sessionId": self.session_id });
         let Ok(bytes) = serde_json::to_vec(&request) else {

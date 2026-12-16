@@ -315,13 +315,7 @@ impl Translator {
                 .map(|text| (*field, text))
         });
         if let Some((field, text)) = reasoning_field {
-            let signature = REASONING_FIELDS
-                .iter()
-                .position(|candidate| *candidate == field);
-            let signature: &'static str = signature
-                .map(|position| REASONING_FIELDS[position])
-                .expect("field from the list");
-            chunks.extend(self.append_reasoning(text, signature));
+            chunks.extend(self.append_reasoning(text, field));
         }
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for call in tool_calls {
@@ -403,8 +397,13 @@ impl Translator {
             .iter()
             .any(|block| matches!(block, OpenBlock::ToolCall { .. }));
         // Kinds captured before the close loop replaces the blocks (the
-        // replay envelope needs them after).
+        // replay envelope needs them after); the reasoning block's field
+        // signature is its fallback when no `reasoning_details` streamed.
         let kinds: Vec<&'static str> = self.blocks.iter().map(OpenBlock::kind).collect();
+        let reasoning_field = self.blocks.iter().find_map(|block| match block {
+            OpenBlock::Reasoning { signature, .. } => *signature,
+            _ => None,
+        });
         for local in 0..self.blocks.len() {
             let block = std::mem::replace(
                 &mut self.blocks[local],
@@ -461,7 +460,7 @@ impl Translator {
         }));
         chunks.push(StreamChunk::Known(KnownStreamChunk::Finish {
             reason,
-            replay_state: Some(self.replay_envelope(&kinds)),
+            replay_state: Some(self.replay_envelope(&kinds, reasoning_field)),
         }));
         Ok(chunks)
     }
@@ -471,15 +470,29 @@ impl Translator {
     /// `reasoning_details` JSON as the signature (the dsh
     /// `thinkingSignature`), text and tool-call blocks carry their type
     /// only.
-    fn replay_envelope(&self, kinds: &[&'static str]) -> ReplayEnvelope {
+    fn replay_envelope(
+        &self,
+        kinds: &[&'static str],
+        reasoning_field: Option<&'static str>,
+    ) -> ReplayEnvelope {
+        // pi-ai `applyStreamedReasoningDetails`: streamed reasoning_details
+        // become the block signature; without them the feeding field name
+        // (`reasoning_content`, `reasoning`, ...) is the signature. The old
+        // always-`[]` signature made every replayed reasoning block
+        // unrecognizable and dropped all prior reasoning from requests while
+        // the meter still priced it.
+        let signature = if self.reasoning_details.is_empty() {
+            reasoning_field.unwrap_or("reasoning_content").to_owned()
+        } else {
+            serde_json::to_string(&self.reasoning_details).unwrap_or_else(|_| "[]".to_owned())
+        };
         let blocks: Vec<Value> = kinds
             .iter()
             .map(|kind| {
                 if *kind == "reasoning" {
                     serde_json::json!({
                         "type": "reasoning",
-                        "signature": serde_json::to_string(&self.reasoning_details)
-                            .unwrap_or_else(|_| "[]".to_owned()),
+                        "signature": signature,
                     })
                 } else {
                     serde_json::json!({ "type": kind })
@@ -722,6 +735,33 @@ mod tests {
         let details: Vec<Value> = serde_json::from_str(signature).expect("details array");
         assert_eq!(details.len(), 1);
         assert_eq!(details[0]["text"], "ab");
+    }
+
+    /// Without streamed `reasoning_details`, the feeding field name rides the
+    /// replay envelope as the signature (pi-ai `thinkingSignature`).
+    #[test]
+    fn reasoning_field_signature_replays_without_details() {
+        let mut translator = Translator::new("m", true);
+        translator
+            .translate_chunk(&chunk(json!({
+                "choices": [{"delta": {"reasoning": "think"}}],
+            })))
+            .expect("reasoning chunk");
+        translator
+            .translate_chunk(&chunk(json!({
+                "choices": [{"finish_reason": "stop", "delta": {}}],
+            })))
+            .expect("finish chunk");
+        let tail = translator.end_of_stream().expect("settles");
+        let Some(StreamChunk::Known(KnownStreamChunk::Finish {
+            replay_state: Some(envelope),
+            ..
+        })) = tail.last()
+        else {
+            panic!("finish with envelope expected");
+        };
+        let blocks = envelope.blocks.as_ref().expect("blocks");
+        assert_eq!(blocks[0]["signature"], "reasoning");
     }
 
     /// A supporting endpoint that ends without `finish_reason` throws; a

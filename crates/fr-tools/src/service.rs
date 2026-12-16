@@ -586,6 +586,7 @@ pub struct DispatchRequest {
 }
 
 /// The dispatch-wait request: the token plus an optional bounded slice.
+///
 /// Without `timeout_ms` the call keeps the original run-to-settle contract;
 /// with it, the call returns `{"pending": true, "token": ...}` when the
 /// body has not settled yet so the caller can release the tools instance
@@ -1429,7 +1430,7 @@ struct DispatchWaitEntry {
 }
 
 impl DispatchWaitEntry {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             settle: Mutex::new(None),
             ready: Condvar::new(),
@@ -1437,11 +1438,13 @@ impl DispatchWaitEntry {
     }
 
     fn complete(&self, settle: WireSettle) {
-        let mut slot = self
-            .settle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(settle);
+        {
+            let mut slot = self
+                .settle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *slot = Some(settle);
+        }
         self.ready.notify_all();
     }
 
@@ -1539,11 +1542,16 @@ impl ToolsService {
 
     /// Joins every in-flight dispatch worker (the teardown discipline:
     /// plugin-owned threads never outlive the activation).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the dispatch-worker lock is poisoned.
     pub fn join_workers(&mut self) {
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
-        let private = std::mem::take(&mut *self.dispatch_workers.lock().expect("dispatch-worker lock"));
+        let private =
+            std::mem::take(&mut *self.dispatch_workers.lock().expect("dispatch-worker lock"));
         for worker in private {
             let _ = worker.join();
         }
@@ -1608,9 +1616,10 @@ impl ToolsService {
                 let spawned = std::thread::Builder::new()
                     .name("fr-tools-dispatch-wait".to_owned())
                     .spawn(move || {
-                        let settled = std::panic::catch_unwind(
-                            std::panic::AssertUnwindSafe(|| registry.dispatch_scheduled(&exec)),
-                        );
+                        let settled =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                registry.dispatch_scheduled(&exec)
+                            }));
                         let settle = match settled {
                             Ok(Ok(crate::registry::ScheduledDispatch::PostResult(result))) => {
                                 WireSettle {
@@ -1637,8 +1646,9 @@ impl ToolsService {
                                 result: crate::types::ToolExecutionResult::Failure(
                                     crate::types::ToolExecutionFailure {
                                         error: crate::types::ToolFailure {
-                                            message: "tools dispatch-wait: the body thread panicked"
-                                                .to_owned(),
+                                            message:
+                                                "tools dispatch-wait: the body thread panicked"
+                                                    .to_owned(),
                                             info: None,
                                         },
                                         content: Vec::new(),

@@ -1217,13 +1217,9 @@ fn refresh_stream_cache(
         // user's viewport anchored relative to the stream's bottom instead of
         // letting the old bounded-window height jump them to the top.
         if cache.height >= previous_height {
-            model.scroll = model
-                .scroll
-                .saturating_add(cache.height - previous_height);
+            model.scroll = model.scroll.saturating_add(cache.height - previous_height);
         } else {
-            model.scroll = model
-                .scroll
-                .saturating_sub(previous_height - cache.height);
+            model.scroll = model.scroll.saturating_sub(previous_height - cache.height);
         }
     }
     model.stream_cache = cache;
@@ -2236,7 +2232,7 @@ fn footer_lines(
         left.push((
             format!(
                 "ctx {percent:.0}% {}/{}",
-                format_token_count(model.ctx_used),
+                format_token_count(model.context_used_tokens().unwrap_or(0)),
                 format_token_count(model.ctx_window)
             ),
             style,

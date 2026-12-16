@@ -142,6 +142,10 @@ pub(super) struct ProxyWake {
     signal: std::sync::Condvar,
 }
 
+/// Bound on the proxy's wait for a provider notification; the advisory
+/// notification may be lost, so the proxy re-drains at this cadence.
+const PROXY_WAIT_FALLBACK: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Debug, Default)]
 struct WakeState {
     ready: bool,
@@ -171,13 +175,24 @@ impl ProxyWake {
         self.signal.notify_all();
     }
 
-    /// Parks until a bit is raised; clears both bits on return. Consuming
-    /// the abort bit keeps the proxy from spinning on a sticky flag after
-    /// the one relay (`abort_relayed`); it re-parks until the face settles.
+    /// Parks until a bit is raised or the bounded fallback wait expires;
+    /// clears both bits on return. Consuming the abort bit keeps the proxy
+    /// from spinning on a sticky flag after the one relay (`abort_relayed`);
+    /// the bounded wait is the lost-notification fallback — the provider
+    /// notification is advisory and a worker that dies without a terminal
+    /// notification must not park the proxy forever. Every timeout returns
+    /// to the drain loop, which observes the face FIFO's terminal state.
     fn wait(&self) -> bool {
         let mut state = self.state.lock().expect("proxy wake lock poisoned");
         while !state.ready && !state.aborted {
-            state = self.signal.wait(state).expect("proxy wake lock poisoned");
+            let (next, timeout) = self
+                .signal
+                .wait_timeout(state, PROXY_WAIT_FALLBACK)
+                .expect("proxy wake lock poisoned");
+            state = next;
+            if timeout.timed_out() {
+                break;
+            }
         }
         state.ready = false;
         let aborted = state.aborted;

@@ -917,9 +917,7 @@ impl BuiltinTools {
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
                 return self.serve_job_body(
                     |seams, arguments, agent, _| {
-                        crate::job_tools::execute_output_with_token(
-                            seams, &arguments, agent, token,
-                        )
+                        crate::job_tools::execute_output_with_token(seams, &arguments, agent, token)
                     },
                     arguments,
                     agent,
