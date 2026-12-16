@@ -889,6 +889,15 @@ pub struct Model {
     pub(crate) paste_counter: u32,
     /// The last measured input width (display cells; updated by `draw`).
     pub input_width: u16,
+    /// Horizontal padding inside the composer (cells per side, 0..=3).
+    pub editor_padding_x: u16,
+    /// Horizontal padding around timeline content (0 or 1 cell per side).
+    pub output_pad: u16,
+    /// Whether the terminal hardware cursor is placed; `false` draws the
+    /// reverse-video block cursor instead (pi's `showHardwareCursor`).
+    pub show_hardware_cursor: bool,
+    /// The visible composer window's first visual row (updated by `draw`).
+    pub input_scroll: u16,
     /// The sticky display column while moving vertically through visual rows.
     pub(crate) preferred_visual_col: Option<u16>,
     /// Undo snapshots (oldest first).
@@ -1082,6 +1091,10 @@ impl Model {
             pastes: BTreeMap::new(),
             paste_counter: 0,
             input_width: 80,
+            editor_padding_x: 0,
+            output_pad: 1,
+            show_hardware_cursor: false,
+            input_scroll: 0,
             preferred_visual_col: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),

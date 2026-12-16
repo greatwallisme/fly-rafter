@@ -124,6 +124,19 @@ impl Theme {
     }
 }
 
+/// The composer border colour for a reasoning-effort level (the pi
+/// `getThinkingBorderColor` mapping realized with the fr palette).
+#[must_use]
+pub fn thinking_border_color(level: Option<&str>, palette: &Palette) -> Color {
+    match level.map(str::to_ascii_lowercase).as_deref() {
+        Some("low") => palette.tool_read,
+        Some("medium") => palette.accent,
+        Some("high") => palette.tool_edit,
+        Some("xhigh" | "max") => palette.warn,
+        _ => palette.dim,
+    }
+}
+
 /// Whether the terminal's `COLORFGBG` advertises a light background
 /// (standard white index 7 or bright white 15).
 fn terminal_reports_light_background() -> bool {

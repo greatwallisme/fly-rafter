@@ -1264,6 +1264,25 @@ fn tui_row() -> Schema {
             false,
             "Print the final transcript after the TUI restores the terminal.",
         ),
+        integer_property(
+            "editor-padding-x",
+            0,
+            Some(3),
+            0,
+            "Horizontal padding inside the TUI composer, in cells per side.",
+        ),
+        integer_property(
+            "output-pad",
+            0,
+            Some(1),
+            1,
+            "Horizontal transcript padding in cells per side (pi outputPad).",
+        ),
+        boolean_default_property(
+            "show-hardware-cursor",
+            false,
+            "Place the terminal hardware cursor; false draws a reverse-video block cursor.",
+        ),
         Property {
             name: "keybindings".to_owned(),
             required: false,
@@ -2912,6 +2931,9 @@ mod tests {
                 "theme",
                 "alternate-screen",
                 "exit-transcript",
+                "editor-padding-x",
+                "output-pad",
+                "show-hardware-cursor",
                 "keybindings"
             ]
         );
@@ -2970,6 +2992,63 @@ mod tests {
         );
         assert_eq!(
             validate(schema, &serde_json::json!({"keybindings": {"search": 1}})).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn tui_rail_declares_display_padding_and_cursor_keys() {
+        let schema = lookup("fr-tui").expect("the tui rail declaration");
+        let Schema::Object { properties, .. } = schema else {
+            panic!("the tui declaration is an object");
+        };
+        let property = |name: &str| {
+            properties
+                .iter()
+                .find(|property| property.name == name)
+                .map(|property| &property.schema)
+                .expect("the display property is declared")
+        };
+        let Schema::Integer {
+            min, max, default, ..
+        } = property("editor-padding-x")
+        else {
+            panic!("editor-padding-x is an integer");
+        };
+        assert_eq!((*min, *max, *default), (Some(0), Some(3), Some(0)));
+        let Schema::Integer {
+            min, max, default, ..
+        } = property("output-pad")
+        else {
+            panic!("output-pad is an integer");
+        };
+        assert_eq!((*min, *max, *default), (Some(0), Some(1), Some(1)));
+        let Schema::Boolean { default, .. } = property("show-hardware-cursor") else {
+            panic!("show-hardware-cursor is a boolean");
+        };
+        assert_eq!(*default, Some(false));
+        assert_eq!(
+            validate(
+                schema,
+                &serde_json::json!({
+                    "editor-padding-x": 3,
+                    "output-pad": 0,
+                    "show-hardware-cursor": true
+                })
+            )
+            .len(),
+            0
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"editor-padding-x": 4})).len(),
+            1
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"output-pad": 2})).len(),
+            1
+        );
+        assert_eq!(
+            validate(schema, &serde_json::json!({"show-hardware-cursor": "yes"})).len(),
             1
         );
     }

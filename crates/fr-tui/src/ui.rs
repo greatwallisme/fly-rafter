@@ -23,10 +23,25 @@ use crate::model::{
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
 use crate::render::markdown::{MdColors, render_markdown_with, top_level_block_ranges};
 use crate::terminal_view::TerminalView;
-use crate::theme::{Palette, tool_color};
+use crate::theme::{Palette, thinking_border_color, tool_color};
 
-/// The maximum input editor rows.
-pub const MAX_INPUT_ROWS: u16 = 5;
+/// The minimum composer rows (pi's `Math.max(5, floor(terminalRows * 0.3))`).
+pub const MIN_INPUT_ROWS: u16 = 5;
+
+/// The dynamic composer row ceiling for a terminal of `terminal_height` rows:
+/// at least five rows, growing with the terminal (pi editor `maxVisibleLines`).
+#[must_use]
+pub fn max_input_rows(terminal_height: u16) -> u16 {
+    // floor(rows * 0.3) without floating point; height is u16 so u32 cannot
+    // overflow when multiplied by 3.
+    let scaled = u32::from(terminal_height) * 3 / 10;
+    let scaled = u16::try_from(scaled).unwrap_or(u16::MAX);
+    if scaled > MIN_INPUT_ROWS {
+        scaled
+    } else {
+        MIN_INPUT_ROWS
+    }
+}
 
 /// The help rows (the PRD key table digest; the trailing command hints
 /// include the reasoning toggle, Agent preset, model/status/resume and
@@ -89,6 +104,34 @@ fn truncate_to_width(text: &str, width: usize) -> String {
     }
     out.push('…');
     out
+}
+
+/// Builds one composer rule line, optionally embedding a hidden-row hint
+/// (`↑ N more` / `↓ N more`) at the left like pi's editor borders.
+fn rule_with_hint(width: usize, hint: Option<&str>) -> String {
+    let Some(hint) = hint else {
+        return "─".repeat(width);
+    };
+    if width == 0 {
+        return String::new();
+    }
+    let prefix = format!("── {hint} ");
+    let prefix_width = display_width(&prefix);
+    if prefix_width >= width {
+        truncate_to_width(&prefix, width)
+    } else {
+        format!("{prefix}{}", "─".repeat(width - prefix_width))
+    }
+}
+
+/// Places the focused input caret: the hardware cursor when configured,
+/// otherwise a reverse-video block over the already-rendered cell.
+fn place_focused_cursor(frame: &mut Frame, hardware: bool, x: u16, y: u16) {
+    if hardware {
+        frame.set_cursor_position(Position::new(x, y));
+    } else if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+        cell.set_style(cell.style().add_modifier(Modifier::REVERSED));
+    }
 }
 
 /// One input visual row's styled spans: a leading `/command` and `@mention`
@@ -286,7 +329,6 @@ fn subagent_prompt_rect(area: Rect, height: u16) -> Rect {
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
-    model.input_width = area.width;
     // No full-frame Clear: ratatui resets the incoming buffer each draw and
     // diffs it against the previous frame, so a band that shrinks already
     // repaints its vacated cells blank. Clearing the whole area first wrote
@@ -305,11 +347,25 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         0
     };
-    let input_layout = input_layout::layout(&model.input, model.caret, area.width);
+    // pi's `editorPaddingX` (0..=3) shrinks the editable width and indents
+    // the composer; the padding never consumes the whole terminal width.
+    let input_pad = if input_allowed {
+        usize::from(model.editor_padding_x.min(3))
+            .min(usize::from(area.width.saturating_sub(1)) / 2)
+    } else {
+        0
+    };
+    let input_pad = u16::try_from(input_pad).unwrap_or(0);
+    let input_width = area
+        .width
+        .saturating_sub(input_pad.saturating_mul(2))
+        .max(1);
+    model.input_width = input_width;
+    let input_layout = input_layout::layout(&model.input, model.caret, input_width);
     let input_height = if input_allowed {
         u16::try_from(input_layout.rows.len())
             .unwrap_or(u16::MAX)
-            .clamp(1, MAX_INPUT_ROWS)
+            .clamp(1, max_input_rows(area.height))
     } else {
         0
     };
@@ -385,7 +441,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let job_area = sections[5];
     let delegation_area = sections[6];
     let activity_area = sections[7];
-    let input_area = sections[9];
+    let input_band = sections[9];
+    let input_area = Rect {
+        x: input_band.x.saturating_add(input_pad),
+        y: input_band.y,
+        width: input_width,
+        height: input_band.height,
+    };
     let queue_area = sections[11];
     let help_area = sections[12];
     let footer_area = sections[13];
@@ -469,8 +531,18 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         sections[1],
     );
 
-    // Timeline.
-    render_timeline(frame, model, content_area, palette, mode, now_ms);
+    // Timeline. The output padding is a 0/1 cell gutter per side (pi
+    // `outputPad`); degenerate widths fall back to the full band.
+    let timeline_pad = u16::from(content_area.width > 2 && model.output_pad > 0);
+    let timeline_area = Rect {
+        x: content_area.x.saturating_add(timeline_pad),
+        y: content_area.y,
+        width: content_area
+            .width
+            .saturating_sub(timeline_pad.saturating_mul(2)),
+        height: content_area.height,
+    };
+    render_timeline(frame, model, timeline_area, palette, mode, now_ms);
 
     // Docked task panel.
     if dock_height > 0 {
@@ -564,31 +636,45 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
     }
 
-    // Input rules and editor.
+    // Input rules and editor. The window follows the caret while keeping a
+    // stable scroll offset (pi editor `scrollOffset`); the borders embed the
+    // hidden-row counts and use the thinking-level colour.
+    let visible = usize::from(input_height);
+    let caret_row = usize::from(input_layout.caret_row);
+    let (scroll, hidden_above, hidden_below) = if input_height > 0 {
+        let max_scroll = input_layout.rows.len().saturating_sub(visible);
+        let mut scroll = usize::from(model.input_scroll).min(max_scroll);
+        if caret_row < scroll {
+            scroll = caret_row;
+        } else if caret_row >= scroll + visible {
+            scroll = caret_row + 1 - visible;
+        }
+        scroll = scroll.min(max_scroll);
+        model.input_scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
+        let below = input_layout.rows.len().saturating_sub(scroll + visible);
+        (scroll, scroll, below)
+    } else {
+        (0, 0, 0)
+    };
     if rule_height > 0 {
-        let rule = "─".repeat(usize::from(area.width));
+        let border_style = fg(
+            thinking_border_color(model.reasoning_effort.as_deref(), palette),
+            mode,
+        );
+        let top_hint = (hidden_above > 0).then(|| format!("↑ {hidden_above} more"));
+        let bottom_hint = (hidden_below > 0).then(|| format!("↓ {hidden_below} more"));
+        let top = rule_with_hint(usize::from(area.width), top_hint.as_deref());
+        let bottom = rule_with_hint(usize::from(area.width), bottom_hint.as_deref());
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                rule.clone(),
-                fg(palette.dim, mode),
-            ))),
+            Paragraph::new(Line::from(Span::styled(top, border_style))),
             sections[8],
         );
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(rule, fg(palette.dim, mode)))),
+            Paragraph::new(Line::from(Span::styled(bottom, border_style))),
             sections[10],
         );
     }
     if input_height > 0 {
-        let visible = usize::from(input_height);
-        let caret_row = usize::from(input_layout.caret_row);
-        // Follow the caret: when the caret moves past the visible window,
-        // slide the window so the caret row stays on screen (IN-02).
-        let scroll = if caret_row >= visible {
-            caret_row + 1 - visible
-        } else {
-            0
-        };
         let lines: Vec<Line> = if model.input.is_empty() && focus == InputFocus::Main {
             vec![Line::from(Span::styled(
                 truncate_to_width(
@@ -623,7 +709,12 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             let column = input_layout
                 .caret_col
                 .min(input_area.width.saturating_sub(1));
-            frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
+            place_focused_cursor(
+                frame,
+                model.show_hardware_cursor,
+                input_area.x + column,
+                input_area.y + row,
+            );
         }
     }
 
@@ -764,6 +855,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             palette,
             mode,
             focus == InputFocus::Picker,
+            model.show_hardware_cursor,
         );
     }
     if let Some(question) = &model.question {
@@ -775,6 +867,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             mode,
             focus == InputFocus::QuestionOther,
             model.question_scroll,
+            model.show_hardware_cursor,
         );
         model.frame.question_scroll = rendered.scroll;
         model.question_hits = rendered.hits;
@@ -794,6 +887,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             focus == InputFocus::Secret,
             caret,
             model.secret_reveal,
+            model.show_hardware_cursor,
         );
     }
     if let Some(prompt) = &model.subagent_prompt {
@@ -806,6 +900,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             mode,
             focus == InputFocus::SubagentPrompt,
             caret,
+            model.show_hardware_cursor,
         );
     }
     if let Some(preview) = &model.subagent_preview {
@@ -827,7 +922,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         crate::search::refresh(model);
         let focused = focus == InputFocus::Search;
         if let Some(state) = model.search.as_ref() {
-            draw_search_panel(frame, area, state, palette, mode, focused);
+            draw_search_panel(
+                frame,
+                area,
+                state,
+                palette,
+                mode,
+                focused,
+                model.show_hardware_cursor,
+            );
         }
     }
 }
@@ -2847,6 +2950,7 @@ fn draw_secret_prompt(
     focused: bool,
     caret: usize,
     reveal: bool,
+    hardware: bool,
 ) {
     let overlay = secret_overlay_rect(area);
     if overlay.width == 0 || overlay.height == 0 {
@@ -2920,7 +3024,7 @@ fn draw_secret_prompt(
         let column = u16::try_from(caret_col)
             .unwrap_or(u16::MAX)
             .min(inner.width.saturating_sub(1));
-        frame.set_cursor_position(Position::new(inner.x + column, inner.y + 1));
+        place_focused_cursor(frame, hardware, inner.x + column, inner.y + 1);
     }
 }
 
@@ -3039,6 +3143,10 @@ fn draw_subagent_preview(
 }
 
 /// The parent-to-child message composer (bottom-anchored overlay).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the overlay renderer receives its frame, model slice, palette and focus flags"
+)]
 fn draw_subagent_prompt(
     frame: &mut Frame,
     area: Rect,
@@ -3047,6 +3155,7 @@ fn draw_subagent_prompt(
     mode: ColorMode,
     focused: bool,
     caret: usize,
+    hardware: bool,
 ) {
     let caret = caret.min(prompt.text.len());
     let rows = subagent_prompt_rows(&prompt.text, area.width, caret);
@@ -3094,7 +3203,7 @@ fn draw_subagent_prompt(
             .saturating_sub(u16::try_from(scroll).unwrap_or(u16::MAX))
             .min(inner.height.saturating_sub(1));
         let column = layout.caret_col.min(inner.width.saturating_sub(1));
-        frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
+        place_focused_cursor(frame, hardware, inner.x + column, inner.y + row);
     }
 }
 
@@ -3300,6 +3409,7 @@ fn draw_picker(
     palette: &Palette,
     mode: ColorMode,
     focused: bool,
+    hardware: bool,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -3353,7 +3463,7 @@ fn draw_picker(
         let column = u16::try_from(filter_column)
             .unwrap_or(u16::MAX)
             .min(inner.width.saturating_sub(1));
-        frame.set_cursor_position(Position::new(inner.x + column, inner.y));
+        place_focused_cursor(frame, hardware, inner.x + column, inner.y);
     }
     let footer_height = u16::from(inner.height >= 2);
     let body = Rect {
@@ -3490,6 +3600,7 @@ fn draw_search_panel(
     palette: &Palette,
     mode: ColorMode,
     focused: bool,
+    hardware: bool,
 ) {
     let overlay = search_overlay_rect(area);
     if overlay.width == 0 || overlay.height == 0 {
@@ -3536,7 +3647,7 @@ fn draw_search_panel(
         let column = u16::try_from(column)
             .unwrap_or(u16::MAX)
             .min(inner.width.saturating_sub(1));
-        frame.set_cursor_position(Position::new(inner.x + column, inner.y));
+        place_focused_cursor(frame, hardware, inner.x + column, inner.y);
     }
     let footer_height = u16::from(inner.height >= 2);
     let body = Rect {
@@ -3706,6 +3817,10 @@ fn record_question_hit(hits: &mut Vec<QuestionHitRow>, start: usize, end: usize,
     clippy::too_many_lines,
     reason = "the dialog renders its per-question and review pages in one ordered pass"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the question renderer receives its frame, dialog, palette and focus/scroll flags"
+)]
 fn draw_question(
     frame: &mut Frame,
     area: Rect,
@@ -3714,6 +3829,7 @@ fn draw_question(
     mode: ColorMode,
     focused: bool,
     user_scroll: u16,
+    hardware: bool,
 ) -> QuestionDraw {
     frame.render_widget(Clear, area);
     let block = Block::default()
@@ -3902,7 +4018,7 @@ fn draw_question(
         let column = u16::try_from(column)
             .unwrap_or(u16::MAX)
             .min(inner.width.saturating_sub(1));
-        frame.set_cursor_position(Position::new(inner.x + column, inner.y + row));
+        place_focused_cursor(frame, hardware, inner.x + column, inner.y + row);
     }
     QuestionDraw {
         scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
@@ -4513,6 +4629,7 @@ mod input_and_overlay_render_tests {
     #[test]
     fn input_rows_and_caret_agree_with_the_rendered_buffer() {
         let mut model = Model::new("s", "/work");
+        model.show_hardware_cursor = true;
         model.input = "0123456789".to_owned();
         model.caret = 10;
         let mut terminal = draw_terminal(&mut model, 10, 30);
@@ -4535,12 +4652,14 @@ mod input_and_overlay_render_tests {
     #[test]
     fn the_input_window_follows_the_caret_past_max_rows() {
         let mut model = Model::new("s", "/work");
+        model.show_hardware_cursor = true;
         model.input = (0..8)
             .map(|index| format!("row{index}"))
             .collect::<Vec<_>>()
             .join("\n");
         model.caret = model.input.len();
-        let mut terminal = draw_terminal(&mut model, 20, 30);
+        // Height 20 -> max(5, floor(20*0.3)) = 6 visible rows.
+        let mut terminal = draw_terminal(&mut model, 20, 20);
         let cursor = terminal
             .backend_mut()
             .get_cursor_position()
@@ -4548,23 +4667,100 @@ mod input_and_overlay_render_tests {
         assert!(row_text(&terminal, cursor.y).contains("row7"));
         let frame = frame_text(&terminal);
         assert!(!frame.contains("row0"), "the top rows scroll out: {frame}");
-        assert!(frame.contains("row3"), "the last five rows stay visible");
+        assert!(
+            !frame.contains("row1"),
+            "two rows sit above the window: {frame}"
+        );
+        assert!(frame.contains("row2"), "the last six rows stay visible");
+        assert!(
+            frame.contains("↑ 2 more"),
+            "the top border names hidden rows: {frame}"
+        );
+        assert!(!frame.contains("↓ "), "no hidden rows below: {frame}");
 
         model.caret = 0;
-        let mut terminal = draw_terminal(&mut model, 20, 30);
+        let mut terminal = draw_terminal(&mut model, 20, 20);
         let cursor = terminal
             .backend_mut()
             .get_cursor_position()
             .expect("cursor position");
         assert!(row_text(&terminal, cursor.y).contains("row0"));
         let frame = frame_text(&terminal);
-        assert!(frame.contains("row4"));
+        assert!(frame.contains("row5"));
         assert!(!frame.contains("row7"), "the tail scrolls out: {frame}");
+        assert!(
+            frame.contains("↓ 2 more"),
+            "the bottom border names hidden rows: {frame}"
+        );
+    }
+
+    #[test]
+    fn input_height_grows_with_the_terminal_and_borders_show_hidden_rows() {
+        assert_eq!(max_input_rows(10), 5);
+        assert_eq!(max_input_rows(20), 6);
+        assert_eq!(max_input_rows(60), 18);
+        let mut model = Model::new("s", "/work");
+        model.input = (0..30)
+            .map(|index| format!("l{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        model.caret = model.input.len();
+        let terminal = draw_terminal(&mut model, 30, 60);
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("l29"));
+        assert!(frame.contains("l12"), "18 rows are visible: {frame}");
+        assert!(
+            !frame.contains("l11"),
+            "twelve rows are hidden above: {frame}"
+        );
+        assert!(frame.contains("↑ 12 more"), "{frame}");
+        assert!(model.frame.input.height <= 18);
+    }
+
+    #[test]
+    fn editor_padding_indents_the_composer_and_fake_cursor_is_the_default() {
+        let mut model = Model::new("s", "/work");
+        model.editor_padding_x = 2;
+        model.input = "abc".to_owned();
+        model.caret = 3;
+        let mut terminal = draw_terminal(&mut model, 40, 20);
+        let area = model.frame.input;
+        assert_eq!(area.x, 2, "editor-padding-x indents the content");
+        assert_eq!(area.width, 36, "padding consumes cells on both sides");
+        let cursor = (area.x + 3, area.y);
+        let cell = &terminal.backend().buffer()[cursor];
+        assert!(
+            cell.modifier.contains(ratatui::style::Modifier::REVERSED),
+            "the default fake cursor reverses the caret cell"
+        );
+        assert_eq!(
+            terminal
+                .backend_mut()
+                .get_cursor_position()
+                .expect("position"),
+            Position::new(0, 0),
+            "hardware cursor stays unplaced by default"
+        );
+        model.show_hardware_cursor = true;
+        let mut terminal = draw_terminal(&mut model, 40, 20);
+        assert_eq!(
+            terminal
+                .backend_mut()
+                .get_cursor_position()
+                .expect("position"),
+            Position::new(cursor.0, cursor.1)
+        );
+        let cell = &terminal.backend().buffer()[cursor];
+        assert!(
+            !cell.modifier.contains(ratatui::style::Modifier::REVERSED),
+            "hardware cursor mode does not also paint the fake block"
+        );
     }
 
     #[test]
     fn overlays_suppress_the_editor_caret_and_focus_their_own_input() {
         let mut model = Model::new("s", "/work");
+        model.show_hardware_cursor = true;
         model.input = "hello".to_owned();
         model.caret = 5;
         assert_eq!(input_focus(&model), InputFocus::Main);
@@ -4625,6 +4821,7 @@ mod input_and_overlay_render_tests {
     #[test]
     fn question_other_editing_draws_its_caret() {
         let mut model = Model::new("s", "/work");
+        model.show_hardware_cursor = true;
         model.question = Some(QuestionDialog {
             questions: vec![crate::model::QuestionView {
                 id: "q1".to_owned(),
@@ -4670,6 +4867,7 @@ mod input_and_overlay_render_tests {
     #[test]
     fn question_other_caret_tracks_mid_text_position() {
         let mut model = Model::new("s", "/work");
+        model.show_hardware_cursor = true;
         model.question = Some(QuestionDialog {
             questions: vec![crate::model::QuestionView {
                 id: "q1".to_owned(),
@@ -5124,6 +5322,7 @@ mod input_and_overlay_render_tests {
     #[test]
     fn picker_filter_caret_stays_visible_in_a_narrow_overlay() {
         let mut model = Model::new("s", "/work");
+        model.show_hardware_cursor = true;
         let mut picker = crate::picker::Picker::new(
             crate::picker::PickerKind::Resume,
             "Resume a session",

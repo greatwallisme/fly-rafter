@@ -305,12 +305,7 @@ fn click_input(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {
     let width = model.input_width;
     let layout = input_layout::layout(&model.input, model.caret, width);
     let visible = usize::from(frame.input.height);
-    let caret_row = usize::from(layout.caret_row);
-    let scroll = if caret_row >= visible {
-        caret_row + 1 - visible
-    } else {
-        0
-    };
+    let scroll = usize::from(model.input_scroll).min(layout.rows.len().saturating_sub(visible));
     let clicked_row = usize::from(row.saturating_sub(frame.input.y)) + scroll;
     if let Some(visible_row) = layout.rows.get(clicked_row) {
         let target_col = usize::from(column.saturating_sub(frame.input.x));

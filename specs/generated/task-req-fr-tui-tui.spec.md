@@ -13,7 +13,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - 技术栈 MUST：ratatui 0.29（unstable-rendered-line-info）+ crossterm 0.28 + pulldown-cmark 0.10 + unicode-width 0.2；fr-tui 为纯投影层：`Model::apply(event)` fold 进状态，`draw()` 只读渲染。
 - 事件循环 MUST：spawn_blocking 轮询线程 → tokio mpsc → 主循环 `tokio::select!`（按键 rx / 事件 rx / 审批信号 / 问题信号 / 补全 debounce 120ms / 100ms 重绘 ticker / shutdown watch）；通信全走 channel。
-- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（clamp MAX_INPUT_ROWS）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 footer 的项目段只渲染当前项目的文件夹名（叶子目录名，`/` 根保留自身标签），完整 cwd 不进 footer——`@` mention 解析仍用 model.cwd 全路径（2026-11-29 用户请求）。
+- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 footer 的项目段只渲染当前项目的文件夹名（叶子目录名，`/` 根保留自身标签），完整 cwd 不进 footer——`@` mention 解析仍用 model.cwd 全路径（2026-11-29 用户请求）。
 - 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 翻页 ±5 行 / 鼠标滚轮滚动；Shift+Tab 循环 permission mode；Ctrl+O/T/R 展开工具卡/任务面板/子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
@@ -62,9 +62,11 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - P2 管理面（2026-12-11 用户裁“先残余、再补 P2”）：descriptor inject 再增 `settings`、`pluginInventory`、`mcp-resources`、`credentials`、`terminals`、`workspaceChanges`。`/plugins` 只读 `pluginInventory LIST`(20)，info overlay 显示 `entryId · moduleName · enabled/disabled`；`/mcp` 只读 `mcp-resources LIST_SERVERS`(6) `{sessionId}`，显示当前会话 active server 名；`/config` 只读 `settings LIST_NAMESPACES`(1)，namespace 选择器 + info overlay（value/base/user/revision，服务端 secret redaction 原样）；`/key [<ref>|unset <ref>]` 经 `credentials DESCRIBE`(1)/`SET`(2)/`UNSET`(3)，masked prompt 的值不进 history/completion/transcript/notice；`/changes [<index>]` 折叠 durable `workspace/changes` 事件的 `seq` 后经 `workspaceChanges SUMMARY`(1)/`DIFF`(2) 查看最近 turn 的变更文件与 diff；`/terminal [list|new [<shell>]|close <id>|rename <id> <title>|<id>]` 经 `terminals` 浏览器面 LIST(4002)/SHELLS(4001)/CREATE(4003)/ATTACH_OPEN(4006)/ATTACH_POLL(4007)/RENAME(4008)/CLOSE(4009)，overlay 只轮询当前 attach 流，`Esc` detach，`Ctrl+C` 作为 `0x03` 发送给 shell。所有服务缺席/空表/拒绝点名 notice；列表有界；overlay 退化尺寸不 panic。设置写面、插件安装/启停、MCP 增删、桌面打开、多 tab/分栏/dock 均不实现。
 - 残余取消（2026-12-11）：`UiCore` 在 `turn/end`、`agent/error`、running→非 running、切会话、teardown 时向已 park 的 approval/question reply lane 回 `{"answer":"delegate"}` / `{"delegate":true}` 并清 modal/deferred；`ask_tx`/`key_tx`/`cmd_tx` 全部有界，满时 fail-closed（ask 回 delegate，key/command 丢弃并诊断），不再无界堆积。
 
-- TUI 编辑器/鼠标/覆盖层修复（2026-12-14，fr 自有 UX 增强）：输入绘制、行数测量、光标定位与鼠标命中共用 `src/input_layout.rs` 的视觉行布局（按显示宽度贪心折行，宽度预留 1 列给光标；CJK/组合字符/宽字符安全；超过 `MAX_INPUT_ROWS` 时输入区跟随光标滚动）；引入 `unicode-segmentation`（=1.13.3），移动/删除按字素簇；主编辑器支持视觉行 ↑/↓（粘性列）、词级移动/删除、kill-ring/yank/yank-pop、撤销/重做（Ctrl+-、Ctrl+Z，重做 Ctrl+Shift+Z）、Ctrl+] 字符跳转、Shift+Enter/Ctrl+J 换行（统一反斜杠续行语义）；粘贴按当前焦点路由并规范化 CRLF/CR；焦点模型隐藏覆盖层下的主输入光标，并在 picker 过滤行/question Other/secret/subagent prompt 显示自身光标；question/approval 支持 PageUp/PageDown 与滚轮滚动、长 detail/命令可达且 approval 固定选项可见；帮助层模态化（Esc/?/q 关闭，Ctrl+C 穿透）；鼠标滚轮按坐标命中覆盖层或时间线，点击输入放置光标、点击 picker/question/approval 行合成 Enter 走同一键路由；时间线上滚暂停跟随时活动行显示提示。可观察差异相对 dsh：这些键位/鼠标/滚动属于 fr 对 pi 参照的 TUI 交互补齐，不改变会话日志、协议 wire 或服务语义（PRD 19.2 条 90）。
+- TUI 编辑器/鼠标/覆盖层修复（2026-12-14，fr 自有 UX 增强）：输入绘制、行数测量、光标定位与鼠标命中共用 `src/input_layout.rs` 的视觉行布局（按显示宽度贪心折行，宽度预留 1 列给光标；CJK/组合字符/宽字符安全；超过 `MAX_INPUT_ROWS` 时输入区跟随光标滚动）；引入 `unicode-segmentation`（=1.13.3），移动/删除按字素簇；主编辑器支持视觉行 ↑/↓（粘性列）、词级移动/删除、kill-ring/yank/yank-pop、撤销/重做（Ctrl+-、Ctrl+Z，重做 Ctrl+Shift+Z）、Ctrl+] 字符跳转、Shift+Enter/Ctrl+J 换行（统一反斜杠续行语义）；粘贴按当前焦点路由并规范化 CRLF/CR；焦点模型隐藏覆盖层下的主输入光标，并在 picker 过滤行/question Other/secret/subagent prompt 按 show-hardware-cursor 放置硬件光标或绘制反显假光标；question/approval 支持 PageUp/PageDown 与滚轮滚动、长 detail/命令可达且 approval 固定选项可见；帮助层模态化（Esc/?/q 关闭，Ctrl+C 穿透）；鼠标滚轮按坐标命中覆盖层或时间线，点击输入放置光标、点击 picker/question/approval 行合成 Enter 走同一键路由；时间线上滚暂停跟随时活动行显示提示。可观察差异相对 dsh：这些键位/鼠标/滚动属于 fr 对 pi 参照的 TUI 交互补齐，不改变会话日志、协议 wire 或服务语义（PRD 19.2 条 90）。
 
 - Question Other 完整编辑器与外部编辑器模式一致性（2026-12-17 fr-tui parity G-02/G-04）：question Other 以字节 caret 编辑（Left/Right/Home/End/Delete/Backspace、Ctrl/Alt 词移动与词删、Ctrl+U/K/A/E、Ctrl+Z 撤销与 Ctrl+Shift+Z 重做、粘贴在 caret 处插入），绘制光标与 `input_layout` 同一折行结果；`$VISUAL/$EDITOR` 退出时按当前 `alternate-screen` 配置对称恢复模式，主屏模式绝不切换 alternate screen。
+
+- 输入区视觉与显示配置（2026-12-17 fr-tui parity G-03）：输入可见行上限随终端高度动态取 `max(5, floor(rows*0.3))`（折行计数、光标与滚动共用 `input_layout`），窗口保持滚动偏移并在上下边框嵌入 `↑ N more` / `↓ N more` 隐藏行提示；边框颜色按 reasoning effort 分级（off/none=dim，low=读蓝，medium=accent 青，high=编辑洋红，xhigh/max=warn）。新增 fr-tui rail 键 `editor-padding-x`（整数 0..=3 默认 0，输入内容左右缩进并减少布局宽度）、`output-pad`（整数 0..=1 默认 1，时间线内容左右留白）、`show-hardware-cursor`（布尔默认 false：默认绘制反显块假光标，true 时定位硬件光标）；三键经 entryConfig 读取并进入 config-catalog。
 
 ## Boundaries
 
@@ -1833,6 +1835,39 @@ Scenario: 外部编辑器保持主屏模式
   假设 TUI 以 alternate-screen=false 主屏模式运行
   当 打开并退出外部编辑器
   那么 挂起/恢复序列不包含 alternate screen 切换，只恢复 paste/mouse 模式；alternate-screen=true 时对称 leave/enter
+
+
+Scenario: 输入区高度随终端增长并显示隐藏行提示
+  Test: input_height_grows_with_the_terminal_and_borders_show_hidden_rows
+  假设 终端高度 60 行且输入有 30 个视觉行
+  当 绘制输入区
+  那么 可见 18 行并显示 `↑ 12 more` 隐藏行提示
+
+Scenario: 输入窗口跟随光标滚动并保留提示
+  Test: the_input_window_follows_the_caret_past_max_rows
+  假设 终端高度 20 行（最多 6 行输入）且输入为 8 行
+  当 光标在末尾或移动到开头
+  那么 窗口分别显示后 6 行/前 6 行并更新 `↑ 2 more` / `↓ 2 more`
+
+Scenario: 输入 padding 与假光标默认关闭硬件光标
+  Test: editor_padding_indents_the_composer_and_fake_cursor_is_the_default
+  假设 editor-padding-x=2 且 show-hardware-cursor 默认为 false
+  当 绘制输入框并切换 show-hardware-cursor=true
+  那么 输入区左右缩进 2 列；默认 caret 单元反显且不设置硬件光标，显式开启后设置硬件光标且不画假光标
+
+Scenario: 显示配置解析默认与钳制
+  Test: display_config_resolves_padding_output_pad_and_hardware_cursor
+  假设 激活配置缺失或携带 editor-padding-x/output-pad/show-hardware-cursor
+  当 解析显示配置
+  那么 padding 默认 0 并钳制到 3，output-pad 默认 1 并钳制到 1，show-hardware-cursor 默认 false
+
+Scenario: schema 声明显示配置键
+  Test:
+    Package: fr-schema
+    Filter: tui_rail_declares_display_padding_and_cursor_keys
+  假设 fr-schema 的 fr-tui rail
+  当 校验 schema
+  那么 声明 editor-padding-x(0..3,0)/output-pad(0..1,1)/show-hardware-cursor(false) 且越界值拒绝
 
 
 ## Questions

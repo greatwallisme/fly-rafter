@@ -315,6 +315,9 @@ pub struct ShellState {
     theme: Mutex<Theme>,
     alternate_screen: Mutex<bool>,
     exit_transcript: Mutex<bool>,
+    editor_padding_x: Mutex<u16>,
+    output_pad: Mutex<u16>,
+    show_hardware_cursor: Mutex<bool>,
     keybindings: Mutex<crate::keymap::Bindings>,
     bus: Arc<BoundedQueue<BusEvent>>,
     ask_tx: Sender<Ask>,
@@ -343,6 +346,9 @@ impl ShellState {
             theme: Mutex::new(Theme::default()),
             alternate_screen: Mutex::new(true),
             exit_transcript: Mutex::new(false),
+            editor_padding_x: Mutex::new(0),
+            output_pad: Mutex::new(1),
+            show_hardware_cursor: Mutex::new(false),
             keybindings: Mutex::new(crate::keymap::Bindings::new()),
             bus: Arc::new(BoundedQueue::new(BUS_CAPACITY)),
             ask_tx,
@@ -404,6 +410,9 @@ impl ShellState {
             .map_or_else(|_| Theme::default(), |slot| *slot);
         let alternate_screen = self.alternate_screen.lock().map_or(true, |slot| *slot);
         let exit_transcript = self.exit_transcript.lock().is_ok_and(|slot| *slot);
+        let editor_padding_x = self.editor_padding_x.lock().map_or(0, |slot| *slot);
+        let output_pad = self.output_pad.lock().map_or(1, |slot| *slot);
+        let show_hardware_cursor = self.show_hardware_cursor.lock().is_ok_and(|slot| *slot);
         let keybindings = self
             .keybindings
             .lock()
@@ -421,6 +430,9 @@ impl ShellState {
                     theme,
                     alternate_screen,
                     exit_transcript,
+                    editor_padding_x,
+                    output_pad,
+                    show_hardware_cursor,
                     keybindings,
                 );
             });
@@ -936,6 +948,15 @@ unsafe extern "C" fn setup(
             if let Ok(mut slot) = state.exit_transcript.lock() {
                 *slot = resolve_exit_transcript(section);
             }
+            if let Ok(mut slot) = state.editor_padding_x.lock() {
+                *slot = resolve_editor_padding_x(section);
+            }
+            if let Ok(mut slot) = state.output_pad.lock() {
+                *slot = resolve_output_pad(section);
+            }
+            if let Ok(mut slot) = state.show_hardware_cursor.lock() {
+                *slot = resolve_show_hardware_cursor(section);
+            }
             if let Ok(mut slot) = state.keybindings.lock() {
                 *slot = crate::keymap::parse_config(section);
             }
@@ -1199,6 +1220,10 @@ const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
     clippy::too_many_arguments,
     reason = "the UI thread receives the boot facts, channels and resolved TUI flags"
 )]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the UI thread receives the resolved TUI flags explicitly"
+)]
 fn run_ui(
     link: HostLink,
     facts: &Value,
@@ -1209,6 +1234,9 @@ fn run_ui(
     theme: Theme,
     alternate_screen: bool,
     exit_transcript: bool,
+    editor_padding_x: u16,
+    output_pad: u16,
+    show_hardware_cursor: bool,
     keybindings: crate::keymap::Bindings,
 ) {
     let argv: Vec<String> = facts
@@ -1405,6 +1433,9 @@ fn run_ui(
         exit_transcript,
         keybindings,
         alternate_screen,
+        editor_padding_x,
+        output_pad,
+        show_hardware_cursor,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -4823,6 +4854,31 @@ fn resolve_exit_transcript(config: Option<&Value>) -> bool {
         .unwrap_or(false)
 }
 
+/// The composer horizontal padding (`editor-padding-x`, 0..=3, default 0).
+fn resolve_editor_padding_x(config: Option<&Value>) -> u16 {
+    config
+        .and_then(|value| value.get("editor-padding-x"))
+        .and_then(Value::as_u64)
+        .map_or(0, |value| u16::try_from(value.min(3)).unwrap_or(0))
+}
+
+/// The timeline horizontal padding (`output-pad`, 0 or 1, default 1).
+fn resolve_output_pad(config: Option<&Value>) -> u16 {
+    config
+        .and_then(|value| value.get("output-pad"))
+        .and_then(Value::as_u64)
+        .map_or(1, |value| u16::try_from(value.min(1)).unwrap_or(1))
+}
+
+/// Whether the TUI places the terminal hardware cursor (default false: the
+/// composer/overlays draw a reverse-video block cursor, the pi default).
+fn resolve_show_hardware_cursor(config: Option<&Value>) -> bool {
+    config
+        .and_then(|value| value.get("show-hardware-cursor"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// The commands service descriptors ranked for one `/` query, plus the
 /// diagnostic of a skills-catalog refusal (the commands service itself stays
 /// silent exactly as before — a composition without it is a supported shape,
@@ -5246,6 +5302,10 @@ fn read_git_branch(cwd: &str) -> Option<String> {
     clippy::similar_names,
     reason = "session/session_id name the service field and the model field"
 )]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the UI loop receives the resolved TUI flags explicitly"
+)]
 async fn ui_loop(
     link: HostLink,
     args: &Args,
@@ -5267,6 +5327,9 @@ async fn ui_loop(
     exit_transcript: bool,
     keybindings: crate::keymap::Bindings,
     alternate_screen: bool,
+    editor_padding_x: u16,
+    output_pad: u16,
+    show_hardware_cursor: bool,
 ) -> Result<(u32, String), String> {
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
@@ -5274,6 +5337,9 @@ async fn ui_loop(
     core.model.show_reasoning = show_reasoning;
     core.model.git_branch = read_git_branch(&cwd);
     core.model.keybindings = keybindings;
+    core.model.editor_padding_x = editor_padding_x;
+    core.model.output_pad = output_pad;
+    core.model.show_hardware_cursor = show_hardware_cursor;
     core.model.reasoning_effort = effort.clone();
     // The fresh-session preset resolved before the loop: the boot footer
     // names it rather than waiting for the first session event. An adopted
@@ -7259,13 +7325,14 @@ mod tests {
         path_completion_items, permission_catalog, poll_terminal, preset_roster, queue_edit_draft,
         queue_notice, queue_picker, read_default_model, read_file_preview, rename_session,
         rename_terminal, resolve_alternate_screen, resolve_default_agent_preset,
-        resolve_exit_transcript, resolve_show_reasoning, resolve_theme, resume_picker, run_changes,
-        run_config, run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
-        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
-        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
-        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
-        status_notice, store_credential, submit_prompt, switch_session, teardown, terminal_picker,
-        user_content_blocks,
+        resolve_editor_padding_x, resolve_exit_transcript, resolve_output_pad,
+        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_theme, resume_picker,
+        run_changes, run_config, run_files_command, run_jobs_command, run_key, schedule_notice,
+        schedule_picker, select_agent_preset, select_model, send_subagent_message,
+        send_terminal_deposit, serve_interaction, session_references, set_session_archive,
+        set_session_pin, setup, show_changes_diff, show_changes_summary, show_config_namespace,
+        show_mcp, show_plugins, status_notice, store_credential, submit_prompt, switch_session,
+        teardown, terminal_picker, user_content_blocks,
     };
     use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
@@ -9869,6 +9936,28 @@ mod tests {
         assert!(resolve_show_reasoning(Some(
             &json!({"show-reasoning": "yes"})
         )));
+    }
+
+    #[test]
+    fn display_config_resolves_padding_output_pad_and_hardware_cursor() {
+        assert_eq!(resolve_editor_padding_x(None), 0);
+        assert_eq!(resolve_editor_padding_x(Some(&json!({}))), 0);
+        assert_eq!(
+            resolve_editor_padding_x(Some(&json!({"editor-padding-x": 2}))),
+            2
+        );
+        assert_eq!(
+            resolve_editor_padding_x(Some(&json!({"editor-padding-x": 9}))),
+            3,
+            "padding is clamped to pi's 0..=3 range"
+        );
+        assert_eq!(resolve_output_pad(None), 1);
+        assert_eq!(resolve_output_pad(Some(&json!({"output-pad": 0}))), 0);
+        assert_eq!(resolve_output_pad(Some(&json!({"output-pad": 7}))), 1);
+        assert!(!resolve_show_hardware_cursor(None));
+        assert!(resolve_show_hardware_cursor(Some(&json!({
+            "show-hardware-cursor": true
+        }))));
     }
 
     #[test]
