@@ -262,14 +262,42 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-/// The picker overlay's outer rectangle.
-fn picker_overlay_rect(area: Rect) -> Rect {
+/// A centered card rectangle whose height follows the content, clamped to
+/// the terminal and a preferred minimum/maximum (the shared overlay/list
+/// geometry helper, G-09).
+fn adaptive_overlay_rect(
+    area: Rect,
+    min_width: u16,
+    max_width: u16,
+    desired_outer_height: u16,
+    min_height: u16,
+    max_height: u16,
+) -> Rect {
     if area.width == 0 || area.height == 0 {
         return Rect::new(area.x, area.y, 0, 0);
     }
-    let width = area.width.saturating_sub(4).clamp(1, 100).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(1, 24).min(area.height);
+    let width = area
+        .width
+        .saturating_sub(4)
+        .clamp(min_width.min(area.width).max(1), max_width)
+        .min(area.width);
+    let available = area.height.saturating_sub(4).max(1).min(area.height);
+    let height = desired_outer_height
+        .clamp(min_height, max_height)
+        .min(available);
     centered_rect(area, width, height)
+}
+
+/// The picker overlay's content-adaptive outer rectangle.
+fn picker_overlay_rect(area: Rect, row_count: usize) -> Rect {
+    let visible_rows = if row_count == 0 { 1 } else { row_count.min(10) };
+    let body_lines = if row_count == 0 {
+        1
+    } else {
+        u16::try_from(visible_rows.saturating_mul(2)).unwrap_or(u16::MAX)
+    };
+    let desired_inner = 1u16.saturating_add(body_lines).saturating_add(1);
+    adaptive_overlay_rect(area, 24, 100, desired_inner.saturating_add(2), 6, 24)
 }
 
 /// The approval card's outer rectangle.
@@ -655,7 +683,10 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let queue_area = sections[11];
     let help_area = sections[12];
     let footer_area = sections[13];
-    let picker_rect = picker_overlay_rect(area);
+    let picker_rect = model.picker.as_ref().map_or_else(
+        || Rect::new(area.x, area.y, 0, 0),
+        |picker| picker_overlay_rect(area, picker.rows.len()),
+    );
     let approval_rect = approval_overlay_rect(area);
     let secret_rect = secret_overlay_rect(area);
     let subagent_prompt_height = model.subagent_prompt.as_ref().map_or(3, |prompt| {
@@ -1070,6 +1101,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             mode,
             focus == InputFocus::Picker,
             model.show_hardware_cursor,
+            model.picker_hover,
         );
     }
     if let Some(question) = &model.question {
@@ -1082,6 +1114,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             focus == InputFocus::QuestionOther,
             model.question_scroll,
             model.show_hardware_cursor,
+            model.question_hover,
         );
         model.frame.question_scroll = rendered.scroll;
         model.question_hits = rendered.hits;
@@ -4407,6 +4440,10 @@ fn filter_window(filter: &str, caret: usize, room: usize) -> (String, usize) {
     clippy::too_many_lines,
     reason = "the picker overlay draws its search, viewport and footer in one frame pass"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the picker renderer receives its frame, picker, palette, focus and hover state"
+)]
 fn draw_picker(
     frame: &mut Frame,
     area: Rect,
@@ -4415,17 +4452,44 @@ fn draw_picker(
     mode: ColorMode,
     focused: bool,
     hardware: bool,
+    hover: Option<usize>,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let overlay = picker_overlay_rect(area);
+    let overlay = picker_overlay_rect(area, picker.rows.len());
     frame.render_widget(Clear, overlay);
+    let title_text = if picker.kind == crate::picker::PickerKind::Resume {
+        let scope = if picker.resume_scope_all {
+            "All"
+        } else {
+            "Current Folder"
+        };
+        let sort = if picker.resume_sort_name {
+            "Name"
+        } else {
+            "Threaded"
+        };
+        let mut parts = vec![
+            format!("{} ({scope})", picker.title),
+            format!("Sort: {sort}"),
+        ];
+        if picker.resume_named_only {
+            parts.push("Named".to_owned());
+        }
+        if picker.resume_show_path {
+            parts.push("Path".to_owned());
+        }
+        parts.join(" · ")
+    } else {
+        picker.title.clone()
+    };
+    let title_shown = truncate_to_width(&title_text, usize::from(area.width.saturating_sub(4)));
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .title(Span::styled(
-            format!(" {} ", picker.title),
+            format!(" {title_shown} "),
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(overlay);
@@ -4492,12 +4556,21 @@ fn draw_picker(
         }
         for (index, row) in picker.rows.iter().enumerate().skip(first).take(visible) {
             let selected = index == picker.selected;
-            let marker = if selected { "> " } else { "  " };
+            let hovered = !selected && index == hover.unwrap_or(usize::MAX);
+            let marker = if selected {
+                "> "
+            } else if hovered {
+                "› "
+            } else {
+                "  "
+            };
             let current = if row.current { " *" } else { "" };
             let label_style = if row.disabled {
                 fg(palette.dim, mode)
             } else if selected {
                 fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else if hovered {
+                fg(palette.ok, mode).add_modifier(Modifier::UNDERLINED)
             } else {
                 Style::default()
             };
@@ -4505,6 +4578,8 @@ fn draw_picker(
                 fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
             } else if selected {
                 fg(palette.accent, mode)
+            } else if hovered {
+                fg(palette.ok, mode).add_modifier(Modifier::UNDERLINED)
             } else {
                 fg(palette.dim, mode)
             };
@@ -4515,12 +4590,30 @@ fn draw_picker(
                 ),
                 label_style,
             )));
+            let detail_text = if picker.kind == crate::picker::PickerKind::Resume
+                && picker.resume_show_path
+                && !row.cwd.is_empty()
+            {
+                format!("  {} · {}", row.detail, row.cwd)
+            } else {
+                format!("  {}", row.detail)
+            };
             lines.push(Line::from(Span::styled(
-                truncate_to_width(&format!("  {}", row.detail), usize::from(inner.width)),
+                truncate_to_width(&detail_text, usize::from(inner.width)),
                 detail_style,
             )));
         }
         frame.render_widget(Paragraph::new(lines), body);
+        if picker.rows.len() > visible {
+            render_scrollbar(
+                frame,
+                body,
+                first.saturating_mul(2),
+                picker.rows.len().saturating_mul(2),
+                palette,
+                mode,
+            );
+        }
     }
     if footer_height > 0 {
         let hint = if picker.rows.is_empty() {
@@ -4835,6 +4928,7 @@ fn draw_question(
     focused: bool,
     user_scroll: u16,
     hardware: bool,
+    hover: Option<QuestionHit>,
 ) -> QuestionDraw {
     frame.render_widget(Clear, area);
     let block = Block::default()
@@ -4897,8 +4991,19 @@ fn draw_question(
         ];
         for (index, (button, hit)) in buttons.iter().enumerate() {
             let selected = index == dialog.review_selected;
-            let marker = if selected { "> " } else { "  " };
-            let style = selected_style(selected, palette, mode);
+            let hovered = hover == Some(*hit);
+            let marker = if selected {
+                "> "
+            } else if hovered {
+                "› "
+            } else {
+                "  "
+            };
+            let style = if hovered && !selected {
+                fg(palette.ok, mode).add_modifier(Modifier::UNDERLINED)
+            } else {
+                selected_style(selected, palette, mode)
+            };
             let start = lines.len();
             let _ = push_wrapped_line(&mut lines, &format!("{marker}{button}"), style, width);
             record_question_hit(&mut hits, start, lines.len(), *hit);
@@ -4932,17 +5037,29 @@ fn draw_question(
                 .and_then(|flags| flags.get(index))
                 .copied()
                 .unwrap_or(false);
-            let marker = if row == dialog.cursor { "> " } else { "  " };
+            let hovered = hover == Some(QuestionHit::Option(index));
+            let marker = if row == dialog.cursor {
+                "> "
+            } else if hovered {
+                "› "
+            } else {
+                "  "
+            };
             let check = if question.multi_select {
                 if selected { "[x] " } else { "[ ] " }
             } else {
                 ""
             };
             let start = lines.len();
+            let option_style = if hovered && row != dialog.cursor {
+                fg(palette.ok, mode).add_modifier(Modifier::UNDERLINED)
+            } else {
+                fg(palette.accent, mode)
+            };
             let _ = push_wrapped_line(
                 &mut lines,
                 &format!("{marker}{}. {check}{}", index + 1, option.label),
-                fg(palette.accent, mode),
+                option_style,
                 width,
             );
             record_question_hit(&mut hits, start, lines.len(), QuestionHit::Option(index));
@@ -5001,10 +5118,12 @@ fn draw_question(
         let _ = push_wrapped_line(&mut lines, hint, fg(palette.dim, mode), width);
     }
     let inner_height = usize::from(inner.height);
+    let total_lines = lines.len();
     let max_scroll = lines.len().saturating_sub(inner_height);
     let scroll = usize::from(user_scroll).min(max_scroll);
     let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(inner_height).collect();
     frame.render_widget(Paragraph::new(visible), inner);
+    render_scrollbar(frame, inner, scroll, total_lines, palette, mode);
     let hits = hits
         .into_iter()
         .filter(|entry| {
@@ -5810,7 +5929,12 @@ mod input_and_overlay_render_tests {
             .backend_mut()
             .get_cursor_position()
             .expect("cursor position");
-        assert_eq!((cursor.x, cursor.y), (10, 4), "caret follows the filter");
+        let inner = model.frame.picker_inner;
+        assert_eq!(
+            (cursor.x, cursor.y),
+            (inner.x + 7, inner.y),
+            "caret follows the filter in the content-sized card"
+        );
         if let Some(picker) = model.picker.as_mut() {
             picker.push_char('a');
             picker.push_char('b');
@@ -5820,7 +5944,120 @@ mod input_and_overlay_render_tests {
             .backend_mut()
             .get_cursor_position()
             .expect("cursor position");
-        assert_eq!((cursor.x, cursor.y), (12, 4));
+        assert_eq!((cursor.x, cursor.y), (inner.x + 9, inner.y));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test exercises adaptive picker and question cards with hover and scrollbar"
+    )]
+    fn overlay_cards_are_content_adaptive_with_hover_and_scrollbar() {
+        let mut model = Model::new("s", "/work");
+        model.open_picker(Picker::new(
+            PickerKind::Model,
+            "Models",
+            vec![
+                PickerRow::new("a", "Alpha", "first"),
+                PickerRow::new("b", "Beta", "second"),
+            ],
+        ));
+        let _ = draw_terminal(&mut model, 80, 24);
+        assert_eq!(
+            model.frame.picker.height, 8,
+            "two picker rows use a content-sized card instead of a fixed 24 rows"
+        );
+        model.open_picker(Picker::new(
+            PickerKind::Model,
+            "Models",
+            (0..12)
+                .map(|index| {
+                    PickerRow::new(
+                        format!("v{index}"),
+                        format!("Row {index}"),
+                        format!("detail {index}"),
+                    )
+                })
+                .collect(),
+        ));
+        let terminal = draw_terminal(&mut model, 80, 24);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains('█'),
+            "overflowing picker rows draw a scrollbar thumb: {frame}"
+        );
+        let inner = model.frame.picker_inner;
+        let hover_row = inner.y + 1 + 2;
+        let moved = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: inner.x + 2,
+            row: hover_row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, moved);
+        assert_eq!(model.picker_hover, Some(1));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("› Row 1"), "hover marker: {frame}");
+
+        model.picker = None;
+        model.question = Some(QuestionDialog {
+            questions: vec![crate::model::QuestionView {
+                id: "q".to_owned(),
+                header: None,
+                question: "Q".to_owned(),
+                detail: Some(
+                    (1..=30)
+                        .map(|index| format!("line {index}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                options: vec![
+                    crate::model::QuestionOptionView {
+                        label: "A".to_owned(),
+                        description: None,
+                    },
+                    crate::model::QuestionOptionView {
+                        label: "B".to_owned(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                approve: None,
+                plan_review: false,
+            }],
+            page: 0,
+            cursor: 0,
+            selected: vec![vec![false, false]],
+            other: vec![String::new()],
+            other_edit: Vec::new(),
+            editing_other: false,
+            review_selected: 0,
+            agent: "s".to_owned(),
+            call_id: None,
+        });
+        model.question_scroll = 1_000;
+        let terminal = draw_terminal(&mut model, 60, 20);
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains('█'),
+            "an overflowing question dialog draws a scrollbar thumb: {frame}"
+        );
+        let hit_row = model
+            .question_hits
+            .iter()
+            .find(|entry| entry.hit == QuestionHit::Option(1))
+            .map(|entry| entry.row)
+            .expect("the second option is visible after scrolling");
+        let moved = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 4,
+            row: hit_row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, moved);
+        assert_eq!(model.question_hover, Some(QuestionHit::Option(1)));
+        let frame = frame_text(&draw_terminal(&mut model, 60, 20));
+        assert!(frame.contains("› 2. B"), "{frame}");
     }
 
     #[test]

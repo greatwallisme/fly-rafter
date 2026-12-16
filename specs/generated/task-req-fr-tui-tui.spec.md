@@ -43,7 +43,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - header 标题副标题（同裁 Q3=c）：boot 经 `session-title` METHOD_GET(1702) `{id}` 读快照；快照含 title → header 品牌行与 session id 行之间插 dim 副标题行（dsh HeaderComponent subtitle 形态）；空快照（`{}`）→ 维持现两行形态。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
 - goal 恢复 dormant 缝（同裁 Q3=c）：回填事件上严格折 goal-source `user/message` 源内嵌的 `goal/change` 变更记录（dsh `decodeGoalEvent` 语义：round 0 的 goal-source 消息在 `source.change` 携完整变更；版本/操作六种/相位四种/块原因/转换链严格解码，非法形状按 dsh 诊断拒绝=启动失败）；折出目标存在且 phase≠complete → notice 逐字 `Goal restored (phase) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.`；fr 无 goal 提供方 → 日志无 goal-source 消息，notice 不可达（dormant；goal 功能面属 19.2 条 45 M2+ backlog，同日志同行为即 1:1）。
 
-- 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：仅当前 cwd——`header.cwd == model.cwd`，2026-12-11 用户明确不跨项目；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-persistence` 分页读（live→cold）打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；`/queue edit <n>` 与 QueueEdit 选择器把完整文本取回并置于当前草稿之前，不再用首行覆盖草稿或接受行内替换文本；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
+- 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：默认仅当前 cwd（2026-12-11 用户明确不跨项目；2026-12-17 G-08 起 Tab 可切换 All 显示其它 cwd，标题显示 Current Folder/All）；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-persistence` 分页读（live→cold）打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；`/queue edit <n>` 与 QueueEdit 选择器把完整文本取回并置于当前草稿之前，不再用首行覆盖草稿或接受行内替换文本；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
 - 选择器交互（2026-12-11 用户裁「交互反思」，替代“把 id 复制回输入行”的旧形态）：凡目标是不可记忆的 opaque id（会话 UUID、provider/model 路由、preset id、reminder id、队列位置、文件路径）的本地命令，裸命令打开可过滤选择器，绝不要求操作者从 notice 复制 id 再输入。选择器纯状态在 `picker.rs`：行携 `value`（opaque 载荷）与 `label`/`detail`（显示），键入对 label/detail/value 做 fuzzy 过滤，↑/↓ 循环且跳过 disabled 行，PageUp/PageDown 步进 5，Home/End 首尾，Enter 确认（关闭覆盖层并交 host 执行），Esc/Ctrl+C 取消，Ctrl+U 清空过滤；Resume 选择器的 Ctrl+V 打开候选会话尾部只读预览（picker 保持打开，预览 Esc 关闭后回来）。覆盖层渲染标题、过滤行、每行 label + detail、当前 `*` 标记与按键提示（按 kind 点名动作：confirm/open/attach/apply/show/delete/drop/steer/edit/fork）；选择器打开时隐藏输入光标；审批/问题 modal 仍优先于选择器。空结果渲染 `No matches.`；文件浏览器超过 500 条截断并给出 disabled 行说明；任何退化尺寸不得 panic。显式参数形式保留给脚本/熟练用户。
 - TUI 服务装配（同裁）：tui bundle 增 `workspace` 与 `schedule` 行（`workspace` 的 `fs` 来自 tools-builtin、`storage-domain` 来自宿主 manifest；`schedule` 恢复四个 `schedule_*` 工具的服务面，消除非 web 入口的 `internal_error` 断链）；descriptor 静态 inject 增 `schedule`、`workspace`、`session-projection-cache`（会话列表的零 I/O 标题来源）、`token-meter`（`/status` 的 contextBreakdown 读面）。forked 会话（`parentSession` 且 `origin` 非 subagent）可被 `--session-id` 采纳；subagent origin 仍拒绝。
 - 会话列表与标题（同裁）：`/resume` 选择器按 `createdAt` 降序，标题来源按 dsh `projectionsFor` 分裂——live 行读 `session-title GET`，cold 行读 `session-projection-cache` 的 `cached-snapshot {header, keys:["title"]}`，绝不为了标题折叠整份冷日志；cache 缺失只让该行无标题，不失败整个列表。选择器行 detail 为 `相对时间 · id8 · [fork]`，操作者按标题与年龄选择，UUID 只作为 payload 不要求输入。
@@ -90,6 +90,9 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 状态并入输入上边框与瞬时 toast（2026-12-17 fr-tui parity G-19）：活动行 band 退役（高度 0），状态文本嵌入输入上边框（隐藏行提示优先）：`llm/retry` 记录 attempt/max/delayMs 并在 `llm/retry-started` 或 turn 边界清除，显示 braille spinner `Retrying (attempt/max) in Ns... (esc to cancel)`；compaction 显示 `compacting · [reason · ]elapsed`；running 显示 spinner + `running · elapsed · tool · tool_elapsed`；idle/exit 文案保留（`· idle` / `· idle · press Ctrl+C again to exit`），scrolled-up 与 reasoning-hidden 提示同边框；tight 终端（<8 行）只画纯规则线。`Model.toast` 提供 2.5 秒瞬时通道（过期在 draw 清除），Ctrl+O 全卡切换在下边框显示 `Tool output: expanded|collapsed`。
 
 - 审批卡交互细节（2026-12-17 fr-tui parity G-24 借鉴，不改变 fr/dsh fail-closed 语义）：审批卡保留三选项、y/a/n 直选、Esc reject、Ctrl+C cancelled 与队列深度；提示拆为操作行、`esc deny · ctrl+c cancel request · waiting for decision` 行与 `a = this TUI session only (not persisted, not shared with other clients)` 行；长命令区溢出时绘制滚动条并显示 `… +N more lines · offset/total` 位置；鼠标 Moved 命中审批选项行记录 hover（`›` 标记 + 下划线），点击仍合成 Enter。wire 仍只回 `allowed-once`/`rejected`/`cancelled`/`delegate`，a 仅本 TUI 会话内存前缀允许，不持久化/不跨客户端；pi 的项目信任不混入审批窗口。
+
+- 会话选择器范围/排序/精确搜索（2026-12-17 fr-tui parity G-08 部分）：resume 选择器改为内容自适应高度；host 收集所有 cwd 候选并带 cwd 标记，默认 `Current Folder` 范围（保持 2026-12-11 默认不跨项目），Tab 切换 `All`；Ctrl+S 切换 `Sort: Threaded/Name`，Ctrl+N 隐藏 untitled，Ctrl+P 在 detail 追加 cwd 路径，Ctrl+V 预览保留；过滤语法支持 `re:<pattern>`（大小写不敏感正则）、`"phrase"`（精确子串），其余保持 fuzzy/id 子串；标题渲染 `Resume Session (<scope>) · Sort: ...`。只读 `/tree` 会话树仍未实现（留待后续评估 `SESSION_FORK_SEED` 映射）。
+- 覆盖层/列表层（2026-12-17 fr-tui parity G-09）：新增 `adaptive_overlay_rect` 内容自适应居中卡片；picker 高度随可见行数自适应（最多 10 行/24 高，不再固定 24 行），picker 与 question 绘制滚动条，鼠标 Moved 命中记录 `picker_hover`/`question_hover` 并以 `›` + 下划线显示 hover；审批卡 hover/滚动条见 G-24；焦点优先级继续由 `input_focus` 统一。
 
 ## Boundaries
 
@@ -1005,7 +1008,7 @@ Scenario: 裸 /resume 打开可过滤会话选择器
   Test: resume_picker_filters_subagents_and_titles_cold_rows_from_the_cache
   假设 存储列表含当前会话、seeded fork、subagent 子会话与另一 cwd 的会话
   当 输入裸 /resume
-  那么 picker 按 createdAt 降序只含当前 cwd、非 subagent 且非 live/当前会话的可采纳行，行 label=标题、detail=相对时间 · id8 · [fork]；cold 行标题读 projection-cache，cache miss 只留无标题行；键入 id 前缀或标题片段可过滤，Enter 交回完整 session id
+  那么 picker 按 createdAt 降序且在默认 Current Folder 范围只含当前 cwd、非 subagent 且非 live/当前会话的可采纳行，行 label=标题、detail=相对时间 · id8 · [fork]；cold 行标题读 projection-cache，cache miss 只留无标题行；键入 id 前缀或标题片段可过滤，Enter 交回完整 session id
 
 Scenario: /resume <id> 切换并处置旧会话
   Test: switch_session_replays_the_target_before_disposing_the_current_one
@@ -2039,6 +2042,24 @@ Scenario: 审批卡 hover、滚动条与会话级 a 提示
   假设 审批卡命令超过可视区且鼠标移到第三个选项
   当 绘制审批卡并发送 Mouse Moved 与点击事件
   那么 卡片显示 session-only 说明、waiting for decision、滚动条与 more lines 位置；悬停行显示 › 标记与下划线，点击选中并合成 Enter
+
+Scenario: Resume 选择器范围/排序/精确搜索
+  Test: resume_picker_scope_sort_filters_and_exact_search
+  假设 候选含当前目录与其它 cwd 的会话、untitled 行
+  当 切换 scope/named/sort/path 并使用 "phrase"/re: 过滤
+  那么 默认 Current Folder 只显示当前目录，All 显示全部，named 隐藏 untitled，按标题排序，精确短语/正则过滤生效，非法正则无结果
+
+Scenario: Resume 选择器控制键
+  Test: resume_picker_keys_toggle_scope_sort_named_and_path
+  假设 Resume picker 打开
+  当 按 Tab、Ctrl+S、Ctrl+N、Ctrl+P
+  那么 分别切换 resume_scope_all/resume_sort_name/resume_named_only/resume_show_path
+
+Scenario: 覆盖层卡片内容自适应、hover 与滚动条
+  Test: overlay_cards_are_content_adaptive_with_hover_and_scrollbar
+  假设 picker 有两行/多行，question 有超长 detail
+  当 绘制覆盖层并用鼠标 hover
+  那么 两行 picker 卡片高度为 8，多行 picker 与 question 绘制滚动条 thumb，Moved 设置 picker_hover/question_hover 并显示 › 标记
 
 ## Questions
 

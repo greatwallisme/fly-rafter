@@ -64,7 +64,7 @@ impl PickerKind {
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::Resume => "type filter · ↑/↓ · ctrl+v preview · enter confirm · esc cancel",
+            Self::Resume => "tab scope · ^S/^N/^P · ^V preview · enter confirm · esc cancel",
             Self::Model | Self::Preset => {
                 "type to filter · ↑/↓ select · enter confirm · esc cancel"
             }
@@ -104,6 +104,8 @@ pub struct PickerRow {
     /// Whether the row is shown but cannot be chosen (a catalog gap, an
     /// already-live session). The cursor skips it.
     pub disabled: bool,
+    /// The session cwd for resume rows (empty for non-session pickers).
+    pub cwd: String,
 }
 
 /// Collapses line breaks in display text so a two-line row stays two lines
@@ -130,7 +132,15 @@ impl PickerRow {
             detail: one_line(detail.into()),
             current: false,
             disabled: false,
+            cwd: String::new(),
         }
+    }
+
+    /// Carries the row's session cwd (the resume scope filter/display).
+    #[must_use]
+    pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
+        self.cwd = cwd.into();
+        self
     }
 
     /// Marks the row as the current choice (the renderer appends `*`).
@@ -163,8 +173,37 @@ impl PickerRow {
     }
 }
 
+/// Whether one row matches the picker filter syntax: `re:<pattern>` regex,
+/// `"exact phrase"` substring, or the default fuzzy/substring search.
+fn row_matches_filter(row: &PickerRow, needle: &str) -> bool {
+    if let Some(pattern) = needle.strip_prefix("re:") {
+        return regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+            .is_ok_and(|regex| {
+                regex.is_match(&row.label)
+                    || regex.is_match(&row.detail)
+                    || regex.is_match(&row.value)
+            });
+    }
+    if needle.len() >= 2 && needle.starts_with('"') && needle.ends_with('"') {
+        let phrase = needle[1..needle.len() - 1].to_lowercase();
+        if phrase.is_empty() {
+            return true;
+        }
+        return row.label.to_lowercase().contains(&phrase)
+            || row.detail.to_lowercase().contains(&phrase)
+            || row.value.to_lowercase().contains(&phrase);
+    }
+    row.matches(needle)
+}
+
 /// One open picker: the full row set, the filtered view, the filter text,
 /// and the cursor.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the resume picker carries independent scope/sort/named/path toggles"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
     /// What confirmation means.
@@ -183,6 +222,17 @@ pub struct Picker {
     /// The pending route a second-stage picker acts on (the effort
     /// picker carries the model the operator just chose).
     pub target: Option<(String, String)>,
+    /// Resume picker: show sessions from all folders instead of only the
+    /// current working directory.
+    pub resume_scope_all: bool,
+    /// Resume picker: sort alphabetically by title instead of recency order.
+    pub resume_sort_name: bool,
+    /// Resume picker: hide untitled sessions.
+    pub resume_named_only: bool,
+    /// Resume picker: append each row's cwd path to its detail line.
+    pub resume_show_path: bool,
+    /// The current session working directory (the default resume scope).
+    pub resume_cwd: String,
     /// The unfiltered open-time snapshot the filter is applied against.
     all: Vec<PickerRow>,
 }
@@ -201,6 +251,11 @@ impl Picker {
             filter_caret: 0,
             selected: 0,
             target: None,
+            resume_scope_all: false,
+            resume_sort_name: false,
+            resume_named_only: false,
+            resume_show_path: false,
+            resume_cwd: String::new(),
             all: rows,
         };
         picker.refilter();
@@ -355,6 +410,36 @@ impl Picker {
         self.refilter();
     }
 
+    /// Sets the resume picker's current folder (the default scope).
+    pub fn set_resume_cwd(&mut self, cwd: impl Into<String>) {
+        self.resume_cwd = cwd.into();
+        self.refilter();
+    }
+
+    /// Tab: toggle the resume scope between the current folder and all.
+    pub fn toggle_resume_scope(&mut self) {
+        self.resume_scope_all = !self.resume_scope_all;
+        self.refilter();
+    }
+
+    /// Ctrl+S: toggle resume sorting between recency and title.
+    pub fn toggle_resume_sort(&mut self) {
+        self.resume_sort_name = !self.resume_sort_name;
+        self.refilter();
+    }
+
+    /// Ctrl+N: toggle the named-only resume filter.
+    pub fn toggle_resume_named(&mut self) {
+        self.resume_named_only = !self.resume_named_only;
+        self.refilter();
+    }
+
+    /// Ctrl+P: toggle the resume path column.
+    pub fn toggle_resume_path(&mut self) {
+        self.resume_show_path = !self.resume_show_path;
+        self.refilter();
+    }
+
     /// The selected row, when the filtered list has one.
     #[must_use]
     pub fn selected_row(&self) -> Option<&PickerRow> {
@@ -384,13 +469,36 @@ impl Picker {
     fn refilter(&mut self) {
         let selected_value = self.selected_row().map(|row| row.value.clone());
         let needle = self.filter.trim();
+        let mut candidates: Vec<PickerRow> = self
+            .all
+            .iter()
+            .filter(|row| {
+                if self.kind == PickerKind::Resume {
+                    if !self.resume_scope_all && !row.cwd.is_empty() && row.cwd != self.resume_cwd {
+                        return false;
+                    }
+                    if self.resume_named_only && row.label == "(untitled)" {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        if self.kind == PickerKind::Resume && self.resume_sort_name {
+            candidates.sort_by(|left, right| {
+                left.label
+                    .to_lowercase()
+                    .cmp(&right.label.to_lowercase())
+                    .then_with(|| left.value.cmp(&right.value))
+            });
+        }
         self.rows = if needle.is_empty() {
-            self.all.clone()
+            candidates
         } else {
-            self.all
-                .iter()
-                .filter(|row| row.matches(needle))
-                .cloned()
+            candidates
+                .into_iter()
+                .filter(|row| row_matches_filter(row, needle))
                 .collect()
         };
         if let Some(value) = selected_value
@@ -610,5 +718,62 @@ mod tests {
             choice.target,
             Some(("deepseek-official".to_owned(), "deepseek-flash".to_owned()))
         );
+    }
+    #[test]
+    fn resume_picker_scope_sort_filters_and_exact_search() {
+        let rows = vec![
+            PickerRow::new("s1", "Beta", "2m · s1").with_cwd("/work"),
+            PickerRow::new("s2", "Alpha", "3h · s2").with_cwd("/work"),
+            PickerRow::new("s3", "Zed", "5m · s3").with_cwd("/other"),
+            PickerRow::new("s4", "(untitled)", "6m · s4").with_cwd("/other"),
+        ];
+        let mut picker = Picker::new(PickerKind::Resume, "Resume Session", rows);
+        picker.set_resume_cwd("/work");
+        let values = |picker: &Picker| {
+            picker
+                .rows
+                .iter()
+                .map(|row| row.value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values(&picker),
+            vec!["s1", "s2"],
+            "default scope is current folder"
+        );
+        picker.toggle_resume_scope();
+        assert_eq!(
+            values(&picker),
+            vec!["s1", "s2", "s3", "s4"],
+            "All includes other folders"
+        );
+        picker.toggle_resume_named();
+        assert_eq!(
+            values(&picker),
+            vec!["s1", "s2", "s3"],
+            "named-only hides untitled"
+        );
+        picker.toggle_resume_sort();
+        assert_eq!(
+            picker
+                .rows
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "Beta", "Zed"],
+            "sort toggles to alphabetical"
+        );
+        picker.toggle_resume_path();
+        assert!(picker.resume_show_path);
+        picker.insert_filter("\"alp");
+        picker.clear_filter();
+        picker.insert_filter("\"alpha\"");
+        assert_eq!(values(&picker), vec!["s2"], "exact phrase search");
+        picker.clear_filter();
+        picker.insert_filter("re:^b");
+        assert_eq!(values(&picker), vec!["s1"], "regex search");
+        picker.clear_filter();
+        picker.insert_filter("re:[");
+        assert!(picker.rows.is_empty(), "an invalid regex matches nothing");
     }
 }

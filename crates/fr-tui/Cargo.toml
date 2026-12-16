@@ -30,6 +30,7 @@ fr-config.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 pulldown-cmark.workspace = true
+regex.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
 tokio.workspace = true

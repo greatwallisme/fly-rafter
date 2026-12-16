@@ -79,6 +79,16 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
                     .find(|&&(hit_row, _)| hit_row == mouse.row)
                     .map(|&(_, index)| index);
             }
+            if model.question.is_some() {
+                model.question_hover = model
+                    .question_hits
+                    .iter()
+                    .find(|entry| entry.row == mouse.row)
+                    .map(|entry| entry.hit);
+            }
+            if model.picker.is_some() {
+                model.picker_hover = picker_row_at(model, mouse.column, mouse.row);
+            }
             if model.completion.is_some()
                 && let Some(index) = model
                     .completion_hits
@@ -370,17 +380,13 @@ fn click_input(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {
     }
 }
 
-fn click_picker(
-    model: &mut Model,
-    column: u16,
-    row: u16,
-    frame: FrameGeometry,
-) -> Option<KeyEvent> {
-    let inner = frame.picker_inner;
+/// Maps a screen cell inside the picker's inner rect to a filtered row index.
+fn picker_row_at(model: &Model, column: u16, row: u16) -> Option<usize> {
+    let inner = model.frame.picker_inner;
     if !inner.contains(column, row) {
         return None;
     }
-    let picker = model.picker.as_mut()?;
+    let picker = model.picker.as_ref()?;
     let relative_row = row.saturating_sub(inner.y);
     let footer = u16::from(inner.height >= 2);
     let body_height = inner.height.saturating_sub(1 + footer);
@@ -401,6 +407,17 @@ fn click_picker(
         0
     };
     let index = first + usize::from(body_row / 2);
+    (index < picker.rows.len()).then_some(index)
+}
+
+fn click_picker(
+    model: &mut Model,
+    column: u16,
+    row: u16,
+    _frame: FrameGeometry,
+) -> Option<KeyEvent> {
+    let index = picker_row_at(model, column, row)?;
+    let picker = model.picker.as_mut()?;
     let row_data = picker.rows.get(index)?;
     if row_data.disabled {
         return None;

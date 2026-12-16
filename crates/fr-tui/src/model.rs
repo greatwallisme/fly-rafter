@@ -1007,6 +1007,10 @@ pub struct Model {
     pub(crate) approval_hits: Vec<(u16, usize)>,
     /// Completion menu rows mapped to their item index for pointer clicks.
     pub(crate) completion_hits: Vec<(u16, usize)>,
+    /// The hovered picker row index (mouse pointer).
+    pub picker_hover: Option<usize>,
+    /// The hovered question row hit (mouse pointer).
+    pub(crate) question_hover: Option<QuestionHit>,
     /// Caret byte offset in the secret prompt (None = end of value).
     pub(crate) secret_caret: Option<usize>,
     /// Whether the secret prompt currently reveals its value (Ctrl+R).
@@ -1209,6 +1213,8 @@ impl Model {
             question_hits: Vec::new(),
             approval_hits: Vec::new(),
             completion_hits: Vec::new(),
+            picker_hover: None,
+            question_hover: None,
             secret_caret: None,
             secret_reveal: false,
             subagent_prompt_caret: None,
@@ -2177,11 +2183,13 @@ impl Model {
         self.completion_empty = false;
         self.completion_due_ms = None;
         self.picker = Some(picker);
+        self.picker_hover = None;
     }
 
     /// Closes the open picker, if any.
     pub fn close_picker(&mut self) {
         self.picker = None;
+        self.picker_hover = None;
     }
 
     /// Adds one steer notice (the dsh `Steer: {instruction}` row).

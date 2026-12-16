@@ -2106,13 +2106,6 @@ fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
         if header.pointer("/origin").and_then(Value::as_str) == Some("subagent") {
             continue;
         }
-        let cwd = header
-            .get("cwd")
-            .and_then(Value::as_str)
-            .filter(|cwd| !cwd.is_empty());
-        if cwd != Some(model.cwd.as_str()) {
-            continue;
-        }
         let created_at = header
             .get("createdAt")
             .and_then(Value::as_i64)
@@ -2147,6 +2140,11 @@ fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
         if is_live || id == model.session_id {
             continue;
         }
+        let cwd = header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
         let title = listed_title(link, &header, false)
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| "(untitled)".to_owned());
@@ -2155,13 +2153,11 @@ fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
         if forked {
             detail.push_str(" · [fork]");
         }
-        rows.push(PickerRow::new(id, title, detail));
+        rows.push(PickerRow::new(id, title, detail).with_cwd(cwd));
     }
-    Ok(Picker::new(
-        PickerKind::Resume,
-        format!("Resume a session in {}", model.cwd),
-        rows,
-    ))
+    let mut picker = Picker::new(PickerKind::Resume, "Resume Session", rows);
+    picker.set_resume_cwd(model.cwd.clone());
+    Ok(picker)
 }
 
 /// The title source of one listed session: the live title service for a
@@ -4841,6 +4837,7 @@ impl UiCore {
                     .map(|question| vec![false; question.options.len()])
                     .collect();
                 self.model.question_scroll = 0;
+                self.model.question_hover = None;
                 self.model.question = Some(QuestionDialog {
                     selected,
                     other: vec![String::new(); questions.len()],
@@ -4930,6 +4927,7 @@ impl UiCore {
         self.model.approval = None;
         self.model.approval_hover = None;
         self.model.question = None;
+        self.model.question_hover = None;
         deferred.clear();
     }
 
@@ -10871,11 +10869,13 @@ mod tests {
             fr_wire::services::agent::METHOD_LIVE_SET,
             json!({"live": {"s-current": true}}),
         );
-        link.script(
-            super::PROJECTION_CACHE_SERVICE,
-            super::PROJECTION_CACHE_CACHED_SNAPSHOT,
-            json!({"snapshot": {"values": {"title": "Old title"}}}),
-        );
+        for _ in 0..2 {
+            link.script(
+                super::PROJECTION_CACHE_SERVICE,
+                super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+                json!({"snapshot": {"values": {"title": "Old title"}}}),
+            );
+        }
         let mut model = Model::new("s-current", "/work");
         model.title = Some("Current title".to_owned());
         let mut picker = resume_picker(&host, &model).expect("picker");

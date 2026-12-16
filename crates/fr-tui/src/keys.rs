@@ -1741,6 +1741,10 @@ fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 /// PageUp/PageDown move the cursor, Enter confirms, Esc/Ctrl+C cancel.
 /// Ctrl+U clears the filter. Unlisted keys are swallowed so a picker never
 /// leaks keystrokes into the editor behind it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the picker key router covers navigation, filter editing and resume toggles in one table"
+)]
 fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     let closes = key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
@@ -1759,6 +1763,31 @@ fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 }
                 _ => KeyAction::None,
             }
+        }
+        KeyCode::Tab if picker.kind == PickerKind::Resume => {
+            picker.toggle_resume_scope();
+            KeyAction::None
+        }
+        KeyCode::Char('s')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && picker.kind == PickerKind::Resume =>
+        {
+            picker.toggle_resume_sort();
+            KeyAction::None
+        }
+        KeyCode::Char('n')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && picker.kind == PickerKind::Resume =>
+        {
+            picker.toggle_resume_named();
+            KeyAction::None
+        }
+        KeyCode::Char('p')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && picker.kind == PickerKind::Resume =>
+        {
+            picker.toggle_resume_path();
+            KeyAction::None
         }
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             picker.clear_filter();
@@ -3715,6 +3744,28 @@ mod tests {
         );
         let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
         assert_eq!(handle_key(&mut model, alt_up, 0), KeyAction::RestoreQueue);
+    }
+
+    #[test]
+    fn resume_picker_keys_toggle_scope_sort_named_and_path() {
+        let mut model = Model::new("s", "/work");
+        model.open_picker(Picker::new(
+            PickerKind::Resume,
+            "Resume Session",
+            vec![PickerRow::new("s1", "One", "2m").with_cwd("/work")],
+        ));
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        handle_key(&mut model, tab, 0);
+        assert!(model.picker.as_ref().expect("picker").resume_scope_all);
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_s, 0);
+        assert!(model.picker.as_ref().expect("picker").resume_sort_name);
+        let ctrl_n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_n, 0);
+        assert!(model.picker.as_ref().expect("picker").resume_named_only);
+        let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        handle_key(&mut model, ctrl_p, 0);
+        assert!(model.picker.as_ref().expect("picker").resume_show_path);
     }
 
     #[test]
