@@ -843,7 +843,11 @@ fn wrap_cell(text: &str, limit: usize) -> Vec<String> {
     clippy::too_many_lines,
     reason = "the lightweight tokenizer handles keywords, strings, comments and numbers in one linear pass"
 )]
-fn code_line_spans(line: &str, lang: Option<&str>, colors: MdColors) -> Vec<Span<'static>> {
+pub(crate) fn code_line_spans(
+    line: &str,
+    lang: Option<&str>,
+    colors: MdColors,
+) -> Vec<Span<'static>> {
     const KEYWORDS: &[&str] = &[
         "as", "break", "case", "catch", "class", "const", "continue", "def", "else", "enum",
         "export", "fn", "for", "from", "func", "function", "if", "impl", "import", "in", "let",

@@ -36,6 +36,12 @@ pub struct Palette {
     pub tool_read: Color,
     /// The edit/write family.
     pub tool_edit: Color,
+    /// Tool card background while queued/running.
+    pub tool_pending_bg: Color,
+    /// Tool card background after success.
+    pub tool_success_bg: Color,
+    /// Tool card background after failure.
+    pub tool_error_bg: Color,
 }
 
 impl Default for Palette {
@@ -56,6 +62,9 @@ impl Default for Palette {
             tool_bash: Color::Rgb(0xd7, 0x87, 0x00),
             tool_read: Color::Rgb(0x5f, 0x87, 0xd7),
             tool_edit: Color::Rgb(0xd7, 0x5f, 0x87),
+            tool_pending_bg: Color::Rgb(0x25, 0x2b, 0x36),
+            tool_success_bg: Color::Rgb(0x1c, 0x2e, 0x22),
+            tool_error_bg: Color::Rgb(0x35, 0x1f, 0x24),
         }
     }
 }
@@ -78,6 +87,9 @@ impl Palette {
             tool_bash: Color::Rgb(0x9a, 0x5b, 0x00),
             tool_read: Color::Rgb(0x1d, 0x4e, 0xd8),
             tool_edit: Color::Rgb(0xa0, 0x2a, 0x6a),
+            tool_pending_bg: Color::Rgb(0xee, 0xf1, 0xf6),
+            tool_success_bg: Color::Rgb(0xe6, 0xf4, 0xea),
+            tool_error_bg: Color::Rgb(0xfb, 0xe9, 0xeb),
         }
     }
 }

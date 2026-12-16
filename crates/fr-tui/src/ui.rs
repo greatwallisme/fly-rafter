@@ -21,7 +21,9 @@ use crate::model::{
     QuestionDialog, QuestionHit, QuestionHitRow, SecretPrompt, ToolStatus,
 };
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
-use crate::render::markdown::{MdColors, render_markdown_with, top_level_block_ranges};
+use crate::render::markdown::{
+    MdColors, code_line_spans, render_markdown_with, top_level_block_ranges,
+};
 use crate::terminal_view::TerminalView;
 use crate::theme::{Palette, thinking_border_color, tool_color};
 
@@ -2271,28 +2273,370 @@ fn tool_lines(
     }
     head.push(Span::styled(tail, fg(palette.dim, mode)));
     let mut lines = vec![Line::from(head)];
-    if card.expanded {
-        if let Some(diff) = edit_diff_lines(card, palette, mode) {
-            lines.extend(diff);
-        } else if let Some(result) = &card.result {
-            lines.extend(result_body(result, palette, mode, 200, ""));
-        }
-    } else if card.error == Some(true)
-        && let Some(result) = &card.result
-    {
-        lines.extend(result_body(result, palette, mode, 3, " · ctrl+o expand"));
-    } else if let Some(result) = &card.result {
-        let lines_count = result.lines().count();
-        // A one-line result has nothing hidden worth a second row; keeping the
-        // hint for genuinely multi-line output preserves the compact timeline.
-        if lines_count > 1 {
-            lines.push(Line::from(Span::styled(
-                format!("  … {lines_count} lines · ctrl+o expand"),
-                fg(palette.dim, mode),
-            )));
+    let body = if card.expanded {
+        expanded_tool_body(card, palette, mode)
+    } else {
+        collapsed_tool_body(card, palette, mode)
+    };
+    if let Some(body) = body {
+        lines.extend(body);
+    }
+    if mode != ColorMode::None {
+        let bg = tool_status_bg(status, palette);
+        for line in &mut lines {
+            for span in &mut line.spans {
+                span.style = bg.patch(span.style);
+            }
         }
     }
     lines
+}
+
+/// The tool card background for one lifecycle status.
+const fn tool_status_bg(status: ToolStatus, palette: &Palette) -> Style {
+    let bg = match status {
+        ToolStatus::Queued | ToolStatus::Running => palette.tool_pending_bg,
+        ToolStatus::Ok(_) => palette.tool_success_bg,
+        ToolStatus::Err(_) => palette.tool_error_bg,
+    };
+    Style::new().bg(bg)
+}
+
+/// Language hint for the lightweight code highlighter from a file path.
+fn language_for_path(path: &str) -> Option<&'static str> {
+    let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match extension.as_str() {
+        "rs" => Some("rust"),
+        "py" => Some("python"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "ts" | "tsx" => Some("typescript"),
+        "sh" | "bash" | "zsh" => Some("bash"),
+        "toml" => Some("toml"),
+        "yml" | "yaml" => Some("yaml"),
+        "json" => Some("json"),
+        _ => None,
+    }
+}
+
+/// One line parsed from a `read` tool result.
+struct ReadEntry {
+    /// The source line number, when the line belongs to the file body.
+    number: Option<u64>,
+    /// The line text.
+    text: String,
+}
+
+/// Extracts the numbered file lines from a read tool result's `<content>`
+/// envelope (falling back to enumerating plain text results).
+fn parse_read_result(result: &str) -> Vec<ReadEntry> {
+    let mut entries = Vec::new();
+    let body = result
+        .find("<content>\n")
+        .map_or(result, |start| &result[start + "<content>\n".len()..]);
+    let body = body.split("</content>").next().unwrap_or(body);
+    for raw in body.lines() {
+        if raw.is_empty() && result.contains("<content>") {
+            continue;
+        }
+        if let Some((number, text)) = raw.split_once(": ")
+            && let Ok(number) = number.trim().parse::<u64>()
+        {
+            entries.push(ReadEntry {
+                number: Some(number),
+                text: text.to_owned(),
+            });
+            continue;
+        }
+        entries.push(ReadEntry {
+            number: None,
+            text: raw.to_owned(),
+        });
+    }
+    entries
+}
+
+/// Renders numbered source lines with the shared code highlighter.
+fn numbered_source_lines(
+    entries: &[ReadEntry],
+    lang: Option<&str>,
+    expanded: bool,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let limit = if expanded { 400 } else { 10 };
+    let width = entries
+        .iter()
+        .filter_map(|entry| entry.number.map(|number| number.to_string().len()))
+        .max()
+        .unwrap_or(1)
+        .max(2);
+    let colors = md_colors(palette, mode);
+    let mut lines = Vec::new();
+    for entry in entries.iter().take(limit) {
+        match entry.number {
+            Some(number) => {
+                let mut spans = vec![Span::styled(
+                    format!("  {number:>width$} │ "),
+                    fg(palette.dim, mode),
+                )];
+                spans.extend(code_line_spans(&entry.text, lang, colors));
+                lines.push(Line::from(spans));
+            }
+            None => lines.push(Line::from(Span::styled(
+                format!("  {}", entry.text),
+                fg(palette.dim, mode),
+            ))),
+        }
+    }
+    let hidden = entries.len().saturating_sub(limit);
+    if hidden > 0 {
+        let suffix = if expanded { "" } else { " · ctrl+o expand" };
+        lines.push(Line::from(Span::styled(
+            format!("  … +{hidden} more lines{suffix}"),
+            fg(palette.dim, mode),
+        )));
+    }
+    lines
+}
+
+/// The `read` renderer: numbered lines with syntax highlighting; collapsed
+/// cards show a 10-line window with an expand hint.
+fn read_lines(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+    expanded: bool,
+) -> Option<Vec<Line<'static>>> {
+    let result = card.result.as_ref()?;
+    let entries = parse_read_result(result);
+    if entries.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    let path = parsed
+        .get("file_path")
+        .or_else(|| parsed.get("path"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    Some(numbered_source_lines(
+        &entries,
+        language_for_path(path),
+        expanded,
+        palette,
+        mode,
+    ))
+}
+
+/// Styles a shell output line: error results are red, truncation notices
+/// warn, and ordinary output stays dim.
+fn bash_output_style(line: &str, error: bool, palette: &Palette, mode: ColorMode) -> Style {
+    if error {
+        fg(palette.error, mode)
+    } else if line.contains("response clipped") || line.contains("truncated") {
+        fg(palette.warn, mode)
+    } else {
+        fg(palette.dim, mode)
+    }
+}
+
+/// The `bash` renderer: `$ command` plus output; collapsed cards preview the
+/// last five output lines with an earlier-lines hint.
+fn bash_lines(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+    expanded: bool,
+) -> Option<Vec<Line<'static>>> {
+    let result = card.result.as_ref()?;
+    let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    let command = parsed.get("command").and_then(serde_json::Value::as_str);
+    let error = card.error == Some(true);
+    let output: Vec<&str> = result.lines().collect();
+    let mut lines = Vec::new();
+    if expanded {
+        if let Some(command) = command {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "  $ ",
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    command.to_owned(),
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        }
+        let cap = 400;
+        let shown = output.len().min(cap);
+        for line in &output[..shown] {
+            lines.push(Line::from(Span::styled(
+                format!("  {line}"),
+                bash_output_style(line, error, palette, mode),
+            )));
+        }
+        let hidden = output.len().saturating_sub(cap);
+        if hidden > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("  … +{hidden} more lines"),
+                fg(palette.dim, mode),
+            )));
+        }
+    } else {
+        let tail = 5;
+        if output.len() > tail {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  ... ({} earlier lines, ctrl+o to expand)",
+                    output.len() - tail
+                ),
+                fg(palette.dim, mode),
+            )));
+        }
+        let start = output.len().saturating_sub(tail);
+        for line in &output[start..] {
+            lines.push(Line::from(Span::styled(
+                format!("  {line}"),
+                bash_output_style(line, error, palette, mode),
+            )));
+        }
+    }
+    Some(lines)
+}
+
+/// The `write` renderer: the written content as added lines with line numbers
+/// and code highlighting.
+fn write_lines(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+    expanded: bool,
+) -> Option<Vec<Line<'static>>> {
+    let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    let path = parsed
+        .get("file_path")
+        .or_else(|| parsed.get("path"))
+        .and_then(serde_json::Value::as_str)?;
+    let content = parsed.get("content").and_then(serde_json::Value::as_str)?;
+    let lang = language_for_path(path);
+    let colors = md_colors(palette, mode);
+    let entries: Vec<&str> = content.lines().collect();
+    let limit = if expanded { 400 } else { 5 };
+    let mut lines = vec![Line::from(Span::styled(
+        format!("  file {path}"),
+        fg(palette.dim, mode),
+    ))];
+    for (index, text) in entries.iter().take(limit).enumerate() {
+        let mut spans = vec![Span::styled(
+            format!("  + {:>4} │ ", index + 1),
+            fg(palette.add, mode),
+        )];
+        spans.extend(code_line_spans(text, lang, colors));
+        lines.push(Line::from(spans));
+    }
+    let hidden = entries.len().saturating_sub(limit);
+    if hidden > 0 {
+        let suffix = if expanded { "" } else { " · ctrl+o expand" };
+        lines.push(Line::from(Span::styled(
+            format!("  … +{hidden} more lines{suffix}"),
+            fg(palette.dim, mode),
+        )));
+    }
+    Some(lines)
+}
+
+/// The expanded body of one tool card (specialized renderers first, generic
+/// result text as the fallback).
+fn expanded_tool_body(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Option<Vec<Line<'static>>> {
+    if card.error != Some(true) {
+        match card.name.as_str() {
+            "bash" | "bash_command" => {
+                if let Some(lines) = bash_lines(card, palette, mode, true) {
+                    return Some(lines);
+                }
+            }
+            "read" => {
+                if let Some(lines) = read_lines(card, palette, mode, true) {
+                    return Some(lines);
+                }
+            }
+            "write" => {
+                if let Some(lines) = write_lines(card, palette, mode, true) {
+                    return Some(lines);
+                }
+            }
+            "edit" => {
+                if let Some(lines) = edit_diff_lines(card, palette, mode) {
+                    return Some(lines);
+                }
+            }
+            _ => {}
+        }
+    }
+    if matches!(card.name.as_str(), "bash" | "bash_command")
+        && let Some(lines) = bash_lines(card, palette, mode, true)
+    {
+        return Some(lines);
+    }
+    card.result
+        .as_ref()
+        .map(|result| result_body(result, palette, mode, 200, "", card.error == Some(true)))
+}
+
+/// The collapsed body of one tool card (the pi-style previews and hints).
+fn collapsed_tool_body(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Option<Vec<Line<'static>>> {
+    if card.error != Some(true) {
+        match card.name.as_str() {
+            "bash" | "bash_command" => {
+                if let Some(lines) = bash_lines(card, palette, mode, false) {
+                    return Some(lines);
+                }
+            }
+            "read" => {
+                if let Some(lines) = read_lines(card, palette, mode, false) {
+                    return Some(lines);
+                }
+            }
+            "write" => {
+                if let Some(lines) = write_lines(card, palette, mode, false) {
+                    return Some(lines);
+                }
+            }
+            _ => {}
+        }
+    }
+    if matches!(card.name.as_str(), "bash" | "bash_command")
+        && let Some(lines) = bash_lines(card, palette, mode, false)
+    {
+        return Some(lines);
+    }
+    let result = card.result.as_ref()?;
+    if card.error == Some(true) {
+        return Some(result_body(
+            result,
+            palette,
+            mode,
+            3,
+            " · ctrl+o expand",
+            true,
+        ));
+    }
+    let lines_count = result.lines().count();
+    if lines_count > 1 {
+        Some(vec![Line::from(Span::styled(
+            format!("  … {lines_count} lines · ctrl+o expand"),
+            fg(palette.dim, mode),
+        ))])
+    } else {
+        Some(Vec::new())
+    }
 }
 
 /// The command row.
@@ -2322,20 +2666,45 @@ fn command_lines(
     lines
 }
 
-/// The edit/write diff body, when the arguments carry both sides.
+/// One edit's old/new pair from the arguments (`edits` array or a single
+/// `old_string`/`new_string` pair).
+fn edit_pairs(parsed: &serde_json::Value) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if let Some(edits) = parsed.get("edits").and_then(serde_json::Value::as_array) {
+        for edit in edits {
+            let old = edit
+                .get("old_string")
+                .or_else(|| edit.get("oldText"))
+                .and_then(serde_json::Value::as_str);
+            let new = edit
+                .get("new_string")
+                .or_else(|| edit.get("newText"))
+                .and_then(serde_json::Value::as_str);
+            if let (Some(old), Some(new)) = (old, new) {
+                pairs.push((old.to_owned(), new.to_owned()));
+            }
+        }
+    } else if let (Some(old), Some(new)) = (
+        parsed.get("old_string").and_then(serde_json::Value::as_str),
+        parsed.get("new_string").and_then(serde_json::Value::as_str),
+    ) {
+        pairs.push((old.to_owned(), new.to_owned()));
+    }
+    pairs
+}
+
+/// The edit diff body, when the arguments carry one old/new pair or an
+/// `edits` array of multiple replacements.
 fn edit_diff_lines(
     card: &crate::model::ToolCard,
     palette: &Palette,
     mode: ColorMode,
 ) -> Option<Vec<Line<'static>>> {
     let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
-    let old = parsed
-        .get("old_string")
-        .and_then(serde_json::Value::as_str)?;
-    let new = parsed
-        .get("new_string")
-        .and_then(serde_json::Value::as_str)?;
-    let diff = minimal_line_diff(old, new);
+    let pairs = edit_pairs(&parsed);
+    if pairs.is_empty() {
+        return None;
+    }
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(path) = parsed
         .get("path")
@@ -2347,6 +2716,28 @@ fn edit_diff_lines(
             fg(palette.dim, mode),
         )));
     }
+    for (index, (old, new)) in pairs.iter().enumerate() {
+        if pairs.len() > 1 {
+            lines.push(Line::from(Span::styled(
+                format!("  edit {}", index + 1),
+                fg(palette.accent, mode),
+            )));
+        }
+        lines.extend(render_edit_pair(old, new, palette, mode));
+    }
+    Some(lines)
+}
+
+/// Renders one old/new replacement as a unified line diff with line numbers
+/// and word-level highlight on paired remove/add lines.
+fn render_edit_pair(
+    old: &str,
+    new: &str,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let diff = minimal_line_diff(old, new);
     let expanded: Vec<String> = diff
         .iter()
         .map(|line| line.text.replace('\t', "   "))
@@ -2410,7 +2801,7 @@ fn edit_diff_lines(
         }
         lines.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
     }
-    Some(lines)
+    lines
 }
 
 /// Byte lengths of the common character prefix and suffix of two strings.
@@ -2446,18 +2837,21 @@ fn common_affixes(left: &str, right: &str) -> (usize, usize) {
     (prefix_bytes, suffix_bytes)
 }
 
-/// A result body capped at a number of lines.
+/// A result body capped at a number of lines; error results use the error
+/// colour while ordinary output stays dim.
 fn result_body(
     text: &str,
     palette: &Palette,
     mode: ColorMode,
     cap: usize,
     suffix: &str,
+    error: bool,
 ) -> Vec<Line<'static>> {
+    let color = if error { palette.error } else { palette.dim };
     let mut lines: Vec<Line<'static>> = text
         .lines()
         .take(cap)
-        .map(|line| Line::from(Span::styled(format!("  {line}"), fg(palette.dim, mode))))
+        .map(|line| Line::from(Span::styled(format!("  {line}"), fg(color, mode))))
         .collect();
     let hidden = text.lines().count().saturating_sub(cap);
     if hidden > 0 {
@@ -5763,7 +6157,12 @@ mod input_and_overlay_render_tests {
                 started_ms: Some(0),
                 finished_ms: Some(10),
                 error: Some(false),
-                result: Some("line one\nline two".to_owned()),
+                result: Some(
+                    (1..=7)
+                        .map(|index| format!("line {index}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
                 expanded: false,
             }));
         let frame = frame_text(&draw_terminal(&mut model, 80, 24));
@@ -5772,14 +6171,193 @@ mod input_and_overlay_render_tests {
             !frame.contains("{\"command\""),
             "raw JSON is not the summary: {frame}"
         );
-        assert!(frame.contains("2 lines"), "{frame}");
-        assert!(frame.contains("ctrl+o expand"), "{frame}");
+        assert!(
+            frame.contains("2 earlier lines, ctrl+o to expand"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("line 7"),
+            "the tail preview is visible: {frame}"
+        );
+        assert!(!frame.contains("line 1"), "the head is hidden: {frame}");
         if let Some(TimelineBlock::Tool(card)) = model.blocks.first_mut() {
             card.expanded = true;
         }
         model.mark_blocks_dirty();
         let frame = frame_text(&draw_terminal(&mut model, 80, 24));
-        assert!(frame.contains("line one"), "{frame}");
+        assert!(frame.contains("$ cargo test --all"), "{frame}");
+        assert!(frame.contains("line 1"), "{frame}");
+        assert!(frame.contains("line 7"), "{frame}");
+    }
+
+    fn test_tool_card(
+        name: &str,
+        arguments: &serde_json::Value,
+        result: Option<&str>,
+        error: Option<bool>,
+    ) -> crate::model::ToolCard {
+        crate::model::ToolCard {
+            call_id: "call".to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_string(),
+            created_ms: 0,
+            started_ms: Some(0),
+            finished_ms: Some(5),
+            error,
+            result: result.map(str::to_owned),
+            expanded: false,
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table-driven test asserts the four specialized tool renderers and status background"
+    )]
+    fn tool_renderers_show_read_numbers_bash_tail_write_diff_and_multi_edit() {
+        let palette = Palette::default();
+        let mode = ColorMode::Sixteen;
+        // read: numbered preview capped at 10 lines, syntax highlighted.
+        let read_body = (1..=12)
+            .map(|index| format!("{index}: let x = {index};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let read_result = format!(
+            "<path>src/main.rs</path>\n<type>file</type>\n<content>\n{read_body}\n</content>"
+        );
+        let read = test_tool_card(
+            "read",
+            &serde_json::json!({"file_path": "src/main.rs"}),
+            Some(&read_result),
+            Some(false),
+        );
+        let collapsed = read_lines(&read, &palette, mode, false).expect("read lines");
+        assert_eq!(collapsed.len(), 11, "10 preview rows plus the expand hint");
+        let text: String = collapsed
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(text.contains("1 │ let x = 1;"), "{text}");
+        assert!(text.contains("+2 more lines · ctrl+o expand"), "{text}");
+        assert!(
+            !text.contains("11 │"),
+            "collapsed read hides rows past the preview: {text}"
+        );
+        let expanded = read_lines(&read, &palette, mode, true).expect("expanded read");
+        assert_eq!(expanded.len(), 12);
+        let highlighted = expanded[0].spans.iter().any(|span| {
+            span.content.contains("let") && span.style.add_modifier.contains(Modifier::BOLD)
+        });
+        assert!(highlighted, "the language keyword is highlighted");
+
+        // bash: collapsed preview keeps the last five lines and the earlier count.
+        let bash_body = (1..=8)
+            .map(|index| format!("out {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let bash = test_tool_card(
+            "bash",
+            &serde_json::json!({"command": "echo hi"}),
+            Some(&bash_body),
+            Some(false),
+        );
+        let collapsed = bash_lines(&bash, &palette, mode, false).expect("bash lines");
+        assert_eq!(collapsed.len(), 6, "hint plus five tail rows");
+        let text: Vec<String> = collapsed
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            text[0].contains("3 earlier lines, ctrl+o to expand"),
+            "{text:?}"
+        );
+        assert!(text[5].contains("out 8"), "{text:?}");
+        assert!(text.iter().all(|line| !line.contains("out 1")), "{text:?}");
+        let expanded = bash_lines(&bash, &palette, mode, true).expect("expanded bash");
+        assert_eq!(expanded.len(), 9, "$ command plus eight output rows");
+        let text: String = expanded
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(text.contains("$ echo hi"), "{text}");
+        assert!(text.contains("out 1"), "{text}");
+
+        // bash error output uses the error colour.
+        let failing = test_tool_card(
+            "bash",
+            &serde_json::json!({"command": "false"}),
+            Some("boom"),
+            Some(true),
+        );
+        let lines = bash_lines(&failing, &palette, mode, true).expect("error bash");
+        assert!(
+            lines.iter().flat_map(|line| line.spans.iter()).any(|span| {
+                span.content.contains("boom") && span.style.fg == Some(palette.error)
+            }),
+            "error output is red"
+        );
+
+        // write: added lines with numbers and highlighting.
+        let write = test_tool_card(
+            "write",
+            &serde_json::json!({
+                "file_path": "src/lib.rs",
+                "content": (1..=8).map(|i| format!("let y{i} = {i};")).collect::<Vec<_>>().join("\n")
+            }),
+            Some("ok"),
+            Some(false),
+        );
+        let expanded = write_lines(&write, &palette, mode, true).expect("write lines");
+        let text: String = expanded
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(text.contains("file src/lib.rs"), "{text}");
+        assert!(text.contains("+    1 │ let y1 = 1;"), "{text}");
+        let collapsed = write_lines(&write, &palette, mode, false).expect("collapsed write");
+        let text: String = collapsed
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(text.contains("+3 more lines · ctrl+o expand"), "{text}");
+
+        // edit: an edits array renders every pair with stable line numbers.
+        let multi = test_tool_card(
+            "edit",
+            &serde_json::json!({
+                "file_path": "src/lib.rs",
+                "edits": [
+                    {"old_string": "alpha", "new_string": "beta"},
+                    {"old_string": "gamma", "new_string": "delta"}
+                ]
+            }),
+            Some("ok"),
+            Some(false),
+        );
+        let lines = edit_diff_lines(&multi, &palette, mode).expect("multi edit diff");
+        let text: String = lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<String>();
+        assert!(text.contains("file src/lib.rs"), "{text}");
+        assert!(text.contains("edit 1") && text.contains("edit 2"), "{text}");
+        assert!(text.contains("beta") && text.contains("delta"), "{text}");
+
+        // The card background reflects the settled error status.
+        let model = Model::new("s", "/work");
+        let lines = tool_lines(&model, &failing, 10, &palette, mode);
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.style.bg == Some(palette.tool_error_bg)),
+            "error tool cards carry the error background"
+        );
     }
 
     #[test]
@@ -6045,8 +6623,8 @@ mod input_and_overlay_render_tests {
         let tool = |call: &str, command: &str, result: &str| {
             TimelineBlock::Tool(crate::model::ToolCard {
                 call_id: call.to_owned(),
-                name: "bash".to_owned(),
-                arguments: format!("{{\"command\":\"{command}\"}}"),
+                name: "grep".to_owned(),
+                arguments: format!("{{\"pattern\":\"{command}\"}}"),
                 created_ms: 0,
                 started_ms: Some(0),
                 finished_ms: Some(1),
