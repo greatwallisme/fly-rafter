@@ -829,49 +829,24 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     model.question_hits.clear();
     model.approval_hits.clear();
 
-    // Header. The session identity is the title, then the first user prompt,
-    // then the project label; the opaque session id stays in `/status` and
-    // the resume picker. Status badges appear only when they carry a state.
+    // Header. Only the brand and the session identity (title, else first user
+    // prompt, else project label): the project, run state, plan and goal live
+    // in the footer and composer bands, and the opaque session id stays in
+    // `/status` and the resume picker.
     let brand = concat!(" fly-rafter v", env!("CARGO_PKG_VERSION"));
     let mut header_spans = vec![Span::styled(
         brand,
         fg(palette.accent, mode).add_modifier(Modifier::BOLD),
     )];
-    let mut remaining = usize::from(area.width).saturating_sub(display_width(brand));
+    let remaining = usize::from(area.width).saturating_sub(display_width(brand));
     if remaining > 0 {
-        let project = header_project_label(model);
-        let (identity, show_project) = header_identity(model, &project);
-        let identity = format!("  {}", truncate_to_width(&identity, HEADER_IDENTITY_WIDTH));
-        let mut segments = vec![(identity, fg(palette.footer, mode))];
-        if show_project && !project.is_empty() {
-            segments.push((format!("  ·  {project}"), fg(palette.dim, mode)));
-        }
-        if model.compacting {
-            segments.push(("  ·  ● compacting".to_owned(), fg(palette.warn, mode)));
-        } else if model.running {
-            segments.push(("  ·  ● running".to_owned(), fg(palette.accent, mode)));
-        }
-        if model.plan_active {
-            segments.push(("  ·  plan".to_owned(), fg(palette.warn, mode)));
-        }
-        if let Some(phase) = &model.goal_phase {
-            segments.push((format!("  ·  goal {phase}"), fg(palette.dim, mode)));
-        }
-        for (text, style) in segments {
-            if remaining == 0 {
-                break;
-            }
-            let shown = truncate_to_width(&text, remaining);
-            let used = display_width(&shown);
-            if used == 0 {
-                break;
-            }
-            let truncated = used < display_width(&text);
-            header_spans.push(Span::styled(shown, style));
-            remaining = remaining.saturating_sub(used);
-            if truncated {
-                break;
-            }
+        let identity = format!(
+            "  {}",
+            truncate_to_width(&header_identity(model), HEADER_IDENTITY_WIDTH)
+        );
+        let shown = truncate_to_width(&identity, remaining);
+        if !shown.is_empty() {
+            header_spans.push(Span::styled(shown, fg(palette.footer, mode)));
         }
     }
     let header = Line::from(header_spans);
@@ -4140,26 +4115,16 @@ pub fn format_elapsed(ms: u64) -> String {
 /// Maximum display width of the header's session identity.
 const HEADER_IDENTITY_WIDTH: usize = 40;
 
-/// The header project segment: the leaf folder plus the Git branch, when
-/// the repository has one.
-fn header_project_label(model: &Model) -> String {
-    let project = project_label(&model.cwd);
-    match &model.git_branch {
-        Some(branch) if !project.is_empty() => format!("{project} ({branch})"),
-        _ => project,
-    }
-}
-
-/// The header session identity and whether the project segment renders
-/// beside it (the project fallback already carries the project label).
-fn header_identity(model: &Model, project: &str) -> (String, bool) {
+/// The header session identity: the title, else the first user prompt,
+/// else the project folder name.
+fn header_identity(model: &Model) -> String {
     if let Some(title) = model
         .title
         .as_deref()
         .map(str::trim)
         .filter(|title| !title.is_empty())
     {
-        return (title.to_owned(), true);
+        return title.to_owned();
     }
     if let Some(prompt) = model.blocks.iter().find_map(|block| match block {
         TimelineBlock::User(text) => {
@@ -4168,9 +4133,9 @@ fn header_identity(model: &Model, project: &str) -> (String, bool) {
         }
         _ => None,
     }) {
-        return (prompt, true);
+        return prompt;
     }
-    (project.to_owned(), false)
+    project_label(&model.cwd)
 }
 
 /// The greedy footer rows.

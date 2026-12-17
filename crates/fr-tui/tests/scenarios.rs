@@ -129,15 +129,24 @@ fn screen(model: &mut Model, width: u16, height: u16, mode: ColorMode, now_ms: i
 fn header_shows_the_title_when_present() {
     let mut model = Model::new("session-s1", "/work");
     model.title = Some("my session".to_owned());
+    model.git_branch = Some("main".to_owned());
+    model.running = true;
+    model.plan_active = true;
+    model.goal_phase = Some("active".to_owned());
     let out = screen(&mut model, 60, 20, ColorMode::None, 0);
     let first_line = out.lines().next().expect("header line");
     assert!(first_line.contains("fly-rafter"), "{first_line}");
     assert!(first_line.contains("my session"), "{first_line}");
-    assert!(first_line.contains("work"), "{first_line}");
     assert!(
         !first_line.contains("session-s1"),
         "the opaque session id stays out of the header: {first_line}"
     );
+    for redundant in ["work", "main", "running", "plan", "goal"] {
+        assert!(
+            !first_line.contains(redundant),
+            "header keeps only brand and identity ({redundant}): {first_line}"
+        );
+    }
 }
 
 #[test]
