@@ -1259,10 +1259,22 @@ fn tui_row() -> Schema {
             true,
             "Use the alternate screen for the TUI; false keeps the session on the main screen.",
         ),
+        string_property(
+            "tui-mode",
+            &["fullscreen", "regular"],
+            "fullscreen",
+            "TUI presentation mode: fullscreen (alternate screen) or regular (main screen).",
+        ),
         boolean_default_property(
             "exit-transcript",
             false,
             "Print the final transcript after the TUI restores the terminal.",
+        ),
+        string_property(
+            "fullscreen-exit-output",
+            &["transcript", "resume-hint"],
+            "transcript",
+            "Output printed after leaving the fullscreen TUI: transcript or resume-hint.",
         ),
         integer_property(
             "editor-padding-x",
@@ -1289,6 +1301,13 @@ fn tui_row() -> Schema {
             Some(20),
             5,
             "Maximum visible TUI completion rows (3..=20).",
+        ),
+        integer_property(
+            "terminal-scrollback",
+            500,
+            Some(50000),
+            4000,
+            "Retained scrollback lines for the /terminal attach overlay.",
         ),
         Property {
             name: "keybindings".to_owned(),
@@ -2937,11 +2956,14 @@ mod tests {
                 "show-reasoning",
                 "theme",
                 "alternate-screen",
+                "tui-mode",
                 "exit-transcript",
+                "fullscreen-exit-output",
                 "editor-padding-x",
                 "output-pad",
                 "show-hardware-cursor",
                 "autocomplete-max-visible",
+                "terminal-scrollback",
                 "keybindings"
             ]
         );
@@ -3073,6 +3095,17 @@ mod tests {
         assert_eq!(
             validate(schema, &serde_json::json!({"autocomplete-max-visible": 20})).len(),
             0
+        );
+        let Schema::Integer {
+            min, max, default, ..
+        } = property("terminal-scrollback")
+        else {
+            panic!("terminal-scrollback is an integer");
+        };
+        assert_eq!((*min, *max, *default), (Some(500), Some(50000), Some(4000)));
+        assert_eq!(
+            validate(schema, &serde_json::json!({"terminal-scrollback": 499})).len(),
+            1
         );
     }
 

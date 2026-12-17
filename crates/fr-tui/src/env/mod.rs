@@ -11,10 +11,17 @@
 use std::fmt::Debug;
 use std::io::{self, IsTerminal as _};
 
+mod capabilities;
 mod keyboard;
 mod lifecycle;
 mod signal;
 
+pub use capabilities::{
+    COLOR_QUERY, OSC133_IDLE, OSC133_OUTPUT_END, OSC133_OUTPUT_START, OSC133_PROMPT_END,
+    OSC133_PROMPT_START, OSC133_READY, OSC133_RUNNING, TerminalColors, osc8_link, osc8_linkify,
+    osc133_transition, parse_color_responses, probe_terminal_colors, progress_percent_sequence,
+    progress_sequence, theme_from_colors,
+};
 pub use keyboard::{
     csi_u_response_supported, keyboard_probe_applicable, probe_keyboard_enhancement,
 };

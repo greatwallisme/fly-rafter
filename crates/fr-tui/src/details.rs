@@ -111,6 +111,8 @@ pub enum LocalEffect {
     Settings,
     /// Select the terminal theme (`/theme [auto|dark|light]`).
     Theme(Option<String>),
+    /// Select the TUI presentation mode (`/tui-mode [fullscreen|regular]`).
+    TuiMode(Option<String>),
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -434,6 +436,18 @@ pub fn run_local_with_presets(
             return DetailsOutcome::Effect(LocalEffect::Terminal(
                 tokens.map(str::to_owned).collect(),
             ));
+        }
+        "/tui-mode" => {
+            let mode = tokens.next().map(str::to_owned);
+            if tokens.next().is_some() {
+                return local_usage(model, "/tui-mode takes at most fullscreen|regular.");
+            }
+            if let Some(mode) = &mode
+                && !matches!(mode.as_str(), "fullscreen" | "regular")
+            {
+                return local_usage(model, "/tui-mode expects fullscreen or regular.");
+            }
+            return DetailsOutcome::Effect(LocalEffect::TuiMode(mode));
         }
         "/theme" => {
             let value = tokens.next().map(str::to_owned);
@@ -887,7 +901,7 @@ mod tests {
         assert_eq!(forwarded, 0);
     }
     #[test]
-    fn hotkeys_settings_and_theme_are_local_effects() {
+    fn hotkeys_settings_theme_and_tui_mode_are_local_effects() {
         let mut model = model();
         assert_eq!(
             run_local(&mut model, "/hotkeys"),
@@ -907,6 +921,14 @@ mod tests {
         );
         assert!(matches!(
             run_local(&mut model, "/theme neon"),
+            DetailsOutcome::Failed(_)
+        ));
+        assert_eq!(
+            run_local(&mut model, "/tui-mode regular"),
+            DetailsOutcome::Effect(LocalEffect::TuiMode(Some("regular".to_owned())))
+        );
+        assert!(matches!(
+            run_local(&mut model, "/tui-mode split"),
             DetailsOutcome::Failed(_)
         ));
     }

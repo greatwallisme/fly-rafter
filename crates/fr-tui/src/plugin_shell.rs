@@ -305,6 +305,18 @@ pub enum AskKind {
     },
 }
 
+/// What the TUI prints after restoring the terminal on exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ExitOutput {
+    /// Nothing.
+    None,
+    /// The final conversation transcript.
+    #[default]
+    Transcript,
+    /// A `fr tui --session-id ...` resume hint.
+    ResumeHint,
+}
+
 /// The shell state.
 pub struct ShellState {
     link: HostLink,
@@ -314,10 +326,11 @@ pub struct ShellState {
     show_reasoning: Mutex<bool>,
     theme: Mutex<Theme>,
     alternate_screen: Mutex<bool>,
-    exit_transcript: Mutex<bool>,
+    exit_output: Mutex<ExitOutput>,
     editor_padding_x: Mutex<u16>,
     output_pad: Mutex<u16>,
     show_hardware_cursor: Mutex<bool>,
+    terminal_scrollback: Mutex<usize>,
     autocomplete_max_visible: Mutex<u16>,
     keybindings: Mutex<crate::keymap::Bindings>,
     bus: Arc<BoundedQueue<BusEvent>>,
@@ -346,10 +359,11 @@ impl ShellState {
             show_reasoning: Mutex::new(true),
             theme: Mutex::new(Theme::default()),
             alternate_screen: Mutex::new(true),
-            exit_transcript: Mutex::new(false),
+            exit_output: Mutex::new(ExitOutput::Transcript),
             editor_padding_x: Mutex::new(0),
             output_pad: Mutex::new(1),
             show_hardware_cursor: Mutex::new(false),
+            terminal_scrollback: Mutex::new(4000),
             autocomplete_max_visible: Mutex::new(5),
             keybindings: Mutex::new(crate::keymap::Bindings::new()),
             bus: Arc::new(BoundedQueue::new(BUS_CAPACITY)),
@@ -411,11 +425,15 @@ impl ShellState {
             .lock()
             .map_or_else(|_| Theme::default(), |slot| *slot);
         let alternate_screen = self.alternate_screen.lock().map_or(true, |slot| *slot);
-        let exit_transcript = self.exit_transcript.lock().is_ok_and(|slot| *slot);
+        let exit_output = self
+            .exit_output
+            .lock()
+            .map_or(ExitOutput::Transcript, |slot| *slot);
         let editor_padding_x = self.editor_padding_x.lock().map_or(0, |slot| *slot);
         let output_pad = self.output_pad.lock().map_or(1, |slot| *slot);
         let show_hardware_cursor = self.show_hardware_cursor.lock().is_ok_and(|slot| *slot);
         let autocomplete_max_visible = self.autocomplete_max_visible.lock().map_or(5, |slot| *slot);
+        let terminal_scrollback = self.terminal_scrollback.lock().map_or(4000, |slot| *slot);
         let keybindings = self
             .keybindings
             .lock()
@@ -432,11 +450,12 @@ impl ShellState {
                     show_reasoning,
                     theme,
                     alternate_screen,
-                    exit_transcript,
+                    exit_output,
                     editor_padding_x,
                     output_pad,
                     show_hardware_cursor,
                     autocomplete_max_visible,
+                    terminal_scrollback,
                     keybindings,
                 );
             });
@@ -949,8 +968,8 @@ unsafe extern "C" fn setup(
             if let Ok(mut slot) = state.alternate_screen.lock() {
                 *slot = resolve_alternate_screen(section);
             }
-            if let Ok(mut slot) = state.exit_transcript.lock() {
-                *slot = resolve_exit_transcript(section);
+            if let Ok(mut slot) = state.exit_output.lock() {
+                *slot = resolve_exit_output(section);
             }
             if let Ok(mut slot) = state.editor_padding_x.lock() {
                 *slot = resolve_editor_padding_x(section);
@@ -963,6 +982,9 @@ unsafe extern "C" fn setup(
             }
             if let Ok(mut slot) = state.autocomplete_max_visible.lock() {
                 *slot = resolve_autocomplete_max_visible(section);
+            }
+            if let Ok(mut slot) = state.terminal_scrollback.lock() {
+                *slot = resolve_terminal_scrollback(section);
             }
             let (bindings, diagnostics) = crate::keymap::parse_config_with_diagnostics(section);
             if let Ok(mut slot) = state.keybindings.lock() {
@@ -1231,10 +1253,6 @@ const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
     clippy::too_many_arguments,
     reason = "the UI thread receives the boot facts, channels and resolved TUI flags"
 )]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the UI thread receives the resolved TUI flags explicitly"
-)]
 fn run_ui(
     link: HostLink,
     facts: &Value,
@@ -1244,13 +1262,15 @@ fn run_ui(
     show_reasoning: bool,
     theme: Theme,
     alternate_screen: bool,
-    exit_transcript: bool,
+    exit_output: ExitOutput,
     editor_padding_x: u16,
     output_pad: u16,
     show_hardware_cursor: bool,
     autocomplete_max_visible: u16,
+    terminal_scrollback: usize,
     keybindings: crate::keymap::Bindings,
 ) {
+    let mut theme = theme;
     let argv: Vec<String> = facts
         .pointer("/app/argv")
         .and_then(Value::as_array)
@@ -1379,14 +1399,13 @@ fn run_ui(
             return;
         }
     };
-    let palette = theme.palette();
     let color = context.color_mode();
     let mut guard = match TerminalGuard::enter(
         env::CrosstermControl::new(control_render),
         context.use_alternate_screen() && alternate_screen,
         context.use_bracketed_paste(),
         false,
-        true,
+        alternate_screen,
     ) {
         Ok(guard) => guard,
         Err(error) => {
@@ -1395,6 +1414,16 @@ fn run_ui(
             return;
         }
     };
+    // The auto theme consults the terminal's own OSC 4/10/11/2031 colours
+    // before the first palette is built; explicit light/dark skip the probe.
+    if theme == Theme::Auto && env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
+    {
+        let colors = env::probe_terminal_colors(&mut probe_render);
+        if let Some(resolved) = env::theme_from_colors(&colors) {
+            theme = resolved;
+        }
+    }
+    let palette = theme.palette();
     // The kitty CSI-u probe runs in raw mode before the crossterm reader
     // starts; a failed negotiation keeps the legacy key encoding.
     if env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
@@ -1443,13 +1472,14 @@ fn run_ui(
         theme,
         color,
         host_preset_lister(link),
-        exit_transcript,
+        exit_output,
         keybindings,
         alternate_screen,
         editor_padding_x,
         output_pad,
         show_hardware_cursor,
         autocomplete_max_visible,
+        terminal_scrollback,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -3426,7 +3456,9 @@ fn attach_terminal(link: &HostLink, model: &mut Model, id: &str) -> Result<(), S
     let value: Value = serde_json::from_slice(&reply)
         .map_err(|error| format!("terminal attach decode failed: {error}"))?;
     browser_error(&value)?;
-    model.terminal = Some(crate::terminal_view::TerminalView::from_open(id, &value)?);
+    let mut view = crate::terminal_view::TerminalView::from_open(id, &value)?;
+    view.set_scrollback_limit(model.terminal_scrollback);
+    model.terminal = Some(view);
     Ok(())
 }
 
@@ -5142,13 +5174,51 @@ fn resolve_theme(config: Option<&Value>) -> Theme {
 
 /// Whether the TUI uses the alternate screen (default true).
 fn resolve_alternate_screen(config: Option<&Value>) -> bool {
+    if let Some(mode) = config
+        .and_then(|value| value.get("tui-mode"))
+        .and_then(Value::as_str)
+    {
+        match mode {
+            "regular" => return false,
+            "fullscreen" => return true,
+            _ => {}
+        }
+    }
     config
         .and_then(|value| value.get("alternate-screen"))
         .and_then(Value::as_bool)
         .unwrap_or(true)
 }
 
+/// Resolves the post-exit output mode: explicit `fullscreen-exit-output`
+/// wins, the legacy `exit-transcript` flag overrides it, and the pi default
+/// prints the transcript.
+fn resolve_exit_output(config: Option<&Value>) -> ExitOutput {
+    if let Some(value) = config
+        .and_then(|entry| entry.get("fullscreen-exit-output"))
+        .and_then(Value::as_str)
+    {
+        match value {
+            "resume-hint" => return ExitOutput::ResumeHint,
+            "transcript" => return ExitOutput::Transcript,
+            _ => {}
+        }
+    }
+    if let Some(flag) = config
+        .and_then(|entry| entry.get("exit-transcript"))
+        .and_then(Value::as_bool)
+    {
+        return if flag {
+            ExitOutput::Transcript
+        } else {
+            ExitOutput::None
+        };
+    }
+    ExitOutput::Transcript
+}
+
 /// Whether the final transcript prints after the terminal is restored.
+#[cfg(test)]
 fn resolve_exit_transcript(config: Option<&Value>) -> bool {
     config
         .and_then(|value| value.get("exit-transcript"))
@@ -5188,6 +5258,17 @@ fn resolve_autocomplete_max_visible(config: Option<&Value>) -> u16 {
         .and_then(|value| value.get("autocomplete-max-visible"))
         .and_then(Value::as_u64)
         .map_or(5, |value| u16::try_from(value.clamp(3, 20)).unwrap_or(5))
+}
+
+/// The /terminal attach scrollback ceiling (`terminal-scrollback`,
+/// 500..=50000, default 4000).
+fn resolve_terminal_scrollback(config: Option<&Value>) -> usize {
+    config
+        .and_then(|value| value.get("terminal-scrollback"))
+        .and_then(Value::as_u64)
+        .map_or(4000, |value| {
+            usize::try_from(value.clamp(500, 50_000)).unwrap_or(4000)
+        })
 }
 
 /// The commands service descriptors ranked for one `/` query, plus the
@@ -5321,6 +5402,10 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("status", "Show session diagnostics"),
     ("terminal", "List, open, or close this session's terminal"),
     ("theme", "Select the terminal theme (auto/dark/light)"),
+    (
+        "tui-mode",
+        "Switch between fullscreen and regular TUI modes",
+    ),
     ("unarchive", "Restore this session from the archive"),
     ("unpin", "Drop this session's pin"),
 ];
@@ -5693,10 +5778,6 @@ fn read_git_branch(cwd: &str) -> Option<String> {
     clippy::similar_names,
     reason = "session/session_id name the service field and the model field"
 )]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the UI loop receives the resolved TUI flags explicitly"
-)]
 async fn ui_loop(
     link: HostLink,
     args: &Args,
@@ -5716,13 +5797,14 @@ async fn ui_loop(
     theme: Theme,
     color: ColorMode,
     presets: crate::details::PresetLister,
-    exit_transcript: bool,
+    exit_transcript: ExitOutput,
     keybindings: crate::keymap::Bindings,
-    alternate_screen: bool,
+    mut alternate_screen: bool,
     editor_padding_x: u16,
     output_pad: u16,
     show_hardware_cursor: bool,
     autocomplete_max_visible: u16,
+    terminal_scrollback: usize,
 ) -> Result<(u32, String), String> {
     let mut palette = palette;
     // `/clear` needs the route after the first view is built, so the initial
@@ -5736,7 +5818,21 @@ async fn ui_loop(
     core.model.output_pad = output_pad;
     core.model.show_hardware_cursor = show_hardware_cursor;
     core.model.autocomplete_max_visible = autocomplete_max_visible;
+    core.model.terminal_scrollback = terminal_scrollback;
+    core.model.tui_mode = if alternate_screen {
+        "fullscreen".to_owned()
+    } else {
+        "regular".to_owned()
+    };
     core.model.reasoning_effort = effort.clone();
+    {
+        let writer = terminal.backend_mut().writer_mut();
+        let _ = writer.write_all(crate::env::OSC133_IDLE.as_bytes());
+        let _ = writer.write_all(crate::env::progress_sequence(false).as_bytes());
+        let _ = writer.flush();
+    }
+    let mut last_running_phase = core.model.running;
+    let mut last_progress_active = core.model.running || core.model.compacting;
     // The fresh-session preset resolved before the loop: the boot footer
     // names it rather than waiting for the first session event. An adopted
     // session re-reads its own projection through the backfill below.
@@ -5925,20 +6021,36 @@ async fn ui_loop(
                                 if key == "theme" {
                                     palette = core.model.theme.palette();
                                 }
-                                if let Err(message) =
-                                    persist_tui_setting(&link, &key, &value)
-                                {
-                                    core.model.notice(
-                                        format!(
-                                            "Setting applied for this session, but saving failed: {message}"
-                                        ),
-                                        Level::Warn,
-                                    );
+                                if key == "tui-mode" {
+                                    let mode = value
+                                        .as_str()
+                                        .unwrap_or("fullscreen")
+                                        .to_owned();
+                                    if let Err(message) = apply_tui_mode(
+                                        &link,
+                                        &mut core.model,
+                                        &mode,
+                                        &mut alternate_screen,
+                                        terminal.backend_mut().writer_mut(),
+                                    ) {
+                                        core.model.notice(message, Level::Error);
+                                    }
+                                } else {
+                                    if let Err(message) =
+                                        persist_tui_setting(&link, &key, &value)
+                                    {
+                                        core.model.notice(
+                                            format!(
+                                                "Setting applied for this session, but saving failed: {message}"
+                                            ),
+                                            Level::Warn,
+                                        );
+                                    }
+                                    let shown = value
+                                        .as_str()
+                                        .map_or_else(|| value.to_string(), str::to_owned);
+                                    core.model.set_toast(format!("{key}: {shown}"), now_ms());
                                 }
-                                let shown = value
-                                    .as_str()
-                                    .map_or_else(|| value.to_string(), str::to_owned);
-                                core.model.set_toast(format!("{key}: {shown}"), now_ms());
                                 dirty = true;
                             }
                             KeyAction::Suspend => {
@@ -6473,6 +6585,30 @@ async fn ui_loop(
                                                         ),
                                                         Level::Info,
                                                     );
+                                                }
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::TuiMode(choice)) => {
+                                        match choice {
+                                            None => core.model.notice(
+                                                format!(
+                                                    "TUI mode: {}",
+                                                    core.model.tui_mode
+                                                ),
+                                                Level::Info,
+                                            ),
+                                            Some(mode) => {
+                                                let alternate = &mut alternate_screen;
+                                                if let Err(message) = apply_tui_mode(
+                                                    &link,
+                                                    &mut core.model,
+                                                    &mode,
+                                                    alternate,
+                                                    terminal.backend_mut().writer_mut(),
+                                                ) {
+                                                    core.model.notice(message, Level::Error);
                                                 }
                                             }
                                         }
@@ -7151,9 +7287,22 @@ async fn ui_loop(
             // The TUI renders to the stderr TTY handle (stdout stays data-only).
             // Bracket that same backend writer so the sync markers land on the
             // terminal and never contaminate the stdout stream.
+            let running_phase = core.model.running;
+            let progress_active = running_phase || core.model.compacting;
             let writer = terminal.backend_mut().writer_mut();
             writer.write_all(crate::sync_output::BEGIN)?;
+            if running_phase != last_running_phase
+                && let Some(sequence) =
+                    crate::env::osc133_transition(last_running_phase, running_phase)
+            {
+                writer.write_all(sequence.as_bytes())?;
+            }
+            if progress_active != last_progress_active {
+                writer.write_all(crate::env::progress_sequence(progress_active).as_bytes())?;
+            }
             writer.flush()?;
+            last_running_phase = running_phase;
+            last_progress_active = progress_active;
             let draw_result = terminal
                 .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
                 .map(|_| ());
@@ -7174,10 +7323,12 @@ async fn ui_loop(
         next_frame = tokio::time::Instant::now() + spacing;
     }
     core.settle();
-    let transcript = if exit_transcript {
-        core.model.plain_transcript()
-    } else {
-        String::new()
+    let transcript = match exit_transcript {
+        ExitOutput::Transcript => core.model.plain_transcript(),
+        ExitOutput::ResumeHint => {
+            format!("\nResume this session with: fr tui --session-id {session_id}\n")
+        }
+        ExitOutput::None => String::new(),
     };
     Ok((exit_code, transcript))
 }
@@ -7787,6 +7938,59 @@ fn interrupt_turn(link: &HostLink, model: &mut Model, session: &str) -> Option<(
     }
 }
 
+/// Applies and persists one TUI presentation mode, switching the terminal's
+/// alternate screen and mouse capture when the mode changes.
+fn apply_tui_mode<W: std::io::Write>(
+    link: &HostLink,
+    model: &mut Model,
+    mode: &str,
+    alternate_screen: &mut bool,
+    writer: &mut W,
+) -> Result<(), String> {
+    let want_fullscreen = match mode {
+        "fullscreen" => true,
+        "regular" => false,
+        other => {
+            return Err(format!(
+                "unknown TUI mode \"{other}\"; expected fullscreen|regular"
+            ));
+        }
+    };
+    if want_fullscreen != *alternate_screen {
+        if want_fullscreen {
+            crossterm::execute!(
+                writer,
+                crossterm::terminal::EnterAlternateScreen,
+                crossterm::event::EnableMouseCapture
+            )
+            .map_err(|error| error.to_string())?;
+        } else {
+            crossterm::execute!(
+                writer,
+                crossterm::terminal::LeaveAlternateScreen,
+                crossterm::event::DisableMouseCapture
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        writer
+            .write_all(b"\x1b[2J\x1b[H")
+            .and_then(|()| writer.flush())
+            .map_err(|error| error.to_string())?;
+        *alternate_screen = want_fullscreen;
+    }
+    let applied = model
+        .apply_setting("tui-mode", &json!(mode))
+        .ok_or_else(|| format!("unknown TUI mode \"{mode}\""))?;
+    if let Err(message) = persist_tui_setting(link, "tui-mode", &applied) {
+        model.notice(
+            format!("TUI mode applied for this session, but saving failed: {message}"),
+            Level::Warn,
+        );
+    }
+    model.notice(format!("TUI mode: {}", model.tui_mode), Level::Info);
+    Ok(())
+}
+
 /// Persists one TUI setting into the `tui-entry` settings namespace.
 fn persist_tui_setting(link: &HostLink, key: &str, value: &Value) -> Result<(), String> {
     use fr_wire::services::settings;
@@ -7951,27 +8155,28 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Args, Ask, AskKind, BusEvent, CommandReply, CompletionReply, DESCRIPTOR, FRAME, HostLink,
-        INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
-        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, attach_path, attach_terminal,
-        base64_encode, clear_session, close_terminal, coalesce_bus, collect_project_paths,
-        command_completion_items, completion_hints, create_session_with_preset, create_terminal,
-        cycle_preset, decode_event, decorate_command_descriptions, effort_picker, export_session,
-        file_completion_items, fold_bus_pop, fork_picker, fork_session, frame_spacing,
-        interrupt_subagent, interrupt_turn, local_command_row, message_preview_lines, model_picker,
-        open_files_picker, open_session_preview, open_subagent_preview, parse_args,
-        path_completion_items, permission_catalog, persist_tui_setting, poll_terminal,
-        preset_roster, queue_notice, queue_picker, read_default_model, read_file_preview,
-        rename_session, rename_terminal, resolve_alternate_screen,
-        resolve_autocomplete_max_visible, resolve_default_agent_preset, resolve_editor_padding_x,
-        resolve_exit_transcript, resolve_output_pad, resolve_show_hardware_cursor,
-        resolve_show_reasoning, resolve_theme, restore_queue, restore_queue_item, resume_picker,
-        run_changes, run_config, run_files_command, run_jobs_command, run_key, schedule_notice,
-        schedule_picker, select_agent_preset, select_model, send_subagent_message,
-        send_terminal_deposit, serve_interaction, session_references, set_session_archive,
-        set_session_pin, setup, show_changes_diff, show_changes_summary, show_config_namespace,
-        show_mcp, show_plugins, status_notice, store_credential, submit_prompt, switch_session,
-        teardown, terminal_picker, user_content_blocks,
+        Args, Ask, AskKind, BusEvent, CommandReply, CompletionReply, DESCRIPTOR, ExitOutput, FRAME,
+        HostLink, INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
+        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, apply_tui_mode, attach_path,
+        attach_terminal, base64_encode, clear_session, close_terminal, coalesce_bus,
+        collect_project_paths, command_completion_items, completion_hints,
+        create_session_with_preset, create_terminal, cycle_preset, decode_event,
+        decorate_command_descriptions, effort_picker, export_session, file_completion_items,
+        fold_bus_pop, fork_picker, fork_session, frame_spacing, interrupt_subagent, interrupt_turn,
+        local_command_row, message_preview_lines, model_picker, open_files_picker,
+        open_session_preview, open_subagent_preview, parse_args, path_completion_items,
+        permission_catalog, persist_tui_setting, poll_terminal, preset_roster, queue_notice,
+        queue_picker, read_default_model, read_file_preview, rename_session, rename_terminal,
+        resolve_alternate_screen, resolve_autocomplete_max_visible, resolve_default_agent_preset,
+        resolve_editor_padding_x, resolve_exit_output, resolve_exit_transcript, resolve_output_pad,
+        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_terminal_scrollback,
+        resolve_theme, restore_queue, restore_queue_item, resume_picker, run_changes, run_config,
+        run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
+        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
+        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
+        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
+        status_notice, store_credential, submit_prompt, switch_session, teardown, terminal_picker,
+        user_content_blocks,
     };
     use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
@@ -8734,6 +8939,46 @@ mod tests {
         assert!(joined.contains("tool: bash"), "{joined}");
         assert!(joined.contains("result: file-a"), "{joined}");
         assert!(joined.contains("compacted: compacted earlier"), "{joined}");
+    }
+
+    #[test]
+    fn tui_mode_switch_writes_alt_screen_sequences_and_persists() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        for value in ["regular", "fullscreen"] {
+            link.script(
+                fr_wire::services::settings::SERVICE_NAME,
+                fr_wire::services::settings::METHOD_MUTATE,
+                json!({"value": {"tui-mode": value}}),
+            );
+        }
+        let mut model = Model::new("s1", "/work");
+        model.tui_mode = "fullscreen".to_owned();
+        let mut alternate = true;
+        let mut output: Vec<u8> = Vec::new();
+        apply_tui_mode(&host, &mut model, "regular", &mut alternate, &mut output)
+            .expect("switch to regular");
+        assert!(!alternate);
+        assert_eq!(model.tui_mode, "regular");
+        let written = String::from_utf8_lossy(&output);
+        assert!(
+            written.contains("\x1b[?1049l"),
+            "leaves the alternate screen: {written:?}"
+        );
+        let calls = link.calls();
+        let (_, method, payload) = calls.last().expect("settings call");
+        assert_eq!(*method, fr_wire::services::settings::METHOD_MUTATE);
+        assert_eq!(payload["ops"][0]["path"], json!(["tui-mode"]));
+        let mut output: Vec<u8> = Vec::new();
+        apply_tui_mode(&host, &mut model, "fullscreen", &mut alternate, &mut output)
+            .expect("switch back");
+        assert!(alternate);
+        assert_eq!(model.tui_mode, "fullscreen");
+        let written = String::from_utf8_lossy(&output);
+        assert!(
+            written.contains("\x1b[?1049h"),
+            "enters the alternate screen: {written:?}"
+        );
     }
 
     #[test]
@@ -10760,6 +11005,19 @@ mod tests {
             resolve_autocomplete_max_visible(Some(&json!({"autocomplete-max-visible": 99}))),
             20
         );
+        assert_eq!(resolve_terminal_scrollback(None), 4000);
+        assert_eq!(
+            resolve_terminal_scrollback(Some(&json!({"terminal-scrollback": 1000}))),
+            1000
+        );
+        assert_eq!(
+            resolve_terminal_scrollback(Some(&json!({"terminal-scrollback": 1}))),
+            500
+        );
+        assert_eq!(
+            resolve_terminal_scrollback(Some(&json!({"terminal-scrollback": 999_999}))),
+            50_000
+        );
     }
 
     #[test]
@@ -10773,18 +11031,40 @@ mod tests {
         assert!(resolve_exit_transcript(Some(
             &json!({"exit-transcript": true})
         )));
+        assert!(!resolve_alternate_screen(Some(
+            &json!({"tui-mode": "regular"})
+        )));
+        assert!(resolve_alternate_screen(Some(
+            &json!({"tui-mode": "fullscreen"})
+        )));
+        assert_eq!(resolve_exit_output(None), ExitOutput::Transcript);
+        assert_eq!(
+            resolve_exit_output(Some(&json!({"exit-transcript": false}))),
+            ExitOutput::None
+        );
+        assert_eq!(
+            resolve_exit_output(Some(&json!({"fullscreen-exit-output": "resume-hint"}))),
+            ExitOutput::ResumeHint
+        );
     }
 
     #[test]
     fn plain_transcript_contains_conversation_blocks() {
         let mut model = Model::new("s", "/work");
-        model.blocks.push(Block::User("hello".to_owned()));
+        model
+            .blocks
+            .push(Block::User("hello https://example.com".to_owned()));
         model.blocks.push(Block::Assistant("the answer".to_owned()));
         let transcript = model.plain_transcript();
         assert!(transcript.contains("› hello"), "{transcript}");
         assert!(transcript.contains("the answer"), "{transcript}");
         assert!(transcript.contains("\x1b]133;A\x07"), "prompt start marker");
         assert!(transcript.contains("\x1b]133;D\x07"), "output end marker");
+        assert!(
+            transcript
+                .contains("\x1b]8;;https://example.com\x1b\\https://example.com\x1b]8;;\x1b\\"),
+            "exit transcript wraps URLs in OSC 8: {transcript}"
+        );
     }
 
     #[test]

@@ -101,6 +101,11 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 子代理面板/卡片/预览交互（2026-12-17 fr-tui parity G-25 部分，保留 fr/dsh 服务语义）：Ctrl+R 空面板显示 `No subagents — use the subagent tool to delegate.`；目录行改为 label 优先 + mode + 运行/idle 状态（`● running · elapsed` / `○ idle`）+ 短 id 后缀，标题显示 `(selected/total)`，最多 5 行加 `… +N more subagents` 与提示，支持 PageUp/PageDown/Home/End；`i` 仅对 running 子代理发送中断，否则 Info notice；`p` 的 Esc 保留非空草稿并在重新打开同一子代理时恢复；Delegation card 显示 braille spinner、name/task/elapsed 与 overflow；预览提取扩展包含 user/assistant/thinking/tool call/tool result/compaction 行，子代理预览经 Markdown 渲染并折行（会话候选预览保持纯文本），每 500ms 从 persistence 刷新并保留滚动。父工具卡实时进度/并行链编排/发送 steer-followup 模式与送达状态未实现（子代理服务面仍是单一 SEND）。
 
+- /terminal attach VT 增强（2026-12-17 fr-tui parity G-23）：`AnsiScreen` 从纯字符改为带 `TerminalStyle`（fg/bg `Named/Indexed/Rgb`、bold/dim/italic/underline/reverse）的 cell；解析 SGR（0/1/2/3/4/7/22/23/24/27/30-37/39/40-47/49/90-97/100-107 与 38;5/38;2/48;5/48;2）、DECSTBM `CSI r` 滚动区域、IL/DL（L/M）、ICH/DCH（@/P）、SU/SD（S/T）；`TerminalView::styled_lines` 暴露带样式单元，`draw_terminal` 映射为 ratatui Style（Color::Indexed/Rgb + modifiers）；新增 `terminal-scrollback` 配置（500..=50000，默认 4000），attach 时应用 `set_scrollback_limit` 并同步截断文本缓冲。OSC 序列仍忽略（不做终端标题/超链接解析）。
+
+- 终端能力（2026-12-17 fr-tui parity G-21 部分）：`env/capabilities` 提供 OSC 8 `link`/`linkify`（退出 transcript 对裸 http(s) URL 包 OSC8）、OSC 133 常量与 `osc133_transition`、OSC 9;4 `progress_sequence`/`progress_percent_sequence`、`COLOR_QUERY`（OSC 10/11/4;0..15/2031）与 `parse_color_responses`/`theme_from_colors`；run_ui 在 auto 主题下 raw mode 启动时以 120ms 非阻塞 stdin 探测解析 dark/light；ui_loop 启动写 OSC133 A/B 与 progress clear，在 running 切换时写 C 或 D+A+B，在 running||compacting 切换时写 OSC9;4 indeterminate/clear。实时 ratatui 画面内逐块 OSC133 标记与 OSC8 可点击单元格仍未注入（受 cell buffer 限制；exit transcript 已带 OSC8/133），内联图片/LaTeX/Mermaid 仍按 PRD 19.1/待用户范围裁决未实现。
+- TUI 模式/退出输出（2026-12-17 fr-tui parity G-22 部分）：schema 增 `tui-mode`（fullscreen|regular，默认 fullscreen）与 `fullscreen-exit-output`（transcript|resume-hint，默认 transcript）；`resolve_alternate_screen` 优先 tui-mode，regular 不进 alternate screen 且禁用鼠标捕获；`resolve_exit_output` 优先显式 fullscreen-exit-output，其次 exit-transcript bool，缺省 transcript（pi 默认），ui_loop 退出按 Transcript 输出 plain_transcript（含 OSC8/133）、ResumeHint 输出 `fr tui --session-id <id>` 提示、None 空；`/tui-mode [fullscreen|regular]` 本地命令与 `/settings` 的 TUI mode 行运行中切换 alternate screen/mouse capture 并 settings MUTATE 持久化。regular 模式仍是 ratatui 固定视口，未实现 pi TuiMainScreen 的逐行 scrollback 文档追加（记为偏差）。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2088,7 +2093,7 @@ Scenario: 键位注册表诊断与 hotkeys 表格
   那么 诊断报告未知/非法/冲突并保留首个动作；表格按分类列出默认/自定义/未绑定 chord 与描述
 
 Scenario: /hotkeys /settings /theme 为本地命令
-  Test: hotkeys_settings_and_theme_are_local_effects
+  Test: hotkeys_settings_theme_and_tui_mode_are_local_effects
   假设 输入 /hotkeys、/settings、/theme dark、/theme 与 /theme neon
   当 走本地命令分派
   那么 前四者返回对应 LocalEffect，非法主题参数按用法错误拒绝
@@ -2102,8 +2107,8 @@ Scenario: Ctrl+Z 挂起、Ctrl+- 撤销与 Ctrl+Shift+Z 重做
 Scenario: /settings 切换值并打开主题子菜单
   Test: settings_overlay_cycles_values_and_theme_menu_switches_theme
   假设 /settings 叠加层打开
-  当 输入 theme 过滤、Enter 打开主题菜单、Down+Enter 选 dark，再过滤 reasoning 按 Enter
-  那么 主题菜单切到 Dark 并返回 SettingChanged(theme,dark)，show-reasoning 切换为 false 并返回 SettingChanged
+  当 输入 theme 过滤、Enter 打开主题菜单、Down+Enter 选 dark，再过滤 reasoning 与 tui-mode 分别按 Enter
+  那么 主题菜单切到 Dark 并返回 SettingChanged(theme,dark)，show-reasoning 切换为 false，tui-mode 切换为 regular 并返回 SettingChanged
 
 Scenario: TUI 设置写回 settings 服务的 tui-entry 命名空间
   Test: persist_tui_setting_writes_the_tui_entry_namespace_patch
@@ -2129,6 +2134,48 @@ Scenario: 子代理预览包含工具调用、结果与压缩行
   假设 子会话日志含 tool/call、tool/result 与 compaction/summary
   当 提取预览行
   那么 输出 tool:/result:/compacted: 行
+
+Scenario: /terminal ANSI 样式与滚动区域
+  Test: ansi_screen_styles_sgr_and_scroll_regions
+  假设 AnsiScreen 接收 SGR 颜色/样式与 DECSTBM/IL/DL/DCH/ICH 序列
+  当 解析输出并读取 styled_lines
+  那么 文本保留 Named/Indexed/Rgb 颜色与 bold/underline 样式，滚动区域插入/删除行与字符操作符合预期
+
+Scenario: /terminal 滚动缓冲可配置
+  Test: scrollback_limit_is_configurable
+  假设 TerminalView 设置 scrollback 上限 120
+  当 追加 300 行输出
+  那么 仅保留最后 120 行且末行为 line-299
+
+Scenario: OSC8 与终端能力辅助序列
+  Test: osc8_helpers_wrap_links_and_live_markers_are_stable
+  假设 文本含 http(s) URL
+  当 调用 osc8_linkify 与 OSC133/OSC9;4 辅助函数
+  那么 裸 URL 被 OSC8 包裹、标点保留；running/idle 切换返回对应 OSC133，progress 序列符合 9;4 编码
+
+Scenario: 终端颜色查询解析 OSC 10/11/4/2031
+  Test: terminal_color_query_parses_osc_10_11_4_2031
+  假设 收到 10/11/4/2031 查询响应字节
+  当 parse_color_responses 与 theme_from_colors 解析
+  那么 fg/bg/palette/dark 被正确解析，暗/亮背景解析为 Dark/Light 主题，COLOR_QUERY 包含四类查询
+
+Scenario: 退出 transcript 携带 OSC8 与 OSC133
+  Test: plain_transcript_contains_conversation_blocks
+  假设 用户消息含 URL、assistant 文本存在
+  当 调用 plain_transcript
+  那么 输出含 OSC133 A/D 标记且 URL 被 OSC8 包裹
+
+Scenario: TUI 模式与退出输出配置解析
+  Test: screen_and_exit_transcript_config_resolve_with_defaults
+  假设 配置不同组合 tui-mode/alternate-screen/exit-transcript/fullscreen-exit-output
+  当 resolve_alternate_screen/resolve_exit_output/resolve_exit_transcript 解析
+  那么 tui-mode 优先、缺省 transcript、显式 false 为 None、resume-hint 为 ResumeHint
+
+Scenario: 运行中切换 TUI 模式并持久化
+  Test: tui_mode_switch_writes_alt_screen_sequences_and_persists
+  假设 当前 fullscreen 模式且 settings 服务接受写入
+  当 切到 regular 再切回 fullscreen
+  那么 写出 Leave/EnterAlternateScreen 序列、更新 model.tui_mode 并以 tui-entry ns set tui-mode 持久化
 
 ## Questions
 

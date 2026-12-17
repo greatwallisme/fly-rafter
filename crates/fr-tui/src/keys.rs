@@ -2100,6 +2100,14 @@ fn handle_settings_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 }
                 KeyAction::None
             }
+            "tui-mode" => {
+                let value = if model.tui_mode == "regular" {
+                    "fullscreen"
+                } else {
+                    "regular"
+                };
+                apply_setting_action(model, "tui-mode", &serde_json::json!(value))
+            }
             "show-reasoning" => {
                 let value = !model.show_reasoning;
                 apply_setting_action(model, "show-reasoning", &serde_json::json!(value))

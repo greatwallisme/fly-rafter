@@ -1039,6 +1039,10 @@ pub struct Model {
     /// Whether the terminal hardware cursor is placed; `false` draws the
     /// reverse-video block cursor instead (pi's `showHardwareCursor`).
     pub show_hardware_cursor: bool,
+    /// Retained scrollback ceiling for `/terminal` attach views.
+    pub terminal_scrollback: usize,
+    /// The TUI presentation mode (`fullscreen` or `regular`).
+    pub tui_mode: String,
     /// Maximum visible completion rows (3..=20, default 5).
     pub autocomplete_max_visible: u16,
     /// The query text of the currently displayed completion menu (used for
@@ -1273,6 +1277,8 @@ impl Model {
             editor_padding_x: 0,
             output_pad: 1,
             show_hardware_cursor: false,
+            terminal_scrollback: 4000,
+            tui_mode: "fullscreen".to_owned(),
             autocomplete_max_visible: 5,
             completion_filter: String::new(),
             input_scroll: 0,
@@ -1388,12 +1394,12 @@ impl Model {
             match block {
                 Block::User(text) => {
                     out.push_str("\x1b]133;A\x07› ");
-                    out.push_str(text);
+                    out.push_str(&crate::env::osc8_linkify(text));
                     out.push_str("\n\x1b]133;B\x07\n");
                 }
                 Block::Assistant(text) => {
                     out.push_str("\x1b]133;C\x07");
-                    out.push_str(text);
+                    out.push_str(&crate::env::osc8_linkify(text));
                     out.push_str("\n\x1b]133;D\x07\n");
                 }
                 Block::Reasoning(text) if self.show_reasoning => {
@@ -1403,7 +1409,7 @@ impl Model {
                 }
                 Block::Reasoning(_) => {}
                 Block::Notice(notice) => {
-                    out.push_str(&notice.text);
+                    out.push_str(&crate::env::osc8_linkify(&notice.text));
                     out.push('\n');
                 }
                 Block::Context(card) => {
@@ -1423,7 +1429,7 @@ impl Model {
                     }
                     out.push('\n');
                     if let Some(result) = &card.result {
-                        out.push_str(result);
+                        out.push_str(&crate::env::osc8_linkify(result));
                         if !result.ends_with('\n') {
                             out.push('\n');
                         }
@@ -2635,6 +2641,12 @@ impl Model {
                 description: "Terminal palette: auto (system), dark, or light",
             },
             SettingEntry {
+                key: "tui-mode",
+                label: "TUI mode",
+                value: self.tui_mode.clone(),
+                description: "Presentation mode: fullscreen (alternate screen) or regular",
+            },
+            SettingEntry {
                 key: "show-reasoning",
                 label: "Show reasoning",
                 value: self.show_reasoning.to_string(),
@@ -2699,6 +2711,16 @@ impl Model {
                 let name = value.as_str()?;
                 self.theme = crate::theme::Theme::parse(Some(name));
                 Some(serde_json::json!(self.theme.spelling()))
+            }
+            "tui-mode" => {
+                let mode = value.as_str()?;
+                let normalized = match mode {
+                    "regular" => "regular",
+                    "fullscreen" => "fullscreen",
+                    _ => return None,
+                };
+                normalized.clone_into(&mut self.tui_mode);
+                Some(serde_json::json!(self.tui_mode))
             }
             "show-reasoning" => {
                 let enabled = value.as_bool()?;

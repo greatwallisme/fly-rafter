@@ -565,11 +565,14 @@ Plugins: 44.
 | `show-reasoning` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Render model reasoning blocks in the timeline (settled and streamed). |
 | `theme` | string 或 null 或 表达式（!!js） | 否 | auto | — | Terminal palette: dark, light, or auto-detect the reported background. |
 | `alternate-screen` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Use the alternate screen for the TUI; false keeps the session on the main screen. |
+| `tui-mode` | string 或 null 或 表达式（!!js） | 否 | fullscreen | — | TUI presentation mode: fullscreen (alternate screen) or regular (main screen). |
 | `exit-transcript` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Print the final transcript after the TUI restores the terminal. |
+| `fullscreen-exit-output` | string 或 null 或 表达式（!!js） | 否 | transcript | — | Output printed after leaving the fullscreen TUI: transcript or resume-hint. |
 | `editor-padding-x` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Horizontal padding inside the TUI composer, in cells per side. |
 | `output-pad` | integer 或 null 或 表达式（!!js） | 否 | 1 | — | Horizontal transcript padding in cells per side (pi outputPad). |
 | `show-hardware-cursor` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Place the terminal hardware cursor; false draws a reverse-video block cursor. |
 | `autocomplete-max-visible` | integer 或 null 或 表达式（!!js） | 否 | 5 | — | Maximum visible TUI completion rows (3..=20). |
+| `terminal-scrollback` | integer 或 null 或 表达式（!!js） | 否 | 4000 | — | Retained scrollback lines for the /terminal attach overlay. |
 | `keybindings` | object 或 null 或 表达式（!!js） | 否 | — | — | Action name to key chord overrides, e.g. {"search":"ctrl+shift+f"}. |
 
 ## `fr-web`

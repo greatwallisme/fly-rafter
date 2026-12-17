@@ -39,19 +39,74 @@ impl TerminalRow {
     }
 }
 
+/// One ANSI terminal colour (named 0..15, 256-indexed, or true colour).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalColor {
+    /// The terminal default colour.
+    #[default]
+    Default,
+    /// A named ANSI colour (0-7 normal, 8-15 bright).
+    Named(u8),
+    /// A 256-colour palette index.
+    Indexed(u8),
+    /// A 24-bit RGB colour.
+    Rgb(u8, u8, u8),
+}
+
+/// The SGR style attached to one terminal screen cell.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "SGR carries independent bold/dim/italic/underline/reverse flags"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TerminalStyle {
+    /// Foreground colour.
+    pub fg: TerminalColor,
+    /// Background colour.
+    pub bg: TerminalColor,
+    /// Bold / increased intensity.
+    pub bold: bool,
+    /// Faint / decreased intensity.
+    pub dim: bool,
+    /// Italic.
+    pub italic: bool,
+    /// Underline.
+    pub underline: bool,
+    /// Reverse video.
+    pub reverse: bool,
+}
+
+/// One styled terminal screen cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnsiCell {
+    ch: char,
+    style: TerminalStyle,
+}
+
+impl Default for AnsiCell {
+    fn default() -> Self {
+        Self {
+            ch: ' ',
+            style: TerminalStyle::default(),
+        }
+    }
+}
+
 /// A small VT-style screen buffer for terminal attach output: cursor
-/// movement, carriage return/newline, erase-display/line and wrapping are
-/// interpreted so cursor-addressed applications render as a screen instead of
-/// a growing raw byte log. ANSI colours are intentionally ignored (the TUI
-/// paints with its own palette).
+/// movement, scrolling regions, line/char insert/delete, erase-display/line,
+/// wrapping and SGR colours/styles are interpreted so cursor-addressed
+/// applications render as a screen instead of a raw byte log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AnsiScreen {
     cols: usize,
     rows: usize,
-    cells: Vec<Vec<char>>,
+    cells: Vec<Vec<AnsiCell>>,
     row: usize,
     col: usize,
     pending: String,
+    style: TerminalStyle,
+    scroll_top: usize,
+    scroll_bottom: usize,
 }
 
 impl AnsiScreen {
@@ -61,10 +116,13 @@ impl AnsiScreen {
         Self {
             cols,
             rows,
-            cells: vec![vec![' '; cols]; rows],
+            cells: vec![vec![AnsiCell::default(); cols]; rows],
             row: 0,
             col: 0,
             pending: String::new(),
+            style: TerminalStyle::default(),
+            scroll_top: 0,
+            scroll_bottom: rows - 1,
         }
     }
 
@@ -103,21 +161,139 @@ impl AnsiScreen {
             .get_mut(self.row)
             .and_then(|row| row.get_mut(self.col))
         {
-            *cell = ch;
+            cell.ch = ch;
+            cell.style = self.style;
         }
         self.col += 1;
     }
 
     fn newline(&mut self) {
         self.col = 0;
-        if self.row + 1 < self.rows {
+        if self.row == self.scroll_bottom {
+            self.scroll_up(1);
+        } else if self.row + 1 < self.rows {
             self.row += 1;
-        } else {
-            self.cells.remove(0);
-            self.cells.push(vec![' '; self.cols]);
         }
     }
 
+    fn scroll_up(&mut self, count: usize) {
+        let top = self.scroll_top.min(self.rows - 1);
+        let bottom = self.scroll_bottom.min(self.rows - 1).max(top);
+        let height = bottom - top + 1;
+        let count = count.min(height);
+        for _ in 0..count {
+            self.cells.remove(top);
+            self.cells
+                .insert(bottom, vec![AnsiCell::default(); self.cols]);
+        }
+    }
+
+    fn scroll_down(&mut self, count: usize) {
+        let top = self.scroll_top.min(self.rows - 1);
+        let bottom = self.scroll_bottom.min(self.rows - 1).max(top);
+        let height = bottom - top + 1;
+        let count = count.min(height);
+        for _ in 0..count {
+            self.cells.remove(bottom);
+            self.cells.insert(top, vec![AnsiCell::default(); self.cols]);
+        }
+    }
+
+    fn erase_row(&mut self, row: usize) {
+        if let Some(cells) = self.cells.get_mut(row) {
+            for cell in cells {
+                *cell = AnsiCell {
+                    ch: ' ',
+                    style: TerminalStyle {
+                        bg: self.style.bg,
+                        ..TerminalStyle::default()
+                    },
+                };
+            }
+        }
+    }
+
+    fn apply_sgr(&mut self, params: &str) {
+        fn byte(value: usize) -> u8 {
+            u8::try_from(value).unwrap_or(u8::MAX)
+        }
+        let numbers: Vec<usize> = if params.is_empty() {
+            vec![0]
+        } else {
+            params
+                .split(';')
+                .map(|part| part.parse::<usize>().unwrap_or(0))
+                .collect()
+        };
+        let mut index = 0_usize;
+        while index < numbers.len() {
+            let code = numbers[index];
+            match code {
+                0 => self.style = TerminalStyle::default(),
+                1 => self.style.bold = true,
+                2 => self.style.dim = true,
+                3 => self.style.italic = true,
+                4 => self.style.underline = true,
+                7 => self.style.reverse = true,
+                22 => {
+                    self.style.bold = false;
+                    self.style.dim = false;
+                }
+                23 => self.style.italic = false,
+                24 => self.style.underline = false,
+                27 => self.style.reverse = false,
+                30..=37 => self.style.fg = TerminalColor::Named(byte(code - 30)),
+                39 => self.style.fg = TerminalColor::Default,
+                40..=47 => self.style.bg = TerminalColor::Named(byte(code - 40)),
+                49 => self.style.bg = TerminalColor::Default,
+                90..=97 => self.style.fg = TerminalColor::Named(byte(code - 90 + 8)),
+                100..=107 => self.style.bg = TerminalColor::Named(byte(code - 100 + 8)),
+                38 | 48 => {
+                    let foreground = code == 38;
+                    let Some(kind) = numbers.get(index + 1).copied() else {
+                        index += 1;
+                        continue;
+                    };
+                    let mut color = None;
+                    let mut consumed = 1_usize;
+                    match kind {
+                        5 => {
+                            if let Some(value) = numbers.get(index + 2) {
+                                color = Some(TerminalColor::Indexed(byte(*value)));
+                                consumed = 2;
+                            }
+                        }
+                        2 => {
+                            if let (Some(r), Some(g), Some(b)) = (
+                                numbers.get(index + 2),
+                                numbers.get(index + 3),
+                                numbers.get(index + 4),
+                            ) {
+                                color = Some(TerminalColor::Rgb(byte(*r), byte(*g), byte(*b)));
+                                consumed = 4;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some(color) = color {
+                        if foreground {
+                            self.style.fg = color;
+                        } else {
+                            self.style.bg = color;
+                        }
+                    }
+                    index += consumed;
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the CSI dispatch handles cursor, scroll region, erase and line/char edits in one match"
+    )]
     fn apply_sequence(&mut self, sequence: &str) {
         let Some(csi) = sequence.strip_prefix("\x1b[") else {
             return;
@@ -127,6 +303,10 @@ impl AnsiScreen {
         };
         let params = &csi[..csi.len().saturating_sub(final_byte.len_utf8())];
         if params.starts_with('?') {
+            return;
+        }
+        if final_byte == 'm' {
+            self.apply_sgr(params);
             return;
         }
         let numbers: Vec<usize> = params
@@ -147,26 +327,47 @@ impl AnsiScreen {
             'C' => self.col = (self.col + amount).min(self.cols - 1),
             'D' => self.col = self.col.saturating_sub(amount),
             'G' => self.col = (amount - 1).min(self.cols - 1),
+            'r' => {
+                let top = numbers.first().copied().unwrap_or(1).max(1);
+                let bottom = numbers.get(1).copied().unwrap_or(self.rows).max(1);
+                let top = (top - 1).min(self.rows - 1);
+                let bottom = (bottom - 1).min(self.rows - 1).max(top);
+                self.scroll_top = top;
+                self.scroll_bottom = bottom;
+                self.row = top;
+                self.col = 0;
+            }
             'J' => {
                 if first == 2 {
-                    for row in &mut self.cells {
-                        row.fill(' ');
+                    for row in 0..self.rows {
+                        self.erase_row(row);
                     }
                 } else {
                     if let Some(row) = self.cells.get_mut(self.row) {
-                        row[self.col..self.cols].fill(' ');
+                        for cell in &mut row[self.col..self.cols] {
+                            cell.ch = ' ';
+                            cell.style = self.style;
+                        }
                     }
-                    for row in &mut self.cells[self.row + 1..] {
-                        row.fill(' ');
+                    for row in self.row + 1..self.rows {
+                        self.erase_row(row);
                     }
                 }
             }
             'K' => {
                 if let Some(row) = self.cells.get_mut(self.row) {
                     match first {
-                        0 => row[self.col..].fill(' '),
-                        1 => row[..=self.col.min(self.cols - 1)].fill(' '),
-                        2 => row.fill(' '),
+                        0 => {
+                            for cell in &mut row[self.col..] {
+                                *cell = AnsiCell::default();
+                            }
+                        }
+                        1 => {
+                            for cell in &mut row[..=self.col.min(self.cols - 1)] {
+                                *cell = AnsiCell::default();
+                            }
+                        }
+                        2 => row.fill(AnsiCell::default()),
                         _ => {}
                     }
                 }
@@ -174,9 +375,49 @@ impl AnsiScreen {
             'X' => {
                 if let Some(row) = self.cells.get_mut(self.row) {
                     let end = (self.col + amount).min(self.cols);
-                    row[self.col..end].fill(' ');
+                    for cell in &mut row[self.col..end] {
+                        *cell = AnsiCell::default();
+                    }
                 }
             }
+            'L' => {
+                if self.row >= self.scroll_top && self.row <= self.scroll_bottom {
+                    for _ in 0..amount.min(self.scroll_bottom - self.row + 1) {
+                        self.cells.remove(self.scroll_bottom);
+                        self.cells
+                            .insert(self.row, vec![AnsiCell::default(); self.cols]);
+                    }
+                }
+            }
+            'M' => {
+                if self.row >= self.scroll_top && self.row <= self.scroll_bottom {
+                    for _ in 0..amount.min(self.scroll_bottom - self.row + 1) {
+                        self.cells.remove(self.row);
+                        self.cells
+                            .insert(self.scroll_bottom, vec![AnsiCell::default(); self.cols]);
+                    }
+                }
+            }
+            '@' => {
+                if let Some(row) = self.cells.get_mut(self.row) {
+                    let count = amount.min(self.cols - self.col);
+                    for _ in 0..count {
+                        row.insert(self.col, AnsiCell::default());
+                        row.pop();
+                    }
+                }
+            }
+            'P' => {
+                if let Some(row) = self.cells.get_mut(self.row) {
+                    let count = amount.min(self.cols - self.col);
+                    for _ in 0..count {
+                        row.remove(self.col);
+                        row.push(AnsiCell::default());
+                    }
+                }
+            }
+            'S' => self.scroll_up(amount),
+            'T' => self.scroll_down(amount),
             _ => {}
         }
     }
@@ -186,7 +427,7 @@ impl AnsiScreen {
             .cells
             .iter()
             .map(|row| {
-                let mut text: String = row.iter().collect();
+                let mut text: String = row.iter().map(|cell| cell.ch).collect();
                 while text.ends_with(' ') {
                     text.pop();
                 }
@@ -194,6 +435,27 @@ impl AnsiScreen {
             })
             .collect();
         while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines
+    }
+
+    fn styled_lines(&self) -> Vec<Vec<(char, TerminalStyle)>> {
+        let mut lines: Vec<Vec<(char, TerminalStyle)>> = self
+            .cells
+            .iter()
+            .map(|row| {
+                let end = row
+                    .iter()
+                    .rposition(|cell| cell.ch != ' ')
+                    .map_or(0, |index| index + 1);
+                row[..end]
+                    .iter()
+                    .map(|cell| (cell.ch, cell.style))
+                    .collect()
+            })
+            .collect();
+        while lines.last().is_some_and(Vec::is_empty) {
             lines.pop();
         }
         lines
@@ -226,6 +488,8 @@ pub struct TerminalView {
     /// The last cols/rows sent (or observed) for this attach stream.
     cols: u16,
     rows: u16,
+    /// Maximum retained scrollback lines for this view.
+    max_lines: usize,
 }
 
 impl TerminalView {
@@ -264,7 +528,7 @@ impl TerminalView {
             .and_then(Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(24);
-        let initial = trim_lines(screen);
+        let initial = trim_lines(screen, MAX_VIEW_LINES);
         let parsed_screen = initial.contains('\x1b').then(|| {
             let mut parsed = AnsiScreen::new(cols, rows);
             parsed.feed(&initial);
@@ -289,6 +553,7 @@ impl TerminalView {
             screen: parsed_screen,
             cols: u16::try_from(cols).unwrap_or(u16::MAX),
             rows: u16::try_from(rows).unwrap_or(u16::MAX),
+            max_lines: MAX_VIEW_LINES,
         })
     }
 
@@ -323,7 +588,7 @@ impl TerminalView {
                             self.screen = Some(screen);
                         }
                         self.text.push_str(data);
-                        self.text = trim_lines(&self.text);
+                        self.text = trim_lines(&self.text, self.max_lines);
                     }
                 }
                 "state" => {
@@ -385,13 +650,38 @@ impl TerminalView {
         }))
     }
 
-    /// The visible text lines (bounded by [`MAX_VIEW_LINES`]).
+    /// Sets the retained scrollback ceiling (clamped to a sane range).
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.max_lines = limit.clamp(100, 100_000);
+        if self.screen.is_none() {
+            self.text = trim_lines(&self.text, self.max_lines);
+        }
+    }
+
+    /// The visible text lines (bounded by the configured scrollback limit).
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         if let Some(screen) = &self.screen {
             return screen.lines();
         }
         self.text.lines().map(str::to_owned).collect()
+    }
+
+    /// The visible styled cell rows for the attach overlay (plain cells for
+    /// non-ANSI output).
+    #[must_use]
+    pub fn styled_lines(&self) -> Vec<Vec<(char, TerminalStyle)>> {
+        if let Some(screen) = &self.screen {
+            return screen.styled_lines();
+        }
+        self.text
+            .lines()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| (ch, TerminalStyle::default()))
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -433,10 +723,10 @@ pub fn parse_rows(reply: &Value) -> Vec<TerminalRow> {
 }
 
 /// Caps the scrollback to the newest [`MAX_VIEW_LINES`] lines.
-fn trim_lines(text: &str) -> String {
+fn trim_lines(text: &str, max_lines: usize) -> String {
     let mut lines: Vec<&str> = text.lines().collect();
-    if lines.len() > MAX_VIEW_LINES {
-        lines.drain(..lines.len() - MAX_VIEW_LINES);
+    if lines.len() > max_lines {
+        lines.drain(..lines.len() - max_lines);
         let mut out = lines.join("\n");
         if text.ends_with('\n') {
             out.push('\n');
@@ -551,5 +841,74 @@ mod tests {
         assert_eq!(command["cols"], json!(40));
         assert_eq!(command["rows"], json!(12));
         assert!(view.resize_command(40, 12).is_none());
+    }
+    #[test]
+    fn ansi_screen_styles_sgr_and_scroll_regions() {
+        let mut screen = AnsiScreen::new(20, 4);
+        screen.feed(
+            "\x1b[31;1mR\x1b[0m \x1b[32;44;4mG\x1b[0m \x1b[38;5;200mI\x1b[0m \x1b[38;2;10;20;30mT\x1b[0m",
+        );
+        let lines = screen.styled_lines();
+        assert_eq!(lines[0][0].0, 'R');
+        assert_eq!(lines[0][0].1.fg, TerminalColor::Named(1));
+        assert!(lines[0][0].1.bold);
+        assert_eq!(lines[0][2].0, 'G');
+        assert_eq!(lines[0][2].1.fg, TerminalColor::Named(2));
+        assert_eq!(lines[0][2].1.bg, TerminalColor::Named(4));
+        assert!(lines[0][2].1.underline);
+        assert_eq!(lines[0][4].0, 'I');
+        assert_eq!(lines[0][4].1.fg, TerminalColor::Indexed(200));
+        assert_eq!(lines[0][6].0, 'T');
+        assert_eq!(lines[0][6].1.fg, TerminalColor::Rgb(10, 20, 30));
+
+        let mut screen = AnsiScreen::new(10, 4);
+        screen.feed("\x1b[1;1Hone\x1b[2;1Htwo\x1b[3;1Hthree\x1b[4;1Hfour");
+        assert_eq!(screen.lines(), vec!["one", "two", "three", "four"]);
+        screen.feed("\x1b[2;3r\x1b[2;1H\x1b[2KA\x1b[L");
+        assert_eq!(
+            screen.lines(),
+            vec!["one", "", "A", "four"],
+            "DECSTBM region + IL pushes row 2 into row 3"
+        );
+        screen.feed("\x1b[2;1H\x1b[M");
+        assert_eq!(
+            screen.lines(),
+            vec!["one", "A", "", "four"],
+            "DL pulls row 3 back into row 2"
+        );
+        screen.feed("\x1b[1;2H\x1b[P");
+        assert_eq!(screen.lines()[0], "oe", "DCH deletes one cell");
+        screen.feed("\x1b[1;2H\x1b[@");
+        assert_eq!(screen.lines()[0], "o e", "ICH inserts one blank cell");
+    }
+
+    #[test]
+    fn scrollback_limit_is_configurable() {
+        use std::fmt::Write as _;
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"first","writable":true,
+                "info":{"cols":80,"rows":24}
+            }}}),
+        )
+        .expect("open");
+        view.set_scrollback_limit(120);
+        let mut data = String::new();
+        for index in 0..300 {
+            let _ = write!(data, "\r\nline-{index}");
+        }
+        view.apply_poll(&json!({
+            "frames":[{"type":"output","sequence":2,"data":data}],
+            "cursor":2,"closed":false
+        }))
+        .expect("poll");
+        let lines = view.lines();
+        assert_eq!(
+            lines.len(),
+            120,
+            "the configured ceiling bounds retained lines"
+        );
+        assert_eq!(lines.last().map(String::as_str), Some("line-299"));
     }
 }

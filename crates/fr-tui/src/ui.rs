@@ -4407,6 +4407,40 @@ fn draw_secret_prompt(
 }
 
 /// The terminal attach overlay (`/terminal <id>`).
+/// Maps one ANSI terminal style onto a ratatui [`Style`].
+fn terminal_cell_style(style: crate::terminal_view::TerminalStyle) -> Style {
+    use ratatui::style::Color;
+    let map = |color: crate::terminal_view::TerminalColor| match color {
+        crate::terminal_view::TerminalColor::Default => Color::Reset,
+        crate::terminal_view::TerminalColor::Named(index)
+        | crate::terminal_view::TerminalColor::Indexed(index) => Color::Indexed(index),
+        crate::terminal_view::TerminalColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    };
+    let mut out = Style::new();
+    if style.fg != crate::terminal_view::TerminalColor::Default {
+        out = out.fg(map(style.fg));
+    }
+    if style.bg != crate::terminal_view::TerminalColor::Default {
+        out = out.bg(map(style.bg));
+    }
+    if style.bold {
+        out = out.add_modifier(Modifier::BOLD);
+    }
+    if style.dim {
+        out = out.add_modifier(Modifier::DIM);
+    }
+    if style.italic {
+        out = out.add_modifier(Modifier::ITALIC);
+    }
+    if style.underline {
+        out = out.add_modifier(Modifier::UNDERLINED);
+    }
+    if style.reverse {
+        out = out.add_modifier(Modifier::REVERSED);
+    }
+    out
+}
+
 fn draw_terminal(
     frame: &mut Frame,
     area: Rect,
@@ -4438,7 +4472,7 @@ fn draw_terminal(
         height: inner.height.saturating_sub(1),
         ..inner
     };
-    let lines = view.lines();
+    let lines = view.styled_lines();
     let total = lines.len();
     let max_scroll = total.saturating_sub(usize::from(body.height));
     let back = usize::from(view.scroll).min(max_scroll);
@@ -4448,7 +4482,13 @@ fn draw_terminal(
         .iter()
         .skip(scroll)
         .take(usize::from(body.height))
-        .map(|line| Line::from(Span::raw(line.clone())))
+        .map(|line| {
+            Line::from(
+                line.iter()
+                    .map(|(ch, style)| Span::styled(ch.to_string(), terminal_cell_style(*style)))
+                    .collect::<Vec<_>>(),
+            )
+        })
         .collect();
     frame.render_widget(Paragraph::new(visible), body);
     frame.render_widget(
@@ -8239,6 +8279,10 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test exercises settings filtering, value cycling, theme and tui-mode submenus"
+    )]
     fn settings_overlay_cycles_values_and_theme_menu_switches_theme() {
         let mut model = Model::new("s", "/work");
         model.settings = Some(crate::model::SettingsOverlay::default());
@@ -8324,6 +8368,27 @@ mod input_and_overlay_render_tests {
             }
         );
         assert!(!model.show_reasoning);
+        let _ = crate::keys::handle_key(&mut model, ctrl_u, 0);
+        for character in "tui-mode".chars() {
+            let _ = crate::keys::handle_key(
+                &mut model,
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(character),
+                    crossterm::event::KeyModifiers::NONE,
+                ),
+                0,
+            );
+        }
+        assert_eq!(model.filtered_settings().len(), 1);
+        let action = crate::keys::handle_key(&mut model, enter, 0);
+        assert_eq!(
+            action,
+            KeyAction::SettingChanged {
+                key: "tui-mode".to_owned(),
+                value: serde_json::json!("regular")
+            }
+        );
+        assert_eq!(model.tui_mode, "regular");
     }
 
     #[test]
