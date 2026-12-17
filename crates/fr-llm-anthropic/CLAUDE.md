@@ -33,6 +33,7 @@ Anthropic provider：`anthropic-messages` wire 协议，路由手工声明。
 - 无目录：不得生成模型条目。
 - 错误分类按文本 pattern 族；code 逐字，措辞可适配（Q76-B）。
 - 溢出检测用 pattern 族与窗口阈值；仅 max-tokens 钳制使用 3.5 chars/token + 4096 安全边距。
+- 生产装配必须给 `attachments` 注入 `WireAttachmentRead`（`attachments` wire 的 `METHOD_READ_IMAGE_REQUEST`）；缺它时即使 route 声明 `image`，任何含图请求也会以 `UNSUPPORTED_CONTENT`（`fr-llm-anthropic image input requires the durable attachment service`）拒绝。
 
 ## 测试与合约
 

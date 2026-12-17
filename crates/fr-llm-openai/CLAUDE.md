@@ -35,6 +35,7 @@ OpenAI 兼容 provider：`openai-completions` 与 `openai-responses` 两种 wire
 - 工具调用参数走宽松 JSON 解析（dsh patched 语义）；任何宽松都必须可回放。
 - 错误体归一化保留 provider 原文至 4000 字符展示上限（超出截断）；错误 code 逐字。
 - 溢出检测覆盖三类：错误文本族、静默 stop 超窗、零输出 length stop 且输入 ≥ 窗口 99%。
+- 生产装配必须给 `attachments` 注入 `WireAttachmentRead`（`attachments` wire 的 `METHOD_READ_IMAGE_REQUEST`）；缺它时即使 route 声明 `image`，任何含图请求也会以 `UNSUPPORTED_CONTENT`（`fr-llm-openai image input requires the durable attachment service`）拒绝。
 
 ## 测试与合约
 

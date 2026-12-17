@@ -208,7 +208,7 @@ impl ShellState {
                 }
             }),
             fetch: Arc::new(fr_net::http::UreqFetch::new()),
-            attachments: None,
+            attachments: Some(wire_attachment_read(host)),
             image_access: Some(wire_image_access(host)),
             file_read_path: Some(wire_file_read_path(host)),
             now_ms: Arc::new(|| {
@@ -359,6 +359,155 @@ impl AccessLink {
         let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
         parsed.get("path")?.as_str().map(str::to_owned)
     }
+}
+
+/// Builds the wire-backed attachment read seam (the dsh
+/// `ctx.get('attachments')` store resolution at request time).
+///
+/// The attachment plugin owns the normalization pipeline, so the adapter
+/// never rebuilds it: one `readImageRequest` call carries the durable
+/// reference and the route-chosen target, and the reply is decoded back
+/// into the shared [`fr_attachment::request_image::RequestImageAttachment`]
+/// shape. A transport or decode failure surfaces as an attachment error
+/// on the request path (never a silent text downgrade).
+#[must_use]
+pub fn wire_attachment_read(host: HostExports) -> Arc<WireAttachmentRead> {
+    Arc::new(WireAttachmentRead {
+        link: AccessLink { host },
+    })
+}
+
+/// The production [`fr_attachment::AttachmentRead`] over the wire.
+pub struct WireAttachmentRead {
+    link: AccessLink,
+}
+
+impl std::fmt::Debug for WireAttachmentRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireAttachmentRead").finish_non_exhaustive()
+    }
+}
+
+impl fr_attachment::AttachmentRead for WireAttachmentRead {
+    fn read_image_request(
+        &self,
+        reference: &fr_wire::ImageAttachmentRef,
+        target: fr_llm::adapter::ImageRequestTarget,
+        signal: Option<&fr_llm::adapter::AbortSignal>,
+    ) -> Result<fr_attachment::request_image::RequestImageAttachment, fr_attachment::AttachmentError>
+    {
+        if signal.is_some_and(fr_llm::adapter::AbortSignal::is_aborted) {
+            return Err(fr_attachment::AttachmentError::aborted());
+        }
+        let payload = serde_json::json!({
+            "ref": reference,
+            "target": {
+                "width": target.width,
+                "height": target.height,
+                "maxBytes": target.max_bytes,
+            },
+        });
+        let bytes = serde_json::to_vec(&payload).map_err(|error| {
+            fr_attachment::AttachmentError::protocol(format!(
+                "read-image-request encode failed: {error}"
+            ))
+        })?;
+        let reply = self
+            .link
+            .require(
+                fr_wire::services::attachments::SERVICE_NAME,
+                fr_wire::services::attachments::METHOD_READ_IMAGE_REQUEST,
+                &bytes,
+            )
+            .map_err(fr_attachment::AttachmentError::protocol)?;
+        let document: serde_json::Value = serde_json::from_slice(&reply).map_err(|error| {
+            fr_attachment::AttachmentError::protocol(format!(
+                "read-image-request reply decode failed: {error}"
+            ))
+        })?;
+        if document.get("attachmentError").is_some() {
+            return Err(fr_attachment::AttachmentError::from_wire(&document));
+        }
+        decode_request_image(&document)
+    }
+}
+
+/// Decodes one `readImageRequest` reply into the shared request-image
+/// shape; every required field is checked so a partial reply cannot ride
+/// as zero-sized image bytes.
+fn decode_request_image(
+    document: &serde_json::Value,
+) -> Result<fr_attachment::request_image::RequestImageAttachment, fr_attachment::AttachmentError> {
+    let text = |name: &str| {
+        document
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                fr_attachment::AttachmentError::protocol(format!(
+                    "read-image-request reply is missing {name}"
+                ))
+            })
+    };
+    let number = |name: &str| {
+        document
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| {
+                fr_attachment::AttachmentError::protocol(format!(
+                    "read-image-request reply is missing {name}"
+                ))
+            })
+    };
+    let data = fr_wire::base64::decode_base64(text("data")?).map_err(|error| {
+        fr_attachment::AttachmentError::protocol(format!(
+            "read-image-request data decode failed: {error:?}"
+        ))
+    })?;
+    let media_type: fr_wire::ImageMediaType = serde_json::from_value(
+        document
+            .get("mediaType")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    )
+    .map_err(|error| {
+        fr_attachment::AttachmentError::protocol(format!(
+            "read-image-request mediaType decode failed: {error}"
+        ))
+    })?;
+    let attachment: fr_wire::ImageAttachmentRef = serde_json::from_value(
+        document
+            .get("attachment")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    )
+    .map_err(|error| {
+        fr_attachment::AttachmentError::protocol(format!(
+            "read-image-request attachment decode failed: {error}"
+        ))
+    })?;
+    Ok(fr_attachment::request_image::RequestImageAttachment {
+        variant_id: text("variantId")?.to_owned(),
+        attachment,
+        data,
+        media_type,
+        bytes: number("bytes")?,
+        width: u32::try_from(number("width")?).map_err(|error| {
+            fr_attachment::AttachmentError::protocol(format!(
+                "read-image-request width out of range: {error}"
+            ))
+        })?,
+        height: u32::try_from(number("height")?).map_err(|error| {
+            fr_attachment::AttachmentError::protocol(format!(
+                "read-image-request height out of range: {error}"
+            ))
+        })?,
+        depth: fr_attachment::request_image::ImageSampleDepth::Uchar,
+        space: fr_attachment::request_image::ImageColorSpace::Srgb,
+        has_alpha: document
+            .get("hasAlpha")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 /// Builds the wire-backed execution-world access resolver (the dsh
@@ -863,6 +1012,95 @@ mod tests {
         );
         let prepared = br#"{"config":{"provider":"anthropic","model":"mock-model"}}"#;
         dispatch(&state, super::METHOD_PREPARE_CALL, prepared).expect("prepared call");
+    }
+
+    /// The wire-backed attachment read seam (dsh
+    /// `ctx.get('attachments')`): the request carries the durable
+    /// reference plus the route target, and the reply rebuilds the shared
+    /// request-image shape without any provider-side normalization.
+    #[test]
+    fn wire_attachment_read_projects_the_route_target() {
+        use dougong_abi::{HostExports, STATUS_OK, write_out};
+
+        struct AttachmentHost {
+            reply: Vec<u8>,
+        }
+
+        unsafe extern "C" fn attachment_require(
+            host: *mut std::ffi::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            if method != fr_wire::services::attachments::METHOD_READ_IMAGE_REQUEST {
+                return dougong_abi::STATUS_FAILED;
+            }
+            // SAFETY: the test host passes its own `AttachmentHost` pointer.
+            let host = unsafe { &*host.cast::<AttachmentHost>() };
+            // SAFETY: the host contract supplies the out buffer.
+            if unsafe { write_out(&host.reply, out, cap, out_len) } {
+                STATUS_OK
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            }
+        }
+
+        let body = serde_json::json!({
+            "variantId": format!("sha256:{}", "ab".repeat(32)),
+            "attachment": {
+                "attachmentId": format!("sha256:{}", "cd".repeat(32)),
+                "mediaType": "image/png",
+                "bytes": 8,
+                "width": 4,
+                "height": 3,
+            },
+            "data": fr_wire::base64::encode_base64(b"PNG-REQUEST"),
+            "mediaType": "image/png",
+            "bytes": 8,
+            "width": 4,
+            "height": 3,
+            "hasAlpha": false,
+        })
+        .to_string();
+        let host = Box::leak(Box::new(AttachmentHost {
+            reply: body.into_bytes(),
+        }));
+        let exports = HostExports {
+            host_handle: std::ptr::from_ref(host)
+                .cast::<std::ffi::c_void>()
+                .cast_mut(),
+            require: attachment_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let read = super::wire_attachment_read(exports);
+        let reference: fr_wire::ImageAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "cd".repeat(32)),
+            "mediaType": "image/png",
+            "bytes": 8,
+            "width": 4,
+            "height": 3,
+        }))
+        .expect("reference");
+        let version = fr_attachment::AttachmentRead::read_image_request(
+            read.as_ref(),
+            &reference,
+            fr_llm::adapter::ImageRequestTarget {
+                width: 4,
+                height: 3,
+                max_bytes: 1024,
+            },
+            None,
+        )
+        .expect("the request projects");
+        assert!(version.variant_id.starts_with("sha256:"));
+        assert_eq!(version.data, b"PNG-REQUEST");
+        assert_eq!(version.media_type, fr_wire::ImageMediaType::Png);
+        assert_eq!((version.width, version.height), (4, 3));
     }
 }
 
