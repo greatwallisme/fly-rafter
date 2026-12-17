@@ -1122,7 +1122,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
 
     // The fixed subagent card (above the input, while delegations run).
     if delegation_height > 0 {
-        render_delegation_card(frame, delegation_area, &delegations, now_ms, palette, mode);
+        render_delegation_card(frame, delegation_area, model, now_ms, palette, mode);
     }
 
     // Queued pending preview.
@@ -3884,16 +3884,65 @@ fn format_rate_segment(rate: f64) -> String {
     }
 }
 
+/// One compact child usage segment (`↑in ↓out R caches`); empty until
+/// the child reports a usage-bearing assistant message.
+fn subagent_usage_text(progress: &crate::model::SubagentProgress) -> String {
+    let mut parts = Vec::new();
+    if progress.input_tokens > 0 || progress.output_tokens > 0 {
+        parts.push(format!(
+            "↑{} ↓{}",
+            format_token_count(progress.input_tokens),
+            format_token_count(progress.output_tokens)
+        ));
+    }
+    if progress.cache_read_tokens > 0 {
+        parts.push(format!(
+            "R{}",
+            format_token_count(progress.cache_read_tokens)
+        ));
+    }
+    if progress.cache_write_tokens > 0 {
+        parts.push(format!(
+            "W{}",
+            format_token_count(progress.cache_write_tokens)
+        ));
+    }
+    parts.join(" ")
+}
+
+/// The renderer suffix for one child's live activity and usage.
+fn subagent_progress_suffix(progress: Option<&crate::model::SubagentProgress>) -> String {
+    let Some(progress) = progress else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    let activity = progress.activity.trim();
+    if !activity.is_empty() {
+        parts.push(activity.to_owned());
+    }
+    let usage = subagent_usage_text(progress);
+    if !usage.is_empty() {
+        parts.push(usage);
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", parts.join(" · "))
+    }
+}
+
 /// The fixed subagent card (the in-flight delegations): spinner, name,
-/// task, elapsed, overflow and clickable-looking status styling.
+/// task, live activity/usage, elapsed, overflow and clickable-looking
+/// status styling.
 fn render_delegation_card(
     frame: &mut Frame,
     area: Rect,
-    delegations: &[crate::model::DelegationRow],
+    model: &Model,
     now_ms: i64,
     palette: &Palette,
     mode: ColorMode,
 ) {
+    let delegations = model.running_delegations();
     let spinner = spinner_frame(now_ms);
     let width = usize::from(area.width.saturating_sub(2));
     let cap = if delegations.len() > 6 { 5 } else { 6 };
@@ -3907,7 +3956,8 @@ fn render_delegation_card(
                 row.label.as_str()
             };
             let task = row.task.replace('\n', " ");
-            let task = truncate_to_width(&task, 60);
+            let task = truncate_to_width(&task, 40);
+            let progress = subagent_progress_suffix(model.subagent_progress(&row.id));
             let elapsed = if row.started_ms > 0 {
                 let elapsed =
                     u64::try_from(now_ms.saturating_sub(row.started_ms).max(0)).unwrap_or(u64::MAX);
@@ -3916,9 +3966,9 @@ fn render_delegation_card(
                 String::new()
             };
             let text = if task.is_empty() {
-                format!("{spinner} {name}{elapsed}")
+                format!("{spinner} {name}{progress}{elapsed}")
             } else {
-                format!("{spinner} {name} · {task}{elapsed}")
+                format!("{spinner} {name} · {task}{progress}{elapsed}")
             };
             let text = truncate_to_width(&text, width);
             Line::from(Span::styled(
@@ -4075,8 +4125,12 @@ fn render_subagent_panel(
             } else {
                 format!(" · {short_id}")
             };
+            let progress = subagent_progress_suffix(model.subagent_progress(&row.id));
             let text = truncate_to_width(
-                &format!("{marker}{label} · {} · {status}{id_suffix}", row.mode),
+                &format!(
+                    "{marker}{label} · {} · {status}{progress}{id_suffix}",
+                    row.mode
+                ),
                 width,
             );
             lines.push(Line::from(Span::styled(text, style)));
@@ -8521,6 +8575,90 @@ mod input_and_overlay_render_tests {
             !frame.contains("**bold**"),
             "preview renders markdown: {frame}"
         );
+    }
+
+    #[test]
+    fn subagent_progress_renders_on_panel_and_delegation_card() {
+        let mut model = Model::new("s", "/work");
+        model.subagents.push(crate::model::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("research".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1_000,
+        });
+        model.apply_subagent_start(&serde_json::json!({
+            "id": "child-1",
+            "parent": "s",
+            "local": true,
+        }));
+        model.subagent_panel = true;
+        model.apply_child_event(
+            "child-1",
+            &fr_wire::event::SessionEvent {
+                seq: fr_wire::ids::SessionSeq::new(1).expect("seq"),
+                time: 2_000,
+                data: fr_wire::event::SessionEventData::ToolCall(fr_wire::event::ToolCallData {
+                    turn: 1,
+                    step: 1,
+                    call_id: fr_wire::ids::ToolCallId("c1".to_owned()),
+                    name: "bash".to_owned(),
+                    arguments: serde_json::json!({"command": "cargo test"}).to_string(),
+                    extra: fr_wire::content::RawObject::new(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            },
+        );
+        let message =
+            fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::Assistant {
+                id: fr_wire::ids::MessageId::new("m-1"),
+                content: vec![fr_wire::content::ContentBlock::Known(
+                    fr_wire::content::KnownContentBlock::Text {
+                        text: "all green".to_owned(),
+                    },
+                )],
+                source: fr_wire::message::MessageSource::Known(
+                    fr_wire::message::KnownMessageSource::Model {
+                        provider: "deepseek-official".to_owned(),
+                        model: "deepseek-flash".to_owned(),
+                        replay_state: None,
+                        extra: fr_wire::content::RawObject::new(),
+                    },
+                ),
+                extra: fr_wire::content::RawObject::new(),
+            }));
+        model.apply_child_event(
+            "child-1",
+            &fr_wire::event::SessionEvent {
+                seq: fr_wire::ids::SessionSeq::new(2).expect("seq"),
+                time: 2_500,
+                data: fr_wire::event::SessionEventData::AssistantMessage(
+                    fr_wire::event::AssistantMessageData {
+                        turn: 1,
+                        step: 1,
+                        message,
+                        stream: Vec::new(),
+                        usage: Some(fr_wire::call_config::TokenUsage {
+                            input_tokens: 120,
+                            output_tokens: 30,
+                            cache_read_tokens: Some(40),
+                            cache_write_tokens: Some(7),
+                            ..fr_wire::call_config::TokenUsage::default()
+                        }),
+                        interrupted: None,
+                        extra: fr_wire::content::RawObject::new(),
+                    },
+                ),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            },
+        );
+        let frame = frame_text(&draw_terminal(&mut model, 140, 30));
+        assert!(frame.contains("↑120 ↓30 R40 W7"), "{frame}");
+        assert!(frame.contains("assistant: all green"), "{frame}");
+        assert!(frame.contains("research"), "{frame}");
     }
 
     #[test]

@@ -109,6 +109,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 审批卡 keymap hints/等待时钟（2026-12-17 fr-tui parity G-24 续）：keymap 新增 `approval-confirm`（默认 enter/y）、`approval-allow-session`（默认 a）、`approval-deny`（默认 n）动作，`handle_approval_key` 优先匹配用户自定义 chord；审批卡 hint 由 `keymap::approval_hints` 派生（无自定义保持 `enter confirm · up/down select · y/a/n decide`，有自定义显示自定义 chord 与 allow/deny），第二行显示 `waiting for decision · waiting Ns`（`Model.approval_opened_ms` 记录打开时间，ticker 在 approval 打开时每秒重绘）；Esc=rejected、Ctrl+C=cancelled、a=session-only 语义保持不变。
 
+- 子代理实时进度（2026-12-17 fr-tui parity G-25 续）：UI core 把已知子会话（目录或运行 delegation）的 `session/event` 折入独立 progress 侧通道，不污染父 transcript；记录最新 activity（tool call 摘要、assistant 文本、turn/compaction 状态）、turn 数、累计 input/output/cacheRead/cacheWrite token；未知/外会话事件忽略，`subagent/end` 保留 finished/<stopReason> 供目录面板显示；子代理面板行与固定 delegation card 追加 activity 与 `↑/↓`、`R/W` 用量段。发送模式/并行编排仍以既有 `subagents SEND/INTERRUPT` 服务面为准。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2233,6 +2235,19 @@ Scenario: 输入框 Shift+方向选区与 Ctrl+X 复制
   假设 输入框内容 hello、caret 在末尾
   当 Shift+Left 两次后按 Ctrl+X，再输入普通字符
   那么 选区建立且 Ctrl+X 返回 CopySelection("lo")，普通编辑清空选区
+
+
+Scenario: 子代理事件侧通道更新实时进度
+  Test: ui_core_routes_child_session_events_into_subagent_progress
+  假设 父会话目录含 child-1 且 subagent/start 正在运行
+  当 父会话 bus 收到 child-1 的 tool/call 事件和非子会话事件
+  那么 child-1 progress 记录最新 activity 与事件时间，非子会话事件被忽略
+
+Scenario: 子代理面板与卡片显示实时活动和用量
+  Test: subagent_progress_renders_on_panel_and_delegation_card
+  假设 child-1 已运行且收到 tool/call 与带 usage 的 assistant/message
+  当 打开子代理面板并绘制界面
+  那么 面板行和固定 delegation card 显示 activity 与 `↑120 ↓30 R40 W7` 用量段
 
 ## Questions
 

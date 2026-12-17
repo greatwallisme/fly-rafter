@@ -527,6 +527,29 @@ pub struct DelegationRow {
     pub started_ms: i64,
 }
 
+/// Live progress folded from one child session's own events.
+///
+/// The parent transcript never mixes child events into its blocks; this
+/// side channel only drives the subagent panel and the fixed delegation
+/// card (last activity, turn count and cumulative token usage).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentProgress {
+    /// The latest concise activity label (for example `bash: cargo test`).
+    pub activity: String,
+    /// The durable event time of the latest progress update (epoch ms).
+    pub updated_ms: i64,
+    /// The number of turns started by the child.
+    pub turns: u64,
+    /// Cumulative uncached input tokens reported by the child.
+    pub input_tokens: u64,
+    /// Cumulative output tokens reported by the child.
+    pub output_tokens: u64,
+    /// Cumulative cached-read tokens reported by the child.
+    pub cache_read_tokens: u64,
+    /// Cumulative cache-write tokens reported by the child.
+    pub cache_write_tokens: u64,
+}
+
 /// One read-only session preview (a child session from Ctrl+R, or a
 /// candidate session from the `/resume` picker's Ctrl+V).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1136,6 +1159,8 @@ pub struct Model {
     /// The running delegations (the fixed card; `subagent/start` adds,
     /// `subagent/end` retires).
     delegations: Vec<DelegationRow>,
+    /// Live child progress keyed by child session id.
+    subagent_progress: HashMap<String, SubagentProgress>,
     /// Whether the subagent panel is open.
     pub subagent_panel: bool,
     /// The highlighted Ctrl+R row.
@@ -1334,6 +1359,7 @@ impl Model {
             task_panel: false,
             subagents: Vec::new(),
             delegations: Vec::new(),
+            subagent_progress: HashMap::new(),
             subagent_panel: false,
             subagent_selected: 0,
             subagent_preview: None,
@@ -2502,6 +2528,11 @@ impl Model {
             Some(existing) => *existing = row,
             None => self.delegations.push(row),
         }
+        let progress = self.subagent_progress.entry(id.to_owned()).or_default();
+        "starting".clone_into(&mut progress.activity);
+        if started_ms > 0 {
+            progress.updated_ms = started_ms;
+        }
     }
 
     /// Retires one `subagent/end` edge's row.
@@ -2510,6 +2541,100 @@ impl Model {
             return;
         };
         self.delegations.retain(|row| row.id != id);
+        if let Some(progress) = self.subagent_progress.get_mut(id) {
+            progress.activity = payload
+                .get("stopReason")
+                .and_then(Value::as_str)
+                .map_or_else(
+                    || "finished".to_owned(),
+                    |reason| format!("finished: {}", truncate_activity(reason, 24)),
+                );
+        }
+    }
+
+    /// The live progress record for one child session, when any event has
+    /// been observed for it.
+    #[must_use]
+    pub fn subagent_progress(&self, id: &str) -> Option<&SubagentProgress> {
+        self.subagent_progress.get(id)
+    }
+
+    /// Folds one event emitted by a known child session into that child's
+    /// progress record. Foreign sessions are ignored so another window's
+    /// stream can never leak into this parent's panel.
+    pub fn apply_child_event(&mut self, session_id: &str, event: &SessionEvent) {
+        let known = self.subagents.iter().any(|row| row.id == session_id)
+            || self.delegations.iter().any(|row| row.id == session_id);
+        if !known {
+            return;
+        }
+        let progress = self
+            .subagent_progress
+            .entry(session_id.to_owned())
+            .or_default();
+        match &event.data {
+            SessionEventData::TurnStart(_) => {
+                progress.turns = progress.turns.saturating_add(1);
+                "running".clone_into(&mut progress.activity);
+                progress.updated_ms = event.time;
+            }
+            SessionEventData::UserMessage(message) => {
+                let text = message_text(message);
+                if !text.trim().is_empty() {
+                    progress.activity = format!("prompt: {}", truncate_activity(&text, 40));
+                    progress.updated_ms = event.time;
+                }
+            }
+            SessionEventData::AssistantMessage(data) => {
+                if let Some(usage) = &data.usage {
+                    progress.input_tokens =
+                        progress.input_tokens.saturating_add(usage.input_tokens);
+                    progress.output_tokens =
+                        progress.output_tokens.saturating_add(usage.output_tokens);
+                    progress.cache_read_tokens = progress
+                        .cache_read_tokens
+                        .saturating_add(usage.cache_read_tokens.unwrap_or(0));
+                    progress.cache_write_tokens = progress
+                        .cache_write_tokens
+                        .saturating_add(usage.cache_write_tokens.unwrap_or(0));
+                }
+                let text = assistant_visible_text(&data.message);
+                let reasoning = assistant_visible_reasoning(&data.message);
+                progress.activity = if !text.trim().is_empty() {
+                    format!("assistant: {}", truncate_activity(&text, 40))
+                } else if !reasoning.trim().is_empty() {
+                    "thinking".to_owned()
+                } else {
+                    "assistant".to_owned()
+                };
+                progress.updated_ms = event.time;
+            }
+            SessionEventData::ToolCall(call) => {
+                progress.activity = child_tool_activity(&call.name, &call.arguments);
+                progress.updated_ms = event.time;
+            }
+            SessionEventData::ToolResult(data) => {
+                progress.activity = if data.error.is_some() {
+                    "tool error".to_owned()
+                } else {
+                    "tool result".to_owned()
+                };
+                progress.updated_ms = event.time;
+            }
+            SessionEventData::TurnEnd(_) => {
+                "idle".clone_into(&mut progress.activity);
+                progress.updated_ms = event.time;
+            }
+            SessionEventData::Unknown(unknown) if unknown.type_name == "compaction/start" => {
+                "compacting".clone_into(&mut progress.activity);
+                progress.updated_ms = event.time;
+            }
+            SessionEventData::Unknown(unknown) if unknown.type_name == "compaction/end" => {
+                "idle".clone_into(&mut progress.activity);
+                progress.updated_ms = event.time;
+            }
+            _ => {}
+        }
     }
 
     /// The `subagent/start` payload's prompt join: the delegation tool
@@ -3078,6 +3203,46 @@ fn raw_message_text(raw: &serde_json::Map<String, serde_json::Value>) -> String 
         }
     }
     parts.join("\n")
+}
+
+/// Collapses whitespace and bounds a child activity label to `max_chars`
+/// characters (display truncation remains the renderer's job).
+fn truncate_activity(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let mut out: String = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    out.push('…');
+    out
+}
+
+/// One concise activity label for a child tool call's arguments.
+fn child_tool_activity(name: &str, arguments: &str) -> String {
+    let parsed: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let key = match name {
+        "bash" | "pwsh" => Some("command"),
+        "read" | "read_image" | "write" | "edit" => Some("file_path"),
+        "grep" | "glob" => Some("pattern"),
+        _ => None,
+    };
+    let value = key
+        .and_then(|key| parsed.get(key).and_then(Value::as_str))
+        .or_else(|| parsed.get("path").and_then(Value::as_str))
+        .or_else(|| {
+            parsed
+                .as_object()
+                .and_then(|map| map.values().find_map(Value::as_str))
+        });
+    match value {
+        Some(text) if !text.trim().is_empty() => {
+            format!("{name}: {}", truncate_activity(text, 48))
+        }
+        _ => name.to_owned(),
+    }
 }
 
 /// The call id of one tool result message's source, when present.
@@ -3743,5 +3908,128 @@ mod tests {
         ));
         assert!(!model.compacting);
         assert!(model.compaction_reason.is_none());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the scenario builds a tool call, a usage-bearing assistant message and a foreign event"
+    )]
+    fn child_session_events_fold_into_live_progress_and_usage() {
+        let mut model = Model::new("s", "/w");
+        model.subagents.push(super::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("worker".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1,
+        });
+        model.apply_subagent_start(&json!({
+            "id": "child-1",
+            "parent": "s",
+            "local": true,
+        }));
+        assert_eq!(
+            model
+                .subagent_progress("child-1")
+                .map(|row| row.activity.as_str()),
+            Some("starting")
+        );
+        model.apply_child_event(
+            "child-1",
+            &event(
+                1,
+                SessionEventData::ToolCall(ToolCallData {
+                    turn: 1,
+                    step: 1,
+                    call_id: ToolCallId("c1".to_owned()),
+                    name: "bash".to_owned(),
+                    arguments: json!({"command": "cargo test -p fr-tui"}).to_string(),
+                    extra: RawObject::new(),
+                }),
+            ),
+        );
+        let progress = model.subagent_progress("child-1").expect("child progress");
+        assert!(
+            progress.activity.contains("bash: cargo test -p fr-tui"),
+            "{}",
+            progress.activity
+        );
+        let message =
+            fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::Assistant {
+                id: fr_wire::ids::MessageId::new("m-1"),
+                content: vec![fr_wire::content::ContentBlock::Known(
+                    fr_wire::content::KnownContentBlock::Text {
+                        text: "all green".to_owned(),
+                    },
+                )],
+                source: fr_wire::message::MessageSource::Known(
+                    fr_wire::message::KnownMessageSource::Model {
+                        provider: "deepseek-official".to_owned(),
+                        model: "deepseek-flash".to_owned(),
+                        replay_state: None,
+                        extra: RawObject::new(),
+                    },
+                ),
+                extra: RawObject::new(),
+            }));
+        model.apply_child_event(
+            "child-1",
+            &event(
+                2,
+                SessionEventData::AssistantMessage(fr_wire::event::AssistantMessageData {
+                    turn: 1,
+                    step: 1,
+                    message,
+                    stream: Vec::new(),
+                    usage: Some(fr_wire::call_config::TokenUsage {
+                        input_tokens: 120,
+                        output_tokens: 30,
+                        cache_read_tokens: Some(40),
+                        cache_write_tokens: Some(7),
+                        ..fr_wire::call_config::TokenUsage::default()
+                    }),
+                    interrupted: None,
+                    extra: RawObject::new(),
+                }),
+            ),
+        );
+        let progress = model.subagent_progress("child-1").expect("child progress");
+        assert_eq!(progress.input_tokens, 120);
+        assert_eq!(progress.output_tokens, 30);
+        assert_eq!(progress.cache_read_tokens, 40);
+        assert_eq!(progress.cache_write_tokens, 7);
+        assert!(
+            progress.activity.contains("assistant: all green"),
+            "{}",
+            progress.activity
+        );
+        // A foreign session's event never enters this parent's progress map.
+        model.apply_child_event(
+            "foreign",
+            &event(
+                3,
+                SessionEventData::TurnEnd(fr_wire::event::TurnEndData {
+                    turn: 1,
+                    reason: fr_wire::event::TurnEndReason::Known(
+                        fr_wire::event::TurnEndReasonKind::Completed,
+                    ),
+                    extra: RawObject::new(),
+                }),
+            ),
+        );
+        assert!(model.subagent_progress("foreign").is_none());
+        model.apply_subagent_end(&json!({
+            "id": "child-1",
+            "parent": "s",
+            "stopReason": "completed",
+        }));
+        assert_eq!(model.running_delegations().len(), 0);
+        assert!(
+            model
+                .subagent_progress("child-1")
+                .expect("child progress")
+                .activity
+                .contains("finished: completed")
+        );
     }
 }

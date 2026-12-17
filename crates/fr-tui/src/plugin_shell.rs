@@ -5027,6 +5027,8 @@ impl UiCore {
             BusEvent::SessionEvent { session_id, event } => {
                 if session_id == self.model.session_id {
                     self.model.apply_event(&event);
+                } else {
+                    self.model.apply_child_event(&session_id, &event);
                 }
             }
             // The registry broadcast and the submitter-side ack only; the
@@ -13490,6 +13492,61 @@ mod tests {
             alternate_text.contains("\u{1b}[?1049h"),
             "alternate-screen mode re-enters the screen: {alternate_text:?}"
         );
+    }
+
+    #[test]
+    fn ui_core_routes_child_session_events_into_subagent_progress() {
+        let mut core = UiCore::new("parent", "/work", None, None);
+        core.model.subagents.push(crate::model::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("worker".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1,
+        });
+        core.model.apply_subagent_start(&json!({
+            "id": "child-1",
+            "parent": "parent",
+            "local": true,
+        }));
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "child-1".to_owned(),
+            event: SessionEvent {
+                seq: SessionSeq::new(1).expect("seq"),
+                time: 100,
+                data: SessionEventData::ToolCall(ToolCallData {
+                    turn: 1,
+                    step: 1,
+                    call_id: ToolCallId("c1".to_owned()),
+                    name: "bash".to_owned(),
+                    arguments: json!({"command": "pwd"}).to_string(),
+                    extra: RawObject::new(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            },
+        });
+        let progress = core
+            .model
+            .subagent_progress("child-1")
+            .expect("child progress");
+        assert_eq!(progress.activity, "bash: pwd");
+        assert_eq!(progress.updated_ms, 100);
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "other-child".to_owned(),
+            event: SessionEvent {
+                seq: SessionSeq::new(2).expect("seq"),
+                time: 101,
+                data: SessionEventData::TurnStart(fr_wire::event::TurnStartData {
+                    turn: 1,
+                    extra: RawObject::new(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            },
+        });
+        assert!(core.model.subagent_progress("other-child").is_none());
     }
 
     #[test]
