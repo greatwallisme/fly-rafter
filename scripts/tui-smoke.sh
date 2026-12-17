@@ -136,7 +136,11 @@ expect_visible "a"
 #     context card — never as a user prompt line.
 expect_absent "spill-local:"
 expect_absent "Current runtime context"
-expect_visible "Context · runtime-context"
+# The runtime-context snapshot sits above the later time-context reading
+# and tool cards, so it can be one viewport up at the bottom-follow edge.
+tmux send-keys -t "$SESSION" PageUp
+wait_for "Context · runtime-context"
+tmux send-keys -t "$SESSION" C-End
 
 # 5c. The /plan probe (2026-11-12 projection-registration wiring): the
 #     plan-mode SET rides the turnBoundary STATE_OF cold read, whose fold
