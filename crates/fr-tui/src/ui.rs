@@ -53,7 +53,7 @@ pub const HELP_ROWS: [&str; 11] = [
     "Enter send/steer · Alt+Enter follow-up · Shift/Ctrl+Enter or Ctrl+J newline · Ctrl+- undo",
     "Ctrl+C interrupt/clear · Esc close/clear · Ctrl+D exit · Ctrl+W/K/U/Y kill/yank",
     "Shift+Tab permission · Ctrl+O/T/R card/task/subagent · Ctrl+Home/End top/bottom · Alt+Up restore queue · Ctrl+Shift+F search",
-    "/model · /status · /resume · /rename <title>  (bare = picker)",
+    "/model · /status · /resume · /rename <title> · /hotkeys · /settings · /theme",
     "/schedule · /jobs · /queue · /attach · /pin · /archive",
     "/config · /plugins · /mcp  read-only management",
     "/key [<ref>|unset <ref>] · /changes · /terminal [list|new|<id>]",
@@ -86,7 +86,7 @@ fn display_width(text: &str) -> usize {
 }
 
 /// Truncates `text` to at most `width` cells, reserving one cell for `…`.
-fn truncate_to_width(text: &str, width: usize) -> String {
+pub(crate) fn truncate_to_width(text: &str, width: usize) -> String {
     if display_width(text) <= width {
         return text.to_owned();
     }
@@ -673,8 +673,10 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         u16::try_from(model.todos.len().min(6) + 2).unwrap_or(0)
     };
-    let subagent_height = if short || !model.subagent_panel || model.subagents.is_empty() {
+    let subagent_height = if short || !model.subagent_panel {
         0
+    } else if model.subagents.is_empty() {
+        4
     } else {
         u16::try_from(model.subagents.len().min(6) + 3).unwrap_or(0)
     };
@@ -783,7 +785,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     // Header. The folded session title renders as the dim subtitle segment
     // between the brand and the session id (the dsh HeaderComponent
     // subtitle slot, realized inside the fr one-row header band).
-    let brand = " fly-rafter";
+    let brand = concat!(" fly-rafter v", env!("CARGO_PKG_VERSION"));
     let mut header_spans = vec![Span::styled(
         brand,
         fg(palette.accent, mode).add_modifier(Modifier::BOLD),
@@ -889,7 +891,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
 
     // Docked subagent catalog (Ctrl+R).
     if subagent_height > 0 {
-        render_subagent_panel(frame, subagent_area, model, palette, mode);
+        render_subagent_panel(frame, subagent_area, model, palette, mode, now_ms);
     }
 
     // Docked background jobs (`/jobs`).
@@ -1252,7 +1254,188 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             );
         }
     }
+    if model.settings.is_some() {
+        draw_settings(frame, area, model, palette, mode);
+    }
     capture_frame_rows(frame, model);
+}
+
+/// Draws the interactive `/settings` overlay (searchable list, theme
+/// submenu, value cycling) as a content-adaptive card.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the settings overlay draws its filter, rows, theme submenu and footer in one pass"
+)]
+fn draw_settings(frame: &mut Frame, area: Rect, model: &Model, palette: &Palette, mode: ColorMode) {
+    let Some(overlay) = model.settings.as_ref() else {
+        return;
+    };
+    if let Some(selected) = overlay.theme_menu {
+        let choices = crate::model::THEME_CHOICES;
+        let inner_desired = u16::try_from(choices.len() * 2 + 1).unwrap_or(u16::MAX);
+        let rect = adaptive_overlay_rect(area, 24, 80, inner_desired.saturating_add(2), 6, 20);
+        if rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Plain)
+            .title(Span::styled(
+                " Theme ",
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            ));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let width = usize::from(inner.width);
+        let current = model.theme.spelling();
+        let selected = selected.min(choices.len().saturating_sub(1));
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        for (index, choice) in choices.iter().enumerate() {
+            let marker = if index == selected { "> " } else { "  " };
+            let check = if *choice == current { " ✓" } else { "" };
+            let style = if index == selected {
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else {
+                fg(palette.dim, mode)
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&format!("{marker}{choice}{check}"), width),
+                style,
+            )));
+            let description = match *choice {
+                "auto" => "Theme created from your terminal's colors",
+                "dark" => "Dark terminal palette",
+                _ => "Light terminal palette",
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&format!("    {description}"), width),
+                fg(palette.dim, mode),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("enter to select · escape/ctrl+c to go back", width),
+            fg(palette.dim, mode),
+        )));
+        lines.truncate(usize::from(inner.height));
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+    let entries = model.filtered_settings();
+    let visible_rows = entries.len().clamp(1, 10);
+    let body_lines = u16::try_from(visible_rows * 2).unwrap_or(u16::MAX);
+    let inner_desired = 1u16.saturating_add(body_lines).saturating_add(1);
+    let rect = adaptive_overlay_rect(area, 30, 80, inner_desired.saturating_add(2), 8, 24);
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            " Settings ",
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let width = usize::from(inner.width);
+    let prefix = "filter ";
+    let room = width.saturating_sub(display_width(prefix));
+    let (shown, caret_col) = if overlay.filter.is_empty() {
+        (truncate_to_width("type to search", room), 0)
+    } else {
+        filter_window(&overlay.filter, overlay.caret, room)
+    };
+    let filter_style = if overlay.filter.is_empty() {
+        fg(palette.dim, mode)
+    } else {
+        fg(palette.accent, mode)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(prefix, fg(palette.dim, mode)),
+            Span::styled(shown, filter_style),
+        ])),
+        Rect {
+            y: inner.y,
+            height: 1,
+            ..inner
+        },
+    );
+    let cursor_x = inner.x
+        + u16::try_from(display_width(prefix) + caret_col)
+            .unwrap_or(u16::MAX)
+            .min(inner.width.saturating_sub(1));
+    place_focused_cursor(frame, model.show_hardware_cursor, cursor_x, inner.y);
+    let footer_height = u16::from(inner.height >= 2);
+    let body = Rect {
+        y: inner.y.saturating_add(1),
+        height: inner.height.saturating_sub(1 + footer_height),
+        ..inner
+    };
+    if body.height > 0 {
+        let visible = usize::from(body.height / 2).max(1);
+        let selected = overlay.selected.min(entries.len().saturating_sub(1));
+        let first = if selected >= visible {
+            selected + 1 - visible
+        } else {
+            0
+        };
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        if entries.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  No settings match.",
+                fg(palette.dim, mode),
+            )));
+        }
+        for (offset, entry) in entries.iter().enumerate().skip(first).take(visible) {
+            let index = first + offset;
+            let is_selected = index == selected;
+            let marker = if is_selected { "> " } else { "  " };
+            let style = if is_selected {
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else {
+                fg(palette.dim, mode)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker.to_owned(), style),
+                Span::styled(entry.label.to_owned(), style),
+                Span::styled(
+                    format!("  {}", entry.value),
+                    if is_selected {
+                        fg(palette.ok, mode).add_modifier(Modifier::BOLD)
+                    } else {
+                        fg(palette.dim, mode)
+                    },
+                ),
+            ]));
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&format!("    {}", entry.description), width),
+                fg(palette.dim, mode),
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+    }
+    if footer_height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width("type to search · enter/space to change · esc cancel", width),
+                fg(palette.dim, mode),
+            ))),
+            Rect {
+                y: inner.y + inner.height.saturating_sub(1),
+                height: 1,
+                ..inner
+            },
+        );
+    }
 }
 
 /// Which text input owns the keyboard focus this frame.
@@ -1270,6 +1453,8 @@ enum InputFocus {
     SubagentPrompt,
     /// The transcript search overlay.
     Search,
+    /// The interactive settings overlay's filter.
+    Settings,
     /// No editable input is focused (read-only modal or overlay).
     None,
 }
@@ -1278,6 +1463,9 @@ enum InputFocus {
 const fn input_focus(model: &Model) -> InputFocus {
     if model.plan_preview.is_some() {
         return InputFocus::None;
+    }
+    if model.settings.is_some() {
+        return InputFocus::Settings;
     }
     if model.search.is_some() {
         return InputFocus::Search;
@@ -3621,8 +3809,8 @@ fn format_rate_segment(rate: f64) -> String {
     }
 }
 
-/// The fixed subagent card (the in-flight delegations, one row each):
-/// the model-written name, the delegated task, and the running duration.
+/// The fixed subagent card (the in-flight delegations): spinner, name,
+/// task, elapsed, overflow and clickable-looking status styling.
 fn render_delegation_card(
     frame: &mut Frame,
     area: Rect,
@@ -3631,9 +3819,12 @@ fn render_delegation_card(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let lines: Vec<Line> = delegations
+    let spinner = spinner_frame(now_ms);
+    let width = usize::from(area.width.saturating_sub(2));
+    let cap = if delegations.len() > 6 { 5 } else { 6 };
+    let mut lines: Vec<Line<'static>> = delegations
         .iter()
-        .take(6)
+        .take(cap)
         .map(|row| {
             let name = if row.label.is_empty() {
                 "subagent"
@@ -3642,25 +3833,41 @@ fn render_delegation_card(
             };
             let task = row.task.replace('\n', " ");
             let task = truncate_to_width(&task, 60);
-            // The duration segment needs an observable anchor; a row
-            // without one renders name and task only.
-            let text = if row.started_ms > 0 {
+            let elapsed = if row.started_ms > 0 {
                 let elapsed =
                     u64::try_from(now_ms.saturating_sub(row.started_ms).max(0)).unwrap_or(u64::MAX);
-                format!("{name} · {task} · {}", format_elapsed(elapsed))
-            } else if task.is_empty() {
-                name.to_owned()
+                format!(" · {}", format_elapsed(elapsed))
             } else {
-                format!("{name} · {task}")
+                String::new()
             };
-            let text = truncate_to_width(&text, usize::from(area.width.saturating_sub(2)));
-            Line::from(Span::styled(text, fg(palette.dim, mode)))
+            let text = if task.is_empty() {
+                format!("{spinner} {name}{elapsed}")
+            } else {
+                format!("{spinner} {name} · {task}{elapsed}")
+            };
+            let text = truncate_to_width(&text, width);
+            Line::from(Span::styled(
+                text,
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            ))
         })
         .collect();
+    if delegations.len() > cap {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(
+                &format!("  … +{} more delegations", delegations.len() - cap),
+                width,
+            ),
+            fg(palette.dim, mode),
+        )));
+    }
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(" subagents ", fg(palette.accent, mode)));
+        .title(Span::styled(
+            format!(" subagents ({}) ", delegations.len()),
+            fg(palette.accent, mode),
+        ));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -3711,48 +3918,121 @@ fn render_task_panel(
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// The docked subagent catalog (Ctrl+R).
+/// A short display identifier for a subagent row (label wins elsewhere).
+fn short_subagent_id(id: &str) -> String {
+    if id.chars().count() <= 8 {
+        id.to_owned()
+    } else {
+        let tail: String = id
+            .chars()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("…{tail}")
+    }
+}
+
+/// The docked subagent catalog (Ctrl+R): label-first rows with running/idle
+/// status, mode, elapsed, selection counter, overflow and an empty state.
 fn render_subagent_panel(
     frame: &mut Frame,
     area: Rect,
     model: &Model,
     palette: &Palette,
     mode: ColorMode,
+    now_ms: i64,
 ) {
-    let start = model.subagent_selected.saturating_sub(5);
-    let mut lines: Vec<Line> = model
-        .subagents
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(6)
-        .map(|(index, row)| {
+    let total = model.subagents.len();
+    let delegations = model.running_delegations();
+    let rows_cap: usize = if total > 6 { 5 } else { 6 };
+    let start = model
+        .subagent_selected
+        .saturating_sub(rows_cap.saturating_sub(1));
+    let width = usize::from(area.width.saturating_sub(2));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if total == 0 {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("No subagents — use the subagent tool to delegate.", width),
+            fg(palette.dim, mode),
+        )));
+    } else {
+        for (index, row) in model
+            .subagents
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(rows_cap)
+        {
             let selected = index == model.subagent_selected;
-            let label = row.label.as_deref().unwrap_or("");
+            let label = row
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .map_or_else(|| short_subagent_id(&row.id), str::to_owned);
+            let running = delegations.iter().find(|entry| entry.id == row.id);
+            let status = running.map_or_else(
+                || "○ idle".to_owned(),
+                |delegation| {
+                    if delegation.started_ms > 0 {
+                        let elapsed =
+                            u64::try_from(now_ms.saturating_sub(delegation.started_ms).max(0))
+                                .unwrap_or(u64::MAX);
+                        format!("● running · {}", format_elapsed(elapsed))
+                    } else {
+                        "● running".to_owned()
+                    }
+                },
+            );
             let marker = if selected { "> " } else { "  " };
             let style = if selected {
                 fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else if running.is_some() {
+                fg(palette.accent, mode)
             } else {
                 fg(palette.dim, mode)
             };
+            let short_id = short_subagent_id(&row.id);
+            let id_suffix = if short_id == label {
+                String::new()
+            } else {
+                format!(" · {short_id}")
+            };
             let text = truncate_to_width(
-                &format!("{marker}{} · {} {label}", row.id, row.mode),
-                usize::from(area.width.saturating_sub(2)),
+                &format!("{marker}{label} · {} · {status}{id_suffix}", row.mode),
+                width,
             );
-            Line::from(Span::styled(text, style))
-        })
-        .collect();
+            lines.push(Line::from(Span::styled(text, style)));
+        }
+        let hidden = total.saturating_sub(start.saturating_add(rows_cap));
+        if hidden > 0 {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&format!("  … +{hidden} more subagents"), width),
+                fg(palette.dim, mode),
+            )));
+        }
+    }
     lines.push(Line::from(Span::styled(
-        "↑/↓ select · enter open · i interrupt · p message · esc close",
+        truncate_to_width(
+            "↑/↓ pgup/pgdn select · enter open · i interrupt · p message · esc close",
+            width,
+        ),
         fg(palette.dim, mode),
     )));
+    let title = if total == 0 {
+        " subagents ".to_owned()
+    } else {
+        format!(
+            " subagents ({}/{total}) ",
+            model.subagent_selected.min(total - 1) + 1
+        )
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(
-            format!(" subagents ({}) ", model.subagents.len()),
-            fg(palette.accent, mode),
-        ));
+        .title(Span::styled(title, fg(palette.accent, mode)));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -4195,7 +4475,19 @@ fn draw_subagent_preview(
     mode: ColorMode,
 ) {
     let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
-    let lines = wrapped_plain_preview(&preview.lines, width, palette, mode);
+    let lines = if preview.heading == "Subagent" {
+        let rendered =
+            render_markdown_with(&preview.lines.join("\n"), md_colors(palette, mode), width);
+        let mut wrapped: Vec<Line<'static>> = Vec::new();
+        for line in &rendered.lines {
+            for spans in wrap_styled_line(line, usize::from(width)) {
+                wrapped.push(Line::from(spans));
+            }
+        }
+        wrapped
+    } else {
+        wrapped_plain_preview(&preview.lines, width, palette, mode)
+    };
     draw_preview_card(
         frame,
         area,
@@ -7943,6 +8235,138 @@ mod input_and_overlay_render_tests {
                     if text == "draft"
             ),
             "composer selection copies the visible draft slice: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn settings_overlay_cycles_values_and_theme_menu_switches_theme() {
+        let mut model = Model::new("s", "/work");
+        model.settings = Some(crate::model::SettingsOverlay::default());
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("Settings"), "{frame}");
+        assert!(frame.contains("Theme"), "{frame}");
+        assert!(frame.contains("Show reasoning"), "{frame}");
+        assert!(frame.contains("type to search"), "{frame}");
+        assert!(frame.contains("enter/space to change"), "{frame}");
+        for character in "theme".chars() {
+            let _ = crate::keys::handle_key(
+                &mut model,
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(character),
+                    crossterm::event::KeyModifiers::NONE,
+                ),
+                0,
+            );
+        }
+        assert_eq!(model.filtered_settings().len(), 1);
+        let enter = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, enter, 0),
+            KeyAction::None
+        );
+        assert_eq!(
+            model.settings.as_ref().expect("settings").theme_menu,
+            Some(0)
+        );
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("Theme"), "{frame}");
+        assert!(frame.contains("auto ✓"), "{frame}");
+        assert!(frame.contains("dark"), "{frame}");
+        assert!(frame.contains("light"), "{frame}");
+        assert!(frame.contains("go back"), "{frame}");
+        let down = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let _ = crate::keys::handle_key(&mut model, down, 0);
+        let action = crate::keys::handle_key(&mut model, enter, 0);
+        assert_eq!(
+            action,
+            KeyAction::SettingChanged {
+                key: "theme".to_owned(),
+                value: serde_json::json!("dark")
+            }
+        );
+        assert_eq!(model.theme, crate::theme::Theme::Dark);
+        assert!(
+            model
+                .settings
+                .as_ref()
+                .expect("settings")
+                .theme_menu
+                .is_none()
+        );
+
+        let ctrl_u = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('u'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        let _ = crate::keys::handle_key(&mut model, ctrl_u, 0);
+        for character in "reasoning".chars() {
+            let _ = crate::keys::handle_key(
+                &mut model,
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(character),
+                    crossterm::event::KeyModifiers::NONE,
+                ),
+                0,
+            );
+        }
+        let action = crate::keys::handle_key(&mut model, enter, 0);
+        assert_eq!(
+            action,
+            KeyAction::SettingChanged {
+                key: "show-reasoning".to_owned(),
+                value: serde_json::json!(false)
+            }
+        );
+        assert!(!model.show_reasoning);
+    }
+
+    #[test]
+    fn subagent_panel_empty_state_status_overflow_and_preview_markdown() {
+        let mut model = Model::new("s", "/work");
+        model.subagent_panel = true;
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(
+            frame.contains("No subagents — use the subagent tool to delegate."),
+            "{frame}"
+        );
+        assert!(frame.contains("pgup/pgdn"), "{frame}");
+        for index in 0..8 {
+            model.subagents.push(crate::model::SubagentRow {
+                id: format!("child-{index}-abcdefghijklmnop"),
+                label: Some(format!("worker {index}")),
+                mode: "continuable".to_owned(),
+                created_at: 1_000,
+            });
+        }
+        model.apply_subagent_start(&serde_json::json!({
+            "id": "child-0-abcdefghijklmnop",
+            "parent": "s",
+            "local": true,
+        }));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("subagents (1/8)"), "{frame}");
+        assert!(frame.contains("worker 0"), "{frame}");
+        assert!(frame.contains("● running"), "{frame}");
+        assert!(frame.contains("… +3 more subagents"), "{frame}");
+        model.subagent_preview = Some(crate::model::SubagentPreview {
+            heading: "Subagent".to_owned(),
+            id: "child-0-abcdefghijklmnop".to_owned(),
+            title: "research".to_owned(),
+            lines: vec!["assistant: **bold** result".to_owned()],
+            scroll: 0,
+        });
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("Subagent · research"), "{frame}");
+        assert!(frame.contains("bold result"), "{frame}");
+        assert!(
+            !frame.contains("**bold**"),
+            "preview renders markdown: {frame}"
         );
     }
 

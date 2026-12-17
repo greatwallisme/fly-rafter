@@ -806,6 +806,35 @@ impl Selection {
     }
 }
 
+/// One row of the interactive `/settings` overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingEntry {
+    /// The config key (and persistence path segment).
+    pub key: &'static str,
+    /// The display label.
+    pub label: &'static str,
+    /// The current value label.
+    pub value: String,
+    /// The one-line description.
+    pub description: &'static str,
+}
+
+/// The open interactive `/settings` overlay state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsOverlay {
+    /// The search/filter text.
+    pub filter: String,
+    /// Caret byte offset inside `filter`.
+    pub caret: usize,
+    /// Selected row index in the filtered list.
+    pub selected: usize,
+    /// Theme submenu selection index, when the theme selector is open.
+    pub theme_menu: Option<usize>,
+}
+
+/// The theme choices offered by the `/theme` selector.
+pub const THEME_CHOICES: [&str; 3] = ["auto", "dark", "light"];
+
 /// The interactive rectangles and effective scroll offsets of the last frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FrameGeometry {
@@ -957,6 +986,10 @@ pub struct Model {
     /// Whether reasoning lines render (the `show-reasoning` session gate;
     /// the dsh `showReasoning` twin).
     pub show_reasoning: bool,
+    /// The active terminal theme (runtime-switchable from `/settings`).
+    pub theme: crate::theme::Theme,
+    /// The open interactive settings overlay, when any.
+    pub settings: Option<SettingsOverlay>,
     /// Per-block reasoning overrides keyed by block index (`Some(true)` shows
     /// even when the global gate is off; `Some(false)` hides when it is on).
     pub(crate) reasoning_overrides: HashMap<usize, bool>,
@@ -1092,6 +1125,8 @@ pub struct Model {
     pub subagent_preview: Option<SubagentPreview>,
     /// The open parent-to-child message composer, when any.
     pub subagent_prompt: Option<SubagentPrompt>,
+    /// A cancelled composer draft kept for resuming (target, text).
+    pub subagent_prompt_draft: Option<(String, String)>,
     /// The background-job rows (the `/jobs` panel).
     pub jobs: Vec<JobRow>,
     /// Whether the job panel is open.
@@ -1224,6 +1259,8 @@ impl Model {
             queue: Vec::new(),
             inbox_mirror: HashMap::new(),
             show_reasoning: true,
+            theme: crate::theme::Theme::Auto,
+            settings: None,
             reasoning_overrides: HashMap::new(),
             scroll: 0,
             follow: true,
@@ -1278,6 +1315,7 @@ impl Model {
             subagent_selected: 0,
             subagent_preview: None,
             subagent_prompt: None,
+            subagent_prompt_draft: None,
             jobs: Vec::new(),
             job_panel: false,
             job_selected: 0,
@@ -1470,6 +1508,8 @@ impl Model {
         self.failure = None;
         self.selection = None;
         self.selection_armed = None;
+        self.settings = None;
+        self.subagent_prompt_draft = None;
         self.frame_rows.clear();
         self.todos.clear();
         self.plan_active = false;
@@ -2577,6 +2617,116 @@ impl Model {
         }
         self.mark_blocks_dirty();
         Some(expand)
+    }
+
+    /// The interactive TUI settings rows with their current values.
+    #[must_use]
+    pub fn setting_entries(&self) -> Vec<SettingEntry> {
+        vec![
+            SettingEntry {
+                key: "theme",
+                label: "Theme",
+                value: match self.theme {
+                    crate::theme::Theme::Auto => "auto",
+                    crate::theme::Theme::Dark => "dark",
+                    crate::theme::Theme::Light => "light",
+                }
+                .to_owned(),
+                description: "Terminal palette: auto (system), dark, or light",
+            },
+            SettingEntry {
+                key: "show-reasoning",
+                label: "Show reasoning",
+                value: self.show_reasoning.to_string(),
+                description: "Render model reasoning blocks in the timeline",
+            },
+            SettingEntry {
+                key: "editor-padding-x",
+                label: "Editor padding",
+                value: self.editor_padding_x.to_string(),
+                description: "Horizontal padding inside the composer (0..=3)",
+            },
+            SettingEntry {
+                key: "output-pad",
+                label: "Output padding",
+                value: self.output_pad.to_string(),
+                description: "Horizontal transcript padding (0 or 1)",
+            },
+            SettingEntry {
+                key: "show-hardware-cursor",
+                label: "Hardware cursor",
+                value: self.show_hardware_cursor.to_string(),
+                description: "Use the terminal cursor instead of a drawn block cursor",
+            },
+            SettingEntry {
+                key: "autocomplete-max-visible",
+                label: "Completion rows",
+                value: self.autocomplete_max_visible.to_string(),
+                description: "Maximum visible autocomplete rows (3..=20)",
+            },
+        ]
+    }
+
+    /// The settings rows surviving the overlay's current search filter.
+    #[must_use]
+    pub fn filtered_settings(&self) -> Vec<SettingEntry> {
+        let filter = self
+            .settings
+            .as_ref()
+            .map_or("", |overlay| overlay.filter.trim())
+            .to_lowercase();
+        self.setting_entries()
+            .into_iter()
+            .filter(|entry| {
+                filter.is_empty()
+                    || entry.label.to_lowercase().contains(&filter)
+                    || entry.key.to_lowercase().contains(&filter)
+                    || entry.value.to_lowercase().contains(&filter)
+                    || entry.description.to_lowercase().contains(&filter)
+            })
+            .collect()
+    }
+
+    /// Applies one setting value in memory (the palette update/persist is
+    /// the loop's job). Returns the effective typed value (clamped).
+    pub fn apply_setting(
+        &mut self,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        match key {
+            "theme" => {
+                let name = value.as_str()?;
+                self.theme = crate::theme::Theme::parse(Some(name));
+                Some(serde_json::json!(self.theme.spelling()))
+            }
+            "show-reasoning" => {
+                let enabled = value.as_bool()?;
+                self.show_reasoning = enabled;
+                Some(serde_json::json!(enabled))
+            }
+            "editor-padding-x" => {
+                let pad = u16::try_from(value.as_u64()?).ok()?.min(3);
+                self.editor_padding_x = pad;
+                Some(serde_json::json!(pad))
+            }
+            "output-pad" => {
+                let pad = u16::try_from(value.as_u64()?).ok()?.min(1);
+                self.output_pad = pad;
+                Some(serde_json::json!(pad))
+            }
+            "show-hardware-cursor" => {
+                let enabled = value.as_bool()?;
+                self.show_hardware_cursor = enabled;
+                Some(serde_json::json!(enabled))
+            }
+            "autocomplete-max-visible" => {
+                let rows = u16::try_from(value.as_u64()?).ok()?.clamp(3, 20);
+                self.autocomplete_max_visible = rows;
+                Some(serde_json::json!(rows))
+            }
+            _ => None,
+        }
     }
 
     /// Whether screen selection is allowed in the current UI state (no modal

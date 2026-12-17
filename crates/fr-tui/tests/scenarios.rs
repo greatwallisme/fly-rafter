@@ -583,8 +583,8 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
     assert!(frame.contains("continuable"));
     assert!(frame.contains("enter open"), "{frame}");
     assert!(
-        frame.contains("> child-1"),
-        "the selected row is marked: {frame}"
+        frame.contains("> research"),
+        "the selected row is marked label-first: {frame}"
     );
 }
 

@@ -105,6 +105,12 @@ pub enum LocalEffect {
     Changes(Vec<String>),
     /// Inspect or control the current session's terminal (`/terminal ...`).
     Terminal(Vec<String>),
+    /// Show the registry-derived keybinding table (`/hotkeys`).
+    Hotkeys,
+    /// Open the interactive TUI settings overlay (`/settings`).
+    Settings,
+    /// Select the terminal theme (`/theme [auto|dark|light]`).
+    Theme(Option<String>),
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -283,7 +289,7 @@ pub fn run_local_with_presets(
     };
     match word {
         "/clear" | "/new" | "/export" | "/exit" | "/status" | "/pin" | "/unpin" | "/archive"
-        | "/unarchive" | "/plugins" | "/mcp" => {
+        | "/unarchive" | "/plugins" | "/mcp" | "/hotkeys" | "/settings" => {
             // These take no arguments, so the argument check must not consume
             // a token the `/details` arm still has to read.
             if let Some(token) = tokens.next() {
@@ -302,6 +308,8 @@ pub fn run_local_with_presets(
                 "/unarchive" => DetailsOutcome::Effect(LocalEffect::Archive(false)),
                 "/plugins" => DetailsOutcome::Effect(LocalEffect::Plugins),
                 "/mcp" => DetailsOutcome::Effect(LocalEffect::Mcp),
+                "/hotkeys" => DetailsOutcome::Effect(LocalEffect::Hotkeys),
+                "/settings" => DetailsOutcome::Effect(LocalEffect::Settings),
                 _ => DetailsOutcome::Effect(LocalEffect::Exit(0)),
             };
         }
@@ -426,6 +434,18 @@ pub fn run_local_with_presets(
             return DetailsOutcome::Effect(LocalEffect::Terminal(
                 tokens.map(str::to_owned).collect(),
             ));
+        }
+        "/theme" => {
+            let value = tokens.next().map(str::to_owned);
+            if tokens.next().is_some() {
+                return local_usage(model, "/theme takes at most one of auto|dark|light|system.");
+            }
+            if let Some(value) = &value
+                && !matches!(value.as_str(), "auto" | "dark" | "light" | "system")
+            {
+                return local_usage(model, "/theme expects auto, dark, light, or system.");
+            }
+            return DetailsOutcome::Effect(LocalEffect::Theme(value));
         }
         "/details" => {}
         "/preset" => {
@@ -865,5 +885,29 @@ mod tests {
         assert_eq!(disposition, CommandDisposition::Consumed);
         assert_eq!(effect, Some(LocalEffect::Preset("ptc".to_owned())));
         assert_eq!(forwarded, 0);
+    }
+    #[test]
+    fn hotkeys_settings_and_theme_are_local_effects() {
+        let mut model = model();
+        assert_eq!(
+            run_local(&mut model, "/hotkeys"),
+            DetailsOutcome::Effect(LocalEffect::Hotkeys)
+        );
+        assert_eq!(
+            run_local(&mut model, "/settings"),
+            DetailsOutcome::Effect(LocalEffect::Settings)
+        );
+        assert_eq!(
+            run_local(&mut model, "/theme dark"),
+            DetailsOutcome::Effect(LocalEffect::Theme(Some("dark".to_owned())))
+        );
+        assert_eq!(
+            run_local(&mut model, "/theme"),
+            DetailsOutcome::Effect(LocalEffect::Theme(None))
+        );
+        assert!(matches!(
+            run_local(&mut model, "/theme neon"),
+            DetailsOutcome::Failed(_)
+        ));
     }
 }

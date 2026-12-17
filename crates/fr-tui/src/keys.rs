@@ -104,6 +104,16 @@ pub enum KeyAction {
     CopySelection(String),
     /// Paste a raster image from the system clipboard (Ctrl+V).
     PasteClipboardImage,
+    /// Suspend the TUI process (Ctrl+Z, the pi `app.suspend` default).
+    Suspend,
+    /// One interactive `/settings` value changed (the loop updates the
+    /// palette and persists the value).
+    SettingChanged {
+        /// The config key.
+        key: String,
+        /// The effective typed value.
+        value: serde_json::Value,
+    },
 }
 
 /// Executes one configured key-binding action when the key is not consumed
@@ -186,6 +196,21 @@ fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Optio
             search_step(model, -1);
             Some(KeyAction::None)
         }
+        "follow-up" => Some(if model.running {
+            submit_follow_up(model)
+        } else {
+            submit(model)
+        }),
+        "restore-queue" => Some(KeyAction::RestoreQueue),
+        "previous-prompt" => {
+            jump_user_prompt(model, -1);
+            Some(KeyAction::None)
+        }
+        "next-prompt" => {
+            jump_user_prompt(model, 1);
+            Some(KeyAction::None)
+        }
+        "suspend" => Some(KeyAction::Suspend),
         _ => None,
     }
 }
@@ -258,6 +283,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     }
     if model.search.is_some() {
         return handle_search_key(model, key);
+    }
+    if model.settings.is_some() {
+        return handle_settings_key(model, key);
     }
     let completion_visible = model.completion.is_some()
         || ((model.completion_loading || model.completion_empty)
@@ -453,14 +481,17 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
             insert_newline(model, true, now_ms);
             KeyAction::None
         }
-        KeyCode::Char('-' | '_' | 'z')
+        KeyCode::Char('z' | 'Z' | '-' | '_')
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && key.modifiers.contains(KeyModifiers::SHIFT) =>
         {
             redo(model);
             KeyAction::None
         }
-        KeyCode::Char('-' | '_' | 'z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('z' | 'Z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyAction::Suspend
+        }
+        KeyCode::Char('-' | '_') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             undo(model);
             KeyAction::None
         }
@@ -1601,19 +1632,59 @@ fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             }
             KeyAction::None
         }
+        KeyCode::PageUp => {
+            model.subagent_selected = model.subagent_selected.saturating_sub(5);
+            KeyAction::None
+        }
+        KeyCode::PageDown => {
+            if !model.subagents.is_empty() {
+                model.subagent_selected =
+                    (model.subagent_selected + 5).min(model.subagents.len() - 1);
+            }
+            KeyAction::None
+        }
+        KeyCode::Home => {
+            model.subagent_selected = 0;
+            KeyAction::None
+        }
+        KeyCode::End => {
+            if !model.subagents.is_empty() {
+                model.subagent_selected = model.subagents.len() - 1;
+            }
+            KeyAction::None
+        }
         KeyCode::Enter => model.subagents.get(model.subagent_selected).map_or_else(
             || KeyAction::None,
             |row| KeyAction::SubagentOpen(row.id.clone()),
         ),
-        KeyCode::Char('i') => model.subagents.get(model.subagent_selected).map_or_else(
-            || KeyAction::None,
-            |row| KeyAction::SubagentInterrupt(row.id.clone()),
-        ),
+        KeyCode::Char('i') => {
+            let Some(row) = model.subagents.get(model.subagent_selected) else {
+                return KeyAction::None;
+            };
+            if !model
+                .running_delegations()
+                .iter()
+                .any(|delegation| delegation.id == row.id)
+            {
+                model.notice(
+                    format!("Subagent {} is not running; nothing to interrupt.", row.id),
+                    crate::model::Level::Info,
+                );
+                return KeyAction::None;
+            }
+            KeyAction::SubagentInterrupt(row.id.clone())
+        }
         KeyCode::Char('p') => {
             if let Some(row) = model.subagents.get(model.subagent_selected) {
+                let draft = model
+                    .subagent_prompt_draft
+                    .take()
+                    .filter(|(target, _)| *target == row.id)
+                    .map(|(_, text)| text)
+                    .unwrap_or_default();
                 model.subagent_prompt = Some(crate::model::SubagentPrompt {
                     target: row.id.clone(),
-                    text: String::new(),
+                    text: draft,
                 });
                 model.subagent_prompt_caret = None;
             }
@@ -1652,7 +1723,15 @@ fn subagent_prompt_insert(model: &mut Model, text: &str) {
 fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     match key.code {
         KeyCode::Esc => {
-            model.subagent_prompt = None;
+            if let Some(prompt) = model.subagent_prompt.take()
+                && !prompt.text.trim().is_empty()
+            {
+                model.notice(
+                    "Message draft kept; press p to resume.",
+                    crate::model::Level::Info,
+                );
+                model.subagent_prompt_draft = Some((prompt.target, prompt.text));
+            }
             model.subagent_prompt_caret = None;
             return KeyAction::None;
         }
@@ -1869,6 +1948,187 @@ fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         }
         _ => KeyAction::None,
     }
+}
+
+/// Applies one setting and returns the loop-facing action with the effective
+/// typed value.
+fn apply_setting_action(model: &mut Model, key: &str, value: &serde_json::Value) -> KeyAction {
+    model
+        .apply_setting(key, value)
+        .map_or(KeyAction::None, |applied| KeyAction::SettingChanged {
+            key: key.to_owned(),
+            value: applied,
+        })
+}
+
+/// Routes one key inside the interactive `/settings` overlay.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the settings key router handles filter editing, value cycling and the theme submenu in one table"
+)]
+fn handle_settings_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    use crate::model::THEME_CHOICES;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if let Some(selected) = model
+        .settings
+        .as_ref()
+        .and_then(|overlay| overlay.theme_menu)
+    {
+        match key.code {
+            KeyCode::Esc => {
+                if let Some(overlay) = model.settings.as_mut() {
+                    overlay.theme_menu = None;
+                }
+                return KeyAction::None;
+            }
+            KeyCode::Up => {
+                let len = THEME_CHOICES.len();
+                if let Some(overlay) = model.settings.as_mut() {
+                    overlay.theme_menu = Some((selected + len - 1) % len);
+                }
+                return KeyAction::None;
+            }
+            KeyCode::Down => {
+                let len = THEME_CHOICES.len();
+                if let Some(overlay) = model.settings.as_mut() {
+                    overlay.theme_menu = Some((selected + 1) % len);
+                }
+                return KeyAction::None;
+            }
+            KeyCode::Enter => {
+                let choice = THEME_CHOICES[selected.min(THEME_CHOICES.len() - 1)];
+                if let Some(overlay) = model.settings.as_mut() {
+                    overlay.theme_menu = None;
+                }
+                return apply_setting_action(model, "theme", &serde_json::json!(choice));
+            }
+            _ => return KeyAction::None,
+        }
+    }
+    if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && ctrl) {
+        model.settings = None;
+        return KeyAction::None;
+    }
+    let len = model.filtered_settings().len();
+    let mut edited = false;
+    let mut activate = false;
+    if let Some(overlay) = model.settings.as_mut() {
+        let mut caret = overlay.caret.min(overlay.filter.len());
+        while caret > 0 && !overlay.filter.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        match key.code {
+            KeyCode::Up => {
+                if len > 0 {
+                    overlay.selected = if overlay.selected == 0 {
+                        len - 1
+                    } else {
+                        overlay.selected - 1
+                    };
+                }
+            }
+            KeyCode::Down => {
+                if len > 0 && overlay.selected + 1 < len {
+                    overlay.selected += 1;
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => activate = true,
+            KeyCode::Left => overlay.caret = previous_boundary(&overlay.filter, caret),
+            KeyCode::Right => overlay.caret = next_boundary(&overlay.filter, caret),
+            KeyCode::Home => overlay.caret = 0,
+            KeyCode::End => overlay.caret = overlay.filter.len(),
+            KeyCode::Backspace => {
+                let previous = previous_boundary(&overlay.filter, caret);
+                if previous < caret {
+                    overlay.filter.replace_range(previous..caret, "");
+                    overlay.caret = previous;
+                    overlay.selected = 0;
+                    edited = true;
+                }
+            }
+            KeyCode::Delete => {
+                let next = next_boundary(&overlay.filter, caret);
+                if next > caret {
+                    overlay.filter.replace_range(caret..next, "");
+                    overlay.caret = caret;
+                    overlay.selected = 0;
+                    edited = true;
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                overlay.filter.clear();
+                overlay.caret = 0;
+                overlay.selected = 0;
+                edited = true;
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && !key.modifiers.contains(KeyModifiers::META) =>
+            {
+                overlay.filter.insert(caret, ch);
+                overlay.caret = caret + ch.len_utf8();
+                overlay.selected = 0;
+                edited = true;
+            }
+            _ => {}
+        }
+    }
+    if edited {
+        let len = model.filtered_settings().len();
+        if let Some(overlay) = model.settings.as_mut() {
+            overlay.selected = overlay.selected.min(len.saturating_sub(1));
+        }
+    }
+    if activate {
+        let entries = model.filtered_settings();
+        let selected = model
+            .settings
+            .as_ref()
+            .map_or(0, |overlay| overlay.selected);
+        let Some(entry) = entries.get(selected) else {
+            return KeyAction::None;
+        };
+        return match entry.key {
+            "theme" => {
+                let index = THEME_CHOICES
+                    .iter()
+                    .position(|choice| *choice == entry.value)
+                    .unwrap_or(0);
+                if let Some(overlay) = model.settings.as_mut() {
+                    overlay.theme_menu = Some(index);
+                }
+                KeyAction::None
+            }
+            "show-reasoning" => {
+                let value = !model.show_reasoning;
+                apply_setting_action(model, "show-reasoning", &serde_json::json!(value))
+            }
+            "show-hardware-cursor" => {
+                let value = !model.show_hardware_cursor;
+                apply_setting_action(model, "show-hardware-cursor", &serde_json::json!(value))
+            }
+            "editor-padding-x" => {
+                let value = (model.editor_padding_x + 1) % 4;
+                apply_setting_action(model, "editor-padding-x", &serde_json::json!(value))
+            }
+            "output-pad" => {
+                let value = 1 - model.output_pad.min(1);
+                apply_setting_action(model, "output-pad", &serde_json::json!(value))
+            }
+            "autocomplete-max-visible" => {
+                const CHOICES: [u16; 5] = [3, 5, 8, 12, 20];
+                let next = CHOICES
+                    .iter()
+                    .copied()
+                    .find(|choice| *choice > model.autocomplete_max_visible)
+                    .unwrap_or(CHOICES[0]);
+                apply_setting_action(model, "autocomplete-max-visible", &serde_json::json!(next))
+            }
+            _ => KeyAction::None,
+        };
+    }
+    KeyAction::None
 }
 
 /// Routes one key inside the transcript search overlay.
@@ -2672,6 +2932,11 @@ mod tests {
             },
         ];
         model.subagent_panel = true;
+        model.apply_subagent_start(&serde_json::json!({
+            "id": "child-2",
+            "parent": "s",
+            "local": true,
+        }));
         assert_eq!(
             handle_key(&mut model, key(KeyCode::Down), 0),
             KeyAction::None
@@ -3778,6 +4043,92 @@ mod tests {
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         handle_key(&mut model, ctrl_p, 0);
         assert!(model.picker.as_ref().expect("picker").resume_show_path);
+    }
+
+    #[test]
+    fn ctrl_z_suspends_and_ctrl_minus_undoes_with_redo() {
+        let mut model = Model::new("s", "/work");
+        model.input = "abc".to_owned();
+        model.caret = 3;
+        handle_key(&mut model, key(KeyCode::Char('d')), 0);
+        assert_eq!(model.input, "abcd");
+        let ctrl_minus = KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_minus, 0), KeyAction::None);
+        assert_eq!(model.input, "abc", "Ctrl+- undoes");
+        let ctrl_shift_z = KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(handle_key(&mut model, ctrl_shift_z, 0), KeyAction::None);
+        assert_eq!(model.input, "abcd", "Ctrl+Shift+Z redoes");
+        let ctrl_z = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_z, 0),
+            KeyAction::Suspend,
+            "Ctrl+Z suspends the process (pi app.suspend)"
+        );
+    }
+
+    #[test]
+    fn subagent_panel_keeps_draft_and_interrupt_requires_running() {
+        let mut model = Model::new("s", "/work");
+        model.subagents.push(crate::model::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("research".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1,
+        });
+        model.subagent_panel = true;
+        handle_key(&mut model, key(KeyCode::Char('p')), 0);
+        for ch in "hello".chars() {
+            handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("prompt").text,
+            "hello"
+        );
+        handle_key(&mut model, key(KeyCode::Esc), 0);
+        assert!(model.subagent_prompt.is_none());
+        assert_eq!(
+            model.subagent_prompt_draft,
+            Some(("child-1".to_owned(), "hello".to_owned()))
+        );
+        handle_key(&mut model, key(KeyCode::Char('p')), 0);
+        assert_eq!(
+            model.subagent_prompt.as_ref().expect("resumed").text,
+            "hello",
+            "reopening the composer restores the kept draft"
+        );
+        model.subagent_prompt = None;
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Char('i')), 0),
+            KeyAction::None,
+            "an idle subagent cannot be interrupted"
+        );
+        assert!(model.blocks.iter().any(|block| matches!(
+            block,
+            crate::model::Block::Notice(notice) if notice.text.contains("not running")
+        )));
+        model.apply_subagent_start(&serde_json::json!({
+            "id": "child-1",
+            "parent": "s",
+            "local": true,
+        }));
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Char('i')), 0),
+            KeyAction::SubagentInterrupt("child-1".to_owned())
+        );
+        // PageDown/Home move the panel selection.
+        model.subagents.push(crate::model::SubagentRow {
+            id: "child-2".to_owned(),
+            label: None,
+            mode: "one-shot".to_owned(),
+            created_at: 2,
+        });
+        handle_key(&mut model, key(KeyCode::End), 0);
+        assert_eq!(model.subagent_selected, 1);
+        handle_key(&mut model, key(KeyCode::Home), 0);
+        assert_eq!(model.subagent_selected, 0);
     }
 
     #[test]

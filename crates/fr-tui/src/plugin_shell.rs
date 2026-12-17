@@ -964,8 +964,12 @@ unsafe extern "C" fn setup(
             if let Ok(mut slot) = state.autocomplete_max_visible.lock() {
                 *slot = resolve_autocomplete_max_visible(section);
             }
+            let (bindings, diagnostics) = crate::keymap::parse_config_with_diagnostics(section);
             if let Ok(mut slot) = state.keybindings.lock() {
-                *slot = crate::keymap::parse_config(section);
+                *slot = bindings;
+            }
+            for diagnostic in diagnostics {
+                let _ = writeln_stderr(&format!("fr: tui: keybinding: {diagnostic}"));
             }
         }
     }
@@ -1436,6 +1440,7 @@ fn run_ui(
         &mut terminal,
         Arc::clone(stop),
         palette,
+        theme,
         color,
         host_preset_lister(link),
         exit_transcript,
@@ -3753,24 +3758,60 @@ fn browser_error(value: &Value) -> Result<(), String> {
 /// Builds the bounded message tail both preview kinds share.
 fn message_preview_lines(events: &[fr_wire::event::SessionEvent]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    for event in events {
-        let (role, message) = match &event.data {
-            SessionEventData::UserMessage(message) => ("user", message),
-            SessionEventData::AssistantMessage(data) => ("assistant", &data.message),
-            _ => continue,
-        };
-        let text = crate::model::message_text(message);
-        if text.trim().is_empty() {
-            continue;
+    let push = |lines: &mut Vec<String>, prefix: &str, text: &str, cap: usize| {
+        for line in text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(cap)
+        {
+            lines.push(format!("{prefix}{line}"));
         }
-        for line in text.lines().take(40) {
-            lines.push(format!("{role}: {line}"));
+    };
+    for event in events {
+        match &event.data {
+            SessionEventData::UserMessage(message) => {
+                let text = crate::model::message_text(message);
+                push(&mut lines, "user: ", &text, 40);
+            }
+            SessionEventData::AssistantMessage(data) => {
+                let text = crate::model::message_text(&data.message);
+                push(&mut lines, "assistant: ", &text, 40);
+                if let Ok(value) = serde_json::to_value(&data.message)
+                    && let Some(blocks) = value.get("content").and_then(Value::as_array)
+                {
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) == Some("reasoning")
+                            && let Some(reasoning) = block.get("text").and_then(Value::as_str)
+                        {
+                            push(&mut lines, "thinking: ", reasoning, 20);
+                        }
+                    }
+                }
+            }
+            SessionEventData::ToolCall(call) => {
+                let args = call.arguments.lines().next().unwrap_or("");
+                lines.push(format!(
+                    "tool: {} {}",
+                    call.name,
+                    crate::ui::truncate_to_width(args, 160)
+                ));
+            }
+            SessionEventData::ToolResult(result) => {
+                let text = crate::model::message_text(&result.message);
+                push(&mut lines, "result: ", &text, 20);
+            }
+            SessionEventData::Unknown(unknown) if unknown.type_name == "compaction/summary" => {
+                if let Some(summary) = unknown.data.get("summary").and_then(Value::as_str) {
+                    push(&mut lines, "compacted: ", summary, 10);
+                }
+            }
+            _ => {}
         }
     }
     if lines.is_empty() {
         return vec!["(no messages yet)".to_owned()];
     }
-    let start = lines.len().saturating_sub(80);
+    let start = lines.len().saturating_sub(120);
     lines.split_off(start)
 }
 
@@ -3789,12 +3830,17 @@ fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Re
         .find(|row| row.id == target)
         .and_then(|row| row.label.clone())
         .unwrap_or_else(|| target.to_owned());
+    let previous_scroll = model
+        .subagent_preview
+        .as_ref()
+        .filter(|preview| preview.heading == "Subagent" && preview.id == target)
+        .map_or(0, |preview| preview.scroll);
     model.subagent_preview = Some(crate::model::SubagentPreview {
         heading: "Subagent".to_owned(),
         id: target.to_owned(),
         title,
         lines,
-        scroll: 0,
+        scroll: previous_scroll,
     });
     Ok(())
 }
@@ -5258,6 +5304,7 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("export", "Write this session's log to a file"),
     ("files", "Browse the workspace or preview a text file"),
     ("fork", "Fork this session at a durable point"),
+    ("hotkeys", "Show the current keybindings"),
     ("jobs", "Inspect, preview, or kill background jobs"),
     ("key", "Inspect or store a provider credential"),
     ("mcp", "List active MCP servers"),
@@ -5270,8 +5317,10 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("rename", "Rename this session"),
     ("resume", "Pick a stored session to resume"),
     ("schedule", "List, inspect, or delete reminders"),
+    ("settings", "Open the interactive TUI settings"),
     ("status", "Show session diagnostics"),
     ("terminal", "List, open, or close this session's terminal"),
+    ("theme", "Select the terminal theme (auto/dark/light)"),
     ("unarchive", "Restore this session from the archive"),
     ("unpin", "Drop this session's pin"),
 ];
@@ -5664,6 +5713,7 @@ async fn ui_loop(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
     stop: Arc<AtomicBool>,
     palette: Palette,
+    theme: Theme,
     color: ColorMode,
     presets: crate::details::PresetLister,
     exit_transcript: bool,
@@ -5674,9 +5724,11 @@ async fn ui_loop(
     show_hardware_cursor: bool,
     autocomplete_max_visible: u16,
 ) -> Result<(u32, String), String> {
+    let mut palette = palette;
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
+    core.model.theme = theme;
     core.model.show_reasoning = show_reasoning;
     core.model.git_branch = read_git_branch(&cwd);
     core.model.keybindings = keybindings;
@@ -5719,6 +5771,7 @@ async fn ui_loop(
     // idle so freed turn pages do not stay resident.
     let mut was_running = false;
     let mut last_trim = std::time::Instant::now();
+    let mut last_preview_refresh = std::time::Instant::now();
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
@@ -5866,6 +5919,34 @@ async fn ui_loop(
                                     Err(message) => (message, Level::Error),
                                 };
                                 core.model.notice(notice.0, notice.1);
+                                dirty = true;
+                            }
+                            KeyAction::SettingChanged { key, value } => {
+                                if key == "theme" {
+                                    palette = core.model.theme.palette();
+                                }
+                                if let Err(message) =
+                                    persist_tui_setting(&link, &key, &value)
+                                {
+                                    core.model.notice(
+                                        format!(
+                                            "Setting applied for this session, but saving failed: {message}"
+                                        ),
+                                        Level::Warn,
+                                    );
+                                }
+                                let shown = value
+                                    .as_str()
+                                    .map_or_else(|| value.to_string(), str::to_owned);
+                                core.model.set_toast(format!("{key}: {shown}"), now_ms());
+                                dirty = true;
+                            }
+                            KeyAction::Suspend => {
+                                suspend_terminal(
+                                    terminal.backend_mut().writer_mut(),
+                                    alternate_screen,
+                                );
+                                let _ = terminal.clear();
                                 dirty = true;
                             }
                             KeyAction::Submit(text) => {
@@ -6328,6 +6409,72 @@ async fn ui_loop(
                                                 "No submitted plan is in this session.",
                                                 Level::Info,
                                             ),
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Hotkeys) => {
+                                        core.model.info_panel = Some(InfoPanel {
+                                            title: "Hotkeys".to_owned(),
+                                            lines: crate::keymap::hotkey_lines(
+                                                &core.model.keybindings,
+                                            ),
+                                            scroll: 0,
+                                        });
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Settings) => {
+                                        core.model.settings = Some(
+                                            crate::model::SettingsOverlay::default(),
+                                        );
+                                        core.model.invalidate_completion();
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Theme(choice)) => {
+                                        let choice = choice.unwrap_or_else(|| "menu".to_owned());
+                                        if choice == "menu" {
+                                            let index = crate::model::THEME_CHOICES
+                                                .iter()
+                                                .position(|name| {
+                                                    *name == core.model.theme.spelling()
+                                                })
+                                                .unwrap_or(0);
+                                            core.model.settings = Some(
+                                                crate::model::SettingsOverlay {
+                                                    theme_menu: Some(index),
+                                                    ..crate::model::SettingsOverlay::default()
+                                                },
+                                            );
+                                            core.model.invalidate_completion();
+                                        } else {
+                                            let normalized = if choice == "system" {
+                                                "auto"
+                                            } else {
+                                                choice.as_str()
+                                            };
+                                            let value = json!(normalized);
+                                            if let Some(applied) =
+                                                core.model.apply_setting("theme", &value)
+                                            {
+                                                palette = core.model.theme.palette();
+                                                if let Err(message) =
+                                                    persist_tui_setting(&link, "theme", &applied)
+                                                {
+                                                    core.model.notice(
+                                                        format!(
+                                                            "Theme applied for this session, but saving failed: {message}"
+                                                        ),
+                                                        Level::Warn,
+                                                    );
+                                                } else {
+                                                    core.model.notice(
+                                                        format!(
+                                                            "Theme: {}",
+                                                            core.model.theme.spelling()
+                                                        ),
+                                                        Level::Info,
+                                                    );
+                                                }
+                                            }
                                         }
                                         dirty = true;
                                     }
@@ -6910,6 +7057,19 @@ async fn ui_loop(
                         sync_terminal_resize(&link, &mut core.model);
                     }
                     dirty = true;
+                }
+                if last_preview_refresh.elapsed() >= std::time::Duration::from_millis(500)
+                    && let Some(target) = core
+                        .model
+                        .subagent_preview
+                        .as_ref()
+                        .filter(|preview| preview.heading == "Subagent")
+                        .map(|preview| preview.id.clone())
+                {
+                    last_preview_refresh = std::time::Instant::now();
+                    if open_subagent_preview(&link, &mut core.model, &target).is_ok() {
+                        dirty = true;
+                    }
                 }
                 if blocks_changed {
                     dirty = true;
@@ -7627,6 +7787,56 @@ fn interrupt_turn(link: &HostLink, model: &mut Model, session: &str) -> Option<(
     }
 }
 
+/// Persists one TUI setting into the `tui-entry` settings namespace.
+fn persist_tui_setting(link: &HostLink, key: &str, value: &Value) -> Result<(), String> {
+    use fr_wire::services::settings;
+    let request = json!({
+        "ns": "tui-entry",
+        "ops": [{ "op": "set", "path": [key], "value": value }],
+    });
+    let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    link.require(settings::SERVICE_NAME, settings::METHOD_MUTATE, &bytes)
+        .map(|_| ())
+}
+
+/// Suspends the process on SIGTSTP after restoring the terminal, then
+/// re-enters the TUI modes when the process resumes.
+fn suspend_terminal<W: std::io::Write>(out: &mut W, alternate_screen: bool) {
+    use crossterm::event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    };
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
+    let _ = disable_raw_mode();
+    if alternate_screen {
+        let _ = crossterm::execute!(
+            out,
+            LeaveAlternateScreen,
+            DisableBracketedPaste,
+            DisableMouseCapture
+        );
+    } else {
+        let _ = crossterm::execute!(out, DisableBracketedPaste, DisableMouseCapture);
+    }
+    // SAFETY: SIGTSTP is a POSIX constant; raising it suspends this process
+    // and returns only after SIGCONT.
+    unsafe {
+        libc::raise(libc::SIGTSTP);
+    }
+    if alternate_screen {
+        let _ = crossterm::execute!(
+            out,
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        );
+    } else {
+        let _ = crossterm::execute!(out, EnableBracketedPaste, EnableMouseCapture);
+    }
+    let _ = enable_raw_mode();
+}
+
 /// Requests one turn cancellation. `keepInbox: false` is explicit: the abort
 /// path restores queued text to the editor first and then lets the host clear
 /// anything left in the durable inbox so nothing is auto-delivered twice.
@@ -7748,20 +7958,20 @@ mod tests {
         command_completion_items, completion_hints, create_session_with_preset, create_terminal,
         cycle_preset, decode_event, decorate_command_descriptions, effort_picker, export_session,
         file_completion_items, fold_bus_pop, fork_picker, fork_session, frame_spacing,
-        interrupt_subagent, interrupt_turn, local_command_row, model_picker, open_files_picker,
-        open_session_preview, open_subagent_preview, parse_args, path_completion_items,
-        permission_catalog, poll_terminal, preset_roster, queue_notice, queue_picker,
-        read_default_model, read_file_preview, rename_session, rename_terminal,
-        resolve_alternate_screen, resolve_autocomplete_max_visible, resolve_default_agent_preset,
-        resolve_editor_padding_x, resolve_exit_transcript, resolve_output_pad,
-        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_theme, restore_queue,
-        restore_queue_item, resume_picker, run_changes, run_config, run_files_command,
-        run_jobs_command, run_key, schedule_notice, schedule_picker, select_agent_preset,
-        select_model, send_subagent_message, send_terminal_deposit, serve_interaction,
-        session_references, set_session_archive, set_session_pin, setup, show_changes_diff,
-        show_changes_summary, show_config_namespace, show_mcp, show_plugins, status_notice,
-        store_credential, submit_prompt, switch_session, teardown, terminal_picker,
-        user_content_blocks,
+        interrupt_subagent, interrupt_turn, local_command_row, message_preview_lines, model_picker,
+        open_files_picker, open_session_preview, open_subagent_preview, parse_args,
+        path_completion_items, permission_catalog, persist_tui_setting, poll_terminal,
+        preset_roster, queue_notice, queue_picker, read_default_model, read_file_preview,
+        rename_session, rename_terminal, resolve_alternate_screen,
+        resolve_autocomplete_max_visible, resolve_default_agent_preset, resolve_editor_padding_x,
+        resolve_exit_transcript, resolve_output_pad, resolve_show_hardware_cursor,
+        resolve_show_reasoning, resolve_theme, restore_queue, restore_queue_item, resume_picker,
+        run_changes, run_config, run_files_command, run_jobs_command, run_key, schedule_notice,
+        schedule_picker, select_agent_preset, select_model, send_subagent_message,
+        send_terminal_deposit, serve_interaction, session_references, set_session_archive,
+        set_session_pin, setup, show_changes_diff, show_changes_summary, show_config_namespace,
+        show_mcp, show_plugins, status_notice, store_credential, submit_prompt, switch_session,
+        teardown, terminal_picker, user_content_blocks,
     };
     use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
@@ -8478,6 +8688,71 @@ mod tests {
         assert!(!core.model.exit_armed, "the three-second window lapses");
         assert_eq!(core.apply_key(ctrl('c'), 4_002), KeyAction::ArmExit);
         assert_eq!(core.apply_key(ctrl('c'), 4_003), KeyAction::Exit(0));
+    }
+
+    #[test]
+    fn subagent_preview_includes_tool_calls_results_and_compaction() {
+        let events: Vec<SessionEvent> = serde_json::from_value(json!([
+            {
+                "seq": 1,
+                "time": 0,
+                "type": "tool/call",
+                "data": {
+                    "turn": 1,
+                    "step": 1,
+                    "callId": "c1",
+                    "name": "bash",
+                    "arguments": "{\"command\":\"ls\"}"
+                }
+            },
+            {
+                "seq": 2,
+                "time": 0,
+                "type": "tool/result",
+                "data": {
+                    "turn": 1,
+                    "step": 1,
+                    "message": {
+                        "role": "tool",
+                        "id": "r1",
+                        "toolCallId": "c1",
+                        "content": [{"type": "text", "text": "file-a\nfile-b"}],
+                        "source": {"kind": "tool", "callId": "c1"}
+                    }
+                }
+            },
+            {
+                "seq": 3,
+                "time": 0,
+                "type": "compaction/summary",
+                "data": {"summary": "compacted earlier"}
+            }
+        ]))
+        .expect("preview fixture events");
+        let lines = message_preview_lines(&events);
+        let joined = lines.join("\n");
+        assert!(joined.contains("tool: bash"), "{joined}");
+        assert!(joined.contains("result: file-a"), "{joined}");
+        assert!(joined.contains("compacted: compacted earlier"), "{joined}");
+    }
+
+    #[test]
+    fn persist_tui_setting_writes_the_tui_entry_namespace_patch() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::settings::SERVICE_NAME,
+            fr_wire::services::settings::METHOD_MUTATE,
+            json!({"value": {"theme": "dark"}}),
+        );
+        persist_tui_setting(&host, "theme", &json!("dark")).expect("saved");
+        let calls = link.calls();
+        let (_, method, payload) = calls.last().expect("settings call");
+        assert_eq!(*method, fr_wire::services::settings::METHOD_MUTATE);
+        assert_eq!(payload["ns"], json!("tui-entry"));
+        assert_eq!(payload["ops"][0]["op"], json!("set"));
+        assert_eq!(payload["ops"][0]["path"], json!(["theme"]));
+        assert_eq!(payload["ops"][0]["value"], json!("dark"));
     }
 
     #[test]

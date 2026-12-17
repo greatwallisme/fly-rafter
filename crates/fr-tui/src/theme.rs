@@ -119,6 +119,16 @@ impl Theme {
         }
     }
 
+    /// The canonical config spelling of this theme.
+    #[must_use]
+    pub const fn spelling(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::Auto => "auto",
+        }
+    }
+
     /// Resolves the palette for this theme at startup.
     #[must_use]
     pub fn palette(self) -> Palette {

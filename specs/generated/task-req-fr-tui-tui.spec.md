@@ -53,7 +53,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - `/status` 上下文分解（2026-12-11 P1 续片）：`session-projections STATE_OF {id, key:"contextBreakdown"}` 取当前会话的投影状态，再经 `token-meter VIEW_CONTEXT_BREAKDOWN {state}` 物化为 `{systemTokens, toolsTokens, messageTokens}`；notice 增 `ctx split` 行。单元未发布（或任一面拒绝）时省略该行，不以 0 伪造。TUI descriptor inject 增 `token-meter`（宿主 manifest 设施行）。
 - Plan 文档预览（同裁）：`/plan show` 为本地命令（仅 `show` 子命令拦截，`/plan`/`/plan off` 仍走 commands 服务），从时间线最近一张 `exit_plan_mode` 工具卡的 `arguments.plan` 提取一级标题与完整 Markdown，打开全屏只读 overlay（↑/↓/PageUp/PageDown/Home/End 滚动，Esc/q 关闭）。plan-review 问题 modal 内 `Ctrl+P` 用问题的 `detail`（同一 plan Markdown）打开同一 overlay；modal 底部提示该键。overlay 用 markdown 渲染器，不修改会话状态。
-- 子代理血缘动作（同裁）：Ctrl+R 面板获得选中行（↑/↓ 移动）。`Enter` 经 `session-persistence` 分页读（live→cold）打开子会话只读 overlay（末 80 行 message 文本，↑/↓/PageUp/PageDown/Home/End 滚动，Esc/q 关闭；不切换父会话 id）；`i` 经 `subagents INTERRUPT {targetSessionId, authority:{kind:"user", parentSessionId}}` 中断；`p` 打开消息编辑器（Enter 经 `subagents SEND {sender, targetId, content:[TextBlock]}` 发送，Esc 取消）。服务拒绝以 notice 点名失败，绝不静默。
+- 子代理血缘动作（同裁，2026-12-17 G-25 增强见新决策）：Ctrl+R 面板获得选中行（↑/↓/PageUp/PageDown/Home/End 移动）。`Enter` 经 `session-persistence` 分页读（live→cold）打开子会话只读 overlay（user/assistant/thinking/tool/result/compaction 行，Markdown 折行渲染，↑/↓/PageUp/PageDown/Home/End 滚动，每 500ms 刷新且保留滚动，Esc/q 关闭；不切换父会话 id）；`i` 仅 running 子代理经 `subagents INTERRUPT {targetSessionId, authority:{kind:"user", parentSessionId}}` 中断（否则 notice）；`p` 打开消息编辑器（Enter 经 `subagents SEND {sender, targetId, content:[TextBlock]}` 发送，Esc 保草稿可重新 p 恢复）。服务拒绝以 notice 点名失败，绝不静默。
 
 - 后台 Job 面板（2026-12-11 P2 首片）：TUI descriptor inject 增 `jobs`；`/jobs` 无参经 `jobs LIST {caller}` 填充并打开 docked 面板（↑/↓ 选择，Enter 经 `jobs READ_AT {id, caller, from:0}` 打开只读输出 overlay，`k` 经 `jobs KILL {id, caller, reason:"cancelled by the user"}` 后刷新，Esc 关闭）；`/jobs show <id>`/`/jobs kill <id>` 为命令等价面。输出只读、可滚动，不消费模型 cursor（READ_AT 非 READ）。服务拒绝以 notice 点名失败。
 
@@ -95,6 +95,11 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 覆盖层/列表层（2026-12-17 fr-tui parity G-09）：新增 `adaptive_overlay_rect` 内容自适应居中卡片；picker 高度随可见行数自适应（最多 10 行/24 高，不再固定 24 行），picker 与 question 绘制滚动条，鼠标 Moved 命中记录 `picker_hover`/`question_hover` 并以 `›` + 下划线显示 hover；审批卡 hover/滚动条见 G-24；焦点优先级继续由 `input_focus` 统一。
 
 - 屏幕选区与复制（2026-12-17 fr-tui parity G-01 部分）：新增 `Selection { anchor, focus, dragging }` 与 `selection_armed`；无模态/覆盖层时在时间线或输入区按下并拖拽创建屏幕选区（拖到时间线上下边缘自动滚动），draw 在基础层对选区委派 `REVERSED` 高亮并保存最后一帧 cell symbols 供 `selected_text` 精确提取（逐行 trim_end）；鼠标释放 copy-on-select 返回 `CopySelection` 经既有 `copy_text` 写剪贴板（含 OSC 52）；Ctrl+X 优先 `CopySelection`，无选区回退最后 assistant `CopyText`；点击区域外/滚动（非拖拽中）清空选区；键盘 Shift+方向输入内选区尚未实现（留待后续）。
+
+- 键位注册表/帮助/挂起（2026-12-17 fr-tui parity G-17）：keymap 改为 `ActionSpec` 注册表（id/category/defaults/description，25 项），用户 `keybindings` 覆盖默认；`parse_config_with_diagnostics` 报告未知动作、非法 chord、冲突（保留首个）并在 setup 写 stderr 诊断；`/hotkeys` 本地命令以分类表格列出当前有效键位（自定义 `(custom)`、未绑定 `(unbound)`）；Ctrl+Z 改为 suspend（SIGTSTP 前后恢复终端模式并清屏重绘），撤销改 Ctrl+-/Ctrl+_、重做 Ctrl+Shift+Z；帮助行与头部版本号（`fly-rafter vX`）更新；keymap 可配置动作覆盖 submit/newline/undo/redo/follow-up/restore-queue/external-editor/paste-image/copy-assistant/search/search-next/search-previous/toggle-card/task-panel/subagent-panel/help/suspend/scroll-* 与 prompt 跳转。
+- 设置/主题叠加层（2026-12-17 fr-tui parity G-16）：Model 增 `theme`/`settings`；`/settings` 打开可搜索内容自适应卡片（Theme/Show reasoning/Editor padding/Output padding/Hardware cursor/Completion rows），键入过滤、↑↓ 选择、Enter/Space 切换/循环、Esc 取消；Theme 行打开 auto/dark/light 子选择器（`system` 别名 auto），运行时更新 palette 并以 `settings MUTATE` ns `tui-entry` 持久化（失败仅 warn，会话内已生效）；`/theme [auto|dark|light|system]` 直达切换，裸 `/theme` 打开主题子选择器。OSC 4/10/11/2031 终端颜色查询未接入，auto 仍用 COLORFGBG 探测。
+
+- 子代理面板/卡片/预览交互（2026-12-17 fr-tui parity G-25 部分，保留 fr/dsh 服务语义）：Ctrl+R 空面板显示 `No subagents — use the subagent tool to delegate.`；目录行改为 label 优先 + mode + 运行/idle 状态（`● running · elapsed` / `○ idle`）+ 短 id 后缀，标题显示 `(selected/total)`，最多 5 行加 `… +N more subagents` 与提示，支持 PageUp/PageDown/Home/End；`i` 仅对 running 子代理发送中断，否则 Info notice；`p` 的 Esc 保留非空草稿并在重新打开同一子代理时恢复；Delegation card 显示 braille spinner、name/task/elapsed 与 overflow；预览提取扩展包含 user/assistant/thinking/tool call/tool result/compaction 行，子代理预览经 Markdown 渲染并折行（会话候选预览保持纯文本），每 500ms 从 persistence 刷新并保留滚动。父工具卡实时进度/并行链编排/发送 steer-followup 模式与送达状态未实现（子代理服务面仍是单一 SEND）。
 
 ## Boundaries
 
@@ -1190,7 +1195,7 @@ Scenario: 子代理动作走真实服务面
   Test: subagent_actions_open_preview_interrupt_and_send
   假设 session-persistence 分页读答子会话消息（不经 session-query）、subagents 服务接受
   当 打开预览、中断并发送消息
-  那么 INTERRUPT 载荷携 targetSessionId 与 user/parentSessionId authority；SEND 载荷携 sender/targetId/TextBlock；预览只含 message 文本
+  那么 INTERRUPT 载荷携 targetSessionId 与 user/parentSessionId authority；SEND 载荷携 sender/targetId/TextBlock；预览保留 user/assistant 消息并可由预览渲染
 
 Scenario: 子代理预览与消息编辑器渲染
   Test: subagent_preview_and_message_overlays_render
@@ -2075,6 +2080,55 @@ Scenario: 输入区拖拽选区复制草稿片段
   当 在输入区拖拽选中 draft 并释放
   那么 copy-on-select 返回 CopySelection("draft")
 
+
+Scenario: 键位注册表诊断与 hotkeys 表格
+  Test: keymap_registry_reports_diagnostics_and_builds_hotkeys
+  假设 keybindings 含未知动作、非法 chord 与冲突 chord
+  当 解析配置并生成 /hotkeys 行
+  那么 诊断报告未知/非法/冲突并保留首个动作；表格按分类列出默认/自定义/未绑定 chord 与描述
+
+Scenario: /hotkeys /settings /theme 为本地命令
+  Test: hotkeys_settings_and_theme_are_local_effects
+  假设 输入 /hotkeys、/settings、/theme dark、/theme 与 /theme neon
+  当 走本地命令分派
+  那么 前四者返回对应 LocalEffect，非法主题参数按用法错误拒绝
+
+Scenario: Ctrl+Z 挂起、Ctrl+- 撤销与 Ctrl+Shift+Z 重做
+  Test: ctrl_z_suspends_and_ctrl_minus_undoes_with_redo
+  假设 编辑器输入过文本
+  当 按 Ctrl+-、Ctrl+Shift+Z 与 Ctrl+Z
+  那么 Ctrl+- 撤销、Ctrl+Shift+Z 重做，Ctrl+Z 返回 Suspend 动作
+
+Scenario: /settings 切换值并打开主题子菜单
+  Test: settings_overlay_cycles_values_and_theme_menu_switches_theme
+  假设 /settings 叠加层打开
+  当 输入 theme 过滤、Enter 打开主题菜单、Down+Enter 选 dark，再过滤 reasoning 按 Enter
+  那么 主题菜单切到 Dark 并返回 SettingChanged(theme,dark)，show-reasoning 切换为 false 并返回 SettingChanged
+
+Scenario: TUI 设置写回 settings 服务的 tui-entry 命名空间
+  Test: persist_tui_setting_writes_the_tui_entry_namespace_patch
+  假设 settings MUTATE 接受写入
+  当 持久化 theme=dark
+  那么 请求 ns=tui-entry、ops[0] 为 set [theme] dark
+
+
+Scenario: 子代理面板空态、状态、溢出与 Markdown 预览
+  Test: subagent_panel_empty_state_status_overflow_and_preview_markdown
+  假设 subagent_panel 打开且目录为空，随后有 8 个子代理并运行第一个
+  当 绘制面板与子代理预览
+  那么 空态显示 No subagents 文案；标题显示 (1/8)、行显示 label + running 状态、溢出显示 … +3 more subagents，预览 Markdown 粗体渲染
+
+Scenario: 子代理草稿保留与仅运行中可中断
+  Test: subagent_panel_keeps_draft_and_interrupt_requires_running
+  假设 面板有子代理且 composer 输入 hello 后 Esc
+  当 重新按 p 并在空闲/运行状态按 i
+  那么 composer 恢复 hello；空闲 i 返回 None 并 notice not running，运行中 i 返回 SubagentInterrupt；End/Home 移动选择
+
+Scenario: 子代理预览包含工具调用、结果与压缩行
+  Test: subagent_preview_includes_tool_calls_results_and_compaction
+  假设 子会话日志含 tool/call、tool/result 与 compaction/summary
+  当 提取预览行
+  那么 输出 tool:/result:/compacted: 行
 
 ## Questions
 
