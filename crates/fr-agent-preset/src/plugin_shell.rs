@@ -10,7 +10,8 @@
 
 use crate::registry::{Registry, render_plugins_yaml};
 use dougong_abi::{
-    ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
+    ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_DEFERRED, STATUS_FAILED,
+    STATUS_OK, write_out,
 };
 use serde_json::{Value, json};
 
@@ -33,11 +34,19 @@ pub const PROVIDED_SERVICES: &[&str] = &["agentPresets"];
 /// authorizes them and the assembler parks this activation until both
 /// providers commit (the cycle check passes: neither fabric injects
 /// agentPresets).
+///
+/// The pre-step plan-mode bridge requires `plan-mode` (provided by the
+/// same `fr-tools-builtin` activation as `builtin-tools`): its waterfall
+/// listener must not live in the fs provider itself, because dougong
+/// holds that provider's instance lock across the deferred continuation
+/// while downstream pre-step listeners resolve file/image paths through
+/// `fs`.
 pub const INJECTED_SERVICES: &[&str] = &[
     "session-persistence",
     "session-projections",
     "tools",
     "builtin-tools",
+    "plan-mode",
 ];
 
 /// Method selector: face metadata echo.
@@ -81,6 +90,10 @@ pub const AGENT_PRESET_KEY: &str = "agentPreset";
 /// persistent-shell overlay cleanup edge).
 pub const EV_SESSION_DISPOSED: u32 = 1;
 
+/// The descriptor listen id for `agent/pre-step` (the plan-mode pending
+/// selection boundary flush and narration bridge).
+pub const EV_PRE_STEP: u32 = 2;
+
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
     json!({
@@ -88,10 +101,15 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        // The one listener: a disposed session's scoped persistent-shell
+        // The two listeners: a disposed session's scoped persistent-shell
         // overlay dies with its agent scope (the dsh mounted subtree's
-        // effect teardown).
-        "listen": { "session/disposed": i64::from(EV_SESSION_DISPOSED) },
+        // effect teardown); the pre-step waterfall bridges the plan-mode
+        // owner's boundary flush and narration without holding the fs
+        // provider's instance lock across downstream listeners.
+        "listen": {
+            "session/disposed": i64::from(EV_SESSION_DISPOSED),
+            "agent/pre-step": i64::from(EV_PRE_STEP),
+        },
     })
     .to_string()
 }
@@ -178,6 +196,9 @@ pub struct ShellState {
     pub host: Option<HostExports>,
     /// The activation-time registry (the boot-snapshot judgment).
     registry: std::sync::Mutex<Registry>,
+    /// The session id of the deferred `agent/pre-step` invocation awaiting
+    /// its waterfall continuation (`on_next`).
+    pre_step_session: std::sync::Mutex<Option<String>>,
 }
 
 impl ShellState {
@@ -216,6 +237,7 @@ impl ShellState {
         Ok(Self {
             host,
             registry: std::sync::Mutex::new(registry),
+            pre_step_session: std::sync::Mutex::new(None),
         })
     }
 
@@ -230,6 +252,29 @@ impl ShellState {
     /// no-host test arm).
     fn link(&self) -> Option<HostLink> {
         self.host.as_ref().map(|host| HostLink { host: *host })
+    }
+
+    /// Flushes one session's pending plan-mode selection at an accepted
+    /// pre-step boundary and returns the narration message, when any (the
+    /// dsh `agent/pre-step` listener's `onBoundary` face).
+    fn flush_plan_boundary(&self, session_id: &str) -> Result<Option<Value>, String> {
+        let Some(link) = self.link() else {
+            return Ok(None);
+        };
+        let payload = json!({ "agent": session_id });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("plan-mode boundary encode: {error}"))?;
+        let reply = link.require(
+            fr_wire::services::plan_mode::SERVICE_NAME,
+            fr_wire::services::plan_mode::METHOD_PRE_STEP_BOUNDARY,
+            &bytes,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("plan-mode boundary reply: {error}"))?;
+        Ok(parsed
+            .get("message")
+            .filter(|message| !message.is_null())
+            .cloned())
     }
 
     /// Reads one projection state through `session-projections` (the
@@ -616,18 +661,28 @@ unsafe extern "C" fn call(
     }
 }
 
+/// Extracts the session id from an `agent/pre-step` or `session/disposed`
+/// event payload.
+fn payload_session(payload: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(payload)
+        .ok()?
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 unsafe extern "C" fn on_event(
     handle: *mut std::os::raw::c_void,
     event: u32,
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    _next_available: u32,
+    next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
 ) -> i32 {
-    if handle.is_null() || event != EV_SESSION_DISPOSED {
+    if handle.is_null() {
         return STATUS_FAILED;
     }
     // SAFETY: live handle per the export-table contract.
@@ -639,48 +694,178 @@ unsafe extern "C" fn on_event(
         // for `in_len` readable bytes per the host contract.
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
-    let Some(session) = serde_json::from_slice::<Value>(payload)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-    else {
-        return STATUS_FAILED;
-    };
-    // The disposed session's scoped persistent-shell overlay is dropped
-    // (the dsh mounted subtree dies with the agent scope). The clear is
-    // idempotent; a transport refusal is a stderr diagnostic, never a
-    // chain bail — the session is gone either way.
-    if let Some(link) = state.link()
-        && let Err(error) = crate::executor::clear_persistent_shell(&link, &session)
-    {
-        eprintln!(
-            "fr-agent-preset: session \"{session}\" disposed: persistent-shell clear failed: {error}"
-        );
+    match event {
+        EV_PRE_STEP => {
+            let Some(session) = payload_session(payload) else {
+                return STATUS_FAILED;
+            };
+            if let Ok(mut slot) = state.pre_step_session.lock() {
+                *slot = Some(session);
+            } else {
+                return STATUS_FAILED;
+            }
+            if next_available == 1 {
+                return STATUS_DEFERRED;
+            }
+            // No continuation: settle the boundary flush directly and
+            // answer the identity decision built from the payload batch.
+            let pending = state
+                .pre_step_session
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take());
+            let narration =
+                pending
+                    .as_deref()
+                    .and_then(|session| match state.flush_plan_boundary(session) {
+                        Ok(message) => message,
+                        Err(error) => {
+                            eprintln!(
+                                "fr-agent-preset: plan-mode pre-step boundary flush failed: {error}"
+                            );
+                            None
+                        }
+                    });
+            let mut decision = json!({
+                "kind": "enter",
+                "messages": serde_json::from_slice::<Value>(payload)
+                    .ok()
+                    .and_then(|value| value.get("messages").cloned())
+                    .unwrap_or_else(|| json!([])),
+            });
+            if let Some(narration) = narration
+                && let Some(messages) = decision.get_mut("messages").and_then(Value::as_array_mut)
+            {
+                messages.push(narration);
+            }
+            let body = decision.to_string();
+            // SAFETY: host buffer contract.
+            if unsafe { write_out(body.as_bytes(), out, cap, out_len) } {
+                STATUS_OK
+            } else {
+                STATUS_CAPACITY
+            }
+        }
+        EV_SESSION_DISPOSED => {
+            let Some(session) = payload_session(payload) else {
+                return STATUS_FAILED;
+            };
+            if let Ok(mut slot) = state.pre_step_session.lock()
+                && slot.as_deref() == Some(session.as_str())
+            {
+                *slot = None;
+            }
+            // The disposed session's scoped persistent-shell overlay is
+            // dropped (the dsh mounted subtree dies with the agent scope).
+            // The clear is idempotent; a transport refusal is a stderr
+            // diagnostic, never a chain bail — the session is gone either
+            // way.
+            if let Some(link) = state.link()
+                && let Err(error) = crate::executor::clear_persistent_shell(&link, &session)
+            {
+                eprintln!(
+                    "fr-agent-preset: session \"{session}\" disposed: persistent-shell clear failed: {error}"
+                );
+            }
+            // SAFETY: host buffer contract; the notify-only listener's
+            // empty object reply.
+            if unsafe { write_out(b"{}", out, cap, out_len) } {
+                STATUS_OK
+            } else {
+                STATUS_CAPACITY
+            }
+        }
+        _ => STATUS_FAILED,
     }
-    // SAFETY: host buffer contract; the notify-only listener's empty
-    // object reply.
-    if unsafe { write_out(b"{}", out, cap, out_len) } {
+}
+
+unsafe extern "C" fn on_next(
+    handle: *mut std::os::raw::c_void,
+    _event: u32,
+    chain_status: i32,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    let pending = state
+        .pre_step_session
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if chain_status != STATUS_OK {
+        return STATUS_FAILED;
+    }
+    let chain: &[u8] = if len == 0 || data.is_null() {
+        &[]
+    } else {
+        // SAFETY: the host passes one readable continuation payload per
+        // the export-table contract.
+        unsafe { std::slice::from_raw_parts(data, len) }
+    };
+    let Some(session) = pending else {
+        // SAFETY: host buffer contract; the echo is the pass-through.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    };
+    let Ok(mut decision) = serde_json::from_slice::<Value>(chain) else {
+        // SAFETY: host buffer contract; an unreadable chain echoes.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    };
+    if decision.get("kind").and_then(Value::as_str) != Some("enter") {
+        // SAFETY: host buffer contract; a rejected step takes no
+        // narration.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    }
+    let narration = match state.flush_plan_boundary(&session) {
+        Ok(message) => message,
+        Err(error) => {
+            eprintln!(
+                "fr-agent-preset: session \"{session}\" plan-mode pre-step boundary flush failed: {error}"
+            );
+            None
+        }
+    };
+    let Some(narration) = narration else {
+        // SAFETY: host buffer contract; no narration echoes the chain.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    };
+    if let Some(object) = decision.as_object_mut() {
+        let messages = object
+            .entry("messages".to_owned())
+            .or_insert_with(|| json!([]));
+        if let Some(messages) = messages.as_array_mut() {
+            messages.push(narration);
+        }
+    }
+    let body = decision.to_string();
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(body.as_bytes(), out, cap, out_len) } {
         STATUS_OK
     } else {
         STATUS_CAPACITY
     }
-}
-
-const unsafe extern "C" fn on_next(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
-    _chain_status: i32,
-    _data: *const u8,
-    _len: usize,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
-) -> i32 {
-    STATUS_FAILED
 }
 
 unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
@@ -739,6 +924,8 @@ mod tests {
         headers: Mutex<std::collections::BTreeMap<String, Value>>,
         appends: Mutex<Vec<(String, String, Value)>>,
         emits: Mutex<Vec<(String, Value)>>,
+        plan_message: Mutex<Option<Value>>,
+        plan_calls: Mutex<Vec<Value>>,
     }
 
     /// The require vtable half (the projection read and the append log;
@@ -839,6 +1026,8 @@ mod tests {
                 headers: Mutex::new(std::collections::BTreeMap::new()),
                 appends: Mutex::new(Vec::new()),
                 emits: Mutex::new(Vec::new()),
+                plan_message: Mutex::new(None),
+                plan_calls: Mutex::new(Vec::new()),
             }
         }
 
@@ -913,6 +1102,15 @@ mod tests {
                     .push((session, event_type, data));
             }
             json!({})
+        } else if service == "plan-mode" {
+            let message = scripted_current().and_then(|host| {
+                host.plan_calls
+                    .lock()
+                    .expect("plan calls")
+                    .push(payload.clone());
+                host.plan_message.lock().expect("plan message").take()
+            });
+            json!({ "message": message })
         } else {
             json!({})
         }
@@ -978,8 +1176,114 @@ mod tests {
                 "session-persistence",
                 "session-projections",
                 "tools",
-                "builtin-tools"
+                "builtin-tools",
+                "plan-mode"
             ])
+        );
+    }
+
+    #[test]
+    fn pre_step_bridges_the_plan_mode_boundary_flush_and_narration() {
+        let _serial = take_serial();
+        let (host, exports) = ScriptedHost::leak();
+        let narration = json!({
+            "role": "user",
+            "id": "narration-1",
+            "content": [{"type": "text", "text": "The user switched this session to plan mode."}],
+            "source": {"kind": "plan-mode", "form": "notice", "summary": "plan mode"},
+        });
+        host.plan_message
+            .lock()
+            .expect("plan message")
+            .replace(narration.clone());
+        let mut state = bare_state();
+        state.host = Some(exports);
+        let payload = br#"{"sessionId":"session-x","messages":[{"role":"user","id":"m1","content":[{"type":"text","text":"hi"}]}],"turn":1,"step":1}"#;
+        let mut out = vec![0_u8; 4096];
+        let mut len = 0_usize;
+        // SAFETY: `out`/`len` follow the export-table buffer contract and
+        // the state pointer is live for the call.
+        let status = unsafe {
+            super::on_event(
+                std::ptr::from_mut(&mut state).cast::<std::ffi::c_void>(),
+                super::EV_PRE_STEP,
+                0,
+                payload.as_ptr(),
+                payload.len(),
+                1,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut len,
+            )
+        };
+        assert_eq!(status, dougong_abi::STATUS_DEFERRED);
+        let chain = br#"{"kind":"enter","messages":[{"role":"user","id":"m1","content":[{"type":"text","text":"hi"}]}]}"#;
+        // SAFETY: same export-table buffer/state contract as the call above.
+        let status = unsafe {
+            super::on_next(
+                std::ptr::from_mut(&mut state).cast::<std::ffi::c_void>(),
+                super::EV_PRE_STEP,
+                dougong_abi::STATUS_OK,
+                chain.as_ptr(),
+                chain.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut len,
+            )
+        };
+        assert_eq!(status, super::STATUS_OK);
+        let parsed: Value = serde_json::from_slice(&out[..len]).expect("settled decision is JSON");
+        assert_eq!(parsed["kind"], "enter");
+        assert_eq!(parsed["messages"][0]["id"], "m1");
+        assert_eq!(parsed["messages"][1], narration);
+        let calls = host.plan_calls.lock().expect("plan calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0], json!({ "agent": "session-x" }));
+
+        // A rejected downstream decision takes no narration and does not
+        // flush the pending boundary again.
+        drop(calls);
+        host.plan_message
+            .lock()
+            .expect("plan message")
+            .replace(narration);
+        let mut out = vec![0_u8; 4096];
+        let mut len = 0_usize;
+        // SAFETY: same export-table buffer/state contract as above.
+        let status = unsafe {
+            super::on_event(
+                std::ptr::from_mut(&mut state).cast::<std::ffi::c_void>(),
+                super::EV_PRE_STEP,
+                0,
+                payload.as_ptr(),
+                payload.len(),
+                1,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut len,
+            )
+        };
+        assert_eq!(status, dougong_abi::STATUS_DEFERRED);
+        let rejected = br#"{"kind":"reject"}"#;
+        // SAFETY: same export-table buffer/state contract as above.
+        let status = unsafe {
+            super::on_next(
+                std::ptr::from_mut(&mut state).cast::<std::ffi::c_void>(),
+                super::EV_PRE_STEP,
+                dougong_abi::STATUS_OK,
+                rejected.as_ptr(),
+                rejected.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut len,
+            )
+        };
+        assert_eq!(status, super::STATUS_OK);
+        assert_eq!(&out[..len], rejected);
+        assert_eq!(
+            host.plan_calls.lock().expect("plan calls").len(),
+            1,
+            "a reject leaves the plan-mode boundary untouched"
         );
     }
 
@@ -1276,13 +1580,15 @@ mod tests {
     #[test]
     fn the_real_loader_exports_carry_the_row_shape() {
         // The W0 shape checks stay (the export table is unchanged; only
-        // the state, the dispatch, and the one disposed-session listener
-        // grew).
+        // the state, the dispatch, and the two listeners grew).
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
         assert_eq!(
             value["listen"],
-            serde_json::json!({ "session/disposed": super::EV_SESSION_DISPOSED })
+            serde_json::json!({
+                "session/disposed": super::EV_SESSION_DISPOSED,
+                "agent/pre-step": super::EV_PRE_STEP,
+            })
         );
     }
 

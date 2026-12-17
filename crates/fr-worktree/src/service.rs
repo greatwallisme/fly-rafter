@@ -261,7 +261,9 @@ impl Worktrees {
         spec: &WorktreeSpec,
     ) -> Result<CreatedWorktree, String> {
         operation.check_signal()?;
-        let cwd = self.outbound.working_directory_ensure(agent)?;
+        let cwd = self
+            .outbound
+            .working_directory_ensure(agent, operation.token)?;
         operation.check_signal()?;
         let policy = self.outbound.sandbox_policy_resolve(agent)?;
         operation.check_signal()?;
@@ -318,18 +320,20 @@ impl Worktrees {
         let pool = self
             .outbound
             .fs_resolve(&self.config.directory, Some(&repository_root))?;
-        if !self.outbound.fs_contains(&root_target, &pool)? {
-            return Err("worktree directory must stay inside the source repository".to_owned());
-        }
         let pool_path = self.outbound.fs_process_path(&pool)?;
+        if !self.outbound.fs_contains(&root_target, &pool)? {
+            return Err(format!(
+                "worktree directory must stay inside the source repository: {pool_path} (repository {repository_root})"
+            ));
+        }
         let destination = self.outbound.fs_resolve(&spec.branch, Some(&pool_path))?;
+        let path = self.outbound.fs_process_path(&destination)?;
         if !self.outbound.fs_contains(&pool, &destination)? {
             return Err(format!(
-                "worktree path must stay inside the checkout pool: {}",
+                "worktree path must stay inside the checkout pool: {} ({path})",
                 spec.branch
             ));
         }
-        let path = self.outbound.fs_process_path(&destination)?;
         if self.outbound.fs_lstat(&path)?.is_some() {
             return Err(format!("worktree path already exists: {path}"));
         }
@@ -389,7 +393,9 @@ impl Worktrees {
                 &overrides,
             )?;
             operation.check_signal()?;
-            let canonical_path = self.outbound.working_directory_set(agent, &path)?;
+            let canonical_path =
+                self.outbound
+                    .working_directory_set(agent, &path, operation.token)?;
             Ok(CreatedWorktree {
                 path: canonical_path,
                 branch: spec.branch.clone(),
@@ -650,6 +656,7 @@ impl Drop for ChildGuard {
         }
         let deadline =
             Instant::now() + Duration::from_millis(self.grace_ms.saturating_add(CLEANUP_SLACK_MS));
+        let mut settled = false;
         loop {
             let now = Instant::now();
             if now >= deadline {
@@ -663,7 +670,10 @@ impl Drop for ChildGuard {
                 .unwrap_or(WAIT_SLICE_MS);
             let slice = remaining_ms.clamp(1, WAIT_SLICE_MS);
             match self.outbound.subprocess_wait(&self.handle, slice) {
-                Ok(reply) if reply.get("settled").and_then(Value::as_bool) == Some(true) => break,
+                Ok(reply) if reply.get("settled").and_then(Value::as_bool) == Some(true) => {
+                    settled = true;
+                    break;
+                }
                 Ok(_) => {}
                 Err(error) => {
                     eprintln!(
@@ -673,6 +683,13 @@ impl Drop for ChildGuard {
                     break;
                 }
             }
+        }
+        if !settled {
+            eprintln!(
+                "fr: fr-worktree: subprocess {} remains live; keeping its handle for host cleanup",
+                self.handle
+            );
+            return;
         }
         if let Err(error) = self.outbound.subprocess_dispose(&self.handle) {
             eprintln!(
@@ -786,6 +803,73 @@ mod tests {
             tool_call: None,
         };
         assert!(operation.check_signal().is_err());
+    }
+
+    /// A wait failure leaves the subprocess row for host cleanup instead of
+    /// retiring the service's only handle to a possibly live child.
+    #[test]
+    fn unsettled_child_keeps_its_handle() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct Host {
+            disposed: AtomicUsize,
+        }
+
+        unsafe extern "C" fn require(
+            host: *mut std::ffi::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the test host lives for the whole test and the host
+            // handle is its leaked pointer.
+            let host = unsafe { &*host.cast::<Host>() };
+            let body: &[u8] = match method {
+                fr_wire::services::subprocess::METHOD_WAIT => br#"{"error":"wait unavailable"}"#,
+                fr_wire::services::subprocess::METHOD_TERMINATE => b"{}",
+                fr_wire::services::subprocess::METHOD_DISPOSE => {
+                    host.disposed
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    b"{}"
+                }
+                _ => return dougong_abi::STATUS_FAILED,
+            };
+            // SAFETY: the callback receives the host buffer contract
+            // (caller-owned out buffer and writable length slot).
+            if unsafe { dougong_abi::write_out(body, out, cap, out_len) } {
+                if method == fr_wire::services::subprocess::METHOD_WAIT {
+                    dougong_abi::STATUS_FAILED
+                } else {
+                    dougong_abi::STATUS_OK
+                }
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            }
+        }
+
+        let host = Box::leak(Box::new(Host {
+            disposed: AtomicUsize::new(0),
+        }));
+        let host_exports = dougong_abi::HostExports {
+            host_handle: std::ptr::from_ref(host).cast_mut().cast(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        drop(ChildGuard {
+            outbound: Outbound::new(host_exports),
+            handle: "h1".to_owned(),
+            grace_ms: 1,
+        });
+        assert_eq!(
+            host.disposed.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an unsettled handle is not disposed"
+        );
     }
 
     /// Disposal refuses new operations and wakes waiting teardown.

@@ -81,8 +81,12 @@ impl Outbound {
     /// # Errors
     ///
     /// Returns the service refusal text or a reply missing `cwd`.
-    pub fn working_directory_ensure(&self, agent: &str) -> Result<String, String> {
-        self.working_directory_call(working_directory::METHOD_ENSURE, agent, None)
+    pub fn working_directory_ensure(
+        &self,
+        agent: &str,
+        token: Option<u64>,
+    ) -> Result<String, String> {
+        self.working_directory_call(working_directory::METHOD_ENSURE, agent, None, token)
     }
 
     /// `working-directory.set`: publishes the new cwd and returns the
@@ -91,8 +95,13 @@ impl Outbound {
     /// # Errors
     ///
     /// Returns the service refusal text or a reply missing `cwd`.
-    pub fn working_directory_set(&self, agent: &str, path: &str) -> Result<String, String> {
-        self.working_directory_call(working_directory::METHOD_SET, agent, Some(path))
+    pub fn working_directory_set(
+        &self,
+        agent: &str,
+        path: &str,
+        token: Option<u64>,
+    ) -> Result<String, String> {
+        self.working_directory_call(working_directory::METHOD_SET, agent, Some(path), token)
     }
 
     fn working_directory_call(
@@ -100,10 +109,14 @@ impl Outbound {
         method: u32,
         agent: &str,
         path: Option<&str>,
+        token: Option<u64>,
     ) -> Result<String, String> {
         let mut payload = json!({ "agent": agent });
         if let Some(path) = path {
             payload["path"] = Value::String(path.to_owned());
+        }
+        if let Some(token) = token {
+            payload["token"] = json!(token);
         }
         let reply = self.call_json(working_directory::SERVICE_NAME, method, &payload)?;
         reply
@@ -138,10 +151,22 @@ impl Outbound {
     pub fn fs_contains(&self, parent: &Value, child: &Value) -> Result<bool, String> {
         let payload = json!({ "parent": parent, "child": child });
         let reply = self.call_json(fs::SERVICE_NAME, fs::METHOD_CONTAINS, &payload)?;
+        if let Some(error) = reply.get("error") {
+            let detail = error
+                .as_str()
+                .or_else(|| error.get("message").and_then(Value::as_str))
+                .map_or_else(|| reply_snippet(error), str::to_owned);
+            return Err(format!("fs contains refused: {detail}"));
+        }
         reply
             .get("contained")
             .and_then(Value::as_bool)
-            .ok_or_else(|| "fs contains reply carries no contained flag".to_owned())
+            .ok_or_else(|| {
+                format!(
+                    "fs contains reply carries no contained flag: {}",
+                    reply_snippet(&reply)
+                )
+            })
     }
 
     /// `fs.process-path`: the canonical absolute path a subprocess opens.
@@ -305,6 +330,22 @@ impl Outbound {
         reply
             .get("aborted")
             .and_then(Value::as_bool)
-            .ok_or_else(|| "tools abort-state reply carries no aborted flag".to_owned())
+            .ok_or_else(|| {
+                format!(
+                    "tools abort-state reply carries no aborted flag: {}",
+                    reply_snippet(&reply)
+                )
+            })
     }
+}
+
+/// Renders one bounded diagnostic preview of a reply document.
+fn reply_snippet(value: &Value) -> String {
+    let text = value.to_string();
+    let mut chars = text.chars();
+    let mut preview: String = chars.by_ref().take(512).collect();
+    if chars.next().is_some() {
+        preview.push_str("...");
+    }
+    preview
 }

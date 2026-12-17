@@ -15,7 +15,6 @@ use dougong_abi::ABI_VERSION;
 use dougong_abi::HostExports;
 use dougong_abi::PluginExports;
 use dougong_abi::STATUS_CAPACITY;
-use dougong_abi::STATUS_DEFERRED;
 use dougong_abi::STATUS_FAILED;
 use dougong_abi::STATUS_OK;
 use dougong_abi::write_out;
@@ -41,9 +40,6 @@ pub const EV_SESSION_EVENT: u32 = 3;
 /// The session-created event id (the per-session cell reset and default
 /// push leg, REQ-FR-SESSION-23).
 pub const EV_SESSION_CREATED: u32 = 4;
-/// The pre-step waterfall event id (the plan-mode pending-selection
-/// flush and narration continuation, the M2 `/plan` face).
-pub const EV_PRE_STEP: u32 = 5;
 /// The session-disposed event id (the per-session projection-cell
 /// reclamation edge, REQ-FR-SESSION-23).
 pub const EV_SESSION_DISPOSED: u32 = 6;
@@ -62,8 +58,6 @@ pub const EVENT_SESSION_CREATED: &str = fr_wire::services::events::EVENT_SESSION
 /// The disposed event (the per-session projection-cell reclamation edge;
 /// the host pump re-emits it under the dsh `session/disposed` word).
 pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
-/// The pre-step waterfall event (the shared protocol table's word).
-pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 
 /// The static descriptor: one provided service, fourteen injected
 /// seams (the terminals band rides the baked-gated terminal family)
@@ -71,7 +65,7 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event-projection\":3,\"session/created\":4,\"agent/pre-step\":5,\"session/disposed\":6}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event-projection\":3,\"session/created\":4,\"session/disposed\":6}}";
 
 /// One copied host vtable with the require+grant arms (the approval
 /// `HostLink` judgment shape widened by the v4 grant entry).
@@ -1090,9 +1084,6 @@ pub struct BuiltinState {
     /// The plan-mode controller (the `/plan` command's `get`/`set` face
     /// and the pre-step pending flush).
     plans: Arc<crate::plan_controller::PlanController>,
-    /// The one-shot narration captured by the pre-step listener and
-    /// appended by its waterfall continuation.
-    pre_step_narration: std::sync::Mutex<Option<Value>>,
 }
 
 impl std::fmt::Debug for BuiltinState {
@@ -3278,7 +3269,6 @@ impl BuiltinState {
             answerers,
             queued_replies: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             plans,
-            pre_step_narration: std::sync::Mutex::new(None),
         })
     }
 
@@ -3662,6 +3652,11 @@ fn serve_plan_mode(state: &BuiltinState, method: u32, payload: &[u8]) -> Result<
             .plans
             .get(agent)
             .map(|view| view.to_string().into_bytes());
+    }
+    if method == wire::METHOD_PRE_STEP_BOUNDARY {
+        let narration = state.plans.flush_at_boundary(agent)?;
+        return serde_json::to_vec(&json!({ "message": narration }))
+            .map_err(|error| format!("plan-mode boundary flush encode: {error}"));
     }
     let active = request
         .get("active")
@@ -4273,7 +4268,8 @@ unsafe extern "C" fn call(
         .contains(&method)
     {
         serve_user_questions(state, method, payload)
-    } else if (fr_wire::services::plan_mode::METHOD_GET..=fr_wire::services::plan_mode::METHOD_SET)
+    } else if (fr_wire::services::plan_mode::METHOD_GET
+        ..=fr_wire::services::plan_mode::METHOD_PRE_STEP_BOUNDARY)
         .contains(&method)
     {
         serve_plan_mode(state, method, payload)
@@ -4308,16 +4304,14 @@ unsafe extern "C" fn call(
 // session-mirror handlers fold the four projection cells and push on
 // change (one blocking require pair — the 3A push ruling); the
 // `session/created` handler seeds a new session's cells from the
-// checkpoint cache. Those write `{}` and answer OK. The
-// `agent/pre-step` waterfall flushes the plan-mode pending selection and
-// appends its narration through `on_next`.
+// checkpoint cache. Those write `{}` and answer OK.
 unsafe extern "C" fn on_event(
     handle: *mut c_void,
     event: u32,
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    next_available: u32,
+    _next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
@@ -4335,37 +4329,6 @@ unsafe extern "C" fn on_event(
         // for `in_len` readable bytes per the host contract.
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
-    if event == EV_PRE_STEP {
-        // The plan-mode flush rides the waterfall: the boundary append
-        // happens here, the narration joins the chain's decision in
-        // `on_next` (so the default runtime-context tail stays ahead of
-        // it, the dsh listener order).
-        return match handle_pre_step(state, payload) {
-            Ok(()) => {
-                if next_available == 1 {
-                    STATUS_DEFERRED
-                } else {
-                    // No continuation: keep the capture from leaking and
-                    // answer the identity decision built from the
-                    // payload's own batch.
-                    let _ = state.pre_step_narration.lock().map(|mut slot| slot.take());
-                    let decision = identity_pre_step(payload);
-                    // SAFETY: host buffer contract.
-                    if unsafe { write_out(decision.as_bytes(), out, cap, out_len) } {
-                        STATUS_OK
-                    } else {
-                        STATUS_CAPACITY
-                    }
-                }
-            }
-            Err(message) => {
-                let body = json!({ "error": message }).to_string();
-                // SAFETY: host buffer contract.
-                let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
-                STATUS_FAILED
-            }
-        };
-    }
     let outcome = match event {
         EV_JOB_SETTLED => handle_job_settled(state, payload),
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
@@ -4392,99 +4355,19 @@ unsafe extern "C" fn on_event(
     }
 }
 
-/// The pre-step listener body: flush the session's pending plan
-/// selection and stash the narration for the continuation.
-fn handle_pre_step(state: &BuiltinState, payload: &[u8]) -> Result<(), String> {
-    let parsed: Value = serde_json::from_slice(payload)
-        .map_err(|error| format!("{EVENT_PRE_STEP} payload is invalid: {error}"))?;
-    let session = parsed
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{EVENT_PRE_STEP} payload requires sessionId"))?;
-    let narration = state.plans.flush_at_boundary(session)?;
-    *state
-        .pre_step_narration
-        .lock()
-        .map_err(|_poisoned| "pre-step narration lock poisoned".to_owned())? = narration;
-    Ok(())
-}
-
-/// The no-continuation identity decision (the payload's own batch).
-fn identity_pre_step(payload: &[u8]) -> String {
-    let messages = serde_json::from_slice::<Value>(payload)
-        .ok()
-        .and_then(|value| value.get("messages").cloned())
-        .unwrap_or_else(|| json!([]));
-    json!({ "kind": "enter", "messages": messages }).to_string()
-}
-
-unsafe extern "C" fn on_next(
-    handle: *mut c_void,
+const unsafe extern "C" fn on_next(
+    _handle: *mut c_void,
     _event: u32,
-    chain_status: i32,
-    data: *const u8,
-    len: usize,
-    out: *mut u8,
-    cap: usize,
-    out_len: *mut usize,
+    _chain_status: i32,
+    _data: *const u8,
+    _len: usize,
+    _out: *mut u8,
+    _cap: usize,
+    _out_len: *mut usize,
 ) -> i32 {
-    if handle.is_null() || chain_status != STATUS_OK {
-        return STATUS_FAILED;
-    }
-    // SAFETY: live handle per the export-table contract.
-    let state = unsafe { &*(handle.cast::<BuiltinState>()) };
-    let chain: &[u8] = if len == 0 || data.is_null() {
-        &[]
-    } else {
-        // SAFETY: the host passes one readable continuation payload per
-        // the export-table contract.
-        unsafe { std::slice::from_raw_parts(data, len) }
-    };
-    let narration = state
-        .pre_step_narration
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.take());
-    let Some(narration) = narration else {
-        // SAFETY: host buffer contract; the echo is the pass-through.
-        return if unsafe { write_out(chain, out, cap, out_len) } {
-            STATUS_OK
-        } else {
-            STATUS_CAPACITY
-        };
-    };
-    let Ok(mut decision) = serde_json::from_slice::<Value>(chain) else {
-        // SAFETY: host buffer contract; an unreadable chain echoes.
-        return if unsafe { write_out(chain, out, cap, out_len) } {
-            STATUS_OK
-        } else {
-            STATUS_CAPACITY
-        };
-    };
-    if decision.get("kind").and_then(Value::as_str) != Some("enter") {
-        // SAFETY: host buffer contract; a rejected step takes no
-        // narration.
-        return if unsafe { write_out(chain, out, cap, out_len) } {
-            STATUS_OK
-        } else {
-            STATUS_CAPACITY
-        };
-    }
-    if let Some(object) = decision.as_object_mut() {
-        let messages = object
-            .entry("messages".to_owned())
-            .or_insert_with(|| json!([]));
-        if let Some(messages) = messages.as_array_mut() {
-            messages.push(narration);
-        }
-    }
-    let body = decision.to_string();
-    // SAFETY: host buffer contract.
-    if unsafe { write_out(body.as_bytes(), out, cap, out_len) } {
-        STATUS_OK
-    } else {
-        STATUS_CAPACITY
-    }
+    // No listener on this artifact defers; the kernel never delivers a
+    // continuation here.
+    STATUS_FAILED
 }
 
 unsafe extern "C" fn teardown(handle: *mut c_void) {
@@ -7251,6 +7134,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn plan_mode_boundary_flush_serves_without_pending_selection() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_method: std::sync::Mutex::new(None),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }));
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!("the setup must succeed");
+        };
+        let reply = super::serve_plan_mode(
+            &state,
+            fr_wire::services::plan_mode::METHOD_PRE_STEP_BOUNDARY,
+            br#"{"agent":"s1"}"#,
+        )
+        .expect("the boundary flush serves");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["message"], Value::Null);
+        let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
+        // SAFETY: the raw handle came from `try_new` and is torn down once.
+        unsafe { super::teardown(raw) };
+    }
+
     /// The descriptor declares the two completion-notice events, the
     /// session-mirror events, and the disposal edge with their dispatch ids
     /// (the fr-agent-loop listen-map judgment), and the event ids stay
@@ -7266,7 +7173,6 @@ mod tests {
                 "agent/inbox/claimed": 2,
                 "session/event-projection": 3,
                 "session/created": 4,
-                "agent/pre-step": 5,
                 "session/disposed": 6,
             })
         );
@@ -7274,7 +7180,6 @@ mod tests {
         assert_eq!(super::EV_INBOX_CLAIMED, 2);
         assert_eq!(super::EV_SESSION_EVENT, 3);
         assert_eq!(super::EV_SESSION_CREATED, 4);
-        assert_eq!(super::EV_PRE_STEP, 5);
         assert_eq!(super::EVENT_JOB_SETTLED, "job/settled");
         assert_eq!(super::EVENT_INBOX_CLAIMED, "agent/inbox/claimed");
         assert_eq!(

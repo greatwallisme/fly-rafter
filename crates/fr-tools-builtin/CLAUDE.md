@@ -7,7 +7,7 @@
 - 形态：cdylib 插件（ABI v10）。
 - provide：`builtin-tools`, `fs`, `user-questions`, `plan-mode`, `goals`, `session-query`, `skills`。
 - inject：`tools`, `shell`, `jobs`, `sandbox-policy`, `approval`, `session-persistence`, `system-prompt`, `subprocess`, `attachments`, `llm`, `session-projections`, `session-projection-cache`, `storage-domain`, `terminals`, `working-directory`。
-- listen：`agent/inbox/claimed`, `agent/pre-step`, `job/settled`, `session/created`, `session/event-projection`。
+- listen：`agent/inbox/claimed`, `job/settled`, `session/created`, `session/event-projection`, `session/disposed`。（`agent/pre-step` 的 plan-mode 挂起选择冲刷由 `fr-agent-preset` 代理调用 `plan-mode#METHOD_PRE_STEP_BOUNDARY`，避免 fs 提供方持有实例锁跨 deferred continuation 触发 `reentrancy_cycle`。）
 
 ## 关键文件
 

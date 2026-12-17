@@ -6,14 +6,14 @@
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`working-directory`。
-- inject：`session-persistence`, `session-projections`, `system-prompt`。
+- inject：`session-persistence`, `session-projections`, `system-prompt`, `tools`（携带执行 token 的调用在提交前经 `tools.abort-state` 探测取消）。
 - listen：`session/disposed`（摘除该会话的 slot：串行闸 + fold 水位）。
 - 服务面常量单点在 `fr_wire::services::working_directory`；消费方不得链接本插件 rlib（重复导出符号判例）。
 
 ## 关键文件
 
 - `src/core.rs` — 域：投影 fold、每会话串行 `ensure`/`set`、recovered/changed 通知对、runtime-context 文本。
-- `src/outbound.rs` — copied-vtable require seam + session-log/agent-inject 两个 wire seam；目录腿是本地 `LocalDirectoryLeg`（`core.rs`）。
+- `src/outbound.rs` — copied-vtable require seam + session-log/agent-inject/abort-probe 三个 wire seam；目录腿是本地 `LocalDirectoryLeg`（`core.rs`）。
 - `src/wire.rs` — 工件本地常量与 wire 词汇 re-export。
 - `src/export.rs` — 导出表隔离（CGU 共置判例）。
 - `src/plugin_shell.rs` — dylib 壳：descriptor、激活期注册、服务分派。

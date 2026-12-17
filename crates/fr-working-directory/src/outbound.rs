@@ -10,10 +10,10 @@
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 use serde_json::Value;
 
-use crate::core::{AgentInject, ColdLog, SessionLog};
+use crate::core::{AbortProbe, AgentInject, ColdLog, SessionLog};
 use crate::wire::{CHANGE_EVENT, METHOD_CONTEXT_TEXT, METHOD_FOLD, SERVICE_NAME};
 use fr_wire::outbound::error_message;
-use fr_wire::services::{agent, session_persistence, session_projections, system_prompt};
+use fr_wire::services::{agent, session_persistence, session_projections, system_prompt, tools};
 
 /// The copied vtable wrapper (per-activation lifetime: callable until
 /// `teardown` returns; this plugin spawns no threads, so every call
@@ -243,6 +243,42 @@ impl AgentInject for WireAgentInject {
             .require(agent::SERVICE_NAME, agent::METHOD_INJECT, &bytes)
             .map(|_| ())
             .map_err(|(_, detail)| error_message(&detail))
+    }
+}
+
+/// The caller-signal probe over the `'tools'` abort-state selector.
+#[derive(Debug, Clone, Copy)]
+pub struct WireAbortProbe {
+    outbound: Outbound,
+}
+
+impl WireAbortProbe {
+    /// One probe over one outbound seam.
+    #[must_use]
+    pub const fn new(outbound: Outbound) -> Self {
+        Self { outbound }
+    }
+}
+
+impl AbortProbe for WireAbortProbe {
+    fn is_aborted(&self, token: u64) -> Result<bool, String> {
+        let bytes = serde_json::to_vec(&serde_json::json!({ "token": token }))
+            .map_err(|error| format!("abort-state encode failed: {error}"))?;
+        let reply = self
+            .outbound
+            .require(tools::SERVICE_NAME, tools::METHOD_ABORT_STATE, &bytes)
+            .map_err(|(status, detail)| {
+                format!(
+                    "tools abort-state failed with status {status}: {}",
+                    error_message(&detail)
+                )
+            })?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("tools abort-state decode failed: {error}"))?;
+        parsed
+            .get("aborted")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("tools abort-state reply carries no aborted flag: {parsed}"))
     }
 }
 

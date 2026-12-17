@@ -436,6 +436,18 @@ pub mod plan_mode {
     /// Select whether plan mode should be active (dsh
     /// `PlanModeController.set`; the Phase 18 arm).
     pub const METHOD_SET: u32 = 1301;
+    /// Flush one session's pending selection at an accepted pre-step
+    /// boundary (the dsh `agent/pre-step` listener's `onBoundary` face;
+    /// `{agent}` → `{message: Message | null}`).
+    ///
+    /// The pre-step waterfall listener lives in `fr-agent-preset` rather
+    /// than the plan-mode owner: the owner (`fr-tools-builtin`) provides
+    /// the `fs` face, and dougong holds a plugin's instance lock across a
+    /// deferred waterfall continuation. A plan-mode listener owned by the
+    /// fs provider therefore holds that lock while downstream pre-step
+    /// listeners reach `fs` through the token meter or the LLM file
+    /// handle projection, closing a `reentrancy_cycle`.
+    pub const METHOD_PRE_STEP_BOUNDARY: u32 = 1302;
 }
 
 /// The `'system-prompt'` service face (owner crate `fr-system-prompt`).
@@ -808,10 +820,12 @@ pub mod working_directory {
     /// `{agent}` → `{cwd}` — the committed directory without filesystem
     /// I/O (dsh `get`).
     pub const METHOD_GET: u32 = 1;
-    /// `{agent, path}` → `{cwd}` — the changed directory (dsh `set`).
+    /// `{agent, path, token?}` → `{cwd}` — the changed directory (dsh
+    /// `set`; an optional tool token probes cancellation before commit).
     pub const METHOD_SET: u32 = 2;
-    /// `{agent}` → `{cwd}` — the validated or recovered directory
-    /// (dsh `ensure`).
+    /// `{agent, token?}` → `{cwd}` — the validated or recovered directory
+    /// (dsh `ensure`; an optional tool token probes cancellation before
+    /// commit).
     pub const METHOD_ENSURE: u32 = 3;
     /// The relay's fold selector for the `workingDirectory` projection
     /// (the fr carrier numbering carries over from the 16f registration

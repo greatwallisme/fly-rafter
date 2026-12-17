@@ -6,12 +6,12 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：agentPresets。
-- inject：`session-persistence`, `session-projections`（选择写链的两个静态边：durable 追加与 `turnBoundary` 空会话判据读取）。
-- listen：`session/disposed`（清除会话 scoped persistent-shell 注册）。
+- inject：`session-persistence`, `session-projections`, `tools`, `builtin-tools`, `plan-mode`（选择写链两个静态边 + preset 工具面写入 + pre-step 的 plan-mode 边界桥）。
+- listen：`session/disposed`（清除会话 scoped persistent-shell 注册）、`agent/pre-step`（deferred waterfall 桥接 `plan-mode#METHOD_PRE_STEP_BOUNDARY` 并追加 narration）。
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor、六个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）与选择写链的 seam（投影读 + 事件追加 + bus emit）。
+- `src/plugin_shell.rs` — dylib 壳：descriptor、六个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）、选择写链的 seam（投影读 + 事件追加 + bus emit）与 `agent/pre-step` deferred 桥（plan-mode 边界冲刷 + narration 追加，reject 原样透传）。
 - `src/registry.rs` — 注册表本体：从装配文档枚举 preset 声明行 + `config.default` 解析默认 id + `plugins` 子清单结构审计（`entryListProblem` 对位，失败行以 `broken` 如实上报）。
 
 ## 数据流与状态机

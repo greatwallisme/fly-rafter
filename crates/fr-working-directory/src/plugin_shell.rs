@@ -2,8 +2,8 @@
 //! The dylib plugin shell: the descriptor, the activation-time
 //! registrations, and the service dispatch.
 //!
-//! The descriptor provides `working-directory`, injects the five
-//! consumed faces, and declares one listener on the session lifecycle's
+//! The descriptor provides `working-directory`, injects the consumed
+//! faces, and declares one listener on the session lifecycle's
 //! terminal edge (the per-session entry reclamation); the
 //! activation-time registrations cover the durable change vocabulary,
 //! the projection fold, and the prompt context.
@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 pub use crate::core::METHOD_VIEW;
 use crate::core::{ColdLog, ProjectionState, WorkingDirectories, fold_from};
 use crate::outbound::{
-    Outbound, WireAgentInject, WireSessionLog, declare_change_event, register_context,
-    register_projection,
+    Outbound, WireAbortProbe, WireAgentInject, WireSessionLog, declare_change_event,
+    register_context, register_projection,
 };
 use crate::wire::{
     METHOD_CONTEXT_TEXT, METHOD_DESCRIBE, METHOD_ENSURE, METHOD_FOLD, METHOD_GET, METHOD_SET,
@@ -51,7 +51,7 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"working-directory\"],\"inject\":[",
     "\"session-persistence\",\"session-projections\",",
-    "\"system-prompt\"],\"listen\":",
+    "\"system-prompt\",\"tools\"],\"listen\":",
     "{\"session/disposed\":1}}"
 )
 .as_bytes();
@@ -108,11 +108,13 @@ impl ShellState {
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                json!({ "cwd": self.domain.set(agent, path)? })
+                let token = request.get("token").and_then(Value::as_u64);
+                json!({ "cwd": self.domain.set_with_token(agent, path, token)? })
             }
             METHOD_ENSURE => {
                 let agent = word(&request, "agent")?;
-                json!({ "cwd": self.domain.ensure(agent)? })
+                let token = request.get("token").and_then(Value::as_u64);
+                json!({ "cwd": self.domain.ensure_with_token(agent, token)? })
             }
             METHOD_FOLD => json!({ "state": fold_log(&request) }),
             crate::core::METHOD_VIEW => json!({
@@ -294,7 +296,8 @@ pub(crate) unsafe extern "C" fn setup(
         Arc::new(crate::core::LocalDirectoryLeg),
         Arc::new(WireAgentInject::new(outbound)),
         default_dir,
-    );
+    )
+    .with_abort_probe(Arc::new(WireAbortProbe::new(outbound)));
     Box::into_raw(Box::new(ShellState::new(domain))).cast::<std::ffi::c_void>()
 }
 
@@ -485,7 +488,8 @@ mod tests {
             json!([
                 "session-persistence",
                 "session-projections",
-                "system-prompt"
+                "system-prompt",
+                "tools"
             ])
         );
         assert_eq!(descriptor["listen"], json!({ "session/disposed": 1 }));

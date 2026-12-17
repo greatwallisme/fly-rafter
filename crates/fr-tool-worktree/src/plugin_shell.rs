@@ -346,7 +346,9 @@ fn register_face(host: &HostSeam, tool_id: &Mutex<Option<String>>) -> Result<(),
                 String::from_utf8_lossy(&body)
             )
         })?;
-    let id = serde_json::from_slice::<Value>(&reply)
+    let parsed = serde_json::from_slice::<Value>(&reply);
+    let id = parsed
+        .as_ref()
         .ok()
         .and_then(|doc| doc.get("id").and_then(Value::as_str).map(str::to_owned));
     let Some(id) = id else {
@@ -359,8 +361,12 @@ fn register_face(host: &HostSeam, tool_id: &Mutex<Option<String>>) -> Result<(),
                 String::from_utf8_lossy(&body)
             ));
         }
+        let detail = match &parsed {
+            Ok(doc) => format!("reply: {}", reply_preview(doc.to_string().as_bytes())),
+            Err(error) => format!("decode failed: {error}; reply: {}", reply_preview(&reply)),
+        };
         return Err(format!(
-            "{PLUGIN_NAME}: tool registration reply carries no id"
+            "{PLUGIN_NAME}: tool registration reply carries no id ({detail})"
         ));
     };
     *lock_tool_id(tool_id) = Some(id.clone());
@@ -386,6 +392,17 @@ fn register_face(host: &HostSeam, tool_id: &Mutex<Option<String>>) -> Result<(),
 /// own message carries no reason).
 fn report_setup_failure(message: &str) {
     eprintln!("fr: {PLUGIN_NAME}: {message}");
+}
+
+/// Renders one bounded diagnostic preview of a raw reply body.
+fn reply_preview(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut chars = text.chars();
+    let mut preview: String = chars.by_ref().take(256).collect();
+    if chars.next().is_some() {
+        preview.push_str("...");
+    }
+    preview
 }
 
 pub(crate) unsafe extern "C" fn setup(

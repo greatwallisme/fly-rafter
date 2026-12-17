@@ -74,6 +74,27 @@ pub trait AgentInject: Send + Sync {
     fn inject(&self, agent: &str, message: &Value) -> Result<(), String>;
 }
 
+/// The caller-signal probe for callers whose cancellation carrier is a
+/// tool execution token (the fr cross-plugin carrier).
+pub trait AbortProbe: Send + Sync {
+    /// Reports whether the tool execution token has been aborted.
+    ///
+    /// # Errors
+    ///
+    /// The probe transport or reply-shape refusal.
+    fn is_aborted(&self, token: u64) -> Result<bool, String>;
+}
+
+/// The tokenless probe: ordinary `ensure`/`set` callers have no token.
+#[derive(Debug)]
+struct NoAbortProbe;
+
+impl AbortProbe for NoAbortProbe {
+    fn is_aborted(&self, _token: u64) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
 /// The directory seam (the dsh `ctx.fs.resolve`/`stat`/`processPath`
 /// isomorph).
 ///
@@ -418,6 +439,7 @@ pub struct WorkingDirectories {
     log: Arc<dyn SessionLog>,
     leg: Arc<dyn DirectoryLeg>,
     inject: Arc<dyn AgentInject>,
+    abort: Arc<dyn AbortProbe>,
     default_dir: String,
 }
 
@@ -444,8 +466,26 @@ impl WorkingDirectories {
             log,
             leg,
             inject,
+            abort: Arc::new(NoAbortProbe),
             default_dir,
         }
+    }
+
+    /// Installs the cancellation probe used by token-bearing callers.
+    #[must_use]
+    pub fn with_abort_probe(mut self, abort: Arc<dyn AbortProbe>) -> Self {
+        self.abort = abort;
+        self
+    }
+
+    /// Checks the optional caller token before a durable commit.
+    fn check_abort(&self, token: Option<u64>) -> Result<(), String> {
+        if let Some(token) = token
+            && self.abort.is_aborted(token)?
+        {
+            return Err("working-directory: operation aborted".to_owned());
+        }
+        Ok(())
     }
 
     /// The live entry for one session, created on first use.
@@ -515,6 +555,22 @@ impl WorkingDirectories {
     ///
     /// Panics when the session table or session-entry lock is poisoned.
     pub fn ensure(&self, agent: &str) -> Result<String, String> {
+        self.ensure_with_token(agent, None)
+    }
+
+    /// Validates and recovers like [`Self::ensure`], checking an optional
+    /// tool-execution cancellation token before any durable commit.
+    ///
+    /// # Errors
+    ///
+    /// The [`Self::ensure`] refusal family, the abort probe refusal, or
+    /// the worktree cancellation refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the session table or session-entry lock is poisoned.
+    pub fn ensure_with_token(&self, agent: &str, token: Option<u64>) -> Result<String, String> {
+        self.check_abort(token)?;
         let slot = self.slot(agent);
         let mut entry = slot.lock().expect("session entry");
         self.refresh(agent, &mut entry)?;
@@ -524,7 +580,9 @@ impl WorkingDirectories {
             .clone()
             .unwrap_or_else(|| self.default_dir.clone());
         let current = committed_from(&state, &self.default_dir);
-        if self.directory_exists(current.as_str())? {
+        let exists = self.directory_exists(current.as_str())?;
+        self.check_abort(token)?;
+        if exists {
             // The dsh commit arm: a null projection is backfilled with
             // a change record so third-party relays converge.
             if state == ProjectionState::Null {
@@ -537,6 +595,7 @@ impl WorkingDirectories {
         // project, resolved against itself and inspected through the
         // same directory leg.
         let restored = self.directory(&original, &original)?;
+        self.check_abort(token)?;
         self.commit_locked(agent, &mut entry, &restored, true)?;
         drop(entry);
         Ok(restored)
@@ -556,6 +615,27 @@ impl WorkingDirectories {
     ///
     /// Panics when the session table or session-entry lock is poisoned.
     pub fn set(&self, agent: &str, path: &str) -> Result<String, String> {
+        self.set_with_token(agent, path, None)
+    }
+
+    /// Changes a directory like [`Self::set`], checking an optional
+    /// tool-execution cancellation token before any durable commit.
+    ///
+    /// # Errors
+    ///
+    /// The [`Self::set`] refusal family, the abort probe refusal, or
+    /// the worktree cancellation refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the session table or session-entry lock is poisoned.
+    pub fn set_with_token(
+        &self,
+        agent: &str,
+        path: &str,
+        token: Option<u64>,
+    ) -> Result<String, String> {
+        self.check_abort(token)?;
         let slot = self.slot(agent);
         let mut entry = slot.lock().expect("session entry");
         if path.is_empty() {
@@ -565,6 +645,7 @@ impl WorkingDirectories {
         let state = entry.state.clone().unwrap_or(ProjectionState::Null);
         let current = committed_from(&state, &self.default_dir);
         let directory = self.directory(path, &current)?;
+        self.check_abort(token)?;
         self.commit_locked(agent, &mut entry, &directory, false)?;
         drop(entry);
         Ok(directory)
@@ -1200,6 +1281,41 @@ mod tests {
                 quote(&scratch.path("target"))
             )
         );
+    }
+
+    struct FixedAbort(bool);
+
+    impl AbortProbe for FixedAbort {
+        fn is_aborted(&self, _token: u64) -> Result<bool, String> {
+            Ok(self.0)
+        }
+    }
+
+    /// A cancelled token refuses both legs before any durable commit.
+    #[test]
+    fn token_abort_refuses_set_and_ensure_before_commit() {
+        let scratch = Scratch::new("abort");
+        let _ = scratch.make("target");
+        let log: Arc<FakeLog> = Arc::new(FakeLog::default());
+        let inject: Arc<FakeInject> = Arc::new(FakeInject::default());
+        let wd = WorkingDirectories::new(
+            Arc::clone(&log) as Arc<dyn SessionLog>,
+            Arc::new(StdLeg),
+            Arc::clone(&inject) as Arc<dyn AgentInject>,
+            scratch.path("launch"),
+        )
+        .with_abort_probe(Arc::new(FixedAbort(true)));
+        assert_eq!(
+            wd.set_with_token("s1", &scratch.path("target"), Some(7))
+                .unwrap_err(),
+            "working-directory: operation aborted"
+        );
+        assert_eq!(
+            wd.ensure_with_token("s1", Some(7)).unwrap_err(),
+            "working-directory: operation aborted"
+        );
+        assert_eq!(log.change_count(), 0);
+        assert_eq!(inject.notices().len(), 0);
     }
 
     /// The empty and not-a-directory refusals carry the dsh texts and

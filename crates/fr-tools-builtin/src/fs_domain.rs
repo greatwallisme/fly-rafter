@@ -205,6 +205,9 @@ impl FsDomain {
     /// suffix form).
     #[must_use]
     fn prefix_of(dir: &str) -> String {
+        if dir.ends_with('/') {
+            return dir.to_owned();
+        }
         let mut prefix = String::with_capacity(dir.len() + 1);
         prefix.push_str(dir);
         prefix.push('/');
@@ -900,6 +903,23 @@ mod tests {
 
     fn target_of(domain: &FsDomain, path: &str) -> FsTarget {
         domain.resolve(path, None).expect("target resolves")
+    }
+
+    #[test]
+    fn contains_accepts_children_of_the_filesystem_root() {
+        let target = |key: &str| FsTarget {
+            target_key: key.to_owned(),
+            display_path: key.to_owned(),
+        };
+        let root = target("/");
+        assert!(FsDomain::contains(&root, &root));
+        assert!(FsDomain::contains(&root, &target("/.agents/worktrees")));
+        assert!(FsDomain::contains(&target("/repo"), &target("/repo/pool")));
+        assert!(!FsDomain::contains(
+            &target("/repo"),
+            &target("/repo2/pool")
+        ));
+        assert!(!FsDomain::contains(&root, &target("relative")));
     }
 
     #[test]
