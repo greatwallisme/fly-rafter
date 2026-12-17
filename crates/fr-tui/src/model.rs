@@ -605,6 +605,27 @@ pub struct JobOutputPreview {
     pub scroll: u16,
 }
 
+/// In-preview search state for the read-only preview overlays.
+///
+/// `match_rows` and `viewport_rows` are refreshed by the renderer after
+/// each frame so next/previous can reveal the selected occurrence without
+/// duplicating the preview layout logic in the key router.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreviewSearch {
+    /// The search query.
+    pub query: String,
+    /// Caret byte offset inside the query.
+    pub caret: usize,
+    /// The selected occurrence index.
+    pub selected: usize,
+    /// Whether the query is being edited (typing mode).
+    pub editing: bool,
+    /// Visual row indices of every rendered occurrence.
+    pub match_rows: Vec<usize>,
+    /// The body height of the preview card at the last draw.
+    pub viewport_rows: u16,
+}
+
 /// One read-only text-file preview (`/files read`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePreview {
@@ -1150,6 +1171,8 @@ pub struct Model {
     pub(crate) draft_paste_counter: u32,
     /// Whether the help overlay is open (`?`).
     pub help: bool,
+    /// Vertical scroll offset of the open help panel.
+    pub help_scroll: u16,
     /// The task-list snapshot (Ctrl+T task panel).
     pub todos: Vec<TodoRow>,
     /// Whether the task panel is open.
@@ -1181,6 +1204,8 @@ pub struct Model {
     pub job_output: Option<JobOutputPreview>,
     /// The open read-only text-file preview, when any.
     pub file_preview: Option<FilePreview>,
+    /// The active preview search state, when a read-only preview has it open.
+    pub preview_search: Option<PreviewSearch>,
     /// The open completion menu, when candidates are offered.
     pub completion: Option<CompletionState>,
     /// The active completion query and its replacement range.
@@ -1355,6 +1380,7 @@ impl Model {
             draft_pastes: BTreeMap::new(),
             draft_paste_counter: 0,
             help: false,
+            help_scroll: 0,
             todos: Vec::new(),
             task_panel: false,
             subagents: Vec::new(),
@@ -1370,6 +1396,7 @@ impl Model {
             job_selected: 0,
             job_output: None,
             file_preview: None,
+            preview_search: None,
             completion: None,
             completion_query: None,
             completion_stale: false,

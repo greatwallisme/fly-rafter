@@ -102,6 +102,8 @@ pub enum KeyAction {
     /// Copy the active screen selection to the clipboard (Ctrl+X or
     /// copy-on-select after a mouse drag).
     CopySelection(String),
+    /// Copy the active read-only preview's contents to the clipboard.
+    CopyPreview(String),
     /// Paste a raster image from the system clipboard (Ctrl+V).
     PasteClipboardImage,
     /// Suspend the TUI process (Ctrl+Z, the pi `app.suspend` default).
@@ -157,6 +159,9 @@ fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Optio
         "submit" => Some(submit(model)),
         "help" if model.input.is_empty() => {
             model.help = !model.help;
+            if model.help {
+                model.help_scroll = 0;
+            }
             Some(KeyAction::None)
         }
         "task-panel" => {
@@ -307,8 +312,15 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if model.help
         && !(key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
     {
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
-            model.help = false;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?' | 'q') => model.help = false,
+            KeyCode::Up => model.help_scroll = model.help_scroll.saturating_sub(1),
+            KeyCode::Down => model.help_scroll = model.help_scroll.saturating_add(1),
+            KeyCode::PageUp => model.help_scroll = model.help_scroll.saturating_sub(10),
+            KeyCode::PageDown => model.help_scroll = model.help_scroll.saturating_add(10),
+            KeyCode::Home => model.help_scroll = 0,
+            KeyCode::End => model.help_scroll = u16::MAX,
+            _ => {}
         }
         return KeyAction::None;
     }
@@ -559,6 +571,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         }
         KeyCode::Char('?') if model.input.is_empty() => {
             model.help = !model.help;
+            if model.help {
+                model.help_scroll = 0;
+            }
             KeyAction::None
         }
         KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) && model.running => {
@@ -1459,14 +1474,210 @@ fn handle_job_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     }
 }
 
+/// The clipboard payload for the active read-only preview.
+fn preview_copy_text(model: &Model) -> Option<String> {
+    if let Some(preview) = &model.plan_preview {
+        return Some(preview.markdown.clone());
+    }
+    if let Some(preview) = &model.file_preview {
+        return Some(preview.lines.join("\n"));
+    }
+    if let Some(preview) = &model.subagent_preview {
+        return Some(preview.lines.join("\n"));
+    }
+    if let Some(panel) = &model.info_panel {
+        return Some(panel.lines.join("\n"));
+    }
+    model
+        .job_output
+        .as_ref()
+        .map(|preview| preview.lines.join("\n"))
+}
+
+/// Scrolls the active preview so the selected search occurrence is visible.
+fn reveal_preview_match(model: &mut Model) {
+    let Some(search) = model.preview_search.as_ref() else {
+        return;
+    };
+    let Some(&row) = search.match_rows.get(search.selected) else {
+        return;
+    };
+    let viewport = usize::from(search.viewport_rows.max(1));
+    let top = row.saturating_sub(viewport / 3);
+    let scroll = u16::try_from(top).unwrap_or(u16::MAX);
+    if let Some(preview) = model.plan_preview.as_mut() {
+        preview.scroll = scroll;
+    } else if let Some(preview) = model.file_preview.as_mut() {
+        preview.scroll = scroll;
+    } else if let Some(preview) = model.job_output.as_mut() {
+        preview.scroll = scroll;
+    } else if let Some(preview) = model.subagent_preview.as_mut() {
+        preview.scroll = scroll;
+    } else if let Some(panel) = model.info_panel.as_mut() {
+        panel.scroll = scroll;
+    }
+}
+
+/// Moves the active preview search selection by `direction` matches.
+fn preview_match_step(model: &mut Model, direction: i32) {
+    let Some(search) = model.preview_search.as_mut() else {
+        return;
+    };
+    let count = search.match_rows.len();
+    if count == 0 {
+        return;
+    }
+    let current = search.selected.min(count - 1);
+    search.selected = if direction < 0 {
+        (current + count - 1) % count
+    } else {
+        (current + 1) % count
+    };
+    reveal_preview_match(model);
+}
+
+/// Routes preview-wide chrome keys: Ctrl+X copy, Ctrl+F or `/` search,
+/// query editing and next/previous match while a read-only preview is open.
+/// Returns `None` when the key belongs to the preview's navigation router.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one chrome router covers copy, search editing, match navigation and close precedence"
+)]
+fn handle_preview_chrome_key(model: &mut Model, key: KeyEvent) -> Option<KeyAction> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if key.code == KeyCode::Char('x') && ctrl {
+        let action = preview_copy_text(model).map_or(KeyAction::None, KeyAction::CopyPreview);
+        return Some(action);
+    }
+    let open_search = (key.code == KeyCode::Char('f') && ctrl)
+        || (key.code == KeyCode::Char('/') && key.modifiers.is_empty());
+    if model.preview_search.is_none() {
+        if open_search {
+            model.preview_search = Some(crate::model::PreviewSearch {
+                editing: true,
+                ..crate::model::PreviewSearch::default()
+            });
+            return Some(KeyAction::None);
+        }
+        return None;
+    }
+    if key.code == KeyCode::Char('f') && ctrl {
+        if let Some(search) = model.preview_search.as_mut() {
+            search.editing = true;
+            search.caret = search.query.len();
+        }
+        return Some(KeyAction::None);
+    }
+    let editing = model
+        .preview_search
+        .as_ref()
+        .is_some_and(|search| search.editing);
+    if editing {
+        let mut close = false;
+        let mut finish = false;
+        if let Some(search) = model.preview_search.as_mut() {
+            let caret = search.caret.min(search.query.len());
+            match key.code {
+                KeyCode::Esc => close = true,
+                KeyCode::Enter => finish = true,
+                KeyCode::Backspace => {
+                    if caret > 0 {
+                        let previous = previous_boundary(&search.query, caret);
+                        search.query.replace_range(previous..caret, "");
+                        search.caret = previous;
+                    }
+                }
+                KeyCode::Delete => {
+                    let next = next_boundary(&search.query, caret);
+                    if next > caret {
+                        search.query.replace_range(caret..next, "");
+                    }
+                }
+                KeyCode::Left => {
+                    search.caret = previous_boundary(&search.query, caret);
+                }
+                KeyCode::Right => {
+                    search.caret = next_boundary(&search.query, caret);
+                }
+                KeyCode::Home => search.caret = 0,
+                KeyCode::End => search.caret = search.query.len(),
+                KeyCode::Char('u') if ctrl => {
+                    search.query.clear();
+                    search.caret = 0;
+                    search.selected = 0;
+                    search.match_rows.clear();
+                }
+                KeyCode::Char(ch)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    search.query.insert(caret, ch);
+                    search.caret = caret + ch.len_utf8();
+                    search.selected = 0;
+                }
+                _ => {}
+            }
+            if !close
+                && !finish
+                && !matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('u'))
+            {
+                search.selected = 0;
+            }
+            if matches!(key.code, KeyCode::Backspace | KeyCode::Delete) {
+                search.selected = 0;
+            }
+        }
+        if close {
+            model.preview_search = None;
+        } else if finish {
+            if let Some(search) = model.preview_search.as_mut() {
+                search.editing = false;
+                search.selected = 0;
+            }
+            reveal_preview_match(model);
+        }
+        return Some(KeyAction::None);
+    }
+    match key.code {
+        KeyCode::Esc => {
+            model.preview_search = None;
+            Some(KeyAction::None)
+        }
+        KeyCode::Char('/') if key.modifiers.is_empty() => {
+            if let Some(search) = model.preview_search.as_mut() {
+                search.editing = true;
+                search.caret = search.query.len();
+            }
+            Some(KeyAction::None)
+        }
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            preview_match_step(model, -1);
+            Some(KeyAction::None)
+        }
+        KeyCode::Enter | KeyCode::Char('n') if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+            preview_match_step(model, 1);
+            Some(KeyAction::None)
+        }
+        KeyCode::Char('N') => {
+            preview_match_step(model, -1);
+            Some(KeyAction::None)
+        }
+        _ => None,
+    }
+}
+
 /// Routes one key inside the read-only text-file preview.
 fn handle_file_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(action) = handle_preview_chrome_key(model, key) {
+        return action;
+    }
     let Some(preview) = model.file_preview.as_mut() else {
         return KeyAction::None;
     };
     let delta: i32 = match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
             model.file_preview = None;
+            model.preview_search = None;
             return KeyAction::None;
         }
         KeyCode::Up => -1,
@@ -1484,12 +1695,16 @@ fn handle_file_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 
 /// Routes one key inside the read-only job-output preview.
 fn handle_job_output_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(action) = handle_preview_chrome_key(model, key) {
+        return action;
+    }
     let Some(preview) = model.job_output.as_mut() else {
         return KeyAction::None;
     };
     let delta: i32 = match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
             model.job_output = None;
+            model.preview_search = None;
             return KeyAction::None;
         }
         KeyCode::Up => -1,
@@ -1507,12 +1722,16 @@ fn handle_job_output_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 
 /// Routes one key inside the generic read-only management overlay.
 fn handle_info_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(action) = handle_preview_chrome_key(model, key) {
+        return action;
+    }
     let Some(panel) = model.info_panel.as_mut() else {
         return KeyAction::None;
     };
     let delta: i32 = match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
             model.info_panel = None;
+            model.preview_search = None;
             return KeyAction::None;
         }
         KeyCode::Up => -1,
@@ -1901,12 +2120,16 @@ fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 
 /// Routes one key inside the read-only child-session preview.
 fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(action) = handle_preview_chrome_key(model, key) {
+        return action;
+    }
     let Some(preview) = model.subagent_preview.as_mut() else {
         return KeyAction::None;
     };
     let delta: i32 = match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
             model.subagent_preview = None;
+            model.preview_search = None;
             return KeyAction::None;
         }
         KeyCode::Up => -1,
@@ -2454,12 +2677,17 @@ fn search_step(model: &mut Model, direction: i8) {
 
 /// Routes one key inside the read-only plan preview overlay.
 fn handle_plan_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(action) = handle_preview_chrome_key(model, key) {
+        return action;
+    }
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
             model.plan_preview = None;
+            model.preview_search = None;
         }
         KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             model.plan_preview = None;
+            model.preview_search = None;
         }
         KeyCode::Up => model.scroll_plan_preview(-1),
         KeyCode::Down => model.scroll_plan_preview(1),

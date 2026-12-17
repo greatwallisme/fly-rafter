@@ -195,7 +195,7 @@ fn fold_with_map(text: &str) -> (String, Vec<usize>) {
 
 /// Finds all non-overlapping occurrences of the folded `query` in `line`,
 /// returning original byte ranges.
-fn find_folded(line: &str, query: &str) -> Vec<(usize, usize)> {
+pub(crate) fn find_folded(line: &str, query: &str) -> Vec<(usize, usize)> {
     let (folded, map) = fold_with_map(line);
     folded
         .match_indices(query)

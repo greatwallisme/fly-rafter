@@ -62,6 +62,47 @@ pub const HELP_ROWS: [&str; 11] = [
     "?  close this help",
 ];
 
+/// Builds the dynamic help panel rows: the key hints, the keymap registry
+/// with current overrides, the command digest and the active session route.
+#[must_use]
+pub fn help_lines(model: &Model) -> Vec<String> {
+    let mut lines: Vec<String> = HELP_ROWS.iter().map(|row| (*row).to_owned()).collect();
+    lines.push(String::new());
+    lines.push(
+        "Key bindings (custom bindings honored; /hotkeys lists the full registry):".to_owned(),
+    );
+    lines.extend(crate::keymap::hotkey_lines(&model.keybindings));
+    lines.push(String::new());
+    let route = model
+        .provider
+        .as_ref()
+        .zip(model.model.as_ref())
+        .map_or_else(
+            || "route (unresolved)".to_owned(),
+            |(provider, model_name)| {
+                model.reasoning_effort.as_ref().map_or_else(
+                    || format!("{provider}/{model_name}"),
+                    |effort| format!("{provider}/{model_name} ({effort})"),
+                )
+            },
+        );
+    lines.push(format!(
+        "Session: {} · cwd {} · mode {} · theme {} · tui {}",
+        model.session_id,
+        model.cwd,
+        model.preset,
+        model.theme.spelling(),
+        model.tui_mode
+    ));
+    lines.push(format!(
+        "Route: {route} · agent {} · ctx {}/{}",
+        model.agent_preset.as_deref().unwrap_or("native"),
+        format_token_count(model.context_used_tokens().unwrap_or(0)),
+        format_token_count(model.ctx_window)
+    ));
+    lines
+}
+
 /// Bold accent style for a selected row.
 fn selected_style(selected: bool, palette: &Palette, mode: ColorMode) -> Style {
     if selected {
@@ -629,8 +670,14 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let queue_allowed = !(tight && area.height < 8);
     let help_allowed = !(tight && area.height < 7);
     let input_allowed = !(tight && area.height < 5);
+    let help_rows = if model.help {
+        help_lines(model)
+    } else {
+        Vec::new()
+    };
     let help_height = if help_allowed && model.help {
-        u16::try_from(HELP_ROWS.len()).unwrap_or(0)
+        let cap = usize::from((area.height / 2).clamp(4, 12));
+        u16::try_from(help_rows.len().min(cap)).unwrap_or(0)
     } else {
         0
     };
@@ -1133,8 +1180,14 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
 
     // Help rows.
     if help_height > 0 {
-        let lines: Vec<Line> = HELP_ROWS
+        let visible = usize::from(help_height);
+        let max_scroll = help_rows.len().saturating_sub(visible);
+        let scroll = usize::from(model.help_scroll).min(max_scroll);
+        model.help_scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
+        let lines: Vec<Line> = help_rows
             .iter()
+            .skip(scroll)
+            .take(visible)
             .map(|row| {
                 Line::from(Span::styled(
                     truncate_to_width(row, usize::from(help_area.width)),
@@ -1156,7 +1209,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     // sits below the picker so a `/changes` summary can open its file
     // chooser on top.
     if let Some(panel) = &model.info_panel {
-        draw_info_panel(frame, area, panel, palette, mode);
+        let info = draw_info_panel(
+            frame,
+            area,
+            panel,
+            model.preview_search.as_ref(),
+            palette,
+            mode,
+        );
+        sync_preview_search(model, info);
     }
     if let Some(picker) = &model.picker {
         draw_picker(
@@ -1229,16 +1290,48 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
     }
     if let Some(preview) = &model.subagent_preview {
-        draw_subagent_preview(frame, area, preview, palette, mode);
+        let info = draw_subagent_preview(
+            frame,
+            area,
+            preview,
+            model.preview_search.as_ref(),
+            palette,
+            mode,
+        );
+        sync_preview_search(model, info);
     }
     if let Some(preview) = &model.job_output {
-        draw_job_output(frame, area, preview, palette, mode);
+        let info = draw_job_output(
+            frame,
+            area,
+            preview,
+            model.preview_search.as_ref(),
+            palette,
+            mode,
+        );
+        sync_preview_search(model, info);
     }
     if let Some(preview) = &model.file_preview {
-        draw_file_preview(frame, area, preview, palette, mode);
+        let info = draw_file_preview(
+            frame,
+            area,
+            preview,
+            model.preview_search.as_ref(),
+            palette,
+            mode,
+        );
+        sync_preview_search(model, info);
     }
     if let Some(preview) = &model.plan_preview {
-        draw_plan_preview(frame, area, preview, palette, mode);
+        let info = draw_plan_preview(
+            frame,
+            area,
+            preview,
+            model.preview_search.as_ref(),
+            palette,
+            mode,
+        );
+        sync_preview_search(model, info);
     }
     if let Some(view) = &model.terminal {
         draw_terminal(frame, area, view, palette, mode);
@@ -4242,22 +4335,124 @@ fn scroll_status(scroll: usize, total: usize, height: usize) -> String {
     format!("{first}-{last}/{total} {percent}%")
 }
 
+/// Facts returned by one preview draw for the search state.
+struct PreviewDrawInfo {
+    /// Visual row of each rendered query occurrence.
+    match_rows: Vec<usize>,
+    /// Body height of the card in rows.
+    viewport_rows: u16,
+}
+
+/// Refreshes the cached preview search rows after a preview frame.
+fn sync_preview_search(model: &mut Model, info: Option<PreviewDrawInfo>) {
+    let Some(info) = info else {
+        return;
+    };
+    if let Some(search) = model.preview_search.as_mut() {
+        search.match_rows = info.match_rows;
+        search.viewport_rows = info.viewport_rows;
+        if search.match_rows.is_empty() {
+            search.selected = 0;
+        } else {
+            search.selected = search.selected.min(search.match_rows.len() - 1);
+        }
+    }
+}
+
+/// Highlights every case-insensitive query occurrence in rendered preview
+/// lines and returns the visual row of each occurrence.
+fn apply_preview_search(
+    lines: &mut [Line<'static>],
+    search: Option<&crate::model::PreviewSearch>,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<usize> {
+    let Some(search) = search else {
+        return Vec::new();
+    };
+    let query = search.query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut match_rows = Vec::new();
+    for (row, line) in lines.iter_mut().enumerate() {
+        let plain: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let found = crate::search::find_folded(&plain, &query);
+        if found.is_empty() {
+            continue;
+        }
+        let mut ranges = Vec::with_capacity(found.len());
+        for (start, end) in found {
+            let index = match_rows.len();
+            match_rows.push(row);
+            ranges.push((start, end, index == search.selected));
+        }
+        *line = highlight_search_line(line, &ranges, palette, mode);
+    }
+    match_rows
+}
+
+/// The preview card footer line, including search state when open.
+fn preview_footer_text(
+    status: &str,
+    search: Option<&crate::model::PreviewSearch>,
+    match_count: usize,
+) -> String {
+    let Some(search) = search else {
+        return format!(
+            "{status} · ↑/↓ scroll · pgup/pgdn · esc close · ctrl+f find · ctrl+x copy"
+        );
+    };
+    let query = search.query.trim();
+    let display = if query.is_empty() {
+        "(type to search)"
+    } else {
+        query
+    };
+    let position = if match_count == 0 {
+        "0/0".to_owned()
+    } else {
+        format!(
+            "{}/{}",
+            search.selected.min(match_count - 1) + 1,
+            match_count
+        )
+    };
+    if search.editing {
+        format!("find: {display}▏ ({position}) · enter done · esc close search")
+    } else {
+        format!(
+            "find: {display} ({position}) · enter/n next · shift+enter/N prev · esc close search"
+        )
+    }
+}
+
 /// Draws one read-only preview card: bordered title, scrollable body with
 /// the shared scrollbar and status footer. The caller wraps its lines to the
 /// card's inner width (so scroll offsets are visual rows).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preview card receives its frame, geometry, title, rendered lines, scroll, search and style"
+)]
 fn draw_preview_card(
     frame: &mut Frame,
     area: Rect,
     title: String,
-    lines: &[Line<'static>],
+    mut lines: Vec<Line<'static>>,
     scroll: usize,
+    search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
-) {
+) -> Option<PreviewDrawInfo> {
     let overlay = preview_overlay_rect(area);
     if overlay.width == 0 || overlay.height == 0 {
-        return;
+        return None;
     }
+    let match_rows = apply_preview_search(&mut lines, search, palette, mode);
     frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -4269,7 +4464,7 @@ fn draw_preview_card(
     let inner = block.inner(overlay);
     frame.render_widget(block, overlay);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return None;
     }
     let body = Rect {
         height: inner.height.saturating_sub(1),
@@ -4288,7 +4483,7 @@ fn draw_preview_card(
     render_scrollbar(frame, body, scroll, lines.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
+            preview_footer_text(&status, search, match_rows.len()),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -4297,6 +4492,10 @@ fn draw_preview_card(
             ..inner
         },
     );
+    Some(PreviewDrawInfo {
+        match_rows,
+        viewport_rows: body.height,
+    })
 }
 
 /// Wraps plain preview lines to the card width in the dim voice.
@@ -4357,20 +4556,22 @@ fn draw_job_output(
     frame: &mut Frame,
     area: Rect,
     preview: &crate::model::JobOutputPreview,
+    search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
-) {
+) -> Option<PreviewDrawInfo> {
     let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
     let lines = wrapped_plain_preview(&preview.lines, width, palette, mode);
     draw_preview_card(
         frame,
         area,
         format!(" Job · {} ", preview.title),
-        &lines,
+        lines,
         usize::from(preview.scroll),
+        search,
         palette,
         mode,
-    );
+    )
 }
 
 /// The read-only text-file preview overlay.
@@ -4378,20 +4579,22 @@ fn draw_file_preview(
     frame: &mut Frame,
     area: Rect,
     preview: &crate::model::FilePreview,
+    search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
-) {
+) -> Option<PreviewDrawInfo> {
     let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
     let lines = file_preview_lines(&preview.path, &preview.lines, width, palette, mode);
     draw_preview_card(
         frame,
         area,
         format!(" File · {} ", preview.path),
-        &lines,
+        lines,
         usize::from(preview.scroll),
+        search,
         palette,
         mode,
-    );
+    )
 }
 
 /// The generic read-only management overlay (`/plugins`, `/mcp`,
@@ -4400,12 +4603,13 @@ fn draw_info_panel(
     frame: &mut Frame,
     area: Rect,
     panel: &InfoPanel,
+    search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
-) {
+) -> Option<PreviewDrawInfo> {
     let overlay = preview_overlay_rect(area);
     if overlay.width == 0 || overlay.height == 0 {
-        return;
+        return None;
     }
     frame.render_widget(Clear, overlay);
     let block = Block::default()
@@ -4418,7 +4622,7 @@ fn draw_info_panel(
     let inner = block.inner(overlay);
     frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
-        return;
+        return None;
     }
     let body = Rect {
         height: inner.height.saturating_sub(1),
@@ -4428,20 +4632,25 @@ fn draw_info_panel(
     // measured against the same wrapped line list, otherwise wrapped tails
     // fall past the last reachable scroll offset (OV-02).
     let wrapped = input_layout::wrap_lines(&panel.lines, body.width);
-    let max_scroll = wrapped.len().saturating_sub(usize::from(body.height));
+    let mut lines: Vec<Line> = wrapped
+        .iter()
+        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .collect();
+    let match_rows = apply_preview_search(&mut lines, search, palette, mode);
+    let max_scroll = lines.len().saturating_sub(usize::from(body.height));
     let scroll = usize::from(panel.scroll).min(max_scroll);
-    let status = scroll_status(scroll, wrapped.len(), usize::from(body.height));
-    let lines: Vec<Line> = wrapped
+    let status = scroll_status(scroll, lines.len(), usize::from(body.height));
+    let visible: Vec<Line> = lines
         .iter()
         .skip(scroll)
         .take(usize::from(body.height))
-        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .map(borrow_line)
         .collect();
-    frame.render_widget(Paragraph::new(lines), body);
-    render_scrollbar(frame, body, scroll, wrapped.len(), palette, mode);
+    frame.render_widget(Paragraph::new(visible), body);
+    render_scrollbar(frame, body, scroll, lines.len(), palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
+            preview_footer_text(&status, search, match_rows.len()),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -4450,6 +4659,10 @@ fn draw_info_panel(
             ..inner
         },
     );
+    Some(PreviewDrawInfo {
+        match_rows,
+        viewport_rows: body.height,
+    })
 }
 
 /// The masked credential prompt (`/key <ref>`).
@@ -4649,9 +4862,10 @@ fn draw_subagent_preview(
     frame: &mut Frame,
     area: Rect,
     preview: &crate::model::SubagentPreview,
+    search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
-) {
+) -> Option<PreviewDrawInfo> {
     let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
     let lines = if preview.heading == "Subagent" {
         let rendered =
@@ -4670,11 +4884,12 @@ fn draw_subagent_preview(
         frame,
         area,
         format!(" {} · {} ", preview.heading, preview.title),
-        &lines,
+        lines,
         usize::from(preview.scroll),
+        search,
         palette,
         mode,
-    );
+    )
 }
 
 /// The parent-to-child message composer (bottom-anchored overlay).
@@ -5373,12 +5588,13 @@ fn draw_plan_preview(
     frame: &mut Frame,
     area: Rect,
     preview: &crate::model::PlanPreview,
+    search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
-) {
+) -> Option<PreviewDrawInfo> {
     let overlay = preview_overlay_rect(area);
     if overlay.width == 0 || overlay.height == 0 {
-        return;
+        return None;
     }
     frame.render_widget(Clear, overlay);
     let block = Block::default()
@@ -5391,28 +5607,30 @@ fn draw_plan_preview(
     let inner = block.inner(overlay);
     frame.render_widget(block, overlay);
     if inner.height == 0 || inner.width == 0 {
-        return;
+        return None;
     }
     let body = Rect {
         height: inner.height.saturating_sub(1),
         ..inner
     };
-    let lines =
+    let mut lines =
         render_markdown_with(&preview.markdown, md_colors(palette, mode), inner.width).lines;
+    let match_rows = apply_preview_search(&mut lines, search, palette, mode);
     let total = lines.len();
     let max_scroll = total.saturating_sub(usize::from(body.height));
     let scroll = usize::from(preview.scroll).min(max_scroll);
     let status = scroll_status(scroll, total, usize::from(body.height));
     let visible: Vec<Line> = lines
-        .into_iter()
+        .iter()
         .skip(scroll)
         .take(usize::from(body.height))
+        .map(borrow_line)
         .collect();
     frame.render_widget(Paragraph::new(visible), body);
     render_scrollbar(frame, body, scroll, total, palette, mode);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            format!("{status} · ↑/↓ scroll · pgup/pgdn · esc close"),
+            preview_footer_text(&status, search, match_rows.len()),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -5421,6 +5639,10 @@ fn draw_plan_preview(
             ..inner
         },
     );
+    Some(PreviewDrawInfo {
+        match_rows,
+        viewport_rows: body.height,
+    })
 }
 
 /// Appends one styled logical line, wrapped at `width`, and returns its last
@@ -6993,6 +7215,57 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
+    fn help_panel_is_dynamic_scrollable_and_lists_bindings() {
+        let mut model = Model::new("s", "/work");
+        model.provider = Some("p".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        model.reasoning_effort = Some("high".to_owned());
+        model.keybindings.insert(
+            "submit".to_owned(),
+            crate::keymap::parse_chord("ctrl+s").expect("chord"),
+        );
+        model.help = true;
+        let rows = help_lines(&model);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("ctrl+s (custom)") && row.contains("Send the prompt")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("Route: p/deepseek-flash (high)")),
+            "{rows:?}"
+        );
+        let frame = frame_text(&draw_terminal(&mut model, 100, 24));
+        assert!(frame.contains(HELP_ROWS[0]), "{frame}");
+        assert!(frame.contains("/details"), "{frame}");
+        let page_down = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::PageDown,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let _ = crate::keys::handle_key(&mut model, page_down, 0);
+        let frame = frame_text(&draw_terminal(&mut model, 100, 24));
+        assert!(frame.contains("ctrl+s (custom)"), "{frame}");
+        let end = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::End,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, end, 0),
+            crate::keys::KeyAction::None
+        );
+        let frame = frame_text(&draw_terminal(&mut model, 100, 24));
+        assert!(model.help_scroll > 0, "End scrolls to the bottom");
+        assert!(frame.contains("Route: p/deepseek-flash (high)"), "{frame}");
+        let esc = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let _ = crate::keys::handle_key(&mut model, esc, 0);
+        assert!(!model.help);
+    }
+
+    #[test]
     fn help_overlay_swallows_editing_keys_until_closed() {
         let mut model = Model::new("s", "/work");
         model.help = true;
@@ -7728,6 +8001,94 @@ mod input_and_overlay_render_tests {
                 .flat_map(|line| line.spans.iter())
                 .any(|span| span.style.bg == Some(palette.tool_error_bg)),
             "error tool cards carry the error background"
+        );
+    }
+
+    #[test]
+    fn preview_search_filters_highlights_and_navigates() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let ctrl_f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL);
+        let mut model = Model::new("s", "/work");
+        model.file_preview = Some(crate::model::FilePreview {
+            path: "sample.txt".to_owned(),
+            lines: (0..60)
+                .map(|line| {
+                    if line == 0 {
+                        "first needle here".to_owned()
+                    } else if line == 50 {
+                        "second needle below".to_owned()
+                    } else {
+                        format!("plain line {line}")
+                    }
+                })
+                .collect(),
+            scroll: 0,
+        });
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_f, 0),
+            crate::keys::KeyAction::None
+        );
+        for ch in "needle".chars() {
+            let _ = crate::keys::handle_key(&mut model, key(KeyCode::Char(ch)), 0);
+        }
+        let _ = draw_terminal(&mut model, 80, 24);
+        let search = model.preview_search.as_ref().expect("search active");
+        assert_eq!(search.match_rows.len(), 2);
+        assert_eq!(search.selected, 0);
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("find: needle▏ (1/2)"), "{frame}");
+        // Finish editing and move to the off-screen second occurrence.
+        let _ = crate::keys::handle_key(&mut model, key(KeyCode::Enter), 0);
+        let _ = crate::keys::handle_key(&mut model, key(KeyCode::Char('n')), 0);
+        assert_eq!(model.preview_search.as_ref().expect("search").selected, 1);
+        assert!(
+            model.file_preview.as_ref().expect("preview").scroll > 0,
+            "the second match is revealed"
+        );
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("find: needle (2/2)"), "{frame}");
+        // Esc closes the search first, the next Esc closes the preview.
+        let _ = crate::keys::handle_key(&mut model, key(KeyCode::Esc), 0);
+        assert!(model.preview_search.is_none());
+        assert!(model.file_preview.is_some());
+        let _ = crate::keys::handle_key(&mut model, key(KeyCode::Esc), 0);
+        assert!(model.file_preview.is_none());
+    }
+
+    #[test]
+    fn preview_copy_ctrl_x_copies_active_preview_text() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let ctrl_x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        let mut model = Model::new("s", "/work");
+        model.file_preview = Some(crate::model::FilePreview {
+            path: "a.txt".to_owned(),
+            lines: vec!["alpha".to_owned(), "beta".to_owned()],
+            scroll: 0,
+        });
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_x, 0),
+            crate::keys::KeyAction::CopyPreview("alpha\nbeta".to_owned())
+        );
+        model.file_preview = None;
+        model.plan_preview = Some(crate::model::PlanPreview {
+            title: "Plan".to_owned(),
+            markdown: "# Plan\nbody".to_owned(),
+            scroll: 0,
+        });
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_x, 0),
+            crate::keys::KeyAction::CopyPreview("# Plan\nbody".to_owned())
+        );
+        model.plan_preview = None;
+        model.info_panel = Some(InfoPanel {
+            title: "Config".to_owned(),
+            lines: vec!["one".to_owned(), "two".to_owned()],
+            scroll: 0,
+        });
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_x, 0),
+            crate::keys::KeyAction::CopyPreview("one\ntwo".to_owned())
         );
     }
 

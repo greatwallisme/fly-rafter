@@ -113,6 +113,10 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 子代理工具卡实时进度（2026-12-17 fr-tui parity G-25 续）：subagent/subagent_fork 工具卡的 activation 结果（`started subagent <id>` 文本或 `{kind:"activation", subagentId}` / `{value:{subagentId}}` JSON）关联同子会话的 progress 侧通道；卡片在头部下追加 `↳ · <activity> · <usage>` 实时行，沿用面板/卡片显示口径，不修改父 transcript 块集或服务 wire。
 
+- 只读预览搜索与复制（2026-12-17 fr-tui parity G-12）：`Model.preview_search` 维护查询/caret/选中项/匹配行/viewport；file/job/subagent/plan/info 预览支持 `Ctrl+F` 或 `/` 进入查询编辑（左右/Home/End/Backspace/Delete/Ctrl+U/字符插入），Enter 结束编辑，`n`/Enter 下一项、`N`/Shift+Enter 上一项并滚动到匹配行；Esc 先关闭搜索、再关闭预览；渲染对每个渲染行做大小写折叠匹配并按既有搜索样式高亮全部匹配与当前匹配；`Ctrl+X` 返回 `CopyPreview` 复制当前预览全文（file/job/subagent/info 行文本、plan Markdown），预览 footer 显示 `find: <query> (current/total)`。
+
+- 动态可滚动帮助面板与启动上下文（2026-12-17 fr-tui parity G-17 续）：`?` 帮助改为 `ui::help_lines(&Model)` 动态生成，首行保留原 `HELP_ROWS[0]` 键位提示，包含 keymap 注册表 `/hotkeys` 实际绑定（自定义 `(custom)`/未绑定）、静态命令提示、当前 session/cwd/mode/theme/tui-mode 以及 provider/model/effort/agent preset/ctx 摘要；`Model.help_scroll` 支持 ↑/↓/PageUp/PageDown/Home/End 滚动，可见行数随终端高度 clamp 4..12，帮助模态仍优先吞键、Esc/?/q 关闭。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2262,6 +2266,24 @@ Scenario: 父工具卡渲染子代理活动行
   假设 父时间线含已 settle 的 subagent 工具卡且子会话收到 bash 工具事件
   当 绘制父界面
   那么 工具卡头部下显示 `↳ · bash: cargo test` 实时活动行
+
+Scenario: 只读预览搜索高亮与下一项定位
+  Test: preview_search_filters_highlights_and_navigates
+  假设 文件预览含多行且两处命中 needle，第二处在首屏之外
+  当 Ctrl+F 输入 needle、绘制、Enter 结束编辑并按 n
+  那么 footer 显示 find: needle▏ (1/2) 与 find: needle (2/2)，匹配行数 2，选中项切到 1 并滚动到第二处；Esc 先关搜索再关预览
+
+Scenario: 只读预览 Ctrl+X 复制全文
+  Test: preview_copy_ctrl_x_copies_active_preview_text
+  假设 文件/计划/信息面板预览分别打开
+  当 按 Ctrl+X
+  那么 返回 CopyPreview 携对应行文本或 Markdown 全文
+
+Scenario: 动态帮助面板显示实际绑定并支持滚动
+  Test: help_panel_is_dynamic_scrollable_and_lists_bindings
+  假设 submit 自定义为 ctrl+s 且路由为 p/deepseek-flash (high)
+  当 打开帮助并绘制、按 PageDown、再按 End、再按 Esc
+  那么 帮助初始显示 /details 提示，PageDown 后显示 ctrl+s (custom) 与键位表，End 将 help_scroll 滚到底并显示 Route 摘要，Esc 关闭帮助
 
 ## Questions
 

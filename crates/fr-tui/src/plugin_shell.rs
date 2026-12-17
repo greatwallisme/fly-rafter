@@ -2802,6 +2802,7 @@ fn read_file_preview(link: &HostLink, model: &mut Model, path: &str) -> Result<(
     }
     let start = lines.len().saturating_sub(2_000);
     let lines = lines.split_off(start);
+    model.preview_search = None;
     model.file_preview = Some(crate::model::FilePreview {
         path: display,
         lines,
@@ -2882,6 +2883,7 @@ fn fetch_job_output(link: &HostLink, model: &mut Model, id: &str) -> Result<(), 
     }
     let start = lines.len().saturating_sub(2_000);
     let lines = lines.split_off(start);
+    model.preview_search = None;
     model.job_output = Some(crate::model::JobOutputPreview {
         id: id.to_owned(),
         title: label.to_owned(),
@@ -2973,6 +2975,7 @@ fn show_plugins(link: &HostLink, model: &mut Model) -> Result<(), String> {
             if enabled { "enabled" } else { "disabled" }
         ));
     }
+    model.preview_search = None;
     model.info_panel = Some(InfoPanel {
         title: "Plugins".to_owned(),
         lines,
@@ -3012,6 +3015,7 @@ fn show_mcp(link: &HostLink, model: &mut Model) -> Result<(), String> {
             lines.push(format!("mcp · {name}"));
         }
     }
+    model.preview_search = None;
     model.info_panel = Some(InfoPanel {
         title: "MCP servers".to_owned(),
         lines,
@@ -3111,6 +3115,7 @@ fn show_config_namespace(
                 .unwrap_or_else(|_| "null".to_owned()),
         );
     }
+    model.preview_search = None;
     model.info_panel = Some(InfoPanel {
         title: format!("Config · {namespace}"),
         lines,
@@ -3149,6 +3154,7 @@ fn run_key(link: &HostLink, model: &mut Model, args: &[String]) -> Result<(), St
                 ));
             }
             lines.push("Use /key <ref> to store a value; /key unset <ref> removes it.".to_owned());
+            model.preview_search = None;
             model.info_panel = Some(InfoPanel {
                 title: "Credentials".to_owned(),
                 lines,
@@ -3264,6 +3270,7 @@ fn show_changes_summary(link: &HostLink, model: &mut Model) -> Result<(), String
             format!("+{added} / -{deleted}"),
         ));
     }
+    model.preview_search = None;
     model.info_panel = Some(InfoPanel {
         title: "Workspace changes".to_owned(),
         lines,
@@ -3344,6 +3351,7 @@ fn show_changes_diff(link: &HostLink, model: &mut Model, index: &str) -> Result<
         "oversized" => lines.push("File exceeds the diff size cap.".to_owned()),
         _ => lines.push("No comparison is available.".to_owned()),
     }
+    model.preview_search = None;
     model.info_panel = Some(InfoPanel {
         title: format!("Diff · {title}"),
         lines,
@@ -3884,6 +3892,7 @@ fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Re
         .as_ref()
         .filter(|preview| preview.heading == "Subagent" && preview.id == target)
         .map_or(0, |preview| preview.scroll);
+    model.preview_search = None;
     model.subagent_preview = Some(crate::model::SubagentPreview {
         heading: "Subagent".to_owned(),
         id: target.to_owned(),
@@ -4090,6 +4099,7 @@ fn open_session_preview(link: &HostLink, model: &mut Model, target: &str) -> Res
         .flatten()
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| target.chars().take(8).collect());
+    model.preview_search = None;
     model.subagent_preview = Some(crate::model::SubagentPreview {
         heading: "Session".to_owned(),
         id: target.to_owned(),
@@ -6219,6 +6229,17 @@ async fn ui_loop(
                                 core.model.notice(notice.0, notice.1);
                                 dirty = true;
                             }
+                            KeyAction::CopyPreview(text) => {
+                                let notice = match copy_text(
+                                    terminal.backend_mut().writer_mut(),
+                                    &text,
+                                ) {
+                                    Ok(()) => ("Copied preview.".to_owned(), Level::Info),
+                                    Err(message) => (message, Level::Error),
+                                };
+                                core.model.notice(notice.0, notice.1);
+                                dirty = true;
+                            }
                             KeyAction::RenameSession { target, title } => {
                                 match rename_session_for(
                                     &link,
@@ -6741,6 +6762,7 @@ async fn ui_loop(
                                     Some(LocalEffect::PlanShow) => {
                                         match core.model.latest_plan() {
                                             Some(preview) => {
+                                                core.model.preview_search = None;
                                                 core.model.plan_preview = Some(preview);
                                             }
                                             None => core.model.notice(
@@ -6751,6 +6773,7 @@ async fn ui_loop(
                                         dirty = true;
                                     }
                                     Some(LocalEffect::Hotkeys) => {
+                                        core.model.preview_search = None;
                                         core.model.info_panel = Some(InfoPanel {
                                             title: "Hotkeys".to_owned(),
                                             lines: crate::keymap::hotkey_lines(
