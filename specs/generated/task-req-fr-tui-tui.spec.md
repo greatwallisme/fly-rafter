@@ -119,6 +119,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - `/terminal` OSC 标题与超链接（2026-12-17 fr-tui parity G-23 续）：`AnsiScreen` 的转义解析器识别 OSC 0/2 窗口标题与 OSC 8 超链接（BEL 或 ST 终止），不再把 OSC 载荷泄漏为普通字符；超链接按 URI 去重存表并给对应单元格加下划线，关闭序列恢复无链接；`TerminalView::osc_title`/`link_at` 暴露标题与 cell 链接，`draw_terminal` 标题栏在信息标题不同名时追加 `(<osc-title>)`。仍不做终端内点击打开链接或完整 VT 私有模式兼容。
 
+- grep/glob/web/read_image 专用工具渲染器（2026-12-17 fr-tui parity G-11 续）：`grep` 结果按文件头 + 行号 gutter 渲染，使用参数 pattern（regex 优先、失败回退折叠字面量）高亮命中并支持展开/收起行数上限；`glob` 结果以 bullet 分目录/文件名显示；`web_search` 区分外部内容声明、来源列表、提示与警告；`web_fetch` 高亮 Fetched 头、外部内容/截断提示与正文；`read_image` 将 image 占位渲染为 `▣` 强调行；五类渲染器均遵守展开/收起 hidden 行提示，错误结果仍走 error 文本路径。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2298,6 +2300,12 @@ Scenario: 终端覆盖层显示程序 OSC 标题
   假设 /terminal 打开标题为 bash 的终端并收到 OSC 2 Build shell
   当 绘制终端覆盖层
   那么 标题栏显示 bash (Build shell)
+
+Scenario: grep/glob/web/read_image 专用工具渲染
+  Test: dedicated_grep_glob_web_and_image_renderers
+  假设 工具卡分别携带 grep/glob/web_search/web_fetch/read_image 结果
+  当 以收起和展开状态渲染工具卡
+  那么 grep 显示文件头/行号并高亮 pattern，glob 显示目录与文件名及溢出提示，web_search/web_fetch 显示其头部与正文，read_image 显示 ▣ 图片占位
 
 ## Questions
 
