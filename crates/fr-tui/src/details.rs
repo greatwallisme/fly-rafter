@@ -113,6 +113,8 @@ pub enum LocalEffect {
     Theme(Option<String>),
     /// Select the TUI presentation mode (`/tui-mode [fullscreen|regular]`).
     TuiMode(Option<String>),
+    /// Open the read-only session tree (`/tree`).
+    Tree,
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -291,7 +293,7 @@ pub fn run_local_with_presets(
     };
     match word {
         "/clear" | "/new" | "/export" | "/exit" | "/status" | "/pin" | "/unpin" | "/archive"
-        | "/unarchive" | "/plugins" | "/mcp" | "/hotkeys" | "/settings" => {
+        | "/unarchive" | "/plugins" | "/mcp" | "/hotkeys" | "/settings" | "/tree" => {
             // These take no arguments, so the argument check must not consume
             // a token the `/details` arm still has to read.
             if let Some(token) = tokens.next() {
@@ -312,6 +314,7 @@ pub fn run_local_with_presets(
                 "/mcp" => DetailsOutcome::Effect(LocalEffect::Mcp),
                 "/hotkeys" => DetailsOutcome::Effect(LocalEffect::Hotkeys),
                 "/settings" => DetailsOutcome::Effect(LocalEffect::Settings),
+                "/tree" => DetailsOutcome::Effect(LocalEffect::Tree),
                 _ => DetailsOutcome::Effect(LocalEffect::Exit(0)),
             };
         }
@@ -926,6 +929,10 @@ mod tests {
         assert_eq!(
             run_local(&mut model, "/tui-mode regular"),
             DetailsOutcome::Effect(LocalEffect::TuiMode(Some("regular".to_owned())))
+        );
+        assert_eq!(
+            run_local(&mut model, "/tree"),
+            DetailsOutcome::Effect(LocalEffect::Tree)
         );
         assert!(matches!(
             run_local(&mut model, "/tui-mode split"),

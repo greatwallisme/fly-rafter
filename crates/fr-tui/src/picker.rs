@@ -22,6 +22,8 @@ use crate::complete::fuzzy_score;
 pub enum PickerKind {
     /// Adopt a stored session (the `/resume` picker).
     Resume,
+    /// Read-only session lineage navigation (`/tree`).
+    Tree,
     /// Choose a provider/model route (the `/model` picker).
     Model,
     /// Choose a reasoning effort for the pending route (the `/model`
@@ -64,7 +66,10 @@ impl PickerKind {
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::Resume => "tab scope · ^S/^N/^P · ^V preview · enter confirm · esc cancel",
+            Self::Resume => {
+                "tab scope · ^S/^N/^P · ^R/^D · ^V preview · enter confirm · esc cancel"
+            }
+            Self::Tree => "type filter · ↑/↓ · ^V preview · enter open · esc cancel",
             Self::Model | Self::Preset => {
                 "type to filter · ↑/↓ select · enter confirm · esc cancel"
             }
@@ -407,6 +412,16 @@ impl Picker {
     pub fn clear_filter(&mut self) {
         self.filter.clear();
         self.filter_caret = 0;
+        self.refilter();
+    }
+
+    /// Renames one row's label after a successful session-title rename.
+    pub fn rename_value(&mut self, value: &str, label: &str) {
+        for row in &mut self.all {
+            if row.value == value {
+                label.clone_into(&mut row.label);
+            }
+        }
         self.refilter();
     }
 
@@ -775,5 +790,23 @@ mod tests {
         picker.clear_filter();
         picker.insert_filter("re:[");
         assert!(picker.rows.is_empty(), "an invalid regex matches nothing");
+    }
+    #[test]
+    fn rename_value_updates_the_row_and_preserves_the_filter() {
+        let mut picker = Picker::new(
+            PickerKind::Resume,
+            "Resume Session",
+            vec![
+                PickerRow::new("s1", "Old", "2m").with_cwd("/work"),
+                PickerRow::new("s2", "Other", "3m").with_cwd("/work"),
+            ],
+        );
+        picker.set_resume_cwd("/work");
+        picker.insert_filter("Old");
+        assert_eq!(picker.rows.len(), 1);
+        picker.rename_value("s1", "Renamed");
+        assert_eq!(picker.rows.len(), 0, "filter no longer matches");
+        picker.clear_filter();
+        assert!(picker.rows.iter().any(|row| row.label == "Renamed"));
     }
 }

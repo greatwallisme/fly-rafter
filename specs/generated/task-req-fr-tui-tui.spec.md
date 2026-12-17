@@ -91,7 +91,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 审批卡交互细节（2026-12-17 fr-tui parity G-24 借鉴，不改变 fr/dsh fail-closed 语义）：审批卡保留三选项、y/a/n 直选、Esc reject、Ctrl+C cancelled 与队列深度；提示拆为操作行、`esc deny · ctrl+c cancel request · waiting for decision` 行与 `a = this TUI session only (not persisted, not shared with other clients)` 行；长命令区溢出时绘制滚动条并显示 `… +N more lines · offset/total` 位置；鼠标 Moved 命中审批选项行记录 hover（`›` 标记 + 下划线），点击仍合成 Enter。wire 仍只回 `allowed-once`/`rejected`/`cancelled`/`delegate`，a 仅本 TUI 会话内存前缀允许，不持久化/不跨客户端；pi 的项目信任不混入审批窗口。
 
-- 会话选择器范围/排序/精确搜索（2026-12-17 fr-tui parity G-08 部分）：resume 选择器改为内容自适应高度；host 收集所有 cwd 候选并带 cwd 标记，默认 `Current Folder` 范围（保持 2026-12-11 默认不跨项目），Tab 切换 `All`；Ctrl+S 切换 `Sort: Threaded/Name`，Ctrl+N 隐藏 untitled，Ctrl+P 在 detail 追加 cwd 路径，Ctrl+V 预览保留；过滤语法支持 `re:<pattern>`（大小写不敏感正则）、`"phrase"`（精确子串），其余保持 fuzzy/id 子串；标题渲染 `Resume Session (<scope>) · Sort: ...`。只读 `/tree` 会话树仍未实现（留待后续评估 `SESSION_FORK_SEED` 映射）。
+- 会话选择器范围/排序/精确搜索（2026-12-17 fr-tui parity G-08 部分）：resume 选择器改为内容自适应高度；host 收集所有 cwd 候选并带 cwd 标记，默认 `Current Folder` 范围（保持 2026-12-11 默认不跨项目），Tab 切换 `All`；Ctrl+S 切换 `Sort: Threaded/Name`，Ctrl+N 隐藏 untitled，Ctrl+P 在 detail 追加 cwd 路径，Ctrl+V 预览保留；过滤语法支持 `re:<pattern>`（大小写不敏感正则）、`"phrase"`（精确子串），其余保持 fuzzy/id 子串；标题渲染 `Resume Session (<scope>) · Sort: ...`。
+- 会话树与 resume 重命名（2026-12-17 fr-tui parity G-08 续）：`/tree` 本地命令打开只读 Session tree picker：按当前 cwd/当前会话收集 persisted headers，按 `parentSession` 建父子树并递归输出 `├─`/`└─` 缩进、标题、relative age、id8、`[fork]`/`[subagent]`、当前 `*` 标记；current/live 行 disabled 不可确认但保留显示；Enter 复用 switch_session，Ctrl+V 复用预览；Resume picker `Ctrl+R` 打开内联重命名 prompt（编辑 title，Enter 返回 `RenameSession`，经 `session-title RENAME` 目标 id 重命名并更新 picker 行；Esc 取消保留 picker）；`Ctrl+D` 显示 session-persistence 不支持删除存储会话的 notice（host 无 delete 面，记录限制）。
 - 覆盖层/列表层（2026-12-17 fr-tui parity G-09）：新增 `adaptive_overlay_rect` 内容自适应居中卡片；picker 高度随可见行数自适应（最多 10 行/24 高，不再固定 24 行），picker 与 question 绘制滚动条，鼠标 Moved 命中记录 `picker_hover`/`question_hover` 并以 `›` + 下划线显示 hover；审批卡 hover/滚动条见 G-24；焦点优先级继续由 `input_focus` 统一。
 
 - 屏幕选区与复制（2026-12-17 fr-tui parity G-01 部分）：新增 `Selection { anchor, focus, dragging }` 与 `selection_armed`；无模态/覆盖层时在时间线或输入区按下并拖拽创建屏幕选区（拖到时间线上下边缘自动滚动），draw 在基础层对选区委派 `REVERSED` 高亮并保存最后一帧 cell symbols 供 `selected_text` 精确提取（逐行 trim_end）；鼠标释放 copy-on-select 返回 `CopySelection` 经既有 `copy_text` 写剪贴板（含 OSC 52）；Ctrl+X 优先 `CopySelection`，无选区回退最后 assistant `CopyText`；点击区域外/滚动（非拖拽中）清空选区；键盘 Shift+方向输入内选区尚未实现（留待后续）。
@@ -2092,11 +2093,11 @@ Scenario: 键位注册表诊断与 hotkeys 表格
   当 解析配置并生成 /hotkeys 行
   那么 诊断报告未知/非法/冲突并保留首个动作；表格按分类列出默认/自定义/未绑定 chord 与描述
 
-Scenario: /hotkeys /settings /theme 为本地命令
+Scenario: /hotkeys /settings /theme /tui-mode /tree 为本地命令
   Test: hotkeys_settings_theme_and_tui_mode_are_local_effects
-  假设 输入 /hotkeys、/settings、/theme dark、/theme 与 /theme neon
+  假设 输入 /hotkeys、/settings、/theme dark、/theme、/theme neon、/tui-mode regular、/tui-mode split、/tree
   当 走本地命令分派
-  那么 前四者返回对应 LocalEffect，非法主题参数按用法错误拒绝
+  那么 有效命令返回对应 LocalEffect，非法主题/模式参数按用法错误拒绝
 
 Scenario: Ctrl+Z 挂起、Ctrl+- 撤销与 Ctrl+Shift+Z 重做
   Test: ctrl_z_suspends_and_ctrl_minus_undoes_with_redo
@@ -2176,6 +2177,30 @@ Scenario: 运行中切换 TUI 模式并持久化
   假设 当前 fullscreen 模式且 settings 服务接受写入
   当 切到 regular 再切回 fullscreen
   那么 写出 Leave/EnterAlternateScreen 序列、更新 model.tui_mode 并以 tui-entry ns set tui-mode 持久化
+
+Scenario: Resume picker Ctrl+R 内联重命名
+  Test: resume_picker_ctrl_r_edits_and_submits_rename
+  假设 Resume picker 选中一行标题 Old title
+  当 Ctrl+R 后追加 ! 并按 Enter；随后按 Ctrl+D；再 Ctrl+R 后 Esc；最后提交空白标题
+  那么 Enter 返回 RenameSession{target,Old title!}、Esc 保留 picker、Ctrl+D 产生不支持删除 notice、空白标题被拒绝
+
+Scenario: /tree 构造会话父子谱系并禁用当前会话
+  Test: tree_picker_builds_parent_child_lineage_with_current_disabled
+  假设 persisted list 含当前会话、其 fork 子会话与其它 cwd 会话
+  当 调用 tree_picker
+  那么 仅当前 cwd 行进入树，当前行带 * 且 disabled，子行缩进 └─ 并标 [fork] 可确认
+
+Scenario: Resume picker 行重命名保留过滤
+  Test: rename_value_updates_the_row_and_preserves_the_filter
+  假设 Resume picker 过滤匹配 s1
+  当 rename_value 更新 s1 标签
+  那么 当前过滤不再匹配，清空过滤后显示新标签
+
+Scenario: 重命名非当前会话不触碰当前标题
+  Test: rename_session_for_targets_other_session_without_touching_current_title
+  假设 当前 model.title 为 Current 且 session-title 接受目标 id 重命名
+  当 rename_session_for 重命名 child-1
+  那么 请求 id=child-1、返回新标题且 model.title 保持 Current
 
 ## Questions
 

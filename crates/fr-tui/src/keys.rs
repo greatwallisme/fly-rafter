@@ -106,6 +106,13 @@ pub enum KeyAction {
     PasteClipboardImage,
     /// Suspend the TUI process (Ctrl+Z, the pi `app.suspend` default).
     Suspend,
+    /// Rename one stored session from the resume picker (`Ctrl+R` submit).
+    RenameSession {
+        /// The session id to rename.
+        target: String,
+        /// The new title.
+        title: String,
+    },
     /// One interactive `/settings` value changed (the loop updates the
     /// palette and persists the value).
     SettingChanged {
@@ -245,6 +252,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     }
     if model.secret_prompt.is_some() {
         return handle_secret_prompt_key(model, key);
+    }
+    if model.rename_prompt.is_some() {
+        return handle_rename_prompt_key(model, key);
     }
     if model.picker.is_some() {
         return handle_picker_key(model, key);
@@ -1849,11 +1859,40 @@ fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     match key.code {
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             match picker.confirm() {
-                Some(choice) if choice.kind == PickerKind::Resume => {
+                Some(choice) if matches!(choice.kind, PickerKind::Resume | PickerKind::Tree) => {
                     KeyAction::PickerPreview(choice)
                 }
                 _ => KeyAction::None,
             }
+        }
+        KeyCode::Char('r')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && picker.kind == PickerKind::Resume =>
+        {
+            if let Some(row) = picker.selected_row() {
+                let text = if row.label == "(untitled)" {
+                    String::new()
+                } else {
+                    row.label.clone()
+                };
+                let caret = text.len();
+                model.rename_prompt = Some(crate::model::RenamePrompt {
+                    target: row.value.clone(),
+                    text,
+                    caret,
+                });
+            }
+            KeyAction::None
+        }
+        KeyCode::Char('d')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && picker.kind == PickerKind::Resume =>
+        {
+            model.notice(
+                "Deleting stored sessions is not supported by session-persistence.",
+                crate::model::Level::Info,
+            );
+            KeyAction::None
         }
         KeyCode::Tab if picker.kind == PickerKind::Resume => {
             picker.toggle_resume_scope();
@@ -1959,6 +1998,71 @@ fn apply_setting_action(model: &mut Model, key: &str, value: &serde_json::Value)
             key: key.to_owned(),
             value: applied,
         })
+}
+
+/// Routes one key inside the resume picker's inline rename prompt.
+fn handle_rename_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let mut submit: Option<(String, String)> = None;
+    let mut close = false;
+    if let Some(prompt) = model.rename_prompt.as_mut() {
+        let mut caret = prompt.caret.min(prompt.text.len());
+        while caret > 0 && !prompt.text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        match key.code {
+            KeyCode::Esc => close = true,
+            KeyCode::Char('c') if ctrl => close = true,
+            KeyCode::Enter => {
+                submit = Some((prompt.target.clone(), prompt.text.trim().to_owned()));
+                close = true;
+            }
+            KeyCode::Left => prompt.caret = previous_boundary(&prompt.text, caret),
+            KeyCode::Right => prompt.caret = next_boundary(&prompt.text, caret),
+            KeyCode::Home => prompt.caret = 0,
+            KeyCode::End => prompt.caret = prompt.text.len(),
+            KeyCode::Backspace => {
+                let previous = previous_boundary(&prompt.text, caret);
+                if previous < caret {
+                    prompt.text.replace_range(previous..caret, "");
+                    prompt.caret = previous;
+                }
+            }
+            KeyCode::Delete => {
+                let next = next_boundary(&prompt.text, caret);
+                if next > caret {
+                    prompt.text.replace_range(caret..next, "");
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                prompt.text.clear();
+                prompt.caret = 0;
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && !key.modifiers.contains(KeyModifiers::META) =>
+            {
+                prompt.text.insert(caret, ch);
+                prompt.caret = caret + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if close {
+        model.rename_prompt = None;
+    }
+    if let Some((target, title)) = submit {
+        if title.is_empty() {
+            model.notice(
+                "A session title cannot be empty.",
+                crate::model::Level::Error,
+            );
+            return KeyAction::None;
+        }
+        return KeyAction::RenameSession { target, title };
+    }
+    KeyAction::None
 }
 
 /// Routes one key inside the interactive `/settings` overlay.
@@ -4029,6 +4133,69 @@ mod tests {
         );
         let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
         assert_eq!(handle_key(&mut model, alt_up, 0), KeyAction::RestoreQueue);
+    }
+
+    #[test]
+    fn resume_picker_ctrl_r_edits_and_submits_rename() {
+        let mut model = Model::new("s", "/work");
+        let mut picker = Picker::new(
+            PickerKind::Resume,
+            "Resume Session",
+            vec![PickerRow::new("s1", "Old title", "2m").with_cwd("/work")],
+        );
+        picker.set_resume_cwd("/work");
+        model.open_picker(picker);
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_r, 0), KeyAction::None);
+        let prompt = model.rename_prompt.as_ref().expect("rename prompt");
+        assert_eq!(prompt.target, "s1");
+        assert_eq!(prompt.text, "Old title");
+        assert_eq!(prompt.caret, "Old title".len());
+        handle_key(&mut model, key(KeyCode::Char('!')), 0);
+        assert_eq!(
+            model.rename_prompt.as_ref().expect("prompt").text,
+            "Old title!"
+        );
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::RenameSession {
+                target: "s1".to_owned(),
+                title: "Old title!".to_owned()
+            }
+        );
+        assert!(model.rename_prompt.is_none());
+        let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut model, ctrl_d, 0), KeyAction::None);
+        assert!(model.blocks.iter().any(|block| matches!(
+            block,
+            crate::model::Block::Notice(notice)
+                if notice.text.contains("Deleting stored sessions is not supported")
+        )));
+        // Esc cancels the prompt and leaves the picker open.
+        assert_eq!(handle_key(&mut model, ctrl_r, 0), KeyAction::None);
+        assert!(model.rename_prompt.is_some());
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(model.rename_prompt.is_none());
+        assert!(model.picker.is_some());
+        // An all-whitespace title is refused in place (prompt closed, notice).
+        model.rename_prompt = Some(crate::model::RenamePrompt {
+            target: "s1".to_owned(),
+            text: "   ".to_owned(),
+            caret: 3,
+        });
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Enter), 0),
+            KeyAction::None
+        );
+        assert!(model.rename_prompt.is_none());
+        assert!(model.blocks.iter().any(|block| matches!(
+            block,
+            crate::model::Block::Notice(notice)
+                if notice.text.contains("cannot be empty")
+        )));
     }
 
     #[test]

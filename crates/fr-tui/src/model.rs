@@ -819,6 +819,17 @@ pub struct SettingEntry {
     pub description: &'static str,
 }
 
+/// The inline rename prompt opened from the resume picker (`Ctrl+R`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenamePrompt {
+    /// The session id being renamed.
+    pub target: String,
+    /// The editable title.
+    pub text: String,
+    /// Caret byte offset inside `text`.
+    pub caret: usize,
+}
+
 /// The open interactive `/settings` overlay state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingsOverlay {
@@ -990,6 +1001,8 @@ pub struct Model {
     pub theme: crate::theme::Theme,
     /// The open interactive settings overlay, when any.
     pub settings: Option<SettingsOverlay>,
+    /// The inline resume-picker rename prompt, when any.
+    pub rename_prompt: Option<RenamePrompt>,
     /// Per-block reasoning overrides keyed by block index (`Some(true)` shows
     /// even when the global gate is off; `Some(false)` hides when it is on).
     pub(crate) reasoning_overrides: HashMap<usize, bool>,
@@ -1265,6 +1278,7 @@ impl Model {
             show_reasoning: true,
             theme: crate::theme::Theme::Auto,
             settings: None,
+            rename_prompt: None,
             reasoning_overrides: HashMap::new(),
             scroll: 0,
             follow: true,
@@ -1515,6 +1529,7 @@ impl Model {
         self.selection = None;
         self.selection_armed = None;
         self.settings = None;
+        self.rename_prompt = None;
         self.subagent_prompt_draft = None;
         self.frame_rows.clear();
         self.todos.clear();
@@ -2768,6 +2783,7 @@ impl Model {
             && self.subagent_prompt.is_none()
             && !self.help
             && self.search.is_none()
+            && self.rename_prompt.is_none()
             && self.completion.is_none()
     }
 

@@ -2307,8 +2307,20 @@ fn resumed_notice(model: &Model) -> String {
 /// Renames one session through the title service and updates the header
 /// subtitle.
 fn rename_session(link: &HostLink, model: &mut Model, title: &str) -> Result<String, String> {
+    let target = model.session_id.clone();
+    rename_session_for(link, model, &target, title)
+}
+
+/// Renames one stored session by id; updates `model.title` only when the
+/// target is the current session (the resume-picker rename path).
+fn rename_session_for(
+    link: &HostLink,
+    model: &mut Model,
+    target: &str,
+    title: &str,
+) -> Result<String, String> {
     use fr_wire::services::session_title;
-    let payload = json!({ "id": model.session_id, "title": title });
+    let payload = json!({ "id": target, "title": title });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     let reply = link.require(
         session_title::SERVICE_NAME,
@@ -2321,7 +2333,9 @@ fn rename_session(link: &HostLink, model: &mut Model, title: &str) -> Result<Str
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| "the rename reply carried no title snapshot".to_owned())?;
-    model.title = Some(accepted.clone());
+    if target == model.session_id {
+        model.title = Some(accepted.clone());
+    }
     Ok(accepted)
 }
 
@@ -3875,6 +3889,184 @@ fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Re
         scroll: previous_scroll,
     });
     Ok(())
+}
+
+/// Recursively walks the session-parent map into depth/last flags.
+fn walk_tree(
+    id: &str,
+    depth: usize,
+    last: bool,
+    children: &std::collections::HashMap<String, Vec<String>>,
+    visited: &mut std::collections::HashSet<String>,
+    ordered: &mut Vec<(String, usize, bool)>,
+) {
+    if !visited.insert(id.to_owned()) {
+        return;
+    }
+    ordered.push((id.to_owned(), depth, last));
+    let Some(kids) = children.get(id) else {
+        return;
+    };
+    let total = kids.len();
+    for (index, kid) in kids.iter().enumerate() {
+        walk_tree(
+            kid,
+            depth + 1,
+            index + 1 == total,
+            children,
+            visited,
+            ordered,
+        );
+    }
+}
+
+/// The `/tree` picker: this folder's stored sessions arranged by their
+/// `parentSession` lineage, with the current/live rows visible but disabled.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the tree builder fetches headers/live state, sorts the lineage and builds indented picker rows"
+)]
+fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
+    use fr_wire::services::{agent, session_persistence};
+    let reply = link.require(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("session listing reply decode failed: {error}"))?;
+    let listed = value
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut headers: std::collections::HashMap<String, (Value, i64, String)> =
+        std::collections::HashMap::new();
+    for row in listed {
+        let Some(header) = row.get("header").filter(|header| !header.is_null()) else {
+            continue;
+        };
+        let Some(id) = header.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let cwd = header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if cwd != model.cwd && id != model.session_id {
+            continue;
+        }
+        let created_at = header
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        headers.insert(id.to_owned(), (header.clone(), created_at, cwd));
+        if headers.len() >= 100 {
+            break;
+        }
+    }
+    let ids: Vec<&str> = headers.keys().map(String::as_str).collect();
+    let live: Value = link
+        .require(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            &json!({ "sessionIds": ids }).to_string().into_bytes(),
+        )
+        .ok()
+        .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+        .and_then(|value| value.get("live").cloned())
+        .unwrap_or_else(|| json!({}));
+    let mut children: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut roots: Vec<String> = Vec::new();
+    for (id, (header, created_at, _)) in &headers {
+        let parent = header
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .filter(|parent| headers.contains_key(*parent) && *parent != id);
+        if let Some(parent) = parent {
+            children
+                .entry(parent.to_owned())
+                .or_default()
+                .push(id.clone());
+        } else {
+            roots.push(id.clone());
+        }
+        let _ = created_at;
+    }
+    let sort_ids =
+        |ids: &mut Vec<String>,
+         headers: &std::collections::HashMap<String, (Value, i64, String)>| {
+            ids.sort_by(|left, right| {
+                let lc = headers.get(left).map_or(0, |(_, created, _)| *created);
+                let rc = headers.get(right).map_or(0, |(_, created, _)| *created);
+                lc.cmp(&rc).then_with(|| left.cmp(right))
+            });
+        };
+    sort_ids(&mut roots, &headers);
+    for kids in children.values_mut() {
+        sort_ids(kids, &headers);
+    }
+    let mut ordered: Vec<(String, usize, bool)> = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    for (index, root) in roots.iter().enumerate() {
+        walk_tree(
+            root,
+            0,
+            index + 1 == roots.len(),
+            &children,
+            &mut visited,
+            &mut ordered,
+        );
+    }
+    let now = current_epoch_ms();
+    let mut rows = Vec::new();
+    for (id, depth, last) in ordered {
+        let Some((header, created_at, _)) = headers.get(&id) else {
+            continue;
+        };
+        let prefix = if depth == 0 {
+            String::new()
+        } else {
+            format!(
+                "{}{} ",
+                "  ".repeat(depth.saturating_sub(1)),
+                if last { "└─" } else { "├─" }
+            )
+        };
+        let title = if id == model.session_id {
+            model
+                .title
+                .clone()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| "(untitled)".to_owned())
+        } else {
+            listed_title(link, header, false)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| "(untitled)".to_owned())
+        };
+        let current_marker = if id == model.session_id { " *" } else { "" };
+        let id8: String = id.chars().take(8).collect();
+        let mut detail = format!("{} · {id8}", relative_age(now, *created_at));
+        if header
+            .get("parentSession")
+            .is_some_and(|value| !value.is_null())
+        {
+            detail.push_str(" · [fork]");
+        }
+        if header.get("origin").and_then(Value::as_str) == Some("subagent") {
+            detail.push_str(" · [subagent]");
+        }
+        let is_live = live.get(&id).and_then(Value::as_bool).unwrap_or(false);
+        let disabled = is_live || id == model.session_id;
+        let mut row = PickerRow::new(id, format!("{prefix}{title}{current_marker}"), detail);
+        if disabled {
+            row = row.disabled();
+        }
+        rows.push(row);
+    }
+    Ok(Picker::new(PickerKind::Tree, "Session tree", rows))
 }
 
 /// Opens the read-only preview for one `/resume` candidate (Ctrl+V).
@@ -6017,6 +6209,30 @@ async fn ui_loop(
                                 core.model.notice(notice.0, notice.1);
                                 dirty = true;
                             }
+                            KeyAction::RenameSession { target, title } => {
+                                match rename_session_for(
+                                    &link,
+                                    &mut core.model,
+                                    &target,
+                                    &title,
+                                ) {
+                                    Ok(accepted) => {
+                                        if let Some(picker) =
+                                            core.model.picker.as_mut()
+                                        {
+                                            picker.rename_value(&target, &accepted);
+                                        }
+                                        core.model.notice(
+                                            format!("Renamed session to \"{accepted}\"."),
+                                            Level::Info,
+                                        );
+                                    }
+                                    Err(message) => {
+                                        core.model.notice(message, Level::Error);
+                                    }
+                                }
+                                dirty = true;
+                            }
                             KeyAction::SettingChanged { key, value } => {
                                 if key == "theme" {
                                     palette = core.model.theme.palette();
@@ -6590,6 +6806,24 @@ async fn ui_loop(
                                         }
                                         dirty = true;
                                     }
+                                    Some(LocalEffect::Tree) => {
+                                        match tree_picker(&link, &core.model) {
+                                            Ok(picker) => {
+                                                if picker.rows.is_empty() {
+                                                    core.model.notice(
+                                                        "No stored sessions in this folder.",
+                                                        Level::Info,
+                                                    );
+                                                } else {
+                                                    core.model.open_picker(picker);
+                                                }
+                                            }
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
                                     Some(LocalEffect::TuiMode(choice)) => {
                                         match choice {
                                             None => core.model.notice(
@@ -6719,7 +6953,7 @@ async fn ui_loop(
                             }
                             KeyAction::PickerConfirm(choice) => {
                                 match choice.kind {
-                                    PickerKind::Resume => {
+                                    PickerKind::Resume | PickerKind::Tree => {
                                         if core.model.running {
                                             core.model.notice(
                                                 "Cannot switch sessions while a turn is running; cancel it first.",
@@ -8166,16 +8400,17 @@ mod tests {
         local_command_row, message_preview_lines, model_picker, open_files_picker,
         open_session_preview, open_subagent_preview, parse_args, path_completion_items,
         permission_catalog, persist_tui_setting, poll_terminal, preset_roster, queue_notice,
-        queue_picker, read_default_model, read_file_preview, rename_session, rename_terminal,
-        resolve_alternate_screen, resolve_autocomplete_max_visible, resolve_default_agent_preset,
-        resolve_editor_padding_x, resolve_exit_output, resolve_exit_transcript, resolve_output_pad,
-        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_terminal_scrollback,
-        resolve_theme, restore_queue, restore_queue_item, resume_picker, run_changes, run_config,
-        run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
-        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
-        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
-        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
-        status_notice, store_credential, submit_prompt, switch_session, teardown, terminal_picker,
+        queue_picker, read_default_model, read_file_preview, rename_session, rename_session_for,
+        rename_terminal, resolve_alternate_screen, resolve_autocomplete_max_visible,
+        resolve_default_agent_preset, resolve_editor_padding_x, resolve_exit_output,
+        resolve_exit_transcript, resolve_output_pad, resolve_show_hardware_cursor,
+        resolve_show_reasoning, resolve_terminal_scrollback, resolve_theme, restore_queue,
+        restore_queue_item, resume_picker, run_changes, run_config, run_files_command,
+        run_jobs_command, run_key, schedule_notice, schedule_picker, select_agent_preset,
+        select_model, send_subagent_message, send_terminal_deposit, serve_interaction,
+        session_references, set_session_archive, set_session_pin, setup, show_changes_diff,
+        show_changes_summary, show_config_namespace, show_mcp, show_plugins, status_notice,
+        store_credential, submit_prompt, switch_session, teardown, terminal_picker, tree_picker,
         user_content_blocks,
     };
     use crate::bus::Pop;
@@ -11482,6 +11717,73 @@ mod tests {
             picker.confirm().map(|choice| choice.value),
             Some("s-old".to_owned())
         );
+    }
+
+    #[test]
+    fn rename_session_for_targets_other_session_without_touching_current_title() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_RENAME,
+            json!({"snapshot": {"title": "New child"}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.title = Some("Current".to_owned());
+        let accepted =
+            rename_session_for(&host, &mut model, "child-1", "New child").expect("renamed");
+        assert_eq!(accepted, "New child");
+        assert_eq!(model.title.as_deref(), Some("Current"));
+        let calls = link.calls();
+        let (_, method, payload) = calls.last().expect("rename call");
+        assert_eq!(*method, fr_wire::services::session_title::METHOD_RENAME);
+        assert_eq!(payload["id"], json!("child-1"));
+        assert_eq!(payload["title"], json!("New child"));
+    }
+
+    #[test]
+    fn tree_picker_builds_parent_child_lineage_with_current_disabled() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let header = |id: &str, created: i64, extra: Value| {
+            let mut value = json!({
+                "version": 4, "id": id, "createdAt": created,
+                "cwd": "/work", "isSeeded": false,
+            });
+            value
+                .as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            value
+        };
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+            json!({"sessions": [
+                {"header": header("s-current", 1000, json!({}))},
+                {"header": header("s-child", 2000, json!({"parentSession": "s-current"}))},
+                {"header": header("s-other", 3000, json!({"cwd": "/other"}))},
+            ]}),
+        );
+        link.script(
+            super::PROJECTION_CACHE_SERVICE,
+            super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+            json!({"snapshot": {"values": {"title": "Child title"}}}),
+        );
+        let mut model = Model::new("s-current", "/work");
+        model.title = Some("Current".to_owned());
+        let picker = tree_picker(&host, &model).expect("tree picker");
+        assert_eq!(picker.kind, crate::picker::PickerKind::Tree);
+        assert_eq!(picker.rows.len(), 2, "other cwd rows stay out of the tree");
+        assert!(picker.rows[0].label.contains("Current *"));
+        assert!(
+            picker.rows[0].disabled,
+            "the current session is not resumable"
+        );
+        assert!(picker.rows[1].label.starts_with("└─ Child title"));
+        assert!(picker.rows[1].detail.contains("[fork]"));
+        assert!(!picker.rows[1].disabled);
+        picker.confirm().expect("child is adoptable");
     }
 
     #[test]

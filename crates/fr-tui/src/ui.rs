@@ -1257,6 +1257,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     if model.settings.is_some() {
         draw_settings(frame, area, model, palette, mode);
     }
+    if model.rename_prompt.is_some() {
+        draw_rename_prompt(frame, area, model, palette, mode);
+    }
     capture_frame_rows(frame, model);
 }
 
@@ -1438,6 +1441,69 @@ fn draw_settings(frame: &mut Frame, area: Rect, model: &Model, palette: &Palette
     }
 }
 
+/// Draws the resume picker's inline rename prompt as a small card.
+fn draw_rename_prompt(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let Some(prompt) = model.rename_prompt.as_ref() else {
+        return;
+    };
+    let rect = adaptive_overlay_rect(area, 30, 70, 5, 10, 20);
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(
+            " Rename session ",
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let width = usize::from(inner.width);
+    let prefix = "> ";
+    let room = width.saturating_sub(display_width(prefix));
+    let (shown, caret_col) = filter_window(&prompt.text, prompt.caret, room);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(prefix, fg(palette.accent, mode)),
+            Span::styled(shown, fg(palette.footer, mode)),
+        ])),
+        Rect {
+            y: inner.y,
+            height: 1,
+            ..inner
+        },
+    );
+    let cursor_x = inner.x
+        + u16::try_from(display_width(prefix) + caret_col)
+            .unwrap_or(u16::MAX)
+            .min(inner.width.saturating_sub(1));
+    place_focused_cursor(frame, model.show_hardware_cursor, cursor_x, inner.y);
+    if inner.height >= 2 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width("enter save · esc cancel · ctrl+u clear", width),
+                fg(palette.dim, mode),
+            ))),
+            Rect {
+                y: inner.y + 1,
+                height: 1,
+                ..inner
+            },
+        );
+    }
+}
+
 /// Which text input owns the keyboard focus this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputFocus {
@@ -1455,6 +1521,8 @@ enum InputFocus {
     Search,
     /// The interactive settings overlay's filter.
     Settings,
+    /// The resume picker's inline rename prompt.
+    Rename,
     /// No editable input is focused (read-only modal or overlay).
     None,
 }
@@ -1466,6 +1534,9 @@ const fn input_focus(model: &Model) -> InputFocus {
     }
     if model.settings.is_some() {
         return InputFocus::Settings;
+    }
+    if model.rename_prompt.is_some() {
+        return InputFocus::Rename;
     }
     if model.search.is_some() {
         return InputFocus::Search;
