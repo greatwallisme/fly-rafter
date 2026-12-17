@@ -2559,6 +2559,17 @@ impl Model {
         self.subagent_progress.get(id)
     }
 
+    /// The live progress record for one subagent tool card, joined through
+    /// the activation result text (`started subagent <id>`) or JSON value.
+    #[must_use]
+    pub fn subagent_progress_for_card(&self, card: &ToolCard) -> Option<&SubagentProgress> {
+        if !matches!(card.name.as_str(), "subagent" | "subagent_fork") {
+            return None;
+        }
+        let id = subagent_id_in_result(card.result.as_deref()?)?;
+        self.subagent_progress.get(&id)
+    }
+
     /// Folds one event emitted by a known child session into that child's
     /// progress record. Foreign sessions are ignored so another window's
     /// stream can never leak into this parent's panel.
@@ -3218,6 +3229,31 @@ fn truncate_activity(text: &str, max_chars: usize) -> String {
         .collect();
     out.push('…');
     out
+}
+
+/// Extracts the child session identity from a subagent activation result
+/// (`started subagent <id>` or the structured `{kind, subagentId}` value).
+fn subagent_id_in_result(result: &str) -> Option<String> {
+    for line in result.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("started subagent ")
+            && let Some(id) = rest.split_whitespace().next().filter(|id| !id.is_empty())
+        {
+            return Some(id.to_owned());
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let id = value
+            .get("subagentId")
+            .or_else(|| value.pointer("/value/subagentId"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        if let Some(id) = id {
+            return Some(id.to_owned());
+        }
+    }
+    None
 }
 
 /// One concise activity label for a child tool call's arguments.
@@ -4031,5 +4067,58 @@ mod tests {
                 .activity
                 .contains("finished: completed")
         );
+    }
+
+    #[test]
+    fn subagent_progress_for_card_joins_text_and_json_activation_results() {
+        let mut model = Model::new("s", "/w");
+        model.subagents.push(super::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("worker".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1,
+        });
+        model.apply_subagent_start(&json!({
+            "id": "child-1",
+            "parent": "s",
+            "local": true,
+        }));
+        model.apply_child_event(
+            "child-1",
+            &event(
+                1,
+                SessionEventData::ToolCall(ToolCallData {
+                    turn: 1,
+                    step: 1,
+                    call_id: ToolCallId("c1".to_owned()),
+                    name: "bash".to_owned(),
+                    arguments: json!({"command": "ls"}).to_string(),
+                    extra: RawObject::new(),
+                }),
+            ),
+        );
+        let mut card = super::ToolCard {
+            call_id: "call-1".to_owned(),
+            name: "subagent".to_owned(),
+            arguments: "{}".to_owned(),
+            created_ms: 1,
+            started_ms: None,
+            finished_ms: None,
+            error: None,
+            result: Some("started subagent child-1".to_owned()),
+            expanded: false,
+        };
+        assert_eq!(
+            model
+                .subagent_progress_for_card(&card)
+                .map(|progress| progress.activity.as_str()),
+            Some("bash: ls")
+        );
+        card.result = Some(json!({"kind": "activation", "subagentId": "child-1"}).to_string());
+        assert!(model.subagent_progress_for_card(&card).is_some());
+        card.result = Some(json!({"value": {"subagentId": "child-1"}}).to_string());
+        assert!(model.subagent_progress_for_card(&card).is_some());
+        card.name = "bash".to_owned();
+        assert!(model.subagent_progress_for_card(&card).is_none());
     }
 }

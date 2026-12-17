@@ -3060,6 +3060,15 @@ fn tool_lines(
     }
     head.push(Span::styled(tail, fg(palette.dim, mode)));
     let mut lines = vec![Line::from(head)];
+    if let Some(progress) = model.subagent_progress_for_card(card) {
+        let suffix = subagent_progress_suffix(Some(progress));
+        if !suffix.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("  ↳{suffix}"),
+                fg(palette.dim, mode),
+            )));
+        }
+    }
     let body = if card.expanded {
         expanded_tool_body(card, palette, mode)
     } else {
@@ -8659,6 +8668,59 @@ mod input_and_overlay_render_tests {
         assert!(frame.contains("↑120 ↓30 R40 W7"), "{frame}");
         assert!(frame.contains("assistant: all green"), "{frame}");
         assert!(frame.contains("research"), "{frame}");
+    }
+
+    #[test]
+    fn subagent_tool_card_shows_live_child_progress() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::Tool(crate::model::ToolCard {
+                call_id: "call-1".to_owned(),
+                name: "subagent".to_owned(),
+                arguments: serde_json::json!({
+                    "description": "research",
+                    "prompt": "check the tests"
+                })
+                .to_string(),
+                created_ms: 1_000,
+                started_ms: Some(1_000),
+                finished_ms: Some(1_100),
+                error: Some(false),
+                result: Some("started subagent child-1".to_owned()),
+                expanded: false,
+            }));
+        model.subagents.push(crate::model::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("research".to_owned()),
+            mode: "continuable".to_owned(),
+            created_at: 1_000,
+        });
+        model.apply_subagent_start(&serde_json::json!({
+            "id": "child-1",
+            "parent": "s",
+            "local": true,
+        }));
+        model.apply_child_event(
+            "child-1",
+            &fr_wire::event::SessionEvent {
+                seq: fr_wire::ids::SessionSeq::new(1).expect("seq"),
+                time: 2_000,
+                data: fr_wire::event::SessionEventData::ToolCall(fr_wire::event::ToolCallData {
+                    turn: 1,
+                    step: 1,
+                    call_id: fr_wire::ids::ToolCallId("c1".to_owned()),
+                    name: "bash".to_owned(),
+                    arguments: serde_json::json!({"command": "cargo test"}).to_string(),
+                    extra: fr_wire::content::RawObject::new(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            },
+        );
+        let frame = frame_text(&draw_terminal(&mut model, 120, 30));
+        assert!(frame.contains("↳ · bash: cargo test"), "{frame}");
     }
 
     #[test]

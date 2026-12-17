@@ -111,6 +111,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 子代理实时进度（2026-12-17 fr-tui parity G-25 续）：UI core 把已知子会话（目录或运行 delegation）的 `session/event` 折入独立 progress 侧通道，不污染父 transcript；记录最新 activity（tool call 摘要、assistant 文本、turn/compaction 状态）、turn 数、累计 input/output/cacheRead/cacheWrite token；未知/外会话事件忽略，`subagent/end` 保留 finished/<stopReason> 供目录面板显示；子代理面板行与固定 delegation card 追加 activity 与 `↑/↓`、`R/W` 用量段。发送模式/并行编排仍以既有 `subagents SEND/INTERRUPT` 服务面为准。
 
+- 子代理工具卡实时进度（2026-12-17 fr-tui parity G-25 续）：subagent/subagent_fork 工具卡的 activation 结果（`started subagent <id>` 文本或 `{kind:"activation", subagentId}` / `{value:{subagentId}}` JSON）关联同子会话的 progress 侧通道；卡片在头部下追加 `↳ · <activity> · <usage>` 实时行，沿用面板/卡片显示口径，不修改父 transcript 块集或服务 wire。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2248,6 +2250,18 @@ Scenario: 子代理面板与卡片显示实时活动和用量
   假设 child-1 已运行且收到 tool/call 与带 usage 的 assistant/message
   当 打开子代理面板并绘制界面
   那么 面板行和固定 delegation card 显示 activity 与 `↑120 ↓30 R40 W7` 用量段
+
+Scenario: 子代理工具卡关联 activation 并显示实时进度
+  Test: subagent_progress_for_card_joins_text_and_json_activation_results
+  假设 subagent 工具卡结果分别携带文本与 JSON 形式的子会话 id
+  当 子会话 progress 已收到 tool/call 事件
+  那么 工具卡解析到子会话进度，非 subagent 工具或缺失结果返回 None
+
+Scenario: 父工具卡渲染子代理活动行
+  Test: subagent_tool_card_shows_live_child_progress
+  假设 父时间线含已 settle 的 subagent 工具卡且子会话收到 bash 工具事件
+  当 绘制父界面
+  那么 工具卡头部下显示 `↳ · bash: cargo test` 实时活动行
 
 ## Questions
 
