@@ -105,7 +105,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - /terminal attach VT 增强（2026-12-17 fr-tui parity G-23）：`AnsiScreen` 从纯字符改为带 `TerminalStyle`（fg/bg `Named/Indexed/Rgb`、bold/dim/italic/underline/reverse）的 cell；解析 SGR（0/1/2/3/4/7/22/23/24/27/30-37/39/40-47/49/90-97/100-107 与 38;5/38;2/48;5/48;2）、DECSTBM `CSI r` 滚动区域、IL/DL（L/M）、ICH/DCH（@/P）、SU/SD（S/T）；`TerminalView::styled_lines` 暴露带样式单元，`draw_terminal` 映射为 ratatui Style（Color::Indexed/Rgb + modifiers）；新增 `terminal-scrollback` 配置（500..=50000，默认 4000），attach 时应用 `set_scrollback_limit` 并同步截断文本缓冲。OSC 序列仍忽略（不做终端标题/超链接解析）。
 
 - 终端能力（2026-12-17 fr-tui parity G-21 部分）：`env/capabilities` 提供 OSC 8 `link`/`linkify`（退出 transcript 对裸 http(s) URL 包 OSC8）、OSC 133 常量与 `osc133_transition`、OSC 9;4 `progress_sequence`/`progress_percent_sequence`、`COLOR_QUERY`（OSC 10/11/4;0..15/2031）与 `parse_color_responses`/`theme_from_colors`；run_ui 在 auto 主题下 raw mode 启动时以 120ms 非阻塞 stdin 探测解析 dark/light；ui_loop 启动写 OSC133 A/B 与 progress clear，在 running 切换时写 C 或 D+A+B，在 running||compacting 切换时写 OSC9;4 indeterminate/clear。实时 ratatui 画面内逐块 OSC133 标记与 OSC8 可点击单元格仍未注入（受 cell buffer 限制；exit transcript 已带 OSC8/133），内联图片/LaTeX/Mermaid 仍按 PRD 19.1/待用户范围裁决未实现。
-- TUI 模式/退出输出（2026-12-17 fr-tui parity G-22 部分）：schema 增 `tui-mode`（fullscreen|regular，默认 fullscreen）与 `fullscreen-exit-output`（transcript|resume-hint，默认 transcript）；`resolve_alternate_screen` 优先 tui-mode，regular 不进 alternate screen 且禁用鼠标捕获；`resolve_exit_output` 优先显式 fullscreen-exit-output，其次 exit-transcript bool，缺省 transcript（pi 默认），ui_loop 退出按 Transcript 输出 plain_transcript（含 OSC8/133）、ResumeHint 输出 `fr tui --session-id <id>` 提示、None 空；`/tui-mode [fullscreen|regular]` 本地命令与 `/settings` 的 TUI mode 行运行中切换 alternate screen/mouse capture 并 settings MUTATE 持久化。regular 模式仍是 ratatui 固定视口，未实现 pi TuiMainScreen 的逐行 scrollback 文档追加（记为偏差）。
+- TUI 模式/退出输出（2026-12-17 fr-tui parity G-22 部分）：schema 增 `tui-mode`（fullscreen|regular，默认 fullscreen）与 `fullscreen-exit-output`（transcript|resume-hint，可选无默认）；`resolve_alternate_screen` 优先 tui-mode，regular 不进 alternate screen 且禁用鼠标捕获；`resolve_exit_output` 优先显式 fullscreen-exit-output，其次 exit-transcript bool，缺省 None（退出回到干净 shell，不打印对话记录），ui_loop 退出按 Transcript 输出 plain_transcript（含 OSC8/133）、ResumeHint 输出 `fr tui --session-id <id>` 提示、None 空；`/tui-mode [fullscreen|regular]` 本地命令与 `/settings` 的 TUI mode 行运行中切换 alternate screen/mouse capture 并 settings MUTATE 持久化。regular 模式仍是 ratatui 固定视口，未实现 pi TuiMainScreen 的逐行 scrollback 文档追加（记为偏差）。
 
 - 审批卡 keymap hints/等待时钟（2026-12-17 fr-tui parity G-24 续）：keymap 新增 `approval-confirm`（默认 enter/y）、`approval-allow-session`（默认 a）、`approval-deny`（默认 n）动作，`handle_approval_key` 优先匹配用户自定义 chord；审批卡 hint 由 `keymap::approval_hints` 派生（无自定义保持 `enter confirm · up/down select · y/a/n decide`，有自定义显示自定义 chord 与 allow/deny），第二行显示 `waiting for decision · waiting Ns`（`Model.approval_opened_ms` 记录打开时间，ticker 在 approval 打开时每秒重绘）；Esc=rejected、Ctrl+C=cancelled、a=session-only 语义保持不变。
 
@@ -2206,7 +2206,7 @@ Scenario: TUI 模式与退出输出配置解析
   Test: screen_and_exit_transcript_config_resolve_with_defaults
   假设 配置不同组合 tui-mode/alternate-screen/exit-transcript/fullscreen-exit-output
   当 resolve_alternate_screen/resolve_exit_output/resolve_exit_transcript 解析
-  那么 tui-mode 优先、缺省 transcript、显式 false 为 None、resume-hint 为 ResumeHint
+  那么 tui-mode 优先、缺省 None、显式 false 为 None、resume-hint 为 ResumeHint
 
 Scenario: 运行中切换 TUI 模式并持久化
   Test: tui_mode_switch_writes_alt_screen_sequences_and_persists

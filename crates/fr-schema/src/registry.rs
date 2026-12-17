@@ -1270,11 +1270,10 @@ fn tui_row() -> Schema {
             false,
             "Print the final transcript after the TUI restores the terminal.",
         ),
-        string_property(
+        optional_enum_property(
             "fullscreen-exit-output",
             &["transcript", "resume-hint"],
-            "transcript",
-            "Output printed after leaving the fullscreen TUI: transcript or resume-hint.",
+            "Output printed after leaving the fullscreen TUI: transcript or resume-hint (absent prints nothing).",
         ),
         integer_property(
             "editor-padding-x",
@@ -2992,6 +2991,16 @@ mod tests {
         };
         assert_eq!(default.as_deref(), Some("auto"));
         assert_eq!(candidates, &["auto", "dark", "light"]);
+        let Schema::String {
+            default,
+            candidates,
+            ..
+        } = &properties[5].schema
+        else {
+            panic!("the fullscreen-exit-output key is a string");
+        };
+        assert_eq!(default.as_deref(), None, "absent prints no exit output");
+        assert_eq!(candidates, &["transcript", "resume-hint"]);
         assert_eq!(
             validate(schema, &serde_json::json!({"theme": "light"})).len(),
             0

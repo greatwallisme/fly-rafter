@@ -308,10 +308,10 @@ pub enum AskKind {
 /// What the TUI prints after restoring the terminal on exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ExitOutput {
-    /// Nothing.
+    /// Nothing (the default: exiting returns to a clean shell).
+    #[default]
     None,
     /// The final conversation transcript.
-    #[default]
     Transcript,
     /// A `fr tui --session-id ...` resume hint.
     ResumeHint,
@@ -359,7 +359,7 @@ impl ShellState {
             show_reasoning: Mutex::new(true),
             theme: Mutex::new(Theme::default()),
             alternate_screen: Mutex::new(true),
-            exit_output: Mutex::new(ExitOutput::Transcript),
+            exit_output: Mutex::new(ExitOutput::None),
             editor_padding_x: Mutex::new(0),
             output_pad: Mutex::new(1),
             show_hardware_cursor: Mutex::new(false),
@@ -428,7 +428,7 @@ impl ShellState {
         let exit_output = self
             .exit_output
             .lock()
-            .map_or(ExitOutput::Transcript, |slot| *slot);
+            .map_or(ExitOutput::None, |slot| *slot);
         let editor_padding_x = self.editor_padding_x.lock().map_or(0, |slot| *slot);
         let output_pad = self.output_pad.lock().map_or(1, |slot| *slot);
         let show_hardware_cursor = self.show_hardware_cursor.lock().is_ok_and(|slot| *slot);
@@ -5463,8 +5463,8 @@ fn resolve_alternate_screen(config: Option<&Value>) -> bool {
 }
 
 /// Resolves the post-exit output mode: explicit `fullscreen-exit-output`
-/// wins, the legacy `exit-transcript` flag overrides it, and the pi default
-/// prints the transcript.
+/// wins, the legacy `exit-transcript` flag overrides it, and an absent
+/// configuration prints nothing (exiting returns to a clean shell).
 fn resolve_exit_output(config: Option<&Value>) -> ExitOutput {
     if let Some(value) = config
         .and_then(|entry| entry.get("fullscreen-exit-output"))
@@ -5486,7 +5486,7 @@ fn resolve_exit_output(config: Option<&Value>) -> ExitOutput {
             ExitOutput::None
         };
     }
-    ExitOutput::Transcript
+    ExitOutput::None
 }
 
 /// Whether the final transcript prints after the terminal is restored.
@@ -6294,6 +6294,12 @@ async fn ui_loop(
                                     Err(message) => {
                                         core.model.notice(message, Level::Error);
                                     }
+                                }
+                                // The editor scribbled over the shared terminal
+                                // buffer; reset the diff base so the next frame
+                                // repaints every cell instead of only changed ones.
+                                if let Err(message) = refresh_after_mode_switch(terminal) {
+                                    core.model.notice(message, Level::Error);
                                 }
                                 dirty = true;
                             }
@@ -7700,12 +7706,20 @@ async fn ui_loop(
             let draw_result = terminal
                 .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
                 .map(|_| ());
+            // The frame positions the hardware cursor at the focused caret for
+            // IME anchoring; keep it hidden when the visual is the fake block.
+            let hide_result = if core.model.show_hardware_cursor {
+                Ok(())
+            } else {
+                terminal.hide_cursor()
+            };
             let writer = terminal.backend_mut().writer_mut();
             let end_result = writer
                 .write_all(crate::sync_output::END)
                 .and_then(|()| writer.flush());
             end_result?;
-            draw_result
+            draw_result?;
+            hide_result
         })();
         drawn.map_err(|error| format!("draw failed: {error}"))?;
         // Keep the renderer's duty cycle bounded when a frame is expensive
@@ -11464,7 +11478,7 @@ mod tests {
         assert!(resolve_alternate_screen(Some(
             &json!({"tui-mode": "fullscreen"})
         )));
-        assert_eq!(resolve_exit_output(None), ExitOutput::Transcript);
+        assert_eq!(resolve_exit_output(None), ExitOutput::None);
         assert_eq!(
             resolve_exit_output(Some(&json!({"exit-transcript": false}))),
             ExitOutput::None
@@ -11472,6 +11486,10 @@ mod tests {
         assert_eq!(
             resolve_exit_output(Some(&json!({"fullscreen-exit-output": "resume-hint"}))),
             ExitOutput::ResumeHint
+        );
+        assert_eq!(
+            resolve_exit_output(Some(&json!({"fullscreen-exit-output": "transcript"}))),
+            ExitOutput::Transcript
         );
     }
 

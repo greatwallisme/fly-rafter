@@ -167,12 +167,16 @@ fn rule_with_hint(width: usize, hint: Option<&str>) -> String {
     }
 }
 
-/// Places the focused input caret: the hardware cursor when configured,
-/// otherwise a reverse-video block over the already-rendered cell.
+/// Places the focused input caret.
+///
+/// The hardware cursor position is always reported (pi's `CURSOR_MARKER`
+/// rule): even when the terminal cursor stays hidden and a reverse-video
+/// block is drawn instead, terminals that anchor IME preedit and candidate
+/// windows to the cursor need the real caret cell. `ui_loop` re-hides the
+/// cursor after the frame when `show-hardware-cursor` is false.
 fn place_focused_cursor(frame: &mut Frame, hardware: bool, x: u16, y: u16) {
-    if hardware {
-        frame.set_cursor_position(Position::new(x, y));
-    } else if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+    frame.set_cursor_position(Position::new(x, y));
+    if !hardware && let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
         cell.set_style(cell.style().add_modifier(Modifier::REVERSED));
     }
 }
@@ -7043,8 +7047,8 @@ mod input_and_overlay_render_tests {
                 .backend_mut()
                 .get_cursor_position()
                 .expect("position"),
-            Position::new(0, 0),
-            "hardware cursor stays unplaced by default"
+            Position::new(cursor.0, cursor.1),
+            "the hardware cursor tracks the caret for IME even when hidden"
         );
         model.show_hardware_cursor = true;
         let mut terminal = draw_terminal(&mut model, 40, 20);

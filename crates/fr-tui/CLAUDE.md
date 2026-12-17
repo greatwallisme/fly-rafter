@@ -28,7 +28,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 - `src/backfill.rs` — 采纳会话的 boot 期时间线回填（重放 durable timeline）。
 - `src/export.rs` — `/export` 的归档布局与附件收集（纯逻辑）：`session.v4.jsonl` / `subagents/<id>/` / `media/<attachmentId>.<ext>` / `files/<prefix>/<digest>/<name>` 四类条目的路径派生，以及按事件载体（`user/message`、`tool/result`、`agent/inbox/spliced`、`compaction/summary`、`assistant/message` 的 settled `block-end`）逐条收集 `image`/`file` 引用并去重。
 - `src/diagnostics.rs` — 终端归属：foreign stderr 写入重定向，避免与 alternate screen 交错。
-- `src/theme.rs` — 四语义色 + 粗/斜/下划线与工具族配色；`Theme`（dark/light/auto，配置键 `theme`，auto 按 `COLORFGBG` 探测）与 `Palette::light()`；TUI 配置另有 `alternate-screen`（默认 true）、`exit-transcript`（默认 false）。
+- `src/theme.rs` — 四语义色 + 粗/斜/下划线与工具族配色；`Theme`（dark/light/auto，配置键 `theme`，auto 按 `COLORFGBG` 探测）与 `Palette::light()`；TUI 配置另有 `alternate-screen`（默认 true）、`exit-transcript`（默认 false）与 `fullscreen-exit-output`（transcript|resume-hint，可选无默认；退出缺省不打印任何内容）。输入焦点每帧都把硬件光标定位到 caret（供 IME 锚定），`show-hardware-cursor=false` 时由 ui_loop 在帧末隐藏硬件光标并保持反显假光标。
 - `src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）；edit 卡 diff 增文件头、行号、tab 展开与词级高亮，tool 卡头部按工具提取参数摘要并在收起时提示 `ctrl+o expand`。
 
 ## 数据流与状态机
