@@ -829,37 +829,50 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     model.question_hits.clear();
     model.approval_hits.clear();
 
-    // Header. The folded session title renders as the dim subtitle segment
-    // between the brand and the session id (the dsh HeaderComponent
-    // subtitle slot, realized inside the fr one-row header band).
+    // Header. The session identity is the title, then the first user prompt,
+    // then the project label; the opaque session id stays in `/status` and
+    // the resume picker. Status badges appear only when they carry a state.
     let brand = concat!(" fly-rafter v", env!("CARGO_PKG_VERSION"));
     let mut header_spans = vec![Span::styled(
         brand,
         fg(palette.accent, mode).add_modifier(Modifier::BOLD),
     )];
-    let remaining = usize::from(area.width).saturating_sub(display_width(brand));
-    let id_text = format!("  {}", model.session_id);
-    let (title_shown, id_shown) = match &model.title {
-        Some(title) if remaining > 0 => {
-            let title_text = format!("  {title}");
-            let id_width = display_width(&id_text);
-            if remaining <= id_width {
-                (truncate_to_width(&title_text, remaining), String::new())
-            } else {
-                let title_budget = remaining.saturating_sub(id_width);
-                (
-                    truncate_to_width(&title_text, title_budget),
-                    truncate_to_width(&id_text, id_width),
-                )
+    let mut remaining = usize::from(area.width).saturating_sub(display_width(brand));
+    if remaining > 0 {
+        let project = header_project_label(model);
+        let (identity, show_project) = header_identity(model, &project);
+        let identity = format!("  {}", truncate_to_width(&identity, HEADER_IDENTITY_WIDTH));
+        let mut segments = vec![(identity, fg(palette.footer, mode))];
+        if show_project && !project.is_empty() {
+            segments.push((format!("  ·  {project}"), fg(palette.dim, mode)));
+        }
+        if model.compacting {
+            segments.push(("  ·  ● compacting".to_owned(), fg(palette.warn, mode)));
+        } else if model.running {
+            segments.push(("  ·  ● running".to_owned(), fg(palette.accent, mode)));
+        }
+        if model.plan_active {
+            segments.push(("  ·  plan".to_owned(), fg(palette.warn, mode)));
+        }
+        if let Some(phase) = &model.goal_phase {
+            segments.push((format!("  ·  goal {phase}"), fg(palette.dim, mode)));
+        }
+        for (text, style) in segments {
+            if remaining == 0 {
+                break;
+            }
+            let shown = truncate_to_width(&text, remaining);
+            let used = display_width(&shown);
+            if used == 0 {
+                break;
+            }
+            let truncated = used < display_width(&text);
+            header_spans.push(Span::styled(shown, style));
+            remaining = remaining.saturating_sub(used);
+            if truncated {
+                break;
             }
         }
-        _ => (String::new(), truncate_to_width(&id_text, remaining)),
-    };
-    if !title_shown.is_empty() {
-        header_spans.push(Span::styled(title_shown, fg(palette.dim, mode)));
-    }
-    if !id_shown.is_empty() {
-        header_spans.push(Span::styled(id_shown, fg(palette.dim, mode)));
     }
     let header = Line::from(header_spans);
     frame.render_widget(
@@ -4124,6 +4137,42 @@ pub fn format_elapsed(ms: u64) -> String {
     }
 }
 
+/// Maximum display width of the header's session identity.
+const HEADER_IDENTITY_WIDTH: usize = 40;
+
+/// The header project segment: the leaf folder plus the Git branch, when
+/// the repository has one.
+fn header_project_label(model: &Model) -> String {
+    let project = project_label(&model.cwd);
+    match &model.git_branch {
+        Some(branch) if !project.is_empty() => format!("{project} ({branch})"),
+        _ => project,
+    }
+}
+
+/// The header session identity and whether the project segment renders
+/// beside it (the project fallback already carries the project label).
+fn header_identity(model: &Model, project: &str) -> (String, bool) {
+    if let Some(title) = model
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        return (title.to_owned(), true);
+    }
+    if let Some(prompt) = model.blocks.iter().find_map(|block| match block {
+        TimelineBlock::User(text) => {
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!collapsed.is_empty()).then_some(collapsed)
+        }
+        _ => None,
+    }) {
+        return (prompt, true);
+    }
+    (project.to_owned(), false)
+}
+
 /// The greedy footer rows.
 ///
 /// The project segment shows only the project's folder name (the user's
@@ -4224,9 +4273,6 @@ fn footer_lines(
         |branch| format!("{} ({branch})", project_label(&model.cwd)),
     );
     let mut left: Vec<(String, Style)> = vec![(project, footer_style)];
-    if let Some(title) = &model.title {
-        left.push((truncate_to_width(title.trim(), 32), footer_style));
-    }
     left.push((format!("mode {}", model.preset), footer_style));
     if let Some(agent_preset) = &model.agent_preset {
         left.push((format!("agent {agent_preset}"), footer_style));
@@ -8098,7 +8144,7 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
-    fn footer_shows_cache_cost_auto_and_session_title() {
+    fn footer_shows_cache_cost_and_auto_compact() {
         let mut model = Model::new("s", "/work");
         model.title = Some("Fix login flow".to_owned());
         model.usage_in = 1_000;
@@ -8116,7 +8162,7 @@ mod input_and_overlay_render_tests {
             .iter()
             .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
             .collect::<String>();
-        assert!(joined.contains("Fix login flow"), "{joined}");
+        assert!(!joined.contains("Fix login flow"), "{joined}");
         assert!(joined.contains("R200 W50"), "{joined}");
         assert!(joined.contains("$0.002"), "{joined}");
         assert!(joined.contains("ctx 42% 42.0k/100.0k (auto)"), "{joined}");
@@ -9244,7 +9290,7 @@ mod input_and_overlay_render_tests {
         let row_index = model
             .frame_rows
             .iter()
-            .position(|row| {
+            .rposition(|row| {
                 row.iter()
                     .map(String::as_str)
                     .collect::<String>()

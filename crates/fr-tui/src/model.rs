@@ -1829,6 +1829,19 @@ impl Model {
             "plan/mode" => {
                 self.plan_active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
             }
+            "session/title" => {
+                // The title service appends this event after the first
+                // prompt (and on rename); last write wins, matching the
+                // boot fold in `fold_session_title`.
+                if let Some(title) = data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                {
+                    self.title = Some(title.to_owned());
+                }
+            }
             "goal/change" => {
                 // The durable goal mutation drives the footer phase live and
                 // through resync replay; a clear removes the goal, while a

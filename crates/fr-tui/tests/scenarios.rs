@@ -133,21 +133,53 @@ fn header_shows_the_title_when_present() {
     let first_line = out.lines().next().expect("header line");
     assert!(first_line.contains("fly-rafter"), "{first_line}");
     assert!(first_line.contains("my session"), "{first_line}");
-    assert!(first_line.contains("session-s1"), "{first_line}");
+    assert!(first_line.contains("work"), "{first_line}");
     assert!(
-        first_line.find("my session") < first_line.find("session-s1"),
-        "the title renders between the brand and the session id: {first_line}"
+        !first_line.contains("session-s1"),
+        "the opaque session id stays out of the header: {first_line}"
     );
 }
 
 #[test]
-fn header_stays_two_lines_without_a_title() {
+fn header_falls_back_to_the_first_prompt_without_a_title() {
+    let mut model = Model::new("session-s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::UserMessage(user_message("Fix the header display")),
+    ));
+    let out = screen(&mut model, 80, 20, ColorMode::None, 0);
+    let first_line = out.lines().next().expect("header line");
+    assert!(first_line.contains("fly-rafter"), "{first_line}");
+    assert!(
+        first_line.contains("Fix the header display"),
+        "{first_line}"
+    );
+    assert!(!first_line.contains("session-s1"), "{first_line}");
+}
+
+#[test]
+fn header_falls_back_to_the_project_when_empty() {
     let mut model = Model::new("session-s1", "/work");
     let out = screen(&mut model, 60, 20, ColorMode::None, 0);
     let first_line = out.lines().next().expect("header line");
     assert!(first_line.contains("fly-rafter"), "{first_line}");
-    assert!(first_line.contains("session-s1"), "{first_line}");
-    assert!(!first_line.contains("my session"), "{first_line}");
+    assert!(first_line.contains("work"), "{first_line}");
+    assert!(!first_line.contains("session-s1"), "{first_line}");
+}
+
+#[test]
+fn live_session_title_event_updates_the_header() {
+    let mut model = Model::new("session-s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::UserMessage(user_message("Fix the header display")),
+    ));
+    model.apply_event(&unknown(2, "session/title", json!({"title": "Header fix"})));
+    assert_eq!(model.title.as_deref(), Some("Header fix"));
+    let out = screen(&mut model, 80, 20, ColorMode::None, 0);
+    let first_line = out.lines().next().expect("header line");
+    assert!(first_line.contains("Header fix"), "{first_line}");
+    assert!(!first_line.contains("session-s1"), "{first_line}");
 }
 
 const fn key(code: KeyCode) -> KeyEvent {

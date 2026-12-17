@@ -40,7 +40,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 回填失败 fail-closed（同裁 Q2=a；2026-12-16 分页补遗）：SESSION_READ / PERSISTED_COLD_READ 的传输、解码、非存活以外的失败，或分页范围/页完整性拒绝 → ui_loop 以 Err 返回，stderr 错误行 + `tui/exit {code:1}`，不进入事件循环；超长日志由分页与超限减半消化，不再以 16MiB 单回复超限作为失败条件；新会话（无 `--session-id`）不执行回填读；空日志（0 事件）合法，渲染空时间线。
 - 展示面会话观察直连持久化（2026-12-16 缺陷修复）：`/fork` 选择器、`/resume` Ctrl+V 预览、子代理预览、`--session-id` 预检与 `@session:<id>` 引用的观察面 MUST 直接经 `session-persistence` 分页读 `SESSION_READ`（live）→ `PERSISTED_COLD_READ`（cold），不得在 TUI UI 线程同步 require `session-query` 服务。理由：`session-query` 位于 `fr-tools-builtin`，该实例锁可能在内置工具等待 TUI 审批/提问 answerer 时被持有，UI 线程再同步查询会自锁到交互预算耗尽；持久化是纯日志面无出站回调，不会闭合该锁环。
 - route 预检（同裁 Q3=c）：回填事件上 findLast `request/header` 取 `{provider, model}`，缺则回退最后 `assistant/message` source；路由存在且 llm `METHOD_LIST_PROVIDERS`(10) 注册表不含该 provider → 启动失败，文案逐字 `session is complete, but route is currently unavailable (provider/model)`（dsh resume.ts 同文）；无路由记录跳过检查。
-- header 标题副标题（同裁 Q3=c）：boot 经 `session-title` METHOD_GET(1702) `{id}` 读快照；快照含 title → header 品牌行与 session id 行之间插 dim 副标题行（dsh HeaderComponent subtitle 形态）；空快照（`{}`）→ 维持现两行形态。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
+- header 身份与标题（2026-12-17 用户裁决，替换 2026-11-13 Q3=c 的两行副标题形态）：header 单行且不显示 opaque session id；身份按「会话标题 → 首条 user prompt（折叠空白、截断 40 显示列）→ 项目 label（空会话）」回退，标题/prompt 后跟项目 branch 与仅在有效时的状态徽标（compacting/running、plan、goal phase）。boot 仍经 `session-title` METHOD_GET(1702) `{id}` 读快照，且 `Model::apply_event` 折叠 live `session/title`（last wins）使自动标题与 `/rename` 即时更新 header；完整 session id 留在 `/status`、`/resume` 与退出提示；footer 不再重复标题段。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
 - goal 恢复 dormant 缝（同裁 Q3=c）：回填事件上严格折 goal-source `user/message` 源内嵌的 `goal/change` 变更记录（dsh `decodeGoalEvent` 语义：round 0 的 goal-source 消息在 `source.change` 携完整变更；版本/操作六种/相位四种/块原因/转换链严格解码，非法形状按 dsh 诊断拒绝=启动失败）；折出目标存在且 phase≠complete → notice 逐字 `Goal restored (phase) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.`；fr 无 goal 提供方 → 日志无 goal-source 消息，notice 不可达（dormant；goal 功能面属 19.2 条 45 M2+ backlog，同日志同行为即 1:1）。
 
 - 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：默认仅当前 cwd（2026-12-11 用户明确不跨项目；2026-12-17 G-08 起 Tab 可切换 All 显示其它 cwd，标题显示 Current Folder/All）；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-persistence` 分页读（live→cold）打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；`/queue edit <n>` 与 QueueEdit 选择器把完整文本取回并置于当前草稿之前，不再用首行覆盖草稿或接受行内替换文本；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
@@ -838,21 +838,37 @@ Scenario: 无路由记录跳过 route 预检
   当 启动时
   那么 不执行 provider 在册检查，正常进入 UI
 
-Scenario: header 有 title 插副标题行
+Scenario: header 有 title 显示会话身份
   Test:
     Package: fr-tui
     Filter: header_shows_the_title_when_present
   假设 session-title GET 返回含 title 的快照
   当 渲染 header 时
-  那么 品牌行与 session id 行之间出现 dim 副标题行，文本为该 title
+  那么 品牌后显示该 title 与项目 label，不显示 opaque session id
 
-Scenario: header 无 title 维持两行
+Scenario: header 无 title 回退首条 user prompt
   Test:
     Package: fr-tui
-    Filter: header_stays_two_lines_without_a_title
-  假设 session-title GET 返回空对象
+    Filter: header_falls_back_to_the_first_prompt_without_a_title
+  假设 会话没有 title 且首条 user prompt 为 Fix the header display
   当 渲染 header 时
-  那么 header 仅品牌行与 session id 行（现两行形态）
+  那么 品牌后显示首条 prompt 摘要，不显示 session id
+
+Scenario: header 无 title 无 prompt 回退项目 label
+  Test:
+    Package: fr-tui
+    Filter: header_falls_back_to_the_project_when_empty
+  假设 会话没有 title 且时间线为空
+  当 渲染 header 时
+  那么 品牌后显示项目 label，不显示 session id
+
+Scenario: live session/title 事件即时更新 header
+  Test:
+    Package: fr-tui
+    Filter: live_session_title_event_updates_the_header
+  假设 会话已提交首条 user prompt 且尚未有 title
+  当 收到 session/title 事件 title=Header fix
+  那么 Model.title 更新且 header 改为显示 Header fix
 
 Scenario: goal 恢复活跃目标出 notice
   Test: goal_restore_notice_for_an_active_goal
@@ -1125,7 +1141,7 @@ Scenario: /rename <title> 重命名会话
   Test: rename_updates_the_header_title
   假设 session-title RENAME 接受标题
   当 输入 /rename New title
-  那么 RENAME 载荷为 {id,title}，Model.title 与 header 副标题更新；无参只报当前标题
+  那么 RENAME 载荷为 {id,title}，Model.title 与 header 身份更新；无参只报当前标题
 
 Scenario: /fork 建立 seeded 子会话并切换
   Test: fork_creates_a_seeded_child_and_switches_to_it
@@ -2032,11 +2048,11 @@ Scenario: 队列预览逐项显示模式与恢复提示
   那么 显示 Steering:/Follow-up: 标签、多行以 | 连接、Alt+Up 恢复提示与计数/溢出摘要
 
 
-Scenario: Footer 显示缓存/费用/自动压缩/会话标题
-  Test: footer_shows_cache_cost_auto_and_session_title
-  假设 session title、cache 读写、cost、auto_compact 与 route 均有值
+Scenario: Footer 显示缓存/费用/自动压缩
+  Test: footer_shows_cache_cost_and_auto_compact
+  假设 cache 读写、cost、auto_compact 与 route 均有值且 Model 带 title
   当 生成 footer 行
-  那么 左段含标题、R200 W50、$0.002 与 ctx ... (auto)，右对齐 model·provider
+  那么 左段含 R200 W50、$0.002 与 ctx ... (auto) 且不含重复的标题，右对齐 model·provider
 
 Scenario: 补全菜单计数、路径双列与匹配高亮
   Test: completion_menu_shows_count_path_columns_and_match_highlight
