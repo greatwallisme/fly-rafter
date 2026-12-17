@@ -3079,13 +3079,26 @@ pub fn message_text(message: &Message) -> String {
             }
             ContentBlock::Known(KnownContentBlock::Image { attachment, .. }) => {
                 let name = attachment.name.as_deref().unwrap_or("image");
+                let media = match attachment.media_type {
+                    fr_wire::ImageMediaType::Png => "image/png",
+                    fr_wire::ImageMediaType::Jpeg => "image/jpeg",
+                    fr_wire::ImageMediaType::Webp => "image/webp",
+                    fr_wire::ImageMediaType::Gif => "image/gif",
+                };
                 parts.push(format!(
-                    "[image: {name} {}x{}]",
-                    attachment.width, attachment.height
+                    "[image: {name} {}x{}] {} · {}",
+                    attachment.width,
+                    attachment.height,
+                    media,
+                    format_attachment_bytes(attachment.bytes)
                 ));
             }
             ContentBlock::Known(KnownContentBlock::File { attachment }) => {
-                parts.push(format!("[file: {}]", attachment.name));
+                parts.push(format!(
+                    "[file: {}] {}",
+                    attachment.name,
+                    format_attachment_bytes(attachment.bytes)
+                ));
             }
             ContentBlock::Known(KnownContentBlock::ToolCall { name, .. }) => {
                 parts.push(format!("[tool call: {name}]"));
@@ -3094,6 +3107,21 @@ pub fn message_text(message: &Message) -> String {
         }
     }
     parts.join("\n")
+}
+
+/// Human-readable attachment byte size for the metadata card suffix.
+fn format_attachment_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    if bytes < KIB {
+        format!("{bytes}B")
+    } else if bytes < MIB {
+        let tenths = bytes.saturating_mul(10).saturating_add(KIB / 2) / KIB;
+        format!("{}.{}KB", tenths / 10, tenths % 10)
+    } else {
+        let tenths = bytes.saturating_mul(10).saturating_add(MIB / 2) / MIB;
+        format!("{}.{}MB", tenths / 10, tenths % 10)
+    }
 }
 
 /// The visible prompt text of one user message, or `None` for context

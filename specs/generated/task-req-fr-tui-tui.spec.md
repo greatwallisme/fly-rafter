@@ -121,6 +121,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - grep/glob/web/read_image 专用工具渲染器（2026-12-17 fr-tui parity G-11 续）：`grep` 结果按文件头 + 行号 gutter 渲染，使用参数 pattern（regex 优先、失败回退折叠字面量）高亮命中并支持展开/收起行数上限；`glob` 结果以 bullet 分目录/文件名显示；`web_search` 区分外部内容声明、来源列表、提示与警告；`web_fetch` 高亮 Fetched 头、外部内容/截断提示与正文；`read_image` 将 image 占位渲染为 `▣` 强调行；五类渲染器均遵守展开/收起 hidden 行提示，错误结果仍走 error 文本路径。
 
+- 附件卡片元数据（2026-12-17 fr-tui parity G-15 续）：`message_text` 对 image 块追加媒体类型与字节大小（named PNG/JPEG/WebP/GIF 映射 `image/*`）并在 file 块追加字节大小；`decorate_attachment_lines` 将占位标签 `▣ [image: ...]` / `▣ [file: ...]` 与后随 metadata 分段着色（标签用 accent/dim+BOLD、元数据用 dim），保留用户消息 Markdown/背景/gutter；不实现图片内联图形（G-21 延后）。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2306,6 +2308,12 @@ Scenario: grep/glob/web/read_image 专用工具渲染
   假设 工具卡分别携带 grep/glob/web_search/web_fetch/read_image 结果
   当 以收起和展开状态渲染工具卡
   那么 grep 显示文件头/行号并高亮 pattern，glob 显示目录与文件名及溢出提示，web_search/web_fetch 显示其头部与正文，read_image 显示 ▣ 图片占位
+
+Scenario: 附件元数据卡片显示媒体类型与大小
+  Test: attachment_cards_include_media_type_and_size_metadata
+  假设 用户消息包含 PNG 图片与文件附件引用
+  当 调用 message_text 并渲染用户消息
+  那么 文本含 `[image: shot.png 360x240] image/png · 1.5KB` 与 `[file: spec.md] 20.0KB`，UI 显示 ▣ 卡片及分段元数据
 
 ## Questions
 

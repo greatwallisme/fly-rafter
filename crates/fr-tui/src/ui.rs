@@ -2910,10 +2910,19 @@ fn decorate_attachment_lines(
                 } else {
                     palette.dim
                 };
-                Line::from(Span::styled(
-                    format!("▣ {candidate}"),
+                let close = candidate
+                    .find(']')
+                    .map_or(candidate.len(), |index| index + 1);
+                let (tag, metadata) = candidate.split_at(close);
+                let mut spans = vec![Span::styled(
+                    format!("▣ {tag}"),
                     fg(color, mode).add_modifier(Modifier::BOLD),
-                ))
+                )];
+                let metadata = metadata.trim();
+                if !metadata.is_empty() {
+                    spans.push(Span::styled(format!(" {metadata}"), fg(palette.dim, mode)));
+                }
+                Line::from(spans)
             } else {
                 line
             }
@@ -8707,6 +8716,68 @@ mod input_and_overlay_render_tests {
             assert!(text.starts_with("› ") || text.starts_with("  "), "{text:?}");
             assert!(display_width(&text) <= 14, "{text:?}");
         }
+    }
+
+    #[test]
+    fn attachment_cards_include_media_type_and_size_metadata() {
+        use fr_wire::content::{
+            ContentBlock, FileAttachmentRef, ImageAttachmentRef, KnownContentBlock,
+        };
+        use fr_wire::ids::AttachmentId;
+        let message =
+            fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::User {
+                id: fr_wire::ids::MessageId::new("u1"),
+                content: vec![
+                    ContentBlock::Known(KnownContentBlock::Text {
+                        text: "see attachments".to_owned(),
+                    }),
+                    ContentBlock::Known(KnownContentBlock::Image {
+                        attachment: ImageAttachmentRef {
+                            attachment_id: AttachmentId::new("img-1"),
+                            media_type: fr_wire::ImageMediaType::Png,
+                            bytes: 1_536,
+                            width: 360,
+                            height: 240,
+                            name: Some("shot.png".to_owned()),
+                            original_dimensions: None,
+                        },
+                        offloaded: None,
+                    }),
+                    ContentBlock::Known(KnownContentBlock::File {
+                        attachment: FileAttachmentRef {
+                            attachment_id: AttachmentId::new("file-1"),
+                            name: "spec.md".to_owned(),
+                            bytes: 20_480,
+                        },
+                    }),
+                ],
+                source: fr_wire::message::MessageSource::Known(
+                    fr_wire::message::KnownMessageSource::User {
+                        extra: fr_wire::content::RawObject::new(),
+                    },
+                ),
+                extra: fr_wire::content::RawObject::new(),
+            }));
+        let text = crate::model::message_text(&message);
+        assert!(
+            text.contains("[image: shot.png 360x240] image/png · 1.5KB"),
+            "{text}"
+        );
+        assert!(text.contains("[file: spec.md] 20.0KB"), "{text}");
+        let lines = user_lines(&text, &Palette::default(), ColorMode::Sixteen, 80);
+        let joined: String = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("▣ [image: shot.png 360x240]"), "{joined}");
+        assert!(joined.contains("image/png · 1.5KB"), "{joined}");
+        assert!(joined.contains("▣ [file: spec.md] 20.0KB"), "{joined}");
     }
 
     #[test]
