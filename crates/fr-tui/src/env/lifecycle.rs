@@ -254,6 +254,50 @@ impl<C: TerminalControl> TerminalGuard<C> {
         failure.map_or(Ok(()), |error| Err(TuiError::Io(error)))
     }
 
+    /// Enters or leaves the alternate screen while keeping guard state equal
+    /// to the real terminal state (runtime `/tui-mode` switches).
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error from the terminal control.
+    pub fn set_alternate_screen(&mut self, enable: bool) -> Result<(), TuiError> {
+        if self.alt_screen == enable {
+            return Ok(());
+        }
+        if enable {
+            self.control
+                .enter_alternate_screen()
+                .map_err(TuiError::Io)?;
+            self.alt_screen = true;
+        } else {
+            self.control
+                .leave_alternate_screen()
+                .map_err(TuiError::Io)?;
+            self.alt_screen = false;
+        }
+        Ok(())
+    }
+
+    /// Enables or disables mouse capture while keeping guard state equal to
+    /// the real terminal state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error from the terminal control.
+    pub fn set_mouse_capture(&mut self, enable: bool) -> Result<(), TuiError> {
+        if self.mouse_capture == enable {
+            return Ok(());
+        }
+        if enable {
+            self.control.enable_mouse_capture().map_err(TuiError::Io)?;
+            self.mouse_capture = true;
+        } else {
+            self.control.disable_mouse_capture().map_err(TuiError::Io)?;
+            self.mouse_capture = false;
+        }
+        Ok(())
+    }
+
     /// Whether raw mode is currently active on the terminal.
     #[must_use]
     pub const fn raw_mode_active(&self) -> bool {

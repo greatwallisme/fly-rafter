@@ -138,6 +138,26 @@ impl AnsiScreen {
         }
     }
 
+    /// Resizes the screen buffer, preserving the visible cell contents in the
+    /// top-left corner and clamping the cursor/scroll region.
+    fn resize(&mut self, cols: usize, rows: usize) {
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        for row in &mut self.cells {
+            row.resize(cols, AnsiCell::default());
+        }
+        self.cells.resize(rows, vec![AnsiCell::default(); cols]);
+        self.cols = cols;
+        self.rows = rows;
+        self.row = self.row.min(rows - 1);
+        self.col = self.col.min(cols - 1);
+        self.scroll_top = 0;
+        self.scroll_bottom = rows - 1;
+    }
+
     fn feed(&mut self, text: &str) {
         for ch in text.chars() {
             if !self.pending.is_empty() {
@@ -659,7 +679,10 @@ impl TerminalView {
                         if let Some(screen) = self.screen.as_mut() {
                             screen.feed(data);
                         } else if data.contains('\x1b') {
-                            let mut screen = AnsiScreen::new(80, 24);
+                            let mut screen = AnsiScreen::new(
+                                usize::from(self.cols.max(1)),
+                                usize::from(self.rows.max(1)),
+                            );
                             screen.feed(&self.text);
                             screen.feed(data);
                             self.screen = Some(screen);
@@ -692,6 +715,9 @@ impl TerminalView {
                 _ => {}
             }
         }
+        if self.closed {
+            self.writable = false;
+        }
         Ok(())
     }
 
@@ -717,6 +743,9 @@ impl TerminalView {
         }
         self.cols = cols;
         self.rows = rows;
+        if let Some(screen) = self.screen.as_mut() {
+            screen.resize(usize::from(cols), usize::from(rows));
+        }
         let sequence = self.input_sequence;
         self.input_sequence = self.input_sequence.saturating_add(1);
         Some(json!({
@@ -1033,5 +1062,28 @@ mod tests {
             "the configured ceiling bounds retained lines"
         );
         assert_eq!(lines.last().map(String::as_str), Some("line-299"));
+    }
+    #[test]
+    fn ansi_screen_resize_and_closed_stream_disable_writes() {
+        let mut screen = AnsiScreen::new(10, 3);
+        screen.feed("\x1b[1;1Hhello");
+        screen.resize(20, 5);
+        screen.feed("\x1b[1;20HX");
+        assert_eq!(screen.lines()[0].len(), 20);
+        assert!(screen.lines()[0].ends_with('X'));
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"plain","writable":true,
+                "info":{"cols":12,"rows":4}
+            }}}),
+        )
+        .expect("open");
+        assert!(view.resize_command(30, 8).is_some());
+        view.apply_poll(&json!({"frames":[],"cursor":2,"closed":true}))
+            .expect("closed poll");
+        assert!(view.closed);
+        assert!(!view.writable, "a closed stream is no longer writable");
+        assert!(view.resize_command(40, 10).is_none());
     }
 }

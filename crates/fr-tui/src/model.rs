@@ -1130,6 +1130,9 @@ pub struct Model {
     pub selection: Option<Selection>,
     /// A pending click point that becomes a selection anchor on drag.
     pub(crate) selection_armed: Option<SelectionPoint>,
+    /// A timeline block click deferred until mouse-up so a drag selects text
+    /// instead of toggling the card under the pointer.
+    pub(crate) pending_block_click: Option<usize>,
     /// The last drawn frame's cell symbols (rows of cell strings) for copy.
     pub(crate) frame_rows: Vec<Vec<String>>,
     /// User scroll offset for the question dialog.
@@ -1362,6 +1365,7 @@ impl Model {
             frame: FrameGeometry::default(),
             selection: None,
             selection_armed: None,
+            pending_block_click: None,
             frame_rows: Vec::new(),
             question_scroll: 0,
             approval_scroll: 0,
@@ -1461,49 +1465,65 @@ impl Model {
     }
 
     /// A plain-text rendering of the transcript for the optional exit dump.
+    ///
+    /// Session/tool text is untrusted: strip terminal control bytes before it
+    /// reaches the terminal, and only emit the OSC 8/133 markers this renderer
+    /// constructs itself. Without this, a malicious tool result containing
+    /// `ESC]52;...` would execute after the TUI restores the main screen.
     #[must_use]
     pub fn plain_transcript(&self) -> String {
+        fn sanitized(text: &str, linkify: bool) -> String {
+            let clean: String = text
+                .chars()
+                .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+                .collect();
+            if linkify {
+                crate::env::osc8_linkify(&clean)
+            } else {
+                clean
+            }
+        }
         let mut out = String::new();
         for block in &self.blocks {
             match block {
                 Block::User(text) => {
                     out.push_str("\x1b]133;A\x07› ");
-                    out.push_str(&crate::env::osc8_linkify(text));
+                    out.push_str(&sanitized(text, true));
                     out.push_str("\n\x1b]133;B\x07\n");
                 }
                 Block::Assistant(text) => {
                     out.push_str("\x1b]133;C\x07");
-                    out.push_str(&crate::env::osc8_linkify(text));
+                    out.push_str(&sanitized(text, true));
                     out.push_str("\n\x1b]133;D\x07\n");
                 }
                 Block::Reasoning(text) if self.show_reasoning => {
                     out.push_str("Reasoning\n");
-                    out.push_str(text);
+                    out.push_str(&sanitized(text, false));
                     out.push_str("\n\n");
                 }
                 Block::Reasoning(_) => {}
                 Block::Notice(notice) => {
-                    out.push_str(&crate::env::osc8_linkify(&notice.text));
+                    out.push_str(&sanitized(&notice.text, true));
                     out.push('\n');
                 }
                 Block::Context(card) => {
                     out.push_str("Context · ");
-                    out.push_str(&card.label);
+                    out.push_str(&sanitized(&card.label, false));
                     if card.expanded {
                         out.push('\n');
-                        out.push_str(&card.text);
+                        out.push_str(&sanitized(&card.text, false));
                     }
                     out.push('\n');
                 }
                 Block::Tool(card) => {
-                    out.push_str(&card.name);
+                    out.push_str(&sanitized(&card.name, false));
                     if !card.arguments.is_empty() {
                         out.push(' ');
-                        out.push_str(&card.arguments);
+                        out.push_str(&sanitized(&card.arguments, false));
                     }
                     out.push('\n');
                     if let Some(result) = &card.result {
-                        out.push_str(&crate::env::osc8_linkify(result));
+                        out.push_str(&sanitized(result, true));
                         if !result.ends_with('\n') {
                             out.push('\n');
                         }
@@ -1511,20 +1531,20 @@ impl Model {
                 }
                 Block::Command { name, done, .. } => {
                     out.push('/');
-                    out.push_str(name);
+                    out.push_str(&sanitized(name, false));
                     out.push('\n');
                     if let Some(done) = done {
-                        out.push_str(&done.text);
+                        out.push_str(&sanitized(&done.text, false));
                         out.push('\n');
                     }
                 }
                 Block::Compaction(text) => {
-                    out.push_str(text);
+                    out.push_str(&sanitized(text, false));
                     out.push('\n');
                 }
                 Block::Steer(text) => {
                     out.push_str("Steer: ");
-                    out.push_str(text);
+                    out.push_str(&sanitized(text, false));
                     out.push('\n');
                 }
             }
@@ -1586,17 +1606,12 @@ impl Model {
         self.turn_out = 0;
         self.last_tok_per_sec = None;
         self.failure = None;
-        self.selection = None;
-        self.selection_armed = None;
-        self.settings = None;
-        self.approval_opened_ms = 0;
-        self.rename_prompt = None;
-        self.subagent_prompt_draft = None;
+        self.pending_block_click = None;
         self.frame_rows.clear();
         self.todos.clear();
+        self.inbox_mirror.clear();
         self.plan_active = false;
         self.goal_phase = None;
-        self.plan_preview = None;
         self.changes = None;
     }
 
@@ -2965,6 +2980,7 @@ impl Model {
             && self.question.is_none()
             && self.secret_prompt.is_none()
             && self.subagent_prompt.is_none()
+            && self.settings.is_none()
             && !self.help
             && self.search.is_none()
             && self.rename_prompt.is_none()
@@ -3018,20 +3034,31 @@ impl Model {
         self.frame.timeline.height
     }
 
+    /// Drops a finished screen selection before a non-drag viewport jump.
+    fn clear_finished_selection(&mut self) {
+        if self.selection.is_some_and(|selection| !selection.dragging) {
+            self.selection = None;
+            self.selection_armed = None;
+        }
+    }
+
     /// Scrolls to the transcript top (pausing auto-follow).
-    pub const fn scroll_to_top(&mut self) {
+    pub fn scroll_to_top(&mut self) {
+        self.clear_finished_selection();
         self.scroll = 0;
         self.follow = false;
     }
 
     /// Scrolls to the transcript bottom and re-arms auto-follow.
-    pub const fn scroll_to_bottom(&mut self) {
+    pub fn scroll_to_bottom(&mut self) {
+        self.clear_finished_selection();
         self.scroll = self.max_scroll;
         self.follow = true;
     }
 
     /// Maps a scrollbar offset within `span` rows onto the scroll range.
     pub fn scroll_to_fraction(&mut self, offset: usize, span: usize) {
+        self.clear_finished_selection();
         if span == 0 {
             self.scroll_to_bottom();
             return;
@@ -4192,5 +4219,31 @@ mod tests {
         assert!(model.subagent_progress_for_card(&card).is_some());
         card.name = "bash".to_owned();
         assert!(model.subagent_progress_for_card(&card).is_none());
+    }
+    #[test]
+    fn plain_transcript_strips_terminal_control_bytes() {
+        let mut model = Model::new("s", "/work");
+        model.blocks.push(Block::User("hello".to_owned()));
+        model.blocks.push(Block::Tool(crate::model::ToolCard {
+            call_id: "c1".to_owned(),
+            name: "bash".to_owned(),
+            arguments: "echo".to_owned(),
+            created_ms: 0,
+            started_ms: Some(0),
+            finished_ms: Some(1),
+            error: Some(false),
+            result: Some("out\x1b]52;c;AAAA\x07".to_owned()),
+            expanded: false,
+        }));
+        let transcript = model.plain_transcript();
+        assert!(
+            !transcript.contains("\x1b]52"),
+            "tool output must not inject terminal escapes: {transcript:?}"
+        );
+        assert!(transcript.contains("out]52;c;AAAA"), "{transcript:?}");
+        assert!(
+            transcript.contains("\x1b]133;A\x07› hello"),
+            "{transcript:?}"
+        );
     }
 }

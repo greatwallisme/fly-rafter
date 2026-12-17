@@ -129,6 +129,10 @@ pub enum KeyAction {
 
 /// Executes one configured key-binding action when the key is not consumed
 /// by a modal overlay or the completion menu.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the action dispatch mirrors the keymap registry one arm per action"
+)]
 fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Option<KeyAction> {
     match action {
         "search" => {
@@ -175,7 +179,16 @@ fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Optio
             Some(KeyAction::None)
         }
         "toggle-card" => {
-            toggle_latest_tool(model);
+            if let Some(expanded) = model.toggle_tool_cards() {
+                model.set_toast(
+                    if expanded {
+                        "Tool output: expanded"
+                    } else {
+                        "Tool output: collapsed"
+                    },
+                    now_ms,
+                );
+            }
             Some(KeyAction::None)
         }
         "scroll-half-page-up" => {
@@ -811,7 +824,11 @@ fn normalize_paste(text: &str) -> String {
 pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
     let text = normalize_paste(text);
     // Read-only / modal overlays never leak a paste into the hidden editor.
-    if model.plan_preview.is_some() {
+    if model.plan_preview.is_some()
+        || model.help
+        || model.settings.is_some()
+        || model.rename_prompt.is_some()
+    {
         return KeyAction::None;
     }
     if model.search.is_some() {
@@ -831,7 +848,7 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         return KeyAction::None;
     }
     if let Some(view) = model.terminal.as_ref() {
-        if view.writable && !text.is_empty() {
+        if view.writable && !view.closed && !text.is_empty() {
             return KeyAction::TerminalSend(text);
         }
         return KeyAction::None;
@@ -1414,39 +1431,6 @@ fn jump_user_prompt(model: &mut Model, direction: i8) {
     model.follow = model.scroll >= model.max_scroll;
 }
 
-/// Toggles the latest expandable timeline block: a tool/context card or a
-/// reasoning block's per-block visibility override.
-fn toggle_latest_tool(model: &mut Model) {
-    for (index, block) in model.blocks.iter_mut().enumerate().rev() {
-        match block {
-            crate::model::Block::Tool(card) => {
-                card.expanded = !card.expanded;
-                model.mark_blocks_dirty();
-                return;
-            }
-            crate::model::Block::Context(card) => {
-                card.expanded = !card.expanded;
-                model.mark_blocks_dirty();
-                return;
-            }
-            crate::model::Block::Reasoning(_) => {
-                let current = model
-                    .reasoning_overrides
-                    .get(&index)
-                    .copied()
-                    .unwrap_or(model.show_reasoning);
-                model.reasoning_overrides.insert(index, !current);
-                model.mark_blocks_dirty();
-                // The cache reuse path compares block sources, so force a
-                // rebuild when only the reasoning visibility changed.
-                model.timeline_cache.valid = false;
-                return;
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Routes one key inside the `/jobs` panel.
 fn handle_job_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     match key.code {
@@ -1856,6 +1840,9 @@ fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     let Some(view) = model.terminal.as_mut() else {
         return KeyAction::None;
     };
+    if view.closed {
+        return KeyAction::None;
+    }
     if key.modifiers.contains(KeyModifiers::SHIFT) {
         let delta: Option<i32> = match key.code {
             KeyCode::Up => Some(1),

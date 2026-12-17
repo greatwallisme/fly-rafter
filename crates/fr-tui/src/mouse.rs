@@ -38,7 +38,7 @@ pub fn handle_mouse(model: &mut Model, mouse: MouseEvent) -> Option<KeyEvent> {
 )]
 pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
     if let Some(view) = model.terminal.as_ref() {
-        let writable = view.writable;
+        let writable = view.writable && !view.closed;
         if writable
             && !matches!(
                 mouse.kind,
@@ -64,6 +64,7 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
                 && (model.frame.timeline.contains(mouse.column, mouse.row)
                     || model.frame.input.contains(mouse.column, mouse.row));
             model.selection = None;
+            model.pending_block_click = None;
             model.selection_armed = selectable.then_some(SelectionPoint {
                 column: mouse.column,
                 row: mouse.row,
@@ -71,6 +72,7 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
             click_at(model, mouse.column, mouse.row).map_or(MouseOutcome::None, MouseOutcome::Key)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
+            model.pending_block_click = None;
             if model.scrollbar_drag && model.max_scroll > 0 {
                 let rect = model.frame.timeline_scrollbar;
                 if rect.height > 0 {
@@ -107,6 +109,7 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
         }
         MouseEventKind::Up(MouseButton::Left) => {
             model.scrollbar_drag = false;
+            let pending_click = model.pending_block_click.take();
             if let Some(mut selection) = model.selection
                 && selection.dragging
             {
@@ -117,7 +120,16 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
                     return MouseOutcome::Action(crate::keys::KeyAction::CopySelection(text));
                 }
             }
+            let clicked_same_cell = model
+                .selection_armed
+                .is_some_and(|anchor| anchor.column == mouse.column && anchor.row == mouse.row);
             model.selection_armed = None;
+            if clicked_same_cell
+                && model.selection.is_none()
+                && let Some(block_index) = pending_click
+            {
+                model.toggle_timeline_block(block_index);
+            }
             MouseOutcome::None
         }
         MouseEventKind::Moved => {
@@ -398,7 +410,9 @@ fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
             .find(|hit| hit.rect.contains(column, row))
             .copied()
     {
-        model.toggle_timeline_block(hit.block_index);
+        // Defer until mouse-up so a drag starting inside a card selects text
+        // instead of collapsing the card on mouse-down.
+        model.pending_block_click = Some(hit.block_index);
         return None;
     }
     if frame.input.contains(column, row) {

@@ -9372,6 +9372,65 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
+    fn dragging_inside_a_tool_card_selects_without_toggling_it() {
+        let mut model = Model::new("s", "/work");
+        model
+            .blocks
+            .push(TimelineBlock::Tool(crate::model::ToolCard {
+                call_id: "c1".to_owned(),
+                name: "bash".to_owned(),
+                arguments: "echo hi".to_owned(),
+                created_ms: 0,
+                started_ms: Some(0),
+                finished_ms: Some(1),
+                error: Some(false),
+                result: Some("line one\nline two".to_owned()),
+                expanded: true,
+            }));
+        let _ = draw_terminal(&mut model, 70, 24);
+        let hit = model.block_hits.first().copied().expect("tool card hit");
+        let y = hit.rect.y;
+        let event = |kind: MouseEventKind, column: u16| crossterm::event::MouseEvent {
+            kind,
+            column,
+            row: y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                hit.rect.x + 2,
+            ),
+        );
+        let _ = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+                hit.rect.x + 6,
+            ),
+        );
+        let outcome = crate::mouse::handle_mouse_outcome(
+            &mut model,
+            event(
+                MouseEventKind::Up(crossterm::event::MouseButton::Left),
+                hit.rect.x + 6,
+            ),
+        );
+        assert!(
+            matches!(
+                outcome,
+                crate::mouse::MouseOutcome::Action(KeyAction::CopySelection(_))
+            ),
+            "{outcome:?}"
+        );
+        let TimelineBlock::Tool(card) = &model.blocks[0] else {
+            panic!("tool card");
+        };
+        assert!(card.expanded, "dragging must not collapse the card");
+    }
+
+    #[test]
     fn drag_selection_inside_the_composer_copies_the_draft_slice() {
         let mut model = Model::new("s", "/work");
         model.input = "draft text".to_owned();
@@ -9839,6 +9898,10 @@ mod input_and_overlay_render_tests {
         );
     }
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test covers per-block clicks, global toggles and the toast"
+    )]
     fn ctrl_o_toggles_all_cards_and_clicks_expand_old_blocks() {
         let mut model = Model::new("s", "/work");
         let tool = |call: &str, command: &str, result: &str| {
@@ -9888,7 +9951,14 @@ mod input_and_overlay_render_tests {
             row: rect.y,
             modifiers: crossterm::event::KeyModifiers::NONE,
         };
+        let release = |rect: crate::model::CellRect| crossterm::event::MouseEvent {
+            kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: rect.x + 2,
+            row: rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
         let _ = crate::mouse::handle_mouse_outcome(&mut model, click(first.rect));
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, release(first.rect));
         let TimelineBlock::Tool(card) = &model.blocks[0] else {
             panic!("old tool card");
         };
@@ -9906,6 +9976,7 @@ mod input_and_overlay_render_tests {
             .copied()
             .expect("the new card is visible");
         let _ = crate::mouse::handle_mouse_outcome(&mut model, click(second.rect));
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, release(second.rect));
         let TimelineBlock::Tool(card) = &model.blocks[2] else {
             panic!("new tool card");
         };
@@ -9972,7 +10043,14 @@ mod input_and_overlay_render_tests {
             row: hit.rect.y,
             modifiers: crossterm::event::KeyModifiers::NONE,
         };
+        let release = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
         let _ = crate::mouse::handle_mouse_outcome(&mut model, click);
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, release);
         assert_eq!(model.reasoning_overrides.get(&0), Some(&true));
         let frame = frame_text(&draw_terminal(&mut model, 60, 20));
         assert!(frame.contains("Reasoning"), "{frame}");
@@ -9994,7 +10072,14 @@ mod input_and_overlay_render_tests {
             row: hit.rect.y,
             modifiers: crossterm::event::KeyModifiers::NONE,
         };
+        let release = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
         let _ = crate::mouse::handle_mouse_outcome(&mut model, click);
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, release);
         assert_eq!(model.reasoning_overrides.get(&0), Some(&false));
         let frame = frame_text(&draw_terminal(&mut model, 60, 20));
         assert!(frame.contains("Thinking..."), "{frame}");

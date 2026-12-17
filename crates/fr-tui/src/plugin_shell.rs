@@ -1473,6 +1473,7 @@ fn run_ui(
         &mut ask_rx,
         &mut key_rx,
         &mut terminal,
+        &mut guard,
         Arc::clone(stop),
         palette,
         theme,
@@ -1491,6 +1492,11 @@ fn run_ui(
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
+    {
+        let writer = terminal.backend_mut().writer_mut();
+        let _ = writer.write_all(env::progress_sequence(false).as_bytes());
+        let _ = writer.flush();
+    }
     let _ = guard.restore();
     let (result_code, transcript) = match result {
         Ok((code, transcript)) => (Ok(code), transcript),
@@ -2159,11 +2165,7 @@ fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
         candidates.push((header.clone(), id.to_owned(), created_at, forked));
     }
     candidates.sort_by_key(|(_, _, created_at, _)| std::cmp::Reverse(*created_at));
-    let ids: Vec<&str> = candidates
-        .iter()
-        .take(50)
-        .map(|(_, id, _, _)| id.as_str())
-        .collect();
+    let ids: Vec<&str> = candidates.iter().map(|(_, id, _, _)| id.as_str()).collect();
     let live: Value = link
         .require(
             agent::SERVICE_NAME,
@@ -2176,7 +2178,7 @@ fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
         .unwrap_or_else(|| json!({}));
     let now = current_epoch_ms();
     let mut rows = Vec::new();
-    for (header, id, created_at, forked) in candidates.into_iter().take(50) {
+    for (header, id, created_at, forked) in candidates {
         let is_live = live.get(&id).and_then(Value::as_bool).unwrap_or(false);
         // Only adoptable rows: the current session and any session live in
         // this process cannot be resumed (the preflight would refuse them).
@@ -3630,7 +3632,7 @@ fn suspend_terminal_for_editor<W: std::io::Write>(
             DisableMouseCapture
         )
     } else {
-        crossterm::execute!(out, DisableBracketedPaste, DisableMouseCapture)
+        crossterm::execute!(out, DisableBracketedPaste)
     }
 }
 
@@ -3650,7 +3652,7 @@ fn resume_terminal_after_editor<W: std::io::Write>(
             EnableMouseCapture
         )
     } else {
-        crossterm::execute!(out, EnableBracketedPaste, EnableMouseCapture)
+        crossterm::execute!(out, EnableBracketedPaste)
     }
 }
 
@@ -3752,6 +3754,9 @@ fn paste_clipboard_image(
 /// Sends input bytes to the attached terminal and surfaces a deposit error.
 fn dispatch_terminal_send(link: &HostLink, model: &mut Model, data: &str) {
     let error = model.terminal.as_mut().and_then(|view| {
+        if view.closed || !view.writable {
+            return None;
+        }
         let command = view.input_command(data);
         send_terminal_deposit(link, view, &command).err()
     });
@@ -3892,12 +3897,18 @@ fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Re
         .find(|row| row.id == target)
         .and_then(|row| row.label.clone())
         .unwrap_or_else(|| target.to_owned());
+    let same_preview = model
+        .subagent_preview
+        .as_ref()
+        .is_some_and(|preview| preview.heading == "Subagent" && preview.id == target);
     let previous_scroll = model
         .subagent_preview
         .as_ref()
         .filter(|preview| preview.heading == "Subagent" && preview.id == target)
         .map_or(0, |preview| preview.scroll);
-    model.preview_search = None;
+    if !same_preview {
+        model.preview_search = None;
+    }
     model.subagent_preview = Some(crate::model::SubagentPreview {
         heading: "Subagent".to_owned(),
         id: target.to_owned(),
@@ -3984,16 +3995,16 @@ fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, String> {
         }
     }
     let ids: Vec<&str> = headers.keys().map(String::as_str).collect();
-    let live: Value = link
+    let reply = link
         .require(
             agent::SERVICE_NAME,
             agent::METHOD_LIVE_SET,
             &json!({ "sessionIds": ids }).to_string().into_bytes(),
         )
-        .ok()
-        .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
-        .and_then(|value| value.get("live").cloned())
-        .unwrap_or_else(|| json!({}));
+        .map_err(|error| format!("session live lookup failed: {error}"))?;
+    let live: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("session live lookup decode failed: {error}"))?;
+    let live = live.get("live").cloned().unwrap_or_else(|| json!({}));
     let mut children: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     let mut roots: Vec<String> = Vec::new();
@@ -4485,7 +4496,10 @@ fn sync_queue_from_inbox(link: &HostLink, model: &mut Model) -> bool {
         }
     }
     for local in &model.queue {
-        if local.claimed && !reconciled.iter().any(|row| row.id == local.id) {
+        // Keep local rows the projection has not caught up with yet (a
+        // prompt submitted moments ago can be absent from a stale snapshot);
+        // durable splice/turn events are what retire local rows.
+        if !reconciled.iter().any(|row| row.id == local.id) {
             reconciled.push(local.clone());
         }
     }
@@ -4510,8 +4524,8 @@ fn remove_inbox_item(link: &HostLink, session: &str, item_id: &str) -> Result<bo
 /// Restores every unclaimed queued prompt (Steering first, then Follow-up)
 /// into the editor in front of the current draft. Returns the notice text
 /// and level; host refusals still keep the local text and report them.
-fn restore_queue(link: &HostLink, model: &mut Model) -> (String, Level) {
-    let _ = sync_queue_from_inbox(link, model);
+fn restore_queue(link: &HostLink, model: &mut Model) -> (String, Level, bool) {
+    let synced = sync_queue_from_inbox(link, model);
     let mut ordered: Vec<QueuedPrompt> = model
         .queue
         .iter()
@@ -4526,39 +4540,63 @@ fn restore_queue(link: &HostLink, model: &mut Model) -> (String, Level) {
             .cloned(),
     );
     if ordered.is_empty() {
-        return ("No queued messages to restore".to_owned(), Level::Info);
+        return (
+            "No queued messages to restore".to_owned(),
+            Level::Info,
+            !synced,
+        );
     }
     let mut texts = Vec::with_capacity(ordered.len());
+    let mut restored_ids = Vec::new();
     let mut refused = 0_usize;
     for row in &ordered {
-        let text = if row.full_text.is_empty() {
-            row.text.clone()
-        } else {
-            row.full_text.clone()
-        };
-        texts.push(text);
         match remove_inbox_item(link, &model.session_id, &row.id) {
-            Ok(true) => {}
+            Ok(true) => {
+                let text = if row.full_text.is_empty() {
+                    row.text.clone()
+                } else {
+                    row.full_text.clone()
+                };
+                texts.push(text);
+                restored_ids.push(row.id.clone());
+            }
             Ok(false) | Err(_) => refused += 1,
         }
     }
-    let restored_ids: Vec<String> = ordered.iter().map(|row| row.id.clone()).collect();
-    model
-        .queue
-        .retain(|row| row.claimed || !restored_ids.contains(&row.id));
-    merge_restored_text(model, &texts);
+    if !restored_ids.is_empty() {
+        model.queue.retain(|row| !restored_ids.contains(&row.id));
+        merge_restored_text(model, &texts);
+    }
     let _ = sync_queue_from_inbox(link, model);
+    if texts.is_empty() {
+        return (
+            format!(
+                "No queued messages were restored ({refused} could not be removed from the host)"
+            ),
+            Level::Warn,
+            true,
+        );
+    }
     let count = texts.len();
     let noun = if count == 1 { "message" } else { "messages" };
-    let base = format!("Restored {count} queued {noun} to editor");
+    let mut message = format!("Restored {count} queued {noun} to editor");
     if refused > 0 {
-        (
-            format!("{base} ({refused} could not be confirmed removed from the host)"),
-            Level::Warn,
-        )
-    } else {
-        (base, Level::Info)
+        use std::fmt::Write as _;
+        let _ = write!(
+            message,
+            " ({refused} could not be confirmed removed from the host)"
+        );
     }
+    let keep_inbox = !synced || refused > 0;
+    (
+        message,
+        if refused > 0 {
+            Level::Warn
+        } else {
+            Level::Info
+        },
+        keep_inbox,
+    )
 }
 
 /// Restores one queued item into the editor (the `/queue edit <n>` and
@@ -4576,6 +4614,11 @@ fn restore_queue_item(link: &HostLink, model: &mut Model, item_id: &str) -> Resu
     }
     let accepted = remove_inbox_item(link, &model.session_id, &row.id)
         .map_err(|error| format!("Queue restore failed: {error}"))?;
+    if !accepted {
+        model.queue.retain(|queued| queued.id != row.id);
+        let _ = sync_queue_from_inbox(link, model);
+        return Err("That queued prompt is no longer pending on the host.".to_owned());
+    }
     model.queue.retain(|queued| queued.id != row.id);
     let text = if row.full_text.is_empty() {
         row.text
@@ -4584,14 +4627,7 @@ fn restore_queue_item(link: &HostLink, model: &mut Model, item_id: &str) -> Resu
     };
     merge_restored_text(model, &[text]);
     let _ = sync_queue_from_inbox(link, model);
-    if accepted {
-        Ok("Restored 1 queued message to editor".to_owned())
-    } else {
-        Ok(
-            "Restored 1 queued message to editor (it was no longer pending on the host)."
-                .to_owned(),
-        )
-    }
+    Ok("Restored 1 queued message to editor".to_owned())
 }
 
 /// The `/queue drop|steer|edit` picker: the current preview rows.
@@ -5288,6 +5324,27 @@ impl UiCore {
     /// Advances the ticker: running clocks, the exit window, and the
     /// completion debounce.
     fn tick(&mut self, now_ms: i64) -> bool {
+        let expired = if self.model.approval.is_some()
+            && self.model.approval_opened_ms > 0
+            && self.model.interaction_timeout_ms > 0
+            && now_ms.saturating_sub(self.model.approval_opened_ms)
+                >= i64::try_from(self.model.interaction_timeout_ms).unwrap_or(i64::MAX)
+        {
+            // The host's answerer wait budget has fired (fail-closed
+            // delegate); do not leave the card swallowing keys at 0s.
+            self.pending_approval = None;
+            self.model.approval = None;
+            self.model.approval_opened_ms = 0;
+            self.model.approval_scroll = 0;
+            self.model.approval_hover = None;
+            self.model.notice(
+                "Approval request timed out; the tool proceeds under the fallback policy.",
+                Level::Warn,
+            );
+            true
+        } else {
+            false
+        };
         let blocks_changed = self.model.tick(now_ms);
         if self.model.exit_armed
             && self
@@ -5297,7 +5354,7 @@ impl UiCore {
             self.model.exit_armed = false;
             self.last_exit_arm = None;
         }
-        blocks_changed
+        blocks_changed || expired
     }
 
     /// Settles every parked ask before leaving so no tool call hangs.
@@ -5760,7 +5817,7 @@ fn project_paths_respecting_ignore(root: &Path) -> Vec<String> {
                 paths.insert(format!("{parent}/"));
                 current = parent;
             }
-            if paths.len() >= MAX_FILE_CANDIDATES * 4 {
+            if paths.len() >= MAX_INDEX_ENTRIES {
                 break;
             }
         }
@@ -6005,6 +6062,7 @@ async fn ui_loop(
     ask_rx: &mut Receiver<Ask>,
     key_rx: &mut Receiver<UiEvent>,
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    guard: &mut TerminalGuard<env::CrosstermControl>,
     stop: Arc<AtomicBool>,
     palette: Palette,
     theme: Theme,
@@ -6297,6 +6355,7 @@ async fn ui_loop(
                                         &mode,
                                         &mut alternate_screen,
                                         terminal.backend_mut().writer_mut(),
+                                        Some(guard),
                                     ) {
                                         core.model.notice(message, Level::Error);
                                     }
@@ -6339,7 +6398,8 @@ async fn ui_loop(
                                 )?;
                             }
                             KeyAction::RestoreQueue => {
-                                let (message, level) = restore_queue(&link, &mut core.model);
+                                let (message, level, _keep_inbox) =
+                                    restore_queue(&link, &mut core.model);
                                 core.model.notice(message, level);
                                 dirty = true;
                             }
@@ -6892,6 +6952,7 @@ async fn ui_loop(
                                                     &mode,
                                                     alternate,
                                                     terminal.backend_mut().writer_mut(),
+                                                    Some(guard),
                                                 ) {
                                                     core.model.notice(message, Level::Error);
                                                 }
@@ -7521,6 +7582,7 @@ async fn ui_loop(
                     || core.model.compacting
                     || core.model.approval.is_some()
                     || core.model.completion.is_some()
+                    || core.model.toast.is_some()
                 {
                     let bucket = now_ms().div_euclid(500);
                     if core.model.completion.is_some() || last_clock_bucket != Some(bucket) {
@@ -7607,6 +7669,14 @@ async fn ui_loop(
         // pin a core while the token stream is saturating the parser.
         let spacing = frame_spacing(draw_started.elapsed());
         next_frame = tokio::time::Instant::now() + spacing;
+    }
+    {
+        let writer = terminal.backend_mut().writer_mut();
+        let _ = writer.write_all(crate::env::progress_sequence(false).as_bytes());
+        if last_running_phase {
+            let _ = writer.write_all(crate::env::OSC133_READY.as_bytes());
+        }
+        let _ = writer.flush();
     }
     core.settle();
     let transcript = match exit_transcript {
@@ -8215,12 +8285,13 @@ fn execute_command(link: &HostLink, session: &str, raw_input: &str) -> Result<Va
 /// The restore completes (or records its warning) before `CANCEL` is sent, so
 /// the queued text survives `Operation aborted` and is never auto-resent.
 fn interrupt_turn(link: &HostLink, model: &mut Model, session: &str) -> Option<(String, Level)> {
-    let (message, level) = restore_queue(link, model);
-    let _ = cancel_turn(link, session);
-    if message.starts_with("No queued") {
-        None
-    } else {
-        Some((message, level))
+    let (message, level, keep_inbox) = restore_queue(link, model);
+    let cancel = cancel_turn(link, session, keep_inbox);
+    match (message.starts_with("No queued"), cancel) {
+        (true, Ok(())) => None,
+        (true, Err(error)) => Some((format!("Cancel failed: {error}"), Level::Error)),
+        (false, Ok(())) => Some((message, level)),
+        (false, Err(error)) => Some((format!("{message}; cancel failed: {error}"), Level::Error)),
     }
 }
 
@@ -8232,6 +8303,7 @@ fn apply_tui_mode<W: std::io::Write>(
     mode: &str,
     alternate_screen: &mut bool,
     writer: &mut W,
+    guard: Option<&mut TerminalGuard<env::CrosstermControl>>,
 ) -> Result<(), String> {
     let want_fullscreen = match mode {
         "fullscreen" => true,
@@ -8243,7 +8315,12 @@ fn apply_tui_mode<W: std::io::Write>(
         }
     };
     if want_fullscreen != *alternate_screen {
-        if want_fullscreen {
+        if let Some(guard) = guard {
+            guard
+                .set_alternate_screen(want_fullscreen)
+                .and_then(|()| guard.set_mouse_capture(want_fullscreen))
+                .map_err(|error| error.to_string())?;
+        } else if want_fullscreen {
             crossterm::execute!(
                 writer,
                 crossterm::terminal::EnterAlternateScreen,
@@ -8307,7 +8384,7 @@ fn suspend_terminal<W: std::io::Write>(out: &mut W, alternate_screen: bool) {
             DisableMouseCapture
         );
     } else {
-        let _ = crossterm::execute!(out, DisableBracketedPaste, DisableMouseCapture);
+        let _ = crossterm::execute!(out, DisableBracketedPaste);
     }
     // SAFETY: SIGTSTP is a POSIX constant; raising it suspends this process
     // and returns only after SIGCONT.
@@ -8322,7 +8399,7 @@ fn suspend_terminal<W: std::io::Write>(out: &mut W, alternate_screen: bool) {
             EnableMouseCapture
         );
     } else {
-        let _ = crossterm::execute!(out, EnableBracketedPaste, EnableMouseCapture);
+        let _ = crossterm::execute!(out, EnableBracketedPaste);
     }
     let _ = enable_raw_mode();
 }
@@ -8330,11 +8407,11 @@ fn suspend_terminal<W: std::io::Write>(out: &mut W, alternate_screen: bool) {
 /// Requests one turn cancellation. `keepInbox: false` is explicit: the abort
 /// path restores queued text to the editor first and then lets the host clear
 /// anything left in the durable inbox so nothing is auto-delivered twice.
-fn cancel_turn(link: &HostLink, session: &str) -> Result<(), String> {
+fn cancel_turn(link: &HostLink, session: &str, keep_inbox: bool) -> Result<(), String> {
     let payload = json!({
         "sessionId": session,
         "cause": { "kind": "user" },
-        "keepInbox": false,
+        "keepInbox": keep_inbox,
     });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     link.require(
@@ -8462,8 +8539,8 @@ mod tests {
         select_model, send_subagent_message, send_terminal_deposit, serve_interaction,
         session_references, set_session_archive, set_session_pin, setup, show_changes_diff,
         show_changes_summary, show_config_namespace, show_mcp, show_plugins, status_notice,
-        store_credential, submit_prompt, switch_session, teardown, terminal_picker, tree_picker,
-        user_content_blocks,
+        store_credential, submit_prompt, switch_session, sync_queue_from_inbox, teardown,
+        terminal_picker, tree_picker, user_content_blocks,
     };
     use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
@@ -9243,8 +9320,15 @@ mod tests {
         model.tui_mode = "fullscreen".to_owned();
         let mut alternate = true;
         let mut output: Vec<u8> = Vec::new();
-        apply_tui_mode(&host, &mut model, "regular", &mut alternate, &mut output)
-            .expect("switch to regular");
+        apply_tui_mode(
+            &host,
+            &mut model,
+            "regular",
+            &mut alternate,
+            &mut output,
+            None,
+        )
+        .expect("switch to regular");
         assert!(!alternate);
         assert_eq!(model.tui_mode, "regular");
         let written = String::from_utf8_lossy(&output);
@@ -9257,8 +9341,15 @@ mod tests {
         assert_eq!(*method, fr_wire::services::settings::METHOD_MUTATE);
         assert_eq!(payload["ops"][0]["path"], json!(["tui-mode"]));
         let mut output: Vec<u8> = Vec::new();
-        apply_tui_mode(&host, &mut model, "fullscreen", &mut alternate, &mut output)
-            .expect("switch back");
+        apply_tui_mode(
+            &host,
+            &mut model,
+            "fullscreen",
+            &mut alternate,
+            &mut output,
+            None,
+        )
+        .expect("switch back");
         assert!(alternate);
         assert_eq!(model.tui_mode, "fullscreen");
         let written = String::from_utf8_lossy(&output);
@@ -12113,6 +12204,26 @@ mod tests {
     }
 
     #[test]
+    fn queue_sync_preserves_local_prompts_not_yet_projected() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.enqueue_with_mode("id-1", "pending locally", QueueMode::Steer);
+        link.script(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            json!({"state": {"next-step": [], "next-turn": []}}),
+        );
+        assert!(sync_queue_from_inbox(&host, &mut model));
+        assert_eq!(
+            model.queue.len(),
+            1,
+            "stale projection must not drop local rows"
+        );
+        assert_eq!(model.queue[0].id, "id-1");
+    }
+
+    #[test]
     fn restore_queue_orders_steer_before_follow_up_and_keeps_the_draft() {
         let link = FakeLink::default();
         let host = HostLink::new(host_exports(&link));
@@ -12128,7 +12239,7 @@ mod tests {
                 json!({"accepted": true, "found": true}),
             );
         }
-        let (message, level) = restore_queue(&host, &mut model);
+        let (message, level, _) = restore_queue(&host, &mut model);
         assert_eq!(level, Level::Info, "{message}");
         assert!(message.contains("Restored 3 queued messages"), "{message}");
         assert_eq!(
@@ -12137,7 +12248,7 @@ mod tests {
         );
         assert_eq!(model.queue.len(), 0);
         // Empty queue notice.
-        let (message, _) = restore_queue(&host, &mut model);
+        let (message, _, _) = restore_queue(&host, &mut model);
         assert_eq!(message, "No queued messages to restore");
     }
 
@@ -12152,14 +12263,15 @@ mod tests {
             fr_wire::services::agent::METHOD_INBOX_MUTATE,
             json!({"accepted": false, "found": false}),
         );
-        let (message, level) = restore_queue(&host, &mut model);
+        let (message, level, keep_inbox) = restore_queue(&host, &mut model);
         assert_eq!(level, Level::Warn, "{message}");
         assert!(
-            message.contains("Restored 1 queued message"),
-            "the local text is not lost: {message}"
+            message.contains("1 could not be removed"),
+            "the refusal is reported: {message}"
         );
-        assert_eq!(model.input, "queued text");
-        assert_eq!(model.queue.len(), 0);
+        assert!(keep_inbox, "the durable inbox must be preserved");
+        assert_eq!(model.input, "", "the editor is not filled with a duplicate");
+        assert_eq!(model.queue.len(), 1, "the refused row stays queued");
     }
 
     #[test]
@@ -12170,6 +12282,13 @@ mod tests {
         model.running = true;
         model.enqueue_with_mode("id-1", "queued to restore", QueueMode::Steer);
         model.input = "draft in editor".to_owned();
+        for _ in 0..2 {
+            link.script(
+                fr_wire::services::session_projections::SERVICE_NAME,
+                fr_wire::services::session_projections::METHOD_STATE_OF,
+                json!({"state": {"next-step": [], "next-turn": []}}),
+            );
+        }
         link.script(
             fr_wire::services::agent::SERVICE_NAME,
             fr_wire::services::agent::METHOD_INBOX_MUTATE,
@@ -12241,7 +12360,7 @@ mod tests {
                 json!({"accepted": true, "found": true}),
             );
         }
-        let (message, level) = restore_queue(&host, &mut model);
+        let (message, level, _) = restore_queue(&host, &mut model);
         assert_eq!(level, Level::Info, "{message}");
         assert_eq!(
             model.input,

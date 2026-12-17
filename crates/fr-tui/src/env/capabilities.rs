@@ -46,9 +46,18 @@ pub struct TerminalColors {
     pub dark: Option<bool>,
 }
 
+/// Strips terminal control bytes from an OSC 8 payload so untrusted model or
+/// tool output cannot terminate the hyperlink early and inject its own escape
+/// sequences.
+fn osc8_safe(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_control()).collect()
+}
+
 /// Wraps one label in an OSC 8 hyperlink pointing at `url`.
 #[must_use]
 pub fn osc8_link(url: &str, label: &str) -> String {
+    let url = osc8_safe(url);
+    let label = osc8_safe(label);
     format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
 }
 
@@ -67,13 +76,21 @@ fn find_url_start(text: &str) -> Option<usize> {
 /// screen).
 #[must_use]
 pub fn osc8_linkify(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let clean: String = text
+        .chars()
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        .collect();
+    let mut out = String::with_capacity(clean.len());
+    let mut rest = clean.as_str();
     while let Some(index) = find_url_start(rest) {
         out.push_str(&rest[..index]);
         let after = &rest[index..];
         let mut end = after
-            .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '<'))
+            .find(|ch: char| {
+                ch.is_control()
+                    || ch.is_whitespace()
+                    || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '<')
+            })
             .unwrap_or(after.len());
         while end > 0
             && after[..end]
@@ -317,6 +334,16 @@ mod tests {
         assert!(
             linked.contains("\x1b]8;;http://x.test/b\x1b\\http://x.test/b\x1b]8;;\x1b\\"),
             "{linked}"
+        );
+        let hostile = osc8_link("https://x/\x07\x1b]52;c;AAAA\x07", "label\x1b");
+        assert!(
+            !hostile.contains('\x07') && !hostile.contains("\x1b]52"),
+            "control bytes must not break the OSC 8 frame: {hostile:?}"
+        );
+        let linked = osc8_linkify("https://x.test/a\x07\x1b]52;c;AAAA\x07tail");
+        assert!(
+            !linked.contains('\x07') && !linked.contains("\x1b]52"),
+            "linkify must not emit raw control bytes: {linked:?}"
         );
         assert_eq!(osc133_transition(false, true), Some("\x1b]133;C\x07"));
         assert_eq!(osc133_transition(true, false), Some(OSC133_READY));
