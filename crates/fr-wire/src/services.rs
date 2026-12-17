@@ -826,6 +826,60 @@ pub mod working_directory {
     pub const METHOD_VIEW: u32 = 907;
 }
 
+/// The `'worktrees'` service face (owner crate `fr-worktree`; dsh
+/// `ctx.worktrees` — the `@deepseek-ai/dsh-experimental-worktree` service).
+///
+/// The face creates a fresh branch and checkout at a pinned local
+/// revision, then publishes the new checkout as the calling session's
+/// working directory. The fr carrier adds two optional request fields
+/// the dsh in-process face receives directly: `token` names the calling
+/// tool execution so the service can probe cancellation through the
+/// tools `abort-state` selector (the fr abort carrier), and `tool_call`
+/// binds spawned subprocesses to the fr-tools abort watcher's
+/// kill-by-tool-call sweep.
+pub mod worktrees {
+    use serde::{Deserialize, Serialize};
+
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "worktrees";
+    /// Face metadata echo (`{plugin, service, methods}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{agent, request?, token?, tool_call?}` → the created checkout
+    /// record `{path, branch, baseCommit, repositoryRoot}` (dsh
+    /// `WorktreeService.create`).
+    pub const METHOD_CREATE: u32 = 1;
+
+    /// The `CreateWorktreeRequest` wire shape (dsh
+    /// `packages/experimental/worktree/src/types.ts`).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CreateWorktreeRequest {
+        /// New branch name, also used as the relative checkout directory;
+        /// omission generates a name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        /// Local revision to resolve before creation; omission selects
+        /// `HEAD`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub from: Option<String>,
+    }
+
+    /// The `CreatedWorktree` wire shape (dsh
+    /// `packages/experimental/worktree/src/types.ts`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CreatedWorktree {
+        /// Canonical absolute checkout directory.
+        pub path: String,
+        /// Newly created branch name.
+        pub branch: String,
+        /// Resolved commit object name.
+        #[serde(rename = "baseCommit")]
+        pub base_commit: String,
+        /// Canonical root of the source checkout.
+        #[serde(rename = "repositoryRoot")]
+        pub repository_root: String,
+    }
+}
+
 /// The `'approval'` service face (owner crate `fr-approval`).
 pub mod approval {
     /// The provided service name consumers call.

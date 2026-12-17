@@ -1,0 +1,760 @@
+// Rust guideline compliant 2026-12-17
+//! The worktree creation state machine (dsh
+//! `packages/experimental/worktree/src/index.ts` plus `process.ts` and
+//! `directory.ts`, 1:1).
+//!
+//! Every command runs under the calling session's unchanged file policy:
+//! the resolved policy goes to the `subprocess` face unmodified, wraps the
+//! argv through `sandbox.confine` unless the mode is `danger-full-access`,
+//! removes the Git selector environment, and awaits the full managed-range
+//! settlement. Directory allocation runs the static Node child so the
+//! pool `.gitignore` is written only by the process that creates the pool
+//! and the checkout path is claimed exclusively.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use fr_timeout::TimeoutReason;
+use fr_wire::services::worktrees::{CreateWorktreeRequest, CreatedWorktree};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::config::{Config, relative_path};
+use crate::outbound::Outbound;
+
+/// The environment selectors cleared for every worktree command (dsh
+/// `GIT_ENV`): inherited repository, attribute-tree, command-line
+/// configuration, and replacement-ref selectors never leak into the
+/// managed subprocess.
+const GIT_ENV: [&str; 15] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_ATTR_SOURCE",
+];
+
+/// The static child program for exclusive checkout-directory allocation
+/// inside the process sandbox (dsh `PREPARE_DIRECTORY`).
+const PREPARE_DIRECTORY: &str = r"
+import fs from 'node:fs/promises';
+import path from 'node:path';
+async function main() {
+  const [root, destination] = process.argv.slice(1);
+  await fs.mkdir(path.dirname(root), { recursive: true });
+  let created = false;
+  try {
+    await fs.mkdir(root);
+    created = true;
+  } catch (error) {
+    if (error.code !== 'EEXIST' || !(await fs.stat(root)).isDirectory()) throw error;
+  }
+  if (created) await fs.writeFile(path.join(root, '.gitignore'), '*\n', { flag: 'wx' });
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await fs.mkdir(destination);
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1; });
+";
+
+/// The timeout code carried by one command's deadline (dsh
+/// `WORKTREE_TIMEOUT`).
+const TIMEOUT_CODE: &str = "WORKTREE_TIMEOUT";
+/// The wait slice used to observe cancellation while a child runs.
+const WAIT_SLICE_MS: u64 = 50;
+/// The cleanup wait beyond the configured termination grace.
+const CLEANUP_SLACK_MS: u64 = 5_000;
+
+/// The service lifetime: disposal aborts pending operations and waits for
+/// their settlement (dsh `ctx.effect` disposal).
+#[derive(Debug, Default)]
+pub struct Lifetime {
+    aborted: AtomicBool,
+    active: Mutex<usize>,
+    ready: Condvar,
+}
+
+impl Lifetime {
+    /// Whether disposal has started.
+    #[must_use]
+    pub fn is_aborted(&self) -> bool {
+        self.aborted.load(Ordering::Acquire)
+    }
+
+    /// Starts disposal: pending operations observe the abort at their next
+    /// check.
+    pub fn abort(&self) {
+        self.aborted.store(true, Ordering::Release);
+        let _active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ready.notify_all();
+    }
+
+    /// Registers one pending operation, refusing after disposal.
+    fn enter(self: &Arc<Self>) -> Result<ActiveGuard, String> {
+        if self.is_aborted() {
+            return Err("worktree service disposed".to_owned());
+        }
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active += 1;
+        drop(active);
+        Ok(ActiveGuard {
+            lifetime: Arc::clone(self),
+        })
+    }
+
+    /// Waits until every pending operation has settled.
+    pub fn wait_idle(&self) {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *active > 0 {
+            active = self
+                .ready
+                .wait(active)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(active);
+    }
+}
+
+/// One pending operation's liveness registration.
+struct ActiveGuard {
+    lifetime: Arc<Lifetime>,
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .lifetime
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active = active.saturating_sub(1);
+        if *active == 0 {
+            self.lifetime.ready.notify_all();
+        }
+    }
+}
+
+/// The worktree service domain.
+pub struct Worktrees {
+    outbound: Outbound,
+    config: Config,
+    lifetime: Arc<Lifetime>,
+}
+
+impl std::fmt::Debug for Worktrees {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worktrees")
+            .field("config", &self.config)
+            .field("aborted", &self.lifetime.is_aborted())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One command's captured output and exit status.
+#[derive(Debug, Clone)]
+struct CommandOutput {
+    stdout: String,
+    exit_code: i32,
+}
+
+/// The branch and revision resolved from one request.
+#[derive(Debug, Clone)]
+struct WorktreeSpec {
+    branch: String,
+    revision: String,
+}
+
+impl Worktrees {
+    /// Builds the service over one outbound face and resolved config.
+    #[must_use]
+    pub fn new(outbound: Outbound, config: Config) -> Self {
+        Self {
+            outbound,
+            config,
+            lifetime: Arc::new(Lifetime::default()),
+        }
+    }
+
+    /// Aborts every pending operation and waits for its settlement (the
+    /// dsh disposal effect).
+    pub fn dispose(&self) {
+        self.lifetime.abort();
+        self.lifetime.wait_idle();
+    }
+
+    /// The configured service limits (for diagnostics and tests).
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Creates a fresh branch and checkout at a pinned local revision,
+    /// then enters it through the working-directory service.
+    ///
+    /// # Errors
+    ///
+    /// Returns the dsh creation refusal text: invalid name or revision,
+    /// an existing branch or checkout path, a failing Git/Node command,
+    /// timeout/cancellation, or the wrapped incomplete-worktree error.
+    pub fn create(
+        &self,
+        agent: &str,
+        request: &CreateWorktreeRequest,
+        token: Option<u64>,
+        tool_call: Option<&Value>,
+    ) -> Result<CreatedWorktree, String> {
+        let operation = Operation {
+            service: self,
+            token,
+            tool_call,
+        };
+        operation.check_signal()?;
+        let spec = self.resolve(request)?;
+        let _active = self.lifetime.enter()?;
+        self.create_checkout(&operation, agent, &spec)
+    }
+
+    /// Resolves the request into the branch and local revision (dsh
+    /// `resolve`).
+    fn resolve(&self, request: &CreateWorktreeRequest) -> Result<WorktreeSpec, String> {
+        let branch = request
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("{}{}", self.config.name_prefix, Uuid::new_v4()));
+        if !relative_path(&branch) || branch.starts_with('-') {
+            return Err("worktree name must be a relative Git branch name".to_owned());
+        }
+        let revision = request.from.clone().unwrap_or_else(|| "HEAD".to_owned());
+        if revision.is_empty() {
+            return Err("worktree from must name a local commit, branch, or tag".to_owned());
+        }
+        Ok(WorktreeSpec { branch, revision })
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the creation sequence mirrors the dsh source operation for operation"
+    )]
+    fn create_checkout(
+        &self,
+        operation: &Operation<'_>,
+        agent: &str,
+        spec: &WorktreeSpec,
+    ) -> Result<CreatedWorktree, String> {
+        operation.check_signal()?;
+        let cwd = self.outbound.working_directory_ensure(agent)?;
+        operation.check_signal()?;
+        let policy = self.outbound.sandbox_policy_resolve(agent)?;
+        operation.check_signal()?;
+
+        let run =
+            |directory: &str, args: &[&str], allowed: &[i32], overrides: &[(String, String)]| {
+                let mut argv = vec![
+                    self.config.git_command.clone(),
+                    "-c".to_owned(),
+                    "core.hooksPath=/dev/null".to_owned(),
+                    "-c".to_owned(),
+                    "core.fsmonitor=false".to_owned(),
+                ];
+                argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+                operation.run_command(&policy, directory, &argv, allowed, overrides)
+            };
+
+        let _ = run(
+            &cwd,
+            &["check-ref-format", &format!("refs/heads/{}", spec.branch)],
+            &[0],
+            &[],
+        )?;
+        let root_output = run(&cwd, &["rev-parse", "--show-toplevel"], &[0], &[])?;
+        let root_text = strip_line_ending(&root_output.stdout);
+        let root_target = self.outbound.fs_resolve(root_text, Some(&cwd))?;
+        let repository_root = self.outbound.fs_process_path(&root_target)?;
+        let base = run(
+            &repository_root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{}^{{commit}}", spec.revision),
+            ],
+            &[0],
+            &[],
+        )?;
+        let base_commit = base.stdout.trim().to_owned();
+        let existing = run(
+            &repository_root,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{}", spec.branch),
+            ],
+            &[0, 1],
+            &[],
+        )?;
+        if existing.exit_code == 0 {
+            return Err(format!("worktree branch already exists: {}", spec.branch));
+        }
+        let pool = self
+            .outbound
+            .fs_resolve(&self.config.directory, Some(&repository_root))?;
+        let pool_path = self.outbound.fs_process_path(&pool)?;
+        let destination = self.outbound.fs_resolve(&spec.branch, Some(&pool_path))?;
+        let path = self.outbound.fs_process_path(&destination)?;
+        if self.outbound.fs_lstat(&path)?.is_some() {
+            return Err(format!("worktree path already exists: {path}"));
+        }
+        let outcome = (|| -> Result<CreatedWorktree, String> {
+            operation.check_signal()?;
+            let node_argv = vec![
+                self.config.node_command.clone(),
+                "--input-type=module".to_owned(),
+                "-e".to_owned(),
+                PREPARE_DIRECTORY.to_owned(),
+                pool_path.clone(),
+                path.clone(),
+            ];
+            operation.run_command(&policy, &repository_root, &node_argv, &[0], &[])?;
+            let _ = run(
+                &repository_root,
+                &[
+                    "--work-tree",
+                    &repository_root,
+                    "worktree",
+                    "add",
+                    "--no-checkout",
+                    "-b",
+                    &spec.branch,
+                    "--",
+                    &path,
+                    &base_commit,
+                ],
+                &[0],
+                &[],
+            )?;
+            let configured = run(
+                &path,
+                &[
+                    "config",
+                    "--null",
+                    "--name-only",
+                    "--get-regexp",
+                    "^filter\\.",
+                ],
+                &[0, 1],
+                &[],
+            )?;
+            let drivers = filter_drivers(&configured.stdout);
+            let overrides = config_overrides(&drivers);
+            let _ = run(
+                &path,
+                &[
+                    "--work-tree",
+                    &path,
+                    "reset",
+                    "--hard",
+                    "--no-recurse-submodules",
+                    &base_commit,
+                ],
+                &[0],
+                &overrides,
+            )?;
+            let canonical_path = self.outbound.working_directory_set(agent, &path)?;
+            Ok(CreatedWorktree {
+                path: canonical_path,
+                branch: spec.branch.clone(),
+                base_commit: base_commit.clone(),
+                repository_root: repository_root.clone(),
+            })
+        })();
+        outcome.map_err(|error| {
+            format!(
+                "Could not finish worktree {} at {path}. Any created checkout and branch are retained. {error}",
+                spec.branch
+            )
+        })
+    }
+}
+
+/// The operation-scoped execution context: signal probing, cancellation,
+/// deadlines, and the subprocess lifecycle.
+struct Operation<'a> {
+    service: &'a Worktrees,
+    token: Option<u64>,
+    tool_call: Option<&'a Value>,
+}
+
+impl Operation<'_> {
+    /// Checks the disposal lifetime and the calling execution's abort
+    /// state.
+    fn check_signal(&self) -> Result<(), String> {
+        if self.service.lifetime.is_aborted() {
+            return Err("worktree service disposed".to_owned());
+        }
+        if let Some(token) = self.token
+            && self
+                .service
+                .outbound
+                .tools_abort_state(token)
+                .unwrap_or(false)
+        {
+            return Err("worktree operation aborted".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The public timeout message (dsh `WORKTREE_TIMEOUT` reason text).
+    fn timeout_message(&self) -> String {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the config bound is at most 2^31-1, exactly representable as f64"
+        )]
+        let timeout_ms = self.service.config.timeout_ms as f64;
+        TimeoutReason {
+            code: TIMEOUT_CODE,
+            timeout_ms,
+        }
+        .to_string()
+    }
+
+    /// Runs one argv without a shell under the unchanged calling policy.
+    fn run_command(
+        &self,
+        policy: &Value,
+        cwd: &str,
+        argv: &[String],
+        allowed_exit_codes: &[i32],
+        overrides: &[(String, String)],
+    ) -> Result<CommandOutput, String> {
+        self.check_signal()?;
+        let deadline = Instant::now() + Duration::from_millis(self.service.config.timeout_ms);
+        let Some(program_name) = argv.first() else {
+            return Err("worktree command argv is empty".to_owned());
+        };
+        let program = self
+            .service
+            .outbound
+            .subprocess_resolve_executable(program_name)?;
+        let mut command = vec![program];
+        command.extend(argv.iter().skip(1).cloned());
+        let wrapped = if policy.get("mode").and_then(Value::as_str) == Some("danger-full-access") {
+            command
+        } else {
+            self.service.outbound.sandbox_confine(&command, policy)?
+        };
+        self.check_signal()?;
+        if Instant::now() >= deadline {
+            return Err(self.timeout_message());
+        }
+        let mut env = serde_json::Map::new();
+        for key in GIT_ENV {
+            env.insert((*key).to_owned(), Value::Null);
+        }
+        env.insert("GIT_TERMINAL_PROMPT".to_owned(), json!("0"));
+        env.insert("GIT_LFS_SKIP_SMUDGE".to_owned(), json!("1"));
+        env.insert("GIT_NO_LAZY_FETCH".to_owned(), json!("1"));
+        for (key, value) in overrides {
+            env.insert(key.clone(), json!(value));
+        }
+        let mut spec = json!({
+            "argv": wrapped,
+            "cwd": cwd,
+            "env": env,
+            "grace_ms": self.service.config.grace_ms,
+            "stdio": {
+                "stdin": "ignore",
+                "stdout": { "max_bytes": self.service.config.max_output_bytes },
+                "stderr": { "max_bytes": self.service.config.max_output_bytes },
+            },
+        });
+        if let Some(tool_call) = self.tool_call {
+            spec["tool_call"] = tool_call.clone();
+        }
+        let handle = self.service.outbound.subprocess_spawn(&spec)?;
+        let child = ChildGuard {
+            outbound: self.service.outbound,
+            handle,
+            grace_ms: self.service.config.grace_ms,
+        };
+        let outcome = self.wait_child(&child.handle, deadline)?;
+        let stdout = self
+            .service
+            .outbound
+            .subprocess_read(&child.handle, "stdout", 0)?;
+        let stderr = self
+            .service
+            .outbound
+            .subprocess_read(&child.handle, "stderr", 0)?;
+        let exit_code = outcome.get("exit_code").and_then(Value::as_i64);
+        let allowed = exit_code.is_some_and(|code| {
+            allowed_exit_codes
+                .iter()
+                .any(|allowed| i64::from(*allowed) == code)
+        });
+        if !allowed {
+            let label = outcome
+                .get("signal")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| exit_code.map(|code| code.to_string()))
+                .unwrap_or_else(|| "null".to_owned());
+            let stderr_text = stderr
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            return Err(format!("worktree command failed ({label}): {stderr_text}"));
+        }
+        if stdout.get("lossy").and_then(Value::as_bool) == Some(true) {
+            return Err("worktree command output exceeds maxOutputBytes".to_owned());
+        }
+        let stdout_text = stdout
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(CommandOutput {
+            stdout: stdout_text,
+            exit_code: exit_code
+                .and_then(|code| i32::try_from(code).ok())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Awaits the child's settlement in short slices, checking cancellation
+    /// and the command deadline between them.
+    fn wait_child(&self, handle: &str, deadline: Instant) -> Result<Value, String> {
+        loop {
+            self.check_signal()?;
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(self.timeout_message());
+            }
+            let remaining_ms = u64::try_from(deadline.saturating_duration_since(now).as_millis())
+                .unwrap_or(WAIT_SLICE_MS);
+            let slice = remaining_ms.clamp(1, WAIT_SLICE_MS);
+            let reply = self.service.outbound.subprocess_wait(handle, slice)?;
+            if reply.get("settled").and_then(Value::as_bool) == Some(true) {
+                self.check_signal()?;
+                if Instant::now() >= deadline {
+                    return Err(self.timeout_message());
+                }
+                return Ok(reply);
+            }
+        }
+    }
+}
+
+/// Removes one trailing newline (optionally CRLF) from a command line
+/// (dsh `replace(/\r?\n$/, '')`).
+fn strip_line_ending(text: &str) -> &str {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.strip_suffix('\r').unwrap_or(text)
+}
+
+/// Extracts the configured filter driver names (dsh `^filter\.` parse over
+/// NUL-separated config keys), preserving first-seen order.
+fn filter_drivers(stdout: &str) -> Vec<String> {
+    let mut drivers: Vec<String> = Vec::new();
+    for key in stdout.split('\0') {
+        let Some(separator) = key.rfind('.') else {
+            continue;
+        };
+        if separator <= "filter.".len() || !key.starts_with("filter.") {
+            continue;
+        }
+        let attribute = &key[separator + 1..];
+        if !matches!(attribute, "clean" | "smudge" | "process" | "required") {
+            continue;
+        }
+        let driver = &key["filter.".len()..separator];
+        if !driver.is_empty() && !drivers.iter().any(|seen| seen == driver) {
+            drivers.push(driver.to_owned());
+        }
+    }
+    drivers
+}
+
+/// Builds the command-local `GIT_CONFIG_*` overrides that disable every
+/// configured clean/smudge/process filter (required becomes false; the
+/// others become empty).
+fn config_overrides(drivers: &[String]) -> Vec<(String, String)> {
+    let mut overrides = Vec::with_capacity(drivers.len() * 4 + 1);
+    overrides.push((
+        "GIT_CONFIG_COUNT".to_owned(),
+        (drivers.len() * 4).to_string(),
+    ));
+    let mut index = 0;
+    for driver in drivers {
+        for attribute in ["clean", "smudge", "process", "required"] {
+            overrides.push((
+                format!("GIT_CONFIG_KEY_{index}"),
+                format!("filter.{driver}.{attribute}"),
+            ));
+            overrides.push((
+                format!("GIT_CONFIG_VALUE_{index}"),
+                if attribute == "required" {
+                    "false".to_owned()
+                } else {
+                    String::new()
+                },
+            ));
+            index += 1;
+        }
+    }
+    overrides
+}
+
+/// The spawned child's cleanup guard: terminate and wait for the managed
+/// range before retiring the handle (dsh `finally { terminate; waitForExit }`).
+struct ChildGuard {
+    outbound: Outbound,
+    handle: String,
+    grace_ms: u64,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.outbound.subprocess_terminate(&self.handle);
+        let deadline =
+            Instant::now() + Duration::from_millis(self.grace_ms.saturating_add(CLEANUP_SLACK_MS));
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining_ms = u64::try_from(deadline.saturating_duration_since(now).as_millis())
+                .unwrap_or(WAIT_SLICE_MS);
+            let slice = remaining_ms.clamp(1, WAIT_SLICE_MS);
+            match self.outbound.subprocess_wait(&self.handle, slice) {
+                Ok(reply) if reply.get("settled").and_then(Value::as_bool) == Some(true) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        self.outbound.subprocess_dispose(&self.handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The filter key parse keeps first-seen driver order and every
+    /// attribute family.
+    #[test]
+    fn filter_drivers_parse_nul_separated_keys() {
+        let stdout = "filter.lfs.clean\0filter.lfs.smudge\0filter.lfs.process\0filter.lfs.required\0filter.some.nested.driver.clean\0core.autocrlf\0";
+        assert_eq!(
+            filter_drivers(stdout),
+            vec!["lfs".to_owned(), "some.nested.driver".to_owned()]
+        );
+        assert_eq!(filter_drivers(""), Vec::<String>::new());
+        assert_eq!(filter_drivers("filter..clean\0"), Vec::<String>::new());
+    }
+
+    /// The overrides carry one four-attribute block per driver with only
+    /// `required` disabled to false.
+    #[test]
+    fn config_overrides_disable_every_filter_attribute() {
+        let overrides = config_overrides(&["lfs".to_owned()]);
+        assert!(overrides.contains(&("GIT_CONFIG_COUNT".to_owned(), "4".to_owned())));
+        assert!(
+            overrides.contains(&("GIT_CONFIG_KEY_0".to_owned(), "filter.lfs.clean".to_owned()))
+        );
+        assert!(overrides.contains(&("GIT_CONFIG_VALUE_0".to_owned(), String::new())));
+        assert!(overrides.contains(&(
+            "GIT_CONFIG_KEY_3".to_owned(),
+            "filter.lfs.required".to_owned()
+        )));
+        assert!(overrides.contains(&("GIT_CONFIG_VALUE_3".to_owned(), "false".to_owned())));
+        assert!(config_overrides(&[]).contains(&("GIT_CONFIG_COUNT".to_owned(), "0".to_owned())));
+    }
+
+    /// The line-ending strip removes only one trailing newline pair.
+    #[test]
+    fn strip_line_ending_matches_the_dsh_regex() {
+        assert_eq!(strip_line_ending("/repo\n"), "/repo");
+        assert_eq!(strip_line_ending("/repo\r\n"), "/repo");
+        assert_eq!(strip_line_ending("/repo\n\n"), "/repo\n");
+        assert_eq!(strip_line_ending("/repo"), "/repo");
+    }
+
+    /// Request resolution generates prefixed UUID names and validates the
+    /// explicit forms with the dsh texts.
+    #[test]
+    fn resolve_validates_names_and_revisions() {
+        let service = Worktrees::new(
+            // Outbound is never called in resolve; an inert vtable suffices.
+            Outbound::new(fr_wire::vtable::inert_host_exports()),
+            Config::default(),
+        );
+        let generated = service
+            .resolve(&CreateWorktreeRequest::default())
+            .expect("default resolves");
+        assert!(generated.branch.starts_with("worktree-"));
+        assert_eq!(generated.branch.len(), "worktree-".len() + 36);
+        assert_eq!(generated.revision, "HEAD");
+        assert_eq!(
+            service
+                .resolve(&CreateWorktreeRequest {
+                    name: Some("../escape".to_owned()),
+                    from: None,
+                })
+                .expect_err("traversal rejects"),
+            "worktree name must be a relative Git branch name"
+        );
+        assert_eq!(
+            service
+                .resolve(&CreateWorktreeRequest {
+                    name: Some("-flag".to_owned()),
+                    from: None,
+                })
+                .expect_err("leading dash rejects"),
+            "worktree name must be a relative Git branch name"
+        );
+        assert_eq!(
+            service
+                .resolve(&CreateWorktreeRequest {
+                    name: Some("topic".to_owned()),
+                    from: Some(String::new()),
+                })
+                .expect_err("empty from rejects"),
+            "worktree from must name a local commit, branch, or tag"
+        );
+    }
+
+    /// Disposal refuses new operations and wakes waiting teardown.
+    #[test]
+    fn disposal_refuses_new_operations() {
+        let service = Worktrees::new(
+            Outbound::new(fr_wire::vtable::inert_host_exports()),
+            Config::default(),
+        );
+        service.dispose();
+        let error = service
+            .create("agent", &CreateWorktreeRequest::default(), None, None)
+            .expect_err("disposed refuses");
+        assert_eq!(error, "worktree service disposed");
+    }
+}

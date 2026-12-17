@@ -68,6 +68,8 @@ members = [
     "crates/fr-lsp",
     "crates/fr-tool-lsp",
     "crates/fr-lsp-stdio",
+    "crates/fr-worktree",
+    "crates/fr-tool-worktree",
 ]
 
 [workspace.package]
@@ -183,6 +185,8 @@ fr-token-meter = { path = "crates/fr-token-meter" }
 fr-changes = { path = "crates/fr-changes" }
 fr-commands = { path = "crates/fr-commands" }
 fr-tui = { path = "crates/fr-tui" }
+fr-worktree = { path = "crates/fr-worktree" }
+fr-tool-worktree = { path = "crates/fr-tool-worktree" }
 
 # Lint table aligned with the dougong workspace (PRD 21): the zero-warning
 # gates (fmt / clippy -D warnings / test / doc) must stay reproducible.

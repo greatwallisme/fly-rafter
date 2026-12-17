@@ -735,6 +735,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-credentials-local", credentials_local_row()),
         ("fr-lsp-stdio", lsp_stdio_row()),
         ("fr-tool-lsp", tool_lsp_row()),
+        ("fr-worktree", worktree_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
@@ -2179,6 +2180,62 @@ fn credentials_local_row() -> Schema {
 /// The timer bound as an integer (the fr-timeout constant is the single
 /// source; the value is exactly representable).
 const MAX_TIMER_DELAY_MS_I64: i64 = 2_147_483_647;
+
+/// The `fr-worktree` row (dsh `@deepseek-ai/dsh-experimental-worktree`
+/// Config 1:1, keys kebab-case): the checkout pool, generated name
+/// prefix, executables, and subprocess resource limits. The activation
+/// re-validates the same bounds (positive safe integers up to the timer
+/// ceiling does not fit `Schema::Integer`'s safe-integer default domain,
+/// so the rail carries the number range and the copy re-checks).
+fn worktree_row() -> Schema {
+    object(vec![
+        string_property(
+            "directory",
+            &[],
+            ".agents/worktrees",
+            "Relative checkout pool inside the source repository.",
+        ),
+        string_property(
+            "name-prefix",
+            &[],
+            "worktree-",
+            "Prefix for automatically generated branch and checkout names.",
+        ),
+        string_property(
+            "git-command",
+            &[],
+            "git",
+            "Executable name or absolute execution-world path of a Git release that honors GIT_NO_LAZY_FETCH.",
+        ),
+        string_property(
+            "node-command",
+            &[],
+            "node",
+            "Node executable used for sandboxed directory allocation.",
+        ),
+        number_property(
+            "timeout-ms",
+            Some(1.0),
+            Some(2_147_483_647.0),
+            60_000.0,
+            "Deadline in milliseconds for one command.",
+        ),
+        number_property(
+            "grace-ms",
+            Some(1.0),
+            Some(2_147_483_647.0),
+            3_000.0,
+            "Subprocess termination grace in milliseconds.",
+        ),
+        number_property(
+            "max-output-bytes",
+            Some(1.0),
+            Some(2_147_483_647.0),
+            65_536.0,
+            "Maximum captured bytes per subprocess output stream.",
+        ),
+    ])
+}
 
 /// The `fr-tool-lsp` row (dsh `dsh-tool-lsp` Config): the result caps and
 /// the tool-call timeout budget (the lsp tool moved to its own plugin, so

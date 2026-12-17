@@ -1,0 +1,25 @@
+[package]
+name = "fr-tool-worktree"
+description = "Fly Rafter create_worktree tool plugin: the dsh experimental-tool-worktree parity (one model tool that creates and enters a retained Git worktree)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
+fr-wire.workspace = true
+dougong-abi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

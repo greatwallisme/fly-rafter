@@ -40,6 +40,8 @@ OUT_SUBAGENT = os.path.join(REPO_ROOT, "crates", "fr-subagent", "src", "catalog_
 # The lsp tool now ships in its own plugin (fr-tool-lsp): the frozen row
 # lives beside the tool (the per-plugin catalog judgment).
 OUT_LSP = os.path.join(REPO_ROOT, "crates", "fr-tool-lsp", "src", "catalog_gen.rs")
+# The create_worktree tool ships in its own plugin (fr-tool-worktree).
+OUT_WORKTREE = os.path.join(REPO_ROOT, "crates", "fr-tool-worktree", "src", "catalog_gen.rs")
 
 CATALOG = os.path.join("docs", "tool-catalog.md")
 
@@ -393,6 +395,16 @@ TOOLS = {
     "present": (
         "PRESENT",
         [],
+        "none",
+    ),
+    # The worktree creation tool (PRD 19.2 entry 134: create-worktree moved
+    # out of the 19.1 exclusion with the experimental worktree pair).
+    "create_worktree": (
+        "CREATE_WORKTREE",
+        [
+            ("name", "NAME_TEXT"),
+            ("from", "FROM_TEXT"),
+        ],
         "none",
     ),
 }
@@ -827,11 +839,21 @@ def emit():
         "\n// The lsp tool's frozen catalog rows (dsh tool-lsp; the plugin owns\n"
         "// its extraction face).\n",
     ]
+    worktree_blocks = [
+        HEADER,
+        "\n// The create_worktree tool's frozen catalog rows (dsh\n"
+        "// experimental-tool-worktree; the plugin owns its extraction face).\n",
+    ]
     extracted = {}
     for tool, (stem, keys, section_kind) in TOOLS.items():
         # The lsp row moved to its own plugin crate: its constants ride the
         # separate output file instead of the builtin catalog.
-        out = lsp_blocks if tool == "lsp" else blocks
+        if tool == "lsp":
+            out = lsp_blocks
+        elif tool == "create_worktree":
+            out = worktree_blocks
+        else:
+            out = blocks
         description, _, parsed = extract_tool(catalog, tool)
         description = brand_map(description)
         parameters = brand_map(json.dumps(parsed, indent=2, ensure_ascii=False))
@@ -1094,6 +1116,10 @@ def emit():
     subagent_generated = "".join(subagent_blocks)
     lsp_generated = "".join(lsp_blocks)
     status = write_or_check(rustfmt(lsp_generated, ".rs"), OUT_LSP)
+    if status != 0:
+        return status
+    worktree_generated = "".join(worktree_blocks)
+    status = write_or_check(rustfmt(worktree_generated, ".rs"), OUT_WORKTREE)
     if status != 0:
         return status
     return write_or_check(rustfmt(subagent_generated, ".rs"), OUT_SUBAGENT)

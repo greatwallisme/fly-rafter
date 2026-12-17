@@ -1878,6 +1878,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-tool-worktree"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-tools"
 version = "0.1.0"
 dependencies = [
@@ -2035,6 +2046,19 @@ name = "fr-workspace"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "fr-worktree"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "serde",
  "serde_json",

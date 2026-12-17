@@ -1,0 +1,31 @@
+[package]
+name = "fr-worktree"
+description = "Fly Rafter worktree service plugin: the dsh experimental-worktree twin (create and enter retained Git worktrees under the calling session policy)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the `cdylib, rlib` dependency's unhashed rlib path
+# (E0463 with 0 tests to run). Skipping the empty stage loses nothing.
+doctest = false
+
+[dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
+fr-timeout.workspace = true
+fr-wire.workspace = true
+# Kernel family edge for the C-ABI dylib artifact (PRD 4.5).
+dougong-abi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

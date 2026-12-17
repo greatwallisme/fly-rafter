@@ -4,7 +4,7 @@
 >
 > Regenerate with `FR_CATALOG_WRITE=1 cargo test -p fr --test quality_scope_gates generated_docs_replay_without_drift`.
 >
-> Dormant plugin rows (`lsp`) are not listed; a deployment patch enables them (PRD 19.2 条 55).
+> Dormant plugin rows (`lsp`, `worktree`, `tool-worktree`) are not listed; a deployment patch enables them (PRD 19.2 条 55/134).
 
 Tools: 39.
 

@@ -107,6 +107,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "builtin-tools",
     "user-questions",
     "working-directory",
+    // The worktree service pair (PRD 19.2 entry 134 scope expansion).
+    "worktrees",
     // M5 Web rows (appendix v3 §9.1; PRD 4.4 amended 2026-11-23).
     "agentPresets",
     "connection",
@@ -790,8 +792,8 @@ fn render_tool_markdown(listing: &Value) -> String {
          > Regenerate with `FR_CATALOG_WRITE=1 cargo test -p fr --test \
          quality_scope_gates generated_docs_replay_without_drift`.\n\
          >\n\
-         > Dormant plugin rows (`lsp`) are not listed; a deployment patch enables \
-         them (PRD 19.2 条 55).\n\n",
+         > Dormant plugin rows (`lsp`, `worktree`, `tool-worktree`) are not listed; a \
+         deployment patch enables them (PRD 19.2 条 55/134).\n\n",
     );
     let schemas = listing["schemas"]
         .as_array()

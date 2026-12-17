@@ -1,0 +1,285 @@
+// Rust guideline compliant 2026-12-17
+//! The copied-vtable require seam and the consumed service faces.
+//!
+//! Every cross-plugin call goes through `ctx.require` semantics (the
+//! `HostExports.require` dynamic channel): `working-directory` for the
+//! source cwd and the final directory publication, `fs` for path
+//! canonicalization and existence probes, `sandbox-policy`/`sandbox` for
+//! the calling session's unchanged file policy, `subprocess` for every
+//! Git and Node command, and `tools` for the abort-state probe.
+
+use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
+use fr_wire::services::{fs, sandbox, sandbox_policy, subprocess, tools, working_directory};
+use serde_json::{Value, json};
+
+/// The copied host vtable wrapper (callable until this activation's
+/// `teardown` returns).
+#[derive(Debug, Clone, Copy)]
+pub struct Outbound(HostExports);
+
+impl Outbound {
+    /// Wraps the vtable copied at `setup`.
+    #[must_use]
+    pub const fn new(host: HostExports) -> Self {
+        Self(host)
+    }
+
+    /// Performs one synchronous cross-plugin call with the growable buffer
+    /// protocol, unwrapping the host's `{"error": ...}` failure detail.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host status detail (with its error envelope unwrapped)
+    /// or the documented reply ceiling refusal.
+    pub fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
+        loop {
+            let mut buf = vec![0_u8; cap];
+            let mut len = 0_usize;
+            // SAFETY: the copied vtable is live until this activation's
+            // `teardown` returns; buffers are caller-owned.
+            let status = unsafe {
+                (self.0.require)(
+                    self.0.host_handle,
+                    service.as_ptr(),
+                    service.len(),
+                    method,
+                    payload.as_ptr(),
+                    payload.len(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut len,
+                )
+            };
+            if status == STATUS_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err("worktree endpoint reply exceeds the size ceiling".to_owned());
+                }
+                cap = cap.saturating_mul(2);
+                continue;
+            }
+            buf.truncate(len);
+            if status == STATUS_OK {
+                return Ok(buf);
+            }
+            let detail = String::from_utf8_lossy(&buf);
+            return Err(fr_wire::outbound::error_message(&detail));
+        }
+    }
+
+    /// Calls one method with a JSON document and decodes the JSON reply.
+    fn call_json(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        let body = serde_json::to_vec(payload)
+            .map_err(|error| format!("worktree payload encode failed: {error}"))?;
+        let reply = self.require(service, method, &body)?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("worktree reply decode failed: {error}"))
+    }
+
+    /// `working-directory.ensure`: the validated or recovered cwd.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `cwd`.
+    pub fn working_directory_ensure(&self, agent: &str) -> Result<String, String> {
+        self.working_directory_call(working_directory::METHOD_ENSURE, agent, None)
+    }
+
+    /// `working-directory.set`: publishes the new cwd and returns the
+    /// canonical path.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `cwd`.
+    pub fn working_directory_set(&self, agent: &str, path: &str) -> Result<String, String> {
+        self.working_directory_call(working_directory::METHOD_SET, agent, Some(path))
+    }
+
+    fn working_directory_call(
+        &self,
+        method: u32,
+        agent: &str,
+        path: Option<&str>,
+    ) -> Result<String, String> {
+        let mut payload = json!({ "agent": agent });
+        if let Some(path) = path {
+            payload["path"] = Value::String(path.to_owned());
+        }
+        let reply = self.call_json(working_directory::SERVICE_NAME, method, &payload)?;
+        reply
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "working-directory reply carries no cwd".to_owned())
+    }
+
+    /// `fs.resolve`: the opaque target for `path` relative to `cwd`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `target`.
+    pub fn fs_resolve(&self, path: &str, cwd: Option<&str>) -> Result<Value, String> {
+        let mut payload = json!({ "path": path });
+        if let Some(cwd) = cwd {
+            payload["cwd"] = Value::String(cwd.to_owned());
+        }
+        let reply = self.call_json(fs::SERVICE_NAME, fs::METHOD_RESOLVE, &payload)?;
+        reply
+            .get("target")
+            .cloned()
+            .ok_or_else(|| "fs resolve reply carries no target".to_owned())
+    }
+
+    /// `fs.process-path`: the canonical absolute path a subprocess opens.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `path`.
+    pub fn fs_process_path(&self, target: &Value) -> Result<String, String> {
+        let payload = json!({ "target": target });
+        let reply = self.call_json(fs::SERVICE_NAME, fs::METHOD_PROCESS_PATH, &payload)?;
+        reply
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "fs process-path reply carries no path".to_owned())
+    }
+
+    /// `fs.lstat`: whether `path` currently exists (without following the
+    /// final symlink).
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `info`.
+    pub fn fs_lstat(&self, path: &str) -> Result<Option<Value>, String> {
+        let payload = json!({ "path": path });
+        let reply = self.call_json(fs::SERVICE_NAME, fs::METHOD_LSTAT, &payload)?;
+        match reply.get("info") {
+            Some(Value::Null) => Ok(None),
+            Some(info) => Ok(Some(info.clone())),
+            None => Err("fs lstat reply carries no info".to_owned()),
+        }
+    }
+
+    /// `sandbox-policy.resolve`: the calling session's complete policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn sandbox_policy_resolve(&self, session: &str) -> Result<Value, String> {
+        let payload = json!({ "session": session });
+        self.call_json(
+            sandbox_policy::SERVICE_NAME,
+            sandbox_policy::METHOD_RESOLVE,
+            &payload,
+        )
+    }
+
+    /// `sandbox.confine`: wraps one exact argv under the resolved policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal (including fail-closed
+    /// `SANDBOX_UNAVAILABLE` text) or a reply missing `argv`.
+    pub fn sandbox_confine(&self, argv: &[String], policy: &Value) -> Result<Vec<String>, String> {
+        let payload = json!({ "argv": argv, "policy": policy });
+        let reply = self.call_json(sandbox::SERVICE_NAME, sandbox::METHOD_CONFINE, &payload)?;
+        serde_json::from_value(
+            reply
+                .get("argv")
+                .cloned()
+                .ok_or_else(|| "sandbox confine reply carries no argv".to_owned())?,
+        )
+        .map_err(|error| format!("sandbox confine argv decode failed: {error}"))
+    }
+
+    /// `subprocess.resolve-executable`: resolves a PATH name or absolute
+    /// path.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `path`.
+    pub fn subprocess_resolve_executable(&self, command: &str) -> Result<String, String> {
+        let payload = json!({ "command": command });
+        let reply = self.call_json(
+            subprocess::SERVICE_NAME,
+            subprocess::METHOD_RESOLVE_EXECUTABLE,
+            &payload,
+        )?;
+        reply
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "subprocess resolve-executable reply carries no path".to_owned())
+    }
+
+    /// `subprocess.spawn`: starts one fully specified process.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `handle`.
+    pub fn subprocess_spawn(&self, spec: &Value) -> Result<String, String> {
+        let reply = self.call_json(subprocess::SERVICE_NAME, subprocess::METHOD_SPAWN, spec)?;
+        reply
+            .get("handle")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "subprocess spawn reply carries no handle".to_owned())
+    }
+
+    /// `subprocess.wait`: one bounded wait slice for exit facts.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn subprocess_wait(&self, handle: &str, timeout_ms: u64) -> Result<Value, String> {
+        let payload = json!({ "handle": handle, "timeout_ms": timeout_ms });
+        self.call_json(subprocess::SERVICE_NAME, subprocess::METHOD_WAIT, &payload)
+    }
+
+    /// `subprocess.read`: reads one collected stream from a byte offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn subprocess_read(&self, handle: &str, stream: &str, from: u64) -> Result<Value, String> {
+        let payload = json!({ "handle": handle, "stream": stream, "from": from });
+        self.call_json(subprocess::SERVICE_NAME, subprocess::METHOD_READ, &payload)
+    }
+
+    /// `subprocess.terminate`: begins the managed-range termination
+    /// procedure (idempotent).
+    pub fn subprocess_terminate(&self, handle: &str) {
+        let payload = json!({ "handle": handle });
+        let _ = self.call_json(
+            subprocess::SERVICE_NAME,
+            subprocess::METHOD_TERMINATE,
+            &payload,
+        );
+    }
+
+    /// `subprocess.dispose`: retires one settled handle row.
+    pub fn subprocess_dispose(&self, handle: &str) {
+        let payload = json!({ "handle": handle });
+        let _ = self.call_json(
+            subprocess::SERVICE_NAME,
+            subprocess::METHOD_DISPOSE,
+            &payload,
+        );
+    }
+
+    /// `tools.abort-state`: whether the calling execution's signal has
+    /// aborted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn tools_abort_state(&self, token: u64) -> Result<bool, String> {
+        let payload = json!({ "token": token });
+        let reply = self.call_json(tools::SERVICE_NAME, tools::METHOD_ABORT_STATE, &payload)?;
+        Ok(reply
+            .get("aborted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+}
