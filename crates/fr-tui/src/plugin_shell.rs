@@ -1438,7 +1438,7 @@ fn run_ui(
     let startup_warning =
         env::tmux_extended_keys_warning(context.in_tmux, keyboard_enhanced).map(str::to_owned);
     let backend = ratatui::backend::CrosstermBackend::new(render);
-    let mut terminal = match ratatui::Terminal::new(backend) {
+    let mut terminal = match open_terminal(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
             let _ = writeln_stderr(&format!("fr: cannot create the terminal: {error}"));
@@ -4965,12 +4965,14 @@ fn adopt_session(
     Ok(header.agent_preset)
 }
 
-/// One key or paste delivered by the polling thread.
+/// One key, paste, pointer gesture, or terminal resize delivered by the
+/// polling thread.
 #[derive(Debug)]
 enum UiEvent {
     Key(crossterm::event::KeyEvent),
     Paste(String),
     Mouse(crossterm::event::MouseEvent),
+    Resize,
 }
 
 /// One command execution's reply.
@@ -6035,6 +6037,38 @@ fn read_git_branch(cwd: &str) -> Option<String> {
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
+/// Creates the terminal and wipes any prior screen content.
+///
+/// `Terminal::new` starts from an empty diff buffer, so without a clear the
+/// first frame only writes its non-blank cells and any earlier screen bytes
+/// (a previous main-screen session, or a multiplexer that preserved the
+/// alternate buffer) show through every blank cell. Clearing through the
+/// `Terminal` erases the screen and resets the diff base, so the first frame
+/// paints from a clean canvas.
+fn open_terminal<B: ratatui::backend::Backend>(
+    backend: B,
+) -> std::io::Result<ratatui::Terminal<B>> {
+    let mut terminal = ratatui::Terminal::new(backend)?;
+    terminal.clear()?;
+    Ok(terminal)
+}
+
+/// Forces a full repaint after the screen buffer changed underneath ratatui
+/// (the `/config` `tui-mode` alternate-screen switch).
+///
+/// `apply_tui_mode` clears the screen through the raw writer, leaving
+/// ratatui's previous buffer pointing at the old screen's cells and the
+/// existing frame buffer out of sync with the freshly cleared screen. The
+/// clear through `Terminal` resets that diff base so the next draw emits the
+/// whole frame instead of only the cells that changed since the old mode.
+fn refresh_after_mode_switch<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+) -> Result<(), String> {
+    terminal
+        .clear()
+        .map_err(|error| format!("TUI mode switched, but refreshing the terminal failed: {error}"))
+}
+
 /// The main UI loop.
 #[expect(
     clippy::too_many_arguments,
@@ -6218,6 +6252,10 @@ async fn ui_loop(
                             | crate::mouse::MouseOutcome::None => None,
                         }
                     }
+                    UiEvent::Resize => {
+                        next_frame = tokio::time::Instant::now();
+                        None
+                    }
                     UiEvent::Key(key) => Some(key),
                 };
                 if let Some(key) = key {
@@ -6357,6 +6395,10 @@ async fn ui_loop(
                                         terminal.backend_mut().writer_mut(),
                                         Some(guard),
                                     ) {
+                                        core.model.notice(message, Level::Error);
+                                    } else if let Err(message) =
+                                        refresh_after_mode_switch(terminal)
+                                    {
                                         core.model.notice(message, Level::Error);
                                     }
                                 } else {
@@ -6954,6 +6996,10 @@ async fn ui_loop(
                                                     terminal.backend_mut().writer_mut(),
                                                     Some(guard),
                                                 ) {
+                                                    core.model.notice(message, Level::Error);
+                                                } else if let Err(message) =
+                                                    refresh_after_mode_switch(terminal)
+                                                {
                                                     core.model.notice(message, Level::Error);
                                                 }
                                             }
@@ -7711,27 +7757,30 @@ fn trim_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 const fn trim_allocator() {}
 
+/// Maps one crossterm event to the UI loop's event, or `None` for events the
+/// TUI does not consume.
+fn map_poll_event(event: crossterm::event::Event) -> Option<UiEvent> {
+    match event {
+        crossterm::event::Event::Key(key) => Some(UiEvent::Key(key)),
+        crossterm::event::Event::Paste(text) => Some(UiEvent::Paste(text)),
+        crossterm::event::Event::Mouse(mouse) => Some(UiEvent::Mouse(mouse)),
+        crossterm::event::Event::Resize(_, _) => Some(UiEvent::Resize),
+        _ => None,
+    }
+}
+
 /// The polling thread: crossterm events into the key channel.
 fn poll_keys(tx: &Sender<UiEvent>, stop: &Arc<AtomicBool>) {
     // A full lane drops the newest synthetic event instead of blocking the
     // terminal poller; a closed lane means the UI loop is gone.
     let send = |event: UiEvent| !matches!(tx.try_send(event), Err(TrySendError::Closed(_)));
     while !stop.load(Ordering::SeqCst) {
-        if matches!(crossterm::event::poll(TICK), Ok(true)) {
-            match crossterm::event::read() {
-                Ok(crossterm::event::Event::Key(key)) => {
-                    if !send(UiEvent::Key(key)) {
-                        return;
-                    }
-                }
-                Ok(crossterm::event::Event::Paste(text)) => {
-                    let _ = send(UiEvent::Paste(text));
-                }
-                Ok(crossterm::event::Event::Mouse(mouse)) => {
-                    let _ = send(UiEvent::Mouse(mouse));
-                }
-                Ok(_) | Err(_) => {}
-            }
+        if matches!(crossterm::event::poll(TICK), Ok(true))
+            && let Ok(event) = crossterm::event::read()
+            && let Some(event) = map_poll_event(event)
+            && !send(event)
+        {
+            return;
         }
     }
 }
@@ -8526,21 +8575,21 @@ mod tests {
         create_session_with_preset, create_terminal, cycle_preset, decode_event,
         decorate_command_descriptions, effort_picker, export_session, file_completion_items,
         fold_bus_pop, fork_picker, fork_session, frame_spacing, interrupt_subagent, interrupt_turn,
-        local_command_row, message_preview_lines, model_picker, open_files_picker,
-        open_session_preview, open_subagent_preview, parse_args, path_completion_items,
-        permission_catalog, persist_tui_setting, poll_terminal, preset_roster, queue_notice,
-        queue_picker, read_default_model, read_file_preview, rename_session, rename_session_for,
-        rename_terminal, resolve_alternate_screen, resolve_autocomplete_max_visible,
-        resolve_default_agent_preset, resolve_editor_padding_x, resolve_exit_output,
-        resolve_exit_transcript, resolve_output_pad, resolve_show_hardware_cursor,
-        resolve_show_reasoning, resolve_terminal_scrollback, resolve_theme, restore_queue,
-        restore_queue_item, resume_picker, run_changes, run_config, run_files_command,
-        run_jobs_command, run_key, schedule_notice, schedule_picker, select_agent_preset,
-        select_model, send_subagent_message, send_terminal_deposit, serve_interaction,
-        session_references, set_session_archive, set_session_pin, setup, show_changes_diff,
-        show_changes_summary, show_config_namespace, show_mcp, show_plugins, status_notice,
-        store_credential, submit_prompt, switch_session, sync_queue_from_inbox, teardown,
-        terminal_picker, tree_picker, user_content_blocks,
+        local_command_row, map_poll_event, message_preview_lines, model_picker, open_files_picker,
+        open_session_preview, open_subagent_preview, open_terminal, parse_args,
+        path_completion_items, permission_catalog, persist_tui_setting, poll_terminal,
+        preset_roster, queue_notice, queue_picker, read_default_model, read_file_preview,
+        refresh_after_mode_switch, rename_session, rename_session_for, rename_terminal,
+        resolve_alternate_screen, resolve_autocomplete_max_visible, resolve_default_agent_preset,
+        resolve_editor_padding_x, resolve_exit_output, resolve_exit_transcript, resolve_output_pad,
+        resolve_show_hardware_cursor, resolve_show_reasoning, resolve_terminal_scrollback,
+        resolve_theme, restore_queue, restore_queue_item, resume_picker, run_changes, run_config,
+        run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
+        select_agent_preset, select_model, send_subagent_message, send_terminal_deposit,
+        serve_interaction, session_references, set_session_archive, set_session_pin, setup,
+        show_changes_diff, show_changes_summary, show_config_namespace, show_mcp, show_plugins,
+        status_notice, store_credential, submit_prompt, switch_session, sync_queue_from_inbox,
+        teardown, terminal_picker, tree_picker, user_content_blocks,
     };
     use crate::bus::Pop;
     use crate::details::{CommandDisposition, settle_command_line};
@@ -13730,5 +13779,58 @@ mod tests {
         assert!(model.input.contains(&mention));
         assert!(super::resolve_mention_path("/work", path.to_string_lossy().as_ref()).is_some());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn terminal_resize_reaches_the_ui_loop() {
+        assert!(matches!(
+            map_poll_event(crossterm::event::Event::Resize(120, 40)),
+            Some(super::UiEvent::Resize)
+        ));
+        assert!(
+            map_poll_event(crossterm::event::Event::FocusGained).is_none(),
+            "unrelated terminal events stay dropped"
+        );
+    }
+
+    #[test]
+    fn opening_the_terminal_clears_previous_screen_content() {
+        use ratatui::backend::Backend as _;
+        let mut backend = ratatui::backend::TestBackend::new(12, 3);
+        let stale = ratatui::buffer::Cell::new("X");
+        backend
+            .draw(std::iter::once((0_u16, 0_u16, &stale)))
+            .expect("seed prior screen cell");
+        let terminal = open_terminal(backend).expect("open terminal");
+        assert_eq!(
+            terminal.backend().buffer()[(0, 0)].symbol(),
+            " ",
+            "prior screen bytes are erased before the first frame"
+        );
+    }
+
+    #[test]
+    fn mode_switch_refresh_replays_unchanged_cells() {
+        use ratatui::backend::Backend as _;
+        use ratatui::widgets::Paragraph;
+        let mut terminal =
+            open_terminal(ratatui::backend::TestBackend::new(10, 2)).expect("open terminal");
+        terminal
+            .draw(|frame| frame.render_widget(Paragraph::new("KEEP"), frame.area()))
+            .expect("old frame");
+        terminal
+            .backend_mut()
+            .clear()
+            .expect("the mode switch clears the screen outside ratatui");
+        refresh_after_mode_switch(&mut terminal).expect("refresh");
+        terminal
+            .draw(|frame| frame.render_widget(Paragraph::new("KEEP"), frame.area()))
+            .expect("new frame");
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..10).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(
+            row.starts_with("KEEP"),
+            "the refreshed frame repaints cells that match the old buffer: {row:?}"
+        );
     }
 }

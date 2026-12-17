@@ -651,6 +651,7 @@ fn capture_frame_rows(frame: &mut Frame, model: &mut Model) {
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
+    frame.buffer_mut().reset();
     if model
         .toast
         .as_ref()
@@ -658,11 +659,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     {
         model.toast = None;
     }
-    // No full-frame Clear: ratatui resets the incoming buffer each draw and
-    // diffs it against the previous frame, so a band that shrinks already
-    // repaints its vacated cells blank. Clearing the whole area first wrote
-    // blanks over an already-blank buffer every frame (bug.md R8a) — pure
-    // waste, and it defeated the diff for no correctness gain.
+    // No full-frame Clear widget: normal frames receive an already-blank
+    // buffer from `swap_buffers`, so writing blanks would only defeat the
+    // diff (bug.md R8a). Reset the incoming buffer in memory instead to
+    // guarantee every frame renders from a blank canvas regardless of the
+    // terminal bookkeeping path that preceded it.
     // The extreme-short ladder (PRD 18.2): below 8 rows the optional
     // bands yield in order — queued preview, help, activity, input.
     let tight = area.height < 8;
@@ -6899,6 +6900,35 @@ mod input_and_overlay_render_tests {
         (0..buffer.area.width)
             .map(|x| buffer[(x, y)].symbol())
             .collect()
+    }
+
+    #[test]
+    fn a_resized_frame_matches_a_fresh_draw() {
+        let fixture = || {
+            let mut model = Model::new("s", "/work");
+            model.input = "STALE-INPUT".to_owned();
+            model.caret = model.input.len();
+            model
+        };
+        let mut model = fixture();
+        let backend = TestBackend::new(80, 10);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+            .expect("draw");
+        for (width, height) in [(80, 24), (60, 24), (100, 12), (100, 24)] {
+            terminal.backend_mut().resize(width, height);
+            terminal
+                .draw(|frame| draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+                .expect("draw");
+            let mut fresh = fixture();
+            let expected = draw_terminal(&mut fresh, width, height);
+            assert_eq!(
+                frame_text(&terminal),
+                frame_text(&expected),
+                "a resized frame must not retain cells from the previous layout ({width}x{height})"
+            );
+        }
     }
 
     #[test]
