@@ -81,6 +81,8 @@ pub struct TerminalStyle {
 struct AnsiCell {
     ch: char,
     style: TerminalStyle,
+    /// Zero-based index into `AnsiScreen::links` plus one; zero means no link.
+    link: u16,
 }
 
 impl Default for AnsiCell {
@@ -88,6 +90,7 @@ impl Default for AnsiCell {
         Self {
             ch: ' ',
             style: TerminalStyle::default(),
+            link: 0,
         }
     }
 }
@@ -107,6 +110,12 @@ struct AnsiScreen {
     style: TerminalStyle,
     scroll_top: usize,
     scroll_bottom: usize,
+    /// The latest OSC 0/2 window title.
+    title: Option<String>,
+    /// The current OSC 8 hyperlink target index, when open.
+    current_link: Option<usize>,
+    /// Interned OSC 8 hyperlink targets.
+    links: Vec<String>,
 }
 
 impl AnsiScreen {
@@ -123,6 +132,9 @@ impl AnsiScreen {
             style: TerminalStyle::default(),
             scroll_top: 0,
             scroll_bottom: rows - 1,
+            title: None,
+            current_link: None,
+            links: Vec::new(),
         }
     }
 
@@ -130,6 +142,16 @@ impl AnsiScreen {
         for ch in text.chars() {
             if !self.pending.is_empty() {
                 self.pending.push(ch);
+                if self.pending.starts_with("\x1b]") {
+                    let complete = ch == '\x07' || self.pending.ends_with("\x1b\\");
+                    if complete {
+                        let sequence = std::mem::take(&mut self.pending);
+                        self.apply_osc(&sequence);
+                    } else if self.pending.len() > 4096 {
+                        self.pending.clear();
+                    }
+                    continue;
+                }
                 if ch.is_ascii_alphabetic() || matches!(ch, '~' | '@') || self.pending.len() > 96 {
                     let sequence = std::mem::take(&mut self.pending);
                     self.apply_sequence(&sequence);
@@ -151,11 +173,48 @@ impl AnsiScreen {
         }
     }
 
+    /// Applies one OSC sequence: window title (0/2) and hyperlink (8).
+    fn apply_osc(&mut self, sequence: &str) {
+        let Some(body) = sequence.strip_prefix("\x1b]") else {
+            return;
+        };
+        let body = body
+            .strip_suffix('\x07')
+            .or_else(|| body.strip_suffix("\x1b\\"))
+            .unwrap_or(body);
+        let (selector, payload) = body.split_once(';').unwrap_or((body, ""));
+        match selector {
+            "0" | "2" => {
+                if !payload.trim().is_empty() {
+                    self.title = Some(payload.to_owned());
+                }
+            }
+            "8" => {
+                let (_, uri) = payload.split_once(';').unwrap_or(("", payload));
+                if uri.is_empty() {
+                    self.current_link = None;
+                } else if let Some(index) = self.links.iter().position(|link| link == uri) {
+                    self.current_link = Some(index);
+                } else if self.links.len() < usize::from(u16::MAX) {
+                    self.links.push(uri.to_owned());
+                    self.current_link = Some(self.links.len() - 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn put(&mut self, ch: char) {
         if self.col >= self.cols {
             self.col = 0;
             self.newline();
         }
+        let link = self.current_link.map_or(0, |index| {
+            u16::try_from(index)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .unwrap_or(0)
+        });
         if let Some(cell) = self
             .cells
             .get_mut(self.row)
@@ -163,6 +222,7 @@ impl AnsiScreen {
         {
             cell.ch = ch;
             cell.style = self.style;
+            cell.link = link;
         }
         self.col += 1;
     }
@@ -208,6 +268,7 @@ impl AnsiScreen {
                         bg: self.style.bg,
                         ..TerminalStyle::default()
                     },
+                    link: 0,
                 };
             }
         }
@@ -422,6 +483,16 @@ impl AnsiScreen {
         }
     }
 
+    fn link_at(&self, row: usize, col: usize) -> Option<&str> {
+        let cell = self.cells.get(row)?.get(col)?;
+        if cell.link == 0 {
+            return None;
+        }
+        self.links
+            .get(usize::from(cell.link - 1))
+            .map(String::as_str)
+    }
+
     fn lines(&self) -> Vec<String> {
         let mut lines: Vec<String> = self
             .cells
@@ -451,7 +522,13 @@ impl AnsiScreen {
                     .map_or(0, |index| index + 1);
                 row[..end]
                     .iter()
-                    .map(|cell| (cell.ch, cell.style))
+                    .map(|cell| {
+                        let mut style = cell.style;
+                        if cell.link != 0 {
+                            style.underline = true;
+                        }
+                        (cell.ch, style)
+                    })
                     .collect()
             })
             .collect();
@@ -683,6 +760,18 @@ impl TerminalView {
             })
             .collect()
     }
+
+    /// The latest OSC 0/2 title reported by the attached program.
+    #[must_use]
+    pub fn osc_title(&self) -> Option<&str> {
+        self.screen.as_ref()?.title.as_deref()
+    }
+
+    /// The OSC 8 hyperlink target at one zero-based screen cell, when any.
+    #[must_use]
+    pub fn link_at(&self, row: usize, col: usize) -> Option<&str> {
+        self.screen.as_ref()?.link_at(row, col)
+    }
 }
 
 /// Parses one `terminals LIST` reply (`{terminals:[...]}`).
@@ -824,6 +913,40 @@ mod tests {
         .expect("poll");
         assert_eq!(view.lines(), vec!["X", "w!rld"]);
     }
+    #[test]
+    fn osc_title_and_hyperlinks_parse_without_leaching_text() {
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"","writable":true,
+                "info":{"cols":40,"rows":5}
+            }}}),
+        )
+        .expect("open");
+        view.apply_poll(&json!({
+            "frames":[{"type":"output","sequence":2,"data":
+                "before\u{1b}]0;Build shell\u{7} after\u{1b}]8;;https://example.com\u{1b}\\link\u{1b}]8;;\u{1b}\\ plain"}],
+            "cursor":2,"closed":false
+        }))
+        .expect("poll");
+        assert_eq!(view.osc_title(), Some("Build shell"));
+        assert_eq!(view.lines(), vec!["before afterlink plain"]);
+        let styled = view.styled_lines();
+        let row = &styled[0];
+        let link_col = row
+            .iter()
+            .position(|(ch, _)| *ch == 'l')
+            .expect("link glyph");
+        assert!(row[link_col].1.underline, "OSC 8 cells are underlined");
+        assert_eq!(view.link_at(0, link_col), Some("https://example.com"));
+        let plain_col = row
+            .iter()
+            .position(|(ch, _)| *ch == 'p')
+            .expect("plain glyph");
+        assert!(!row[plain_col].1.underline);
+        assert_eq!(view.link_at(0, plain_col), None);
+    }
+
     #[test]
     fn resize_command_changes_dimensions_and_advances_sequence() {
         let mut view = TerminalView::from_open(

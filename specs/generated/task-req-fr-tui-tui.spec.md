@@ -117,6 +117,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 动态可滚动帮助面板与启动上下文（2026-12-17 fr-tui parity G-17 续）：`?` 帮助改为 `ui::help_lines(&Model)` 动态生成，首行保留原 `HELP_ROWS[0]` 键位提示，包含 keymap 注册表 `/hotkeys` 实际绑定（自定义 `(custom)`/未绑定）、静态命令提示、当前 session/cwd/mode/theme/tui-mode 以及 provider/model/effort/agent preset/ctx 摘要；`Model.help_scroll` 支持 ↑/↓/PageUp/PageDown/Home/End 滚动，可见行数随终端高度 clamp 4..12，帮助模态仍优先吞键、Esc/?/q 关闭。
 
+- `/terminal` OSC 标题与超链接（2026-12-17 fr-tui parity G-23 续）：`AnsiScreen` 的转义解析器识别 OSC 0/2 窗口标题与 OSC 8 超链接（BEL 或 ST 终止），不再把 OSC 载荷泄漏为普通字符；超链接按 URI 去重存表并给对应单元格加下划线，关闭序列恢复无链接；`TerminalView::osc_title`/`link_at` 暴露标题与 cell 链接，`draw_terminal` 标题栏在信息标题不同名时追加 `(<osc-title>)`。仍不做终端内点击打开链接或完整 VT 私有模式兼容。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2284,6 +2286,18 @@ Scenario: 动态帮助面板显示实际绑定并支持滚动
   假设 submit 自定义为 ctrl+s 且路由为 p/deepseek-flash (high)
   当 打开帮助并绘制、按 PageDown、再按 End、再按 Esc
   那么 帮助初始显示 /details 提示，PageDown 后显示 ctrl+s (custom) 与键位表，End 将 help_scroll 滚到底并显示 Route 摘要，Esc 关闭帮助
+
+Scenario: OSC 标题与超链接解析不泄漏文本
+  Test: osc_title_and_hyperlinks_parse_without_leaching_text
+  假设 终端输出含 OSC 0 标题、OSC 8 超链接及其关闭序列
+  当 解析后读取屏幕文本、样式和 link_at
+  那么 标题被捕获、OSC 载荷不进入文本，链接字符带下划线且 link_at 返回 URI，普通字符无链接
+
+Scenario: 终端覆盖层显示程序 OSC 标题
+  Test: terminal_overlay_shows_osc_program_title
+  假设 /terminal 打开标题为 bash 的终端并收到 OSC 2 Build shell
+  当 绘制终端覆盖层
+  那么 标题栏显示 bash (Build shell)
 
 ## Questions
 

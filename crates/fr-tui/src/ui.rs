@@ -4800,12 +4800,20 @@ fn draw_terminal(
     mode: ColorMode,
 ) {
     frame.render_widget(Clear, area);
+    let osc_title = view
+        .osc_title()
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && *title != view.title);
+    let name = osc_title.map_or_else(
+        || view.title.clone(),
+        |title| format!("{} ({title})", view.title),
+    );
     let title = if view.closed {
-        format!(" Terminal · {} · closed ", view.title)
+        format!(" Terminal · {name} · closed ")
     } else if view.writable {
-        format!(" Terminal · {} · attached ", view.title)
+        format!(" Terminal · {name} · attached ")
     } else {
-        format!(" Terminal · {} · read-only ", view.title)
+        format!(" Terminal · {name} · read-only ")
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -8461,6 +8469,27 @@ mod input_and_overlay_render_tests {
         );
         let _ = draw_terminal(&mut model, 12, 8);
     }
+    #[test]
+    fn terminal_overlay_shows_osc_program_title() {
+        let mut view = crate::terminal_view::TerminalView::from_open(
+            "term-1",
+            &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"","writable":true,
+                "info":{"cols":40,"rows":5,"title":"bash"}
+            }}}),
+        )
+        .expect("open");
+        view.apply_poll(&serde_json::json!({
+            "frames":[{"type":"output","sequence":2,"data":"\u{1b}]2;Build shell\u{7}ok"}],
+            "cursor":2,"closed":false
+        }))
+        .expect("poll");
+        let mut model = Model::new("s", "/work");
+        model.terminal = Some(view);
+        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+        assert!(frame.contains("bash (Build shell)"), "{frame}");
+    }
+
     #[test]
     fn terminal_mouse_forwards_sgr_and_completion_rows_click_select() {
         let mut model = Model::new("s", "/work");
