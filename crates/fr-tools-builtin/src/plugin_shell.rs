@@ -1172,45 +1172,41 @@ fn web_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The baked web runtime over the dsh base composition's provider set:
-/// the four base rows' providers register over the baked group
-/// defaults, and the exa/perplexity implementations register too (the
-/// `available` gate absorbs the missing credentials; the baked
-/// selection pins deepseek-official/http, so the ambiguity arm stays
-/// unreachable).
-fn build_web_runtime() -> Option<crate::web_seam::WebRuntime> {
-    let deepseek_group = json!({ "api-key-env": "DEEPSEEK_API_KEY" });
+/// The web runtime over the row config's provider sections: each
+/// provider resolver applies its own defaults and environment fallbacks
+/// to its section, exactly as the dsh plugin config did.
+fn build_web_runtime(config: &crate::web_config::WebConfig) -> Option<crate::web_seam::WebRuntime> {
     let env = |name: &str| web_env(name);
     let mut runtime = crate::web_seam::WebRuntime::new();
     let official: std::sync::Arc<dyn crate::web_seam::WebSearchProvider> =
         std::sync::Arc::new(crate::web_search_deepseek::DeepSeekSearchProvider::new(
-            crate::web_search_deepseek::resolve_options(&deepseek_group, &env),
+            crate::web_search_deepseek::resolve_options(&config.search_deepseek, &env),
         ));
     runtime.register_search_provider(official).ok()?;
     let api_search: std::sync::Arc<dyn crate::web_seam::WebSearchProvider> =
         std::sync::Arc::new(crate::web_deepseek_api::DeepSeekSearchApiProvider::new(
-            crate::web_deepseek_api::resolve_search_options(&deepseek_group, &env),
+            crate::web_deepseek_api::resolve_search_options(&config.deepseek_api, &env),
         ));
     runtime.register_search_provider(api_search).ok()?;
     let api_fetch: std::sync::Arc<dyn crate::web_seam::WebFetchProvider> =
         std::sync::Arc::new(crate::web_deepseek_api::DeepSeekFetchApiProvider::new(
-            crate::web_deepseek_api::resolve_fetch_options(&deepseek_group, &env),
+            crate::web_deepseek_api::resolve_fetch_options(&config.deepseek_api, &env),
         ));
     runtime.register_fetch_provider(api_fetch).ok()?;
     let http = crate::web_fetch_http::HttpFetchProvider::new(
-        crate::web_fetch_http::resolve_limits(&json!({})).ok()?,
+        crate::web_fetch_http::resolve_limits(&config.fetch_http).ok()?,
     );
     runtime
         .register_fetch_provider(std::sync::Arc::new(http))
         .ok()?;
     let exa: std::sync::Arc<dyn crate::web_seam::WebSearchProvider> =
         std::sync::Arc::new(crate::web_search_exa::ExaSearchProvider::new(
-            crate::web_search_exa::resolve_options(&json!({}), &env),
+            crate::web_search_exa::resolve_options(&config.search_exa, &env),
         ));
     runtime.register_search_provider(exa).ok()?;
     let perplexity: std::sync::Arc<dyn crate::web_seam::WebSearchProvider> =
         std::sync::Arc::new(crate::web_search_perplexity::PerplexitySearchProvider::new(
-            crate::web_search_perplexity::resolve_options(&json!({}), &env),
+            crate::web_search_perplexity::resolve_options(&config.search_perplexity, &env),
         ));
     runtime.register_search_provider(perplexity).ok()?;
     Some(runtime)
@@ -1225,32 +1221,46 @@ fn build_web_runtime() -> Option<crate::web_seam::WebRuntime> {
 /// read tail); the goal text composes over the extracted threshold
 /// template. The `str_replace_editor` registers no section (the dsh
 /// source injects no systemPrompt; the Q16b-4A ruling).
+#[cfg(test)]
 pub(crate) fn prompt_sections() -> Vec<(String, f64, String, Option<&'static str>)> {
-    let web = match (
-        crate::web_tools::BAKED_WEB_SEARCH_ENABLED,
-        crate::web_tools::BAKED_WEB_FETCH_ENABLED,
-    ) {
-        (true, true) => WebSection::Both,
-        (true, false) => WebSection::SearchOnly,
-        _ => WebSection::None,
-    };
+    let default = crate::web_config::WebConfig::default();
+    prompt_sections_for(&default)
+}
+
+/// The section table over one resolved web configuration's tool gates.
+pub(crate) fn prompt_sections_for(
+    config: &crate::web_config::WebConfig,
+) -> Vec<(String, f64, String, Option<&'static str>)> {
     prompt_sections_with(SectionGates {
         terminals: crate::terminal_tools::terminal_tools_registered(),
-        web,
+        web: WebSection::from_flags(config.search, config.fetch),
     })
 }
 
 /// The web pair's section mounts (the dsh `tool:web_search` row rides
 /// both arms with a variant text; the `tool:web_fetch` row rides the
-/// both arm only).
+/// fetch-enabled arm).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WebSection {
     /// Neither web row.
     None,
     /// The search row only (the fallback search text).
     SearchOnly,
+    /// The fetch row only (the search tool is disabled).
+    FetchOnly,
     /// Both rows (the fetch-variant search text plus the fetch row).
     Both,
+}
+
+impl WebSection {
+    const fn from_flags(search: bool, fetch: bool) -> Self {
+        match (search, fetch) {
+            (true, true) => Self::Both,
+            (true, false) => Self::SearchOnly,
+            (false, true) => Self::FetchOnly,
+            (false, false) => Self::None,
+        }
+    }
 }
 
 /// The baked section gates (the parameterized table's mounts: the
@@ -1270,8 +1280,8 @@ pub(crate) fn prompt_sections_with(
     gates: SectionGates,
 ) -> Vec<(String, f64, String, Option<&'static str>)> {
     let SectionGates { terminals, web } = gates;
-    let web_search = web != WebSection::None;
-    let web_fetch = web == WebSection::Both;
+    let web_search = matches!(web, WebSection::SearchOnly | WebSection::Both);
+    let web_fetch = matches!(web, WebSection::FetchOnly | WebSection::Both);
     let mut sections = vec![
         (
             "tool:bash".to_owned(),
@@ -1389,8 +1399,8 @@ fn register_plan_policy_section(link: &HostLink) -> Option<()> {
 }
 
 /// Registers the two prompt sections (dsh `ctx.systemPrompt.section`).
-fn register_sections(link: &HostLink) -> Option<()> {
-    for (name, order, text, requires_tool) in prompt_sections() {
+fn register_sections(link: &HostLink, web_config: &crate::web_config::WebConfig) -> Option<()> {
+    for (name, order, text, requires_tool) in prompt_sections_for(web_config) {
         let mut body = serde_json::json!({
             "name": name,
             "order": order,
@@ -1578,6 +1588,7 @@ fn register_tools(
     link: &HostLink,
     advertise_escalation: bool,
     attachments_mounted: bool,
+    web_config: &crate::web_config::WebConfig,
 ) -> Option<()> {
     let tools: Vec<RegistrationRow> = vec![
         (
@@ -1890,26 +1901,26 @@ fn register_tools(
             serde_json::to_vec(&registration).ok()?.as_slice(),
         )?;
     }
-    // The two web tools (dsh `tool-web`; the baked gates mirror the
-    // base patch row's `fetch: true` and the `search` default. An
-    // enabled tool stays visible while its provider is unavailable —
-    // the execution-time structured error is the dsh judgment).
-    if crate::web_tools::BAKED_WEB_SEARCH_ENABLED {
+    // The two web tools (dsh `tool-web`: the `search`/`fetch` gates and
+    // the per-tool timeout budgets come from the row config). An enabled
+    // tool stays visible while its provider is unavailable — the
+    // execution-time structured error is the dsh judgment.
+    if web_config.search {
         step(
             link,
             fr_wire::services::tools::SERVICE_NAME,
             fr_wire::services::tools::METHOD_REGISTER,
-            serde_json::to_vec(&web_search_registration())
+            serde_json::to_vec(&web_search_registration(web_config.search_timeout_ms))
                 .ok()?
                 .as_slice(),
         )?;
     }
-    if crate::web_tools::BAKED_WEB_FETCH_ENABLED {
+    if web_config.fetch {
         step(
             link,
             fr_wire::services::tools::SERVICE_NAME,
             fr_wire::services::tools::METHOD_REGISTER,
-            serde_json::to_vec(&web_fetch_registration())
+            serde_json::to_vec(&web_fetch_registration(web_config.fetch_timeout_ms))
                 .ok()?
                 .as_slice(),
         )?;
@@ -2032,10 +2043,10 @@ fn register_tools(
 }
 
 /// The `web_search` registration row (dsh `ctx.tools.register`,
-/// call-for-call; the full face with the baked search budget and the
-/// concurrency-safe provider read).
+/// call-for-call; the full face with the configured search budget and
+/// the concurrency-safe provider read).
 #[must_use]
-pub fn web_search_registration() -> Value {
+pub fn web_search_registration(timeout_ms: f64) -> Value {
     json!({
         "name": "web_search",
         "description": crate::catalog_gen::WEB_SEARCH_DESCRIPTION,
@@ -2064,15 +2075,15 @@ pub fn web_search_registration() -> Value {
             "method": crate::service::METHOD_WEB_SEARCH_PRESENT_RESULT,
         },
         "isConcurrencySafe": true,
-        "timeoutMs": crate::web_tools::BAKED_SEARCH_TIMEOUT_MS,
+        "timeoutMs": timeout_ms,
     })
 }
 
 /// The `web_fetch` registration row (dsh `ctx.tools.register`,
-/// call-for-call; the full face with the baked fetch budget and the
-/// concurrency-safe provider read).
+/// call-for-call; the full face with the configured fetch budget and
+/// the concurrency-safe provider read).
 #[must_use]
-pub fn web_fetch_registration() -> Value {
+pub fn web_fetch_registration(timeout_ms: f64) -> Value {
     json!({
         "name": "web_fetch",
         "description": crate::catalog_gen::WEB_FETCH_DESCRIPTION,
@@ -2101,7 +2112,7 @@ pub fn web_fetch_registration() -> Value {
             "method": crate::service::METHOD_WEB_FETCH_PRESENT_RESULT,
         },
         "isConcurrencySafe": true,
-        "timeoutMs": crate::web_tools::BAKED_FETCH_TIMEOUT_MS,
+        "timeoutMs": timeout_ms,
     })
 }
 
@@ -2982,15 +2993,24 @@ fn register_spill_listeners(link: &HostLink) -> Option<()> {
 }
 
 impl BuiltinState {
-    /// Assembles the state over one copied vtable, wiring the whole
-    /// registration sequence; `None` declines the activation
-    /// fail-closed.
+    /// Assembles the state over one copied vtable with the default web
+    /// configuration; `None` declines the activation fail-closed.
+    #[must_use]
+    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+        Self::try_new_with_config(link, &crate::web_config::WebConfig::default())
+    }
+
+    /// Assembles the state over one copied vtable with the resolved web
+    /// configuration; `None` declines the activation fail-closed.
     #[expect(
         clippy::too_many_lines,
         reason = "the assembly mirrors the dsh plugin composition one arm per domain; splitting it would hide the correspondence"
     )]
     #[must_use]
-    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+    pub fn try_new_with_config(
+        link: Option<HostLink>,
+        web_config: &crate::web_config::WebConfig,
+    ) -> Option<Self> {
         let link = link?;
 
         // The D31 grants: the tools fabric consumes the execute/render
@@ -3121,12 +3141,10 @@ impl BuiltinState {
             )),
             max_search_results: crate::session_query_tools::BAKED_MAX_SEARCH_RESULTS,
         });
-        // The baked web runtime (the dsh base composition: the four
-        // base rows' providers register over the baked group defaults;
-        // the exa/perplexity implementations ride in with their
-        // availability gates absorbing the missing credentials, and the
-        // baked selection keeps the ambiguity arm unreachable).
-        let web = build_web_runtime()?;
+        // The web runtime over the row config's provider sections and
+        // provider pins (the dsh base composition's rows map onto this
+        // row's `web` and `web-*` groups).
+        let web = build_web_runtime(web_config)?;
         // The skill runtime over the single-layer registry (Q93-A): the
         // baked collect-cache cap (the dsh `DEFAULT_COLLECT_CACHE_ENTRIES`
         // judgment), the filesystem provider registers first (the dsh
@@ -3191,8 +3209,7 @@ impl BuiltinState {
             std::sync::Arc::new(crate::inspect_tools::InspectRegistry::new()),
             None,
             std::sync::Arc::new(web),
-            Some(crate::web_tools::BAKED_SEARCH_PROVIDER.to_owned()),
-            Some(crate::web_tools::BAKED_FETCH_PROVIDER.to_owned()),
+            web_config.clone(),
             Some(std::sync::Arc::clone(&skills)),
             crate::present_tool::PresentTool::new(
                 crate::present_tool::DEFAULT_MAX_FILES,
@@ -3207,10 +3224,15 @@ impl BuiltinState {
         // the checks below) delivers the releases in the failed-setup
         // effect rollback.
         watch_release_targets(&link)?;
-        register_sections(&link)?;
+        register_sections(&link, web_config)?;
         register_plan_policy_section(&link)?;
         register_projection(&link)?;
-        register_tools(&link, !escalation.is_empty(), attachments_mounted)?;
+        register_tools(
+            &link,
+            !escalation.is_empty(),
+            attachments_mounted,
+            web_config,
+        )?;
 
         // The last fallible cross-plugin step: the idempotent vocabulary
         // declaration. A failure here still delivers the watch releases,
@@ -4096,21 +4118,24 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-tools-builtin", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable
+        // for this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if !host.is_null()
+        && fr_schema::validate_plugin_config("fr-tools-builtin", &config_value).is_err()
+    {
+        return std::ptr::null_mut();
     }
+    let Ok(web_config) = crate::web_config::WebConfig::parse(&config_value) else {
+        return std::ptr::null_mut();
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -4118,7 +4143,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = BuiltinState::try_new(link) else {
+    let Some(state) = BuiltinState::try_new_with_config(link, &web_config) else {
         // Decline activation (null handle): a half-wired tools fabric
         // must not exist.
         return std::ptr::null_mut();
@@ -5199,8 +5224,8 @@ mod tests {
         dougong_abi::STATUS_OK
     }
 
-    fn setup_link(host: &'static SetupHost) -> HostLink {
-        let exports = dougong_abi::HostExports {
+    fn setup_exports(host: &'static SetupHost) -> dougong_abi::HostExports {
+        dougong_abi::HostExports {
             host_handle: std::ptr::from_ref(host)
                 .cast_mut()
                 .cast::<std::ffi::c_void>(),
@@ -5213,8 +5238,96 @@ mod tests {
             realm_require: fr_wire::vtable::realm_stubs::require,
             watch: setup_watch,
             ..fr_wire::vtable::inert_host_exports()
+        }
+    }
+
+    fn setup_link(host: &'static SetupHost) -> HostLink {
+        HostLink::new(setup_exports(host))
+    }
+
+    /// The setup-to-body chain reads the row config: the configured
+    /// search-query bound refuses an oversized call, the configured provider
+    /// pin reaches the seam, and the configured fetch output cap drives the
+    /// presentation metadata.
+    #[test]
+    fn setup_config_reaches_the_web_tool_bodies() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_method: std::sync::Mutex::new(None),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }));
+        let config = serde_json::to_vec(&json!({
+            "allow-parallel-in-progress": true,
+            "sample-over-cap-glob-results": false,
+            "web": { "search-provider": "missing-provider" },
+            "tool-web": {
+                "search-max-queries": 2,
+                "fetch-max-output-chars": 20,
+            },
+        }))
+        .expect("encode config");
+        let exports = setup_exports(host);
+        // SAFETY: the exports table outlives the setup call; the config
+        // bytes are readable for their length.
+        let raw = unsafe { super::setup(&raw const exports, config.as_ptr(), config.len()) };
+        assert!(!raw.is_null(), "setup accepts the web row config");
+        let call = |method: u32, payload: &Value| -> Value {
+            let bytes = serde_json::to_vec(payload).expect("encode call");
+            let mut out = vec![0u8; 8192];
+            let mut out_len = 0usize;
+            // SAFETY: the handle is live until the teardown below; the
+            // buffers follow the export-table contract.
+            let status = unsafe {
+                super::call(
+                    raw,
+                    method,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw mut out_len,
+                )
+            };
+            assert_eq!(status, dougong_abi::STATUS_OK, "method {method} serves");
+            serde_json::from_slice(&out[..out_len]).expect("reply json")
         };
-        HostLink::new(exports)
+        let too_many = call(
+            crate::service::METHOD_WEB_SEARCH_EXECUTE,
+            &json!({"call": {"arguments": {"queries": ["a", "b", "c"]}}}),
+        );
+        assert!(
+            too_many["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("at most 2 queries"),
+            "{too_many}"
+        );
+        let missing = call(
+            crate::service::METHOD_WEB_SEARCH_EXECUTE,
+            &json!({"call": {"arguments": {"queries": ["a"]}}}),
+        );
+        assert!(
+            missing["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("missing-provider"),
+            "{missing}"
+        );
+        let meta = call(
+            crate::service::METHOD_WEB_FETCH_PRESENTATION_META,
+            &json!({
+                "value": {
+                    "url": "https://a.test",
+                    "statusCode": 200,
+                    "body": { "kind": "text", "content": "x".repeat(40) },
+                    "truncated": false,
+                },
+            }),
+        );
+        assert_eq!(meta["truncated"], json!(true), "{meta}");
+        // SAFETY: the same live handle; teardown runs exactly once.
+        unsafe { super::teardown(raw) };
     }
 
     #[test]
@@ -5355,7 +5468,13 @@ mod tests {
             calls: std::sync::Mutex::new(Vec::new()),
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
         }));
-        super::register_tools(&routed_link(far), true, true).expect("registers");
+        super::register_tools(
+            &routed_link(far),
+            true,
+            true,
+            &crate::web_config::WebConfig::default(),
+        )
+        .expect("registers");
         let recorded: Vec<(String, u32, Value)> = {
             let calls = far.calls.lock().expect("calls");
             calls.clone()
@@ -5448,7 +5567,13 @@ mod tests {
             calls: std::sync::Mutex::new(Vec::new()),
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
         }));
-        super::register_tools(&routed_link(far), true, true).expect("registers");
+        super::register_tools(
+            &routed_link(far),
+            true,
+            true,
+            &crate::web_config::WebConfig::default(),
+        )
+        .expect("registers");
         let recorded: Vec<(String, u32, Value)> = {
             let calls = far.calls.lock().expect("calls");
             calls.clone()
@@ -6525,14 +6650,10 @@ mod tests {
 
     /// The two web registration rows carry the full faces (the dsh
     /// `tool-web` registration: parallel scheduling, the catalog
-    /// descriptions, the service-route faces, and the baked budgets).
+    /// descriptions, the service-route faces, and the configured budgets).
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the pin mirrors the two registrations face by face; splitting it would hide the face correspondence"
-    )]
     fn web_registrations_pin_the_full_faces() {
-        let search = super::web_search_registration();
+        let search = super::web_search_registration(60_000.0);
         assert_eq!(search["name"], serde_json::json!("web_search"));
         assert_eq!(
             search["description"],
@@ -6564,10 +6685,7 @@ mod tests {
             serde_json::json!(crate::service::METHOD_WEB_SEARCH_PRESENT_RESULT)
         );
         assert_eq!(search["isConcurrencySafe"], serde_json::json!(true));
-        assert_eq!(
-            search["timeoutMs"],
-            serde_json::json!(crate::web_tools::BAKED_SEARCH_TIMEOUT_MS)
-        );
+        assert_eq!(search["timeoutMs"], serde_json::json!(60_000.0));
         // The presentation family (the pending call's search card and
         // the completed call's web card).
         assert_eq!(
@@ -6587,7 +6705,7 @@ mod tests {
             .expect("the search card")["card"],
             serde_json::json!("web")
         );
-        let fetch = super::web_fetch_registration();
+        let fetch = super::web_fetch_registration(30_000.0);
         assert_eq!(fetch["name"], serde_json::json!("web_fetch"));
         assert_eq!(
             fetch["description"],
@@ -6619,10 +6737,7 @@ mod tests {
             serde_json::json!(crate::service::METHOD_WEB_FETCH_PRESENT_RESULT)
         );
         assert_eq!(fetch["isConcurrencySafe"], serde_json::json!(true));
-        assert_eq!(
-            fetch["timeoutMs"],
-            serde_json::json!(crate::web_tools::BAKED_FETCH_TIMEOUT_MS)
-        );
+        assert_eq!(fetch["timeoutMs"], serde_json::json!(30_000.0));
         assert_eq!(
             crate::web_tools::present_fetch_call(&serde_json::json!({ "url": "https://a.test" }))["kind"],
             serde_json::json!("fetch")
@@ -6638,6 +6753,70 @@ mod tests {
             .expect("the fetch card")["card"],
             serde_json::json!("web")
         );
+    }
+
+    /// The row config drives the web registrations: `tool-web.search`
+    /// removes `web_search` while `tool-web.fetch` keeps `web_fetch`, and
+    /// each enabled registration carries its configured timeout budget.
+    #[test]
+    fn web_registration_gates_and_budgets_follow_the_row_config() {
+        let config = crate::web_config::WebConfig::parse(&serde_json::json!({
+            "tool-web": {
+                "search": false,
+                "fetch": true,
+                "fetch-timeout-ms": 45_000,
+                "search-timeout-ms": 60_000,
+            },
+        }))
+        .expect("row config parses");
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        super::register_tools(&routed_link(far), true, true, &config).expect("registers");
+        let recorded: Vec<(String, u32, Value)> = {
+            let calls = far.calls.lock().expect("calls");
+            calls.clone()
+        };
+        let registrations: Vec<&Value> = recorded
+            .iter()
+            .filter(|(service, method, _)| {
+                service == fr_wire::services::tools::SERVICE_NAME
+                    && *method == fr_wire::services::tools::METHOD_REGISTER
+            })
+            .map(|(_, _, payload)| payload)
+            .collect();
+        assert!(
+            registrations
+                .iter()
+                .all(|payload| payload["name"] != serde_json::json!("web_search")),
+            "tool-web.search=false must omit web_search"
+        );
+        let fetch = registrations
+            .iter()
+            .find(|payload| payload["name"] == serde_json::json!("web_fetch"))
+            .expect("web_fetch stays registered");
+        assert_eq!(fetch["timeoutMs"], serde_json::json!(45_000.0));
+    }
+
+    /// The web provider sections reach the provider resolvers: a
+    /// `web-fetch-http` timeout beyond the allowed ceiling refuses the
+    /// runtime construction, proving the section is not ignored.
+    #[test]
+    fn build_web_runtime_reads_the_provider_config_sections() {
+        let config = crate::web_config::WebConfig {
+            fetch_http: serde_json::json!({ "timeout-ms": 2_147_483_648u64 }),
+            ..crate::web_config::WebConfig::default()
+        };
+        assert!(
+            super::build_web_runtime(&config).is_none(),
+            "the web-fetch-http section must be resolved"
+        );
+        let valid = crate::web_config::WebConfig {
+            fetch_http: serde_json::json!({ "timeout-ms": 12_000 }),
+            ..crate::web_config::WebConfig::default()
+        };
+        super::build_web_runtime(&valid).expect("a valid web-fetch-http section builds");
     }
 
     /// The twelve tool sections ride the dsh orders and their verbatim
@@ -6851,6 +7030,31 @@ mod tests {
                 .iter()
                 .all(|(name, _, _, _)| name != "tool:web_fetch"),
             "the fetch section stays absent while disabled"
+        );
+        let fetch_only = super::prompt_sections_with(super::SectionGates {
+            terminals: false,
+            web: super::WebSection::FetchOnly,
+        });
+        assert!(
+            fetch_only
+                .iter()
+                .any(|(name, _, _, _)| name == "tool:web_fetch"),
+            "the fetch section registers when only web_fetch is enabled"
+        );
+        assert!(
+            fetch_only
+                .iter()
+                .all(|(name, _, _, _)| name != "tool:web_search"),
+            "the search section stays absent while disabled"
+        );
+        let none = super::prompt_sections_with(super::SectionGates {
+            terminals: false,
+            web: super::WebSection::None,
+        });
+        assert!(
+            none.iter()
+                .all(|(name, _, _, _)| !name.starts_with("tool:web_")),
+            "no web section registers when both tools are disabled"
         );
     }
 

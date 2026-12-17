@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | v1.2（2026-11-14 文档真源校订；决策记录持续追加，头部为基线版本） |
-| 日期 | 2026-11-14（初版 2026-10-21） |
+| 版本 | v1.3（2026-12-17 范围扩展：SSH 远程、Hooks 桥、workflow、create-worktree、webhook 与 terminal/persistent-shell/LSP 工具族纳入；决策记录持续追加，头部为基线版本） |
+| 日期 | 2026-12-17（初版 2026-10-21） |
 | 状态 | 定稿（需求访谈完成，全部决策经用户逐项确认） |
 | 交付口径 | 本文档为唯一需求真源；实现阶段除本文档显式标注“实现时核对”的条目外，不得引入未记录的行为 |
 | 上游参照 | deepseek-harness v0.2.1-rc.2（下称 dsh），本地 `~/project/reference/cordis/deepseek-harness` |
@@ -38,7 +38,7 @@ Fly Rafter（飞椽，`fr`）是一个以 dougong 组合内核为基座的 AI ag
 ### 1.5 非目标
 
 - Electron 桌面端
-- 语音输入、Agent Teams、浏览器/计算机使用、workflow/ralph/present/worktree/webhook、Claude Code 与 Codex hooks 桥、遥测（OTel、匿名 ID、会话日志回传）、HMR 热重载、插件市场（详见第 19 节）
+- 语音输入、Agent Teams、浏览器/计算机使用、ralph、遥测（OTel、匿名 ID、会话日志回传）、HMR 热重载、插件市场（详见第 19 节）
 - dsh 私有 wire 扩展（`dsh_session_log` 回传等，见 19.3）
 - 会话格式 v0–v3 迁移链（只实现 v4）
 - 与 dsh 产生的会话文件互操作（格式结构 1:1，但 harness 标识不同，不承诺互读）
@@ -673,8 +673,7 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 | 语音输入全家（voice-input bundle、speech-to-text 及转写 provider） | `packages/experimental/voice-input-*`、`packages/speech-to-text/` 等 |
 | Agent Teams 9 工具（spawn_teammate/team_task_*/wait_agent） | `packages/experimental/` |
 | 浏览器/计算机使用（browser-use、computer-use、stagehand 6 工具） | `packages/browser-use/`、`packages/computer-use/` |
-| workflow、ralph、present、create_worktree、webhook | 对应包 |
-| hooks 桥（Claude Code / Codex hooks.json） | `packages/experimental/hooks-*` |
+| ralph | `packages/experimental/tool-ralph` |
 | 遥测（OTel 导出、匿名用户 ID、`dsh_session_log` 回传） | `packages/telemetry/`、`packages/identity/`、`session-log-deepseek` |
 | HMR 热重载、插件市场（plugin_market） | `packages/boot/hmr/`、plugin_market 工具 |
 | Electron 桌面端 | `apps/desktop*` |
@@ -683,6 +682,8 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 | 会话格式迁移链 v0→v3 | `packages/session/session-format*` |
 | 子代理 claude-code / codex 委派桥 | `subagent-claude-code`、`subagent-codex` |
 | Auto review 集成动态钩子（registerAuto/autoAdmit 同步准入门、`permission-presets/catalog-changed` 事件发射）——M5 前无消费者不实现；AUTO_PRESET 词表与 derive 分支为服务面完整性随批 2a 落地（2026-10-28 Q98-B/Q112-A） | `packages/interaction/permission-presets/src/index.ts` |
+
+> 2026-12-17 范围扩展裁决：workflow、create_worktree、webhook 与 hooks 桥移出本清单；present 已随 W5-g 实现，原合并行仅保留 ralph（详见 19.2 条 134）。
 
 ### 19.2 有意偏差（与 1:1 口径的关系声明）
 
@@ -979,3 +980,4 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 131. TUI Session tree/Resume 节点复制（2026-12-17，fr 自有 UX 增强，消费 `opt.md` G-08 续）：picker 统一支持 `Ctrl+Y` 返回 `CopyPicker(selected.value)` 复制选中节点 opaque 值，Resume/Tree footer 提示追加 `^Y copy`；不改变选择、禁用或确认语义。
 132. TUI 审批超时倒计时（2026-12-17，fr 自有 UX 增强，消费 `opt.md` G-24 续）：`Model.interaction_timeout_ms` 由 ShellState answerer wait budget 经 run_ui/ui_loop 注入；审批卡在 waiting 行后显示 `auto-delegate in Rs if unanswered`，随 ticker 重算剩余秒数；不改变 Esc/Ctrl+C/answer wire 语义，OSC 7501 blocked program-status 仍待终端集成裁决。
 133. TUI header 会话身份与实时标题（2026-12-17 用户裁决，fr 自有 UX 增强，取代 18.2 的两行副标题口径）：header 单行不再常驻 opaque session id（`/status`、`/resume` 与退出提示仍保留完整 id）；身份按「会话标题 → 首条 user prompt（折叠空白、截断 40 显示列）→ 项目 label（空会话）」回退，标题/prompt 后跟 `项目 (branch)`，并仅在有效时显示状态徽标（compacting/running、plan、goal phase）。boot 仍经 `session-title` GET 折入标题，同时 `Model::apply_event` 折叠 live `session/title` 事件（last wins），使首条 prompt 后的自动标题与 `/rename` 即时更新 header；footer 移除重复的会话标题段（其余统计段不变）。不改变会话日志、协议 wire 或服务语义；`header_shows_the_title_when_present` 等测试钉住无 id 显示与回退链。
+134. 范围扩展：SSH 远程、Hooks 桥、workflow、create-worktree、webhook、terminal/persistent-shell/LSP 工具族纳入后续实现（2026-12-17 用户裁决）：原 19.1 排除项中的 hooks 桥（`hook-protocol`、`hooks-claude-code`、`hooks-codex`，含 `hook/invoked`、`hook/result` 持久化事件与 Claude Code / Codex `hooks.json` 命令钩子桥）、workflow（`workflow`、`workflow-ptc`、`tool-workflow`）、create_worktree（`worktree`、`tool-worktree`）与 webhook（`webhook`、`webhook-github`）移出排除清单；新增 SSH 远程（`ssh`、`fs-ssh`、`sandbox-ssh`、`subprocess-ssh`、`ssh-helper-runtime`）纳入后续实现；已存在但默认休眠/未闭环的工具族——terminal 六件套（`tool-terminal`）、persistent shell（`bash`/`pwsh` persistent 会话）与 LSP（`lsp`、`lsp-stdio`、`tool-lsp`）——按完整交付项（含默认装配/启用面与验收）纳入。实现口径仍为行为与协议 1:1 对齐（工具名、schema、配置键 kebab-case、事件与 wire 逐字，必要结构差异按 19.2 登记）；本裁决不改变其余 19.1 排除项。各域的实现顺序、里程碑挂接与验收标准在后续修订中细化。

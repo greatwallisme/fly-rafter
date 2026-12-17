@@ -83,6 +83,7 @@ pub mod tools;
 pub mod user_questions;
 #[cfg(test)]
 mod verify;
+pub mod web_config;
 pub mod web_deepseek_api;
 pub mod web_fetch_http;
 pub mod web_seam;

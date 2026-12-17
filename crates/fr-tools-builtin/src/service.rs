@@ -432,8 +432,7 @@ pub struct BuiltinTools {
     inspect: std::sync::Arc<crate::inspect_tools::InspectRegistry>,
     wsd: Option<std::sync::Arc<crate::wsd_tools::WorkspaceDependenciesTool>>,
     web: std::sync::Arc<crate::web_seam::WebRuntime>,
-    web_search_provider: Option<String>,
-    web_fetch_provider: Option<String>,
+    web_config: crate::web_config::WebConfig,
     skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
     present: std::sync::Arc<crate::present_tool::PresentTool>,
 }
@@ -469,8 +468,7 @@ impl BuiltinTools {
         inspect: std::sync::Arc<crate::inspect_tools::InspectRegistry>,
         wsd: Option<std::sync::Arc<crate::wsd_tools::WorkspaceDependenciesTool>>,
         web: std::sync::Arc<crate::web_seam::WebRuntime>,
-        web_search_provider: Option<String>,
-        web_fetch_provider: Option<String>,
+        web_config: crate::web_config::WebConfig,
         skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
         present: crate::present_tool::PresentTool,
     ) -> Result<Self, String> {
@@ -488,8 +486,7 @@ impl BuiltinTools {
             inspect,
             wsd,
             web,
-            web_search_provider,
-            web_fetch_provider,
+            web_config,
             skills,
             present: std::sync::Arc::new(present),
         })
@@ -1394,7 +1391,7 @@ impl BuiltinTools {
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
                 crate::web_tools::render_fetch_output(
                     &value,
-                    crate::web_tools::DEFAULT_FETCH_MAX_OUTPUT_CHARS,
+                    self.web_config.fetch_max_output_chars,
                 )
             }
             METHOD_WEB_SEARCH_PRESENT_CALL => {
@@ -1423,7 +1420,7 @@ impl BuiltinTools {
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
                 json!(crate::web_tools::fetch_meta_from_value(
                     &value,
-                    crate::web_tools::DEFAULT_FETCH_MAX_OUTPUT_CHARS
+                    self.web_config.fetch_max_output_chars
                 ))
             }
             METHOD_PLAN_POLICY_SECTION => {
@@ -1659,10 +1656,10 @@ impl BuiltinTools {
         let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
         match crate::web_tools::execute_search(
             &self.web,
-            self.web_search_provider.as_deref(),
+            self.web_config.search_provider.as_deref(),
             &arguments,
-            crate::web_tools::WEB_SEARCH_MAX_RESULTS,
-            crate::web_tools::WEB_SEARCH_MAX_QUERIES,
+            self.web_config.search_max_results,
+            self.web_config.search_max_queries,
         ) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))
                 .map_err(|error| format!("body reply encode failed: {error}")),
@@ -1686,7 +1683,7 @@ impl BuiltinTools {
         let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
         match crate::web_tools::execute_fetch(
             &self.web,
-            self.web_fetch_provider.as_deref(),
+            self.web_config.fetch_provider.as_deref(),
             &arguments,
         ) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))

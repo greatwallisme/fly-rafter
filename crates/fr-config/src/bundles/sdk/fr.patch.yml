@@ -115,6 +115,14 @@
       config:
         allow-parallel-in-progress: true
         sample-over-cap-glob-results: false
+        # The dsh base `web` row provider pins and the `tool-web` row
+        # override (searchTimeoutMs: 60000).
+        web:
+          search-provider: deepseek-official
+          fetch-provider: http
+        tool-web:
+          fetch: true
+          search-timeout-ms: 60000
     - id: shell
       name: fr-shell
       config:

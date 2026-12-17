@@ -318,6 +318,99 @@ HTTP 项为 `{name, type:"http", url, headers:[{name,value}]}`。
   （`mcp:<server>`），工具按 `mcp__<server>__<raw>` 前缀隔离。"""
 
 
+WEB_TOOLS_GUIDE = """### Web 搜索/抓取（`web`、`tool-web`、`web-*`）的 patch 配置
+
+`web_search` / `web_fetch` 及全部 web provider 的配置都在 `fr-tools-builtin` 的
+`tools-builtin` 装配行里（配置键统一 kebab-case，camelCase 会被 schema 拒绝）。
+补丁层自底向上为：入口默认 bundle → profile bundle →
+`<profile>/fr.patch.yml` → 家目录 `<FR_HOME>/fr.patch.yml`（默认
+`~/.fly-rafter/fr.patch.yml`，对所有 profile 生效）→ `--patch <path>`。
+
+**覆盖语义**：按 `id: tools-builtin` 覆盖时 `config` 整键替换、不深合并。
+schema 要求 `allow-parallel-in-progress` 与 `sample-over-cap-glob-results`
+两个键必填，覆盖行的 `config` 必须同时带上它们；未写的可选键回到 schema
+默认值，而不是 bundle 值。例如不写 `web` 就没有 provider 钉选，未钉选时若
+有多个可用 provider（都设置了对应 API key）执行会报
+`WEB_PROVIDER_AMBIGUOUS`；不写 `tool-web.search-timeout-ms` 则回到 schema
+默认 `30000` 而非 bundle 的 `60000`。因此覆盖该行时请保留下方示例里的
+`web` / `tool-web` 组并按需修改。
+
+shipped bundle 的默认组合（五个 profile 相同）：`web.search-provider:
+deepseek-official`、`web.fetch-provider: http`、`tool-web.fetch: true`、
+`tool-web.search-timeout-ms: 60000`；其余 `tool-web` 键取 schema 默认
+（`search: true`、`search-max-results: 8`、`search-max-queries: 4`、
+`fetch-timeout-ms: 30000`、`fetch-max-output-chars: 200000`）。
+
+可选的 provider id：
+
+| 能力 | provider id | 说明 | 凭证 |
+|---|---|---|---|
+| search | `deepseek-official` | DeepSeek Anthropic 兼容 `/messages`，携带 `web_search_20250305` server tool（一次辅助模型调用） | `web-search-deepseek.api-key-env`（缺省 `DEEPSEEK_API_KEY`）或 `api-key` |
+| search | `deepseek-search-api` | DeepSeek Search API `/v1/tools/search`，不经过模型 | `web-deepseek-api.api-key-env`（缺省 `DEEPSEEK_API_KEY`）或 `api-key` |
+| search | `exa` | Exa `/search` | `web-search-exa.api-key`，缺省回退环境变量 `EXA_API_KEY` |
+| search | `perplexity` | Perplexity `/chat/completions` | `web-search-perplexity.api-key`，缺省回退环境变量 `PERPLEXITY_API_KEY` |
+| fetch | `http` | 本地 HTTP 抓取（SSRF 校验 + HTML→markdown），限值取 `web-fetch-http.*` | 无需 |
+| fetch | `deepseek-fetch-api` | DeepSeek Fetch API `/v1/tools/fetch` | 同 `web-deepseek-api` |
+
+示例一：改用 DeepSeek Search API（不经辅助模型），fetch 保持本地 HTTP：
+
+```yaml
+- id: tools-builtin
+  config:
+    allow-parallel-in-progress: true
+    sample-over-cap-glob-results: false
+    web:
+      search-provider: deepseek-search-api
+      fetch-provider: http
+    tool-web:
+      search: true
+      fetch: true
+      search-max-results: 8
+      search-max-queries: 4
+      search-timeout-ms: 60000
+      fetch-timeout-ms: 30000
+      fetch-max-output-chars: 200000
+    web-deepseek-api:
+      api-key-env: DEEPSEEK_API_KEY
+      base-url: https://api.deepseek.com/v1/tools
+      count: 10
+      send-original-question: true
+```
+
+示例二：改用 Exa 搜索（凭证经环境变量 `EXA_API_KEY` 提供，不写进配置文件）：
+
+```yaml
+- id: tools-builtin
+  config:
+    allow-parallel-in-progress: true
+    sample-over-cap-glob-results: false
+    web:
+      search-provider: exa
+      fetch-provider: http
+    tool-web:
+      fetch: true
+      search-timeout-ms: 60000
+    web-search-exa:
+      base-url: https://api.exa.ai
+      search-type: auto
+      num-results: 5
+      highlights-per-result: 1
+```
+
+`web-search-deepseek` 的其余可配键（`base-url`、`model`、`api-version`、
+`max-tokens`、`max-uses`）、`web-fetch-http`（`max-response-bytes`、
+`max-body-chars`、`timeout-ms`、`max-redirects`、`user-agent`）与
+`web-search-perplexity`（`base-url`、`model`、`max-tokens`、
+`search-recency`）同理写在 `tools-builtin` 的 `config` 下；`!!js` 表达式
+（声明式子集）也可用于字符串/数字值。`tool-web` 的五个数值键都必须是
+正整数（`tool-web: <camelName> must be a positive integer`，否则激活期
+拒绝）；`search: false` / `fetch: false` 会同时移除对应工具与提示词
+section。
+
+用 `fr dump-config --profile headless --patch ./web.patch.yml` 可核对合并后的
+`tools-builtin` 行是否带上你的配置。"""
+
+
 def render(entries: dict) -> str:
     lines = [
         "# Fly Rafter Config Catalog",
@@ -335,6 +428,9 @@ def render(entries: dict) -> str:
         "> The MCP client row (`fr-mcp`) is likewise user-inserted rather than composed "
         "(static single-instance today; multiple servers via ACP `mcpServers`); see "
         "「MCP 客户端接入」 at the end of this document.",
+        ">",
+        "> The web tool groups (`web`, `tool-web`, `web-*`) under `fr-tools-builtin` "
+        "carry a patch-configuration guide inside that section.",
         "",
         f"Plugins: {len(entries)}.",
         "",
@@ -368,6 +464,9 @@ def render(entries: dict) -> str:
                 f"| `{path}` | {kind} | {required} | {default} | {enum} | {description} |"
             )
         lines.append("")
+        if name == "fr-tools-builtin":
+            lines.append(WEB_TOOLS_GUIDE)
+            lines.append("")
     return "\n".join(lines).rstrip() + "\n\n" + MCP_CLIENT_GUIDE + "\n"
 
 
