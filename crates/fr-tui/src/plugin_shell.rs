@@ -1426,11 +1426,13 @@ fn run_ui(
     let palette = theme.palette();
     // The kitty CSI-u probe runs in raw mode before the crossterm reader
     // starts; a failed negotiation keeps the legacy key encoding.
-    if env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
-        && runtime.block_on(env::probe_keyboard_enhancement(&mut probe_render))
-    {
+    let keyboard_enhanced = env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
+        && runtime.block_on(env::probe_keyboard_enhancement(&mut probe_render));
+    if keyboard_enhanced {
         let _ignored = guard.enable_keyboard_enhancement();
     }
+    let startup_warning =
+        env::tmux_extended_keys_warning(context.in_tmux, keyboard_enhanced).map(str::to_owned);
     let backend = ratatui::backend::CrosstermBackend::new(render);
     let mut terminal = match ratatui::Terminal::new(backend) {
         Ok(terminal) => terminal,
@@ -1480,6 +1482,7 @@ fn run_ui(
         show_hardware_cursor,
         autocomplete_max_visible,
         terminal_scrollback,
+        startup_warning,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -5087,6 +5090,7 @@ impl UiCore {
                 }
                 self.model.approval_scroll = 0;
                 self.model.approval_hover = None;
+                self.model.approval_opened_ms = current_epoch_ms();
                 self.model.approval = Some(ApprovalDialog {
                     tool,
                     kind,
@@ -5997,6 +6001,7 @@ async fn ui_loop(
     show_hardware_cursor: bool,
     autocomplete_max_visible: u16,
     terminal_scrollback: usize,
+    startup_warning: Option<String>,
 ) -> Result<(u32, String), String> {
     let mut palette = palette;
     // `/clear` needs the route after the first view is built, so the initial
@@ -6022,6 +6027,9 @@ async fn ui_loop(
         let _ = writer.write_all(crate::env::OSC133_IDLE.as_bytes());
         let _ = writer.write_all(crate::env::progress_sequence(false).as_bytes());
         let _ = writer.flush();
+    }
+    if let Some(warning) = startup_warning {
+        core.model.notice(warning, Level::Warn);
     }
     let mut last_running_phase = core.model.running;
     let mut last_progress_active = core.model.running || core.model.compacting;
@@ -7468,6 +7476,7 @@ async fn ui_loop(
                 was_running = running;
                 if core.model.running
                     || core.model.compacting
+                    || core.model.approval.is_some()
                     || core.model.completion.is_some()
                 {
                     let bucket = now_ms().div_euclid(500);

@@ -1185,6 +1185,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         model.frame.question_scroll = rendered.scroll;
         model.question_hits = rendered.hits;
     } else if let Some(approval) = &model.approval {
+        let waiting_secs = (model.approval_opened_ms > 0 && now_ms > model.approval_opened_ms)
+            .then(|| u64::try_from((now_ms - model.approval_opened_ms) / 1000).unwrap_or(u64::MAX));
         let rendered = draw_approval(
             frame,
             area,
@@ -1193,6 +1195,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             mode,
             model.approval_scroll,
             model.approval_hover,
+            &model.keybindings,
+            waiting_secs,
         );
         model.frame.approval_scroll = rendered.scroll;
         model.approval_hits = rendered.hits;
@@ -4688,6 +4692,10 @@ struct ApprovalDraw {
     clippy::too_many_lines,
     reason = "the approval card lays out its command budget, options and hits in one pass"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the approval card receives its frame, dialog, palette, scroll/hover state, keymap hints and waiting seconds"
+)]
 fn draw_approval(
     frame: &mut Frame,
     area: Rect,
@@ -4696,6 +4704,8 @@ fn draw_approval(
     mode: ColorMode,
     scroll_up: u16,
     hover: Option<usize>,
+    bindings: &crate::keymap::Bindings,
+    waiting_secs: Option<u64>,
 ) -> ApprovalDraw {
     // The card prefers a readable floor, but a floor larger than the frame
     // must be clipped: a 2-row terminal (a pane mid-resize) used to build a
@@ -4773,16 +4783,23 @@ fn draw_approval(
             bottom.push((Line::from(Span::styled(part, style)), Some(index)));
         }
     }
+    let key_hints = crate::keymap::approval_hints(bindings);
+    let decide = if key_hints.custom {
+        format!("{}/{} decide", key_hints.allow, key_hints.deny)
+    } else {
+        "y/a/n decide".to_owned()
+    };
+    let waiting = waiting_secs.map_or_else(String::new, |secs| format!(" · waiting {secs}s"));
     let mut hint_lines: Vec<Line<'static>> = Vec::new();
     let _ = push_wrapped_line(
         &mut hint_lines,
-        "enter confirm · up/down select · y/a/n decide",
+        &format!("{} confirm · up/down select · {decide}", key_hints.confirm),
         fg(palette.dim, mode),
         inner_width,
     );
     let _ = push_wrapped_line(
         &mut hint_lines,
-        "esc deny · ctrl+c cancel request · waiting for decision",
+        &format!("esc deny · ctrl+c cancel request · waiting for decision{waiting}"),
         fg(palette.dim, mode),
         inner_width,
     );
@@ -8504,6 +8521,94 @@ mod input_and_overlay_render_tests {
             !frame.contains("**bold**"),
             "preview renders markdown: {frame}"
         );
+    }
+
+    #[test]
+    fn approval_card_uses_keymap_hints_and_waiting_clock() {
+        let mut model = Model::new("s", "/work");
+        model.approval = Some(ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command: "cargo test".to_owned(),
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        model.approval_opened_ms = 1_000;
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &mut model,
+                    &Palette::default(),
+                    ColorMode::None,
+                    4_500,
+                );
+            })
+            .expect("draw");
+        let frame = frame_text(&terminal);
+        assert!(
+            frame.contains("waiting for decision · waiting 3s"),
+            "{frame}"
+        );
+        model.keybindings.insert(
+            "approval-confirm".to_owned(),
+            crate::keymap::parse_chord("ctrl+y").expect("chord"),
+        );
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &mut model,
+                    &Palette::default(),
+                    ColorMode::None,
+                    4_500,
+                );
+            })
+            .expect("draw");
+        let frame = frame_text(&terminal);
+        assert!(frame.contains("ctrl+y confirm"), "{frame}");
+        assert!(frame.contains("a/n decide"), "{frame}");
+    }
+
+    #[test]
+    fn shift_arrows_select_composer_text_and_ctrl_x_copies_it() {
+        let mut model = Model::new("s", "/work");
+        model.input = "hello".to_owned();
+        model.caret = model.input.len();
+        let _ = draw_terminal(&mut model, 70, 24);
+        let shift_left = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Left,
+            crossterm::event::KeyModifiers::SHIFT,
+        );
+        let _ = crate::keys::handle_key(&mut model, shift_left, 0);
+        let _ = crate::keys::handle_key(&mut model, shift_left, 0);
+        assert!(
+            model.selection.is_some(),
+            "Shift+Left starts a screen selection"
+        );
+        let ctrl_x = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, ctrl_x, 0),
+            KeyAction::CopySelection("lo".to_owned())
+        );
+        // A plain edit clears the selection.
+        let _ = crate::keys::handle_key(
+            &mut model,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('!'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+            0,
+        );
+        assert!(model.selection.is_none());
     }
 
     #[test]

@@ -352,4 +352,12 @@ mod tests {
         assert!(COLOR_QUERY.contains("\x1b]4;15;?\x07"));
         assert!(COLOR_QUERY.contains("\x1b]2031;?\x07"));
     }
+
+    #[test]
+    fn tmux_extended_keys_warning_triggers_only_in_tmux_without_enhancement() {
+        let warning = crate::env::tmux_extended_keys_warning(true, false).expect("warning");
+        assert!(warning.contains("extended-keys on"), "{warning}");
+        assert!(crate::env::tmux_extended_keys_warning(true, true).is_none());
+        assert!(crate::env::tmux_extended_keys_warning(false, false).is_none());
+    }
 }

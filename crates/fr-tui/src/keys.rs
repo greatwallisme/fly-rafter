@@ -222,6 +222,27 @@ fn dispatch_keymap_action(model: &mut Model, action: &str, now_ms: i64) -> Optio
     }
 }
 
+/// Maps the composer caret to its screen cell in the last drawn frame.
+fn input_caret_point(model: &Model) -> Option<crate::model::SelectionPoint> {
+    let input = model.frame.input;
+    if input.width == 0 || input.height == 0 {
+        return None;
+    }
+    let layout = crate::input_layout::layout(&model.input, model.caret, model.input_width);
+    let visible = usize::from(input.height);
+    let caret_row = usize::from(layout.caret_row);
+    let max_scroll = layout.rows.len().saturating_sub(visible);
+    let mut scroll = usize::from(model.input_scroll).min(max_scroll);
+    if caret_row < scroll {
+        scroll = caret_row;
+    } else if caret_row >= scroll + visible {
+        scroll = caret_row + 1 - visible;
+    }
+    let row = input.y + u16::try_from(caret_row.saturating_sub(scroll)).unwrap_or(u16::MAX);
+    let column = input.x + layout.caret_col.min(input.width.saturating_sub(1));
+    Some(crate::model::SelectionPoint { column, row })
+}
+
 /// Routes one key press.
 #[expect(
     clippy::too_many_lines,
@@ -376,7 +397,72 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     {
         return result;
     }
+    let plain_edit = matches!(
+        key.code,
+        KeyCode::Char(_)
+            | KeyCode::Backspace
+            | KeyCode::Delete
+            | KeyCode::Enter
+            | KeyCode::Tab
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Home
+            | KeyCode::End
+    ) && !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+    if plain_edit && model.selection.is_some() {
+        model.selection = None;
+        model.selection_armed = None;
+    }
     match key.code {
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Home
+        | KeyCode::End
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            let anchor = model
+                .selection
+                .map(|selection| selection.anchor)
+                .or_else(|| input_caret_point(model));
+            match key.code {
+                KeyCode::Left => {
+                    let caret = previous_boundary(&model.input, model.caret);
+                    move_caret(model, caret);
+                }
+                KeyCode::Right => {
+                    let caret = next_boundary(&model.input, model.caret);
+                    move_caret(model, caret);
+                }
+                KeyCode::Up => {
+                    let _ = move_vertical(model, -1);
+                }
+                KeyCode::Down => {
+                    let _ = move_vertical(model, 1);
+                }
+                KeyCode::Home => move_to_line_edge(model, false),
+                KeyCode::End => move_to_line_edge(model, true),
+                _ => {}
+            }
+            if let Some(focus) = input_caret_point(model) {
+                model.selection = anchor.filter(|anchor| *anchor != focus).map(|anchor| {
+                    crate::model::Selection {
+                        anchor,
+                        focus,
+                        dragging: false,
+                    }
+                });
+            }
+            KeyAction::None
+        }
         KeyCode::Char('f' | 'F')
             if key
                 .modifiers
@@ -2403,34 +2489,44 @@ fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         return KeyAction::None;
     };
     let selected = dialog.selected;
-    let choice = match key.code {
-        KeyCode::Char('y') => Some(ApprovalChoice::AllowedOnce),
-        KeyCode::Char('a') => Some(ApprovalChoice::AllowedSession),
-        KeyCode::Char('n') | KeyCode::Esc => Some(ApprovalChoice::Rejected),
-        // Ctrl+C withdraws the ask instead of denying it (Q3A + the card
-        // footer: "ctrl+c cancel request"); the asker answers `cancelled`
-        // so the tool pipeline records a cancellation, not a refusal.
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(ApprovalChoice::Cancelled)
-        }
-        KeyCode::Up => {
-            if let Some(dialog) = model.approval.as_mut() {
-                dialog.selected = (dialog.selected + 2) % 3;
-            }
-            None
-        }
-        KeyCode::Down => {
-            if let Some(dialog) = model.approval.as_mut() {
-                dialog.selected = (dialog.selected + 1) % 3;
-            }
-            None
-        }
-        KeyCode::Enter => Some(match selected {
-            0 => ApprovalChoice::AllowedOnce,
-            1 => ApprovalChoice::AllowedSession,
-            _ => ApprovalChoice::Rejected,
-        }),
+    let custom_choice = match crate::keymap::action_for(&model.keybindings, key).as_deref() {
+        Some("approval-confirm") => Some(ApprovalChoice::AllowedOnce),
+        Some("approval-allow-session") => Some(ApprovalChoice::AllowedSession),
+        Some("approval-deny") => Some(ApprovalChoice::Rejected),
         _ => None,
+    };
+    let choice = if custom_choice.is_some() {
+        custom_choice
+    } else {
+        match key.code {
+            KeyCode::Char('y') => Some(ApprovalChoice::AllowedOnce),
+            KeyCode::Char('a') => Some(ApprovalChoice::AllowedSession),
+            KeyCode::Char('n') | KeyCode::Esc => Some(ApprovalChoice::Rejected),
+            // Ctrl+C withdraws the ask instead of denying it (Q3A + the card
+            // footer: "ctrl+c cancel request"); the asker answers `cancelled`
+            // so the tool pipeline records a cancellation, not a refusal.
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Some(ApprovalChoice::Cancelled)
+            }
+            KeyCode::Up => {
+                if let Some(dialog) = model.approval.as_mut() {
+                    dialog.selected = (dialog.selected + 2) % 3;
+                }
+                None
+            }
+            KeyCode::Down => {
+                if let Some(dialog) = model.approval.as_mut() {
+                    dialog.selected = (dialog.selected + 1) % 3;
+                }
+                None
+            }
+            KeyCode::Enter => Some(match selected {
+                0 => ApprovalChoice::AllowedOnce,
+                1 => ApprovalChoice::AllowedSession,
+                _ => ApprovalChoice::Rejected,
+            }),
+            _ => None,
+        }
     };
     let Some(choice) = choice else {
         return KeyAction::None;
@@ -2443,6 +2539,7 @@ fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     }
     model.approval = None;
     model.approval_hover = None;
+    model.approval_opened_ms = 0;
     KeyAction::AnswerApproval(choice)
 }
 
@@ -4218,6 +4315,30 @@ mod tests {
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         handle_key(&mut model, ctrl_p, 0);
         assert!(model.picker.as_ref().expect("picker").resume_show_path);
+    }
+
+    #[test]
+    fn approval_custom_keymap_chord_decides() {
+        let mut model = Model::new("s", "/work");
+        model.approval = Some(crate::model::ApprovalDialog {
+            tool: "bash".to_owned(),
+            kind: "command".to_owned(),
+            command: "ls".to_owned(),
+            selected: 0,
+            queued: 1,
+            agent: "s".to_owned(),
+        });
+        model.keybindings.insert(
+            "approval-allow-session".to_owned(),
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+        );
+        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_l, 0),
+            KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
+        );
+        assert!(model.approval.is_none());
+        assert_eq!(model.approval_opened_ms, 0);
     }
 
     #[test]

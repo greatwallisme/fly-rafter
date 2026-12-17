@@ -999,6 +999,8 @@ pub struct Model {
     pub show_reasoning: bool,
     /// The active terminal theme (runtime-switchable from `/settings`).
     pub theme: crate::theme::Theme,
+    /// The epoch ms when the current approval card opened (0 when none).
+    pub approval_opened_ms: i64,
     /// The open interactive settings overlay, when any.
     pub settings: Option<SettingsOverlay>,
     /// The inline resume-picker rename prompt, when any.
@@ -1277,6 +1279,7 @@ impl Model {
             inbox_mirror: HashMap::new(),
             show_reasoning: true,
             theme: crate::theme::Theme::Auto,
+            approval_opened_ms: 0,
             settings: None,
             rename_prompt: None,
             reasoning_overrides: HashMap::new(),
@@ -1529,6 +1532,7 @@ impl Model {
         self.selection = None;
         self.selection_armed = None;
         self.settings = None;
+        self.approval_opened_ms = 0;
         self.rename_prompt = None;
         self.subagent_prompt_draft = None;
         self.frame_rows.clear();

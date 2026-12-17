@@ -178,6 +178,24 @@ pub const ACTIONS: &[ActionSpec] = &[
         defaults: &[],
         description: "Scroll down one line",
     },
+    ActionSpec {
+        id: "approval-confirm",
+        category: "Approval",
+        defaults: &["enter", "y"],
+        description: "Confirm the pending tool approval",
+    },
+    ActionSpec {
+        id: "approval-allow-session",
+        category: "Approval",
+        defaults: &["a"],
+        description: "Allow this command for the TUI session",
+    },
+    ActionSpec {
+        id: "approval-deny",
+        category: "Approval",
+        defaults: &["n"],
+        description: "Deny the pending tool approval",
+    },
 ];
 
 /// Action name → parsed key event.
@@ -357,11 +375,46 @@ pub fn action_for(bindings: &Bindings, key: KeyEvent) -> Option<String> {
         .map(|(action, _)| action.clone())
 }
 
+/// Keymap-derived approval card hint labels (custom chords replace defaults).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalHints {
+    /// Confirm chord label.
+    pub confirm: String,
+    /// Session-allow chord label.
+    pub allow: String,
+    /// Deny chord label.
+    pub deny: String,
+    /// Whether any approval action has a custom binding.
+    pub custom: bool,
+}
+
+/// Builds the approval card's key hints from the current bindings.
+#[must_use]
+pub fn approval_hints(bindings: &Bindings) -> ApprovalHints {
+    let label = |action: &str, fallback: &str| {
+        bindings
+            .get(action)
+            .map_or_else(|| fallback.to_owned(), |key| format_chord(*key))
+    };
+    ApprovalHints {
+        confirm: label("approval-confirm", "enter"),
+        allow: label("approval-allow-session", "a"),
+        deny: label("approval-deny", "n"),
+        custom: [
+            "approval-confirm",
+            "approval-allow-session",
+            "approval-deny",
+        ]
+        .iter()
+        .any(|action| bindings.contains_key(*action)),
+    }
+}
+
 /// Builds the `/hotkeys` table rows from the registry plus user overrides.
 #[must_use]
 pub fn hotkey_lines(bindings: &Bindings) -> Vec<String> {
     let mut lines = Vec::new();
-    let categories = ["Editing", "Movement", "Application"];
+    let categories = ["Editing", "Movement", "Application", "Approval"];
     for category in categories {
         let mut first = true;
         for spec in ACTIONS.iter().filter(|spec| spec.category == category) {
@@ -426,6 +479,23 @@ mod tests {
     }
 
     #[test]
+    fn approval_hints_follow_custom_bindings() {
+        let default = super::approval_hints(&super::Bindings::new());
+        assert_eq!(default.confirm, "enter");
+        assert_eq!(default.allow, "a");
+        assert_eq!(default.deny, "n");
+        assert!(!default.custom);
+        let mut bindings = super::Bindings::new();
+        bindings.insert(
+            "approval-confirm".to_owned(),
+            super::parse_chord("ctrl+y").expect("chord"),
+        );
+        let custom = super::approval_hints(&bindings);
+        assert_eq!(custom.confirm, "ctrl+y");
+        assert!(custom.custom);
+    }
+
+    #[test]
     fn keymap_registry_reports_diagnostics_and_builds_hotkeys() {
         let (bindings, diagnostics) = parse_config_with_diagnostics(Some(&json!({
             "keybindings": {
@@ -464,7 +534,7 @@ mod tests {
         );
         assert!(bindings2.contains_key("search"));
         assert!(!bindings2.contains_key("task-panel"));
-        assert_eq!(ACTIONS.len(), 25);
+        assert_eq!(ACTIONS.len(), 28);
         let lines = hotkey_lines(&bindings2);
         let joined = lines.join("\n");
         assert!(joined.contains("ctrl+s (custom)"), "{joined}");

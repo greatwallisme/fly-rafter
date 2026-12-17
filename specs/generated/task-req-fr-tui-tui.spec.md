@@ -95,9 +95,9 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 会话树与 resume 重命名（2026-12-17 fr-tui parity G-08 续）：`/tree` 本地命令打开只读 Session tree picker：按当前 cwd/当前会话收集 persisted headers，按 `parentSession` 建父子树并递归输出 `├─`/`└─` 缩进、标题、relative age、id8、`[fork]`/`[subagent]`、当前 `*` 标记；current/live 行 disabled 不可确认但保留显示；Enter 复用 switch_session，Ctrl+V 复用预览；Resume picker `Ctrl+R` 打开内联重命名 prompt（编辑 title，Enter 返回 `RenameSession`，经 `session-title RENAME` 目标 id 重命名并更新 picker 行；Esc 取消保留 picker）；`Ctrl+D` 显示 session-persistence 不支持删除存储会话的 notice（host 无 delete 面，记录限制）。
 - 覆盖层/列表层（2026-12-17 fr-tui parity G-09）：新增 `adaptive_overlay_rect` 内容自适应居中卡片；picker 高度随可见行数自适应（最多 10 行/24 高，不再固定 24 行），picker 与 question 绘制滚动条，鼠标 Moved 命中记录 `picker_hover`/`question_hover` 并以 `›` + 下划线显示 hover；审批卡 hover/滚动条见 G-24；焦点优先级继续由 `input_focus` 统一。
 
-- 屏幕选区与复制（2026-12-17 fr-tui parity G-01 部分）：新增 `Selection { anchor, focus, dragging }` 与 `selection_armed`；无模态/覆盖层时在时间线或输入区按下并拖拽创建屏幕选区（拖到时间线上下边缘自动滚动），draw 在基础层对选区委派 `REVERSED` 高亮并保存最后一帧 cell symbols 供 `selected_text` 精确提取（逐行 trim_end）；鼠标释放 copy-on-select 返回 `CopySelection` 经既有 `copy_text` 写剪贴板（含 OSC 52）；Ctrl+X 优先 `CopySelection`，无选区回退最后 assistant `CopyText`；点击区域外/滚动（非拖拽中）清空选区；键盘 Shift+方向输入内选区尚未实现（留待后续）。
+- 屏幕选区与复制（2026-12-17 fr-tui parity G-01 部分）：新增 `Selection { anchor, focus, dragging }` 与 `selection_armed`；无模态/覆盖层时在时间线或输入区按下并拖拽创建屏幕选区（拖到时间线上下边缘自动滚动），draw 在基础层对选区委派 `REVERSED` 高亮并保存最后一帧 cell symbols 供 `selected_text` 精确提取（逐行 trim_end）；鼠标释放 copy-on-select 返回 `CopySelection` 经既有 `copy_text` 写剪贴板（含 OSC 52）；Ctrl+X 优先 `CopySelection`，无选区回退最后 assistant `CopyText`；点击区域外/滚动（非拖拽中）清空选区；输入框内 Shift+Left/Right/Up/Down/Home/End 从 caret 屏幕位置建立/扩展屏幕选区（`input_caret_point` 复用共享布局），普通编辑/移动键清空选区。
 
-- 键位注册表/帮助/挂起（2026-12-17 fr-tui parity G-17）：keymap 改为 `ActionSpec` 注册表（id/category/defaults/description，25 项），用户 `keybindings` 覆盖默认；`parse_config_with_diagnostics` 报告未知动作、非法 chord、冲突（保留首个）并在 setup 写 stderr 诊断；`/hotkeys` 本地命令以分类表格列出当前有效键位（自定义 `(custom)`、未绑定 `(unbound)`）；Ctrl+Z 改为 suspend（SIGTSTP 前后恢复终端模式并清屏重绘），撤销改 Ctrl+-/Ctrl+_、重做 Ctrl+Shift+Z；帮助行与头部版本号（`fly-rafter vX`）更新；keymap 可配置动作覆盖 submit/newline/undo/redo/follow-up/restore-queue/external-editor/paste-image/copy-assistant/search/search-next/search-previous/toggle-card/task-panel/subagent-panel/help/suspend/scroll-* 与 prompt 跳转。
+- 键位注册表/帮助/挂起（2026-12-17 fr-tui parity G-17）：keymap 改为 `ActionSpec` 注册表（id/category/defaults/description，25 项），用户 `keybindings` 覆盖默认；`parse_config_with_diagnostics` 报告未知动作、非法 chord、冲突（保留首个）并在 setup 写 stderr 诊断；`/hotkeys` 本地命令以分类表格列出当前有效键位（自定义 `(custom)`、未绑定 `(unbound)`）；Ctrl+Z 改为 suspend（SIGTSTP 前后恢复终端模式并清屏重绘），撤销改 Ctrl+-/Ctrl+_、重做 Ctrl+Shift+Z；帮助行与头部版本号（`fly-rafter vX`）更新；keymap 可配置动作覆盖 submit/newline/undo/redo/follow-up/restore-queue/external-editor/paste-image/copy-assistant/search/search-next/search-previous/toggle-card/task-panel/subagent-panel/help/suspend/scroll-* 与 prompt 跳转。2026-12-17 续：注册表增至 28 项（新增 approval-confirm/approval-allow-session/approval-deny）；`env::tmux_extended_keys_warning` 在 tmux 且 CSI-u 探测失败时生成启动 Warn notice（提示 `tmux set -g extended-keys on`）。
 - 设置/主题叠加层（2026-12-17 fr-tui parity G-16）：Model 增 `theme`/`settings`；`/settings` 打开可搜索内容自适应卡片（Theme/Show reasoning/Editor padding/Output padding/Hardware cursor/Completion rows），键入过滤、↑↓ 选择、Enter/Space 切换/循环、Esc 取消；Theme 行打开 auto/dark/light 子选择器（`system` 别名 auto），运行时更新 palette 并以 `settings MUTATE` ns `tui-entry` 持久化（失败仅 warn，会话内已生效）；`/theme [auto|dark|light|system]` 直达切换，裸 `/theme` 打开主题子选择器。OSC 4/10/11/2031 终端颜色查询未接入，auto 仍用 COLORFGBG 探测。
 
 - 子代理面板/卡片/预览交互（2026-12-17 fr-tui parity G-25 部分，保留 fr/dsh 服务语义）：Ctrl+R 空面板显示 `No subagents — use the subagent tool to delegate.`；目录行改为 label 优先 + mode + 运行/idle 状态（`● running · elapsed` / `○ idle`）+ 短 id 后缀，标题显示 `(selected/total)`，最多 5 行加 `… +N more subagents` 与提示，支持 PageUp/PageDown/Home/End；`i` 仅对 running 子代理发送中断，否则 Info notice；`p` 的 Esc 保留非空草稿并在重新打开同一子代理时恢复；Delegation card 显示 braille spinner、name/task/elapsed 与 overflow；预览提取扩展包含 user/assistant/thinking/tool call/tool result/compaction 行，子代理预览经 Markdown 渲染并折行（会话候选预览保持纯文本），每 500ms 从 persistence 刷新并保留滚动。父工具卡实时进度/并行链编排/发送 steer-followup 模式与送达状态未实现（子代理服务面仍是单一 SEND）。
@@ -106,6 +106,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 终端能力（2026-12-17 fr-tui parity G-21 部分）：`env/capabilities` 提供 OSC 8 `link`/`linkify`（退出 transcript 对裸 http(s) URL 包 OSC8）、OSC 133 常量与 `osc133_transition`、OSC 9;4 `progress_sequence`/`progress_percent_sequence`、`COLOR_QUERY`（OSC 10/11/4;0..15/2031）与 `parse_color_responses`/`theme_from_colors`；run_ui 在 auto 主题下 raw mode 启动时以 120ms 非阻塞 stdin 探测解析 dark/light；ui_loop 启动写 OSC133 A/B 与 progress clear，在 running 切换时写 C 或 D+A+B，在 running||compacting 切换时写 OSC9;4 indeterminate/clear。实时 ratatui 画面内逐块 OSC133 标记与 OSC8 可点击单元格仍未注入（受 cell buffer 限制；exit transcript 已带 OSC8/133），内联图片/LaTeX/Mermaid 仍按 PRD 19.1/待用户范围裁决未实现。
 - TUI 模式/退出输出（2026-12-17 fr-tui parity G-22 部分）：schema 增 `tui-mode`（fullscreen|regular，默认 fullscreen）与 `fullscreen-exit-output`（transcript|resume-hint，默认 transcript）；`resolve_alternate_screen` 优先 tui-mode，regular 不进 alternate screen 且禁用鼠标捕获；`resolve_exit_output` 优先显式 fullscreen-exit-output，其次 exit-transcript bool，缺省 transcript（pi 默认），ui_loop 退出按 Transcript 输出 plain_transcript（含 OSC8/133）、ResumeHint 输出 `fr tui --session-id <id>` 提示、None 空；`/tui-mode [fullscreen|regular]` 本地命令与 `/settings` 的 TUI mode 行运行中切换 alternate screen/mouse capture 并 settings MUTATE 持久化。regular 模式仍是 ratatui 固定视口，未实现 pi TuiMainScreen 的逐行 scrollback 文档追加（记为偏差）。
+
+- 审批卡 keymap hints/等待时钟（2026-12-17 fr-tui parity G-24 续）：keymap 新增 `approval-confirm`（默认 enter/y）、`approval-allow-session`（默认 a）、`approval-deny`（默认 n）动作，`handle_approval_key` 优先匹配用户自定义 chord；审批卡 hint 由 `keymap::approval_hints` 派生（无自定义保持 `enter confirm · up/down select · y/a/n decide`，有自定义显示自定义 chord 与 allow/deny），第二行显示 `waiting for decision · waiting Ns`（`Model.approval_opened_ms` 记录打开时间，ticker 在 approval 打开时每秒重绘）；Esc=rejected、Ctrl+C=cancelled、a=session-only 语义保持不变。
 
 ## Boundaries
 
@@ -2201,6 +2203,36 @@ Scenario: 重命名非当前会话不触碰当前标题
   假设 当前 model.title 为 Current 且 session-title 接受目标 id 重命名
   当 rename_session_for 重命名 child-1
   那么 请求 id=child-1、返回新标题且 model.title 保持 Current
+
+Scenario: 审批卡 keymap hints 与等待计时
+  Test: approval_card_uses_keymap_hints_and_waiting_clock
+  假设 approval 打开于 1000ms、关键帧在 4500ms 绘制，随后自定义 approval-confirm=ctrl+y
+  当 分别绘制审批卡
+  那么 显示 waiting 3s；自定义后显示 ctrl+y confirm 与 a/n decide
+
+Scenario: 审批自定义 chord 直选
+  Test: approval_custom_keymap_chord_decides
+  假设 approval-allow-session 重绑为 ctrl+l
+  当 按 ctrl+l
+  那么 返回 AnswerApproval(AllowedSession)、关闭 approval 并清零 approval_opened_ms
+
+Scenario: 审批 hints 跟随自定义绑定
+  Test: approval_hints_follow_custom_bindings
+  假设 bindings 为空与自定义 approval-confirm=ctrl+y
+  当 调用 approval_hints
+  那么 默认 enter/a/n 且 custom=false；自定义后 confirm=ctrl+y 且 custom=true
+
+Scenario: tmux extended-keys 启动告警
+  Test: tmux_extended_keys_warning_triggers_only_in_tmux_without_enhancement
+  假设 tmux 中 CSI-u 探测成功/失败与不在 tmux
+  当 调用 tmux_extended_keys_warning
+  那么 仅 tmux 且未探测到增强键盘时返回含 `extended-keys on` 的告警
+
+Scenario: 输入框 Shift+方向选区与 Ctrl+X 复制
+  Test: shift_arrows_select_composer_text_and_ctrl_x_copies_it
+  假设 输入框内容 hello、caret 在末尾
+  当 Shift+Left 两次后按 Ctrl+X，再输入普通字符
+  那么 选区建立且 Ctrl+X 返回 CopySelection("lo")，普通编辑清空选区
 
 ## Questions
 

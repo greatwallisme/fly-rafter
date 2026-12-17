@@ -25,6 +25,22 @@ pub use capabilities::{
 pub use keyboard::{
     csi_u_response_supported, keyboard_probe_applicable, probe_keyboard_enhancement,
 };
+
+/// Startup warning when tmux did not acknowledge the enhanced keyboard
+/// protocol (extended-keys off): Shift+Enter/Ctrl+Enter may collapse to Enter.
+#[must_use]
+pub const fn tmux_extended_keys_warning(
+    in_tmux: bool,
+    keyboard_enhanced: bool,
+) -> Option<&'static str> {
+    if in_tmux && !keyboard_enhanced {
+        Some(
+            "tmux extended-keys not detected: Shift+Enter/Ctrl+Enter may arrive as plain Enter; run `tmux set -g extended-keys on` and restart tmux.",
+        )
+    } else {
+        None
+    }
+}
 pub use lifecycle::{CrosstermControl, TerminalControl, TerminalGuard};
 pub use signal::install_signal_loop;
 
