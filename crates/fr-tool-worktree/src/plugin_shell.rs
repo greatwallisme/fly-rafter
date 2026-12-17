@@ -24,6 +24,8 @@ use crate::schema::{create_worktree_output_schema, create_worktree_parameters};
 
 /// The plugin name (the loader row's `name` field).
 const PLUGIN_NAME: &str = "fr-tool-worktree";
+/// The registered model tool name.
+const TOOL_NAME: &str = "create_worktree";
 
 /// The plugin's own endpoint face (the tool row references it).
 pub const SERVICE_NAME: &str = "worktree-tool";
@@ -130,7 +132,7 @@ struct ShellFailure {
 /// The tool row this plugin registers (dsh `ctx.tools.register`).
 fn tool_registration() -> Value {
     json!({
-        "name": "create_worktree",
+        "name": TOOL_NAME,
         "description": CREATE_WORKTREE_DESCRIPTION,
         "parameters": create_worktree_parameters(),
         "output": {
@@ -280,7 +282,7 @@ fn serve_present_call(payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
     let arguments = frame.get("args").cloned().unwrap_or(Value::Null);
     Ok(json!({
         "card": "generic",
-        "title": "create_worktree",
+        "title": TOOL_NAME,
         "rawInput": arguments,
     })
     .to_string()
@@ -348,6 +350,15 @@ fn register_face(host: &HostSeam, tool_id: &Mutex<Option<String>>) -> Result<(),
         .ok()
         .and_then(|doc| doc.get("id").and_then(Value::as_str).map(str::to_owned));
     let Some(id) = id else {
+        let payload = json!({ "id": TOOL_NAME }).to_string();
+        if let Err((status, body)) =
+            host.require(TOOLS_SERVICE, METHOD_UNREGISTER_TOOL, payload.as_bytes())
+        {
+            report_setup_failure(&format!(
+                "{PLUGIN_NAME}: rollback unregister failed with status {status}: {}",
+                String::from_utf8_lossy(&body)
+            ));
+        }
         return Err(format!(
             "{PLUGIN_NAME}: tool registration reply carries no id"
         ));
@@ -356,7 +367,14 @@ fn register_face(host: &HostSeam, tool_id: &Mutex<Option<String>>) -> Result<(),
     let granted = host.grant(TOOLS_SERVICE, SERVICE_NAME);
     if granted != STATUS_OK {
         let payload = json!({ "id": id }).to_string();
-        let _ = host.require(TOOLS_SERVICE, METHOD_UNREGISTER_TOOL, payload.as_bytes());
+        if let Err((status, body)) =
+            host.require(TOOLS_SERVICE, METHOD_UNREGISTER_TOOL, payload.as_bytes())
+        {
+            report_setup_failure(&format!(
+                "{PLUGIN_NAME}: rollback unregister failed with status {status}: {}",
+                String::from_utf8_lossy(&body)
+            ));
+        }
         return Err(format!(
             "{PLUGIN_NAME}: grant {SERVICE_NAME} to {TOOLS_SERVICE} failed with status {granted}"
         ));
@@ -477,11 +495,17 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
     let tool_id = lock_tool_id(&state.shared.tool_id).take();
     if let Some(id) = tool_id {
         let payload = json!({ "id": id }).to_string();
-        let _ =
+        if let Err((status, body)) =
             state
                 .shared
                 .host
-                .require(TOOLS_SERVICE, METHOD_UNREGISTER_TOOL, payload.as_bytes());
+                .require(TOOLS_SERVICE, METHOD_UNREGISTER_TOOL, payload.as_bytes())
+        {
+            eprintln!(
+                "fr: {PLUGIN_NAME}: tool unregister failed with status {status}: {}",
+                String::from_utf8_lossy(&body)
+            );
+        }
     }
 }
 

@@ -130,6 +130,20 @@ impl Outbound {
             .ok_or_else(|| "fs resolve reply carries no target".to_owned())
     }
 
+    /// `fs.contains`: whether the child target stays beneath the parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply missing `contained`.
+    pub fn fs_contains(&self, parent: &Value, child: &Value) -> Result<bool, String> {
+        let payload = json!({ "parent": parent, "child": child });
+        let reply = self.call_json(fs::SERVICE_NAME, fs::METHOD_CONTAINS, &payload)?;
+        reply
+            .get("contained")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "fs contains reply carries no contained flag".to_owned())
+    }
+
     /// `fs.process-path`: the canonical absolute path a subprocess opens.
     ///
     /// # Errors
@@ -249,23 +263,33 @@ impl Outbound {
 
     /// `subprocess.terminate`: begins the managed-range termination
     /// procedure (idempotent).
-    pub fn subprocess_terminate(&self, handle: &str) {
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn subprocess_terminate(&self, handle: &str) -> Result<(), String> {
         let payload = json!({ "handle": handle });
-        let _ = self.call_json(
+        self.call_json(
             subprocess::SERVICE_NAME,
             subprocess::METHOD_TERMINATE,
             &payload,
-        );
+        )
+        .map(|_| ())
     }
 
     /// `subprocess.dispose`: retires one settled handle row.
-    pub fn subprocess_dispose(&self, handle: &str) {
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn subprocess_dispose(&self, handle: &str) -> Result<(), String> {
         let payload = json!({ "handle": handle });
-        let _ = self.call_json(
+        self.call_json(
             subprocess::SERVICE_NAME,
             subprocess::METHOD_DISPOSE,
             &payload,
-        );
+        )
+        .map(|_| ())
     }
 
     /// `tools.abort-state`: whether the calling execution's signal has
@@ -273,13 +297,14 @@ impl Outbound {
     ///
     /// # Errors
     ///
-    /// Returns the service refusal text.
+    /// Returns the service refusal text or a reply missing the boolean
+    /// `aborted` flag.
     pub fn tools_abort_state(&self, token: u64) -> Result<bool, String> {
         let payload = json!({ "token": token });
         let reply = self.call_json(tools::SERVICE_NAME, tools::METHOD_ABORT_STATE, &payload)?;
-        Ok(reply
+        reply
             .get("aborted")
             .and_then(Value::as_bool)
-            .unwrap_or(false))
+            .ok_or_else(|| "tools abort-state reply carries no aborted flag".to_owned())
     }
 }

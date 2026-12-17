@@ -104,13 +104,13 @@ impl Lifetime {
 
     /// Registers one pending operation, refusing after disposal.
     fn enter(self: &Arc<Self>) -> Result<ActiveGuard, String> {
-        if self.is_aborted() {
-            return Err("worktree service disposed".to_owned());
-        }
         let mut active = self
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_aborted() {
+            return Err("worktree service disposed".to_owned());
+        }
         *active += 1;
         drop(active);
         Ok(ActiveGuard {
@@ -222,6 +222,7 @@ impl Worktrees {
         token: Option<u64>,
         tool_call: Option<&Value>,
     ) -> Result<CreatedWorktree, String> {
+        let _active = self.lifetime.enter()?;
         let operation = Operation {
             service: self,
             token,
@@ -229,7 +230,6 @@ impl Worktrees {
         };
         operation.check_signal()?;
         let spec = self.resolve(request)?;
-        let _active = self.lifetime.enter()?;
         self.create_checkout(&operation, agent, &spec)
     }
 
@@ -318,8 +318,17 @@ impl Worktrees {
         let pool = self
             .outbound
             .fs_resolve(&self.config.directory, Some(&repository_root))?;
+        if !self.outbound.fs_contains(&root_target, &pool)? {
+            return Err("worktree directory must stay inside the source repository".to_owned());
+        }
         let pool_path = self.outbound.fs_process_path(&pool)?;
         let destination = self.outbound.fs_resolve(&spec.branch, Some(&pool_path))?;
+        if !self.outbound.fs_contains(&pool, &destination)? {
+            return Err(format!(
+                "worktree path must stay inside the checkout pool: {}",
+                spec.branch
+            ));
+        }
         let path = self.outbound.fs_process_path(&destination)?;
         if self.outbound.fs_lstat(&path)?.is_some() {
             return Err(format!("worktree path already exists: {path}"));
@@ -379,6 +388,7 @@ impl Worktrees {
                 &[0],
                 &overrides,
             )?;
+            operation.check_signal()?;
             let canonical_path = self.outbound.working_directory_set(agent, &path)?;
             Ok(CreatedWorktree {
                 path: canonical_path,
@@ -412,11 +422,7 @@ impl Operation<'_> {
             return Err("worktree service disposed".to_owned());
         }
         if let Some(token) = self.token
-            && self
-                .service
-                .outbound
-                .tools_abort_state(token)
-                .unwrap_or(false)
+            && self.service.outbound.tools_abort_state(token)?
         {
             return Err("worktree operation aborted".to_owned());
         }
@@ -568,8 +574,9 @@ impl Operation<'_> {
 /// Removes one trailing newline (optionally CRLF) from a command line
 /// (dsh `replace(/\r?\n$/, '')`).
 fn strip_line_ending(text: &str) -> &str {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    text.strip_suffix('\r').unwrap_or(text)
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text)
 }
 
 /// Extracts the configured filter driver names (dsh `^filter\.` parse over
@@ -635,12 +642,21 @@ struct ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        self.outbound.subprocess_terminate(&self.handle);
+        if let Err(error) = self.outbound.subprocess_terminate(&self.handle) {
+            eprintln!(
+                "fr: fr-worktree: subprocess terminate failed for {}: {error}",
+                self.handle
+            );
+        }
         let deadline =
             Instant::now() + Duration::from_millis(self.grace_ms.saturating_add(CLEANUP_SLACK_MS));
         loop {
             let now = Instant::now();
             if now >= deadline {
+                eprintln!(
+                    "fr: fr-worktree: subprocess {} did not settle within the cleanup window",
+                    self.handle
+                );
                 break;
             }
             let remaining_ms = u64::try_from(deadline.saturating_duration_since(now).as_millis())
@@ -649,10 +665,21 @@ impl Drop for ChildGuard {
             match self.outbound.subprocess_wait(&self.handle, slice) {
                 Ok(reply) if reply.get("settled").and_then(Value::as_bool) == Some(true) => break,
                 Ok(_) => {}
-                Err(_) => break,
+                Err(error) => {
+                    eprintln!(
+                        "fr: fr-worktree: subprocess wait failed for {}: {error}",
+                        self.handle
+                    );
+                    break;
+                }
             }
         }
-        self.outbound.subprocess_dispose(&self.handle);
+        if let Err(error) = self.outbound.subprocess_dispose(&self.handle) {
+            eprintln!(
+                "fr: fr-worktree: subprocess dispose failed for {}: {error}",
+                self.handle
+            );
+        }
     }
 }
 
@@ -697,6 +724,7 @@ mod tests {
         assert_eq!(strip_line_ending("/repo\n"), "/repo");
         assert_eq!(strip_line_ending("/repo\r\n"), "/repo");
         assert_eq!(strip_line_ending("/repo\n\n"), "/repo\n");
+        assert_eq!(strip_line_ending("/repo\r"), "/repo\r");
         assert_eq!(strip_line_ending("/repo"), "/repo");
     }
 
@@ -742,6 +770,22 @@ mod tests {
                 .expect_err("empty from rejects"),
             "worktree from must name a local commit, branch, or tag"
         );
+    }
+
+    /// A failed abort probe refuses the operation instead of assuming it
+    /// was not cancelled.
+    #[test]
+    fn abort_probe_failure_refuses_operation() {
+        let service = Worktrees::new(
+            Outbound::new(fr_wire::vtable::inert_host_exports()),
+            Config::default(),
+        );
+        let operation = Operation {
+            service: &service,
+            token: Some(7),
+            tool_call: None,
+        };
+        assert!(operation.check_signal().is_err());
     }
 
     /// Disposal refuses new operations and wakes waiting teardown.
