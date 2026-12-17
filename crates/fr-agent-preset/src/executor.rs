@@ -68,13 +68,14 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 
 /// The fr builtin global tools a preset controls.
 ///
-/// The set is the 33 every-entry registrations (`fr-tools-builtin`,
-/// including the cordis inspect pair, session-query tools, working
-/// directory, and web tools) plus the six `fr-subagent` tools. Tools
-/// outside this set are external/dynamic globals (MCP server tools, MCP
-/// resource tools, user-inserted plugin tools) and are inherited as dsh
-/// presets inherit root globals.
-pub const PRESET_MANAGED_TOOLS: [&str; 39] = [
+/// The set is the every-entry registrations: `fr-tools-builtin`
+/// (including the six terminal tools, the cordis inspect pair,
+/// session-query tools, working directory, and web tools), `fr-shell`'s
+/// plain shell pair, the six `fr-subagent` tools, and `fr-tool-lsp`'s
+/// `lsp` tool. Tools outside this set are external/dynamic globals (MCP
+/// server tools, MCP resource tools, user-inserted plugin tools) and are
+/// inherited as dsh presets inherit root globals.
+pub const PRESET_MANAGED_TOOLS: [&str; 46] = [
     "ask_user_question",
     "bash",
     "cordis_inspect_list",
@@ -88,6 +89,7 @@ pub const PRESET_MANAGED_TOOLS: [&str; 39] = [
     "job_kill",
     "job_list",
     "job_output",
+    "lsp",
     "present",
     "pwsh",
     "read",
@@ -107,6 +109,12 @@ pub const PRESET_MANAGED_TOOLS: [&str; 39] = [
     "session_trace",
     "skill",
     "subagent",
+    "terminal_close",
+    "terminal_list",
+    "terminal_open",
+    "terminal_read",
+    "terminal_send",
+    "terminal_signal",
     "subagent_fork",
     "send_message",
     "interrupt_agent",
@@ -205,14 +213,14 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // every preset row to a table entry — an unmapped new dsh row would
     // otherwise be silently dropped by `walk_rows`.
     ("time-context", &[]),
-    // dsh `terminal-bash` (the minimal group's terminal tools; fr's
-    // terminal family stays baked-off, so the row contributes nothing
-    // today and the mapping records the judgment).
+    // dsh `terminal-bash` / `terminal-pwsh` (the minimal group's PTY
+    // backends; the six global terminal tools are masked by the allow
+    // list because these rows mount no model-facing tools).
     ("terminal-bash", &[]),
-    // dsh `terminal-pwsh` (the Windows twin; same baked-off judgment).
     ("terminal-pwsh", &[]),
-    // dsh `persistent-bash` / `persistent-pwsh` (the persistent twins;
-    // fr's baked-off terminal family keeps both rows at zero names).
+    // dsh `persistent-bash` / `persistent-pwsh` (the persistent twins
+    // ride `PRESET_MOUNTS` into the session overlay, not the allow
+    // list).
     ("persistent-bash", &[]),
     ("persistent-pwsh", &[]),
     // dsh `compaction-basic` / `command-compact` / `tool-result-pruner`
@@ -837,6 +845,39 @@ mod tests {
         assert_eq!(plan.allow, vec!["read_image".to_owned()]);
         assert_eq!(plan.mode, None);
         assert_eq!(plan.sample_over_cap, None, "minimal lists no search row");
+    }
+
+    /// The non-minimal presets mount no persistent-shell overlay and
+    /// mask the globally registered terminal tools and `lsp` tool (their
+    /// dsh preset lists carry no tool-terminal/tool-lsp rows).
+    #[test]
+    fn standard_does_not_mount_persistent_shell() {
+        for preset in ["standard", "ptc", "cordis"] {
+            let plan = tool_plan(&plugins_of(preset));
+            assert!(
+                plan.mounts.is_empty(),
+                "{preset} must not mount a persistent-shell overlay: {:?}",
+                plan.mounts
+            );
+            for name in [
+                "lsp",
+                "terminal_open",
+                "terminal_read",
+                "terminal_send",
+                "terminal_signal",
+                "terminal_close",
+                "terminal_list",
+            ] {
+                assert!(
+                    !plan.allow.contains(&name.to_owned()),
+                    "{preset} must mask the global {name}"
+                );
+                assert!(
+                    super::PRESET_MANAGED_TOOLS.contains(&name),
+                    "{name} must stay under the preset allow mask"
+                );
+            }
+        }
     }
 
     /// The minimal preset's shell face is the persistent twin the dsh

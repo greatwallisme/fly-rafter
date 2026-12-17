@@ -1232,7 +1232,7 @@ pub(crate) fn prompt_sections_for(
     config: &crate::web_config::WebConfig,
 ) -> Vec<(String, f64, String, Option<&'static str>)> {
     prompt_sections_with(SectionGates {
-        terminals: crate::terminal_tools::terminal_tools_registered(),
+        terminals: true,
         web: WebSection::from_flags(config.search, config.fetch),
     })
 }
@@ -1365,10 +1365,10 @@ pub(crate) fn prompt_sections_with(
             "tool:pty".to_owned(),
             1700.0,
             crate::catalog_gen::PTY_SECTION_TEXT.to_owned(),
-            // The terminal family is composition-gated above (the `terminals`
-            // flag); it is never a preset model-facing tool today, so there is
-            // no `requires_tool` name to gate on.
-            None,
+            // The presets that do not mount terminal tools mask
+            // `terminal_open` through the managed allow table; gating the
+            // guidance on it keeps those sessions guidance-free.
+            Some("terminal_open"),
         ));
     }
     sections
@@ -1589,6 +1589,7 @@ fn register_tools(
     advertise_escalation: bool,
     attachments_mounted: bool,
     web_config: &crate::web_config::WebConfig,
+    terminal_config: &crate::terminal_tools::TerminalConfig,
 ) -> Option<()> {
     let tools: Vec<RegistrationRow> = vec![
         (
@@ -1992,29 +1993,26 @@ fn register_tools(
                 .as_slice(),
         )?;
     }
-    // The terminal family (dsh `tool-terminal` + the two persistent
-    // twins; one bake gate — the dsh base bundle mounts none, the
-    // `BAKED_STR_REPLACE_EDITOR` judgment). The registered tool names
-    // of the persistent twins collide with the plain shell tools by
-    // design (the dsh packages never co-load).
-    if crate::terminal_tools::terminal_tools_registered() {
-        for registration in [
-            terminal_open_registration(),
-            terminal_send_registration(),
-            terminal_read_registration(),
-            terminal_signal_registration(),
-            terminal_close_registration(),
-            terminal_list_registration(),
-            persistent_bash_registration(),
-            persistent_pwsh_registration(),
-        ] {
-            step(
-                link,
-                fr_wire::services::tools::SERVICE_NAME,
-                fr_wire::services::tools::METHOD_REGISTER,
-                serde_json::to_vec(&registration).ok()?.as_slice(),
-            )?;
-        }
+    // The six terminal tools (dsh `tool-terminal`; the merged
+    // `fr-tools-builtin` row carries its config at the top level and
+    // registers the family in every shipped bundle). The persistent
+    // twins are never registered globally: their `bash`/`pwsh` names
+    // collide with the plain pair by design, so a preset mounts them
+    // into the session overlay through METHOD_PERSISTENT_SHELL_REGISTRATIONS.
+    for registration in [
+        terminal_open_registration(),
+        terminal_send_registration_with(terminal_config.enable_run_in_background),
+        terminal_read_registration(),
+        terminal_signal_registration(),
+        terminal_close_registration(),
+        terminal_list_registration(),
+    ] {
+        step(
+            link,
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_REGISTER,
+            serde_json::to_vec(&registration).ok()?.as_slice(),
+        )?;
     }
     // The model-facing schema provider: the prompt assembly consults this
     // endpoint for every tool schema. Without it the assembly's tool list
@@ -2306,18 +2304,21 @@ pub fn terminal_open_registration() -> Value {
     })
 }
 
-/// The `terminal_send` registration row (dsh `ctx.tools.register`;
-/// the full face: presentResult and presentationMeta ride).
+/// The `terminal_send` registration row over the default background flag.
 #[must_use]
 pub fn terminal_send_registration() -> Value {
+    terminal_send_registration_with(crate::terminal_tools::BAKED_ENABLE_RUN_IN_BACKGROUND)
+}
+
+/// The `terminal_send` registration row (dsh `ctx.tools.register`;
+/// the full face: presentResult and presentationMeta ride). The
+/// `run_in_background` parameter and description follow the row config.
+#[must_use]
+pub fn terminal_send_registration_with(enable_run_in_background: bool) -> Value {
     json!({
         "name": "terminal_send",
-        "description": crate::schema::terminal_send_description(
-            crate::terminal_tools::BAKED_ENABLE_RUN_IN_BACKGROUND,
-        ),
-        "parameters": crate::schema::terminal_send_parameters(
-            crate::terminal_tools::BAKED_ENABLE_RUN_IN_BACKGROUND,
-        ),
+        "description": crate::schema::terminal_send_description(enable_run_in_background),
+        "parameters": crate::schema::terminal_send_parameters(enable_run_in_background),
         "output": {
             "schema": crate::schema::terminal_send_output_schema(),
             "render": {
@@ -2762,22 +2763,20 @@ fn register_finalize_listeners(link: &HostLink) -> Option<()> {
     }
     // The six terminal tools share one finalizeContent (the dsh
     // shared const); the listener registers with the family.
-    if crate::terminal_tools::terminal_tools_registered() {
-        step(
-            link,
-            fr_wire::services::tools::SERVICE_NAME,
-            fr_wire::services::tools::METHOD_REGISTER_LISTENER,
-            serde_json::to_vec(&json!({
-                "stage": "post-execute",
-                "endpoint": {
-                    "service": crate::service::SERVICE_NAME,
-                    "method": crate::service::METHOD_TERMINAL_FINALIZE,
-                },
-            }))
-            .ok()?
-            .as_slice(),
-        )?;
-    }
+    step(
+        link,
+        fr_wire::services::tools::SERVICE_NAME,
+        fr_wire::services::tools::METHOD_REGISTER_LISTENER,
+        serde_json::to_vec(&json!({
+            "stage": "post-execute",
+            "endpoint": {
+                "service": crate::service::SERVICE_NAME,
+                "method": crate::service::METHOD_TERMINAL_FINALIZE,
+            },
+        }))
+        .ok()?
+        .as_slice(),
+    )?;
     Some(())
 }
 
@@ -3001,15 +3000,33 @@ impl BuiltinState {
     }
 
     /// Assembles the state over one copied vtable with the resolved web
-    /// configuration; `None` declines the activation fail-closed.
+    /// configuration and the default terminal/persistent settings.
+    #[must_use]
+    pub fn try_new_with_config(
+        link: Option<HostLink>,
+        web_config: &crate::web_config::WebConfig,
+    ) -> Option<Self> {
+        Self::try_new_with_configs(
+            link,
+            web_config,
+            &crate::terminal_tools::TerminalConfig::default(),
+            &crate::persistent::PersistentConfig::default(),
+        )
+    }
+
+    /// Assembles the state over one copied vtable with the resolved web,
+    /// terminal, and persistent configurations; `None` declines the
+    /// activation fail-closed.
     #[expect(
         clippy::too_many_lines,
         reason = "the assembly mirrors the dsh plugin composition one arm per domain; splitting it would hide the correspondence"
     )]
     #[must_use]
-    pub fn try_new_with_config(
+    pub fn try_new_with_configs(
         link: Option<HostLink>,
         web_config: &crate::web_config::WebConfig,
+        terminal_config: &crate::terminal_tools::TerminalConfig,
+        persistent_config: &crate::persistent::PersistentConfig,
     ) -> Option<Self> {
         let link = link?;
 
@@ -3216,6 +3233,8 @@ impl BuiltinState {
                 std::sync::Arc::clone(&fs),
                 Box::new(WirePresentSeams { link }),
             ),
+            *terminal_config,
+            persistent_config.clone(),
         )
         .ok()?;
 
@@ -3232,6 +3251,7 @@ impl BuiltinState {
             !escalation.is_empty(),
             attachments_mounted,
             web_config,
+            terminal_config,
         )?;
 
         // The last fallible cross-plugin step: the idempotent vocabulary
@@ -4136,6 +4156,12 @@ unsafe extern "C" fn setup(
     let Ok(web_config) = crate::web_config::WebConfig::parse(&config_value) else {
         return std::ptr::null_mut();
     };
+    let Ok(terminal_config) = crate::terminal_tools::TerminalConfig::parse(&config_value) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(persistent_config) = crate::persistent::PersistentConfig::parse(&config_value) else {
+        return std::ptr::null_mut();
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -4143,7 +4169,9 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = BuiltinState::try_new_with_config(link, &web_config) else {
+    let Some(state) =
+        BuiltinState::try_new_with_configs(link, &web_config, &terminal_config, &persistent_config)
+    else {
         // Decline activation (null handle): a half-wired tools fabric
         // must not exist.
         return std::ptr::null_mut();
@@ -5330,6 +5358,108 @@ mod tests {
         unsafe { super::teardown(raw) };
     }
 
+    /// The setup-to-body chain reads the terminal/persistent row config:
+    /// the background flag reaches `terminal_send`, the result cap reaches
+    /// the render faces, and the persistent description reaches the
+    /// preset registration documents.
+    #[test]
+    fn setup_config_reaches_the_terminal_and_persistent_bodies() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_method: std::sync::Mutex::new(None),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }));
+        let config = serde_json::to_vec(&json!({
+            "allow-parallel-in-progress": true,
+            "sample-over-cap-glob-results": false,
+            "enable-run-in-background": false,
+            "max-result-bytes": 96,
+            "backend-type": "pty-row",
+            "timeout-ms": 1234,
+            "max-output-chars": 77,
+            "description": "Run commands in a row shell",
+        }))
+        .expect("encode config");
+        let exports = setup_exports(host);
+        // SAFETY: the exports table outlives the setup call; the config
+        // bytes are readable for their length.
+        let raw = unsafe { super::setup(&raw const exports, config.as_ptr(), config.len()) };
+        assert!(
+            !raw.is_null(),
+            "setup accepts the terminal/persistent row config"
+        );
+        let call = |method: u32, payload: &Value| -> Value {
+            let bytes = serde_json::to_vec(payload).expect("encode call");
+            let mut out = vec![0u8; 16384];
+            let mut out_len = 0usize;
+            // SAFETY: the handle is live until the teardown below; the
+            // buffers follow the export-table contract.
+            let status = unsafe {
+                super::call(
+                    raw,
+                    method,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw mut out_len,
+                )
+            };
+            assert_eq!(status, dougong_abi::STATUS_OK, "method {method} serves");
+            serde_json::from_slice(&out[..out_len]).expect("reply json")
+        };
+        let disabled = call(
+            crate::service::METHOD_TERMINAL_SEND_EXECUTE,
+            &json!({"call": {
+                "agent": "a1",
+                "arguments": {
+                    "sessionId": "pty-1",
+                    "text": "sleep 10",
+                    "run_in_background": true,
+                },
+            }}),
+        );
+        assert!(
+            disabled["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("disabled by tool-terminal configuration"),
+            "{disabled}"
+        );
+        let render = call(
+            crate::service::METHOD_TERMINAL_READ_RENDER,
+            &json!({
+                "args": {},
+                "value": {
+                    "text": "x".repeat(400),
+                    "totalLines": 1,
+                    "lineBegin": 0,
+                    "lineEnd": 1,
+                    "truncated": false,
+                },
+            }),
+        );
+        let text = render[0]["text"].as_str().expect("render text");
+        assert!(
+            text.len() <= 96,
+            "the configured cap bounds the render: {}",
+            text.len()
+        );
+        // The registration documents ride the persistent config's row
+        // description; a preset override still wins.
+        let registrations = call(
+            crate::service::METHOD_PERSISTENT_SHELL_REGISTRATIONS,
+            &json!({ "agent": "a1", "tools": ["bash"] }),
+        );
+        assert_eq!(
+            registrations["registrations"][0]["description"],
+            json!("Run commands in a row shell")
+        );
+        // SAFETY: the same live handle; teardown runs exactly once.
+        unsafe { super::teardown(raw) };
+    }
+
     #[test]
     fn a_failed_setup_watches_the_release_targets_and_retries() {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
@@ -5458,10 +5588,11 @@ mod tests {
     /// The registration sequence enumerates exactly the default-baked
     /// tool set (the builtin-tools contract's「注册表含第 17 节全部工具」
     /// scenario): the core table plus every unconditional standalone
-    /// row and the baked-on families (`skill`, `web`). The baked-off rows
-    /// stay absent per the dsh base-bundle judgments: `str_replace_editor`,
-    /// the terminal/persistent family, `cordis_inspect`, `lsp`,
-    /// `workspace-dependencies`, and `plugin_manager`.
+    /// row and the default families (`skill`, `web`, and the six
+    /// terminal tools). The remaining opt-in rows stay absent:
+    /// `str_replace_editor`, `workspace-dependencies`, and
+    /// `plugin_manager`; `lsp` rides its own plugin row, and the
+    /// persistent-shell twins ride the per-session preset overlay.
     #[test]
     fn register_tools_enumerates_the_baked_section_17_names() {
         let far: &'static FarSide = Box::leak(Box::new(FarSide {
@@ -5473,6 +5604,7 @@ mod tests {
             true,
             true,
             &crate::web_config::WebConfig::default(),
+            &crate::terminal_tools::TerminalConfig::default(),
         )
         .expect("registers");
         let recorded: Vec<(String, u32, Value)> = {
@@ -5545,6 +5677,12 @@ mod tests {
             "session_search",
             "session_trace",
             "skill",
+            "terminal_close",
+            "terminal_list",
+            "terminal_open",
+            "terminal_read",
+            "terminal_send",
+            "terminal_signal",
             "todo_write",
             "update_goal",
             "web_fetch",
@@ -5572,6 +5710,7 @@ mod tests {
             true,
             true,
             &crate::web_config::WebConfig::default(),
+            &crate::terminal_tools::TerminalConfig::default(),
         )
         .expect("registers");
         let recorded: Vec<(String, u32, Value)> = {
@@ -6773,7 +6912,14 @@ mod tests {
             calls: std::sync::Mutex::new(Vec::new()),
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
         }));
-        super::register_tools(&routed_link(far), true, true, &config).expect("registers");
+        super::register_tools(
+            &routed_link(far),
+            true,
+            true,
+            &config,
+            &crate::terminal_tools::TerminalConfig::default(),
+        )
+        .expect("registers");
         let recorded: Vec<(String, u32, Value)> = {
             let calls = far.calls.lock().expect("calls");
             calls.clone()
@@ -6842,7 +6988,7 @@ mod tests {
     )]
     fn prompt_sections_pin_the_twelve_tools() {
         let sections = super::prompt_sections();
-        assert_eq!(sections.len(), 12);
+        assert_eq!(sections.len(), 13);
         assert!(
             sections.iter().all(|(name, _, _, _)| !name.contains("todo")
                 && !name.contains("image")
@@ -7058,18 +7204,27 @@ mod tests {
         );
     }
 
-    /// The `tool:pty` section joins only when the terminal family is
-    /// enabled: the baked default stays at the web-pair rows (the
-    /// opt-in judgment) while the enabled face pins the dsh `TOOL_PTY`
-    /// order 1700 and the extracted text anchors.
+    /// The `tool:pty` section joins with the terminal family: the
+    /// shipped default carries it (the family registers in every
+    /// bundle), the disabled gate drops it, and the enabled face pins
+    /// the dsh `TOOL_PTY` order 1700 and the extracted text anchors.
     #[test]
     fn pty_section_registers_only_when_enabled() {
         assert!(
             super::prompt_sections()
                 .iter()
-                .all(|(name, _, _, _)| name != "tool:pty"),
-            "the baked default carries no pty section"
+                .any(|(name, _, _, _)| name == "tool:pty"),
+            "the default composition carries the pty section"
         );
+        let disabled = super::prompt_sections_with(super::SectionGates {
+            terminals: false,
+            web: super::WebSection::Both,
+        });
+        assert!(
+            disabled.iter().all(|(name, _, _, _)| name != "tool:pty"),
+            "the disabled gate drops the pty section"
+        );
+        assert_eq!(disabled.len(), 12);
         let enabled = super::prompt_sections_with(super::SectionGates {
             terminals: true,
             web: super::WebSection::Both,

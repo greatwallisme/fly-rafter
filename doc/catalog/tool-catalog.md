@@ -4,9 +4,22 @@
 >
 > Regenerate with `FR_CATALOG_WRITE=1 cargo test -p fr --test quality_scope_gates generated_docs_replay_without_drift`.
 >
-> Dormant plugin rows (`lsp`, `worktree`, `tool-worktree`) are not listed; a deployment patch enables them (PRD 19.2 条 55/134).
+> Dormant plugin rows (`worktree`, `tool-worktree`) are not listed; a deployment patch enables them (PRD 19.2 条 55/134).
 
-Tools: 39.
+Tools: 46.
+
+## `lsp`
+
+Query a language server for precise code navigation. operation is one of goToDefinition, findReferences, goToImplementation, hover. line and character are one-based UTF-16 cursor coordinates. findReferences includes the declaration.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `operation` | string | 是 | — | goToDefinition, findReferences, goToImplementation, hover | goToDefinition, findReferences, goToImplementation, or hover. |
+| `file_path` | string | 是 | — | — | The source file to query, relative to the workspace or absolute. |
+| `line` | number | 是 | — | — | One-based line of the cursor. |
+| `character` | number | 是 | — | — | One-based UTF-16 column of the cursor. |
+
+输出 schema：有。
 
 ## `bash`
 
@@ -415,6 +428,72 @@ Run a read-only query declared by an Inspect Provider. platform, provider, and m
 | `provider` | string | 是 | — | — | Exact Provider ID returned by cordis_inspect_list. |
 | `method` | string | 是 | — | — | Exact method name declared by the Provider manifest. |
 | `input` | any | 否 | — | — | Optional query input; it must satisfy the method input schema. |
+
+输出 schema：有。
+
+## `terminal_open`
+
+Create a persistent, owner-isolated terminal session from a registered backend type. Use this for shell or REPL state that must survive across tool calls.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `type` | string | 是 | — | — | Registered terminal backend type, usually "shell". |
+| `name` | string | 否 | — | — | Optional owner-local display name such as "main" or "gdb". |
+| `cwd` | string | 否 | — | — | Initial working directory, relative to the Session current directory when not absolute. |
+
+输出 schema 顶层键：sessionId, name, type, pid, status, motd。
+
+## `terminal_send`
+
+Send text to a persistent terminal. By default Enter is submitted and the call waits for a prompt, stdin wait, output silence, timeout, or session exit. Background mode returns a job id for job_output/job_kill.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `sessionId` | string | 是 | — | — | Terminal session id returned by terminal_open or terminal_list. |
+| `text` | string | 是 | — | — | UTF-8 text to write to the terminal. |
+| `submit` | boolean | 否 | — | — | Submit Enter after text (default true). Set false for control characters or incomplete REPL input. |
+| `run_in_background` | boolean | 否 | — | — | Return a job id immediately; collect with job_output or stop with job_kill. |
+
+输出 schema：有。
+
+## `terminal_read`
+
+Read a bounded page of retained output from a persistent terminal without sending input.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `sessionId` | string | 是 | — | — | Terminal session id. |
+| `offset` | number | 否 | — | — | Newest-relative line offset (default 0). |
+| `count` | number | 否 | — | — | Requested line count (default 500; backend caps apply). |
+
+输出 schema 顶层键：text, totalLines, lineBegin, lineEnd, truncated。
+
+## `terminal_signal`
+
+Send an allowed signal to the current foreground process group of a persistent terminal.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `sessionId` | string | 是 | — | — | Terminal session id. |
+| `signal` | string | 是 | — | SIGINT, SIGTERM, SIGKILL, SIGTSTP, SIGHUP | Signal to deliver. Shell-targeted SIGKILL is rejected; use terminal_close. |
+
+输出 schema 顶层键：delivered, targetPgid。
+
+## `terminal_close`
+
+Close one persistent terminal and wait until its captured owned process tree is gone.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `sessionId` | string | 是 | — | — | Terminal session id. |
+
+输出 schema 顶层键：sessionId, outcome。
+
+## `terminal_list`
+
+List persistent terminal sessions owned by the current agent.
+
+该工具没有输入参数。
 
 输出 schema：有。
 

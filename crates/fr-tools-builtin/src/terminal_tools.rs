@@ -19,22 +19,7 @@ use crate::terminal_render::{
 };
 use crate::tools::{BodyError, Seams, TerminalSeams};
 
-/// The baked opt-in knob (the `tool-terminal` config row; the M1
-/// composition leaves it off — the dsh base bundle mounts no terminal
-/// plugin, the `BAKED_STR_REPLACE_EDITOR` judgment).
-const BAKED_TERMINAL_TOOLS: bool = false;
-
-/// The registration gate for the terminal family (the six tools, the
-/// persistent pair, their section, and the finalize listener register
-/// only when this answers true). The bake-time cap validation folds
-/// the dsh apply throw (a cap below the minimum would drop
-/// registry-issued ids from the creation acknowledgements).
-pub(crate) const fn terminal_tools_registered() -> bool {
-    BAKED_TERMINAL_TOOLS && BAKED_MAX_RESULT_BYTES >= MIN_MAX_RESULT_BYTES
-}
-
-/// The baked `enableRunInBackground` (the composition always advertises
-/// the background variant; the dsh default).
+/// The baked `enableRunInBackground` (the dsh default).
 pub(crate) const BAKED_ENABLE_RUN_IN_BACKGROUND: bool = true;
 
 /// The baked `maxResultBytes` cap (the dsh default; one complete
@@ -44,6 +29,97 @@ pub(crate) const BAKED_MAX_RESULT_BYTES: usize = 256 * 1024;
 /// The smallest cap that preserves registry-issued PTY and job ids in
 /// creation acknowledgements (the dsh `MIN_MAX_RESULT_BYTES`).
 pub(crate) const MIN_MAX_RESULT_BYTES: usize = 64;
+
+/// Largest exactly representable integer accepted from a config number.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// The `tool-terminal` row configuration (the merged `fr-tools-builtin`
+/// row carries its two keys at the top level, kebab-case).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalConfig {
+    /// Whether `terminal_send` exposes and accepts `run_in_background`.
+    pub enable_run_in_background: bool,
+    /// Maximum UTF-8 bytes in one complete terminal or task-output result.
+    pub max_result_bytes: usize,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            enable_run_in_background: BAKED_ENABLE_RUN_IN_BACKGROUND,
+            max_result_bytes: BAKED_MAX_RESULT_BYTES,
+        }
+    }
+}
+
+impl TerminalConfig {
+    /// Parses the terminal keys from the merged row config; `null` and
+    /// omitted keys resolve to the dsh defaults.
+    ///
+    /// # Errors
+    ///
+    /// A text naming the offending field when a value has the wrong type
+    /// or `max-result-bytes` is below the minimum cap.
+    pub fn parse(config: &Value) -> Result<Self, String> {
+        let root = match config {
+            Value::Null => None,
+            Value::Object(map) => Some(map),
+            _ => return Err("tools-builtin: config must be an object or null".to_owned()),
+        };
+        let lookup = |key: &str| {
+            root.and_then(|map| map.get(key))
+                .filter(|value| !value.is_null())
+        };
+        let enable_run_in_background = match lookup("enable-run-in-background") {
+            None => BAKED_ENABLE_RUN_IN_BACKGROUND,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(
+                    "fr-tools-builtin config: enable-run-in-background must be a boolean"
+                        .to_owned(),
+                );
+            }
+        };
+        let max_result_bytes = match lookup("max-result-bytes") {
+            None => BAKED_MAX_RESULT_BYTES,
+            Some(Value::Number(number)) => {
+                let invalid = || {
+                    "fr-tools-builtin config: max-result-bytes must be a safe integer of at least 64"
+                        .to_owned()
+                };
+                let integer = if let Some(value) = number.as_u64() {
+                    value
+                } else {
+                    let float = number.as_f64().ok_or_else(invalid)?;
+                    if !float.is_finite()
+                        || float.fract() != 0.0
+                        || !(0.0..=MAX_SAFE_INTEGER).contains(&float)
+                    {
+                        return Err(invalid());
+                    }
+                    float
+                        .to_string()
+                        .parse::<u64>()
+                        .map_err(|_detail| invalid())?
+                };
+                if integer < MIN_MAX_RESULT_BYTES as u64 {
+                    return Err(invalid());
+                }
+                usize::try_from(integer).map_err(|_detail| invalid())?
+            }
+            Some(_) => {
+                return Err(
+                    "fr-tools-builtin config: max-result-bytes must be a safe integer of at least 64"
+                        .to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            enable_run_in_background,
+            max_result_bytes,
+        })
+    }
+}
 
 /// One bounded slice of the send wait (the band discipline: the
 /// consumer drives the slices; the terminal wait settles itself at the
@@ -136,6 +212,20 @@ fn resolve_cwd(cwd: &str, arg: &str) -> String {
 /// The empty-type refusal, the missing-agent refusal, or the ensure /
 /// spawn refusal family.
 pub fn execute_open(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+    execute_open_with_config(seams, call, &TerminalConfig::default())
+}
+
+/// The `terminal_open` body with the uniform service dispatch signature.
+///
+/// # Errors
+///
+/// The empty-type refusal, the missing-agent refusal, or the ensure /
+/// spawn refusal family.
+pub fn execute_open_with_config(
+    seams: &dyn Seams,
+    call: &Value,
+    _config: &TerminalConfig,
+) -> Result<Value, BodyError> {
     let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
     let agent = call.get("agent").and_then(Value::as_str);
     let backend_type = arguments
@@ -164,6 +254,16 @@ pub fn execute_open(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
         .map_err(BodyError::plain)
 }
 
+/// The `terminal_send` body over the default configuration.
+///
+/// # Errors
+///
+/// The missing-agent or empty-session refusal, the disabled-background
+/// refusal, or the terminals-band failure family.
+pub fn execute_send(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+    execute_send_with_config(seams, call, &TerminalConfig::default())
+}
+
 /// The `terminal_send` body (dsh `execute`): the background arm lowers
 /// onto the absorbed send job; the foreground arm drives the wait
 /// slices to settlement.
@@ -172,7 +272,11 @@ pub fn execute_open(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
 ///
 /// The missing-agent or empty-session refusal, the disabled-background
 /// refusal, or the terminals-band failure family.
-pub fn execute_send(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+pub fn execute_send_with_config(
+    seams: &dyn Seams,
+    call: &Value,
+    config: &TerminalConfig,
+) -> Result<Value, BodyError> {
     let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
     let agent = call.get("agent").and_then(Value::as_str);
     let owner = agent
@@ -189,7 +293,7 @@ pub fn execute_send(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
         .unwrap_or(true);
     let terminals = terminal_seams(seams)?;
     if arguments.get("run_in_background").and_then(Value::as_bool) == Some(true) {
-        if !BAKED_ENABLE_RUN_IN_BACKGROUND {
+        if !config.enable_run_in_background {
             return Err(BodyError::plain(
                 "background terminal sends are disabled by tool-terminal configuration",
             ));
@@ -207,7 +311,7 @@ pub fn execute_send(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
                 "label": label,
                 "callId": call.get("callId").cloned().unwrap_or(Value::Null),
                 "rootCallId": call.get("rootCallId").cloned().unwrap_or(Value::Null),
-                "outputLimitBytes": BAKED_MAX_RESULT_BYTES,
+                "outputLimitBytes": config.max_result_bytes,
             }))
             .map_err(BodyError::plain)?;
         let job_id = reply
@@ -243,6 +347,19 @@ pub fn execute_send(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
 ///
 /// The empty-session refusal or the read refusal family.
 pub fn execute_read(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+    execute_read_with_config(seams, call, &TerminalConfig::default())
+}
+
+/// The `terminal_read` body with the uniform service dispatch signature.
+///
+/// # Errors
+///
+/// The empty-session refusal or the read refusal family.
+pub fn execute_read_with_config(
+    seams: &dyn Seams,
+    call: &Value,
+    _config: &TerminalConfig,
+) -> Result<Value, BodyError> {
     let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
     let agent = call.get("agent").and_then(Value::as_str);
     let owner = agent
@@ -262,6 +379,19 @@ pub fn execute_read(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
 ///
 /// The empty-session refusal or the signal refusal family.
 pub fn execute_signal(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+    execute_signal_with_config(seams, call, &TerminalConfig::default())
+}
+
+/// The `terminal_signal` body with the uniform service dispatch signature.
+///
+/// # Errors
+///
+/// The empty-session refusal or the signal refusal family.
+pub fn execute_signal_with_config(
+    seams: &dyn Seams,
+    call: &Value,
+    _config: &TerminalConfig,
+) -> Result<Value, BodyError> {
     let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
     let agent = call.get("agent").and_then(Value::as_str);
     let owner = agent
@@ -284,6 +414,19 @@ pub fn execute_signal(seams: &dyn Seams, call: &Value) -> Result<Value, BodyErro
 ///
 /// The empty-session refusal or the kill refusal family.
 pub fn execute_close(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+    execute_close_with_config(seams, call, &TerminalConfig::default())
+}
+
+/// The `terminal_close` body with the uniform service dispatch signature.
+///
+/// # Errors
+///
+/// The empty-session refusal or the kill refusal family.
+pub fn execute_close_with_config(
+    seams: &dyn Seams,
+    call: &Value,
+    _config: &TerminalConfig,
+) -> Result<Value, BodyError> {
     let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
     let agent = call.get("agent").and_then(Value::as_str);
     let owner = agent
@@ -310,6 +453,19 @@ pub fn execute_close(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError
 ///
 /// The missing-agent refusal or the transport family.
 pub fn execute_list(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError> {
+    execute_list_with_config(seams, call, &TerminalConfig::default())
+}
+
+/// The `terminal_list` body with the uniform service dispatch signature.
+///
+/// # Errors
+///
+/// The missing-agent refusal or the transport family.
+pub fn execute_list_with_config(
+    seams: &dyn Seams,
+    call: &Value,
+    _config: &TerminalConfig,
+) -> Result<Value, BodyError> {
     let agent = call.get("agent").and_then(Value::as_str);
     let owner = agent
         .map(str::to_owned)
@@ -325,6 +481,16 @@ pub fn execute_list(seams: &dyn Seams, call: &Value) -> Result<Value, BodyError>
 /// through.
 #[must_use]
 pub fn finalize_terminal_content(call: &Value, result: &Value) -> Option<Vec<Value>> {
+    finalize_terminal_content_with(call, result, BAKED_MAX_RESULT_BYTES)
+}
+
+/// The shared finalize content over an explicit result cap.
+#[must_use]
+pub fn finalize_terminal_content_with(
+    call: &Value,
+    result: &Value,
+    max_result_bytes: usize,
+) -> Option<Vec<Value>> {
     let name = call.get("name").and_then(Value::as_str)?;
     if !TERMINAL_TOOL_NAMES.contains(&name) {
         return None;
@@ -340,7 +506,7 @@ pub fn finalize_terminal_content(call: &Value, result: &Value) -> Option<Vec<Val
     let raw = block.get("text")?.as_str()?;
     Some(vec![json!({
         "type": "text",
-        "text": bound_terminal_text(raw, BAKED_MAX_RESULT_BYTES),
+        "text": bound_terminal_text(raw, max_result_bytes),
     })])
 }
 
@@ -376,23 +542,43 @@ fn snapshot_fields(value: &Value) -> RenderedSessionSnapshot {
         )
 }
 
-/// The `terminal_open` render (dsh `renderSpawn`).
+/// The `terminal_open` render (dsh `renderSpawn`) over the default cap.
 #[must_use]
-pub fn render_open(_args: &Value, value: &Value) -> Vec<Value> {
+pub fn render_open(args: &Value, value: &Value) -> Vec<Value> {
+    render_open_with_config(args, value, &TerminalConfig::default())
+}
+
+/// The `terminal_open` render over one resolved terminal configuration.
+#[must_use]
+pub fn render_open_with_config(
+    _args: &Value,
+    value: &Value,
+    config: &TerminalConfig,
+) -> Vec<Value> {
     let motd = value
         .get("motd")
         .and_then(Value::as_str)
         .unwrap_or_default();
     vec![json!({
         "type": "text",
-        "text": render_spawn(&snapshot_fields(value), motd, BAKED_MAX_RESULT_BYTES),
+        "text": render_spawn(&snapshot_fields(value), motd, config.max_result_bytes),
     })]
+}
+
+/// The `terminal_send` render over the default cap.
+#[must_use]
+pub fn render_send_value(args: &Value, value: &Value) -> Vec<Value> {
+    render_send_value_with_config(args, value, &TerminalConfig::default())
 }
 
 /// The `terminal_send` render: the background acknowledgement or the
 /// settled foreground template (dsh `output.render`).
 #[must_use]
-pub fn render_send_value(_args: &Value, value: &Value) -> Vec<Value> {
+pub fn render_send_value_with_config(
+    _args: &Value,
+    value: &Value,
+    config: &TerminalConfig,
+) -> Vec<Value> {
     let text = if value.get("kind").and_then(Value::as_str) == Some("background") {
         format!(
             "started background job {}",
@@ -419,15 +605,25 @@ pub fn render_send_value(_args: &Value, value: &Value) -> Vec<Value> {
                 .get("truncated")
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
-            BAKED_MAX_RESULT_BYTES,
+            config.max_result_bytes,
         )
     };
     vec![json!({ "type": "text", "text": text })]
 }
 
+/// The `terminal_read` render over the default cap.
+#[must_use]
+pub fn render_read_value(args: &Value, value: &Value) -> Vec<Value> {
+    render_read_value_with_config(args, value, &TerminalConfig::default())
+}
+
 /// The `terminal_read` render (dsh `renderRead`).
 #[must_use]
-pub fn render_read_value(_args: &Value, value: &Value) -> Vec<Value> {
+pub fn render_read_value_with_config(
+    _args: &Value,
+    value: &Value,
+    config: &TerminalConfig,
+) -> Vec<Value> {
     vec![json!({
         "type": "text",
         "text": render_read(
@@ -439,7 +635,7 @@ pub fn render_read_value(_args: &Value, value: &Value) -> Vec<Value> {
                 .get("truncated")
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
-            BAKED_MAX_RESULT_BYTES,
+            config.max_result_bytes,
         ),
     })]
 }
@@ -475,16 +671,26 @@ pub fn render_close(_args: &Value, value: &Value) -> Vec<Value> {
     vec![json!({ "type": "text", "text": text })]
 }
 
+/// The `terminal_list` render over the default cap.
+#[must_use]
+pub fn render_list_value(args: &Value, value: &Value) -> Vec<Value> {
+    render_list_value_with_config(args, value, &TerminalConfig::default())
+}
+
 /// The `terminal_list` render (dsh `renderList`).
 #[must_use]
-pub fn render_list_value(_args: &Value, value: &Value) -> Vec<Value> {
+pub fn render_list_value_with_config(
+    _args: &Value,
+    value: &Value,
+    config: &TerminalConfig,
+) -> Vec<Value> {
     let sessions: Vec<RenderedSessionSnapshot> = value
         .as_array()
         .map(|rows| rows.iter().map(&|row| snapshot_fields(row)).collect())
         .unwrap_or_default();
     vec![json!({
         "type": "text",
-        "text": render_list(&sessions, BAKED_MAX_RESULT_BYTES),
+        "text": render_list(&sessions, config.max_result_bytes),
     })]
 }
 
@@ -619,7 +825,7 @@ pub fn presentation_meta_send(_args: &Value, value: &Value) -> Value {
 mod tests {
     use super::{
         BAKED_ENABLE_RUN_IN_BACKGROUND, BAKED_MAX_RESULT_BYTES, MIN_MAX_RESULT_BYTES,
-        terminal_tools_registered,
+        TerminalConfig,
     };
 
     /// The baked composition carries the dsh defaults: the background
@@ -637,13 +843,29 @@ mod tests {
         assert_eq!(facts, [true, true, true, true]);
     }
 
-    /// The M1 bundle ships the terminal family off: the registration
-    /// gate answers false, so the default assembly never registers the
-    /// six terminal tools nor the persistent twins (the opt-in
-    /// ruling, the `BAKED_STR_REPLACE_EDITOR` judgment).
+    /// The terminal configuration defaults match dsh and config-driven
+    /// values parse; malformed caps fail closed.
     #[test]
-    fn baked_bundle_leaves_the_terminal_family_unregistered() {
-        assert!(!terminal_tools_registered());
+    fn terminal_config_parses_and_pins_the_dsh_defaults() {
+        let defaults = TerminalConfig::parse(&serde_json::Value::Null).expect("null config");
+        assert_eq!(defaults, TerminalConfig::default());
+        assert!(defaults.enable_run_in_background);
+        assert_eq!(defaults.max_result_bytes, 256 * 1024);
+        assert_eq!(MIN_MAX_RESULT_BYTES, 64);
+        let configured = TerminalConfig::parse(&serde_json::json!({
+            "enable-run-in-background": false,
+            "max-result-bytes": 4096,
+        }))
+        .expect("configured");
+        assert!(!configured.enable_run_in_background);
+        assert_eq!(configured.max_result_bytes, 4096);
+        for bad in [
+            serde_json::json!({ "max-result-bytes": 63 }),
+            serde_json::json!({ "max-result-bytes": "large" }),
+            serde_json::json!({ "enable-run-in-background": "yes" }),
+        ] {
+            assert!(TerminalConfig::parse(&bad).is_err(), "{bad}");
+        }
     }
 }
 
@@ -665,6 +887,7 @@ mod exec_tests {
     struct FakeTerminals {
         calls: Mutex<Vec<String>>,
         unsettled_waits: std::sync::atomic::AtomicUsize,
+        background_limit: Mutex<Option<u64>>,
     }
 
     impl FakeTerminals {
@@ -773,6 +996,11 @@ mod exec_tests {
 
         fn send_background(&self, payload: &Value) -> Result<Value, String> {
             self.record("sendBackground");
+            *self
+                .background_limit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                payload.get("outputLimitBytes").and_then(Value::as_u64);
             let label = payload
                 .get("label")
                 .and_then(Value::as_str)
@@ -1004,6 +1232,115 @@ mod exec_tests {
         assert_eq!(value["kind"], json!("foreground"));
         assert_eq!(value["viewport"], json!("out\n"));
         assert_eq!(value["waitReason"], json!("inferred_idle"));
+    }
+
+    /// The row config gates the background send arm and drives the
+    /// background job's output cap.
+    #[test]
+    fn send_body_honors_the_terminal_config() {
+        use super::{TerminalConfig, execute_send_with_config};
+        let seams = FakeSeams::default();
+        let background = call(&json!({
+            "sessionId": "pty-1",
+            "text": "sleep 10",
+            "run_in_background": true,
+        }));
+        let disabled = TerminalConfig {
+            enable_run_in_background: false,
+            max_result_bytes: 512,
+        };
+        let failure = execute_send_with_config(&seams, &background, &disabled).unwrap_err();
+        assert_eq!(
+            failure.message,
+            "background terminal sends are disabled by tool-terminal configuration"
+        );
+        assert!(
+            !seams
+                .terminals
+                .call_words()
+                .contains(&"sendBackground".to_owned())
+        );
+        let enabled = TerminalConfig {
+            enable_run_in_background: true,
+            max_result_bytes: 512,
+        };
+        execute_send_with_config(&seams, &background, &enabled).expect("background send lands");
+        assert_eq!(
+            *seams
+                .terminals
+                .background_limit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(512)
+        );
+    }
+
+    /// The configured result cap reaches the finalize and render faces.
+    #[test]
+    fn result_cap_reaches_finalize_and_render() {
+        use super::{
+            TerminalConfig, finalize_terminal_content_with, render_list_value_with_config,
+            render_open_with_config, render_read_value_with_config, render_send_value_with_config,
+        };
+        let config = TerminalConfig {
+            enable_run_in_background: true,
+            max_result_bytes: 64,
+        };
+        let call = json!({ "name": "terminal_read" });
+        let result = json!({
+            "content": [{ "type": "text", "text": "x".repeat(200) }],
+        });
+        let content = finalize_terminal_content_with(&call, &result, config.max_result_bytes)
+            .expect("bounds");
+        let text = content[0]["text"].as_str().expect("text");
+        assert_eq!(text.len(), 64);
+        assert!(text.ends_with("\n[output truncated]"));
+        let read = render_read_value_with_config(
+            &json!({}),
+            &json!({
+                "text": "y".repeat(200),
+                "totalLines": 1,
+                "lineBegin": 0,
+                "lineEnd": 1,
+                "truncated": false,
+            }),
+            &config,
+        );
+        assert!(read[0]["text"].as_str().expect("read text").len() <= 64 + 64);
+        let open = render_open_with_config(
+            &json!({}),
+            &json!({
+                "sessionId": "pty-1",
+                "type": "shell",
+                "status": { "kind": "running" },
+                "motd": "z".repeat(200),
+            }),
+            &config,
+        );
+        assert!(open[0]["text"].as_str().expect("open text").len() <= 64 + 64);
+        let send = render_send_value_with_config(
+            &json!({}),
+            &json!({
+                "kind": "foreground",
+                "viewport": "v".repeat(200),
+                "waitReason": "inferred_idle",
+                "sessionStatus": { "kind": "running" },
+                "truncated": false,
+            }),
+            &config,
+        );
+        assert!(send[0]["text"].as_str().expect("send text").len() <= 64 + 64);
+        let list = render_list_value_with_config(
+            &json!({}),
+            &json!([{
+                "sessionId": "pty-1",
+                "type": "shell",
+                "status": { "kind": "running" },
+                "name": "n".repeat(200),
+            }]),
+            &config,
+        );
+        assert!(list[0]["text"].as_str().expect("list text").len() <= 64 + 64);
     }
 
     /// The read, signal, close, and list bodies pass the wire reply

@@ -12,7 +12,7 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - 2026-11-10 用户裁 Q2A：subagent 五工具族的目录常量由 scripts/generate-tool-catalog.py 从 dsh 源抽取生成 crates/fr-subagent/src/catalog_gen.rs；钉测 subagent_family_pins_the_catalog_tables 绑定其 37 场景。
-- 第 17 节工具全集 MUST 实现：shell（bash、pwsh、persistent bash/pwsh opt-in）；文件（read、write、edit、read_image、glob、grep、str_replace_editor opt-in）；web（web_search、web_fetch）；任务状态（todo_write、create_goal/get_goal/update_goal、job_kill/job_list/job_output、schedule_create/delete/list/update）；交互（ask_user_question、exit_plan_mode）；会话查询（session_search、session_trace、session_event_read、session_event_search、session_event_trace）；PTY 六件套（terminal_open/read/send/signal/list/close，opt-in）；技能（skill、load_workspace_dependencies）；代码智能（lsp）；目录（working_directory）；内省管理（cordis_inspect_list、cordis_inspect_query、plugin_manager）。
+- 第 17 节工具全集 MUST 实现：shell（bash、pwsh、persistent bash/pwsh，persistent 经 preset scoped 挂载且 minimal 默认）；文件（read、write、edit、read_image、glob、grep、str_replace_editor opt-in）；web（web_search、web_fetch）；任务状态（todo_write、create_goal/get_goal/update_goal、job_kill/job_list/job_output、schedule_create/delete/list/update）；交互（ask_user_question、exit_plan_mode）；会话查询（session_search、session_trace、session_event_read、session_event_search、session_event_trace）；PTY 六件套（terminal_open/read/send/signal/list/close，默认随 fr-tools-builtin 注册，`enable-run-in-background`/`max-result-bytes` 行配置驱动）；技能（skill、load_workspace_dependencies）；代码智能（lsp）；目录（working_directory）；内省管理（cordis_inspect_list、cordis_inspect_query、plugin_manager）。
 - 每个工具的参数级 schema MUST 对照 dsh docs/tool-catalog.md 冻结，并以生成脚本产出 fly-rafter 的 tool-catalog 供 diff 验证。
 - grep 工具 MUST 经内置 ripgrep 子进程（解析 PATH 上的 rg，`FR_RIPGREP` 可指认，打包期捆绑）；缺失时 grep 工具明确报错。
 - ask 类工具（ask_user_question 等）在 headless 下 MUST fail-closed。
@@ -28,6 +28,7 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - 2026-11-15 用户裁 F3=C（内核 effect 化）：激活的跨插件注册由 ABI v8 `watch` 回滚——setup 先登记三个 `RELEASE_BY_OWNER` 交付目标，再执行 section/投影/工具注册；本地可失败构造前移、vocabulary ensure 与存储域打开置末、插件自有 worker 最后 spawn。失败 setup 的 effect 回滚由内核投递释放，无需手写补偿日志。成功 teardown 在 join 调度 worker 后向 storage-domain 发 `METHOD_CLOSE {domain: schedule}`；域名的 on_close 释放使同进程再激活可重开。
 - BUILTIN-TOOLS-7 attachments 文件宿主路径选择子（2026-11-22 缺陷修复补遗）：`attachments` face 增 `METHOD_FILE_HOST_PATH`(9)（fr-wire services.rs，既有 1-8 不动）——`{ref: FileAttachmentRef}` → `{path: string|null}`，宿主路径来自 fr-attachment `LocalFileStore::file_host_path`（dsh attachment fileHostPath 对位）；无效引用拒绝 ATTACHMENT_NOT_FOUND 族（READ_FILE 同族）；fr-attachment 本地选择子与 fr-wire 表等值钉测绑定；消费方为 provider adapter 的 file 句柄文本投影链（REQ-FR-LLM-14）。
 
+- terminal/persistent-shell 工具族落地（2026-12-17 决策 137）：terminal 六件套随 fr-tools-builtin 默认注册（tool:pty section 与 terminal finalize listener 同挂），行配置 enable-run-in-background/max-result-bytes 驱动 terminal_send 后台参数/后台禁用与 render/finalize 截断；persistent bash/pwsh 不全局注册，经 preset scoped overlay 挂载（minimal 默认），backend-type/timeout-ms/max-output-chars/description 行配置驱动 spawn/超时/截断/注册描述；preset managed allow 表纳入 lsp 与 terminal_* 遮蔽全局项。
 - session-query 观察面分页 MUST（2026-12-16 缺陷修复）：`WireSessionQuery` 的 live read / persisted cold read 经 fr-wire 共享分页 helper（metadata probe 取 total，128 条分页，单页触发 16MiB ABI ceiling 时按实际跨度减半重试，兼容旧无 total 全量回复）累加完整事件；observe/preview/corpus 的全量事件语义不变，不再以单次回复读取超过上限的长日志。
 
 ## Boundaries
@@ -71,11 +72,29 @@ Scenario: 崩溃兜底注册受管进程组并在结束时注销
   当 观察宿主退出注册表
   那么 会话的 shell 进程组被登记为进程退出时的强制终止目标，会话关闭后该登记被注销（不留可被后续 spawn 复用的组 id）
 
-Scenario: persistent shell 需 opt-in
-  Test: baked_bundle_leaves_the_terminal_family_unregistered
-  假设 未启用 persistent shell 配置
-  当 列举默认装配的工具时
-  那么 无 persistent bash 与 persistent pwsh
+Scenario: terminal 六件套默认注册
+  Test: register_tools_enumerates_the_baked_section_17_names
+  假设 默认装配 fr-tools-builtin
+  当 列举注册工具与 section 时
+  那么 terminal_open/terminal_read/terminal_send/terminal_signal/terminal_close/terminal_list 六者与 tool:pty section、terminal finalize listener 均注册
+
+Scenario: terminal 行配置驱动后台与结果帽
+  Test: setup_config_reaches_the_terminal_and_persistent_bodies
+  假设 fr-tools-builtin 配置 enable-run-in-background=false 且 max-result-bytes=96
+  当 setup 后读取 terminal_send 执行与 render 面时
+  那么 后台 terminal_send 被禁用且不调用 sendBackground，terminal render/finalize 截断到配置帽
+
+Scenario: persistent shell 需 preset 挂载
+  Test: standard_does_not_mount_persistent_shell
+  假设 standard/ptc/cordis preset 未包含 persistent-bash/persistent-pwsh 行
+  当 编译这些 preset 的工具计划时
+  那么 无持久 shell overlay 挂载，lsp 与 terminal_* 全局项被 managed allow 表遮蔽；minimal preset 经 scoped overlay 挂载持久 bash
+
+Scenario: persistent shell 行配置驱动执行
+  Test: persistent_config_parses_and_pins_the_dsh_defaults
+  假设 fr-tools-builtin 配置 backend-type、timeout-ms、max-output-chars 与 description
+  当 解析配置并执行持久 shell 时
+  那么 配置值按 dsh 默认/约束解析并驱动 PTY spawn 类型、命令超时、输出截断与持久工具注册描述
 
 Scenario: 工具 schema 与 catalog diff 为空
   Test: generated_catalog_matches_the_dsh_sources

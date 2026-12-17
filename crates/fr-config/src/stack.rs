@@ -1724,25 +1724,32 @@ mod tests {
 mod lsp_bundle_tests {
     use super::*;
 
-    /// The lsp rows stay out of every shipped bundle (REQ-FR-LSP-5): the
-    /// `servers` table is required, so a default bundle cannot mount the
-    /// provider, and the dsh shipped face carries no lsp row either.
+    /// Every shipped bundle mounts the lsp service and the `lsp` tool
+    /// (REQ-FR-LSP-5): without a provider the tool stays visible and
+    /// answers `LSP_UNAVAILABLE`. The stdio provider requires a non-empty
+    /// deployment `servers` table, so it stays opt-in through a patch.
     #[test]
-    fn bundles_skip_the_lsp_rows() {
+    fn bundles_mount_lsp_service_and_tool_without_stdio() {
         for bundle in [
             EntryKind::Headless,
             EntryKind::Tui,
             EntryKind::Acp,
             EntryKind::Sdk,
+            EntryKind::Web,
         ] {
             let yaml = builtin_bundle_yaml(bundle.bundle_name()).expect("the bundle ships");
-            for row in ["fr-lsp", "fr-lsp-stdio", "fr-tool-lsp"] {
+            for row in ["name: fr-lsp", "name: fr-tool-lsp"] {
                 assert!(
-                    !yaml.contains(row),
-                    "{} must not mount {row}",
+                    yaml.contains(row),
+                    "{} must mount {row}",
                     bundle.bundle_name()
                 );
             }
+            assert!(
+                !yaml.contains("name: fr-lsp-stdio"),
+                "{} must keep the servers-required provider opt-in",
+                bundle.bundle_name()
+            );
         }
     }
 }

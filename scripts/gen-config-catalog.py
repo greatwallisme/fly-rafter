@@ -422,7 +422,7 @@ def render(entries: dict) -> str:
         "accepts. The model-facing parameter surface is the "
         "[tool catalog](tool-catalog.md).",
         ">",
-        "> Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`, `worktree`, `tool-worktree`) "
+        "> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`) "
         "are not composed by the shipped bundles; a deployment patch enables them "
         "(PRD 19.2 条 55/134).",
         ">",

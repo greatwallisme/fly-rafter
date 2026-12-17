@@ -9,7 +9,7 @@ tags: [lsp, provider]
 
 ## Problem
 
-代码智能操作需要语言服务器支持：模型经 `lsp` 工具查询定义/引用/实现/悬停，操作必须精确到符号而不是文本匹配。dsh 以三包承载——`lsp`（服务：provider 注册表 + 四操作选路）、`lsp-stdio`（通用 stdio 提供者：每 provider 一进程池，瞬态 didOpen→请求→didClose）、`tool-lsp`（模型工具）。fr 1:1 对齐为 fr-lsp / fr-lsp-stdio / fr-tool-lsp 三 crate（2026-11-14 36g 六裁：Q1a 新需求含服务+提供者、Q2c 探针+body 截止都做、Q3a 自动回收含 dougong 内核、Q4a 全休眠挂载、Q5 watch+alive 混合、Q6 身份双面）。工具面行为留守内置工具需求（REQ-FR-BUILTIN-TOOLS）；本需求覆盖服务与提供者。
+代码智能操作需要语言服务器支持：模型经 `lsp` 工具查询定义/引用/实现/悬停，操作必须精确到符号而不是文本匹配。dsh 以三包承载——`lsp`（服务：provider 注册表 + 四操作选路）、`lsp-stdio`（通用 stdio 提供者：每 provider 一进程池，瞬态 didOpen→请求→didClose）、`tool-lsp`（模型工具）。fr 1:1 对齐为 fr-lsp / fr-lsp-stdio / fr-tool-lsp 三 crate（2026-11-14 36g 六裁：Q1a 新需求含服务+提供者、Q2c 探针+body 截止都做、Q3a 自动回收含 dougong 内核、Q4a 全休眠挂载、Q5 watch+alive 混合、Q6 身份双面；2026-12-17 决策 137 将默认挂载面改为五 bundle 默认挂 fr-lsp 与 fr-tool-lsp，fr-lsp-stdio 因 servers 必填继续经部署 patch 启用）。工具面行为留守内置工具需求（REQ-FR-BUILTIN-TOOLS）；本需求覆盖服务与提供者。
 
 ## Requirements
 
@@ -17,8 +17,8 @@ tags: [lsp, provider]
 - [REQ-FR-LSP-2] fr-lsp-stdio MUST 是 dougong 插件（provide 提供者面，inject fs/lsp/subprocess）：config `servers` 必填非空（空表 load 期拒）；每项 command 与 extensionToLanguage 必填，args=[]/env={}/initializationOptions=null/configuration=null/maxMessageBytes=16000000/maxStderrBytes=1000000/maxDocumentBytes=4000000/shutdownTimeoutMs=5000/killGraceMs=2000 默认，timer ≤ MAX_TIMER_DELAY_MS、字节帽正整数；登记前解析全部可执行文件（任一失败零发布）；每 canonical workspace（fs realpath+目录校验+targetKey）单飞一进程 + 完整查询生命周期串行队列；执行面=源读取（containment+文档帽+UTF-8）→lazy spawn→initialize（processId null/workspaceFolders/UTF-16 位置编码协商/CLIENT_CAPABILITIES）→didOpen→请求（findReferences includeDeclaration）→归一化（Location/LocationLink/Hover 三形）→didClose；传输失败单次重试；关闭阶梯 shutdown→exit→SIGTERM→SIGKILL（预算内），SIGTERM 后等整范围静默；帧化 Content-Length（头帽 64KiB/消息帽/JSON 合法）；stderr 尾帽入退出诊断；服务器请求=configuration 静态答/三条 lifecycle no-op/applyEdit 拒/未知拒；abort 阶梯=队列等待可中断、请求竞速 `$/cancelRequest` + killGrace 未结算即 teardown、预中止不启动。
 - [REQ-FR-LSP-3] 取消与超时载体 MUST：工具预算随查询下传（body 内截止兜底）；fr-lsp-stdio 在等待切片间轮询 tools 面只读 abort 探针（Q2c），命中即走 abort 阶梯；探针不可达时仅 body 截止生效（同 MCP/子代理既有 wire-body 先例）。
 - [REQ-FR-LSP-4] config rail MUST：fr-schema 增 `lsp-stdio` 组（servers 表逐键形状与默认值；未知键拒），插件 setup 激活期再校验；`tool-lsp` 组沿用现状。
-- [REQ-FR-LSP-5] 挂载面 MUST 全休眠：headless/tui/acp/sdk 四 bundle 不挂 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行（servers 必填非空使默认 bundle 结构性不可装；dsh shipped 面同态）；e2e 经测试 patch 真装三工件。
-- [REQ-FR-LSP-6] PRD 19.2 MUST 登记偏离：工具由 fr-tool-lsp 独立插件承载（Q93-A 分组在新裁下变更）；abort 探针为 fr 增设面；调用方中止传播对 wire-body 的既有平台缺口本片以 body 截止兜底。
+- [REQ-FR-LSP-5] 挂载面 MUST：headless/tui/acp/sdk/web 五 bundle 默认挂 fr-lsp 与 fr-tool-lsp（lsp 工具恒可见，无 provider 时查询返回结构化 LSP_UNAVAILABLE 且不改 schema）；fr-lsp-stdio 因 servers 必填非空不进入任何默认 bundle，经部署 patch 启用；e2e 经 headless 默认 bundle + 测试 patch 挂 stdio provider 真装三工件。
+- [REQ-FR-LSP-6] PRD 19.2 MUST 登记偏离：工具由 fr-tool-lsp 独立插件承载（Q93-A 分组在新裁下变更）；abort 探针为 fr 增设面；调用方中止传播对 wire-body 的既有平台缺口本片以 body 截止兜底；默认装配 fr-lsp/fr-tool-lsp 相对 dsh shipped base 的差异按 19.2 条 137 登记。
 
 ## Scenarios
 
@@ -122,13 +122,13 @@ Rule: REQ-FR-LSP-4 — 配置面
 
 Rule: REQ-FR-LSP-5 — 装配面
 
-场景: 四 bundle 零挂载
-  假设 headless/tui/acp/sdk 四 bundle 装配
+场景: 五 bundle 默认挂载 service 与 tool
+  假设 headless/tui/acp/sdk/web 五 bundle 装配
   当 检查装配清单时
-  那么 装配输出中 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行均缺席
+  那么 均含 fr-lsp 与 fr-tool-lsp 行，且不含 fr-lsp-stdio 行
 
 场景: e2e 真装三工件
-  假设 测试 patch 挂三行 + mock stdio 服务器
+  假设 headless 默认 bundle + 测试 patch 挂 fr-lsp-stdio + mock stdio 服务器
   当 `fr` 二进制跑 lsp 查询时
   那么 查询经真实 dylib 装配链返回归一化结果，会话日志记录工具调用
 

@@ -117,12 +117,21 @@
         tool-web:
           fetch: true
           search-timeout-ms: 60000
+    # The LSP service and the `lsp` tool register in every shipped
+    # bundle: without a provider the tool stays visible and returns the
+    # structured LSP_UNAVAILABLE error. The stdio provider
+    # (`fr-lsp-stdio`) requires a non-empty deployment `servers` table,
+    # so it stays opt-in through a deployment patch.
+    - id: lsp
+      name: fr-lsp
+    - id: lsp-tool
+      name: fr-tool-lsp
     - id: shell
       name: fr-shell
       config:
-        # The persistent-shell backend the minimal preset's
-        # `persistent-bash` row mounts per session (the preset's only
-        # model-facing shell face; the six PTY tools stay baked off).
+        # The persistent-shell backend: the minimal preset's
+        # `persistent-bash` row mounts per session, and the six PTY
+        # tools register globally from fr-tools-builtin.
         terminal-backend: true
     - id: compaction
       name: fr-compaction

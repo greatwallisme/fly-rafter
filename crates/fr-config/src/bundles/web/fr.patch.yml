@@ -113,9 +113,18 @@
         tool-web:
           fetch: true
           search-timeout-ms: 60000
-    # The web profile mounts the browser-terminal family (the dsh web
-    # bundle mounts the terminal controller; the base bundles none —
-    # the `terminal-backend` rail flag, W4-c).
+    # The LSP service and the `lsp` tool register in every shipped
+    # bundle: without a provider the tool stays visible and returns the
+    # structured LSP_UNAVAILABLE error. The stdio provider
+    # (`fr-lsp-stdio`) requires a non-empty deployment `servers` table,
+    # so it stays opt-in through a deployment patch.
+    - id: lsp
+      name: fr-lsp
+    - id: lsp-tool
+      name: fr-tool-lsp
+    # The browser-terminal family (the dsh web bundle mounts the terminal
+    # controller; the `terminal-backend` rail flag also backs the global
+    # six-tool terminal family, W4-c).
     - id: shell
       name: fr-shell
       config:

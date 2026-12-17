@@ -35,6 +35,117 @@ pub(crate) const BAKED_TIMEOUT_MS: u64 = 300_000;
 /// The baked `maxOutputChars` (the returned-command-output cap).
 pub(crate) const BAKED_MAX_OUTPUT_CHARS: usize = 16_000;
 
+/// Largest exactly representable integer accepted from a config number.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// The merged persistent-shell row configuration (`tool-bash-persistent`
+/// / `tool-pwsh-persistent` keys at the top level of `fr-tools-builtin`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistentConfig {
+    /// PTY backend type used for each owner-isolated persistent shell.
+    pub backend_type: String,
+    /// Wall-clock limit for one persistent-shell command, in milliseconds.
+    pub timeout_ms: u64,
+    /// Maximum command-output characters before clipping.
+    pub max_output_chars: usize,
+    /// Optional model-facing bash description override.
+    pub description: Option<String>,
+}
+
+impl Default for PersistentConfig {
+    fn default() -> Self {
+        Self {
+            backend_type: BAKED_BACKEND_TYPE.to_owned(),
+            timeout_ms: BAKED_TIMEOUT_MS,
+            max_output_chars: BAKED_MAX_OUTPUT_CHARS,
+            description: None,
+        }
+    }
+}
+
+impl PersistentConfig {
+    /// Parses the persistent keys from the merged row config; `null` and
+    /// omitted keys resolve to the dsh defaults.
+    ///
+    /// # Errors
+    ///
+    /// A text naming the offending field when a value has the wrong type
+    /// or fails the dsh load-time assertions.
+    pub fn parse(config: &Value) -> Result<Self, String> {
+        let root = match config {
+            Value::Null => None,
+            Value::Object(map) => Some(map),
+            _ => return Err("tools-builtin: config must be an object or null".to_owned()),
+        };
+        let lookup = |key: &str| {
+            root.and_then(|map| map.get(key))
+                .filter(|value| !value.is_null())
+        };
+        let backend_type = match lookup("backend-type") {
+            None => BAKED_BACKEND_TYPE.to_owned(),
+            Some(Value::String(value)) if !value.is_empty() => value.clone(),
+            Some(_) => {
+                return Err(
+                    "fr-tools-builtin config: backend-type must be a non-empty string".to_owned(),
+                );
+            }
+        };
+        let timeout_ms =
+            parse_positive_integer(lookup("timeout-ms"), "timeout-ms", BAKED_TIMEOUT_MS)?;
+        let max_output_chars = usize::try_from(parse_positive_integer(
+            lookup("max-output-chars"),
+            "max-output-chars",
+            BAKED_MAX_OUTPUT_CHARS as u64,
+        )?)
+        .map_err(|_detail| {
+            "fr-tools-builtin config: max-output-chars must be a positive safe integer".to_owned()
+        })?;
+        let description = match lookup("description") {
+            None => None,
+            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+            Some(_) => {
+                return Err(
+                    "fr-tools-builtin config: description must be a non-empty string".to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            backend_type,
+            timeout_ms,
+            max_output_chars,
+            description,
+        })
+    }
+}
+
+/// Parses one positive safe-integer config field with a default.
+fn parse_positive_integer(value: Option<&Value>, name: &str, default: u64) -> Result<u64, String> {
+    let Some(raw) = value else {
+        return Ok(default);
+    };
+    let invalid = || format!("fr-tools-builtin config: {name} must be a positive safe integer");
+    let Value::Number(number) = raw else {
+        return Err(invalid());
+    };
+    if let Some(value) = number.as_u64() {
+        return if value >= 1 {
+            Ok(value)
+        } else {
+            Err(invalid())
+        };
+    }
+    let Some(float) = number.as_f64() else {
+        return Err(invalid());
+    };
+    if float.is_finite() && float.fract() == 0.0 && (1.0..=MAX_SAFE_INTEGER).contains(&float) {
+        return float
+            .to_string()
+            .parse::<u64>()
+            .map_or_else(|_detail| Err(invalid()), Ok);
+    }
+    Err(invalid())
+}
+
 /// The clip note (the dsh `TRUNCATED_MESSAGE`; the grep advice is the
 /// bash wording).
 pub(crate) const BASH_TRUNCATED_MESSAGE: &str = "<response clipped><NOTE>To save on context only part of this file has been shown to you. You should retry this tool after you have searched inside the file with `grep -n` in order to find the line numbers of what you are looking for.</NOTE>";
@@ -408,13 +519,23 @@ pub fn partial_output(
     }
 }
 
+/// Renders one captured output over the default output cap.
+#[must_use]
+pub fn render_captured(output: &CapturedOutput, dialect: &Dialect) -> String {
+    render_captured_with(output, dialect, BAKED_MAX_OUTPUT_CHARS)
+}
+
 /// Renders one captured output (the dsh `renderCaptured`): the clip
 /// note, the lost-prefix note, and the dialect's exit-code trailer.
 #[must_use]
-pub fn render_captured(output: &CapturedOutput, dialect: &Dialect) -> String {
+pub fn render_captured_with(
+    output: &CapturedOutput,
+    dialect: &Dialect,
+    max_output_chars: usize,
+) -> String {
     let rendered = maybe_truncate(
         &output.text,
-        BAKED_MAX_OUTPUT_CHARS,
+        max_output_chars,
         output.incomplete,
         dialect.truncated_message,
     );
@@ -462,7 +583,7 @@ pub fn render_shell_exit_status(
     append_status_marker(content, Some(marker))
 }
 
-/// The persistent tool body (the dsh `execute` + `executeCommand`).
+/// The persistent tool body over the default configuration.
 ///
 /// # Errors
 ///
@@ -472,6 +593,22 @@ pub fn execute_persistent(
     shells: &PersistentShells,
     seams: &dyn Seams,
     dialect: &Dialect,
+    call: &Value,
+) -> Result<Value, BodyError> {
+    execute_persistent_with_config(shells, seams, dialect, &PersistentConfig::default(), call)
+}
+
+/// The persistent tool body (the dsh `execute` + `executeCommand`).
+///
+/// # Errors
+///
+/// The empty-command refusal, the missing-owner refusal, or the
+/// shells/send family with the dialect's reset reasons.
+pub fn execute_persistent_with_config(
+    shells: &PersistentShells,
+    seams: &dyn Seams,
+    dialect: &Dialect,
+    config: &PersistentConfig,
     call: &Value,
 ) -> Result<Value, BodyError> {
     let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
@@ -492,7 +629,7 @@ pub fn execute_persistent(
     let terminals = seams
         .terminals()
         .ok_or_else(|| BodyError::plain("terminal tools require the terminals service"))?;
-    execute_command(shells, terminals, seams, dialect, owner, command)
+    execute_command(shells, terminals, seams, dialect, config, owner, command)
 }
 
 /// The deadline arm (the dsh timeout return): the partial output with
@@ -505,6 +642,7 @@ fn timeout_result(
     shells: &PersistentShells,
     terminals: &dyn TerminalSeams,
     dialect: &Dialect,
+    config: &PersistentConfig,
     owner: &str,
     snapshot: &RetainedOutput,
     start: &str,
@@ -513,7 +651,7 @@ fn timeout_result(
     fallback_truncated: bool,
     echoed: Option<&str>,
 ) -> Result<Value, BodyError> {
-    let partial = render_captured(
+    let partial = render_captured_with(
         &partial_output(
             snapshot,
             start,
@@ -524,6 +662,7 @@ fn timeout_result(
             dialect.status_variable.is_some(),
         ),
         dialect,
+        config.max_output_chars,
     );
     shells
         .reset(
@@ -534,7 +673,7 @@ fn timeout_result(
         .map_err(BodyError::plain)?;
     let timeout_line = format!(
         "Your command timed out after {} seconds or experienced an OOM error. Below is partial output:",
-        BAKED_TIMEOUT_MS.div_ceil(1000)
+        config.timeout_ms.div_ceil(1000)
     );
     let body = if dialect.timeout_status_marker {
         append_status_marker(partial, Some(TIMEOUT_STATUS_MARKER.to_owned()))
@@ -558,11 +697,12 @@ fn execute_command(
     terminals: &dyn TerminalSeams,
     seams: &dyn Seams,
     dialect: &Dialect,
+    config: &PersistentConfig,
     owner: &str,
     command: &str,
 ) -> Result<Value, BodyError> {
     let started = std::time::Instant::now();
-    let id = get_shell(shells, terminals, seams, dialect, owner)?;
+    let id = get_shell(shells, terminals, seams, dialect, config, owner)?;
     let (start, end) = markers(dialect);
     let wrapped = wrap_command(command, &start, &end, dialect);
     let echoed = dialect.status_variable.map(|_| wrapped.clone());
@@ -580,6 +720,7 @@ fn execute_command(
                     shells,
                     terminals,
                     dialect,
+                    config,
                     owner,
                     &id,
                     Some(&code),
@@ -604,7 +745,7 @@ fn execute_command(
             return Err(BodyError::plain(error));
         }
         first = false;
-        let result = wait_settled(terminals, owner, &id, started)?;
+        let result = wait_settled(terminals, owner, &id, started, config.timeout_ms)?;
         let incremental = terminals.send_read(owner, &id).map_err(BodyError::plain)?;
         let delta = incremental
             .get("delta")
@@ -623,12 +764,13 @@ fn execute_command(
             || result.truncated;
         let latest = read_page(terminals, owner, &id, 0, SCROLLBACK_PAGE_LINES)?;
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if elapsed >= BAKED_TIMEOUT_MS {
+        if elapsed >= config.timeout_ms {
             let snapshot = retained_scrollback(terminals, owner, &id, Some(&latest))?;
             return timeout_result(
                 shells,
                 terminals,
                 dialect,
+                config,
                 owner,
                 &snapshot,
                 &start,
@@ -647,7 +789,11 @@ fn execute_command(
                 echoed.as_deref(),
                 dialect.status_variable.is_some(),
             ) {
-                return Ok(Value::String(render_captured(&complete, dialect)));
+                return Ok(Value::String(render_captured_with(
+                    &complete,
+                    dialect,
+                    config.max_output_chars,
+                )));
             }
         }
         if result.exited {
@@ -655,6 +801,7 @@ fn execute_command(
                 shells,
                 terminals,
                 dialect,
+                config,
                 owner,
                 &id,
                 result.exit_code.as_ref(),
@@ -668,7 +815,7 @@ fn execute_command(
         }
         if result.wait_reason.as_deref() == Some("stdin_read") {
             let snapshot = retained_scrollback(terminals, owner, &id, Some(&latest))?;
-            return Ok(Value::String(render_captured(
+            return Ok(Value::String(render_captured_with(
                 &partial_output(
                     &snapshot,
                     &start,
@@ -679,6 +826,7 @@ fn execute_command(
                     dialect.status_variable.is_some(),
                 ),
                 dialect,
+                config.max_output_chars,
             )));
         }
         std::thread::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS));
@@ -702,13 +850,14 @@ fn wait_settled(
     owner: &str,
     id: &str,
     started: std::time::Instant,
+    timeout_ms: u64,
 ) -> Result<SendView, BodyError> {
     loop {
         let reply = terminals
             .send_wait(owner, id, SEND_WAIT_SLICE_MS)
             .map_err(BodyError::plain)?;
         if reply.get("settled").and_then(Value::as_bool) != Some(true) {
-            if elapsed_over(started) {
+            if elapsed_over(started, timeout_ms) {
                 return Ok(SendView {
                     viewport: None,
                     wait_reason: None,
@@ -743,8 +892,8 @@ fn wait_settled(
 
 /// The command deadline probe (the `using deadline` lower; the
 /// timeout keeps polling until the loop's own deadline arm fires).
-fn elapsed_over(started: std::time::Instant) -> bool {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) >= BAKED_TIMEOUT_MS
+fn elapsed_over(started: std::time::Instant, timeout_ms: u64) -> bool {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) >= timeout_ms
 }
 
 /// Reads one owner session's status triple (exited?, exit code,
@@ -864,6 +1013,7 @@ fn get_shell(
     terminals: &dyn TerminalSeams,
     seams: &dyn Seams,
     dialect: &Dialect,
+    config: &PersistentConfig,
     owner: &str,
 ) -> Result<String, BodyError> {
     if let Some(id) = shells.get(owner) {
@@ -875,7 +1025,7 @@ fn get_shell(
     let spawned = terminals
         .spawn(
             owner,
-            &json!({ "type": BAKED_BACKEND_TYPE, "cwd": ensured }),
+            &json!({ "type": config.backend_type, "cwd": ensured }),
         )
         .map_err(BodyError::plain)?;
     let id = spawned
@@ -889,7 +1039,13 @@ fn get_shell(
         terminals
             .start_send(owner, &id, "stty -echo", true)
             .map_err(BodyError::plain)?;
-        let result = wait_settled(terminals, owner, &id, std::time::Instant::now())?;
+        let result = wait_settled(
+            terminals,
+            owner,
+            &id,
+            std::time::Instant::now(),
+            config.timeout_ms,
+        )?;
         if result.exited || result.wait_reason.as_deref() == Some("timeout") {
             let reset = shells.reset(
                 terminals,
@@ -921,6 +1077,7 @@ fn respond_to_session_exit(
     shells: &PersistentShells,
     terminals: &dyn TerminalSeams,
     dialect: &Dialect,
+    config: &PersistentConfig,
     owner: &str,
     id: &str,
     exit_code: Option<&Value>,
@@ -941,7 +1098,7 @@ fn respond_to_session_exit(
         )
         .map_err(BodyError::plain)?;
     let body = render_shell_exit_status(
-        render_captured(
+        render_captured_with(
             &partial_output(
                 &snapshot,
                 start,
@@ -952,6 +1109,7 @@ fn respond_to_session_exit(
                 dialect.status_variable.is_none(),
             ),
             dialect,
+            config.max_output_chars,
         ),
         exit,
         signal,
@@ -985,10 +1143,10 @@ pub fn present_call_persistent(args: &Value) -> Value {
 #[cfg(test)]
 mod persistent_tests {
     use super::{
-        BASH, BASH_TRUNCATED_MESSAGE, CapturedOutput, PWSH, PWSH_TRUNCATED_MESSAGE, RetainedOutput,
-        append_status_marker, command_output, markers, maybe_truncate, partial_output,
-        quote_for_bash, quote_for_pwsh, render_captured, render_shell_exit_status,
-        trim_trailing_newline, wrap_command,
+        BASH, BASH_TRUNCATED_MESSAGE, CapturedOutput, PWSH, PWSH_TRUNCATED_MESSAGE,
+        PersistentConfig, RetainedOutput, append_status_marker, command_output, markers,
+        maybe_truncate, partial_output, quote_for_bash, quote_for_pwsh, render_captured,
+        render_captured_with, render_shell_exit_status, trim_trailing_newline, wrap_command,
     };
 
     /// The dialect tables keep the model-visible bytes: clip notes,
@@ -1147,6 +1305,56 @@ mod persistent_tests {
         assert!(captured.incomplete);
     }
 
+    /// The persistent row config defaults match dsh, config-driven values
+    /// parse, and malformed values fail closed.
+    #[test]
+    fn persistent_config_parses_and_pins_the_dsh_defaults() {
+        let defaults = PersistentConfig::parse(&serde_json::Value::Null).expect("null config");
+        assert_eq!(defaults, PersistentConfig::default());
+        assert_eq!(defaults.backend_type, "shell");
+        assert_eq!(defaults.timeout_ms, 300_000);
+        assert_eq!(defaults.max_output_chars, 16_000);
+        assert_eq!(defaults.description, None);
+        let configured = PersistentConfig::parse(&serde_json::json!({
+            "backend-type": "pty-custom",
+            "timeout-ms": 1234,
+            "max-output-chars": 77,
+            "description": "Run commands in a custom shell",
+        }))
+        .expect("configured");
+        assert_eq!(configured.backend_type, "pty-custom");
+        assert_eq!(configured.timeout_ms, 1234);
+        assert_eq!(configured.max_output_chars, 77);
+        assert_eq!(
+            configured.description.as_deref(),
+            Some("Run commands in a custom shell")
+        );
+        for bad in [
+            serde_json::json!({ "backend-type": "" }),
+            serde_json::json!({ "timeout-ms": 0 }),
+            serde_json::json!({ "max-output-chars": -1 }),
+            serde_json::json!({ "description": "" }),
+            serde_json::json!({ "timeout-ms": "soon" }),
+        ] {
+            assert!(PersistentConfig::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The configured output cap reaches the captured render.
+    #[test]
+    fn captured_render_honors_the_configured_cap() {
+        let output = CapturedOutput {
+            text: "x".repeat(200),
+            incomplete: false,
+            exit_code: None,
+        };
+        let rendered = render_captured_with(&output, &BASH, 64);
+        assert_eq!(
+            rendered,
+            format!("{}{BASH_TRUNCATED_MESSAGE}", "x".repeat(64))
+        );
+    }
+
     /// The captured render clips at the cap, rides the lost-prefix
     /// note, and appends the dialect exit trailers.
     #[test]
@@ -1226,6 +1434,7 @@ mod loop_tests {
         spawn_count: std::sync::atomic::AtomicUsize,
         marker_commands: std::sync::atomic::AtomicUsize,
         exit_armed: std::sync::atomic::AtomicBool,
+        spawned_type: Mutex<Option<String>>,
     }
 
     impl LoopBand {
@@ -1254,6 +1463,11 @@ mod loop_tests {
     impl TerminalSeams for LoopBand {
         fn spawn(&self, _owner: &str, spec: &Value) -> Result<Value, String> {
             self.record("spawn");
+            *self
+                .spawned_type
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                spec.get("type").and_then(Value::as_str).map(str::to_owned);
             self.spawn_count
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(json!({
@@ -1580,6 +1794,38 @@ mod loop_tests {
             1
         );
         assert_eq!(shells.get("agent-1"), None, "the reset clears the row");
+    }
+
+    /// The row config's backend type reaches the PTY spawn.
+    #[test]
+    fn configured_backend_type_reaches_the_spawn() {
+        let shells = PersistentShells::default();
+        let seams = LoopSeams {
+            band: LoopBand::default(),
+        };
+        let config = super::PersistentConfig {
+            backend_type: "pty-custom".to_owned(),
+            ..super::PersistentConfig::default()
+        };
+        let value = super::execute_persistent_with_config(
+            &shells,
+            &seams,
+            &BASH,
+            &config,
+            &json!({
+                "agent": "agent-1",
+                "arguments": { "command": "ls" },
+            }),
+        )
+        .expect("the configured shell runs");
+        assert!(value.is_string());
+        let spawned = seams
+            .band
+            .spawned_type
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(spawned.as_deref(), Some("pty-custom"));
     }
 
     /// The timeout arm resets the shell and rides the partial output

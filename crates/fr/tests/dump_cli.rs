@@ -447,6 +447,8 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             "system-prompt",
             "tools",
             "tools-builtin",
+            "lsp",
+            "lsp-tool",
             "shell",
             "compaction",
             "mcp-resources",

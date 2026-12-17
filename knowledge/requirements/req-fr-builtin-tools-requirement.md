@@ -13,7 +13,7 @@ tags: [builtin-tools, tools]
 
 ## Requirements
 
-- [REQ-FR-BUILTIN-TOOLS-1] 第 17 节工具全集 MUST 实现：shell（bash、pwsh、persistent bash/pwsh opt-in）；文件（read、write、edit、read_image、glob、grep、str_replace_editor opt-in）；web（web_search、web_fetch）；任务状态（todo_write、create_goal/get_goal/update_goal、job_kill/job_list/job_output、schedule_create/delete/list/update）；交互（ask_user_question、exit_plan_mode）；会话查询（session_search、session_trace、session_event_read、session_event_search、session_event_trace）；PTY 六件套（terminal_open/read/send/signal/list/close，opt-in）；技能（skill、load_workspace_dependencies）；代码智能（lsp）；目录（working_directory）；内省管理（cordis_inspect_list、cordis_inspect_query、plugin_manager）。
+- [REQ-FR-BUILTIN-TOOLS-1] 第 17 节工具全集 MUST 实现：shell（bash、pwsh、persistent bash/pwsh，persistent 经 preset scoped 挂载且 minimal 默认）；文件（read、write、edit、read_image、glob、grep、str_replace_editor opt-in）；web（web_search、web_fetch）；任务状态（todo_write、create_goal/get_goal/update_goal、job_kill/job_list/job_output、schedule_create/delete/list/update）；交互（ask_user_question、exit_plan_mode）；会话查询（session_search、session_trace、session_event_read、session_event_search、session_event_trace）；PTY 六件套（terminal_open/read/send/signal/list/close，默认随 fr-tools-builtin 注册，`enable-run-in-background`/`max-result-bytes` 行配置驱动）；技能（skill、load_workspace_dependencies）；代码智能（lsp）；目录（working_directory）；内省管理（cordis_inspect_list、cordis_inspect_query、plugin_manager）。
 - [REQ-FR-BUILTIN-TOOLS-2] 每个工具的参数级 schema MUST 对照 dsh docs/tool-catalog.md 冻结，并以生成脚本产出 fly-rafter 的 tool-catalog 供 diff 验证。
 - [REQ-FR-BUILTIN-TOOLS-3] grep 工具 MUST 经内置 ripgrep 子进程（解析 PATH 上的 rg，`FR_RIPGREP` 可指认，打包期捆绑）；缺失时 grep 工具明确报错。
 - [REQ-FR-BUILTIN-TOOLS-4] ask 类工具（ask_user_question 等）在 headless 下 MUST fail-closed。
@@ -29,10 +29,25 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具全集
   当 列举 ToolRegistry 时
   那么 含 shell、文件、web、任务状态、交互、会话查询、PTY、技能、lsp、working_directory 与内省管理的全部工具名
 
-场景: persistent shell 需 opt-in
-  假设 未启用 persistent shell 配置
-  当 列举默认装配的工具时
-  那么 列举输出无 persistent bash 与 persistent pwsh
+场景: terminal 六件套默认注册
+  假设 默认装配 fr-tools-builtin
+  当 列举注册工具与 section 时
+  那么 terminal_open/terminal_read/terminal_send/terminal_signal/terminal_close/terminal_list 六者与 tool:pty section、terminal finalize listener 均注册
+
+场景: terminal 行配置驱动后台与结果帽
+  假设 fr-tools-builtin 配置 enable-run-in-background=false 且 max-result-bytes=96
+  当 setup 后读取 terminal_send 执行与 render 面时
+  那么 后台 terminal_send 被禁用且不调用 sendBackground，terminal render/finalize 截断到配置帽
+
+场景: persistent shell 需 preset 挂载
+  假设 standard/ptc/cordis preset 未包含 persistent-bash/persistent-pwsh 行
+  当 编译这些 preset 的工具计划时
+  那么 无持久 shell overlay 挂载，lsp 与 terminal_* 全局项被 managed allow 表遮蔽；minimal preset 经 scoped overlay 挂载持久 bash
+
+场景: persistent shell 行配置驱动执行
+  假设 fr-tools-builtin 配置 backend-type、timeout-ms、max-output-chars 与 description
+  当 解析配置并执行持久 shell 时
+  那么 配置值按 dsh 默认/约束解析并驱动 PTY spawn 类型、命令超时、输出截断与持久工具注册描述
 
 Rule: REQ-FR-BUILTIN-TOOLS-2 — catalog 冻结与生成
 

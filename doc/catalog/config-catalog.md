@@ -4,13 +4,13 @@
 >
 > The deployment-axis reference: every `config:` key a composed plugin row accepts. The model-facing parameter surface is the [tool catalog](tool-catalog.md).
 >
-> Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`, `worktree`, `tool-worktree`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134).
+> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134).
 >
 > The MCP client row (`fr-mcp`) is likewise user-inserted rather than composed (static single-instance today; multiple servers via ACP `mcpServers`); see 「MCP 客户端接入」 at the end of this document.
 >
 > The web tool groups (`web`, `tool-web`, `web-*`) under `fr-tools-builtin` carry a patch-configuration guide inside that section.
 
-Plugins: 44.
+Plugins: 46.
 
 ## `fr-acp`
 
@@ -196,6 +196,14 @@ Plugins: 44.
 | `model` | string 或 null 或 表达式（!!js） | 否 | — | — | The default model id the primary agent route starts with; hand-declared with the route's models. |
 | `reasoning-effort` | string 或 null 或 表达式（!!js） | 否 | — | — | Default thinking effort; absent means the adapter's own default applies. |
 | `providers` | object 或 null 或 表达式（!!js） | 否 | — | — | Provider route key to profile; empty keeps the plugin dormant. |
+
+## `fr-lsp`
+
+- 配置行 id：`lsp`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-mcp-mount`
 
@@ -448,6 +456,18 @@ Plugins: 44.
 |---|---|---|---|---|---|
 | `time-zone` | string 或 null 或 表达式（!!js） | 否 | — | — | Fallback display zone when the open turn has no unique browser zone; omitted uses the process zone. |
 | `refresh-interval-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Minimum milliseconds between durable injections in one session; 0 injects at every eligible step. |
+
+## `fr-tool-lsp`
+
+- 配置行 id：`lsp-tool`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `max-locations` | number 或 null 或 表达式（!!js） | 否 | 100.0 | — | Largest number of rendered locations before an omission marker. |
+| `max-result-chars` | number 或 null 或 表达式（!!js） | 否 | 16000.0 | — | Largest complete rendered result in characters. |
+| `timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 60000.0 | — | Tool-call timeout budget in ms. |
 
 ## `fr-tools`
 

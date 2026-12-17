@@ -6,7 +6,7 @@ satisfies: [REQ-FR-LSP]
 
 ## Intent
 
-代码智能操作需要语言服务器支持：模型经 `lsp` 工具查询定义/引用/实现/悬停，操作必须精确到符号而不是文本匹配。dsh 以三包承载——`lsp`（服务：provider 注册表 + 四操作选路）、`lsp-stdio`（通用 stdio 提供者：每 provider 一进程池，瞬态 didOpen→请求→didClose）、`tool-lsp`（模型工具）。fr 1:1 对齐为 fr-lsp / fr-lsp-stdio / fr-tool-lsp 三 crate（2026-11-14 36g 六裁：Q1a 新需求含服务+提供者、Q2c 探针+body 截止都做、Q3a 自动回收含 dougong 内核、Q4a 全休眠挂载、Q5 watch+alive 混合、Q6 身份双面）。工具面行为留守内置工具需求（REQ-FR-BUILTIN-TOOLS）；本需求覆盖服务与提供者。
+代码智能操作需要语言服务器支持：模型经 `lsp` 工具查询定义/引用/实现/悬停，操作必须精确到符号而不是文本匹配。dsh 以三包承载——`lsp`（服务：provider 注册表 + 四操作选路）、`lsp-stdio`（通用 stdio 提供者：每 provider 一进程池，瞬态 didOpen→请求→didClose）、`tool-lsp`（模型工具）。fr 1:1 对齐为 fr-lsp / fr-lsp-stdio / fr-tool-lsp 三 crate（2026-11-14 36g 六裁：Q1a 新需求含服务+提供者、Q2c 探针+body 截止都做、Q3a 自动回收含 dougong 内核、Q4a 全休眠挂载、Q5 watch+alive 混合、Q6 身份双面；2026-12-17 决策 137 将默认挂载面改为五 bundle 默认挂 fr-lsp 与 fr-tool-lsp，fr-lsp-stdio 因 servers 必填继续经部署 patch 启用）。工具面行为留守内置工具需求（REQ-FR-BUILTIN-TOOLS）；本需求覆盖服务与提供者。
 
 ## Decisions
 
@@ -16,9 +16,9 @@ satisfies: [REQ-FR-LSP]
 - 所有权接线（dougong ABI v8，0.10.0）：REGISTER 分发内以 `caller_activation` 取 owner（内核执法，非请求体字段）；fr-lsp-stdio setup 登记 `watch("lsp", RELEASE_BY_OWNER)`；处置时内核投递 `{"owner": id}` → fr-lsp 按 owner 批量摘除；注册/查询前以 `activation_alive` 摘除死 owner 残留（惰性兜底）。fr-lsp-stdio 的 descriptor inject = [fs, lsp, subprocess, tools]（tools 供 abort 探针；dsh inject 为 [fs,lsp,subprocess]——fr 增设面记此）。
 - 取消载体（Q2c 两者都做）：tools 面增只读探针 `METHOD_ABORT_STATE = 20`（`{token}` → `{aborted, timeoutCode?}`；0-19 已占用，20 为 fr-wire 下一次可用号）；fr-tool-lsp 把 timeoutMs 预算与 token 随 QUERY 下传；fr-lsp-stdio 在队列等待与 subprocess 等待切片间轮询探针，命中走 abort 阶梯。探针不可达（tools 服务缺席或应答不可解码）必须与「未取消」区分但不升级为查询失败（2026-11-17 用户裁决「按容错性取舍」）：首次故障即熔断该次调用的轮询、写一行诊断，此后由 body 截止（deadline）单独兜底——取消是优化，deadline 才是保证查询必定结束的界。无 token 的调用不探测 0 号槽（没有调度代表它）。调用方中止对 wire-body 的既有平台缺口（findings 2026-10 既录）本片不改。
 - 配置面：fr-schema 增 `lsp-stdio` rail 组（servers 必填非空、逐键默认值见 REQ-FR-LSP-2、未知键拒、timer 上限与正整数约束）；插件 setup 激活期再校验（002/22d 判例）。`tool-lsp` rail 组沿用（maxLocations/maxResultChars/timeoutMs）。
-- 挂载（Q4a）：headless/tui/acp/sdk 四 bundle 零 lsp 行（servers 必填非空与 dsh shipped 面同态）；e2e 以测试 patch 真装三工件 + Python fixture stdio 服务器（`scripts/lsp-fixture-server.py`）。
+- 挂载（Q4a，2026-12-17 决策 137 修订）：headless/tui/acp/sdk/web 五 bundle 默认挂 `fr-lsp` 与 `fr-tool-lsp`（无 provider 时 `lsp` 工具仍可见并返回结构化 `LSP_UNAVAILABLE`）；`fr-lsp-stdio` 因 servers 必填非空不进入默认 bundle，经部署 patch 启用；e2e 以 headless 默认 bundle + 测试 patch 挂 stdio provider 真装三工件 + Python fixture stdio 服务器（`scripts/lsp-fixture-server.py`）。
 - catalog 常量随工具迁移：`scripts/generate-tool-catalog.py` 的 lsp 输出改投 `crates/fr-tool-lsp/src/catalog_gen.rs`（每插件自持冻结行）；fr-tools-builtin 删除 lsp 面。
-- PRD 账本：4.4 缝位表 lsp 由「工具承载」改为 fr-lsp 服务面（quality_scope_gates roster 同步：lsp 移出 PRD_44_TOOL_CARRIED_SEAMS、加入 FR_WIRE_SERVICE_NAMES）；PRD 19.2 增 abort 探针（fr 增设面）与工具载体变更两条。
+- PRD 账本：4.4 缝位表 lsp 由「工具承载」改为 fr-lsp 服务面（quality_scope_gates roster 同步：lsp 移出 PRD_44_TOOL_CARRIED_SEAMS、加入 FR_WIRE_SERVICE_NAMES）；PRD 19.2 增 abort 探针（fr 增设面）与工具载体变更两条；条 137 登记五 bundle 默认挂 fr-lsp/fr-tool-lsp（相对 dsh shipped base 的默认装配差异）。
 
 ## Boundaries
 
@@ -206,15 +206,15 @@ Scenario: lsp-stdio rail 默认与约束
   当 读取解析后配置并校验时
   那么 servers 逐键默认值按目录行生效、未知键拒、timer 上限与正整数约束生效
 
-Scenario: 四 bundle 零挂载
-  Test: bundles_skip_the_lsp_rows
-  假设 headless/tui/acp/sdk 四 bundle 装配
+Scenario: 五 bundle 默认挂载 service 与 tool
+  Test: bundles_mount_lsp_service_and_tool_without_stdio
+  假设 headless/tui/acp/sdk/web 五 bundle 装配
   当 检查装配清单时
-  那么 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行均缺席
+  那么 均含 fr-lsp 与 fr-tool-lsp 行，且不含 fr-lsp-stdio 行
 
 Scenario: e2e 真装三工件
   Test: lsp_query_over_the_real_assembly
-  假设 测试 patch 挂三行 + mock stdio 服务器
+  假设 headless 默认 bundle + 测试 patch 挂 fr-lsp-stdio + mock stdio 服务器
   当 `fr` 二进制跑 lsp 查询时
   那么 查询经真实 dylib 装配链返回归一化结果，会话日志记录工具调用
 

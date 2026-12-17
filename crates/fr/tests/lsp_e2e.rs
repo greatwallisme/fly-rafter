@@ -1,6 +1,7 @@
 //! The lsp end-to-end probe (REQ-FR-LSP-5): the real `fr` binary over the
-//! real cdylib artifacts, with the three lsp rows mounted through a patch
-//! and a Python stdio fixture server behind the `subprocess` face. The
+//! real cdylib artifacts, with the default lsp service/tool rows plus the
+//! stdio provider mounted through a patch and a Python stdio fixture server
+//! behind the `subprocess` face. The
 //! scripted Messages SSE makes the model call the `lsp` tool; the rendered
 //! result must carry the fixture's location through the real dispatch
 //! chain.
@@ -198,7 +199,8 @@ impl Drop for MockMessages {
     }
 }
 
-/// The patch mounting the three lsp rows over the headless bundle.
+/// The patch mounting the stdio provider over the headless bundle (the
+/// service and tool ship in the default bundle).
 fn write_patch(root: &TempRoot) -> PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/lsp-fixture-server.py")
@@ -207,8 +209,6 @@ fn write_patch(root: &TempRoot) -> PathBuf {
     let patch = root.home.join("lsp.patch.yml");
     let yaml = format!(
         r#"- insert:
-    - id: lsp-service
-      name: fr-lsp
     - id: lsp-stdio
       name: fr-lsp-stdio
       config:
@@ -218,8 +218,6 @@ fn write_patch(root: &TempRoot) -> PathBuf {
             extension-to-language:
               .rs: rust
             args: ["{}"]
-    - id: lsp-tool
-      name: fr-tool-lsp
 "#,
         fixture.display()
     );

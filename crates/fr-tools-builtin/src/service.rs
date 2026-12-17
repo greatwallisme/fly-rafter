@@ -435,6 +435,8 @@ pub struct BuiltinTools {
     web_config: crate::web_config::WebConfig,
     skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
     present: std::sync::Arc<crate::present_tool::PresentTool>,
+    terminal_config: crate::terminal_tools::TerminalConfig,
+    persistent_config: crate::persistent::PersistentConfig,
 }
 
 impl std::fmt::Debug for BuiltinTools {
@@ -471,6 +473,8 @@ impl BuiltinTools {
         web_config: crate::web_config::WebConfig,
         skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
         present: crate::present_tool::PresentTool,
+        terminal_config: crate::terminal_tools::TerminalConfig,
+        persistent_config: crate::persistent::PersistentConfig,
     ) -> Result<Self, String> {
         Ok(Self {
             seams,
@@ -489,6 +493,8 @@ impl BuiltinTools {
             web_config,
             skills,
             present: std::sync::Arc::new(present),
+            terminal_config,
+            persistent_config,
         })
     }
 
@@ -573,6 +579,18 @@ impl BuiltinTools {
     #[must_use]
     pub const fn persistent_shells(&self) -> &std::sync::Arc<crate::persistent::PersistentShells> {
         &self.persistent_shells
+    }
+
+    /// The resolved terminal-tool configuration.
+    #[must_use]
+    pub const fn terminal_config(&self) -> &crate::terminal_tools::TerminalConfig {
+        &self.terminal_config
+    }
+
+    /// The resolved persistent-shell configuration.
+    #[must_use]
+    pub const fn persistent_config(&self) -> &crate::persistent::PersistentConfig {
+        &self.persistent_config
     }
 
     /// The composed cross-plugin seam (the fs tool bodies' standing
@@ -1278,22 +1296,40 @@ impl BuiltinTools {
                 .map_err(|error| format!("observe reply encode failed: {error}"));
             }
             METHOD_TERMINAL_SEND_EXECUTE => {
-                return self.serve_terminal_body(crate::terminal_tools::execute_send, &request);
+                return self.serve_terminal_body(
+                    crate::terminal_tools::execute_send_with_config,
+                    &request,
+                );
             }
             METHOD_TERMINAL_OPEN_EXECUTE => {
-                return self.serve_terminal_body(crate::terminal_tools::execute_open, &request);
+                return self.serve_terminal_body(
+                    crate::terminal_tools::execute_open_with_config,
+                    &request,
+                );
             }
             METHOD_TERMINAL_READ_EXECUTE => {
-                return self.serve_terminal_body(crate::terminal_tools::execute_read, &request);
+                return self.serve_terminal_body(
+                    crate::terminal_tools::execute_read_with_config,
+                    &request,
+                );
             }
             METHOD_TERMINAL_SIGNAL_EXECUTE => {
-                return self.serve_terminal_body(crate::terminal_tools::execute_signal, &request);
+                return self.serve_terminal_body(
+                    crate::terminal_tools::execute_signal_with_config,
+                    &request,
+                );
             }
             METHOD_TERMINAL_CLOSE_EXECUTE => {
-                return self.serve_terminal_body(crate::terminal_tools::execute_close, &request);
+                return self.serve_terminal_body(
+                    crate::terminal_tools::execute_close_with_config,
+                    &request,
+                );
             }
             METHOD_TERMINAL_LIST_EXECUTE => {
-                return self.serve_terminal_body(crate::terminal_tools::execute_list, &request);
+                return self.serve_terminal_body(
+                    crate::terminal_tools::execute_list_with_config,
+                    &request,
+                );
             }
             METHOD_PERSISTENT_BASH_EXECUTE => {
                 return self.serve_persistent_body(crate::persistent::BASH, &request);
@@ -1304,17 +1340,29 @@ impl BuiltinTools {
             METHOD_TERMINAL_SEND_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::terminal_tools::render_send_value(&args, &value))
+                json!(crate::terminal_tools::render_send_value_with_config(
+                    &args,
+                    &value,
+                    self.terminal_config(),
+                ))
             }
             METHOD_TERMINAL_OPEN_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::terminal_tools::render_open(&args, &value))
+                json!(crate::terminal_tools::render_open_with_config(
+                    &args,
+                    &value,
+                    self.terminal_config(),
+                ))
             }
             METHOD_TERMINAL_READ_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::terminal_tools::render_read_value(&args, &value))
+                json!(crate::terminal_tools::render_read_value_with_config(
+                    &args,
+                    &value,
+                    self.terminal_config(),
+                ))
             }
             METHOD_TERMINAL_SIGNAL_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
@@ -1329,7 +1377,11 @@ impl BuiltinTools {
             METHOD_TERMINAL_LIST_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::terminal_tools::render_list_value(&args, &value))
+                json!(crate::terminal_tools::render_list_value_with_config(
+                    &args,
+                    &value,
+                    self.terminal_config(),
+                ))
             }
             METHOD_PERSISTENT_BASH_RENDER | METHOD_PERSISTENT_PWSH_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
@@ -1454,9 +1506,10 @@ impl BuiltinTools {
                 return serde_json::to_vec(&text)
                     .map_err(|error| format!("section text encode failed: {error}"));
             }
-            METHOD_PERSISTENT_SHELL_REGISTRATIONS => {
-                Self::serve_persistent_shell_registrations(&request)?
-            }
+            METHOD_PERSISTENT_SHELL_REGISTRATIONS => Self::serve_persistent_shell_registrations(
+                &request,
+                self.persistent_config.description.as_deref(),
+            )?,
             other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
         };
         serde_json::to_vec(&reply)
@@ -1479,7 +1532,10 @@ impl BuiltinTools {
     /// # Errors
     ///
     /// The missing agent or an unknown tool name.
-    fn serve_persistent_shell_registrations(request: &Value) -> Result<Value, String> {
+    fn serve_persistent_shell_registrations(
+        request: &Value,
+        row_description: Option<&str>,
+    ) -> Result<Value, String> {
         let agent = request
             .get("agent")
             .and_then(Value::as_str)
@@ -1530,6 +1586,10 @@ impl BuiltinTools {
             };
             if let Some(description) = descriptions.get(name).and_then(Value::as_str)
                 && !description.is_empty()
+            {
+                registration["description"] = json!(description);
+            } else if name == "bash"
+                && let Some(description) = row_description
             {
                 registration["description"] = json!(description);
             }
@@ -1703,13 +1763,17 @@ impl BuiltinTools {
     /// whole; the `BodyError` family encodes the code field).
     fn serve_terminal_body(
         &self,
-        body: fn(&dyn crate::tools::Seams, &Value) -> Result<Value, crate::tools::BodyError>,
+        body: fn(
+            &dyn crate::tools::Seams,
+            &Value,
+            &crate::terminal_tools::TerminalConfig,
+        ) -> Result<Value, crate::tools::BodyError>,
         request: &Value,
     ) -> Result<Vec<u8>, String> {
         let call = request
             .get("call")
             .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
-        match body(self.seams(), call) {
+        match body(self.seams(), call, &self.terminal_config) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))
                 .map_err(|error| format!("body reply encode failed: {error}")),
             Err(error) => serde_json::to_vec(&json!({
@@ -1732,10 +1796,11 @@ impl BuiltinTools {
         let call = request
             .get("call")
             .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
-        match crate::persistent::execute_persistent(
+        match crate::persistent::execute_persistent_with_config(
             &self.persistent_shells,
             self.seams(),
             &dialect,
+            &self.persistent_config,
             call,
         ) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))
@@ -1840,7 +1905,11 @@ fn serve_terminal_finalize(tools: &BuiltinTools, request: &Value) -> Result<Vec<
         return serde_json::to_vec(&json!({ "kind": "final", "decision": decision }))
             .map_err(|error| format!("finalize reply encode failed: {error}"));
     }
-    let Some(content) = crate::terminal_tools::finalize_terminal_content(&call, &result) else {
+    let Some(content) = crate::terminal_tools::finalize_terminal_content_with(
+        &call,
+        &result,
+        tools.terminal_config().max_result_bytes,
+    ) else {
         return serde_json::to_vec(&json!({ "kind": "final", "decision": decision }))
             .map_err(|error| format!("finalize reply encode failed: {error}"));
     };
@@ -2299,22 +2368,27 @@ const fn describe_methods() -> [&'static str; 166] {
 mod tests {
     #[test]
     fn persistent_shell_registrations_honor_preset_descriptions() {
-        let reply = super::BuiltinTools::serve_persistent_shell_registrations(&serde_json::json!({
-            "agent": "a1",
-            "tools": ["bash"],
-            "descriptions": {"bash": "Run commands in a bash shell\n* custom"},
-        }))
+        let reply = super::BuiltinTools::serve_persistent_shell_registrations(
+            &serde_json::json!({
+                "agent": "a1",
+                "tools": ["bash"],
+                "descriptions": {"bash": "Run commands in a bash shell\n* custom"},
+            }),
+            None,
+        )
         .expect("registrations");
         assert_eq!(
             reply["registrations"][0]["description"],
             serde_json::json!("Run commands in a bash shell\n* custom")
         );
-        let defaulted =
-            super::BuiltinTools::serve_persistent_shell_registrations(&serde_json::json!({
+        let defaulted = super::BuiltinTools::serve_persistent_shell_registrations(
+            &serde_json::json!({
                 "agent": "a1",
                 "tools": ["bash"],
-            }))
-            .expect("default registrations");
+            }),
+            None,
+        )
+        .expect("default registrations");
         assert!(
             defaulted["registrations"][0]["description"]
                 .as_str()
