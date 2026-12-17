@@ -19,6 +19,7 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 - 激活期读装配文档：`FR_HOME` 存在则经 `fr-config` 的 boot-same-source 求值装载 preset 行；缺席时为 `Registry::empty()`（roster 为空、无默认 id）。
 - `select` 守卫序与 dsh 逐字：串行 / 空会话判据（`turnBoundary` 的 `openTurnStartSeq` 或 `lastTurn > 0` → `agent-preset/locked`）/ 幂等（同值重选不重写）/ durable `agent-preset/selected` 追加 → bus emit。错误词表 `agent-preset/not-found` / `invalid` / `locked` / `conflict`。
 - `read-document` 把 `plugins` 子清单按 Loader 方言渲染为 YAML 返回，**只读**：该子清单不在运行期挂载（PRD 19.2 条 52(e)，复核结论见 `src/registry.rs` 模块文档）。
+- 工具可见面：`apply_plan` 发送 `restrict {allow:<preset 行映射>, managed:<PRESET_MANAGED_TOOLS 39 个 fr 内置全局名>}`；`managed` 限定 allow 轴只作用于 fr 内置全局项，`mcp__*`、MCP 资源三工具及用户插入插件工具等外部/动态全局项自动放行，保持 dsh 根全局继承语义（含后续 MCP 重连/`tools/list_changed` 新增工具）。
 - `resolve`（`METHOD_RESOLVE`=6，dsh `resolve(id?)`）：空/缺省载荷解析默认 id（`selected-default ?? default`），具名 id 解析或逐字 `agent-preset/not-found` 拒绝；回 `{agentPreset, broken?}`。各入口建会话用它取默认 identity（TUI 写 `meta.agentPreset`），与 web `create` 读 roster 的默认逐一致，不会两条臂解析出不同 id。
 
 ## 失败路径与不变量

@@ -357,7 +357,8 @@ fn restrict_requires_a_scope() {
                 "",
                 ToolRestriction {
                     allow: None,
-                    deny: None
+                    deny: None,
+                    managed: None
                 }
             )
             .unwrap_err()
@@ -396,7 +397,8 @@ fn restrict_rejects_an_empty_filter() {
                 "s1",
                 ToolRestriction {
                     allow: None,
-                    deny: None
+                    deny: None,
+                    managed: None
                 }
             )
             .unwrap_err()
@@ -415,6 +417,7 @@ fn restrict_rejects_the_reserved_transport_name() {
                 ToolRestriction {
                     allow: None,
                     deny: Some(vec![RUN_CODE_NAME.to_owned()]),
+                    managed: None,
                 },
             )
             .unwrap_err()
@@ -437,6 +440,7 @@ fn restrict_rejects_unknown_global_names() {
                         "zilch".to_owned()
                     ]),
                     deny: None,
+                    managed: None,
                 },
             )
             .unwrap_err()
@@ -463,6 +467,7 @@ fn an_allow_list_keeps_only_the_named_tools() {
             ToolRestriction {
                 allow: Some(vec!["echo".to_owned(), "beta".to_owned()]),
                 deny: None,
+                managed: None,
             },
         )
         .expect("restrict");
@@ -484,6 +489,34 @@ fn an_allow_list_keeps_only_the_named_tools() {
 }
 
 #[test]
+fn a_managed_allow_mask_keeps_external_and_late_globals_visible() {
+    let (registry, _kept) = three_tool_registry();
+    let _guard = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(vec!["echo".to_owned()]),
+                deny: None,
+                managed: Some(vec!["echo".to_owned(), "alpha".to_owned()]),
+            },
+        )
+        .expect("restrict");
+    // `alpha` is managed and not allowed -> masked; `beta` is outside the
+    // managed builtin set (an external global) -> admitted by the allow
+    // axis, like MCP/resource/plugin tools under a dsh preset.
+    assert_eq!(visible_names(&registry, Some("s1")), vec!["echo", "beta"]);
+    // A tool registered after the restriction (MCP reconnect or
+    // tools/list_changed) is outside the managed set too, so it stays visible.
+    let _late = registry
+        .register(echo_tool("mcp__demo__late"))
+        .expect("late registration");
+    assert_eq!(
+        visible_names(&registry, Some("s1")),
+        vec!["echo", "beta", "mcp__demo__late"]
+    );
+}
+
+#[test]
 fn an_empty_allow_list_hides_every_global() {
     let (registry, _kept) = three_tool_registry();
     let _guard = registry
@@ -492,6 +525,7 @@ fn an_empty_allow_list_hides_every_global() {
             ToolRestriction {
                 allow: Some(Vec::new()),
                 deny: None,
+                managed: None,
             },
         )
         .expect("restrict");
@@ -508,6 +542,7 @@ fn a_deny_list_removes_only_the_named_tools() {
             ToolRestriction {
                 allow: None,
                 deny: Some(vec!["alpha".to_owned()]),
+                managed: None,
             },
         )
         .expect("restrict");
@@ -523,6 +558,7 @@ fn restrictions_intersect() {
             ToolRestriction {
                 allow: Some(vec!["echo".to_owned(), "alpha".to_owned()]),
                 deny: None,
+                managed: None,
             },
         )
         .expect("restrict");
@@ -532,6 +568,7 @@ fn restrictions_intersect() {
             ToolRestriction {
                 allow: Some(vec!["echo".to_owned(), "beta".to_owned()]),
                 deny: None,
+                managed: None,
             },
         )
         .expect("restrict");
@@ -550,6 +587,7 @@ fn a_scoped_registration_survives_its_own_filter() {
             ToolRestriction {
                 allow: Some(vec!["echo".to_owned()]),
                 deny: None,
+                managed: None,
             },
         )
         .expect("restrict");
@@ -601,6 +639,7 @@ fn dropping_the_restriction_restores_the_surface() {
             ToolRestriction {
                 allow: Some(vec!["echo".to_owned()]),
                 deny: None,
+                managed: None,
             },
         )
         .expect("restrict");

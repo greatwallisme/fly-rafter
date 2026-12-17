@@ -286,8 +286,8 @@ struct BoundMode {
 }
 
 /// The canonical fingerprint of one restriction request: the sorted
-/// allow/deny name lists, so the same preset re-selecting after a global
-/// set change stays idempotent while any differing filter refuses.
+/// allow/deny/managed name lists, so the same preset re-selecting after a
+/// global set change stays idempotent while any differing filter refuses.
 #[must_use]
 fn restrict_fingerprint(filter: &crate::registry::ToolRestriction) -> String {
     let axis = |names: &Option<Vec<String>>| {
@@ -296,9 +296,10 @@ fn restrict_fingerprint(filter: &crate::registry::ToolRestriction) -> String {
         sorted.join(",")
     };
     format!(
-        "allow=[{}];deny=[{}]",
+        "allow=[{}];deny=[{}];managed=[{}]",
         axis(&filter.allow),
-        axis(&filter.deny)
+        axis(&filter.deny),
+        axis(&filter.managed)
     )
 }
 
@@ -667,6 +668,10 @@ pub struct RestrictRequest {
     /// open.
     #[serde(default)]
     pub deny: Option<Vec<String>>,
+    /// Names the `allow` axis controls; globals outside this set pass the
+    /// allow axis (the preset executor's builtin-only mask).
+    #[serde(default)]
+    pub managed: Option<Vec<String>>,
 }
 
 /// The present-as request: one calling agent's presentation mode.
@@ -1983,6 +1988,7 @@ impl ToolsService {
         let filter = crate::registry::ToolRestriction {
             allow: request.allow,
             deny: request.deny,
+            managed: request.managed,
         };
         let fingerprint = restrict_fingerprint(&filter);
         if let Some(bound) = self.restrictions.get(&agent)

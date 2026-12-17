@@ -14,6 +14,14 @@
 //! set only through its preset row (the dsh mount's row face), so the
 //! allow sets below are the four dsh lists projected onto the fr tool
 //! names — not the process-wide registration set.
+//!
+//! The wire restriction sends the row-driven allow list together with the
+//! managed builtin set: the allow axis applies only to preset-managed
+//! builtins, while external/dynamic globals (MCP servers, MCP resource
+//! tools, user-inserted plugin tools) stay inherited like dsh preset
+//! scopes inherit root globals. A plain allow mask over every global
+//! would also hide those external tools, including late MCP reconnects
+//! or `tools/list_changed` additions.
 
 use std::collections::BTreeMap;
 
@@ -57,6 +65,56 @@ type RowTools = &'static [&'static str];
 /// overlay instead of the global layer. The row id is the dsh id (the fr
 /// lists keep it verbatim); the value is the registered tool name.
 const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persistent-pwsh", "pwsh")];
+
+/// The fr builtin global tools a preset controls.
+///
+/// The set is the 33 every-entry registrations (`fr-tools-builtin`,
+/// including the cordis inspect pair, session-query tools, working
+/// directory, and web tools) plus the six `fr-subagent` tools. Tools
+/// outside this set are external/dynamic globals (MCP server tools, MCP
+/// resource tools, user-inserted plugin tools) and are inherited as dsh
+/// presets inherit root globals.
+pub const PRESET_MANAGED_TOOLS: [&str; 39] = [
+    "ask_user_question",
+    "bash",
+    "cordis_inspect_list",
+    "cordis_inspect_query",
+    "create_goal",
+    "edit",
+    "exit_plan_mode",
+    "get_goal",
+    "glob",
+    "grep",
+    "job_kill",
+    "job_list",
+    "job_output",
+    "present",
+    "pwsh",
+    "read",
+    "read_image",
+    "web_fetch",
+    "web_search",
+    "working_directory",
+    "write",
+    "schedule_create",
+    "schedule_delete",
+    "schedule_list",
+    "schedule_update",
+    "session_event_read",
+    "session_event_search",
+    "session_event_trace",
+    "session_search",
+    "session_trace",
+    "skill",
+    "subagent",
+    "subagent_fork",
+    "send_message",
+    "interrupt_agent",
+    "list_agents",
+    "list_subagent_models",
+    "todo_write",
+    "update_goal",
+];
 
 /// The dsh row id → fr tool names table (the merged-plugin projection of
 /// `packages/bundle/web-app/presets/*.patch.yml`; the fr catalog's 38
@@ -422,11 +480,12 @@ pub fn apply_plan(
     if let Err(error) = sync_persistent_shell(link, agent, &plan.mounts, &plan.mount_descriptions) {
         failures.push(format!("persistentShell: {error}"));
     }
-    // The restriction: one allow list over the inherited globals.
-    let restrict = json!({
-        "agent": agent,
-        "allow": plan.allow,
-    });
+    // The restriction: hide only the managed builtin globals this preset
+    // did not select. The `managed` set scopes the allow axis; external
+    // globals (MCP tools, MCP resource tools, user-inserted plugin tools)
+    // pass it and stay visible like dsh's inherited root tools, including
+    // late MCP reconnect/`tools/list_changed` registrations.
+    let restrict = preset_restriction(agent, plan);
     if let Err(error) = require_tools(link, fr_wire::services::tools::METHOD_RESTRICT, &restrict) {
         failures.push(format!("restrict: {error}"));
     }
@@ -459,6 +518,19 @@ pub fn apply_plan(
         }
     }
     failures
+}
+
+/// Builds the preset's restriction payload: the row-driven allow list
+/// scoped to the preset-managed builtin set. External/dynamic globals are
+/// outside `managed`, so MCP tools, MCP resource tools, and user-inserted
+/// plugin tools stay inherited like dsh's root globals; late dynamic
+/// registrations are admitted by the same rule without re-listing.
+fn preset_restriction(agent: &str, plan: &ToolPlan) -> Value {
+    json!({
+        "agent": agent,
+        "allow": plan.allow,
+        "managed": PRESET_MANAGED_TOOLS.as_slice(),
+    })
 }
 
 /// One tools-fabric require over the copied vtable (the JSON encode +
@@ -822,59 +894,6 @@ mod tests {
         assert_eq!(plan.sample_over_cap, Some(false), "the §1.4 caps fix");
     }
 
-    /// The frozen fr registration set: the 33 builtin names
-    /// `register_tools_enumerates_the_baked_section_17_names` pins
-    /// (31 baked + the inspect pair) PLUS the six fr-subagent names
-    /// (`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`,
-    /// `list_agents`, `list_subagent_models`) that register from
-    /// fr-subagent — the builtin enumeration deliberately never covers
-    /// that family. The cross-check is two-sided: the builtin test pins the
-    /// builtin half against its registrations; this pin holds the union
-    /// against the executor's mappings (a rename on either producer turns
-    /// the union stale and this test red via the plan compilation reading
-    /// the bundle).
-    const FROZEN_REGISTRATION_SET: [&str; 39] = [
-        "ask_user_question",
-        "bash",
-        "cordis_inspect_list",
-        "cordis_inspect_query",
-        "create_goal",
-        "edit",
-        "exit_plan_mode",
-        "get_goal",
-        "glob",
-        "grep",
-        "job_kill",
-        "job_list",
-        "job_output",
-        "present",
-        "pwsh",
-        "read",
-        "read_image",
-        "web_fetch",
-        "web_search",
-        "working_directory",
-        "write",
-        "schedule_create",
-        "schedule_delete",
-        "schedule_list",
-        "schedule_update",
-        "session_event_read",
-        "session_event_search",
-        "session_event_trace",
-        "session_search",
-        "session_trace",
-        "skill",
-        "subagent",
-        "subagent_fork",
-        "send_message",
-        "interrupt_agent",
-        "list_agents",
-        "list_subagent_models",
-        "todo_write",
-        "update_goal",
-    ];
-
     #[test]
     fn every_mapped_name_is_a_real_registration() {
         // The consistency pin (the design doc's Phase C 钉测): every
@@ -887,10 +906,48 @@ mod tests {
             assert!(!plan.allow.is_empty(), "{id} compiles to an empty allow");
             for name in &plan.allow {
                 assert!(
-                    FROZEN_REGISTRATION_SET.contains(&name.as_str()),
+                    super::PRESET_MANAGED_TOOLS.contains(&name.as_str()),
                     "{id} allows {name}, which the fr-tools-builtin registration set does not carry"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn restriction_scopes_allow_to_managed_builtins() {
+        let plan = tool_plan(&plugins_of("minimal"));
+        let restriction = super::preset_restriction("session-x", &plan);
+        assert_eq!(restriction["agent"], "session-x");
+        assert_eq!(
+            restriction["allow"],
+            json!(["read_image"]),
+            "the row-driven allow list stays the plan's set: {restriction}"
+        );
+        let managed: Vec<&str> = restriction["managed"]
+            .as_array()
+            .expect("managed is an array")
+            .iter()
+            .map(|name| name.as_str().expect("managed name"))
+            .collect();
+        assert_eq!(managed, super::PRESET_MANAGED_TOOLS.to_vec());
+        for external in [
+            "mcp__webmcp__click",
+            "mcp__webmcp__navigate_page",
+            "list_mcp_resources",
+            "read_mcp_resource",
+            "list_mcp_resource_templates",
+            "custom_plugin_tool",
+        ] {
+            assert!(
+                !managed.contains(&external),
+                "external/dynamic tool {external} must stay outside the preset allow mask"
+            );
+        }
+        for builtin in ["bash", "web_search", "working_directory", "pwsh"] {
+            assert!(
+                managed.contains(&builtin),
+                "builtin {builtin} stays under the preset allow mask"
+            );
         }
     }
 

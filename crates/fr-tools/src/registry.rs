@@ -78,12 +78,20 @@ impl std::error::Error for RestrictError {}
 /// A per-scope filter over global tools (dsh `ToolRestriction`): `allow`
 /// keeps only the named globals, `deny` removes the named globals, and the
 /// two may be combined (a name must survive both to stay visible).
+///
+/// `managed` is an optional fr extension for the preset executor's
+/// row-driven simulation: when set, the `allow` axis applies only to names
+/// in this set; globals outside it (MCP tools, resource tools, user-inserted
+/// plugin tools) pass the allow axis and stay inherited, like dsh preset
+/// scopes inherit root globals. Absent = the verbatim dsh behavior.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolRestriction {
     /// Global tool names that stay visible; `None` leaves the axis open.
     pub allow: Option<Vec<String>>,
     /// Global tool names removed from visibility; `None` leaves the axis open.
     pub deny: Option<Vec<String>>,
+    /// Names the `allow` axis controls; other globals pass the allow axis.
+    pub managed: Option<Vec<String>>,
 }
 
 /// One restriction compiled at registration for repeated lookup (dsh
@@ -92,14 +100,22 @@ pub struct ToolRestriction {
 struct CompiledRestriction {
     allow: Option<HashSet<String>>,
     deny: Option<HashSet<String>>,
+    managed: Option<HashSet<String>>,
 }
 
 impl CompiledRestriction {
     /// Whether this filter admits one inherited global name (dsh
     /// `admits`): a name survives only when every declared axis admits it.
+    /// The allow axis is limited to the managed set when one is declared.
     fn admits(&self, name: &str) -> bool {
-        self.allow.as_ref().is_none_or(|allow| allow.contains(name))
-            && self.deny.as_ref().is_none_or(|deny| !deny.contains(name))
+        let allow_admits = self.allow.as_ref().is_none_or(|allow| {
+            allow.contains(name)
+                || self
+                    .managed
+                    .as_ref()
+                    .is_some_and(|managed| !managed.contains(name))
+        });
+        allow_admits && self.deny.as_ref().is_none_or(|deny| !deny.contains(name))
     }
 }
 
@@ -776,6 +792,9 @@ impl ToolRegistry {
             deny: filter
                 .deny
                 .map(|deny| deny.into_iter().collect::<HashSet<_>>()),
+            managed: filter
+                .managed
+                .map(|managed| managed.into_iter().collect::<HashSet<_>>()),
         };
         let id = state.next_restriction;
         state.next_restriction += 1;

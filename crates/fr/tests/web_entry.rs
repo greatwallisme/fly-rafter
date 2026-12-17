@@ -2111,6 +2111,8 @@ async fn collect_four_preset_faces(
         ]
         .iter()
         .all(|name| names.iter().any(|n| n == name))
+            && !names.iter().any(|name| name == "cordis_inspect_list")
+            && !names.iter().any(|name| name == "session_search")
     })
     .await;
     let minimal = wait_for_schema_names(tools, &ids["minimal"], deadline, |names| {
@@ -2129,6 +2131,8 @@ async fn collect_four_preset_faces(
             && names.iter().any(|name| name == "bash")
             && names.iter().any(|name| name == "web_search")
             && !names.iter().any(|name| name == RUN_CODE_TOOL)
+            && !names.iter().any(|name| name == "session_search")
+            && !names.iter().any(|name| name == "working_directory")
     })
     .await;
     (standard, minimal, ptc, cordis)
@@ -2310,6 +2314,137 @@ async fn assert_minimal_bash_executes_and_retains_state(tools: &Invoker, session
             );
         }
     }
+}
+
+/// Minimal stdio MCP server used by the preset-visibility regression: one
+/// `echo` tool and a stable handshake.
+const FAKE_MCP_SERVER_PY: &str = r#"
+import json
+import sys
+
+
+def reply(ident, result):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}) + "\n")
+    sys.stdout.flush()
+
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    method = frame.get("method")
+    if method == "initialize":
+        reply(
+            frame.get("id"),
+            {
+                "protocolVersion": frame["params"]["protocolVersion"],
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "fake-demo", "version": "0.1.0"},
+            },
+        )
+    elif method == "tools/list":
+        reply(
+            frame.get("id"),
+            {
+                "tools": [
+                    {
+                        "name": "echo",
+                        "description": "Echo the text back.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"text": {"type": "string"}},
+                            "required": ["text"],
+                        },
+                    }
+                ]
+            },
+        )
+    elif method == "tools/call":
+        reply(
+            frame.get("id"),
+            {"content": [{"type": "text", "text": "mcp mocked answer"}]},
+        )
+"#;
+
+/// Static MCP tools are external globals: a preset session must inherit them
+/// (and the MCP resource tools) while still masking unselected builtins.
+#[test]
+fn web_preset_keeps_static_mcp_tools_visible() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("preset-mcp-tools");
+    let server_py = home.path().join("fake_mcp_server.py");
+    std::fs::write(&server_py, FAKE_MCP_SERVER_PY).expect("fake server writes");
+    let patch = home.path().join("preset-mcp.patch.yml");
+    std::fs::write(
+        &patch,
+        format!(
+            "- id: web-entry\n  config:\n    host: 127.0.0.1\n    port: 0\n\
+             - insert:\n    - id: mcp-demo\n      name: fr-mcp\n      config:\n\
+             \x20       transport: stdio\n        server-name: demo\n        command: python3\n\
+             \x20       args:\n          - {}\n",
+            server_py.display()
+        ),
+    )
+    .expect("mcp patch writes");
+    let invocation = BootInvocation::new("web", None, vec![patch]);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(&invocation, home.path(), &fr_config::EnvSnapshot::neutral())
+            .await
+            .expect("the web composition boots over real dylibs with a static MCP row");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let tools = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::tools::SERVICE_NAME)
+            .expect("the tools service resolves");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let ids =
+            create_four_preset_sessions(&gateway, home.path(), &["standard", "minimal"]).await;
+
+        let mcp_present = |names: &[String]| {
+            [
+                "mcp__demo__echo",
+                "list_mcp_resources",
+                "read_mcp_resource",
+                "list_mcp_resource_templates",
+            ]
+            .iter()
+            .all(|wanted| names.iter().any(|name| name == wanted))
+        };
+        let standard = wait_for_schema_names(&tools, &ids["standard"], deadline, |names| {
+            mcp_present(names)
+                && names.iter().any(|name| name == "web_search")
+                && !names.iter().any(|name| name == "cordis_inspect_list")
+        })
+        .await;
+        assert!(
+            !standard.iter().any(|name| name == "cordis_inspect_list"),
+            "standard still masks unselected builtins: {standard:?}"
+        );
+        let minimal = wait_for_schema_names(&tools, &ids["minimal"], deadline, |names| {
+            mcp_present(names)
+                && names.iter().any(|name| name == "read_image")
+                && names.iter().any(|name| name == "bash")
+                && !names.iter().any(|name| name == "web_search")
+                && !names.iter().any(|name| name == "cordis_inspect_list")
+        })
+        .await;
+        assert!(
+            !minimal.iter().any(|name| name == "web_search"),
+            "minimal still masks unselected builtins: {minimal:?}"
+        );
+
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
 }
 
 /// Asserts the standard face carries the delegation/fs/interaction tools and
