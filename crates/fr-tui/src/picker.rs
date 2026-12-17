@@ -67,9 +67,9 @@ impl PickerKind {
     pub const fn hint(self) -> &'static str {
         match self {
             Self::Resume => {
-                "tab scope · ^S/^N/^P · ^R/^D · ^V preview · enter confirm · esc cancel"
+                "tab scope · ^S/^N/^P · ^R/^D · ^V preview · ^Y copy · enter confirm · esc cancel"
             }
-            Self::Tree => "type filter · ↑/↓ · ^V preview · enter open · esc cancel",
+            Self::Tree => "type filter · ↑/↓ · ^V preview · ^Y copy · enter open · esc cancel",
             Self::Model | Self::Preset => {
                 "type to filter · ↑/↓ select · enter confirm · esc cancel"
             }

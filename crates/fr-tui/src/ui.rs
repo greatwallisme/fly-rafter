@@ -1246,8 +1246,14 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         model.frame.question_scroll = rendered.scroll;
         model.question_hits = rendered.hits;
     } else if let Some(approval) = &model.approval {
+        let elapsed_ms = now_ms.saturating_sub(model.approval_opened_ms).max(0);
         let waiting_secs = (model.approval_opened_ms > 0 && now_ms > model.approval_opened_ms)
-            .then(|| u64::try_from((now_ms - model.approval_opened_ms) / 1000).unwrap_or(u64::MAX));
+            .then(|| u64::try_from(elapsed_ms / 1000).unwrap_or(u64::MAX));
+        let timeout_remaining = (model.approval_opened_ms > 0 && model.interaction_timeout_ms > 0)
+            .then(|| {
+                let budget_secs = model.interaction_timeout_ms / 1000;
+                budget_secs.saturating_sub(waiting_secs.unwrap_or(0))
+            });
         let rendered = draw_approval(
             frame,
             area,
@@ -1258,6 +1264,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             model.approval_hover,
             &model.keybindings,
             waiting_secs,
+            timeout_remaining,
         );
         model.frame.approval_scroll = rendered.scroll;
         model.approval_hits = rendered.hits;
@@ -5338,6 +5345,7 @@ fn draw_approval(
     hover: Option<usize>,
     bindings: &crate::keymap::Bindings,
     waiting_secs: Option<u64>,
+    timeout_remaining: Option<u64>,
 ) -> ApprovalDraw {
     // The card prefers a readable floor, but a floor larger than the frame
     // must be clipped: a 2-row terminal (a pane mid-resize) used to build a
@@ -5435,6 +5443,14 @@ fn draw_approval(
         fg(palette.dim, mode),
         inner_width,
     );
+    if let Some(remaining) = timeout_remaining {
+        let _ = push_wrapped_line(
+            &mut hint_lines,
+            &format!("auto-delegate in {remaining}s if unanswered"),
+            fg(palette.dim, mode),
+            inner_width,
+        );
+    }
     let _ = push_wrapped_line(
         &mut hint_lines,
         "a = this TUI session only (not persisted, not shared with other clients)",
@@ -9664,6 +9680,7 @@ mod input_and_overlay_render_tests {
             agent: "s".to_owned(),
         });
         model.approval_opened_ms = 1_000;
+        model.interaction_timeout_ms = 10_000;
         let backend = TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
         terminal
@@ -9682,6 +9699,7 @@ mod input_and_overlay_render_tests {
             frame.contains("waiting for decision · waiting 3s"),
             "{frame}"
         );
+        assert!(frame.contains("auto-delegate in 7s"), "{frame}");
         model.keybindings.insert(
             "approval-confirm".to_owned(),
             crate::keymap::parse_chord("ctrl+y").expect("chord"),

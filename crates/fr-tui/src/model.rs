@@ -1045,6 +1045,9 @@ pub struct Model {
     pub theme: crate::theme::Theme,
     /// The epoch ms when the current approval card opened (0 when none).
     pub approval_opened_ms: i64,
+    /// The answerer interaction wait budget in milliseconds (the timeout
+    /// shown as a countdown on the approval card).
+    pub interaction_timeout_ms: u64,
     /// The open interactive settings overlay, when any.
     pub settings: Option<SettingsOverlay>,
     /// The inline resume-picker rename prompt, when any.
@@ -1330,6 +1333,7 @@ impl Model {
             show_reasoning: true,
             theme: crate::theme::Theme::Auto,
             approval_opened_ms: 0,
+            interaction_timeout_ms: 600_000,
             settings: None,
             rename_prompt: None,
             reasoning_overrides: HashMap::new(),

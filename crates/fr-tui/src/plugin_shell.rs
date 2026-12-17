@@ -438,6 +438,8 @@ impl ShellState {
             .keybindings
             .lock()
             .map_or_else(|_| crate::keymap::Bindings::new(), |slot| slot.clone());
+        let interaction_timeout_ms =
+            u64::try_from(self.interaction_budget().as_millis()).unwrap_or(600_000);
         let spawned = std::thread::Builder::new()
             .name("fr-tui:ui".to_owned())
             .spawn(move || {
@@ -457,6 +459,7 @@ impl ShellState {
                     autocomplete_max_visible,
                     terminal_scrollback,
                     keybindings,
+                    interaction_timeout_ms,
                 );
             });
         match spawned {
@@ -1269,6 +1272,7 @@ fn run_ui(
     autocomplete_max_visible: u16,
     terminal_scrollback: usize,
     keybindings: crate::keymap::Bindings,
+    interaction_timeout_ms: u64,
 ) {
     let mut theme = theme;
     let argv: Vec<String> = facts
@@ -1483,6 +1487,7 @@ fn run_ui(
         autocomplete_max_visible,
         terminal_scrollback,
         startup_warning,
+        interaction_timeout_ms,
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -6014,6 +6019,7 @@ async fn ui_loop(
     autocomplete_max_visible: u16,
     terminal_scrollback: usize,
     startup_warning: Option<String>,
+    interaction_timeout_ms: u64,
 ) -> Result<(u32, String), String> {
     let mut palette = palette;
     // `/clear` needs the route after the first view is built, so the initial
@@ -6028,6 +6034,7 @@ async fn ui_loop(
     core.model.show_hardware_cursor = show_hardware_cursor;
     core.model.autocomplete_max_visible = autocomplete_max_visible;
     core.model.terminal_scrollback = terminal_scrollback;
+    core.model.interaction_timeout_ms = interaction_timeout_ms;
     core.model.tui_mode = if alternate_screen {
         "fullscreen".to_owned()
     } else {
@@ -6235,6 +6242,17 @@ async fn ui_loop(
                                     &text,
                                 ) {
                                     Ok(()) => ("Copied preview.".to_owned(), Level::Info),
+                                    Err(message) => (message, Level::Error),
+                                };
+                                core.model.notice(notice.0, notice.1);
+                                dirty = true;
+                            }
+                            KeyAction::CopyPicker(text) => {
+                                let notice = match copy_text(
+                                    terminal.backend_mut().writer_mut(),
+                                    &text,
+                                ) {
+                                    Ok(()) => ("Copied picker value.".to_owned(), Level::Info),
                                     Err(message) => (message, Level::Error),
                                 };
                                 core.model.notice(notice.0, notice.1);

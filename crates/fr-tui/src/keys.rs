@@ -104,6 +104,8 @@ pub enum KeyAction {
     CopySelection(String),
     /// Copy the active read-only preview's contents to the clipboard.
     CopyPreview(String),
+    /// Copy the active picker's selected row value to the clipboard.
+    CopyPicker(String),
     /// Paste a raster image from the system clipboard (Ctrl+V).
     PasteClipboardImage,
     /// Suspend the TUI process (Ctrl+Z, the pi `app.suspend` default).
@@ -2166,6 +2168,11 @@ fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         return KeyAction::None;
     };
     match key.code {
+        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            picker.selected_row().map_or(KeyAction::None, |row| {
+                KeyAction::CopyPicker(row.value.clone())
+            })
+        }
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             match picker.confirm() {
                 Some(choice) if matches!(choice.kind, PickerKind::Resume | PickerKind::Tree) => {
@@ -3411,6 +3418,29 @@ mod tests {
             KeyAction::None
         );
         assert!(!model.subagent_panel);
+    }
+
+    #[test]
+    fn picker_ctrl_y_copies_the_selected_row_value() {
+        let mut model = Model::new("s", "/work");
+        model.picker = Some(crate::picker::Picker::new(
+            crate::picker::PickerKind::Tree,
+            "Session tree",
+            vec![
+                crate::picker::PickerRow::new("s-parent", "Parent *", "1s ago"),
+                crate::picker::PickerRow::new("s-child", "Child", "1s ago · [fork]"),
+            ],
+        ));
+        let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(
+            handle_key(&mut model, ctrl_y, 0),
+            KeyAction::CopyPicker("s-parent".to_owned())
+        );
+        handle_key(&mut model, key(KeyCode::Down), 0);
+        assert_eq!(
+            handle_key(&mut model, ctrl_y, 0),
+            KeyAction::CopyPicker("s-child".to_owned())
+        );
     }
 
     #[test]

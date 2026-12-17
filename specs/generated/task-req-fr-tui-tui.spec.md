@@ -123,6 +123,10 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 附件卡片元数据（2026-12-17 fr-tui parity G-15 续）：`message_text` 对 image 块追加媒体类型与字节大小（named PNG/JPEG/WebP/GIF 映射 `image/*`）并在 file 块追加字节大小；`decorate_attachment_lines` 将占位标签 `▣ [image: ...]` / `▣ [file: ...]` 与后随 metadata 分段着色（标签用 accent/dim+BOLD、元数据用 dim），保留用户消息 Markdown/背景/gutter；不实现图片内联图形（G-21 延后）。
 
+- `/tree`/resume 节点复制（2026-12-17 fr-tui parity G-08 续）：picker 在任意列表（含 Session tree / Resume）按 `Ctrl+Y` 返回 `CopyPicker(selected.value)` 复制当前选中节点的 opaque 值；picker footer 提示追加 `^Y copy`；禁用行仍不可选，当前/live 行可复制但不可确认。
+
+- 审批超时倒计时（2026-12-17 fr-tui parity G-24 续）：`Model.interaction_timeout_ms` 由 `ShellState` 的 answerer wait budget 经 `run_ui`/`ui_loop` 注入（默认 600000ms，测试注入短预算）；审批卡在 `waiting for decision · waiting Ns` 行后追加 `auto-delegate in Rs if unanswered` 行，`R = timeout_secs - elapsed_secs` 随 ticker 重绘递减；Esc=rejected、Ctrl+C=cancelled、wire delegate 语义不变。OSC 7501 blocked program-status 仍作为终端集成后续项，不伪造。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2222,7 +2226,7 @@ Scenario: 审批卡 keymap hints 与等待计时
   Test: approval_card_uses_keymap_hints_and_waiting_clock
   假设 approval 打开于 1000ms、关键帧在 4500ms 绘制，随后自定义 approval-confirm=ctrl+y
   当 分别绘制审批卡
-  那么 显示 waiting 3s；自定义后显示 ctrl+y confirm 与 a/n decide
+  那么 显示 waiting 3s 与 auto-delegate in 7s；自定义后显示 ctrl+y confirm 与 a/n decide
 
 Scenario: 审批自定义 chord 直选
   Test: approval_custom_keymap_chord_decides
@@ -2314,6 +2318,12 @@ Scenario: 附件元数据卡片显示媒体类型与大小
   假设 用户消息包含 PNG 图片与文件附件引用
   当 调用 message_text 并渲染用户消息
   那么 文本含 `[image: shot.png 360x240] image/png · 1.5KB` 与 `[file: spec.md] 20.0KB`，UI 显示 ▣ 卡片及分段元数据
+
+Scenario: Session tree picker Ctrl+Y 复制节点值
+  Test: picker_ctrl_y_copies_the_selected_row_value
+  假设 Session tree picker 有 parent 与 child 两行
+  当 按 Ctrl+Y 后移到 child 再按 Ctrl+Y
+  那么 分别返回 CopyPicker("s-parent") 与 CopyPicker("s-child")
 
 ## Questions
 
