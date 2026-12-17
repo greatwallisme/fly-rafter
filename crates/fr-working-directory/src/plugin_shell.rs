@@ -108,12 +108,12 @@ impl ShellState {
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let token = request.get("token").and_then(Value::as_u64);
+                let token = optional_token(&request)?;
                 json!({ "cwd": self.domain.set_with_token(agent, path, token)? })
             }
             METHOD_ENSURE => {
                 let agent = word(&request, "agent")?;
-                let token = request.get("token").and_then(Value::as_u64);
+                let token = optional_token(&request)?;
                 json!({ "cwd": self.domain.ensure_with_token(agent, token)? })
             }
             METHOD_FOLD => json!({ "state": fold_log(&request) }),
@@ -165,6 +165,19 @@ fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("working-directory payload requires {field}"))
+}
+
+/// Reads the optional caller cancellation token. A present non-integer
+/// token is refused instead of silently falling back to the
+/// uncancellable `None` arm.
+fn optional_token(request: &Value) -> Result<Option<u64>, String> {
+    match request.get("token") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_u64().map(Some).ok_or_else(|| {
+            "working-directory payload token must be an unsigned integer".to_owned()
+        }),
+        Some(_) => Err("working-directory payload token must be an unsigned integer".to_owned()),
+    }
 }
 
 /// Projects the cold log onto the committed directory (the dsh
@@ -542,6 +555,30 @@ mod tests {
         )
         .expect("get JSON");
         assert_eq!(reply["cwd"], json!(scratch.path("launch")));
+    }
+
+    /// A present non-integer token is refused instead of disabling the
+    /// cancellation probe.
+    #[test]
+    fn optional_token_refuses_present_non_integer_values() {
+        assert_eq!(super::optional_token(&json!({})).expect("absent"), None);
+        assert_eq!(
+            super::optional_token(&json!({ "token": null })).expect("null"),
+            None
+        );
+        assert_eq!(
+            super::optional_token(&json!({ "token": 7 })).expect("integer"),
+            Some(7)
+        );
+        for bad in [
+            json!({ "token": "7" }),
+            json!({ "token": -1 }),
+            json!({ "token": 7.5 }),
+            json!({ "token": 7.0 }),
+        ] {
+            let error = super::optional_token(&bad).expect_err("malformed token refused");
+            assert!(error.contains("unsigned integer"), "{error}");
+        }
     }
 
     /// SET commits the change and refuses the empty path with the dsh

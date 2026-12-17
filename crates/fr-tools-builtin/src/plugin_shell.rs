@@ -4144,18 +4144,31 @@ unsafe extern "C" fn setup(
         return std::ptr::null_mut();
     };
     if !host.is_null()
-        && fr_schema::validate_plugin_config("fr-tools-builtin", &config_value).is_err()
+        && let Err(error) = fr_schema::validate_plugin_config("fr-tools-builtin", &config_value)
     {
+        eprintln!("fr-tools-builtin: setup refused: {error}");
         return std::ptr::null_mut();
     }
-    let Ok(web_config) = crate::web_config::WebConfig::parse(&config_value) else {
-        return std::ptr::null_mut();
+    let web_config = match crate::web_config::WebConfig::parse(&config_value) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fr-tools-builtin: setup refused: {error}");
+            return std::ptr::null_mut();
+        }
     };
-    let Ok(terminal_config) = crate::terminal_tools::TerminalConfig::parse(&config_value) else {
-        return std::ptr::null_mut();
+    let terminal_config = match crate::terminal_tools::TerminalConfig::parse(&config_value) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fr-tools-builtin: setup refused: {error}");
+            return std::ptr::null_mut();
+        }
     };
-    let Ok(persistent_config) = crate::persistent::PersistentConfig::parse(&config_value) else {
-        return std::ptr::null_mut();
+    let persistent_config = match crate::persistent::PersistentConfig::parse(&config_value) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fr-tools-builtin: setup refused: {error}");
+            return std::ptr::null_mut();
+        }
     };
     let link = if host.is_null() {
         None

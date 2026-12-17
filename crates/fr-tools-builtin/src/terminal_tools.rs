@@ -33,6 +33,9 @@ pub(crate) const MIN_MAX_RESULT_BYTES: usize = 64;
 /// Largest exactly representable integer accepted from a config number.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
+/// The same safe-integer bound in integer form (the dsh `Number.isSafeInteger`).
+const MAX_SAFE_INTEGER_U64: u64 = 9_007_199_254_740_991;
+
 /// The `tool-terminal` row configuration (the merged `fr-tools-builtin`
 /// row carries its two keys at the top level, kebab-case).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +91,9 @@ impl TerminalConfig {
                         .to_owned()
                 };
                 let integer = if let Some(value) = number.as_u64() {
+                    if value > MAX_SAFE_INTEGER_U64 {
+                        return Err(invalid());
+                    }
                     value
                 } else {
                     let float = number.as_f64().ok_or_else(invalid)?;
@@ -861,6 +867,7 @@ mod tests {
         assert_eq!(configured.max_result_bytes, 4096);
         for bad in [
             serde_json::json!({ "max-result-bytes": 63 }),
+            serde_json::json!({ "max-result-bytes": 9_007_199_254_740_992_u64 }),
             serde_json::json!({ "max-result-bytes": "large" }),
             serde_json::json!({ "enable-run-in-background": "yes" }),
         ] {

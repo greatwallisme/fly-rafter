@@ -1588,9 +1588,7 @@ impl BuiltinTools {
                 && !description.is_empty()
             {
                 registration["description"] = json!(description);
-            } else if name == "bash"
-                && let Some(description) = row_description
-            {
+            } else if let Some(description) = row_description {
                 registration["description"] = json!(description);
             }
             registration["agent"] = json!(agent);
@@ -2395,6 +2393,24 @@ mod tests {
                 .is_some_and(|text| text.starts_with("Run commands in a persistent bash shell")),
             "an absent override keeps the baked description"
         );
+        let row_overridden = super::BuiltinTools::serve_persistent_shell_registrations(
+            &serde_json::json!({
+                "agent": "a1",
+                "tools": ["bash", "pwsh"],
+            }),
+            Some("Run commands in the deployed shell"),
+        )
+        .expect("row-description registrations");
+        for registration in row_overridden["registrations"]
+            .as_array()
+            .expect("registrations array")
+        {
+            assert_eq!(
+                registration["description"],
+                serde_json::json!("Run commands in the deployed shell"),
+                "the row description override reaches both persistent twins"
+            );
+        }
     }
 
     /// The declared surface never names an excluded tool: `plugin_market`

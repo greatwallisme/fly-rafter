@@ -38,6 +38,9 @@ pub(crate) const BAKED_MAX_OUTPUT_CHARS: usize = 16_000;
 /// Largest exactly representable integer accepted from a config number.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
+/// The same safe-integer bound in integer form (the dsh `Number.isSafeInteger`).
+const MAX_SAFE_INTEGER_U64: u64 = 9_007_199_254_740_991;
+
 /// The merged persistent-shell row configuration (`tool-bash-persistent`
 /// / `tool-pwsh-persistent` keys at the top level of `fr-tools-builtin`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +51,7 @@ pub struct PersistentConfig {
     pub timeout_ms: u64,
     /// Maximum command-output characters before clipping.
     pub max_output_chars: usize,
-    /// Optional model-facing bash description override.
+    /// Optional model-facing persistent-shell description override.
     pub description: Option<String>,
 }
 
@@ -83,7 +86,7 @@ impl PersistentConfig {
         };
         let backend_type = match lookup("backend-type") {
             None => BAKED_BACKEND_TYPE.to_owned(),
-            Some(Value::String(value)) if !value.is_empty() => value.clone(),
+            Some(Value::String(value)) if !value.trim().is_empty() => value.clone(),
             Some(_) => {
                 return Err(
                     "fr-tools-builtin config: backend-type must be a non-empty string".to_owned(),
@@ -102,7 +105,7 @@ impl PersistentConfig {
         })?;
         let description = match lookup("description") {
             None => None,
-            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+            Some(Value::String(value)) if !value.trim().is_empty() => Some(value.clone()),
             Some(_) => {
                 return Err(
                     "fr-tools-builtin config: description must be a non-empty string".to_owned(),
@@ -128,7 +131,7 @@ fn parse_positive_integer(value: Option<&Value>, name: &str, default: u64) -> Re
         return Err(invalid());
     };
     if let Some(value) = number.as_u64() {
-        return if value >= 1 {
+        return if (1..=MAX_SAFE_INTEGER_U64).contains(&value) {
             Ok(value)
         } else {
             Err(invalid())
@@ -673,7 +676,7 @@ fn timeout_result(
         .map_err(BodyError::plain)?;
     let timeout_line = format!(
         "Your command timed out after {} seconds or experienced an OOM error. Below is partial output:",
-        config.timeout_ms.div_ceil(1000)
+        timeout_seconds(config.timeout_ms)
     );
     let body = if dialect.timeout_status_marker {
         append_status_marker(partial, Some(TIMEOUT_STATUS_MARKER.to_owned()))
@@ -894,6 +897,12 @@ fn wait_settled(
 /// timeout keeps polling until the loop's own deadline arm fires).
 fn elapsed_over(started: std::time::Instant, timeout_ms: u64) -> bool {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) >= timeout_ms
+}
+
+/// Rounds a millisecond timeout to whole seconds like dsh's
+/// `Math.round(timeoutMs / 1000)` (positive inputs round half up).
+const fn timeout_seconds(timeout_ms: u64) -> u64 {
+    timeout_ms.saturating_add(500) / 1000
 }
 
 /// Reads one owner session's status triple (exited?, exit code,
@@ -1331,13 +1340,29 @@ mod persistent_tests {
         );
         for bad in [
             serde_json::json!({ "backend-type": "" }),
+            serde_json::json!({ "backend-type": "   " }),
             serde_json::json!({ "timeout-ms": 0 }),
             serde_json::json!({ "max-output-chars": -1 }),
+            serde_json::json!({ "max-output-chars": 9_007_199_254_740_992_u64 }),
             serde_json::json!({ "description": "" }),
+            serde_json::json!({ "description": " \t " }),
+            serde_json::json!({ "timeout-ms": 9_007_199_254_740_992_u64 }),
             serde_json::json!({ "timeout-ms": "soon" }),
         ] {
             assert!(PersistentConfig::parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// The timeout line rounds milliseconds to seconds like dsh's
+    /// `Math.round(timeoutMs / 1000)` (not ceiling).
+    #[test]
+    fn timeout_seconds_rounds_like_dsh() {
+        assert_eq!(super::timeout_seconds(499), 0);
+        assert_eq!(super::timeout_seconds(500), 1);
+        assert_eq!(super::timeout_seconds(1_001), 1);
+        assert_eq!(super::timeout_seconds(1_500), 2);
+        assert_eq!(super::timeout_seconds(2_499), 2);
+        assert_eq!(super::timeout_seconds(300_000), 300);
     }
 
     /// The configured output cap reaches the captured render.

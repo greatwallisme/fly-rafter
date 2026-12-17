@@ -662,13 +662,15 @@ unsafe extern "C" fn call(
 }
 
 /// Extracts the session id from an `agent/pre-step` or `session/disposed`
-/// event payload.
-fn payload_session(payload: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(payload)
-        .ok()?
+/// event payload, preserving the decode/field reason for diagnostics.
+fn payload_session(payload: &[u8]) -> Result<String, String> {
+    let parsed: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("event payload is invalid: {error}"))?;
+    parsed
         .get("sessionId")
         .and_then(Value::as_str)
         .map(str::to_owned)
+        .ok_or_else(|| "event payload requires a string sessionId".to_owned())
 }
 
 unsafe extern "C" fn on_event(
@@ -696,8 +698,14 @@ unsafe extern "C" fn on_event(
     };
     match event {
         EV_PRE_STEP => {
-            let Some(session) = payload_session(payload) else {
-                return STATUS_FAILED;
+            let session = match payload_session(payload) {
+                Ok(session) => session,
+                Err(error) => {
+                    let body = json!({ "error": error }).to_string();
+                    // SAFETY: host buffer contract.
+                    let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+                    return STATUS_FAILED;
+                }
             };
             if let Ok(mut slot) = state.pre_step_session.lock() {
                 *slot = Some(session);
@@ -747,7 +755,7 @@ unsafe extern "C" fn on_event(
             }
         }
         EV_SESSION_DISPOSED => {
-            let Some(session) = payload_session(payload) else {
+            let Ok(session) = payload_session(payload) else {
                 return STATUS_FAILED;
             };
             if let Ok(mut slot) = state.pre_step_session.lock()
@@ -1284,6 +1292,38 @@ mod tests {
             host.plan_calls.lock().expect("plan calls").len(),
             1,
             "a reject leaves the plan-mode boundary untouched"
+        );
+    }
+
+    #[test]
+    fn malformed_pre_step_payload_keeps_its_error_detail() {
+        let _serial = take_serial();
+        let mut state = bare_state();
+        let malformed = br#"{"messages":[]}"#;
+        let mut out = vec![0_u8; 512];
+        let mut len = 0_usize;
+        // SAFETY: `out`/`len` follow the export-table buffer contract and
+        // the state pointer is live for the call.
+        let status = unsafe {
+            super::on_event(
+                std::ptr::from_mut(&mut state).cast::<std::ffi::c_void>(),
+                super::EV_PRE_STEP,
+                0,
+                malformed.as_ptr(),
+                malformed.len(),
+                1,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut len,
+            )
+        };
+        assert_eq!(status, super::STATUS_FAILED);
+        let parsed: Value = serde_json::from_slice(&out[..len]).expect("error body is JSON");
+        assert!(
+            parsed["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("sessionId")),
+            "{parsed}"
         );
     }
 
