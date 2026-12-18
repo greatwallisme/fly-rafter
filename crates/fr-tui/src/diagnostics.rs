@@ -2,19 +2,71 @@
 //!
 //! The alternate screen owns the terminal while the TUI runs; foreign
 //! stderr writers (plugin warn sinks such as the spill sweep) must never
-//! interleave with the render loop. At takeover the shell captures the
-//! render handle (a dup of the original stderr) and redirects the process
-//! stderr descriptor onto a per-boot log file under `$FR_HOME/logs/` —
-//! the startup-diagnostics face conventions (dir `0o700`, file `0o600`,
-//! `tui-<iso-with-dashes>-<uuid>.log`). Diagnostics warnsites across the
-//! plugins keep their verbatim texts; only the destination moves. A
-//! non-empty log is surfaced on exit.
+//! interleave with the render loop. The host captures the render handle (a
+//! dup of the original stderr) and redirects the process stderr descriptor
+//! onto a per-boot log file under `$FR_HOME/logs/` before any plugin or
+//! child process exists, then passes the descriptor and log path through
+//! the environment; a direct plugin invocation falls back to capturing at
+//! takeover. The startup-diagnostics face conventions apply (dir `0o700`,
+//! file `0o600`, `tui-<iso-with-dashes>-<uuid>.log`). Diagnostics warnsites
+//! across the plugins keep their verbatim texts; only the destination
+//! moves. A non-empty log is surfaced on exit.
 
 #[cfg(unix)]
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
+
+/// The environment variable carrying the host-captured render descriptor.
+pub const HOST_RENDER_FD_ENV: &str = "FR_TUI_RENDER_FD";
+/// The environment variable carrying the host-created diagnostics log path.
+pub const HOST_DIAGNOSTICS_LOG_ENV: &str = "FR_TUI_DIAGNOSTICS_LOG";
+
+/// The terminal ownership captured by the host before plugin activation.
+#[derive(Debug)]
+pub struct HostCapture {
+    /// A dup of the original stderr (the render surface).
+    pub handle: std::fs::File,
+    /// The host-created diagnostics log path, when supplied.
+    pub diagnostics: Option<PathBuf>,
+}
+
+/// Adopts the host-captured render descriptor, if the host provided one.
+///
+/// The returned handle is a fresh dup; the host keeps its own copy alive
+/// until the entry returns. A missing or malformed variable returns `None`
+/// so the shell falls back to the late capture path.
+#[must_use]
+pub fn adopt_host_capture() -> Option<HostCapture> {
+    let raw = std::env::var(HOST_RENDER_FD_ENV).ok()?;
+    let fd = raw.trim().parse::<i32>().ok()?;
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: the host sets the variable to a live dup of its original
+        // stderr before the entry starts; `dup` clones that descriptor into
+        // one fresh descriptor owned by the returned File.
+        let cloned = unsafe { libc::dup(fd) };
+        if cloned < 0 {
+            return None;
+        }
+        // SAFETY: `dup` returned a fresh owned descriptor.
+        let handle = unsafe { std::fs::File::from_raw_fd(cloned) };
+        let diagnostics = std::env::var(HOST_DIAGNOSTICS_LOG_ENV)
+            .ok()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from);
+        Some(HostCapture {
+            handle,
+            diagnostics,
+        })
+    }
+}
 
 /// Dups the process stderr into one owned render handle. The call must
 /// happen before [`redirect_diagnostics_to_log`] so the dup still

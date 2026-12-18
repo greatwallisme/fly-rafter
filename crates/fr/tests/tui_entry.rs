@@ -68,6 +68,7 @@ fn require_artifacts() {
     let dirs = artifact_dirs();
     for name in [
         "fr_tui",
+        "fr_mcp",
         "fr_commands",
         "fr_settings",
         "fr_plugin_inventory",
@@ -125,6 +126,79 @@ fn tui_without_a_tty_fails_closed() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.is_empty(), "stdout stays data-only: {stdout}");
+}
+
+#[test]
+fn tui_boot_redirects_child_stderr_into_the_diagnostics_log() {
+    require_artifacts();
+    let home = TempHome::new("child-stderr");
+    let marker = "NOISY_CHILD_STDERR_MARKER";
+    let script = home.path().join("noisy_mcp.sh");
+    std::fs::write(
+        &script,
+        r#"printf 'NOISY_CHILD_STDERR_MARKER\n' >&2
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"noisy","version":"1"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+    *'"id":'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#,
+    )
+    .expect("the noisy MCP script writes");
+    let patch = format!(
+        "- insert:\n    - id: mcp-noisy\n      name: fr-mcp\n      config:\n        transport: stdio\n        server-name: noisy\n        command: sh\n        args: [\"{}\"]\n        fail-on-startup-error: false\n",
+        script.display()
+    );
+    std::fs::write(home.path().join("fr.patch.yml"), patch).expect("the patch writes");
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .arg("tui")
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the non-TTY run still refuses the TUI"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("fr: tui requires an interactive terminal"),
+        "the visibility error still reaches the original stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains(marker),
+        "the boot-time child stderr must not reach the shell: {stderr}"
+    );
+    let log_dir = home.path().join("logs");
+    let mut found = String::new();
+    for entry in std::fs::read_dir(&log_dir)
+        .expect("the diagnostics log directory exists")
+        .flatten()
+    {
+        let log_path = entry.path();
+        if log_path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| {
+                name.starts_with("tui-")
+                    && std::path::Path::new(name)
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("log"))
+            })
+        {
+            found.push_str(&std::fs::read_to_string(&log_path).unwrap_or_default());
+        }
+    }
+    assert!(
+        found.contains(marker),
+        "the child stderr lands in the per-boot diagnostics log: {found:?}"
+    );
 }
 
 #[test]

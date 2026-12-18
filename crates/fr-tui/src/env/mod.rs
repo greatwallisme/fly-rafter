@@ -101,9 +101,19 @@ impl TermContext {
     /// Detects the environment from the live process.
     #[must_use]
     pub fn detect() -> Self {
+        Self::detect_with_target_tty(io::stderr().is_terminal())
+    }
+
+    /// Detects the environment using an explicit interactive-target TTY probe.
+    ///
+    /// The TUI redirects process stderr onto its diagnostics log; callers
+    /// that preserved the original terminal handle pass that handle's
+    /// `IsTerminal` result here instead of probing the redirected fd 2.
+    #[must_use]
+    pub fn detect_with_target_tty(stdout_tty: bool) -> Self {
         Self {
             stdin_tty: io::stdin().is_terminal(),
-            stdout_tty: io::stderr().is_terminal(),
+            stdout_tty,
             term: std::env::var("TERM").ok(),
             colorterm: std::env::var("COLORTERM").ok(),
             no_color: std::env::var_os("NO_COLOR").is_some(),

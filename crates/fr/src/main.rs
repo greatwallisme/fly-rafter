@@ -12,6 +12,8 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod tui_redirect;
+
 use fr_config::dump::collect_config_schema;
 use fr_config::{
     DumpLayer, EntryKind, EvalContext, LoadedProfile, ROOT_FILENAME, collect_dump_layers,
@@ -281,6 +283,29 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
     for (name, value) in fr::assembly::profile_environment(invocation.profile(), &home) {
         fr_config::EnvSink::set(&mut profile_sink, name, &value);
     }
+    // Early terminal ownership for the TUI entry: plugin activation runs
+    // before the entry shell takes over, and it starts the spill sweep
+    // thread and MCP stdio children whose stderr would otherwise keep the
+    // original terminal descriptor. Capture the render descriptor and
+    // redirect fd 2 before the runtime or any plugin exists; the entry
+    // plugin adopts the captured descriptor through the environment.
+    let mut tui_capture = if EntryKind::for_profile(invocation.profile()) == EntryKind::Tui {
+        let capture = tui_redirect::capture(&home).ok();
+        if let Some(capture) = capture.as_ref()
+            && let Some(fd) = capture.render_fd()
+        {
+            let path = capture.path().display().to_string();
+            fr_config::EnvSink::set(
+                &mut profile_sink,
+                tui_redirect::RENDER_FD_ENV,
+                &fd.to_string(),
+            );
+            fr_config::EnvSink::set(&mut profile_sink, tui_redirect::DIAGNOSTICS_LOG_ENV, &path);
+        }
+        capture
+    } else {
+        None
+    };
     // The multi-thread runtime is the dougong fail-closed contract's
     // sanctioned host shape: kernel fibers run as runtime tasks, and a
     // blocking drive on one worker is serviced by the others (a
@@ -290,22 +315,30 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
         .enable_all()
         .build();
     let Ok(runtime) = runtime else {
+        if let Some(capture) = tui_capture.as_mut() {
+            capture.restore();
+        }
         eprintln!("fr: cannot build the boot runtime");
         return ExitCode::from(1);
     };
-    runtime.block_on(async {
-        match fr::assembly::boot_and_serve(invocation, &home, &environment).await {
-            Ok(running) => ExitCode::from(u8::try_from(running.exit_code()).unwrap_or(1)),
-            Err(fatal) => {
-                if let Ok(home) = fr_config::resolve_home(None) {
-                    fr::diagnostics::report(&fatal, &home, invocation.profile());
-                } else {
-                    eprintln!("{}", fatal.summary);
-                }
-                ExitCode::from(1)
+    let outcome = runtime
+        .block_on(async { fr::assembly::boot_and_serve(invocation, &home, &environment).await });
+    // Restore the invoking shell's stderr before any fatal report so boot
+    // errors remain visible outside the diagnostics log.
+    if let Some(capture) = tui_capture.as_mut() {
+        capture.restore();
+    }
+    match outcome {
+        Ok(running) => ExitCode::from(u8::try_from(running.exit_code()).unwrap_or(1)),
+        Err(fatal) => {
+            if let Ok(home) = fr_config::resolve_home(None) {
+                fr::diagnostics::report(&fatal, &home, invocation.profile());
+            } else {
+                eprintln!("{}", fatal.summary);
             }
+            ExitCode::from(1)
         }
-    })
+    }
 }
 
 /// The production environment sink: materializes accepted `.env` values

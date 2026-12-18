@@ -12,7 +12,7 @@
 //! reply with the user's decision.
 
 use std::collections::VecDeque;
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -479,6 +479,12 @@ impl ShellState {
 fn writeln_stderr(message: &str) -> std::io::Result<()> {
     let mut stderr = std::io::stderr().lock();
     writeln!(stderr, "{message}")
+}
+
+/// Writes one line to the preserved terminal console handle.
+fn writeln_console(console: &mut std::fs::File, message: &str) {
+    let _ = writeln!(console, "{message}");
+    let _ = console.flush();
 }
 
 // Host response from a `std::io::Write`-based log line; the code-quality hook
@@ -1286,11 +1292,36 @@ fn run_ui(
                 .collect()
         })
         .unwrap_or_default();
+    // Terminal ownership: the host captures the original stderr before
+    // plugin activation and redirects fd 2 onto the diagnostics log, so
+    // boot-time writers and inherited child stderr already land there. A
+    // direct plugin run (no host capture) falls back to capturing here and
+    // redirecting at takeover.
+    let (mut notice, host_owned, host_log) = match crate::diagnostics::adopt_host_capture() {
+        Some(capture) => (capture.handle, true, capture.diagnostics),
+        None => match crate::diagnostics::dup_stderr_handle() {
+            Ok(handle) => (handle, false, None),
+            Err(error) => {
+                let _ = writeln_stderr(&format!("fr: cannot capture the tty: {error}"));
+                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                return;
+            }
+        },
+    };
+    let (control_render, mut probe_render, render) =
+        match (notice.try_clone(), notice.try_clone(), notice.try_clone()) {
+            (Ok(control), Ok(probe), Ok(render)) => (control, probe, render),
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                writeln_console(&mut notice, &format!("fr: cannot capture the tty: {error}"));
+                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                return;
+            }
+        };
     let args = match parse_args(&argv) {
         Ok(args) => args,
         Err(message) => {
-            let _ = writeln_stderr(&format!("fr: {message}"));
-            let _ = writeln_stderr(USAGE);
+            writeln_console(&mut notice, &format!("fr: {message}"));
+            writeln_console(&mut notice, USAGE);
             link.emit("tui/exit", &json!({ "code": 1 }).to_string());
             return;
         }
@@ -1301,40 +1332,17 @@ fn run_ui(
         link.emit("tui/exit", &json!({ "code": 0 }).to_string());
         return;
     }
-    let context = TermContext::detect();
+    let context = TermContext::detect_with_target_tty(notice.is_terminal());
     if context.mode() != Mode::Tui {
-        let _ = writeln_stderr("fr: tui requires an interactive terminal");
+        writeln_console(&mut notice, "fr: tui requires an interactive terminal");
         link.emit("tui/exit", &json!({ "code": 1 }).to_string());
         return;
     }
-    // Terminal ownership: the render handles are dups of the original
-    // stderr captured before the diagnostics redirect. From the redirect
-    // on, every process stderr writer — every plugin warn sink included —
-    // lands in the per-boot diagnostics log and the alternate screen never
-    // sees a foreign byte.
-    let dup = |link: &HostLink| -> Option<std::fs::File> {
-        match crate::diagnostics::dup_stderr_handle() {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                let _ = writeln_stderr(&format!("fr: cannot capture the tty: {error}"));
-                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
-                None
-            }
-        }
+    let diagnostics = if host_owned {
+        host_log
+    } else {
+        crate::diagnostics::redirect_diagnostics_to_log()
     };
-    let Some(control_render) = dup(&link) else {
-        return;
-    };
-    let Some(mut probe_render) = dup(&link) else {
-        return;
-    };
-    let Some(notice) = dup(&link) else {
-        return;
-    };
-    let Some(render) = dup(&link) else {
-        return;
-    };
-    let diagnostics = crate::diagnostics::redirect_diagnostics_to_log();
     // The default model selection (the dsh `agentDefaultModel.currentSelection`
     // read): the TUI injects the face, so the create/resume arms carry the
     // route the composition pinned. A refused read leaves the route absent and
@@ -1354,7 +1362,7 @@ fn run_ui(
             match adopt_session(&link, id, &cwd, provider, model_name, effort.as_deref()) {
                 Ok(preset) => (id.clone(), preset),
                 Err(message) => {
-                    let _ = writeln_stderr(&format!("fr: {message}"));
+                    writeln_console(&mut notice, &format!("fr: {message}"));
                     link.emit("tui/exit", &json!({ "code": 1 }).to_string());
                     return;
                 }
@@ -1380,7 +1388,7 @@ fn run_ui(
                 effort.as_deref(),
                 agent_preset.as_deref(),
             ) {
-                let _ = writeln_stderr(&format!("fr: {message}"));
+                writeln_console(&mut notice, &format!("fr: {message}"));
                 link.emit("tui/exit", &json!({ "code": 1 }).to_string());
                 return;
             }
@@ -1398,7 +1406,10 @@ fn run_ui(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let _ = writeln_stderr(&format!("fr: cannot build the tui runtime: {error}"));
+            writeln_console(
+                &mut notice,
+                &format!("fr: cannot build the tui runtime: {error}"),
+            );
             link.emit("tui/exit", &json!({ "code": 1 }).to_string());
             return;
         }
@@ -1413,7 +1424,10 @@ fn run_ui(
     ) {
         Ok(guard) => guard,
         Err(error) => {
-            let _ = writeln_stderr(&format!("fr: cannot enter the terminal modes: {error}"));
+            writeln_console(
+                &mut notice,
+                &format!("fr: cannot enter the terminal modes: {error}"),
+            );
             link.emit("tui/exit", &json!({ "code": 1 }).to_string());
             return;
         }
@@ -1441,7 +1455,10 @@ fn run_ui(
     let mut terminal = match open_terminal(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
-            let _ = writeln_stderr(&format!("fr: cannot create the terminal: {error}"));
+            writeln_console(
+                &mut notice,
+                &format!("fr: cannot create the terminal: {error}"),
+            );
             link.emit("tui/exit", &json!({ "code": 1 }).to_string());
             return;
         }
@@ -1454,7 +1471,10 @@ fn run_ui(
     {
         Ok(poller) => poller,
         Err(error) => {
-            let _ = writeln_stderr(&format!("fr: cannot spawn the key reader: {error}"));
+            writeln_console(
+                &mut notice,
+                &format!("fr: cannot spawn the key reader: {error}"),
+            );
             link.emit("tui/exit", &json!({ "code": 1 }).to_string());
             return;
         }
@@ -1513,8 +1533,10 @@ fn run_ui(
     if let Some(path) = &diagnostics {
         let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
         if size > 0 {
-            let mut notice = notice;
-            let _ = writeln!(notice, "fr: tui diagnostics: {}", path.display());
+            writeln_console(
+                &mut notice,
+                &format!("fr: tui diagnostics: {}", path.display()),
+            );
         }
     }
     let code = match result_code {

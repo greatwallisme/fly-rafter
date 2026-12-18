@@ -17,6 +17,7 @@ Fly Rafter 宿主二进制：装配器 + 事件泵 + 入口分发；宿主对 ag
 - `src/lane.rs` — current-thread runtime 上的阻塞内核交互必须走该 lane（禁止占住 runtime driver 线程）。
 - `src/signals.rs` — 信号面：SIGINT→130、SIGTERM→0；handler 在 serve 首 poll 注册，boot 窗口走进程默认处置。
 - `src/diagnostics.rs` — 启动诊断（PRD 18.1）：致命 boot 错误 stderr 单行摘要 + 完整报告落 `$FR_HOME/logs/`。
+- `src/tui_redirect.rs` — TUI 早接管：插件激活前捕获原 stderr 渲染描述符并把 fd 2 重定向到 `$FR_HOME/logs/tui-*.log`（经 `FR_TUI_RENDER_FD` / `FR_TUI_DIAGNOSTICS_LOG` 交给入口插件），boot 返回时恢复 fd 2。
 - `src/exit_watcher.rs` — in-process 监听插件：听 `headless/exit`、`tui/exit`、`acp/exit`、`sdk/exit`（均为 `{code}`）并触发有界关停。
 - `src/logging.rs` — 内核日志级别过滤（headless 默认只出 warning/error）。
 
