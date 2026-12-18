@@ -1,0 +1,38 @@
+# fr-commands（crates/fr-commands/）
+
+斜杠命令框架与内置命令：解析、注册、执行、`commands` 服务面（dsh commands 家族 1:1）。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v10）。
+- provide：`commands`。
+- inject：`agent`, `session-persistence`, `attachments`, `permission-presets`, `compaction`, `plan-mode`, `goals`。
+- listen：无。
+- 命令永不进入模型；生命周期只落 `command/run` / `command/done` 日志对。
+
+## 关键文件
+
+- `src/parse.rs` — 解析：斜杠必须在 byte 0；名字 `[a-z][a-z0-9_-]*`；后接 EOI 或 tab/newline/CR/space（lookahead 不消费）。
+- `src/registry.rs` — 全局层 + 每 agent 作用域层；同作用域遮蔽同名全局命令。
+- `src/execute.rs` — 执行生命周期：parse → resolve → append `command/run` → 附件准入 → handler → append `command/done` → 确认提交者。
+- `src/service.rs` — `commands` 服务面：describe/list/execute（TUI 的发现与提交面）。
+- `src/types.rs` — 命令词汇与 handler 调用服务的 host seam。
+- `src/builtins/` — 五个内置命令（`/goal`, `/compact`, `/feedback`, `/permission`, `/plan`）。
+- `src/plugin_shell.rs` — dylib 壳：服务面、激活期事件声明、注册变更通知。
+
+## 数据流与状态机
+
+- 输入文本 → parse → registry 解析（作用域优先）→ execute → 服务调用产生领域效果 → 落 `command/done` → 回执。
+- 注册变更：registry 更新 → 通知 `commands/change`，TUI 据此刷新补全与菜单。
+
+## 失败路径与不变量
+
+- 解析失败 = 本地回执，不落 `command/run`；执行失败先落 `command/done(error)`，该结算 append 失败被包含（handler 错误优先）。
+- 作用域命令不得泄漏到其它 agent；名称/描述/帮助非空校验在注册期完成。
+- 处理器只经服务面改领域状态；`/feedback` 例外：直接 append log-only `feedback/record`。
+
+## 测试与合约
+
+- `cargo test -p fr-commands`（parse/registry/execute/builtins）。
+- e2e：`cargo test -p fr --test tui_entry` 仅覆盖 fr-commands 行装配与工件（无 slash 执行）。
+- 主合约：`task-req-fr-commands-requirement.spec.md`（REQ-FR-COMMANDS）。

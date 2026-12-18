@@ -1,0 +1,46 @@
+# fr-llm-deepseek（crates/fr-llm-deepseek/）
+
+DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻译、replay、凭证与 Files）。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v10）+ rlib 行为库。
+- provide：`llm-deepseek`（自有 generation 面）。
+- inject：`llm`, `attachments`, `fs`。
+- listen：无。
+- `setup` 把 `deepseek-official` 路由注册进 `llm` 运行时。激活行 `base-url`/`api-key-env` 优先于 `$DEEPSEEK_BASE_URL`/`DEEPSEEK_API_KEY`；键缺席即沿用环境链。
+
+## 关键文件
+
+- `src/adapter.rs` — `DeepSeekAdapter`：协议执行壳 + host 首次出现告警协调。
+- `src/serialize.rs` — system 快照/工具变更/对话轮次 → Messages。
+- `src/sse.rs` — WHATWG SSE 帧解析；心跳注释作为活动脉冲。
+- `src/translate.rs` — Messages 事件 → harness 流（保持块序与累计 usage）。
+- `src/transport.rs` — HTTP/带内错误 → provider 中立失败。
+- `src/replay.rs` — 原生 thinking 元数据的 replay 信封。
+- `src/auth.rs` / `src/messages_api.rs` — 每请求 key 解析与 header 策略（不发 dsh 品牌头）。
+- `src/files_api.rs` / `src/file_store.rs` / `src/request_files.rs` — Files API、上传索引、失效恢复（最多一次 stale-id 重试）。
+- `src/images.rs` / `src/image_tokens.rs` / `src/request_pricing.rs` — 图片准备、vision token 计费、请求图片定价。
+- `src/models.rs` / `src/defaults.rs` / `src/model_info.rs` — 模型目录与共享限制（逐字）。
+- `src/plugin_shell.rs` — dylib 壳（唯一 dougong-abi 消费者）。
+
+## 数据流与状态机
+
+- 请求：route profile 解析 → 内容投影 → Messages 序列化（含 Files 引用/内联图片）→ HTTP → SSE 解码 → 翻译为流 → 结算。
+- Files：上传/复用 → 用户级 durable file-id 索引 → 过期失效恢复（至多一次重试）。
+- replay：durable stream 内存放 envelope，重建 thinking 元数据。
+
+## 失败路径与不变量
+
+- Files 请求拒绝重定向，凭证不得离开配置 origin。
+- 每个保留图片出现位置按路由定价；缺少恢复地址时退化为 no-path 文本，不抛错。
+- `production_dependencies` 必须同时安装 `image_access`、`file_read_path` 与 `attachments` 三个 seam；`attachments` 为 `WireAttachmentRead`（dsh `ctx.get('attachments')`）。缺它时，即使 route 声明 `[text,image]`，`prepareImages` 仍以 `UNSUPPORTED_CONTENT`（`requires a vision model and attachment service`）拒绝图片（2026-12-11 TUI read_image 缺陷根因）。
+- SSE 解析必须保留块顺序与累计 usage；心跳不得被当作内容。
+- dsh 品牌 harness 头一律不发（fr provider 规则）。
+- 错误分类为 dsh `transport.ts` 链（status + 共享 dsh-llm pattern 族），诊断逐字；无 pi-ai 层。
+
+## 测试与合约
+
+- `cargo test -p fr-llm-deepseek`。
+- e2e：`cargo test -p fr --test headless_run`（本地 SSE mock 驱动真实 provider 链）。
+- 主合约：`task-req-fr-llm-provider.spec.md`（REQ-FR-LLM）。

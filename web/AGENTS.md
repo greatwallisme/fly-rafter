@@ -32,10 +32,10 @@ cd web && npm run test         # 只 vitest run（不产 dist）
 
 ## 分层（依赖方向）
 
-- `src/api/`（28 文件）——RPC 面（`callApi`/session/jobs/goals/schedule…），一对一映射附录 §11 端点
-- `src/state/` —— `app-store.ts`（232 行应用状态）+ projections/settings-mirror/config-form
-- `src/components/`（52 项）——按域分目录（dockkit/documentpreview/composer-base/firstrun…）；App.tsx 1526 行是装配点
-- `src/transport/`（2127 行）——mux 协议 + 恢复梯（500ms→10s 封顶，50–100% jitter）+ `$events` 唯一 generation 源；wire 层字段逐字对齐 dsh（命名约束豁免区）
+- `src/api/` —— RPC 面（`callApi`/session/jobs/goals/schedule…），一对一映射附录 §11 端点
+- `src/state/` —— `app-store.ts`（应用状态）+ projections/settings-mirror/config-form
+- `src/components/` —— 按域分目录（dockkit/documentpreview/composer-base/firstrun…）；App.tsx 是装配点
+- `src/transport/` —— mux 协议 + 恢复梯（500ms→10s 封顶，50–100% jitter）+ `$events` 唯一 generation 源；wire 层字段逐字对齐 dsh（命名约束豁免区）
 - `tests/`：`transport|api|components` 走 vitest（`include: tests/**/*.test.ts`）；`e2e/` 走 Playwright（`workers:1` 单 worker，`trace: retain-on-failure`，每用例独立宿主；fixtures：host.ts 真 `fr --profile web` 启停 + shell.ts 首跑门 seed + observers.ts 失败地板 + api.ts 页内 `/api` 直呼）
 
 ## 已知坑（血债条款）
