@@ -700,6 +700,10 @@ impl Manager {
     ///
     /// Panics when the per-child operation lock or the resident map's
     /// lock is poisoned; a prior holder panicked mid-operation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the dsh startLocal admission/acceptance/rollback sequence reads as one flow"
+    )]
     pub fn start_local(&self, request: &StartRequest) -> Result<StartReceipt, SubagentError> {
         let provider = self.provider(&request.provider)?;
         let ProviderKind::Local { seed } = &provider.kind else {
@@ -779,23 +783,32 @@ impl Manager {
         self.resident
             .lock()
             .expect("resident lock")
-            .insert(child_id.clone(), activation);
+            .insert(child_id.clone(), activation.clone());
         if request.delivery == DeliveryMode::Caller {
             self.caller_results
                 .lock()
                 .expect("caller results lock")
                 .insert(child_id.clone(), Arc::new(Mutex::new(None)));
         }
-        let message_id = self.submit_initial(
+        let message_id = match self.submit_initial(
             &child_id,
             &request.parent_id,
             &request.prompt,
             provider.inherits_parent_context,
             request.delivery == DeliveryMode::Caller,
-        )?;
+        ) {
+            Ok(message_id) => message_id,
+            Err(error) => {
+                self.rollback_unpublished(&activation);
+                return Err(error);
+            }
+        };
         // The catalog row commits after the initial acceptance (dsh
         // `establishCatalogChild` inside the materialized commit).
-        self.establish_catalog(&request.parent_id, &child_id, &request.label)?;
+        if let Err(error) = self.establish_catalog(&request.parent_id, &child_id, &request.label) {
+            self.rollback_unpublished(&activation);
+            return Err(error);
+        }
         Ok(StartReceipt {
             child_id,
             message_id: Some(message_id),
@@ -1318,6 +1331,38 @@ impl Manager {
         } else {
             Err(SubagentError::new("DRAIN_FAILED", failures.join("; ")))
         }
+    }
+
+    /// Rolls back one activation whose start failed after materialization
+    /// (dsh `rollbackUnpublished`): stops and disposes its handle, drops the
+    /// residency and caller-result cell, and returns the pool slot. The
+    /// caller already holds the per-child lock.
+    fn rollback_unpublished(&self, activation: &Activation) {
+        match &activation.resource {
+            Resource::Local { .. } => {
+                let cause = serde_json::json!({ "kind": "parent" });
+                let _ = self.seams.agent_cancel(&activation.child_id, &cause, true);
+                if let Err(error) = self.seams.agent_dispose(&activation.child_id) {
+                    eprintln!(
+                        "fr: subagent: rollback dispose for {} failed: {error}",
+                        activation.child_id
+                    );
+                }
+            }
+            Resource::External { run, .. } => {
+                (run.stop)(&serde_json::json!({ "kind": "parent" }));
+            }
+        }
+        self.resident
+            .lock()
+            .expect("resident lock")
+            .remove(&activation.child_id);
+        activation.pool.release();
+        self.release_unused_root_pools();
+        self.caller_results
+            .lock()
+            .expect("caller results lock")
+            .remove(&activation.child_id);
     }
 
     /// The natural-settlement entry the status listener calls (dsh

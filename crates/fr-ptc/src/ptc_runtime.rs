@@ -12,11 +12,12 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fr_wire::services::ptc_runtime as wire;
 use serde_json::{Value, json};
@@ -270,8 +271,11 @@ impl PtcRuntimeService {
         cancel: &Cancellation,
     ) -> Result<Vec<BindingNamespace>, String> {
         let mut namespaces = Vec::new();
-        let Some(entries) = request.get("bindings").and_then(Value::as_array) else {
+        let Some(raw_bindings) = request.get("bindings") else {
             return Ok(Vec::new());
+        };
+        let Some(entries) = raw_bindings.as_array() else {
+            return Err("ptcRuntime bindings must be an array".to_owned());
         };
         for entry in entries {
             let global = entry
@@ -381,6 +385,10 @@ impl PtcRuntimeService {
     /// `new vm.Script` check). The embedded launch carrier has no Node
     /// executable to run the parse helper, so it accepts here and lets
     /// the guest parse report the failure during execution.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the parse child write/read/wait/timeout/kill lifecycle reads as one bounded flow"
+    )]
     fn parse(&self, request: &Value) -> Result<Value, String> {
         let body = request
             .get("body")
@@ -418,25 +426,76 @@ impl PtcRuntimeService {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| format!("ptcRuntime parse spawn failed: {error}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
+        let input = body.as_bytes().to_vec();
+        let stdin = child.stdin.take();
+        let writer = std::thread::spawn(move || -> std::io::Result<()> {
             use std::io::Write as _;
-            if let Err(error) = stdin.write_all(body.as_bytes()) {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(mut stdin) = stdin {
+                stdin.write_all(&input)?;
+            }
+            Ok(())
+        });
+        let stdout = read_stream(child.stdout.take());
+        let stderr = read_stream(child.stderr.take());
+        // A hung or misconfigured executable must not block the caller's
+        // service call forever: bound the parse child by the configured
+        // run deadline (the out-of-range fallbacks are defensive).
+        let max_ms = if self.config.max_timeout_ms.is_finite() {
+            self.config.max_timeout_ms.clamp(1.0, 600_000.0)
+        } else {
+            600_000.0
+        };
+        let budget_ms = if self.config.timeout_ms.is_finite() {
+            self.config.timeout_ms.clamp(1.0, max_ms)
+        } else {
+            30_000.0
+        };
+        let deadline = Instant::now() + Duration::from_secs_f64(budget_ms / 1000.0);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(WAIT_POLL_INTERVAL);
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = writer.join();
+                    let _ = stdout.join();
+                    let _ = stderr.join();
+                    return Err(format!("ptcRuntime parse wait failed: {error}"));
+                }
+            }
+        };
+        let written = writer.join().unwrap_or(Ok(()));
+        let stdout = stdout.join().unwrap_or_default();
+        let stderr = stderr.join().unwrap_or_default();
+        let Some(status) = status else {
+            return Err("ptcRuntime parse timed out".to_owned());
+        };
+        if status.success() {
+            if let Err(error) = written {
                 return Err(format!("ptcRuntime parse stdin write failed: {error}"));
             }
+            return Ok(json!({}));
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|error| format!("ptcRuntime parse wait failed: {error}"))?;
-        if output.status.success() {
-            Ok(json!({}))
+        let detail = if stdout.trim().is_empty() {
+            stderr.trim().to_owned()
         } else {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            let detail = if stdout.is_empty() { stderr } else { stdout };
-            Err(detail)
+            stdout.trim().to_owned()
+        };
+        if !detail.is_empty() {
+            return Err(detail);
         }
+        if let Err(error) = written {
+            return Err(format!("ptcRuntime parse stdin write failed: {error}"));
+        }
+        Err(format!("ptcRuntime parse failed with status {status}"))
     }
 
     /// Cancels runs bound to one session whose sandbox mode changed (dsh
@@ -516,6 +575,19 @@ fn endpoint_binding(
     })
 }
 
+/// Reads one piped child stream to a lossy UTF-8 string on its own thread so
+/// the parse wait never blocks on a full pipe.
+fn read_stream<R: Read + Send + 'static>(stream: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let Some(mut stream) = stream else {
+            return String::new();
+        };
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 /// Parses the run's file-effect policy wire shape.
 fn parse_policy(value: &Value) -> Result<PolicyRequest, String> {
     let mode = value
@@ -585,6 +657,70 @@ fn outcome_json(outcome: &RunOutcome) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::ScriptedSeams;
+
+    fn test_service(config: PtcConfig, seams: Arc<ScriptedSeams>) -> PtcRuntimeService {
+        let seams: Arc<dyn ExecSeams> = seams;
+        let in_memory = Arc::new(InMemoryExecution::new(
+            config.clone(),
+            Arc::clone(&seams),
+            Arc::new(crate::kernels::PolicyWatch::new()),
+        ));
+        PtcRuntimeService::new(
+            config,
+            seams,
+            in_memory,
+            crate::outbound::Outbound::new(fr_wire::vtable::inert_host_exports()),
+        )
+    }
+
+    #[test]
+    fn start_rejects_non_array_bindings() {
+        let service = test_service(
+            PtcConfig::default(),
+            Arc::new(ScriptedSeams {
+                node: Some(Ok(PathBuf::from("/usr/bin/node"))),
+                ..ScriptedSeams::default()
+            }),
+        );
+        let error = service
+            .start(&json!({
+                "program": "return 1",
+                "bindings": "oops",
+                "policy": {"mode": "workspace-write", "workspace_root": "/ws"},
+            }))
+            .expect_err("non-array bindings must refuse start");
+        assert_eq!(error, "ptcRuntime bindings must be an array");
+    }
+
+    #[test]
+    fn parse_times_out_a_hung_executable() {
+        let dir = std::env::temp_dir().join(format!("fr-ptc-parse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let executable = dir.join("hang.sh");
+        std::fs::write(&executable, "#!/bin/sh\nexec sleep 30\n").expect("script write");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
+        let config = PtcConfig {
+            timeout_ms: 50.0,
+            ..PtcConfig::default()
+        };
+        let service = test_service(
+            config,
+            Arc::new(ScriptedSeams {
+                node: Some(Ok(executable)),
+                ..ScriptedSeams::default()
+            }),
+        );
+        let error = service
+            .parse(&json!({"body": "return 1", "name": "hang"}))
+            .expect_err("a hung parse child must be killed and refused");
+        assert_eq!(error, "ptcRuntime parse timed out");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn policy_requires_mode_and_root() {

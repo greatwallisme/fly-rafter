@@ -89,9 +89,12 @@ pub(crate) unsafe extern "C" fn setup(
         eprintln!("fr: {PLUGIN_NAME}: activation refused: config schema: {error}");
         return std::ptr::null_mut();
     }
-    let Ok(row) = RowConfig::parse(config_bytes) else {
-        eprintln!("fr: {PLUGIN_NAME}: activation refused: config values invalid");
-        return std::ptr::null_mut();
+    let row = match RowConfig::parse(config_bytes) {
+        Ok(row) => row,
+        Err(error) => {
+            eprintln!("fr: {PLUGIN_NAME}: activation refused: {error}");
+            return std::ptr::null_mut();
+        }
     };
     // SAFETY: the host exports pointer is valid for setup; the vtable is
     // copied by value.

@@ -360,16 +360,23 @@ fn optional_string(
     }
 }
 
+/// JavaScript `\s` (ECMAScript `WhiteSpace` + `LineTerminator`): Rust's
+/// `char::is_whitespace` differs at U+FEFF (JS whitespace, not Unicode
+/// `White_Space`) and U+0085 (Rust whitespace, not JS `\s`).
+const fn js_whitespace(ch: char) -> bool {
+    ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
+}
+
 /// Whether a script body still carries a Claude Code-style meta header
 /// (dsh `META_STATEMENT = /^\s*export\s+const\s+meta\b/`).
 #[must_use]
 pub fn has_meta_statement(body: &str) -> bool {
     fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
         let rest = text.strip_prefix(word)?;
-        let trimmed = rest.trim_start_matches(char::is_whitespace);
+        let trimmed = rest.trim_start_matches(js_whitespace);
         (trimmed.len() < rest.len()).then_some(trimmed)
     }
-    let rest = body.trim_start_matches(char::is_whitespace);
+    let rest = body.trim_start_matches(js_whitespace);
     let Some(rest) = keyword(rest, "export") else {
         return false;
     };
@@ -597,6 +604,11 @@ mod tests {
         assert!(!has_meta_statement("exportconst meta = {}"));
         assert!(!has_meta_statement("export constmeta = {}"));
         assert!(!has_meta_statement("return 1"));
+        // JavaScript `\s` includes U+FEFF (BOM) but not U+0085 (NEL).
+        assert!(has_meta_statement("\u{feff}export const meta = {}"));
+        assert!(has_meta_statement("export\u{feff}const\u{feff}meta = {}"));
+        assert!(!has_meta_statement("\u{85}export const meta = {}"));
+        assert!(!has_meta_statement("export\u{85}const meta = {}"));
     }
 
     #[test]

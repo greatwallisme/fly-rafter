@@ -41,6 +41,9 @@ struct FakeSeams {
     approval: Mutex<bool>,
     lifecycle: Mutex<Vec<(String, Value)>>,
     disposes: Mutex<Vec<String>>,
+    /// Scripted failure switches (rollback tests).
+    fail_followup: Mutex<bool>,
+    fail_catalog: Mutex<bool>,
     /// The cross-seam call timeline (the ordering pins read it).
     timeline: Mutex<Vec<String>>,
 }
@@ -116,6 +119,11 @@ impl Seams for FakeSeams {
     }
 
     fn session_append(&self, id: &str, event_type: &str, data: &Value) -> Result<(), String> {
+        if event_type == wire::CATALOG_EVENT
+            && *self.fail_catalog.lock().expect("fail catalog lock")
+        {
+            return Err("scripted catalog append failure".to_owned());
+        }
         self.appends
             .lock()
             .expect("appends lock")
@@ -199,6 +207,9 @@ impl Seams for FakeSeams {
             .lock()
             .expect("timeline lock")
             .push(format!("followup:{id}"));
+        if *self.fail_followup.lock().expect("fail followup lock") {
+            return Err("scripted followup failure".to_owned());
+        }
         self.followups
             .lock()
             .expect("followups lock")
@@ -1857,4 +1868,95 @@ fn forced_dispose_emits_the_terminal_edge() {
     assert_eq!(ends.len(), 1, "one terminal edge per activation");
     assert_eq!(ends[0]["id"], json!(receipt.child_id));
     assert_eq!(ends[0]["stopReason"], json!("aborted"));
+}
+
+/// A failed initial submission rolls the activation back: the pool slot,
+/// residency, and caller-result cell are released and the child disposed.
+#[test]
+fn failed_initial_submission_rolls_back_the_activation() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 1,
+    });
+    parent_fixture(&seams);
+    *seams.fail_followup.lock().expect("fail followup lock") = true;
+    let mut request = spawn_request("followup-failure");
+    request.child_id = Some("followup-failure".to_owned());
+    request.delivery = crate::manager::DeliveryMode::Caller;
+    let error = manager
+        .start_local(&request)
+        .expect_err("the followup failure refuses the start");
+    assert_eq!(error.code, "PARENT_UNAVAILABLE");
+    assert!(
+        seams
+            .disposes
+            .lock()
+            .expect("disposes lock")
+            .contains(&"followup-failure".to_owned()),
+        "the unpublished child handle is disposed"
+    );
+    assert_eq!(
+        manager
+            .activation_result("followup-failure")
+            .expect_err("the caller result cell is dropped")
+            .code,
+        "UNKNOWN_ACTIVATION"
+    );
+    *seams.fail_followup.lock().expect("fail followup lock") = false;
+    let mut next = spawn_request("after-followup-failure");
+    next.child_id = Some("after-followup-failure".to_owned());
+    assert!(
+        manager.start_local(&next).is_ok(),
+        "the failed start returns its max_active=1 pool slot"
+    );
+}
+
+/// A catalog-append failure after initial acceptance also rolls back the
+/// activation, cancelling and disposing the already-accepted child.
+#[test]
+fn failed_catalog_append_rolls_back_the_activation() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 1,
+    });
+    parent_fixture(&seams);
+    *seams.fail_catalog.lock().expect("fail catalog lock") = true;
+    let mut request = spawn_request("catalog-failure");
+    request.child_id = Some("catalog-failure".to_owned());
+    request.delivery = crate::manager::DeliveryMode::Caller;
+    let error = manager
+        .start_local(&request)
+        .expect_err("the catalog failure refuses the start");
+    assert_eq!(error.code, "CATALOG_UNAVAILABLE");
+    assert!(
+        seams
+            .cancels
+            .lock()
+            .expect("cancels lock")
+            .iter()
+            .any(|(id, _, _)| id == "catalog-failure"),
+        "the already-accepted child is cancelled"
+    );
+    assert!(
+        seams
+            .disposes
+            .lock()
+            .expect("disposes lock")
+            .contains(&"catalog-failure".to_owned()),
+        "the already-accepted child is disposed"
+    );
+    assert_eq!(
+        manager
+            .activation_result("catalog-failure")
+            .expect_err("the caller result cell is dropped")
+            .code,
+        "UNKNOWN_ACTIVATION"
+    );
+    *seams.fail_catalog.lock().expect("fail catalog lock") = false;
+    let mut next = spawn_request("after-catalog-failure");
+    next.child_id = Some("after-catalog-failure".to_owned());
+    assert!(
+        manager.start_local(&next).is_ok(),
+        "the failed start returns its max_active=1 pool slot"
+    );
 }

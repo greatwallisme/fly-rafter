@@ -352,12 +352,12 @@ impl Engine {
                 );
             }
         };
-        let provider = resolve_provider(
-            &self.config.provider,
-            override_provider,
-            self.provider_exists(override_provider.unwrap_or(&self.config.provider)),
-        )
-        .map_err(|error| error.message)?;
+        let candidate_provider = override_provider.unwrap_or(&self.config.provider);
+        let exists = self
+            .provider_exists(candidate_provider)
+            .map_err(|error| format!("workflow subagent provider probe failed: {error}"))?;
+        let provider = resolve_provider(&self.config.provider, override_provider, exists)
+            .map_err(|error| error.message)?;
         let max_total_agents =
             resolve_max_total_agents(request.get("maxTotalAgents"), self.config.max_total_agents)
                 .map_err(|error| error.message)?;
@@ -412,6 +412,24 @@ impl Engine {
                 enabled: AtomicBool::new(true),
             });
         let background_request = request.get("background").filter(|value| value.is_object());
+        // Spawn the run thread before publishing anything: a failed spawn
+        // returns before any event, durable record, or background job
+        // exists. The thread waits for the constructed run, so no guest
+        // callback can race the publication below.
+        let (run_tx, run_rx) = std::sync::mpsc::channel::<Arc<Run>>();
+        let engine = Arc::clone(self);
+        let handle = match std::thread::Builder::new()
+            .name("fr-workflow-run".to_owned())
+            .spawn(move || {
+                if let Ok(run) = run_rx.recv() {
+                    drive(&engine, &run);
+                }
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                return Err(format!("workflow run thread spawn failed: {error}"));
+            }
+        };
         let mut job_id = None;
         let background = if let Some(background) = background_request {
             let max_result_chars = background
@@ -420,7 +438,7 @@ impl Engine {
                 .unwrap_or(DEFAULT_MAX_RESULT_CHARS as u64);
             let max_result_chars =
                 usize::try_from(max_result_chars).unwrap_or(DEFAULT_MAX_RESULT_CHARS);
-            let register = self.outbound.require_json(
+            let register = match self.outbound.require_json(
                 jobs::SERVICE_NAME,
                 jobs::METHOD_REGISTER_EXTERNAL,
                 &json!({
@@ -437,12 +455,20 @@ impl Engine {
                         },
                     },
                 }),
-            )?;
-            let registered = register
-                .get("jobId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "jobs register reply lacks jobId".to_owned())?
-                .to_owned();
+            ) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    drop(run_tx);
+                    let _joined = handle.join();
+                    return Err(error);
+                }
+            };
+            let Some(registered) = register.get("jobId").and_then(Value::as_str) else {
+                drop(run_tx);
+                let _joined = handle.join();
+                return Err("jobs register reply lacks jobId".to_owned());
+            };
+            let registered = registered.to_owned();
             job_id = Some(registered.clone());
             Some(BackgroundState {
                 job_id: registered,
@@ -454,7 +480,7 @@ impl Engine {
         let run = Arc::new(Run {
             id: id.clone(),
             info: info.clone(),
-            meta: meta.clone(),
+            meta,
             body: script.to_owned(),
             args,
             parent,
@@ -489,26 +515,16 @@ impl Engine {
         run.append_record(
             self,
             workflow_wire::RECORD_RUN_START,
-            &json!({ "runId": id, "name": meta.name }),
+            &json!({ "runId": id, "name": run.meta.name }),
         );
-        let engine = Arc::clone(self);
-        let thread_run = Arc::clone(&run);
-        let handle = match std::thread::Builder::new()
-            .name("fr-workflow-run".to_owned())
-            .spawn(move || {
-                drive(&engine, &thread_run);
-            }) {
-            Ok(handle) => handle,
-            Err(error) => {
-                let message = format!("workflow run thread spawn failed: {error}");
-                finalize(self, &run, error_result(&run, &message));
-                self.runs
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id);
-                return Err(message);
-            }
-        };
+        if run_tx.send(Arc::clone(&run)).is_err() {
+            self.runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
+            let _joined = handle.join();
+            return Err("workflow run thread ended before start".to_owned());
+        }
         {
             let mut threads = self
                 .threads
@@ -524,16 +540,16 @@ impl Engine {
         Ok(reply)
     }
 
-    fn provider_exists(&self, provider: &str) -> bool {
-        self.outbound
-            .require_json(
-                subagents::SERVICE_NAME,
-                subagents::METHOD_PROVIDER_EXISTS,
-                &json!({ "provider": provider }),
-            )
-            .ok()
-            .and_then(|reply| reply.get("exists").and_then(Value::as_bool))
-            .unwrap_or(false)
+    fn provider_exists(&self, provider: &str) -> Result<bool, String> {
+        let reply = self.outbound.require_json(
+            subagents::SERVICE_NAME,
+            subagents::METHOD_PROVIDER_EXISTS,
+            &json!({ "provider": provider }),
+        )?;
+        reply
+            .get("exists")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "subagents provider-exists reply lacks exists".to_owned())
     }
 
     fn resolve_policy(&self, parent: &str) -> Result<Policy, String> {
@@ -1379,11 +1395,13 @@ fn finalize(engine: &Engine, run: &Run, result: WorkflowResult) {
     );
     if let Some(background) = &run.background {
         let outcome = job_outcome(&result, &run.meta.name, background.max_result_chars);
-        let _ = engine.outbound.require_json(
+        if let Err(error) = engine.outbound.require_json(
             jobs::SERVICE_NAME,
             jobs::METHOD_SETTLE,
             &json!({ "jobId": background.job_id, "outcome": outcome }),
-        );
+        ) {
+            eprintln!("fr: workflow-ptc: background job settle failed: {error}");
+        }
     }
     *run.outcome
         .lock()
