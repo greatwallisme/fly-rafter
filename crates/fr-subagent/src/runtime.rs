@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::control::{self, Scope};
 use crate::domain::SubagentError;
-use crate::manager::{ConfiguredDepth, InterruptAuthority, Manager, StartRequest};
+use crate::manager::{ConfiguredDepth, DeliveryMode, InterruptAuthority, Manager, StartRequest};
 use crate::{catalog, depth, descriptor};
 
 /// The service state: the manager plus the tool-depth configuration.
@@ -85,6 +85,17 @@ impl Runtime {
             // capless delegation (dsh throws a TypeError here).
             max_depth: depth::assert_max_depth(body.get("maxDepth"))
                 .map_err(|text| SubagentError::new("BAD_REQUEST", text))?,
+            delivery: match request.get("delivery") {
+                None | Some(serde_json::Value::Null) => DeliveryMode::Parent,
+                Some(serde_json::Value::String(word)) if word == "parent" => DeliveryMode::Parent,
+                Some(serde_json::Value::String(word)) if word == "caller" => DeliveryMode::Caller,
+                Some(_) => {
+                    return Err(SubagentError::new(
+                        "BAD_REQUEST",
+                        "subagent delivery must be \"parent\" or \"caller\"",
+                    ));
+                }
+            },
         };
         // The dsh dispatch: an out-of-process provider returns one
         // execution handle; a continuable provider seeds a local child.
@@ -97,6 +108,48 @@ impl Runtime {
             "childId": receipt.child_id,
             "messageId": receipt.message_id,
         }))
+    }
+
+    /// Serves the provider-existence probe (`METHOD_PROVIDER_EXISTS`).
+    ///
+    /// # Errors
+    ///
+    /// The missing-provider-field refusal.
+    pub fn provider_exists(&self, request: &Value) -> Result<Value, SubagentError> {
+        let provider = string_field(request, "provider")?;
+        Ok(json!({ "exists": self.manager.provider_exists(provider) }))
+    }
+
+    /// Serves a caller-delivery activation result read (`METHOD_ACTIVATION_RESULT`).
+    ///
+    /// # Errors
+    ///
+    /// The missing-field or unknown-activation refusal.
+    pub fn activation_result(&self, request: &Value) -> Result<Value, SubagentError> {
+        let child_id = string_field(request, "childId")?;
+        match self.manager.activation_result(child_id)? {
+            None => Ok(json!({ "status": "pending" })),
+            Some(result) => Ok(json!({
+                "status": "done",
+                "result": {
+                    "output": result.output,
+                    "structured": result.structured,
+                    "stopReason": result.stop_reason.as_str(),
+                    "diagnostic": result.diagnostic,
+                },
+            })),
+        }
+    }
+
+    /// Serves exact activation disposal (`METHOD_ACTIVATION_DISPOSE`).
+    ///
+    /// # Errors
+    ///
+    /// The missing-field or dispose failure refusal.
+    pub fn activation_dispose(&self, request: &Value) -> Result<Value, SubagentError> {
+        let child_id = string_field(request, "childId")?;
+        self.manager.dispose_activation(child_id)?;
+        Ok(json!({}))
     }
 
     /// Serves `interrupt` (`METHOD_INTERRUPT`).

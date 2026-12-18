@@ -51,8 +51,7 @@
 ### 7. `workflow-ptc` / `tool-workflow` 声明对齐
 - dsh：standard 与 cordis 启用 `workflow-ptc` 和 `tool-workflow`；ptc 将两者标为 `disabled: true`。
 - 修复前 fr：standard 完全没有这两行；ptc 只有 `workflow-ptc`（disabled）；cordis 的 `workflow-ptc` 被错误标为 disabled 且缺 `tool-workflow`。
-- 现状：按 dsh 补齐声明行与 disabled 状态（standard / cordis 启用声明，ptc 两行 disabled）。执行器把 `tool-workflow` 映射为空 allow。
-- 运行期缺口见下文第二节第 3 条：fr 目前没有 workflow 引擎，这两行只是声明对位，不会凭空产生可执行 workflow 工具。
+- 现状：按 dsh 补齐声明行与 disabled 状态（standard / cordis 启用声明，ptc 两行 disabled）；执行器把 `tool-workflow` 映射为 `workflow` allow。运行期由 `fr-workflow-ptc`（`workflowEngine` 服务）与 `fr-tool-workflow`（`workflow` 工具 + `tool:workflow` section）实现（PRD 19.2 条 140）。
 
 ### 8. minimal 的 `persistent-pwsh` 与 persistent shell 描述
 - dsh 的 minimal 在 persistent-shell 分组中同时含 `persistent-bash` 与 `persistent-pwsh`，且两行都带长 `description`。
@@ -77,8 +76,8 @@
 - 现状：preset 行只恢复 `skill-filesystem` 声明本身，不携带 `customSkillDirs`；fr 的 skill 服务仍只扫描常规 fr 技能根（项目/用户/自定义目录/`FR_BUNDLED_SKILL_DIR`）。如果后续引入 fr 的 cordis 插件编写模块与内置技能资产，再补该目录配置。
 
 ### 3. workflow 引擎（`workflow-ptc` / `tool-workflow` 的运行期实现）
-- fr 当前没有 workflow 引擎，也没有 dsh `tool-workflow` 的对应工具实现；`fr-ptc` 是 PTC `run_code` 执行插件，不等价于 workflow 工具。
-- 现状：preset 中按 dsh 保留声明行（standard / cordis 启用、ptc disabled），执行器把 `tool-workflow` 映射为空 allow；`workflow-ptc` 不产生额外可调用工具。声明与 dsh 对位不代表运行期已有 workflow 能力，该能力仍缺失。
+- 已实现：`fr-workflow`（缝词汇与校验 rlib）、`fr-workflow-ptc`（provide `workflowEngine`，经 fr-ptc 的 `ptcRuntime` 服务执行脚本并扇出子代理）、`fr-tool-workflow`（注册 `workflow` 工具与 `tool:workflow` section）；两行进入五入口默认 bundle 并在 standard/cordis 启用、ptc 禁用。
+- 结构性偏差（如服务 handle/回调端点、`delivery:"caller"`、jobs 外部生产者、持久记录归引擎侧）按 PRD 19.2 条 140 登记。
 
 ### 4. `tool-plugin-manager` 与 `tool-plugin-market`
 - dsh 的四个 preset 都声明了 `tool-plugin-manager` / `tool-plugin-market`，但在 dsh 中均为 disabled（或依 profile 条件关闭）。
@@ -93,7 +92,6 @@
 - cordis：仅缺 `persona`、`agent-instructions`、`tool-plugin-manager`、`tool-plugin-market`。
 - 行内配置剩余差异：
   - cordis 的 `skill-filesystem.customSkillDirs` 缺失（第二节 2）；
-  - `workflow-ptc` / `tool-workflow` 在 standard / cordis 虽有声明，但无运行期 workflow 引擎（第二节 3）；
   - `persona` 的 dsh persona 文本不复制（fr 固定身份句 + 合并模块，第二节 1）。
 
 ## 四、验证

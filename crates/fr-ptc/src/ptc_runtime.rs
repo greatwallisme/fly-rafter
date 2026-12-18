@@ -1,0 +1,613 @@
+// Rust guideline compliant 2026-12-18
+//! The `ptcRuntime` service face (dsh `ctx.ptcRuntime` projected onto the
+//! fr dynamic channel).
+//!
+//! The service exposes the generic PTC execution seam the workflow engine
+//! consumes: synchronous validation (`parse`), non-blocking run starts and
+//! polls, cancellation, and endpoint-backed bindings. Binding endpoint calls
+//! carry `{runTag, args}` so one provider can serve concurrent runs; an
+//! endpoint marked `wait` polls while its reply is `{"pending": true}`
+//! (the fr carrier for the dsh in-process promise returned by a binding
+//! function).
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fr_wire::services::ptc_runtime as wire;
+use serde_json::{Value, json};
+
+use crate::bindings::NamespaceDecl;
+use crate::config::{ExecutionMode, LaunchKind, PtcConfig};
+use crate::kernels::InMemoryExecution;
+use crate::ledger::LedgerFailure;
+use crate::outbound::Outbound;
+use crate::runtime;
+use crate::runtime::{
+    BindingFn, BindingNamespace, Cancellation, ExecSeams, PolicyRequest, RunOutcome,
+};
+
+/// The poll interval for endpoint bindings that opt into `wait` polling.
+const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// One live or settled run's handle state.
+#[derive(Debug)]
+struct RunState {
+    /// The run's cancellation handle (shared with the runtime).
+    cancel: Cancellation,
+    /// The calling session id (sandbox/mode invalidation key).
+    session_id: Option<String>,
+    /// The settled outcome JSON, once available.
+    outcome: Mutex<Option<Value>>,
+}
+
+impl RunState {
+    const fn new(cancel: Cancellation, session_id: Option<String>) -> Self {
+        Self {
+            cancel,
+            session_id,
+            outcome: Mutex::new(None),
+        }
+    }
+}
+
+/// The generic PTC runtime service over the active plugin's config.
+pub struct PtcRuntimeService {
+    config: PtcConfig,
+    seams: Arc<dyn ExecSeams>,
+    in_memory: Arc<InMemoryExecution>,
+    outbound: Outbound,
+    runs: Mutex<HashMap<String, Arc<RunState>>>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    closed: AtomicBool,
+}
+
+impl std::fmt::Debug for PtcRuntimeService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtcRuntimeService")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PtcRuntimeService {
+    /// Builds the service over the activation's runtime faces.
+    #[must_use]
+    pub fn new(
+        config: PtcConfig,
+        seams: Arc<dyn ExecSeams>,
+        in_memory: Arc<InMemoryExecution>,
+        outbound: Outbound,
+    ) -> Self {
+        Self {
+            config,
+            seams,
+            in_memory,
+            outbound,
+            runs: Mutex::new(HashMap::new()),
+            threads: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// Serves one `ptcRuntime` method (the fr-wire 100+ band).
+    ///
+    /// # Errors
+    ///
+    /// The request validation, runtime, or unknown-method refusal.
+    pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = if payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(payload)
+                .map_err(|error| format!("ptcRuntime payload must be JSON: {error}"))?
+        };
+        let reply = match method {
+            wire::METHOD_DESCRIBE => self.describe(),
+            wire::METHOD_START => self.start(&request)?,
+            wire::METHOD_POLL => self.poll(&request)?,
+            wire::METHOD_CANCEL => self.cancel(&request)?,
+            wire::METHOD_PARSE => self.parse(&request)?,
+            other => return Err(format!("fr-ptc ptcRuntime provides no method {other}")),
+        };
+        serde_json::to_vec(&reply)
+            .map_err(|error| format!("ptcRuntime reply encode failed: {error}"))
+    }
+
+    /// The runtime descriptor the workflow engine reads before starting.
+    fn describe(&self) -> Value {
+        let program_format = match self.config.execution_mode {
+            ExecutionMode::PerCall => "function-body",
+            ExecutionMode::PersistentInMemory => "repl",
+        };
+        let sandbox_mode = self
+            .outbound
+            .require_json(
+                "sandbox-policy",
+                fr_wire::services::sandbox_policy::METHOD_SANDBOX_MODE,
+                &json!({}),
+            )
+            .ok()
+            .and_then(|reply| reply.get("mode").and_then(Value::as_str).map(str::to_owned));
+        json!({
+            "language": "typescript",
+            "isolation": "process",
+            "programFormat": program_format,
+            "sandboxMode": sandbox_mode,
+        })
+    }
+
+    /// Validates and starts one generic program run, returning its id.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the start path mirrors the dsh runtime launch sequence"
+    )]
+    fn start(&self, request: &Value) -> Result<Value, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("ptc-runtime-node: run after disposal".to_owned());
+        }
+        let program = request
+            .get("program")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ptcRuntime start payload requires program".to_owned())?
+            .to_owned();
+        let run_tag = request
+            .get("runTag")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let cwd = request
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
+        let timeout_ms = match request.get("timeout_ms") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_f64()
+                    .ok_or_else(|| "ptcRuntime timeout_ms must be a number or null".to_owned())?,
+            ),
+        };
+        let policy = parse_policy(
+            request
+                .get("policy")
+                .ok_or_else(|| "ptcRuntime start payload requires policy".to_owned())?,
+        )?;
+        let cancel = Cancellation::new();
+        let bindings = self.parse_bindings(request, run_tag.as_deref(), &cancel)?;
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let spec = match self.config.execution_mode {
+            ExecutionMode::PersistentInMemory => crate::kernels::resolve_persistent(
+                program,
+                bindings,
+                cwd,
+                timeout_ms,
+                policy.clone(),
+                cancel.clone(),
+                &self.config,
+            )?,
+            ExecutionMode::PerCall => runtime::resolve(
+                program,
+                bindings,
+                cwd,
+                timeout_ms,
+                policy.clone(),
+                cancel.clone(),
+                &self.config,
+            )?,
+        };
+        let state = Arc::new(RunState::new(cancel, policy.session_id));
+        self.runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(run_id.clone(), Arc::clone(&state));
+        let config = self.config.clone();
+        let seams = Arc::clone(&self.seams);
+        let in_memory = Arc::clone(&self.in_memory);
+        let entry = Arc::clone(&state);
+        let handle = std::thread::Builder::new()
+            .name("fr-ptc-runtime-run".to_owned())
+            .spawn(move || {
+                in_memory.watch().wait(spec.policy.session_id.as_deref());
+                let outcome = if spec.cancel.is_cancelled() {
+                    abort_outcome(&spec.policy.mode)
+                } else {
+                    match config.execution_mode {
+                        ExecutionMode::PerCall => runtime::execute(&spec, &config, &*seams),
+                        ExecutionMode::PersistentInMemory => match in_memory.run(&spec, None, None)
+                        {
+                            Ok(outcome) => outcome,
+                            Err(error) => RunOutcome {
+                                logs: Vec::new(),
+                                value: None,
+                                error: Some(LedgerFailure {
+                                    kind: crate::ledger::LedgerFailureKind::WorkerExit,
+                                    message: error.to_string(),
+                                }),
+                                sandbox: crate::runtime::RunSandbox {
+                                    mode: spec.policy.mode.clone(),
+                                    denied: false,
+                                    enforcement: None,
+                                },
+                            },
+                        },
+                    }
+                };
+                *entry
+                    .outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(outcome_json(&outcome));
+            })
+            .map_err(|error| format!("ptcRuntime run thread spawn failed: {error}"))?;
+        {
+            let mut threads = self
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            threads.retain(|thread| !thread.is_finished());
+            threads.push(handle);
+        }
+        Ok(json!({ "run_id": run_id }))
+    }
+
+    /// Parses the endpoint-backed binding declaration.
+    fn parse_bindings(
+        &self,
+        request: &Value,
+        run_tag: Option<&str>,
+        cancel: &Cancellation,
+    ) -> Result<Vec<BindingNamespace>, String> {
+        let mut namespaces = Vec::new();
+        let Some(entries) = request.get("bindings").and_then(Value::as_array) else {
+            return Ok(Vec::new());
+        };
+        for entry in entries {
+            let global = entry
+                .get("global")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ptcRuntime binding namespace requires global".to_owned())?;
+            let functions = entry
+                .get("functions")
+                .and_then(Value::as_object)
+                .ok_or_else(|| "ptcRuntime binding namespace requires functions".to_owned())?;
+            let mut names = Vec::with_capacity(functions.len());
+            let mut table = BTreeMap::new();
+            for (name, descriptor) in functions {
+                let service = descriptor
+                    .get("service")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("ptcRuntime binding {global}.{name} requires service"))?
+                    .to_owned();
+                let method = descriptor
+                    .get("method")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| format!("ptcRuntime binding {global}.{name} requires method"))?;
+                let wait = descriptor
+                    .get("wait")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                names.push(name.clone());
+                table.insert(
+                    name.clone(),
+                    endpoint_binding(
+                        self.outbound,
+                        service,
+                        method,
+                        run_tag.map(str::to_owned),
+                        wait,
+                        cancel.clone(),
+                    ),
+                );
+            }
+            namespaces.push(BindingNamespace {
+                decl: NamespaceDecl {
+                    global: global.to_owned(),
+                    names,
+                    error_class: None,
+                },
+                functions: table,
+            });
+        }
+        Ok(namespaces)
+    }
+
+    /// Returns a pending marker or the settled outcome (consumed once).
+    fn poll(&self, request: &Value) -> Result<Value, String> {
+        let run_id = request
+            .get("run_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ptcRuntime poll payload requires run_id".to_owned())?;
+        let state = self
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(run_id)
+            .cloned()
+            .ok_or_else(|| format!("ptcRuntime: unknown run {run_id}"))?;
+        let outcome = {
+            let mut slot = state
+                .outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.take()
+        };
+        let Some(outcome) = outcome else {
+            return Ok(json!({ "status": "pending" }));
+        };
+        self.runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(run_id);
+        Ok(json!({ "status": "done", "outcome": outcome }))
+    }
+
+    /// Cancels one run (idempotent; first reason wins inside the handle).
+    fn cancel(&self, request: &Value) -> Result<Value, String> {
+        let run_id = request
+            .get("run_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ptcRuntime cancel payload requires run_id".to_owned())?;
+        let reason = request
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("execution canceled")
+            .to_owned();
+        let state = self
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(run_id)
+            .cloned();
+        if let Some(state) = state {
+            state.cancel.cancel(reason);
+        }
+        Ok(json!({}))
+    }
+
+    /// Synchronously parses a workflow script body (the host-side
+    /// `new vm.Script` check). The embedded launch carrier has no Node
+    /// executable to run the parse helper, so it accepts here and lets
+    /// the guest parse report the failure during execution.
+    fn parse(&self, request: &Value) -> Result<Value, String> {
+        let body = request
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ptcRuntime parse payload requires body".to_owned())?;
+        let name = request
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("workflow");
+        if self.config.launch.kind == LaunchKind::Embedded {
+            return Ok(json!({}));
+        }
+        let executable = self
+            .seams
+            .resolve_executable(&self.config.launch.executable)
+            .map_err(|error| format!("ptcRuntime parse: {error}"))?;
+        let name_json = serde_json::to_string(name)
+            .map_err(|error| format!("ptcRuntime parse name encode failed: {error}"))?;
+        let script = format!(
+            "import {{ Script }} from 'node:vm';\n\
+             const chunks = [];\n\
+             for await (const chunk of process.stdin) chunks.push(chunk);\n\
+             const source = Buffer.concat(chunks).toString('utf8');\n\
+             try {{\n\
+               new Script('(async () => {{\\n' + source + '\\n}})()', {{ filename: 'workflow:' + {name_json}, lineOffset: -1 }});\n\
+             }} catch (error) {{\n\
+               process.stdout.write(String(error));\n\
+               process.exit(2);\n\
+             }}\n"
+        );
+        let mut child = std::process::Command::new(&executable)
+            .args(["--input-type=module", "--eval", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("ptcRuntime parse spawn failed: {error}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write as _;
+            stdin
+                .write_all(body.as_bytes())
+                .map_err(|error| format!("ptcRuntime parse stdin write failed: {error}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("ptcRuntime parse wait failed: {error}"))?;
+        if output.status.success() {
+            Ok(json!({}))
+        } else {
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let detail = if stdout.is_empty() { stderr } else { stdout };
+            Err(detail)
+        }
+    }
+
+    /// Cancels runs bound to one session whose sandbox mode changed (dsh
+    /// `PolicyProcesses` invalidation).
+    pub fn cancel_session(&self, session_id: &str, mode: &str) {
+        let reason = format!("sandbox mode changed to {mode}");
+        let states: Vec<Arc<RunState>> = self
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|state| state.session_id.as_deref() == Some(session_id))
+            .cloned()
+            .collect();
+        for state in states {
+            state.cancel.cancel(reason.clone());
+        }
+    }
+
+    /// Cancels every live run and joins every run thread (teardown).
+    pub fn dispose(&self) {
+        self.closed.store(true, Ordering::Release);
+        let states: Vec<Arc<RunState>> = self
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for state in states {
+            state.cancel.cancel("PTC runtime disposed");
+        }
+        let threads: Vec<std::thread::JoinHandle<()>> = {
+            let mut threads = self
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *threads)
+        };
+        for thread in threads {
+            let _joined = thread.join();
+        }
+        self.runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
+/// Builds one endpoint-backed binding function.
+fn endpoint_binding(
+    outbound: Outbound,
+    service: String,
+    method: u32,
+    run_tag: Option<String>,
+    wait: bool,
+    cancel: Cancellation,
+) -> BindingFn {
+    Arc::new(move |_id, args| {
+        let payload = json!({
+            "runTag": run_tag,
+            "args": args,
+        });
+        loop {
+            if cancel.is_cancelled() {
+                return Err(cancel
+                    .cancellation_reason()
+                    .unwrap_or_else(|| "aborted".to_owned()));
+            }
+            let reply = outbound.require_json(&service, method, &payload)?;
+            if wait && reply.get("pending").and_then(Value::as_bool) == Some(true) {
+                std::thread::sleep(WAIT_POLL_INTERVAL);
+                continue;
+            }
+            return Ok(reply);
+        }
+    })
+}
+
+/// Parses the run's file-effect policy wire shape.
+fn parse_policy(value: &Value) -> Result<PolicyRequest, String> {
+    let mode = value
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "ptcRuntime policy requires mode".to_owned())?
+        .to_owned();
+    let workspace_root = value
+        .get("workspace_root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "ptcRuntime policy requires workspace_root".to_owned())?
+        .to_owned();
+    let session_id = value
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(PolicyRequest {
+        mode,
+        workspace_root,
+        session_id,
+    })
+}
+
+/// Shapes an aborted run outcome (pre-launch cancellation).
+fn abort_outcome(mode: &str) -> RunOutcome {
+    RunOutcome {
+        logs: Vec::new(),
+        value: None,
+        error: Some(LedgerFailure {
+            kind: crate::ledger::LedgerFailureKind::Abort,
+            message: "execution canceled".to_owned(),
+        }),
+        sandbox: crate::runtime::RunSandbox {
+            mode: mode.to_owned(),
+            denied: false,
+            enforcement: None,
+        },
+    }
+}
+
+/// Serializes one run outcome onto the wire shape.
+fn outcome_json(outcome: &RunOutcome) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("logs".to_owned(), json!(outcome.logs));
+    if let Some(value) = &outcome.value {
+        object.insert("value".to_owned(), value.clone());
+    }
+    if let Some(error) = &outcome.error {
+        object.insert(
+            "error".to_owned(),
+            json!({
+                "kind": error.kind.as_str(),
+                "message": error.message,
+            }),
+        );
+    }
+    let mut sandbox = serde_json::Map::new();
+    sandbox.insert("mode".to_owned(), json!(outcome.sandbox.mode));
+    sandbox.insert("denied".to_owned(), json!(outcome.sandbox.denied));
+    if let Some(enforcement) = &outcome.sandbox.enforcement {
+        sandbox.insert("enforcement".to_owned(), json!(enforcement));
+    }
+    object.insert("sandbox".to_owned(), Value::Object(sandbox));
+    Value::Object(object)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_requires_mode_and_root() {
+        let policy = parse_policy(&json!({
+            "mode": "workspace-write",
+            "workspace_root": "/ws",
+            "session_id": "s1",
+        }))
+        .expect("policy");
+        assert_eq!(policy.mode, "workspace-write");
+        assert_eq!(policy.session_id.as_deref(), Some("s1"));
+        let _error = parse_policy(&json!({"mode": "workspace-write"}))
+            .expect_err("policy without root must be rejected");
+    }
+
+    #[test]
+    fn outcome_json_preserves_error_and_sandbox() {
+        let outcome = RunOutcome {
+            logs: vec!["log".to_owned()],
+            value: None,
+            error: Some(LedgerFailure {
+                kind: crate::ledger::LedgerFailureKind::Timeout,
+                message: "deadline".to_owned(),
+            }),
+            sandbox: crate::runtime::RunSandbox {
+                mode: "read-only".to_owned(),
+                denied: false,
+                enforcement: Some("full".to_owned()),
+            },
+        };
+        let value = outcome_json(&outcome);
+        assert_eq!(value["error"]["kind"], json!("timeout"));
+        assert_eq!(value["sandbox"]["enforcement"], json!("full"));
+        assert_eq!(value["logs"], json!(["log"]));
+    }
+}

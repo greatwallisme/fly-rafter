@@ -1,0 +1,25 @@
+[package]
+name = "fr-tool-workflow"
+description = "Fly Rafter workflow tool plugin: the dsh packages/workflow/tool-workflow parity (model-facing workflow tool, prompt section, render and presentation)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+dougong-abi.workspace = true
+fr-schema.workspace = true
+fr-wire.workspace = true
+fr-workflow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

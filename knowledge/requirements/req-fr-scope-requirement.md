@@ -53,11 +53,6 @@ Rule: REQ-FR-SCOPE-1 — 排除工具负向枚举（catalog 生成）
   当 列举工具与插件名时
 那么 列举输出中不存在 ralph
 
-场景: 排除工具 workflow 不存在
-  假设 全部插件注册完成
-  当 列举工具与插件名时
-那么 列举输出中不存在 workflow
-
 场景: 排除工具 team_task 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
@@ -77,16 +72,6 @@ Rule: REQ-FR-SCOPE-1 — 排除工具负向枚举（catalog 生成）
   假设 全部插件注册完成
   当 列举工具与插件名时
 那么 列举输出中不存在 stagehand
-
-场景: 排除工具 create_worktree 不存在
-  假设 全部插件注册完成
-  当 列举工具与插件名时
-那么 列举输出中不存在 create_worktree
-
-场景: 排除工具 present 不存在
-  假设 全部插件注册完成
-  当 列举工具与插件名时
-那么 列举输出中不存在 present
 
 场景: 排除工具 plugin_market 不存在
   假设 全部插件注册完成

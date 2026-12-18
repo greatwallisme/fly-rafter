@@ -372,6 +372,8 @@ struct Activation {
     settled: bool,
     /// The session ids this activation owns (block its settlement).
     owned_children: std::collections::BTreeSet<String>,
+    /// The settlement recipient policy (`parent` or `caller`).
+    delivery: DeliveryMode,
 }
 
 /// The resolved child route (dsh `resolveChildAgentOptions`).
@@ -465,6 +467,12 @@ pub struct Manager {
     /// exits mid-delivery and the teardown wave reclaims live grants under
     /// the followup turn (the 2026-11-11 delegate exit race).
     in_flight_deliveries: Mutex<std::collections::BTreeSet<String>>,
+    /// Caller-owned activation result cells by child id (the dsh
+    /// `SubagentActivation.result` promise face; retained until the
+    /// caller disposes the activation).
+    caller_results: Mutex<
+        std::collections::BTreeMap<String, Arc<Mutex<Option<crate::domain::SubagentResult>>>>,
+    >,
 }
 
 impl Manager {
@@ -480,6 +488,7 @@ impl Manager {
             locks: Mutex::new(std::collections::BTreeMap::new()),
             roots: Mutex::new(std::collections::BTreeMap::new()),
             in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
+            caller_results: Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -746,6 +755,7 @@ impl Manager {
             announced: false,
             settled: false,
             owned_children: std::collections::BTreeSet::new(),
+            delivery: request.delivery,
         };
         self.materialize_local(
             &activation,
@@ -770,11 +780,18 @@ impl Manager {
             .lock()
             .expect("resident lock")
             .insert(child_id.clone(), activation);
+        if request.delivery == DeliveryMode::Caller {
+            self.caller_results
+                .lock()
+                .expect("caller results lock")
+                .insert(child_id.clone(), Arc::new(Mutex::new(None)));
+        }
         let message_id = self.submit_initial(
             &child_id,
             &request.parent_id,
             &request.prompt,
             provider.inherits_parent_context,
+            request.delivery == DeliveryMode::Caller,
         )?;
         // The catalog row commits after the initial acceptance (dsh
         // `establishCatalogChild` inside the materialized commit).
@@ -841,6 +858,10 @@ impl Manager {
     ///
     /// Panics when the resident map's lock is poisoned; a prior holder
     /// panicked mid-operation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the dsh startExternal admission order reads as one flow"
+    )]
     pub fn start_external(&self, request: &StartRequest) -> Result<StartReceipt, SubagentError> {
         let provider = self.provider(&request.provider)?;
         let ProviderKind::External { start } = &provider.kind else {
@@ -879,6 +900,7 @@ impl Manager {
             announced: false,
             settled: false,
             owned_children: std::collections::BTreeSet::new(),
+            delivery: request.delivery,
         };
         let parent_live = self.seams.agent_live(&request.parent_id).unwrap_or(false);
         if !parent_live {
@@ -890,20 +912,30 @@ impl Manager {
             .lock()
             .expect("resident lock")
             .insert(child_id.clone(), activation);
+        if request.delivery == DeliveryMode::Caller {
+            self.caller_results
+                .lock()
+                .expect("caller results lock")
+                .insert(child_id.clone(), Arc::new(Mutex::new(None)));
+        }
         // The external catalog row (dsh `establishExternalCatalogChild`).
-        let created_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_millis());
-        let row = serde_json::json!({
-            "version": crate::catalog::EXTERNAL_CATALOG_VERSION,
-            "childId": child_id,
-            "childCreatedAt": u64::try_from(created_at).unwrap_or(0),
-            "mode": "external",
-            "label": request.label,
-        });
-        let _ = self
-            .seams
-            .session_append(&request.parent_id, crate::wire::CATALOG_EVENT, &row);
+        // A caller-delivery run stays out of the parent's durable catalog
+        // (dsh `if (spec.delivery === 'parent')`).
+        if request.delivery == DeliveryMode::Parent {
+            let created_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_millis());
+            let row = serde_json::json!({
+                "version": crate::catalog::EXTERNAL_CATALOG_VERSION,
+                "childId": child_id,
+                "childCreatedAt": u64::try_from(created_at).unwrap_or(0),
+                "mode": "external",
+                "label": request.label,
+            });
+            let _ = self
+                .seams
+                .session_append(&request.parent_id, crate::wire::CATALOG_EVENT, &row);
+        }
         if let Some(current) = self
             .resident
             .lock()
@@ -1174,6 +1206,101 @@ impl Manager {
         }
     }
 
+    /// Whether one provider name is registered (the dsh
+    /// `getProvider(name) !== undefined` probe).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the provider registry's lock is poisoned.
+    #[must_use]
+    pub fn provider_exists(&self, name: &str) -> bool {
+        self.providers
+            .lock()
+            .expect("providers lock")
+            .iter()
+            .any(|provider| provider.name == name)
+    }
+
+    /// Reads a caller-delivery activation's terminal result without
+    /// blocking: `None` while pending, `Some(result)` once settled.
+    ///
+    /// # Errors
+    ///
+    /// Returns `UNKNOWN_ACTIVATION` when no caller-owned activation
+    /// result cell exists for the id.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the caller-results or cell lock is poisoned.
+    pub fn activation_result(
+        &self,
+        child_id: &str,
+    ) -> Result<Option<crate::domain::SubagentResult>, SubagentError> {
+        let cell = self
+            .caller_results
+            .lock()
+            .expect("caller results lock")
+            .get(child_id)
+            .cloned();
+        let Some(cell) = cell else {
+            return Err(SubagentError::new(
+                "UNKNOWN_ACTIVATION",
+                format!("subagent activation \"{child_id}\" is not active"),
+            ));
+        };
+        Ok(cell.lock().expect("caller result lock").clone())
+    }
+
+    /// Disposes one activation exactly (the dsh `activation.dispose()`):
+    /// cancels and disposes the child session (local) or stops the run
+    /// (external), removes the residency, releases its pool slot, and
+    /// drops any caller result cell. Unknown ids are an idempotent no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns the aggregate dispose failure text after every boundary
+    /// was attempted.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident, caller-result, or pool locks are poisoned.
+    pub fn dispose_activation(&self, child_id: &str) -> Result<(), SubagentError> {
+        let activation = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident.get(child_id).cloned()
+        };
+        let mut failures = Vec::new();
+        if let Some(activation) = activation {
+            match &activation.resource {
+                Resource::Local { .. } => {
+                    let cause = serde_json::json!({ "kind": "parent" });
+                    let _ = self.seams.agent_cancel(child_id, &cause, true);
+                    if let Err(error) = self.seams.agent_dispose(child_id) {
+                        failures.push(error);
+                    }
+                }
+                Resource::External { run, .. } => {
+                    (run.stop)(&serde_json::json!({ "kind": "parent" }));
+                }
+            }
+            self.resident
+                .lock()
+                .expect("resident lock")
+                .remove(child_id);
+            activation.pool.release();
+            self.release_unused_root_pools();
+        }
+        self.caller_results
+            .lock()
+            .expect("caller results lock")
+            .remove(child_id);
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(SubagentError::new("DRAIN_FAILED", failures.join("; ")))
+        }
+    }
+
     /// The natural-settlement entry the status listener calls (dsh
     /// `watchLocalSettlement`'s settle decision): re-checks under the
     /// per-child lock, captures the result, delivers the notice, and
@@ -1227,7 +1354,17 @@ impl Manager {
         // wait-for-children flag can only flip false after the fence is
         // armed — the runner can never settle between the flag and the
         // queued turn (the acp_delegate closing-message flake).
-        if activation.announced {
+        if activation.delivery == DeliveryMode::Caller {
+            let cell = self
+                .caller_results
+                .lock()
+                .expect("caller results lock")
+                .get(&activation.child_id)
+                .cloned();
+            if let Some(cell) = cell {
+                *cell.lock().expect("caller result lock") = Some(result.clone());
+            }
+        } else if activation.announced {
             let _guard = DeliveryInFlight::new(self, activation.parent_id.clone());
             self.deliver_settlement(activation, &result);
         }
@@ -1627,6 +1764,7 @@ impl Manager {
             announced: false,
             settled: false,
             owned_children: std::collections::BTreeSet::new(),
+            delivery: DeliveryMode::Parent,
         };
         self.seams
             .agent_resume(child_id, &route, None)
@@ -1942,8 +2080,9 @@ impl Manager {
         parent_id: &str,
         prompt: &[serde_json::Value],
         inherits_parent_context: bool,
+        caller_delivery: bool,
     ) -> Result<String, SubagentError> {
-        let guided = if inherits_parent_context {
+        let guided = if caller_delivery || inherits_parent_context {
             prompt.to_vec()
         } else {
             crate::domain::continuable_return_guidance(parent_id, prompt)
@@ -2419,6 +2558,19 @@ impl ConfiguredDepth {
     }
 }
 
+/// How an activation's settlement reaches its parent (dsh
+/// `SubagentDelivery` on `SubagentActivationSpec`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeliveryMode {
+    /// Deliver the settlement notice to the durable direct parent (the
+    /// default dsh arm).
+    #[default]
+    Parent,
+    /// Leave the result to the caller that started the activation and
+    /// suppress the parent settlement notice (the workflow engine).
+    Caller,
+}
+
 /// One start request (dsh `SubagentActivationSpec` minus the signal;
 /// the fr carrier folds caller cancellation into the tool's execution
 /// signal upstream).
@@ -2444,6 +2596,9 @@ pub struct StartRequest {
     pub output_schema: Option<serde_json::Value>,
     /// The optional absolute recursion cap.
     pub max_depth: Option<u64>,
+    /// The result recipient policy (`parent` by default; `caller` for the
+    /// workflow engine's owned children).
+    pub delivery: DeliveryMode,
 }
 
 /// The accepted start receipt (dsh `SubagentActivation` + messageId).

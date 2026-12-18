@@ -5,13 +5,14 @@ PTC 执行插件：`run_code` 传输（私有 Node 子进程、内嵌子运行�
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`ptc`。
+- provide：`ptc`, `ptcRuntime`（后者为 dsh `ctx.ptcRuntime` 的 fr 载体面，方法带 100–104：describe/start/poll/cancel/parse，供 fr-workflow-ptc 经绑定端点复用 PTC 运行时；见 PRD 19.2 条 140）。
 - inject：`tools`, `system-prompt`, `approval`, `sandbox`, `sandbox-policy`, `working-directory`, `session-persistence`, `agent`。
 - listen：`session/event-sandbox`。
 
 ## 关键文件
 
 - `src/runtime.rs` — 宿主侧 execute 主循环：校验 bindings、arm 墙钟、解析 Node 可执行、启动子进程、驱动一次 run。
+- `src/ptc_runtime.rs` — `ptcRuntime` 通用运行服务：绑定端点（`{runTag,args}`、wait 10ms 轮询）、run handle 管理/取消/会话失效取消与 Node 解析检查。
 - `src/lane.rs` — 每次 run 一条有序子调度车道（dispatch-start append、prepare 门、commit/finalize、context deferral、settle）。
 - `src/channel.rs` — 4 字节大端长度前缀 JSON 帧；硬帧帽、跨 chunk 增量解析、有界写队列。
 - `src/wire.rs` — 扁平前序 token 传输（不递归序列化 JSON）。

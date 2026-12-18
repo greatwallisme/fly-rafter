@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NOTES = ROOT / "doc" / "dsh-catalog-notes.md"
 OUT = Path(sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else Path("/tmp/scenarios-catalog.txt")
-EXCLUDED = ["ralph", "workflow", "team_task", "spawn_teammate", "wait_agent", "stagehand", "create_worktree", "present", "plugin_market"]
+EXCLUDED = ["ralph", "team_task", "spawn_teammate", "wait_agent", "stagehand", "plugin_market"]
 KEYRE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_\[\]\.]*:")
 
 text = NOTES.read_text()

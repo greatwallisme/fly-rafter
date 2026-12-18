@@ -1,0 +1,28 @@
+[package]
+name = "fr-workflow-ptc"
+description = "Fly Rafter workflow engine plugin: the dsh packages/workflow/workflow-ptc parity (PTС-backed workflow runs, pending guest callbacks, events, records, background jobs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+base64.workspace = true
+dougong-abi.workspace = true
+fr-schema.workspace = true
+fr-tools.workspace = true
+fr-wire.workspace = true
+fr-workflow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

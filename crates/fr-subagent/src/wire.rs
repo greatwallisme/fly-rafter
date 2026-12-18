@@ -33,6 +33,12 @@ pub const METHOD_REGISTER_EXTERNAL: u32 = shared::METHOD_REGISTER_EXTERNAL;
 /// Dispose every descendant of the given roots child-first (the M3 ACP
 /// close drain).
 pub const METHOD_DRAIN_DESCENDANTS: u32 = shared::METHOD_DRAIN_DESCENDANTS;
+/// Whether a named provider is registered (`{provider}` → `{exists}`).
+pub const METHOD_PROVIDER_EXISTS: u32 = shared::METHOD_PROVIDER_EXISTS;
+/// Read a caller-delivery activation's terminal result (`{childId}`).
+pub const METHOD_ACTIVATION_RESULT: u32 = shared::METHOD_ACTIVATION_RESULT;
+/// Dispose one activation exactly (`{childId}`).
+pub const METHOD_ACTIVATION_DISPOSE: u32 = shared::METHOD_ACTIVATION_DISPOSE;
 /// The `subagent` tool body.
 pub const METHOD_SUBAGENT_TOOL_EXECUTE: u32 = shared::METHOD_SUBAGENT_TOOL_EXECUTE;
 /// The `subagent` tool render.

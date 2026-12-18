@@ -26,6 +26,7 @@ use crate::kernels::{InMemoryExecution, PolicyWatch};
 use crate::lane::Mode;
 use crate::local::LocalExecSeams;
 use crate::outbound::Outbound;
+use crate::ptc_runtime::PtcRuntimeService;
 use crate::runtime::{ConfineError, ConfinedArgv, PolicyRequest};
 
 /// The descriptor the loader consumes: the `ptc` provide, the full
@@ -34,7 +35,7 @@ use crate::runtime::{ConfineError, ConfinedArgv, PolicyRequest};
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-ptc\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"ptc\"],\"inject\":[",
+    "\",\"provide\":[\"ptc\",\"ptcRuntime\"],\"inject\":[",
     "\"tools\",\"system-prompt\",\"approval\",\"sandbox\",\"sandbox-policy\",",
     "\"working-directory\",\"session-persistence\",\"agent\"],",
     "\"listen\":{\"session/event-sandbox\":1}}"
@@ -185,6 +186,8 @@ pub struct ShellState {
     bridge: Arc<Bridge>,
     /// The outbound vtable copy (per-activation lifetime).
     outbound: Outbound,
+    /// The generic PTC runtime service face the workflow engine consumes.
+    ptc_runtime: Arc<PtcRuntimeService>,
 }
 
 impl ShellState {
@@ -197,6 +200,7 @@ impl ShellState {
     /// answers coded failures in-band instead of erroring the call).
     pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         match method {
+            100..=104 => self.ptc_runtime.serve(method, payload),
             1 => {
                 let frame: Value = serde_json::from_slice(payload)
                     .map_err(|error| format!("ptc execute: {error}"))?;
@@ -383,6 +387,7 @@ impl ShellState {
         self.in_memory
             .watch()
             .on_mode_event(&envelope.session_id, &mode);
+        self.ptc_runtime.cancel_session(&envelope.session_id, &mode);
     }
 
     /// The activation-time installation sequence: the event vocabulary
@@ -863,6 +868,12 @@ pub(crate) unsafe extern "C" fn setup(
         }),
         DEFAULT_MAX_PARALLEL_SUB_CALLS,
     ));
+    let ptc_runtime = Arc::new(PtcRuntimeService::new(
+        config.clone(),
+        Arc::clone(&seams),
+        Arc::clone(&in_memory),
+        outbound,
+    ));
     let state = Box::new(ShellState {
         config,
         mode_watch: std::sync::Mutex::new(ModeWatch::new()),
@@ -870,6 +881,7 @@ pub(crate) unsafe extern "C" fn setup(
         in_memory,
         bridge,
         outbound,
+        ptc_runtime,
     });
     if state.install().is_err() {
         return std::ptr::null_mut();
@@ -1009,6 +1021,7 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
     // setup entry allocated.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.calls.dispose();
+    state.ptc_runtime.dispose();
     state.in_memory.dispose();
 }
 
@@ -1075,7 +1088,10 @@ mod tests {
     #[test]
     fn descriptor_declares_the_provide_and_full_inject_set() {
         let descriptor = String::from_utf8(DESCRIPTOR.to_vec()).expect("utf8");
-        assert!(descriptor.contains("\"provide\":[\"ptc\"]"), "{descriptor}");
+        assert!(
+            descriptor.contains("\"provide\":[\"ptc\",\"ptcRuntime\"]"),
+            "{descriptor}"
+        );
         for dep in [
             "tools",
             "system-prompt",

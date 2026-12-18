@@ -369,6 +369,9 @@ pub struct ShellService {
     browser: crate::terminal_browser::BrowserTerminals,
     /// The live send operations keyed by `(owner, session id)`.
     sends: Mutex<HashMap<(String, String), Arc<SendOperation>>>,
+    /// The copied host vtable (external producer job cancellation rides
+    /// its outbound require).
+    link: Option<crate::plugin_shell::HostLink>,
 }
 
 impl std::fmt::Debug for ShellService {
@@ -393,6 +396,10 @@ impl ShellService {
     ///
     /// The default-mode read failure, or the backend configuration
     /// failure under the mounted opt-in.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the owning constructor carries the service's full seam roster (the existing pattern)"
+    )]
     pub fn new(
         registry: Arc<LocalJobRegistry>,
         confine: Arc<dyn SandboxConfine>,
@@ -401,6 +408,7 @@ impl ShellService {
         terminals: Arc<TerminalRegistry>,
         backend: &crate::terminal_bash::RawBackendConfig,
         mount_terminal: bool,
+        link: Option<crate::plugin_shell::HostLink>,
     ) -> Result<Self, String> {
         // The backend row reaches the resolver here; the row's
         // `terminal-backend` flag decides whether the terminal family
@@ -443,6 +451,7 @@ impl ShellService {
             sends: Mutex::new(HashMap::new()),
             browser: crate::terminal_browser::BrowserTerminals::new(Arc::clone(&terminals)),
             terminals,
+            link,
         })
     }
 
@@ -657,6 +666,35 @@ pub struct WireStartArgs {
     pub command: String,
 }
 
+/// One external job's cancel endpoint descriptor.
+#[derive(Debug, Clone)]
+struct JobCancelEndpoint {
+    service: String,
+    method: u32,
+    payload: Value,
+}
+
+/// Parses the `cancel` descriptor of an external job registration.
+fn parse_job_cancel(value: &Value) -> Result<JobCancelEndpoint, String> {
+    let service = value
+        .get("service")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "jobs register cancel requires service".to_owned())?
+        .to_owned();
+    let method = value
+        .get("method")
+        .and_then(Value::as_u64)
+        .and_then(|method| u32::try_from(method).ok())
+        .ok_or_else(|| "jobs register cancel requires method".to_owned())?;
+    let payload = value.get("payload").cloned().unwrap_or_else(|| json!({}));
+    Ok(JobCancelEndpoint {
+        service,
+        method,
+        payload,
+    })
+}
+
 /// The start request on the wire.
 #[derive(Debug, Deserialize)]
 pub struct WireStart {
@@ -852,6 +890,84 @@ impl ShellService {
             .ok_or_else(|| format!("unknown subprocess handle {handle}"))
     }
 
+    /// Registers an externally driven job (the fr carrier for the dsh
+    /// `jobs.start` closure face). The producer lives in another plugin
+    /// and drives append/progress/settle over the jobs wire; the job's
+    /// cancel hook forwards to the endpoint the caller supplied.
+    fn start_external_job(&self, request: &Value) -> Result<Value, String> {
+        let kind = require_str(request, "kind", "jobs register")?;
+        let label = require_str(request, "label", "jobs register")?;
+        let owner = opt_str(request, "owner");
+        let tool_call: Option<JobToolCall> = match request.get("toolCall") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                serde_json::from_value(value.clone())
+                    .map_err(|error| format!("jobs register toolCall decode failed: {error}"))?,
+            ),
+        };
+        let output_limit_bytes = match request.get("outputLimitBytes") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_f64()
+                    .ok_or_else(|| "jobs register outputLimitBytes must be a number".to_owned())?,
+            ),
+        };
+        let cancel = match request.get("cancel") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(parse_job_cancel(value)?),
+        };
+        let link = self.link;
+        let job_spec = JobSpec {
+            kind,
+            label,
+            owner,
+            tool_call,
+            output_limit_bytes,
+            output: Vec::new(),
+            run: Box::new(move |_handle| {
+                let outcome_slot: Arc<Mutex<Option<JobOutcome>>> = Arc::new(Mutex::new(None));
+                let cancel_link = link;
+                let cancel_hook = Box::new(move |reason: Option<&str>| {
+                    let Some(link) = cancel_link else {
+                        return Ok(());
+                    };
+                    let Some(endpoint) = cancel.as_ref() else {
+                        return Ok(());
+                    };
+                    let mut payload = endpoint.payload.clone();
+                    if let Some(reason) = reason
+                        && let Some(object) = payload.as_object_mut()
+                    {
+                        object.insert("reason".to_owned(), json!(reason));
+                    }
+                    let bytes = serde_json::to_vec(&payload)
+                        .map_err(|error| format!("job cancel encode failed: {error}"))?;
+                    link.require(&endpoint.service, endpoint.method, &bytes)
+                        .map(|_| ())
+                        .map_err(|error| format!("job cancel failed: {error}"))
+                });
+                let outcome_for_done = Arc::clone(&outcome_slot);
+                Ok(JobHooks {
+                    cancel: cancel_hook,
+                    done: Box::new(move || {
+                        outcome_for_done
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                            .unwrap_or_else(|| JobOutcome {
+                                status: crate::jobs_types::JobStatus::Failed,
+                                detail: Some("external job settled without an outcome".to_owned()),
+                                result: None,
+                            })
+                    }),
+                })
+            }),
+        };
+        let job_id = self.registry.start(job_spec)?;
+        Ok(json!({ "jobId": job_id }))
+    }
+
     /// Serves the `'jobs'` 1000+ band (the registry's fence and
     /// validation texts ride through verbatim; the 1009-1013 web band
     /// projects the dsh job-controller faces).
@@ -991,6 +1107,69 @@ impl ShellService {
                 }).map(|(frames, cursor, closed)| {
                     json!({ "frames": frames, "cursor": cursor, "closed": closed })
                 })
+            }
+            1014 => self.start_external_job(request),
+            1015 => {
+                let id = request
+                    .get("jobId")
+                    .or_else(|| request.get("id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "jobs append payload requires jobId".to_owned())?;
+                let text = require_str(request, "text", "jobs append")?;
+                let channel = match opt_str(request, "channel").as_deref() {
+                    None | Some("stdout") => None,
+                    Some("stderr") => Some(crate::jobs_types::JobChannel::Stderr),
+                    Some("log") => Some(crate::jobs_types::JobChannel::Log),
+                    Some(other) => return Err(format!("jobs append: unknown channel {other}")),
+                };
+                self.registry.external_append(id, &text, channel);
+                Ok(json!({}))
+            }
+            1016 => {
+                let id = request
+                    .get("jobId")
+                    .or_else(|| request.get("id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "jobs progress payload requires jobId".to_owned())?;
+                let line = require_str(request, "line", "jobs progress")?;
+                self.registry.external_progress(id, &line);
+                Ok(json!({}))
+            }
+            1017 => {
+                let id = request
+                    .get("jobId")
+                    .or_else(|| request.get("id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "jobs settle payload requires jobId".to_owned())?;
+                let outcome = request
+                    .get("outcome")
+                    .ok_or_else(|| "jobs settle payload requires outcome".to_owned())?;
+                let status = match outcome.get("status").and_then(Value::as_str) {
+                    Some("completed") => crate::jobs_types::JobStatus::Completed,
+                    Some("killed") => crate::jobs_types::JobStatus::Killed,
+                    Some("failed") => crate::jobs_types::JobStatus::Failed,
+                    Some(other) => {
+                        return Err(format!("jobs settle: invalid terminal status {other}"));
+                    }
+                    None => return Err("jobs settle: outcome requires status".to_owned()),
+                };
+                let detail = outcome
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let result = outcome
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.registry.external_settle(
+                    id,
+                    JobOutcome {
+                        status,
+                        detail,
+                        result,
+                    },
+                );
+                Ok(json!({}))
             }
             1013 => {
                 let session_id = require_str(request, "sessionId", "jobs web kill")?;
@@ -1885,6 +2064,7 @@ mod tests {
             test_terminals(),
             &crate::terminal_bash::RawBackendConfig::default(),
             false,
+            None,
         )
         .expect("service")
     }
@@ -2098,6 +2278,7 @@ mod tests {
             test_terminals(),
             &crate::terminal_bash::RawBackendConfig::default(),
             false,
+            None,
         )
         .expect("service");
         let resolve: Value = serde_json::from_slice(
@@ -2812,6 +2993,7 @@ mod tests {
             test_terminals(),
             &crate::terminal_bash::RawBackendConfig::default(),
             false,
+            None,
         )
         .expect("service");
         let base =
@@ -2888,6 +3070,7 @@ mod tests {
             terminals,
             &crate::terminal_bash::RawBackendConfig::default(),
             false,
+            None,
         )
         .expect("service")
     }
@@ -3352,6 +3535,127 @@ mod tests {
             &json!({ "owner": "agent-1", "sessionId": session_id, "reason": "test done" }),
         );
         assert_eq!(kill["closed"], true);
+        service.dispose();
+    }
+
+    /// The external-producer jobs band (1014-1017): register an owned job
+    /// with a cancel endpoint, append/progress while live, kill, then
+    /// settle and read the terminal facts and result.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the test walks register/append/progress/kill/settle/read as one wire exchange"
+    )]
+    fn external_producer_jobs_band_roundtrips() {
+        let service = danger_service();
+        let registered: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1014,
+                    &serde_json::to_vec(&json!({
+                        "kind": "workflow",
+                        "label": "audit",
+                        "owner": "s1",
+                        "toolCall": { "callId": "call-1", "rootCallId": "call-1" },
+                        "cancel": {
+                            "service": "workflowEngine",
+                            "method": 3,
+                            "payload": { "runId": "run-1" },
+                        },
+                    }))
+                    .expect("encode"),
+                )
+                .expect("register"),
+        )
+        .expect("decode");
+        let job_id = registered["jobId"].as_str().expect("job id").to_owned();
+        assert!(job_id.starts_with("workflow-"));
+        for payload in [
+            json!({ "jobId": job_id, "text": "line\n", "channel": "log" }),
+            json!({ "jobId": job_id, "text": "out\n" }),
+        ] {
+            let _: Value = serde_json::from_slice(
+                &service
+                    .serve(1015, &serde_json::to_vec(&payload).expect("encode"))
+                    .expect("append"),
+            )
+            .expect("decode");
+        }
+        let _: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1016,
+                    &serde_json::to_vec(&json!({ "jobId": job_id, "line": "Scan" }))
+                        .expect("encode"),
+                )
+                .expect("progress"),
+        )
+        .expect("decode");
+        let live: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1002,
+                    &serde_json::to_vec(&json!({ "id": job_id, "caller": "s1" })).expect("encode"),
+                )
+                .expect("get"),
+        )
+        .expect("decode");
+        assert_eq!(live["status"], "running");
+        assert_eq!(live["progress"], "Scan");
+        let kill: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1005,
+                    &serde_json::to_vec(&json!({ "id": job_id, "caller": "s1" })).expect("encode"),
+                )
+                .expect("kill"),
+        )
+        .expect("decode");
+        assert_eq!(kill["result"], "requested");
+        let _: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1017,
+                    &serde_json::to_vec(&json!({
+                        "jobId": job_id,
+                        "outcome": {
+                            "status": "completed",
+                            "detail": "2 agents",
+                            "result": "rendered value",
+                        },
+                    }))
+                    .expect("encode"),
+                )
+                .expect("settle"),
+        )
+        .expect("decode");
+        let read: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1003,
+                    &serde_json::to_vec(&json!({ "id": job_id, "caller": "s1" })).expect("encode"),
+                )
+                .expect("read"),
+        )
+        .expect("decode");
+        assert_eq!(read["job"]["status"], "completed");
+        assert_eq!(read["job"]["detail"], "2 agents");
+        assert_eq!(read["result"], "rendered value");
+        assert!(
+            read["chunks"]
+                .as_array()
+                .expect("chunks")
+                .iter()
+                .filter_map(|chunk| chunk["channel"].as_str())
+                .any(|channel| channel == "log")
+        );
+        let text: String = read["chunks"]
+            .as_array()
+            .expect("chunks")
+            .iter()
+            .filter_map(|chunk| chunk["text"].as_str())
+            .collect();
+        assert!(text.contains("line\n") && text.contains("out\n"));
         service.dispose();
     }
 }

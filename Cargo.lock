@@ -1634,10 +1634,12 @@ dependencies = [
  "fr-schema",
  "fr-shell",
  "fr-timeout",
+ "fr-wire",
  "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -1910,6 +1912,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-tool-workflow"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "fr-workflow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-tool-worktree"
 version = "0.1.0"
 dependencies = [
@@ -2087,6 +2101,30 @@ dependencies = [
  "dougong-abi",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "fr-workflow"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fr-workflow-ptc"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dougong-abi",
+ "fr-schema",
+ "fr-tools",
+ "fr-wire",
+ "fr-workflow",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

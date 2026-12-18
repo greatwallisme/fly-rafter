@@ -70,6 +70,35 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 - `agent-spec guard` 按判例（结构性不可过）不纳入 check.sh：单独跑并人工分类既有队列项。
 - **不得装回 pre-commit 钩子**（2026-11-16 用户裁定）。`agent-spec install-hooks` 会写入 `.git/hooks/pre-commit` 强制每次提交跑 guard，但 guard 按上述判例结构性不可过，钩子的硬门禁与「人工分类既有队列项」的执行方式直接冲突，且实测在 `detected N staged change(s)` 后不再返回、阻塞全部提交。该钩子已删除；需要跑守卫时按第 5 步手动执行。若某次操作把它装回来，先删掉再提交。
 
+### 构建目标与 musl 动态全套件纪律（2026-12-18 用户裁定，方案 A）
+
+`rust-toolchain.toml` 的 `targets = ["wasm32-wasip2", "x86_64-unknown-linux-musl"]` 只让 rustup 预装对应 std 组件，**不是**设置 cargo 默认构建目标（`[toolchain]` 没有默认 target 键）。不带 `--target` 的 `cargo build` 仍按 host `x86_64-unknown-linux-gnu` 构建：产物动态链接 glibc（`file` 显示 `interpreter /lib64/ld-linux-x86-64.so.2`，`ldd` 依赖 `libc.so.6` / `libm.so.6` / `libgcc_s.so.1`）。
+
+musl 发货统一用**方案 A：显式 `--target x86_64-unknown-linux-musl` 的动态 musl 全套件**（宿主 + 66 个 cdylib 插件同 target；不写 `.cargo/config.toml` 全局默认 target，也不在 `rust-toolchain.toml` 里伪造默认目标）。插件是运行时 `dlopen` 的 `.so`，所以必须关掉 musl target 默认的 `crt-static`（否则 rustc 报 `dropping unsupported crate type`、不产出插件），并用仓内链接器包装器处理 `-lgcc_s`（Debian `musl-gcc` 没有 musl 版 libgcc_s；包装器映射到 sysroot 自带 `self-contained/libunwind.a`）：
+
+```bash
+# 宿主 + 全部插件 cdylib（实测 2026-12-18：debug workspace 1m06s，66 个 .so）
+RUSTFLAGS="-C target-feature=-crt-static -C linker=$PWD/scripts/musl-linker.sh" \
+  cargo build --workspace --release --target x86_64-unknown-linux-musl
+# 产物在 target/x86_64-unknown-linux-musl/release/；核对应只依赖 musl libc：
+file target/x86_64-unknown-linux-musl/release/fr   # 期望: interpreter /lib/ld-musl-x86_64.so.1
+readelf -d target/x86_64-unknown-linux-musl/release/fr | grep NEEDED  # 期望仅 libc.so
+readelf -d target/x86_64-unknown-linux-musl/release/libfr_headless.so | grep NEEDED  # 期望仅 libc.so
+```
+
+- **不得**出现 `libc.so.6` / `ld-linux-x86-64.so.2`（glibc），也不得出现 `libgcc_s.so.1` / `libssl` / `libcrypto`；宿主与插件的 `NEEDED` 只允许 `libc.so`（musl）。
+- 运行面：目标机需有 `/lib/ld-musl-x86_64.so.1` 与 musl `libc.so`（Alpine 原生；Debian `musl` 包也提供；纯 glibc 主机需随包携带 musl runtime 或跑容器）。这是动态 musl 发布包，不是单文件纯静态（纯静态单文件需走 builtin 内嵌插件，另立 PRD 裁决）。
+- 静态 musl（`crt-static` 默认）下 `cdylib` 会被 rustc 丢弃且静态 PIE 宿主无法 `dlopen` 插件——**不要**用不带上述 `RUSTFLAGS` 的 `--workspace --target musl` 冒充可运行全套件。
+- 常规开发/测试仍走默认 host gnu 构建（`scripts/check.sh` 不变）；musl 只作为显式 `--target` 的发布构建。
+- `example/deploy-script/deploy-fr.sh` 默认按方案 A 构建并安装 musl 全套件；`--gnu` 改走 host gnu release；`--skip-build` 复用所选 target 的既有 release 产物。
+
+**静态链接红线**（新增依赖、改 build.rs 或引入原生代码时逐条核对）：
+
+- 禁止引入 `openssl-sys` / `native-tls` 等链接系统 TLS 或系统动态库的依赖；TLS 一律走 `rustls`（`aws-lc-rs` / `ring`）。
+- 禁止 `#[link(...)]`、`cargo:rustc-link-lib=`、`pkg-config` 等链接系统库；确需原生代码只允许源码 vendored 静态编译（当前如 `aws-lc-sys` / `zstd-sys` / `libwebp-sys`）。
+- 核对命令（应无匹配）：`cargo tree --workspace --target x86_64-unknown-linux-musl -i openssl-sys`、`-i native-tls`。注意 lock 中的 `openssl-probe` 只是 `rustls-native-certs` 的证书路径探测（当前仅在 dev-dependency `jsonschema→reqwest` 链上），**不链接 OpenSSL**，不是违约。
+- glibc 专属 libc 调用（`mallopt` / `malloc_trim` 等）必须 `cfg(all(target_os = "linux", target_env = "gnu"))` 门控并提供非 gnu 空实现（`fr` / `fr-tui` 已如此）；其余平台差异走 syscall/`libc` 常量，不引入系统库依赖。
+
 ## 长时间测试任务纪律（2026-11-13 用户裁定，违反=执行错误）
 
 适用于 `agent-spec guard` / `cargo test --workspace` / `cargo doc --workspace` / tmux 冒烟等单次耗时数分钟以上的任务。**核心：单实例、全量留盘、只跑一次、解析脚本与测试运行解耦。**
@@ -99,7 +128,7 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 ## 架构要点（需要跨文件理解的部分）
 
 - **1:1 口径 = 行为与协议对齐**：工具名、提示词文本、会话格式、SDK/ACP wire 逐字对齐 dsh；内部结构按 dougong 插件模型重造，不镜像 dsh 的 TypeScript 模块划分
-- **crate 地图**：73 个 workspace member = 宿主 `crates/fr`（`src/main.rs`：装配器+事件泵+入口分发）+ 64 个 cdylib 插件 crate（入口插件 `fr-headless` / `fr-tui` / `fr-acp` / `fr-sdk` / `fr-web`；主循环 `fr-agent-loop`；会话日志 `fr-session` 与投影 `fr-session-projections` 等）+ 8 个 rlib 支撑件（`fr-config`（分层/patch）/`fr-schema`（rail 声明）/`fr-timeout`/`fr-wire`（跨插件契约常量）/`fr-credentials`/`fr-mcp-core`/`fr-session-title-llm`/`fr-hook-protocol`）。每个 crate 目录的 `AGENTS.md` 是该 crate 的局部契约卡（provide/inject/listen、关键文件、数据流、失败面、测试与合约；`CLAUDE.md` 仅为 `@AGENTS.md` 导入替身）。
+- **crate 地图**：76 个 workspace member = 宿主 `crates/fr`（`src/main.rs`：装配器+事件泵+入口分发）+ 66 个 cdylib 插件 crate（入口插件 `fr-headless` / `fr-tui` / `fr-acp` / `fr-sdk` / `fr-web`；主循环 `fr-agent-loop`；会话日志 `fr-session` 与投影 `fr-session-projections`；workflow 引擎 `fr-workflow-ptc` 与工具 `fr-tool-workflow` 等）+ 9 个 rlib 支撑件（`fr-config`（分层/patch）/`fr-schema`（rail 声明）/`fr-timeout`/`fr-wire`（跨插件契约常量）/`fr-credentials`/`fr-mcp-core`/`fr-session-title-llm`/`fr-hook-protocol`/`fr-workflow`）。每个 crate 目录的 `AGENTS.md` 是该 crate 的局部契约卡（provide/inject/listen、关键文件、数据流、失败面、测试与合约；`CLAUDE.md` 仅为 `@AGENTS.md` 导入替身）。
 - **装配完备性纪律**（2026-11-12 /plan 缺陷判例，全文见 `doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md`）：wire 架构下接线义务没有对象引用强制，装配错误表现为运行时 `None` 而非构造期崩溃——必须主动补载体：
   1. 勘察义务=读 dsh 对位包 `index.ts` 的**激活期 effect 全集**（register/grant/declare/listen/provide/setFactory），不是只读要移植的函数；
   2. 合同场景凡消费服务 X 的投影/状态，必须携带「提供方激活期注册 X」场景——消费方存在即注册义务存在；

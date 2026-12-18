@@ -389,6 +389,7 @@ fn spawn_request(label: &str) -> StartRequest {
         route: crate::manager::ChildRoute::default(),
         output_schema: None,
         max_depth: None,
+        delivery: crate::manager::DeliveryMode::Parent,
     }
 }
 
@@ -1746,4 +1747,83 @@ fn a_cold_resumed_child_keeps_its_delegated_identity() {
         !manager.is_delegated_child("ghost"),
         "a refused observation answers false"
     );
+}
+
+/// Caller delivery suppresses the parent settlement notice, exposes the
+/// activation result cell, and disposes the residency exactly once.
+#[test]
+fn caller_delivery_collects_the_result_without_a_parent_notice() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let mut request = spawn_request("caller-child");
+    request.delivery = crate::manager::DeliveryMode::Caller;
+    let receipt = manager
+        .start_local(&request)
+        .expect("the caller child starts");
+    // The return guidance is suppressed for caller children.
+    let followup = seams
+        .followups
+        .lock()
+        .expect("followups lock")
+        .get(&receipt.child_id)
+        .and_then(|messages| messages.first())
+        .cloned()
+        .expect("initial prompt delivered");
+    let texts: Vec<String> = followup["content"]
+        .as_array()
+        .expect("content blocks")
+        .iter()
+        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(texts, vec!["the task".to_owned()]);
+    assert!(
+        manager
+            .activation_result(&receipt.child_id)
+            .expect("pending result")
+            .is_none()
+    );
+    script_child_epoch(
+        &seams,
+        &receipt.child_id,
+        vec![
+            json!({ "type": "assistant/message", "data": { "message": { "content": [
+                { "type": "text", "text": "caller result" }
+            ] } } }),
+            json!({ "type": "turn/end", "data": { "reason": { "kind": "completed" } } }),
+        ],
+    );
+    manager.settle_child(&receipt.child_id);
+    assert!(
+        seams
+            .followups
+            .lock()
+            .expect("followups lock")
+            .get("parent-1")
+            .is_none(),
+        "caller delivery must not notify the parent"
+    );
+    assert!(
+        seams
+            .steers
+            .lock()
+            .expect("steers lock")
+            .get("parent-1")
+            .is_none(),
+        "caller delivery must not steer the parent"
+    );
+    let result = manager
+        .activation_result(&receipt.child_id)
+        .expect("result cell")
+        .expect("settled result");
+    assert_eq!(result.stop_reason, crate::domain::StopReason::Completed);
+    assert_eq!(result.output[0]["text"], json!("caller result"));
+    manager
+        .dispose_activation(&receipt.child_id)
+        .expect("dispose");
+    let _ = manager.activation_result(&receipt.child_id).unwrap_err();
+    assert!(manager.provider_exists("spawn"));
+    assert!(!manager.provider_exists("missing"));
 }

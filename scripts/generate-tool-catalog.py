@@ -42,6 +42,8 @@ OUT_SUBAGENT = os.path.join(REPO_ROOT, "crates", "fr-subagent", "src", "catalog_
 OUT_LSP = os.path.join(REPO_ROOT, "crates", "fr-tool-lsp", "src", "catalog_gen.rs")
 # The create_worktree tool ships in its own plugin (fr-tool-worktree).
 OUT_WORKTREE = os.path.join(REPO_ROOT, "crates", "fr-tool-worktree", "src", "catalog_gen.rs")
+# The workflow tool ships in its own plugin (fr-tool-workflow).
+OUT_WORKFLOW_TOOL = os.path.join(REPO_ROOT, "crates", "fr-tool-workflow", "src", "catalog_gen.rs")
 
 CATALOG = os.path.join("docs", "tool-catalog.md")
 
@@ -57,6 +59,7 @@ TOOL_SOURCES = {
     "web_search": os.path.join("packages", "web", "tool-web", "src", "search.ts"),
     "web_fetch": os.path.join("packages", "web", "tool-web", "src", "fetch.ts"),
     "lsp": os.path.join("packages", "lsp", "tool-lsp", "src", "index.ts"),
+    "workflow": os.path.join("packages", "workflow", "tool-workflow", "src", "index.ts"),
 }
 
 # The extracted tools: the Rust constant stem, the parameter-text keys
@@ -397,6 +400,18 @@ TOOLS = {
         [],
         "none",
     ),
+    # The workflow orchestration tool (PRD 19.2 entry 134: workflow moved out
+    # of the 19.1 exclusion).
+    "workflow": (
+        "WORKFLOW",
+        [
+            ("script", "SCRIPT_TEXT"),
+            ("meta", "META_TEXT"),
+            ("args", "ARGS_TEXT"),
+            ("run_in_background", "RUN_IN_BACKGROUND_TEXT"),
+        ],
+        "workflow",
+    ),
     # The worktree creation tool (PRD 19.2 entry 134: create-worktree moved
     # out of the 19.1 exclusion with the experimental worktree pair).
     "create_worktree": (
@@ -627,6 +642,27 @@ def extract_lsp_section_text(source):
     return "".join(ts_unescape(segment) for segment in literals)
 
 
+def extract_workflow_section_template(source):
+    """Extracts the `tool:${toolName}` section template's head and tail
+    around the `${toolName}` interpolation (dsh tool-workflow source)."""
+    anchor = source.find("name: `tool:${toolName}`")
+    if anchor < 0:
+        raise ExtractError("tool-workflow source carries no tool-name section")
+    text_anchor = source.find("text:", anchor)
+    if text_anchor < 0:
+        raise ExtractError("tool-workflow section carries no text")
+    start = source.find("`", text_anchor)
+    end = source.find("`", start + 1)
+    if start < 0 or end < 0:
+        raise ExtractError("tool-workflow section template never opens or closes")
+    template = source[start + 1:end]
+    marker = "${toolName}"
+    if marker not in template:
+        raise ExtractError("tool-workflow section template carries no ${toolName}")
+    head, tail = template.split(marker, 1)
+    return head, tail
+
+
 def extract_working_directory_output_texts(source):
     """Extracts the `working_directory` output schema's cwd row text (the
     dsh tool source's output.schema.properties.cwd.description; the
@@ -844,6 +880,11 @@ def emit():
         "\n// The create_worktree tool's frozen catalog rows (dsh\n"
         "// experimental-tool-worktree; the plugin owns its extraction face).\n",
     ]
+    workflow_blocks = [
+        HEADER,
+        "\n// The workflow tool's frozen catalog rows (dsh tool-workflow; the\n"
+        "// plugin owns its extraction face).\n",
+    ]
     extracted = {}
     for tool, (stem, keys, section_kind) in TOOLS.items():
         # The lsp row moved to its own plugin crate: its constants ride the
@@ -852,6 +893,8 @@ def emit():
             out = lsp_blocks
         elif tool == "create_worktree":
             out = worktree_blocks
+        elif tool == "workflow":
+            out = workflow_blocks
         else:
             out = blocks
         description, _, parsed = extract_tool(catalog, tool)
@@ -870,7 +913,23 @@ def emit():
             source_root_tool = os.path.join(source_root, TOOL_SOURCES[tool])
             with open(source_root_tool, encoding="utf-8") as handle:
                 source = handle.read()
-            if section_kind == "lsp":
+            if section_kind == "workflow":
+                head, tail = extract_workflow_section_template(source)
+                out.append(
+                    "\n/// The `tool:workflow` prompt-section text before the tool-name"
+                    " interpolation (source-verbatim).\n"
+                )
+                out.append(
+                    f"pub const {stem}_SECTION_TEXT_HEAD: &str = {raw_literal(brand_map(head))};\n"
+                )
+                out.append(
+                    "\n/// The `tool:workflow` prompt-section text after the tool-name"
+                    " interpolation (source-verbatim).\n"
+                )
+                out.append(
+                    f"pub const {stem}_SECTION_TEXT_TAIL: &str = {raw_literal(brand_map(tail))};\n"
+                )
+            elif section_kind == "lsp":
                 section_text = brand_map(extract_lsp_section_text(source))
                 out.append(
                     f"\n/// The `tool:{tool}` prompt-section text (the dsh"
@@ -1120,6 +1179,10 @@ def emit():
         return status
     worktree_generated = "".join(worktree_blocks)
     status = write_or_check(rustfmt(worktree_generated, ".rs"), OUT_WORKTREE)
+    if status != 0:
+        return status
+    workflow_generated = "".join(workflow_blocks)
+    status = write_or_check(rustfmt(workflow_generated, ".rs"), OUT_WORKFLOW_TOOL)
     if status != 0:
         return status
     return write_or_check(rustfmt(subagent_generated, ".rs"), OUT_SUBAGENT)

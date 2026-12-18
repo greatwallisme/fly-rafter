@@ -85,6 +85,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "mcp-resources",
     "permission-presets",
     "plan-mode",
+    "ptcRuntime",
     "sandbox",
     "sandbox-policy",
     "session-persistence",
@@ -109,6 +110,9 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "builtin-tools",
     "user-questions",
     "working-directory",
+    // The workflow engine and tool faces (PRD 19.2 entry 134).
+    "workflow-tool",
+    "workflowEngine",
     // The worktree service pair (PRD 19.2 entry 134 scope expansion).
     "worktrees",
     // The webhook runtime and GitHub adapter faces (PRD 19.2 entry 139).
@@ -158,11 +162,7 @@ const PRD_191_EXCLUDED_NAMES: &[&str] = &[
     "browser-use",
     "computer-use",
     "stagehand",
-    "workflow",
     "ralph",
-    "present",
-    "create_worktree",
-    "webhook",
     "plugin_market",
     "electron",
     "ptc-runtime-python",

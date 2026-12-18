@@ -147,6 +147,16 @@
       name: fr-mcp-resources
     - id: ptc
       name: fr-ptc
+    # Workflow orchestration (PRD 19.2 entry 134): the engine consumes the
+    # shared PTC runtime through the ptcRuntime service; the tool plugin
+    # registers the model-facing workflow tool and its TOOL_WORKFLOW=2600
+    # prompt section.
+    - id: workflow-ptc
+      name: fr-workflow-ptc
+      config:
+        provider: spawn
+    - id: tool-workflow
+      name: fr-tool-workflow
     # The request clock (the dsh `dsh-time-context` twin): one durable,
     # source-attributed time reading per eligible step, throttled to one per
     # ten minutes by default. Its `time-zone` fallback is the process zone,

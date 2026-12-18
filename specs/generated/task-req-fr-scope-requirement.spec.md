@@ -63,14 +63,6 @@ Scenario: 排除工具 ralph 不存在
   当 列举工具与插件名时
   那么 不存在 ralph
 
-Scenario: 排除工具 workflow 不存在
-  Test:
-    Package: fr-tools-builtin
-    Filter: register_tools_never_registers_the_excluded_names
-  假设 全部插件注册完成
-  当 列举工具与插件名时
-  那么 不存在 workflow
-
 Scenario: 排除工具 team_task 不存在
   Test:
     Package: fr-tools-builtin
@@ -102,22 +94,6 @@ Scenario: 排除工具 stagehand 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 stagehand
-
-Scenario: 排除工具 create_worktree 不存在
-  Test:
-    Package: fr-tools-builtin
-    Filter: register_tools_never_registers_the_excluded_names
-  假设 全部插件注册完成
-  当 列举工具与插件名时
-  那么 不存在 create_worktree
-
-Scenario: 排除工具 present 不存在
-  Test:
-    Package: fr-tools-builtin
-    Filter: register_tools_never_registers_the_excluded_names
-  假设 全部插件注册完成
-  当 列举工具与插件名时
-  那么 不存在 present
 
 Scenario: 排除工具 plugin_market 不存在
   Test:

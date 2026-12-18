@@ -1343,6 +1343,19 @@ pub mod jobs {
     /// or the `job/not-found` value (the human kill; the reason records
     /// `cancelled by the user` verbatim).
     pub const METHOD_WEB_KILL: u32 = 1013;
+    /// Registers one externally driven producer job (`{kind, label, owner?,
+    /// toolCall?, outputLimitBytes?, cancel}` → `{jobId}`).
+    ///
+    /// The producer lives in another plugin and drives append/progress/settle
+    /// over this wire face (the fr carrier for the dsh `jobs.start` closure).
+    pub const METHOD_REGISTER_EXTERNAL: u32 = 1014;
+    /// `{jobId, text, channel?}` → `{}` — append one producer output chunk.
+    pub const METHOD_APPEND: u32 = 1015;
+    /// `{jobId, line}` → `{}` — replace the live progress line.
+    pub const METHOD_PROGRESS: u32 = 1016;
+    /// `{jobId, outcome:{status, detail?, result?}}` → `{}` — settle the
+    /// externally driven job with its terminal outcome.
+    pub const METHOD_SETTLE: u32 = 1017;
 }
 
 /// The `'shell'` service face (owner crate `fr-shell`).
@@ -2349,6 +2362,18 @@ pub mod subagents {
     /// `{sessionIds: [...]}` → `{}` — dispose every descendant of the
     /// given roots child-first (the M3 ACP `session/close` drain).
     pub const METHOD_DRAIN_DESCENDANTS: u32 = 8;
+    /// `{provider}` → `{exists: bool}` — whether a named provider is
+    /// registered (the dsh `getProvider(name) !== undefined` probe the
+    /// workflow engine runs before publishing a run).
+    pub const METHOD_PROVIDER_EXISTS: u32 = 22;
+    /// Reads a caller-delivery activation's terminal result (`{childId}`).
+    ///
+    /// Answers `{status:"pending"}` or `{status:"done", result}` without
+    /// blocking (the dsh activation result promise over the wire).
+    pub const METHOD_ACTIVATION_RESULT: u32 = 23;
+    /// `{childId}` → `{}` — dispose one activation exactly (the dsh
+    /// `activation.dispose()`), cancelling and releasing its residency.
+    pub const METHOD_ACTIVATION_DISPOSE: u32 = 24;
 }
 
 /// The external subagent provider face (the M3 ACP bridge's own
@@ -3177,6 +3202,113 @@ impl McpRouteKind {
             _ => None,
         }
     }
+}
+
+/// The `'workflowEngine'` service face (owner crate `fr-workflow-ptc`;
+/// dsh `ctx.workflowEngine` plus the fr-own dynamic-channel carrier).
+///
+/// dsh's engine seam returns a live run handle with in-process promises and
+/// callback functions. The fr dynamic channel cannot transport those, so the
+/// service exposes non-blocking run handles and the guest-callback endpoints
+/// on one face: `start` validates synchronously and returns `{runId}`;
+/// `poll` returns the settled result (the tool polls it); `cancel`/`dispose`
+/// flip the run's cancellation; the guest callbacks (`100+` band) are the
+/// endpoints the PTC workflow guest calls through binding endpoints.
+pub mod workflow {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "workflowEngine";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Validates and starts one run (`{script, meta, args?, parent, ...}`).
+    ///
+    /// Invalid meta/script/provider/caps fail synchronously before any event
+    /// or run is published; the reply is `{runId, jobId?}`.
+    pub const METHOD_START: u32 = 1;
+    /// `{runId}` → `{status:"running"}` or `{status:"settled", result}`.
+    pub const METHOD_POLL: u32 = 2;
+    /// `{runId, reason?}` → `{}` — cancel one run (idempotent; the first
+    /// reason wins).
+    pub const METHOD_CANCEL: u32 = 3;
+    /// `{runId}` → `{}` — cancel if needed and release the settled run
+    /// record (idempotent).
+    pub const METHOD_DISPOSE: u32 = 4;
+    /// Guest binding endpoint: `{runTag, args:{}}` → the worker init JSON.
+    pub const METHOD_GUEST_BEGIN: u32 = 100;
+    /// Guest binding endpoint: `{runTag, args}` → `{callId, childId}`.
+    pub const METHOD_GUEST_START_CHILD: u32 = 101;
+    /// Guest binding endpoint: `{runTag, args}` → `{pending:true}` until the
+    /// child settles, then the child result JSON.
+    pub const METHOD_GUEST_CHILD_RESULT: u32 = 102;
+    /// Guest binding endpoint: `{runTag, args:{callId}}` → `null`.
+    pub const METHOD_GUEST_DISPOSE_CHILD: u32 = 103;
+    /// Guest binding endpoint: `{runTag, args:[progress...]}` → `null`.
+    pub const METHOD_GUEST_PROGRESS: u32 = 104;
+    /// The kernel event names the engine emits (observe-only).
+    pub const EVENT_START: &str = "workflow/start";
+    /// A script phase started.
+    pub const EVENT_PHASE: &str = "workflow/phase";
+    /// A script narration line.
+    pub const EVENT_LOG: &str = "workflow/log";
+    /// One agent call published a child.
+    pub const EVENT_AGENT_START: &str = "workflow/agent-start";
+    /// One agent call settled.
+    pub const EVENT_AGENT_END: &str = "workflow/agent-end";
+    /// A run settled.
+    pub const EVENT_END: &str = "workflow/end";
+    /// The durable record event names the engine declares and appends.
+    pub const RECORD_RUN_START: &str = "tool-workflow/run-start";
+    /// Durable member start record.
+    pub const RECORD_AGENT_START: &str = "tool-workflow/agent-start";
+    /// Durable member end record.
+    pub const RECORD_AGENT_END: &str = "tool-workflow/agent-end";
+    /// Durable run end record.
+    pub const RECORD_RUN_END: &str = "tool-workflow/run-end";
+    /// Every record type the engine declares at activation.
+    pub const RECORD_TYPES: [&str; 4] = [
+        RECORD_RUN_START,
+        RECORD_AGENT_START,
+        RECORD_AGENT_END,
+        RECORD_RUN_END,
+    ];
+}
+
+/// The `'ptcRuntime'` service face (owner crate `fr-ptc`; dsh
+/// `ctx.ptcRuntime` projected onto the fr dynamic channel).
+///
+/// The methods ride the fr-ptc artifact's `100+` band because one export
+/// table serves both `ptc` and `ptcRuntime`. `start` is non-blocking and
+/// returns a run id; `poll`/`cancel`/`parse` complete the generic runtime
+/// face the workflow engine consumes. Binding functions ride endpoint
+/// descriptors (`{service, method, wait?}`); each invocation payload is
+/// `{runTag, args}` so a provider can correlate concurrent runs.
+pub mod ptc_runtime {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "ptcRuntime";
+    /// Shell metadata echo (`{language, isolation, programFormat,
+    /// sandboxMode}`).
+    pub const METHOD_DESCRIBE: u32 = 100;
+    /// `{runTag?, program, bindings, cwd?, timeout_ms?, policy}` →
+    /// `{run_id}` — resolve and start one generic PTC run.
+    pub const METHOD_START: u32 = 101;
+    /// `{run_id}` → `{status:"pending"}` or `{status:"done", outcome}`.
+    pub const METHOD_POLL: u32 = 102;
+    /// `{run_id, reason?}` → `{}` — cancel one live run.
+    pub const METHOD_CANCEL: u32 = 103;
+    /// `{body, name}` → `{}` or an error text — parse-only script validation
+    /// (the host-side `new vm.Script` check).
+    pub const METHOD_PARSE: u32 = 104;
+}
+
+/// The `'workflow-tool'` endpoint face (owner crate `fr-tool-workflow`).
+pub mod workflow_tool {
+    /// The plugin's own endpoint face (the tool row references it).
+    pub const SERVICE_NAME: &str = "workflow-tool";
+    /// The tool body endpoint.
+    pub const METHOD_EXECUTE: u32 = 0;
+    /// The output render endpoint.
+    pub const METHOD_RENDER: u32 = 1;
+    /// The pending-call presentation endpoint.
+    pub const METHOD_PRESENT_CALL: u32 = 2;
 }
 
 #[cfg(test)]

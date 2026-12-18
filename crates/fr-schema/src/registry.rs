@@ -740,6 +740,8 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-webhook", webhook_row()),
         ("fr-webhook-github", webhook_github_row()),
         ("fr-worktree", worktree_row()),
+        ("fr-workflow-ptc", workflow_ptc_row()),
+        ("fr-tool-workflow", tool_workflow_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
@@ -2336,6 +2338,72 @@ fn worktree_row() -> Schema {
             Some(2_147_483_647.0),
             65_536.0,
             "Maximum captured bytes per subprocess output stream.",
+        ),
+    ])
+}
+
+/// The `fr-workflow-ptc` row (dsh
+/// `packages/workflow/workflow-ptc` Config 1:1, keys kebab-case).
+fn workflow_ptc_row() -> Schema {
+    object(vec![
+        string_property(
+            "provider",
+            &[],
+            "spawn",
+            "Host-side subagent provider used by agent() calls.",
+        ),
+        integer_property(
+            "max-concurrent-agents",
+            0,
+            Some(MAX_SAFE_INTEGER),
+            0,
+            "Concurrent agent() ceiling; 0 resolves from available CPU parallelism.",
+        ),
+        integer_property(
+            "max-total-agents",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            1_000,
+            "Total agent() calls one run may start (the runaway-loop backstop).",
+        ),
+        integer_property(
+            "max-items-per-call",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            4_096,
+            "Items accepted by one parallel() or pipeline() call.",
+        ),
+        integer_property(
+            "sync-timeout-ms",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            5_000,
+            "VM timeout for the script's initial synchronous slice, in milliseconds.",
+        ),
+    ])
+}
+
+/// The `fr-tool-workflow` row (dsh
+/// `packages/workflow/tool-workflow` Config 1:1, keys kebab-case).
+fn tool_workflow_row() -> Schema {
+    object(vec![
+        string_property(
+            "tool-name",
+            &[],
+            "workflow",
+            "The model-facing tool name to register.",
+        ),
+        integer_property(
+            "max-result-chars",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            50_000,
+            "Rendered-result ceiling in characters; longer JSON is truncated with a notice.",
+        ),
+        boolean_default_property(
+            "enable-run-in-background",
+            true,
+            "Expose run_in_background; disabled calls are also rejected.",
         ),
     ])
 }
@@ -5875,6 +5943,63 @@ mod lsp_stdio_rail_tests {
                 "secret-env": "FR_WEBHOOK_GITHUB_SECRET",
                 "max-body-bytes": 1.5,
             })
+        ));
+    }
+    #[test]
+    fn workflow_rows_declare_the_dsh_keys_and_defaults() {
+        let engine = lookup("fr-workflow-ptc").expect("workflow-ptc schema");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = engine
+        else {
+            panic!("fr-workflow-ptc is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "provider",
+                "max-concurrent-agents",
+                "max-total-agents",
+                "max-items-per-call",
+                "sync-timeout-ms"
+            ]
+        );
+        assert!(violations_empty(engine, &serde_json::json!({})));
+        assert!(violations_empty(
+            engine,
+            &serde_json::json!({"provider":"fork","max-total-agents":10})
+        ));
+        assert!(!violations_empty(
+            engine,
+            &serde_json::json!({"max-total-agents":0})
+        ));
+
+        let tool = lookup("fr-tool-workflow").expect("workflow tool schema");
+        let Schema::Object { properties, .. } = tool else {
+            panic!("fr-tool-workflow is an object");
+        };
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["tool-name", "max-result-chars", "enable-run-in-background"]
+        );
+        assert!(violations_empty(
+            tool,
+            &serde_json::json!({"tool-name":"wf","max-result-chars":12,"enable-run-in-background":false})
+        ));
+        assert!(!violations_empty(
+            tool,
+            &serde_json::json!({"max-result-chars":0})
         ));
     }
 }

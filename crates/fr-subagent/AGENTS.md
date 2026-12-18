@@ -12,7 +12,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 ## 关键文件
 
 - `src/manager.rs` — 激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。
-- `src/runtime.rs` — `subagents` 服务面（start/interrupt/send/join probe/两个 listing 面）。
+- `src/runtime.rs` — `subagents` 服务面（start/interrupt/send/join probe/两个 listing 面；workflow 载体扩展：caller delivery、provider-exists、activation-result、activation-dispose，见 PRD 19.2 条 140）。
 - `src/tools.rs` — 六个模型工具（`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`, `list_agents`, `list_subagent_models`）。
 - `src/structured.rs` — 每子代理作用域的 structured-output 运行时（D1-B）。
 - `src/descriptor.rs` / `src/projection.rs` — durable 子代理描述符与纯投影。
@@ -25,7 +25,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 ## 数据流与状态机
 
 - 父调用 `subagent`/`subagent_fork` → manager 创建子会话（fork 复制精确前缀）→ 子 loop 运行 → 结算监听器（`agent/status` 翻转 + `agent/error` 边界）投递结果。
-- 结算文本：最后一个非空 assistant message 优先；否则流式累计文本；再否则无。
+- 结算文本：最后一个非空 assistant message 优先；否则流式累计文本；再否则无。`delivery:"caller"` 的 workflow 子代理结算时不给父会话发 `subagent-settled` 通知/返回指引，结果单元格保留到 dispose。
 - 冷恢复：从 descriptor 重建子代理身份与组合字段；深度取持久 header 的下限。
 
 ## 失败路径与不变量

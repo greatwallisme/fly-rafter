@@ -11,8 +11,8 @@
 # Dropped dsh rows across all four files (the fr counterpart is absent):
 # persona, agent-instructions (both merged into fr-system-prompt),
 # tool-plugin-manager, tool-plugin-market. `workflow-ptc` and
-# `tool-workflow` keep declaration-only rows while fr runs no workflow
-# engine. `skill-filesystem` is restored as the fr-tools-builtin row; its
+# `tool-workflow` map to the fr-workflow-ptc / fr-tool-workflow plugins
+# (PRD 19.2 entry 134). `skill-filesystem` is restored as the fr-tools-builtin row; its
 # cordis customSkillDirs payload has no fr bundled-skills carrier yet.
 # `tool-skill`, `present`, `tool-subagent-list-agents`, `command-compact`
 # and `tool-result-pruner` are restored 1:1. See doc/preset-parity-audit.md.
@@ -129,11 +129,11 @@
                   provider: fork
                   toolName: subagent_fork
               - id: workflow-ptc
-                name: fr-ptc
+                name: fr-workflow-ptc
                 config:
                   provider: spawn
               - id: tool-workflow
-                name: fr-ptc
+                name: fr-tool-workflow
           - id: tool-ask-user
             name: fr-tools-builtin
           - id: tool-todo
@@ -231,10 +231,12 @@
                   provider: fork
                   toolName: subagent_fork
               - id: workflow-ptc
-                name: fr-ptc
+                name: fr-workflow-ptc
                 disabled: true
+                config:
+                  provider: spawn
               - id: tool-workflow
-                name: fr-ptc
+                name: fr-tool-workflow
                 disabled: true
           - id: tool-ask-user
             name: fr-tools-builtin
@@ -410,11 +412,11 @@
                   provider: fork
                   toolName: subagent_fork
               - id: workflow-ptc
-                name: fr-ptc
+                name: fr-workflow-ptc
                 config:
                   provider: spawn
               - id: tool-workflow
-                name: fr-ptc
+                name: fr-tool-workflow
           - id: tool-cordis
             name: fr-tools-builtin/cordis
           - id: tool-ask-user

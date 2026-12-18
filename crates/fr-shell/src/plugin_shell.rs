@@ -606,6 +606,7 @@ impl ShellState {
             Arc::clone(&terminals),
             &config.backend,
             config.terminal_backend,
+            Some(link),
         )
         .ok()?;
         Some(Self { service })

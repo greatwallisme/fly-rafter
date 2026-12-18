@@ -453,6 +453,9 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             "compaction",
             "mcp-resources",
             "ptc",
+            // The workflow engine and tool rows (PRD 19.2 item 134/140).
+            "workflow-ptc",
+            "tool-workflow",
             // The request clock row (the dsh `dsh-time-context` twin): it
             // rides every entry bundle in fr, where dsh declares it only in
             // its web presets (PRD 19.2 条 82).

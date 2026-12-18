@@ -12,7 +12,7 @@
 >
 > The dormant hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the dormant webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 46.
+Plugins: 48.
 
 ## `fr-acp`
 
@@ -471,6 +471,18 @@ Plugins: 46.
 | `max-result-chars` | number 或 null 或 表达式（!!js） | 否 | 16000.0 | — | Largest complete rendered result in characters. |
 | `timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 60000.0 | — | Tool-call timeout budget in ms. |
 
+## `fr-tool-workflow`
+
+- 配置行 id：`tool-workflow`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `tool-name` | string 或 null 或 表达式（!!js） | 否 | workflow | — | The model-facing tool name to register. |
+| `max-result-chars` | integer 或 null 或 表达式（!!js） | 否 | 50000 | — | Rendered-result ceiling in characters; longer JSON is truncated with a notice. |
+| `enable-run-in-background` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Expose run_in_background; disabled calls are also rejected. |
+
 ## `fr-tools`
 
 - 配置行 id：`tools`
@@ -756,6 +768,20 @@ section。
 |---|---|---|---|---|---|
 | `websocket-heartbeat-interval-ms` | integer 或 null 或 表达式（!!js） | 否 | 2000 | — | Interval between WebSocket Ping control frames in milliseconds. |
 | `stream-inbox-bytes` | integer 或 null 或 表达式（!!js） | 否 | 262144 | — | Buffered uplink frame bytes one logical stream may hold before it fails with gateway/uplink-overflow. |
+
+## `fr-workflow-ptc`
+
+- 配置行 id：`workflow-ptc`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `provider` | string 或 null 或 表达式（!!js） | 否 | spawn | — | Host-side subagent provider used by agent() calls. |
+| `max-concurrent-agents` | integer 或 null 或 表达式（!!js） | 否 | 0 | — | Concurrent agent() ceiling; 0 resolves from available CPU parallelism. |
+| `max-total-agents` | integer 或 null 或 表达式（!!js） | 否 | 1000 | — | Total agent() calls one run may start (the runaway-loop backstop). |
+| `max-items-per-call` | integer 或 null 或 表达式（!!js） | 否 | 4096 | — | Items accepted by one parallel() or pipeline() call. |
+| `sync-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | VM timeout for the script's initial synchronous slice, in milliseconds. |
 
 ## `fr-workspace`
 

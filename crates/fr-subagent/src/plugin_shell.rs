@@ -233,6 +233,10 @@ impl ShellState {
     }
 
     /// Routes one decoded request to its method arm.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the service method table mirrors the dsh seam one arm per method"
+    )]
     fn dispatch(&self, method: u32, request: &Value) -> Result<Value, String> {
         match method {
             wire::METHOD_DESCRIBE => Ok(json!({
@@ -263,6 +267,18 @@ impl ShellState {
                 .map_err(|error| error_text(&error)),
             wire::METHOD_REGISTER_EXTERNAL => self.register_external(request),
             wire::METHOD_DRAIN_DESCENDANTS => self.drain_descendants(request),
+            wire::METHOD_PROVIDER_EXISTS => self
+                .runtime
+                .provider_exists(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_ACTIVATION_RESULT => self
+                .runtime
+                .activation_result(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_ACTIVATION_DISPOSE => self
+                .runtime
+                .activation_dispose(request)
+                .map_err(|error| error_text(&error)),
             wire::METHOD_SUBAGENT_TOOL_EXECUTE
             | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE
             | wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE

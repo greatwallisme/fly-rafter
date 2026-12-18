@@ -990,6 +990,30 @@ impl LocalJobRegistry {
         Ok(())
     }
 
+    /// Appends one external producer chunk onto a job's output ring (the
+    /// fr carrier for the dsh in-process `JobHandle.append`).
+    pub fn external_append(&self, id: &str, text: &str, channel: Option<JobChannel>) {
+        self.producer_append(
+            id,
+            text,
+            JobAppendOptions {
+                channel,
+                gap_before: false,
+            },
+        );
+    }
+
+    /// Replaces an external producer's live progress line.
+    pub fn external_progress(&self, id: &str, line: &str) {
+        self.producer_progress(id, line);
+    }
+
+    /// Settles an externally driven job with its terminal outcome (the
+    /// dsh `JobHandle` done closure projected onto the wire).
+    pub fn external_settle(self: &Arc<Self>, id: &str, outcome: JobOutcome) {
+        self.producer_settled(id, outcome, true);
+    }
+
     /// The producer's terminal outcome: wakes and joins the pump's final
     /// drain, then records the first-wins settlement (dsh
     /// `producerDone.then(settle)`).

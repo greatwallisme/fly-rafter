@@ -75,7 +75,7 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 /// `lsp` tool. Tools outside this set are external/dynamic globals (MCP
 /// server tools, MCP resource tools, user-inserted plugin tools) and are
 /// inherited as dsh presets inherit root globals.
-pub const PRESET_MANAGED_TOOLS: [&str; 46] = [
+pub const PRESET_MANAGED_TOOLS: [&str; 47] = [
     "ask_user_question",
     "bash",
     "cordis_inspect_list",
@@ -122,6 +122,7 @@ pub const PRESET_MANAGED_TOOLS: [&str; 46] = [
     "list_subagent_models",
     "todo_write",
     "update_goal",
+    "workflow",
 ];
 
 /// The dsh row id → fr tool names table (the merged-plugin projection of
@@ -175,8 +176,6 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // dsh `tool-subagent-control/list-agents` (the standalone row; fr
     // registers list_agents inside the merged control tool).
     ("tool-subagent-list-agents", &[]),
-    // dsh `tool-workflow` (declaration-only: fr has no workflow engine).
-    ("tool-workflow", &[]),
     // dsh `tool-subagent` with `provider: spawn` (the delegation tool;
     // the row config names it, and `modelSelectionSettings: true` on
     // the standard/ptc/cordis rows exposes the advisory model list).
@@ -228,10 +227,11 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     ("compaction-basic", &[]),
     ("command-compact", &[]),
     ("tool-result-pruner", &[]),
-    // dsh `workflow-ptc` / `tool-workflow` (the workflow rows; fr has no
-    // workflow engine, the rows are disabled or absent in every list).
+    // dsh `workflow-ptc` / `tool-workflow` (the workflow engine declaration
+    // and its model-facing tool; the tool row contributes the `workflow`
+    // allow name, PRD 19.2 entry 134).
     ("workflow-ptc", &[]),
-    ("tool-workflow", &[]),
+    ("tool-workflow", &["workflow"]),
 ];
 
 /// The fr tool names one preset row's `config` gates off (the dsh
@@ -815,6 +815,7 @@ mod tests {
             "skill",
             "present",
             "list_subagent_models",
+            "workflow",
         ]
         .iter()
         .map(ToString::to_string)
@@ -829,14 +830,17 @@ mod tests {
     }
 
     #[test]
-    fn ptc_declares_the_ptc_mode_and_the_same_allow() {
+    fn ptc_declares_the_ptc_mode_and_same_allow_minus_workflow() {
         let plan = tool_plan(&plugins_of("ptc"));
         assert_eq!(plan.mode, Some("ptc"), "the ptc preset's whole payload");
         assert_eq!(plan.sample_over_cap, Some(false));
-        // Same row face as standard minus nothing (the dsh lists agree
-        // on the tool rows).
+        // The dsh ptc preset disables workflow-ptc and tool-workflow, so
+        // its allow set is standard's minus the workflow tool.
         let standard = tool_plan(&plugins_of("standard"));
-        assert_eq!(plan.allow, standard.allow);
+        let mut expected = standard.allow;
+        expected.retain(|name| name != "workflow");
+        assert_eq!(plan.allow, expected);
+        assert!(!plan.allow.contains(&"workflow".to_owned()));
     }
 
     #[test]
@@ -912,6 +916,24 @@ mod tests {
         let minimal = tool_plan(&plugins_of("minimal"));
         assert!(!minimal.allow.contains(&"skill".to_owned()));
         assert!(!minimal.allow.contains(&"present".to_owned()));
+    }
+
+    #[test]
+    fn standard_and_cordis_expose_workflow_and_ptc_masks_it() {
+        for preset in ["standard", "cordis"] {
+            let plan = tool_plan(&plugins_of(preset));
+            assert!(
+                plan.allow.contains(&"workflow".to_owned()),
+                "{preset} must expose the workflow tool"
+            );
+        }
+        for preset in ["ptc", "minimal"] {
+            let plan = tool_plan(&plugins_of(preset));
+            assert!(
+                !plan.allow.contains(&"workflow".to_owned()),
+                "{preset} must mask the workflow tool"
+            );
+        }
     }
 
     #[test]

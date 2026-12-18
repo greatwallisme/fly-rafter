@@ -5621,16 +5621,14 @@ mod tests {
             })
             .map(|(_, _, payload)| payload["name"].as_str().expect("registration name"))
             .collect();
-        // `present` left this list in W5-e: PRD 19.2 entry 60 lifts the
-        // 19.1 exclusion so the M5 web deliveries card has a producer.
+        // `present` left this list in W5-e (PRD 19.2 entry 60); `workflow`
+        // and `create_worktree` followed entry 134/136/140.
         for excluded in [
             "ralph",
-            "workflow",
             "team_task",
             "spawn_teammate",
             "wait_agent",
             "stagehand",
-            "create_worktree",
             "plugin_market",
         ] {
             assert!(
