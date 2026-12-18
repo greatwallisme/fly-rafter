@@ -703,7 +703,7 @@ fn pre_attach_failures_dispose_and_post_attach_failures_detach_and_dispose() {
 
 #[test]
 fn cancellation_after_workspace_agent_or_attach_rolls_back_like_dsh() {
-    for stage in ["workspace", "agent", "attach"] {
+    for stage in ["workspace", "agent", "attach", "set", "title"] {
         let flag = Arc::new(AtomicBool::new(false));
         let setter = Arc::clone(&flag);
         let host = ScriptHost::new(move |service, method, payload| {
@@ -731,6 +731,18 @@ fn cancellation_after_workspace_agent_or_attach_rolls_back_like_dsh() {
                 }
                 (workspace::SERVICE_NAME, workspace::METHOD_ATTACH_SESSION) => {
                     if stage == "attach" {
+                        setter.store(true, Ordering::Release);
+                    }
+                    json!({})
+                }
+                (permission_presets::SERVICE_NAME, permission_presets::METHOD_SET) => {
+                    if stage == "set" {
+                        setter.store(true, Ordering::Release);
+                    }
+                    json!({})
+                }
+                (session_title::SERVICE_NAME, session_title::METHOD_RENAME) => {
+                    if stage == "title" {
                         setter.store(true, Ordering::Release);
                     }
                     json!({})
@@ -776,7 +788,9 @@ fn cancellation_after_workspace_agent_or_attach_rolls_back_like_dsh() {
                 );
             }
             "agent" => assert_eq!((detaches, disposes, followers), (0, 1, 0)),
-            "attach" => assert_eq!((detaches, disposes, followers), (1, 1, 0)),
+            "attach" | "set" | "title" => {
+                assert_eq!((detaches, disposes, followers), (1, 1, 0));
+            }
             _ => unreachable!(),
         }
     }

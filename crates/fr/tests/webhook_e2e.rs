@@ -265,10 +265,24 @@ fn webhook_rows_stay_dormant_in_the_shipped_bundles() {
             &environment,
         )
         .expect("the shipped profile compiles");
-        for id in WEBHOOK_ROW_IDS {
+        let composed: Vec<String> = stage
+            .config
+            .plugins
+            .iter()
+            .filter_map(|spec| match &spec.source {
+                dougong_loader::Source::Dylib { path } | dougong_loader::Source::Wasm { path } => {
+                    Path::new(path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                }
+                dougong_loader::Source::Builtin { name } => Some(name.clone()),
+            })
+            .collect();
+        for artifact in ["fr_webhook", "fr_webhook_github"] {
             assert!(
-                !stage.config.plugins.iter().any(|row| row.name == *id),
-                "row {id} must stay dormant in the {profile} bundle"
+                composed.iter().all(|name| !name.contains(artifact)),
+                "plugin {artifact} must stay dormant in the {profile} bundle: {composed:?}"
             );
         }
     }

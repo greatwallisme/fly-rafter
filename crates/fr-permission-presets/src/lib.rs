@@ -31,7 +31,7 @@
 //! carries its own copy with this cross-reference.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde_json::Value;
 
@@ -418,13 +418,43 @@ pub struct PermissionPresets {
     /// (the `working-directory` `SessionSlot` shape), and it cannot
     /// re-enter — the fold endpoint this crate serves takes no slot lock.
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>>,
-    /// Per-session mutation serial: initial-permission pinning, `set` and the
-    /// write leg of the `/permission` command all hold this lock across their
-    /// read-fold-append sequence. The `session/created` pin runs off-lane in
-    /// the plugin shell, so without this serial a webhook/consumer switch
-    /// racing session creation could interleave its appends and let the pin
-    /// overwrite the requested preset.
+    /// Per-session mutation serial: initial-permission pinning, the read of
+    /// the current preset, `set` and the write leg of the `/permission`
+    /// command all hold this lock across their read-fold-append sequence.
+    /// The `session/created` pin runs off-lane in the plugin shell, so
+    /// without this serial a webhook/consumer switch racing session creation
+    /// could interleave its appends and let the pin overwrite the requested
+    /// preset. Entries are reclaimed by the last operation that releases them,
+    /// so the table stays bounded by in-flight operations rather than every
+    /// session ever seen.
     operations: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+/// Reclaims one per-session operation serial after its operation drops the
+/// lock, unless another operation still holds or awaits the same serial.
+struct OperationReclaim<'a> {
+    operations: &'a Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    session: &'a str,
+    operation: Weak<Mutex<()>>,
+}
+
+impl Drop for OperationReclaim<'_> {
+    fn drop(&mut self) {
+        let mut operations = self
+            .operations
+            .lock()
+            .expect("permission operation table lock poisoned");
+        let Some(current) = operations.get(self.session) else {
+            return;
+        };
+        // The table and the caller's local `Arc` are the only holders when no
+        // other operation holds or awaits this serial.
+        if self.operation.strong_count() == 2
+            && Weak::ptr_eq(&self.operation, &Arc::downgrade(current))
+        {
+            operations.remove(self.session);
+        }
+    }
 }
 
 impl PermissionPresets {
@@ -579,6 +609,25 @@ configure defaultPreset explicitly"
         )
     }
 
+    /// Runs one per-session operation under its mutation serial and reclaims
+    /// the serial entry once no other operation holds or awaits it.
+    fn with_operation<T>(
+        &self,
+        session: &str,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let operation = self.operation_lock(session);
+        let _reclaim = OperationReclaim {
+            operations: &self.operations,
+            session,
+            operation: Arc::downgrade(&operation),
+        };
+        let _guard = operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run()
+    }
+
     /// The preset currently effective for one session: fold its log, then
     /// derive (Q110′A′ self-read).
     ///
@@ -591,9 +640,11 @@ configure defaultPreset explicitly"
         log: &dyn SessionLog,
         mode_read: &dyn SandboxModeRead,
     ) -> Result<String, String> {
-        let state = self.projection_state(session, log)?;
-        let mode = mode_read.sandbox_mode()?;
-        Ok(self.derive(&state.knobs, &mode))
+        self.with_operation(session, || {
+            let state = self.projection_state(session, log)?;
+            let mode = mode_read.sandbox_mode()?;
+            Ok(self.derive(&state.knobs, &mode))
+        })
     }
 
     /// Records a changed preset, then updates each changed knob through
@@ -610,11 +661,9 @@ configure defaultPreset explicitly"
         mode_read: &dyn SandboxModeRead,
     ) -> Result<(), String> {
         let writer = DirectApproval { log };
-        let operation = self.operation_lock(session);
-        let _guard = operation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.apply(session, name, log, mode_read, &writer)
+        self.with_operation(session, || {
+            self.apply(session, name, log, mode_read, &writer)
+        })
     }
 
     /// The `/permission` command's behavior face (the one write path a
@@ -647,11 +696,9 @@ configure defaultPreset explicitly"
                 "unknown preset \"{name}\" (available: {available})"
             )));
         }
-        let operation = self.operation_lock(agent_session);
-        let _guard = operation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.apply(agent_session, name, log, mode_read, approval)?;
+        self.with_operation(agent_session, || {
+            self.apply(agent_session, name, log, mode_read, approval)
+        })?;
         Ok(CommandOutcome::success(format!("preset {name}")))
     }
 
@@ -672,67 +719,65 @@ configure defaultPreset explicitly"
         log: &dyn SessionLog,
         mode_read: &dyn SandboxModeRead,
     ) -> Result<(), String> {
-        let operation = self.operation_lock(session);
-        let _guard = operation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = self.projection_state(session, log)?;
-        if state.knobs.preset.as_deref() == Some(AUTO_PRESET) {
-            // The admission call that would follow needs the Q98-B-absent
-            // Auto hook, so a stored Auto identity always refuses here.
-            return Err(
-                "permission: cannot restore preset \"auto\" without its active integration"
-                    .to_owned(),
-            );
-        }
-        if state.knobs.preset.is_none()
-            && state.knobs.sandbox.is_none()
-            && state.knobs.approval.is_none()
-            && !state.seeded
-        {
-            let name = self.default_preset().to_owned();
-            let spec = self.resolve(&name)?.clone();
-            log.append(
-                session,
-                "permission/preset",
-                serde_json::json!({ "preset": name }),
-            )?;
-            log.append(
-                session,
-                "sandbox/mode",
-                serde_json::json!({ "mode": spec.sandbox.as_str() }),
-            )?;
-            log.append(
-                session,
-                "approval/policy",
-                serde_json::json!({ "policy": spec.approval.as_str() }),
-            )?;
-            return Ok(());
-        }
-        let mode = mode_read.sandbox_mode()?;
-        let effective = self.derive(&state.knobs, &mode);
-        if state.knobs.preset.is_none() && effective != CUSTOM_PRESET {
-            log.append(
-                session,
-                "permission/preset",
-                serde_json::json!({ "preset": effective }),
-            )?;
-        }
-        if state.knobs.sandbox.is_none() {
-            log.append(
-                session,
-                "sandbox/mode",
-                serde_json::json!({ "mode": mode.as_str() }),
-            )?;
-        }
-        if state.knobs.approval.is_none() {
-            log.append(
-                session,
-                "approval/policy",
-                serde_json::json!({ "policy": self.approval_default.as_str() }),
-            )?;
-        }
-        Ok(())
+        self.with_operation(session, || {
+            let state = self.projection_state(session, log)?;
+            if state.knobs.preset.as_deref() == Some(AUTO_PRESET) {
+                // The admission call that would follow needs the Q98-B-absent
+                // Auto hook, so a stored Auto identity always refuses here.
+                return Err(
+                    "permission: cannot restore preset \"auto\" without its active integration"
+                        .to_owned(),
+                );
+            }
+            if state.knobs.preset.is_none()
+                && state.knobs.sandbox.is_none()
+                && state.knobs.approval.is_none()
+                && !state.seeded
+            {
+                let name = self.default_preset().to_owned();
+                let spec = self.resolve(&name)?.clone();
+                log.append(
+                    session,
+                    "permission/preset",
+                    serde_json::json!({ "preset": name }),
+                )?;
+                log.append(
+                    session,
+                    "sandbox/mode",
+                    serde_json::json!({ "mode": spec.sandbox.as_str() }),
+                )?;
+                log.append(
+                    session,
+                    "approval/policy",
+                    serde_json::json!({ "policy": spec.approval.as_str() }),
+                )?;
+                return Ok(());
+            }
+            let mode = mode_read.sandbox_mode()?;
+            let effective = self.derive(&state.knobs, &mode);
+            if state.knobs.preset.is_none() && effective != CUSTOM_PRESET {
+                log.append(
+                    session,
+                    "permission/preset",
+                    serde_json::json!({ "preset": effective }),
+                )?;
+            }
+            if state.knobs.sandbox.is_none() {
+                log.append(
+                    session,
+                    "sandbox/mode",
+                    serde_json::json!({ "mode": mode.as_str() }),
+                )?;
+            }
+            if state.knobs.approval.is_none() {
+                log.append(
+                    session,
+                    "approval/policy",
+                    serde_json::json!({ "policy": self.approval_default.as_str() }),
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Apply one preset through its durable identity and canonical knob
@@ -779,10 +824,16 @@ configure defaultPreset explicitly"
     /// Panics when the session table lock is poisoned.
     pub fn forget_session(&self, session: &str) {
         self.sessions.lock().expect("session table").remove(session);
-        self.operations
+        let mut operations = self
+            .operations
             .lock()
-            .expect("permission operation table lock poisoned")
-            .remove(session);
+            .expect("permission operation table lock poisoned");
+        if operations
+            .get(session)
+            .is_some_and(|operation| Arc::strong_count(operation) == 1)
+        {
+            operations.remove(session);
+        }
     }
 
     /// The live entry for one session, created on first use.
@@ -804,6 +855,16 @@ configure defaultPreset explicitly"
     #[cfg(test)]
     pub(crate) fn session_count(&self) -> usize {
         self.sessions.lock().expect("session table").len()
+    }
+
+    /// The number of idle or in-flight operation serials (the operation-table
+    /// bound).
+    #[cfg(test)]
+    pub(crate) fn operation_count(&self) -> usize {
+        self.operations
+            .lock()
+            .expect("permission operation table lock poisoned")
+            .len()
     }
 
     /// Folds one session's log into the projection state (the Q110′A′
@@ -1936,6 +1997,28 @@ mod tests {
             ],
             "the pin completes before the set writes"
         );
+        assert_eq!(
+            shared_service.operation_count(),
+            0,
+            "the finished operations reclaim their serial entry"
+        );
+    }
+
+    #[test]
+    fn failed_operations_do_not_leave_session_serials() {
+        let service = service();
+        let log = FakeLog::new(Vec::new());
+        let mode = FixedMode(SandboxMode::WorkspaceWrite);
+        let missing = service
+            .set("s1", "missing", &log, &mode)
+            .expect_err("unknown preset refuses");
+        assert!(missing.contains("unknown preset"), "{missing}");
+        assert_eq!(service.operation_count(), 0, "failed resolve reclaims");
+        let unreadable = service
+            .set("never-created", "read-only", &FakeLog::gone(), &mode)
+            .expect_err("unreadable log refuses");
+        assert_ne!(unreadable, "");
+        assert_eq!(service.operation_count(), 0, "failed read reclaims");
     }
 }
 

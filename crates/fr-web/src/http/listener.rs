@@ -918,12 +918,16 @@ enum PumpedBody {
 /// buffered ceiling (appendix v3 §4.4).
 fn resolve_body_limits(shared: &Shared, decoded: &str) -> BodyLimits {
     let mut body_limits = shared.limits.body;
-    if is_api_path(decoded)
-        && let Some(limits) = shared
+    let connection_limit = if is_api_path(decoded) {
+        shared
             .connection_snapshot()
             .and_then(|link| link.limits().ok())
-    {
-        body_limits.max_bytes = limits.max_request_body_bytes;
+            .map(|limits| limits.max_request_body_bytes)
+    } else {
+        None
+    };
+    if let Some(limit) = connection_limit {
+        body_limits.max_bytes = limit;
     }
     if let Some(route_limit) = shared
         .tables
@@ -931,7 +935,11 @@ fn resolve_body_limits(shared: &Shared, decoded: &str) -> BodyLimits {
         .match_route(decoded)
         .and_then(|route| route.max_body_bytes)
     {
-        body_limits.max_bytes = route_limit;
+        // An `/api` route may lower the connection row's configured cap, but
+        // never raise it: the connection limit is the operator's hard ceiling
+        // and the pre-body gate enforces it on declared lengths only.
+        body_limits.max_bytes =
+            connection_limit.map_or(route_limit, |limit| limit.min(route_limit));
     }
     body_limits
 }

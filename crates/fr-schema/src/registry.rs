@@ -2211,9 +2211,9 @@ fn webhook_github_row() -> Schema {
         Property {
             name: "max-body-bytes".to_owned(),
             required: true,
-            schema: Schema::Number {
-                min: Some(1.0),
-                max: Some(9_007_199_254_740_991.0),
+            schema: Schema::Integer {
+                min: Some(1),
+                max: Some(9_007_199_254_740_991),
                 default: None,
                 description: Some(
                     "Positive raw request-body byte ceiling (safe-integer maximum).".to_owned(),
@@ -5862,10 +5862,19 @@ mod lsp_stdio_rail_tests {
             .iter()
             .find(|property| property.name == "max-body-bytes")
             .expect("max-body-bytes property");
-        let Schema::Number { min, max, .. } = &bound.schema else {
-            panic!("max-body-bytes is a number");
+        let Schema::Integer { min, max, .. } = &bound.schema else {
+            panic!("max-body-bytes is an integer");
         };
-        assert_eq!(*min, Some(1.0));
-        assert_eq!(*max, Some(9_007_199_254_740_991.0));
+        assert_eq!(*min, Some(1));
+        assert_eq!(*max, Some(9_007_199_254_740_991));
+        assert!(!violations_empty(
+            github,
+            &serde_json::json!({
+                "source": "primary-github",
+                "path": "/github",
+                "secret-env": "FR_WEBHOOK_GITHUB_SECRET",
+                "max-body-bytes": 1.5,
+            })
+        ));
     }
 }

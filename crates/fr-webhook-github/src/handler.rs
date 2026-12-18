@@ -259,7 +259,26 @@ fn parse_payload(body: &str) -> Result<Value, Refusal> {
             "GitHub webhook payload must be a JSON object",
         ));
     }
+    if has_negative_zero(&parsed) {
+        return Err(Refusal::new(
+            400,
+            "GitHub webhook payload is not lossless JSON",
+        ));
+    }
     Ok(parsed)
+}
+
+/// Whether any number in the value is a negative zero (JavaScript `-0` does
+/// not survive a JSON round trip, so dsh's lossless gate rejects it).
+fn has_negative_zero(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .is_some_and(|number| number == 0.0 && number.is_sign_negative()),
+        Value::Array(items) => items.iter().any(has_negative_zero),
+        Value::Object(map) => map.values().any(has_negative_zero),
+        Value::Null | Value::Bool(_) | Value::String(_) => false,
+    }
 }
 
 /// The host receipt time in Unix epoch milliseconds.

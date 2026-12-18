@@ -416,6 +416,11 @@ fn invalid_methods_content_types_headers_and_payloads_are_rejected() {
             400,
             "GitHub webhook payload is not lossless JSON",
         ),
+        (
+            signed_request(r#"{"value":-0}"#, "fixture-secret"),
+            400,
+            "GitHub webhook payload is not lossless JSON",
+        ),
     ];
     for (req, status, text) in cases {
         let reply = handle(&req, &cfg, &host);

@@ -374,7 +374,7 @@ impl Runtime {
             join
         };
         for handle in to_join.into_iter().flatten() {
-            let _ = handle.join();
+            join_worker(handle);
         }
         Ok(())
     }
@@ -396,8 +396,17 @@ impl Runtime {
                 .collect::<Vec<_>>()
         };
         for handle in workers {
-            let _ = handle.join();
+            join_worker(handle);
         }
+    }
+}
+
+/// Joins one invocation worker unless the caller is that worker itself (a
+/// rule callback releasing its own owner); dropping the handle lets the
+/// current callback return without a self-join deadlock.
+fn join_worker(handle: JoinHandle<()>) {
+    if handle.thread().id() != std::thread::current().id() {
+        let _ = handle.join();
     }
 }
 
@@ -407,7 +416,7 @@ fn prune_finished(state: &mut State) {
     for mut worker in state.workers.drain(..) {
         if worker.finished.load(Ordering::Acquire) {
             if let Some(join) = worker.join.take() {
-                let _ = join.join();
+                join_worker(join);
             }
         } else {
             kept.push(worker);
@@ -736,12 +745,14 @@ pub(crate) fn create_session_with(
             permission_presets::METHOD_SET,
             &json!({ "session": session_id, "name": request.permission_preset }),
         )?;
+        check_cancel(cancelled)?;
         require_ok(
             host,
             session_title::SERVICE_NAME,
             session_title::METHOD_RENAME,
             &json!({ "id": session_id, "title": request.title }),
         )?;
+        check_cancel(cancelled)?;
         require_ok(
             host,
             agent::SERVICE_NAME,
