@@ -1,73 +1,158 @@
-# Fly Rafter（飞椽）
+<p align="center">
+  <img src="assets/fr.svg" alt="Fly Rafter logo" width="140" />
+</p>
 
-以 [dougong](https://crates.io/crates/dougong) 组合内核为基座的 Rust 版 AI agent
-harness，行为与协议 1:1 对标 deepseek-harness。全部组件均为插件；宿主二进制
-`fr` 只承担声明式装配、事件泵与入口分发。
+<h1 align="center">Fly Rafter</h1>
 
-## 当前状态（2026-11-13）
+<p align="center">
+  <strong>A Rust AI agent harness built as a plugin composition on the dougong kernel.</strong><br />
+  中文文档：<a href="README.zh.md">README.zh.md</a>
+</p>
 
-- 已完成里程碑：M1 headless、M2 TUI、M3 ACP、M4 SDK（入口：`fr headless`、
-  `fr tui`、`fr acp`、`fr sdk`）
-- M5 Web 延后（PRD 18.5 仅能力清单，详案未立）
-- workspace 49 个 crate（宿主 + 48 个插件），edition 2024，版本 0.1.0
-- 需求真源：`doc/prd.md`；合约体系：`knowledge/requirements/` →
-  `specs/generated/`（agent-spec 七步合约流）
-- M1 验收记录：`doc/m1-acceptance.md`（六条标准证据 + criterion 基准数字与复现命令）
-- 生成式目录：`doc/catalog/tool-catalog.md`（真实装配 35 工具）与
-  `doc/catalog/config-catalog.md`（四 shipped profile 合并），由 quality 合约的
-  生成式文档门 `--check` 防漂移
+Fly Rafter (飞椽, command `fr`) is a Rust AI agent harness built on the [dougong](https://crates.io/crates/dougong) composition kernel. Behavior and protocol are aligned 1:1 with [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (dsh). Every component is a dougong plugin, including the agent loop; the host binary `fr` only performs declarative assembly, event pumping, and entry dispatch.
 
-## 构建与运行
+## Status
 
-需要本机 Rust 工具链（edition 2024）与一份 deepseek-harness 检出：
+- **Milestones:** M1–M5 delivered — headless, TUI, ACP, SDK, and Web entries.
+- **Workspace:** 73 crates — the `fr` host binary, 64 cdylib plugin crates, and 8 rlib support crates (Rust edition 2024, version 0.1.0).
+- **Requirements:** `doc/prd.md` is the single source of truth (v1.3, 2026-12-17). Current scope includes SSH remote access, Claude Code/Codex hooks bridges, workflow, `create_worktree`, webhooks, and the terminal / persistent-shell / LSP tool families.
+- **Catalog:** the generated catalog lists 46 model-facing tools in the headless composition across the five shipped profiles (`headless`, `tui`, `acp`, `sdk`, `web`).
+- **Contracts:** requirements and task contracts follow the seven-step `agent-spec` workflow (`doc/requirements-intake.md` → `knowledge/requirements/` → `specs/generated/`).
+
+## Entry points
+
+| Entry | Command | Description |
+| --- | --- | --- |
+| Headless | `fr headless` | Non-interactive runner with optional JSON output. |
+| TUI | `fr tui` | Full-screen terminal UI with approvals, questions, pickers, and session management. |
+| ACP | `fr acp` | ACP v1 JSON-RPC server over stdio. |
+| SDK | `fr sdk` | JSON-RPC 2.0 SDK server over stdio. |
+| Web | `fr --profile web` | Browser UI and HTTP/WebSocket server (defaults to `http://127.0.0.1:3080`). |
+
+`fr <profile>` is shorthand for `fr --profile <profile>`. `fr dump-config` and `fr dump-config-schema` inspect the composed configuration without booting plugins.
+
+## Features
+
+- **Pluggable everywhere.** Every capability is a dougong plugin (services, listeners, events, and lifecycle); cross-plugin contracts are centralized in `fr-wire`, and the host stays a thin assembler + event pump + entry dispatcher.
+- **Session log as the protocol.** Sessions use an append-only v4 JSONL log with optional zstd compression. Each model request is deterministically derived from the log and the derivation is byte-reproducible.
+- **Providers and context management.** DeepSeek, OpenAI, and Anthropic adapters, retries, compaction, token metering, time context, and working-directory context.
+- **Tools and integrations.** Shell (`bash`/`pwsh`), file read/write/edit, search, web fetch/search, MCP, subagents, plan/goal tools, schedules, jobs, terminals, persistent shell, LSP, worktree, attachments, and `present`.
+- **Web UI.** React 18 + Vite 6 + TypeScript SPA under `web/`, served by `fr-web`. Includes session streaming over a WebSocket mux, settings, workspace/files, schedules, terminals, jobs, feedback, plugin inventory, token/cookie auth, trust fence, TLS, and fail-closed approvals.
+- **Hooks and webhooks.** Claude Code and Codex hook bridges plus a GitHub webhook adapter ship as plugins.
+- **Layered configuration.** `fr.patch.yml` layers compose built-in bundles, profiles, home patches, and `--patch` overlays; `.env` layering and `fr dump-config` / `fr dump-config-schema` support deployment inspection.
+- **Fail-closed by default.** Missing or failing approval answerers resolve to `unavailable`; missing sandbox backends report `sandbox-unavailable`; unknown required session events are rejected.
+
+## Architecture
+
+- `crates/fr` — host binary: declarative assembly, event pump, and entry dispatch.
+- Entry plugins — `fr-headless`, `fr-tui`, `fr-acp`, `fr-sdk`, `fr-web`.
+- Core — `fr-agent-loop` (agent loop), `fr-session` and `fr-session-projections` (session v4 log and projections), `fr-system-prompt`, `fr-tools` / `fr-tools-builtin`, `fr-llm` and provider adapters.
+- Contracts and configuration — `fr-wire` (cross-plugin service/event constants), `fr-config` (layered patches), `fr-schema` (configuration schema).
+- Web stack — `fr-web` (HTTP/static/runtime), `fr-web-connection`, `fr-web-gateway`, `fr-web-api`, `fr-web-answerer`, and domain plugins such as `fr-settings`, `fr-workspace`, `fr-schedule`, and `fr-agent-preset`.
+- Dependency direction: `fr` depends only on `fr-config` and entry plugins; domain crates never depend on entry crates; all plugin crates depend on dougong.
+
+Each crate has an `AGENTS.md` local contract card (provide/inject/listen, key files, data flow, failure paths, tests); `web/AGENTS.md` covers the frontend, and root `AGENTS.md` covers repository-wide rules. `CLAUDE.md` files are compatibility pointers containing `@AGENTS.md`.
+
+## Build and run
+
+### Prerequisites
+
+- Rust with the toolchain pinned in `rust-toolchain.toml` (edition 2024, plus `rustfmt` and `clippy`).
+- A [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) checkout for `FR_DSH_SOURCE`. Prompt, tool-catalog, and CLI-help tests extract from it; the full test gate requires it.
+- Node.js and npm for the Web frontend only.
+
+### Build
 
 ```sh
-# 提示词文本与目录校验测试从 dsh 源抽取生成，全量测试需要：
-export FR_DSH_SOURCE=<本机 deepseek-harness checkout 路径>
+export FR_DSH_SOURCE=/path/to/deepseek-harness
 
-cargo build --workspace   # 先构建：e2e 测试依赖真实 cdylib 插件工件
+# Build all plugins and the host first: e2e tests load real cdylib artifacts.
+cargo build --workspace
+
 cargo run --bin fr -- --version
 cargo run --bin fr -- headless --help
+cargo run --bin fr -- tui
+cargo run --bin fr -- --profile web
+```
 
-# release 运行同理：先把全部插件 cdylib 工件构建为 release，再跑宿主。
-# 只跑 `cargo run --bin fr --release` 只会重建宿主目标，插件工件仍是旧版/
-# 缺失，装载会报 ABI version mismatch 或 no artifact found。
+For release builds, build the whole workspace so plugin cdylibs are current:
+
+```sh
 cargo build --workspace --release
 cargo run --bin fr --release -- --profile tui
 ```
 
-## 质量门（零警告零错误）
+Building only `cargo run --bin fr --release` rebuilds the host while leaving plugin artifacts stale or missing, which fails at load time with an ABI mismatch or a missing artifact.
 
-提交前在本地跑全量门（构建前置 + 四关 + 知识门禁）：
+### Web frontend
 
 ```sh
-FR_DSH_SOURCE=<dsh checkout> ./scripts/check.sh
+cd web
+npm ci
+npm run build        # emits web/dist
+npm run typecheck    # tsc --noEmit
+npm run test         # vitest run
 ```
 
-等价分拆命令：
+`fr --profile web` serves the built frontend from `--dist`, then `FR_WEB_DIST`, then `web/dist`. See [`doc/web-serving-runbook.md`](doc/web-serving-runbook.md) for startup flags, TLS, port conflicts, and remote-access troubleshooting.
+
+## Quality gates
+
+No CI is configured; quality gates are run locally and their receipts are recorded in commit messages.
 
 ```sh
-cargo build --workspace   # 前置：e2e 依赖真实 cdylib 工件
+# Full gate: workspace build + fmt + clippy + tests + docs + agent-spec knowledge gates
+FR_DSH_SOURCE=/path/to/deepseek-harness ./scripts/check.sh
+
+# Equivalent split commands
+cargo build --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-FR_DSH_SOURCE=<dsh checkout> cargo test --workspace
+FR_DSH_SOURCE=/path/to/deepseek-harness cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# Web gates
+./scripts/check-web.sh       # npm ci -> tsc -> vitest -> vite build (single-instance flock)
+./scripts/check-web-e2e.sh   # Playwright end-to-end against a real fr --profile web host
 ```
 
-注意：
+Knowledge and contract gates:
 
-- 必须先 `cargo build --workspace` 再跑测试（多个 e2e 套件加载真实插件
-  dylib，缺工件时按设计失败并提示）。
-- 全量并行测试存在已知负载型 flake 族（如 headless_run/provider_wiring/
-  host_boot），隔离复跑是既有判据；不要因此放宽断言或只用 `--test-threads=1`
-  掩盖。
-- 合约守卫：`agent-spec guard --spec-dir specs/generated --code . --min-score 0.7`。
+```sh
+agent-spec lint-knowledge --knowledge knowledge --gate
+agent-spec requirements graph --knowledge knowledge --format json --gate
+agent-spec requirements plan --knowledge knowledge --specs specs/generated --format json --gate
+agent-spec lifecycle <spec> --code . --format json
+```
 
-## 已知限制
+Notes:
 
-- 无 CI：四关与合约门禁为本地执行回执，提交前必须本地跑通。
-- 排除清单（PRD 19.1）不实现：语音输入、Agent Teams、浏览器、遥测、
-  插件市场、Python SDK、会话 v0-v3 迁移等。
-- `lsp` 工具由 `fr-lsp` / `fr-lsp-stdio` / `fr-tool-lsp` 三包实现并随 ABI v8
-  所有权面接线；四个 shipped bundle 全休眠（`servers` 必填非空），启用经部署
-  patch（PRD 19.2 条 55）。
+- Always build the workspace before running tests; e2e suites load real cdylib plugin artifacts.
+- Some parallel workspace tests have known load-sensitive flakes; rerun failures in isolation and investigate your own changes first. Do not mask failures with `--test-threads=1` or relaxed assertions.
+- `agent-spec guard` is run manually and triaged against the known queue; pre-commit hooks are intentionally not installed.
+- Long-running test suites should run as a single instance with full output saved under `/tmp`.
+
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [`doc/prd.md`](doc/prd.md) | Single source of truth for requirements, decisions, deviations, and scope exclusions. |
+| [`doc/coverage-audit.md`](doc/coverage-audit.md) | Requirement/contract coverage audit. |
+| [`doc/m1-acceptance.md`](doc/m1-acceptance.md), [`doc/m5-acceptance.md`](doc/m5-acceptance.md) | Acceptance evidence and reproduction commands. |
+| [`doc/appendix-web-v3.md`](doc/appendix-web-v3.md) | Web entry implementation specification. |
+| [`doc/web-serving-runbook.md`](doc/web-serving-runbook.md) | Web startup, port, TLS, and remote-access operations guide. |
+| [`doc/catalog/tool-catalog.md`](doc/catalog/tool-catalog.md) | Generated model-facing tool catalog. |
+| [`doc/catalog/config-catalog.md`](doc/catalog/config-catalog.md) | Generated configuration catalog across the five profiles. |
+| [`AGENTS.md`](AGENTS.md), `crates/*/AGENTS.md`, [`web/AGENTS.md`](web/AGENTS.md) | Repository and per-crate contract cards. |
+| [`README.zh.md`](README.zh.md) | Chinese README (中文文档). |
+
+## Scope and limitations
+
+- No CI: workspace gates, web gates, and contract locks are local receipts.
+- Explicitly out of scope (PRD 19.1): voice input, Agent Teams, browser/computer-use automation tools, ralph, telemetry, HMR/plugin marketplace, Electron desktop, the experimental PTC Python backend, the Python SDK, session format migration from v0–v3, the claude-code/codex subagent delegation bridges, and auto-review dynamic hooks.
+- Several shipped plugin rows are dormant in the default profiles and are enabled through deployment patches: the LSP stdio provider, worktree tool, Claude Code/Codex hooks bridges, and webhooks. The MCP client row is user-inserted rather than composed by default.
+- Version 0.1.0 is pre-1.0; protocol and configuration details are governed by `doc/prd.md`.
+
+## License
+
+MIT OR Apache-2.0 (see `Cargo.toml`).
