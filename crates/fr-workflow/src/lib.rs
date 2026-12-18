@@ -364,15 +364,18 @@ fn optional_string(
 /// (dsh `META_STATEMENT = /^\s*export\s+const\s+meta\b/`).
 #[must_use]
 pub fn has_meta_statement(body: &str) -> bool {
-    let mut rest = body.trim_start_matches(char::is_whitespace);
-    if !rest.starts_with("export") {
-        return false;
+    fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+        let rest = text.strip_prefix(word)?;
+        let trimmed = rest.trim_start_matches(char::is_whitespace);
+        (trimmed.len() < rest.len()).then_some(trimmed)
     }
-    rest = rest["export".len()..].trim_start_matches(char::is_whitespace);
-    if !rest.starts_with("const") {
+    let rest = body.trim_start_matches(char::is_whitespace);
+    let Some(rest) = keyword(rest, "export") else {
         return false;
-    }
-    rest = rest["const".len()..].trim_start_matches(char::is_whitespace);
+    };
+    let Some(rest) = keyword(rest, "const") else {
+        return false;
+    };
     let Some(after) = rest.strip_prefix("meta") else {
         return false;
     };
@@ -472,10 +475,16 @@ pub fn parse_guest_result(value: &Value) -> Result<WorkflowResult, String> {
     else {
         return Err("invalid workflow stop reason".to_owned());
     };
-    let Some(agents_started) = result
-        .get("agentsStarted")
-        .and_then(Value::as_f64)
-        .filter(|count| count.is_finite() && count.fract() == 0.0 && *count >= 0.0)
+    let Some(agents_started) =
+        result
+            .get("agentsStarted")
+            .and_then(Value::as_f64)
+            .filter(|count| {
+                count.is_finite()
+                    && count.fract() == 0.0
+                    && *count >= 0.0
+                    && *count <= 9_007_199_254_740_991.0
+            })
     else {
         return Err("invalid workflow agent count".to_owned());
     };
@@ -585,6 +594,8 @@ mod tests {
         assert!(has_meta_statement("export const meta = {}"));
         assert!(has_meta_statement("  \n\texport   const\tmeta = {}"));
         assert!(!has_meta_statement("export const metadata = {}"));
+        assert!(!has_meta_statement("exportconst meta = {}"));
+        assert!(!has_meta_statement("export constmeta = {}"));
         assert!(!has_meta_statement("return 1"));
     }
 
@@ -646,6 +657,15 @@ mod tests {
             parse_guest_result(&json!({"stopReason": "completed", "agentsStarted": 0}))
                 .unwrap_err(),
             "workflow result is missing its value"
+        );
+        assert_eq!(
+            parse_guest_result(&json!({
+                "stopReason": "completed",
+                "agentsStarted": 9_007_199_254_740_992_u64,
+                "value": null
+            }))
+            .unwrap_err(),
+            "invalid workflow agent count"
         );
     }
 }

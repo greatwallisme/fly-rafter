@@ -1263,18 +1263,34 @@ impl Manager {
     ///
     /// # Panics
     ///
-    /// Panics when the resident, caller-result, or pool locks are poisoned.
+    /// Panics when the resident, caller-result, pool, or per-child operation
+    /// lock is poisoned.
     pub fn dispose_activation(&self, child_id: &str) -> Result<(), SubagentError> {
+        let child_mutex = self.child_lock(child_id);
+        let _guard = child_mutex.lock().expect("child lock");
         let activation = {
             let resident = self.resident.lock().expect("resident lock");
             resident.get(child_id).cloned()
         };
         let mut failures = Vec::new();
         if let Some(activation) = activation {
+            let end_result = if activation.settled {
+                None
+            } else {
+                let mut result = self.capture_result(&activation);
+                if matches!(&activation.resource, Resource::Local { .. })
+                    && result.stop_reason == crate::domain::StopReason::Completed
+                {
+                    result.stop_reason = crate::domain::StopReason::Aborted;
+                }
+                Some(result)
+            };
             match &activation.resource {
                 Resource::Local { .. } => {
-                    let cause = serde_json::json!({ "kind": "parent" });
-                    let _ = self.seams.agent_cancel(child_id, &cause, true);
+                    if !activation.settled {
+                        let cause = serde_json::json!({ "kind": "parent" });
+                        let _ = self.seams.agent_cancel(child_id, &cause, true);
+                    }
                     if let Err(error) = self.seams.agent_dispose(child_id) {
                         failures.push(error);
                     }
@@ -1289,6 +1305,9 @@ impl Manager {
                 .remove(child_id);
             activation.pool.release();
             self.release_unused_root_pools();
+            if let Some(result) = &end_result {
+                self.emit_end(&activation, result);
+            }
         }
         self.caller_results
             .lock()
@@ -1374,12 +1393,19 @@ impl Manager {
                 current.settled = true;
             }
         }
-        activation.pool.release();
-        {
-            let mut resident = self.resident.lock().expect("resident lock");
-            resident.remove(&activation.child_id);
+        if activation.delivery != DeliveryMode::Caller {
+            activation.pool.release();
+            {
+                let mut resident = self.resident.lock().expect("resident lock");
+                resident.remove(&activation.child_id);
+            }
+            self.release_unused_root_pools();
         }
-        self.release_unused_root_pools();
+        self.emit_end(activation, &result);
+    }
+
+    /// Emits the terminal subagent lifecycle edge for one activation.
+    fn emit_end(&self, activation: &Activation, result: &crate::domain::SubagentResult) {
         let local = matches!(activation.resource, Resource::Local { .. });
         self.seams.emit_lifecycle(
             crate::wire::EVENT_END,
@@ -1390,7 +1416,7 @@ impl Manager {
                 "local": local,
                 "parent": activation.parent_id,
                 "stopReason": result.stop_reason.as_str(),
-                "lastAssistantMessage": result.output,
+                "lastAssistantMessage": &result.output,
             }),
         );
     }

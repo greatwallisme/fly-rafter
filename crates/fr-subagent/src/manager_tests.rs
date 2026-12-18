@@ -1823,7 +1823,38 @@ fn caller_delivery_collects_the_result_without_a_parent_notice() {
     manager
         .dispose_activation(&receipt.child_id)
         .expect("dispose");
+    let disposed = seams.disposes.lock().expect("disposes lock").clone();
+    assert!(
+        disposed.contains(&receipt.child_id),
+        "caller dispose must dispose the settled local handle: {disposed:?}"
+    );
     let _ = manager.activation_result(&receipt.child_id).unwrap_err();
     assert!(manager.provider_exists("spawn"));
     assert!(!manager.provider_exists("missing"));
+}
+
+/// Forced disposal of a running child closes the lifecycle pair with one
+/// `subagent/end` edge carrying the aborted result.
+#[test]
+fn forced_dispose_emits_the_terminal_edge() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let mut request = spawn_request("forced-dispose-child");
+    request.delivery = crate::manager::DeliveryMode::Caller;
+    let receipt = manager.start_local(&request).expect("the child starts");
+    manager
+        .dispose_activation(&receipt.child_id)
+        .expect("dispose");
+    let lifecycle = seams.lifecycle.lock().expect("lifecycle lock").clone();
+    let ends: Vec<Value> = lifecycle
+        .iter()
+        .filter(|(event, _)| event == wire::EVENT_END)
+        .map(|(_, payload)| payload.clone())
+        .collect();
+    assert_eq!(ends.len(), 1, "one terminal edge per activation");
+    assert_eq!(ends[0]["id"], json!(receipt.child_id));
+    assert_eq!(ends[0]["stopReason"], json!("aborted"));
 }

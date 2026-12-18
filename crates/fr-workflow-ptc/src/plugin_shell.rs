@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
-use fr_wire::services::{ptc_runtime, session_persistence, workflow as workflow_wire};
+use fr_wire::services::{jobs, ptc_runtime, session_persistence, workflow as workflow_wire};
 use serde_json::{Value, json};
 
 use crate::config::RowConfig;
@@ -23,6 +23,10 @@ const DESCRIPTOR: &str = concat!(
     "\"subagents\",\"ptcRuntime\",\"sandbox-policy\",\"working-directory\",",
     "\"session-persistence\",\"jobs\"],\"listen\":{}}"
 );
+
+/// Services that invoke the engine through the dynamic channel: the PTC
+/// runtime for guest bindings and the jobs service for background-job kills.
+const GRANT_TARGETS: [&str; 2] = [ptc_runtime::SERVICE_NAME, jobs::SERVICE_NAME];
 
 /// The state the host setup handle points at.
 struct ShellState {
@@ -118,11 +122,13 @@ pub(crate) unsafe extern "C" fn setup(
         eprintln!("fr: {PLUGIN_NAME}: activation refused: declare event types: {error}");
         return std::ptr::null_mut();
     }
-    if let Err(error) = outbound.grant(ptc_runtime::SERVICE_NAME, workflow_wire::SERVICE_NAME) {
-        eprintln!(
-            "fr: {PLUGIN_NAME}: activation refused: grant workflowEngine to ptcRuntime: {error}"
-        );
-        return std::ptr::null_mut();
+    for target in GRANT_TARGETS {
+        if let Err(error) = outbound.grant(target, workflow_wire::SERVICE_NAME) {
+            eprintln!(
+                "fr: {PLUGIN_NAME}: activation refused: grant workflowEngine to {target}: {error}"
+            );
+            return std::ptr::null_mut();
+        }
     }
     let engine = Arc::new(Engine::new(ResolvedConfig::from(row), outbound));
     Box::into_raw(Box::new(ShellState { engine })).cast::<c_void>()
@@ -247,5 +253,10 @@ mod tests {
                 "jobs"
             ])
         );
+    }
+
+    #[test]
+    fn setup_grants_the_ptc_runtime_and_jobs_services() {
+        assert_eq!(super::GRANT_TARGETS, ["ptcRuntime", "jobs"]);
     }
 }

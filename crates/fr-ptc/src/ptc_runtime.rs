@@ -208,7 +208,7 @@ impl PtcRuntimeService {
         let seams = Arc::clone(&self.seams);
         let in_memory = Arc::clone(&self.in_memory);
         let entry = Arc::clone(&state);
-        let handle = std::thread::Builder::new()
+        let handle = match std::thread::Builder::new()
             .name("fr-ptc-runtime-run".to_owned())
             .spawn(move || {
                 in_memory.watch().wait(spec.policy.session_id.as_deref());
@@ -241,8 +241,16 @@ impl PtcRuntimeService {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     Some(outcome_json(&outcome));
-            })
-            .map_err(|error| format!("ptcRuntime run thread spawn failed: {error}"))?;
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.runs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&run_id);
+                return Err(format!("ptcRuntime run thread spawn failed: {error}"));
+            }
+        };
         {
             let mut threads = self
                 .threads
@@ -412,9 +420,11 @@ impl PtcRuntimeService {
             .map_err(|error| format!("ptcRuntime parse spawn failed: {error}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write as _;
-            stdin
-                .write_all(body.as_bytes())
-                .map_err(|error| format!("ptcRuntime parse stdin write failed: {error}"))?;
+            if let Err(error) = stdin.write_all(body.as_bytes()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("ptcRuntime parse stdin write failed: {error}"));
+            }
         }
         let output = child
             .wait_with_output()

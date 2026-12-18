@@ -397,12 +397,17 @@ fn serve_execute(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, ShellFai
     let token = call.get("token").and_then(Value::as_u64).unwrap_or(0);
     let mut cancel_sent = false;
     let settled = loop {
-        if !cancel_sent && abort_state(&state.host, token) {
-            let _ = state.host.require_json(
-                workflow_wire::SERVICE_NAME,
-                workflow_wire::METHOD_CANCEL,
-                &json!({ "runId": run_id, "reason": "parent step aborted" }),
-            );
+        if !cancel_sent
+            && abort_state(&state.host, token)
+            && state
+                .host
+                .require_json(
+                    workflow_wire::SERVICE_NAME,
+                    workflow_wire::METHOD_CANCEL,
+                    &json!({ "runId": run_id, "reason": "parent step aborted" }),
+                )
+                .is_ok()
+        {
             cancel_sent = true;
         }
         match state.host.require_json(

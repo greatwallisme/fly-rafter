@@ -22,7 +22,7 @@ workflow 引擎插件：经共享 PTC 运行时执行脚本并扇出子代理（
 - start 在任何事件/记录/作业发布前完成 meta/脚本解析/provider/cap/policy/语言校验；运行失败经 result stopReason 返回，不拒绝 Promise 载体。
 - `ptcRuntime` 回调 endpoint 以 `{runTag, args}` 封装，wait 端点 10ms 轮询 `{"pending":true}`；`agent()` 子代理以 `delivery:"caller"` 启动，结果轮询 activation-result 并在结束后 dispose。
 - 取消首因生效并传播至 `ptcRuntime#cancel`；teardown 取消全部活 run 并 join 线程。
-- setup grant `ptcRuntime` 调用 `workflowEngine`（否则绑定回调无权限）。
+- setup grant `ptcRuntime` 与 `jobs` 调用 `workflowEngine`（前者用于 PTC 绑定回调，后者用于后台 job kill 的 cancel 端点转发）。
 
 ## 测试与合约
 

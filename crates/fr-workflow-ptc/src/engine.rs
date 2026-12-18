@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -73,6 +73,34 @@ struct BackgroundState {
     max_result_chars: usize,
 }
 
+/// Admission and completion state for guest callback calls.
+#[derive(Debug, Default)]
+struct CallbackGate {
+    active: usize,
+    settling: bool,
+}
+
+/// Keeps one guest callback admitted until the callback returns.
+struct GuestCallbackGuard<'a> {
+    run: &'a Run,
+}
+
+impl Drop for GuestCallbackGuard<'_> {
+    fn drop(&mut self) {
+        let mut gate = self
+            .run
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gate.active = gate.active.saturating_sub(1);
+        let idle = gate.active == 0;
+        drop(gate);
+        if idle {
+            self.run.callbacks_idle.notify_all();
+        }
+    }
+}
+
 /// One live-or-settled workflow run.
 #[derive(Debug)]
 struct Run {
@@ -94,17 +122,58 @@ struct Run {
     cancelled: AtomicBool,
     ptc_run_id: Mutex<Option<String>>,
     ptc_cancel_sent: AtomicBool,
+    ptc_cancel_reported: AtomicBool,
     children: Mutex<BTreeMap<u64, String>>,
     live_agents: Mutex<BTreeMap<u64, WorkflowAgentInfo>>,
     started: AtomicU64,
     record: Option<RecordState>,
     background: Option<BackgroundState>,
+    callbacks: Mutex<CallbackGate>,
+    callbacks_idle: Condvar,
+    release_on_settle: AtomicBool,
     outcome: Mutex<Option<WorkflowResult>>,
 }
 
 impl Run {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn is_settling(&self) -> bool {
+        self.callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .settling
+    }
+
+    fn enter_callback(&self) -> Result<GuestCallbackGuard<'_>, String> {
+        let mut gate = self
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gate.settling {
+            return Err("workflow run has settled".to_owned());
+        }
+        gate.active += 1;
+        drop(gate);
+        Ok(GuestCallbackGuard { run: self })
+    }
+
+    /// Rejects new guest callbacks and waits for every admitted callback to
+    /// finish before the run publishes its terminal cleanup.
+    fn close_callbacks(&self) {
+        let mut gate = self
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gate.settling = true;
+        while gate.active > 0 {
+            gate = self
+                .callbacks_idle
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(gate);
     }
 
     fn cancel_reason(&self) -> Option<String> {
@@ -274,15 +343,19 @@ impl Engine {
                 &json!({ "body": script, "name": meta.name }),
             )
             .map_err(|error| format!("workflow script does not parse: {error}"))?;
+        let override_provider = match request.get("subagentProvider") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(name.as_str()),
+            Some(_) => {
+                return Err(
+                    "workflow subagentProvider must be a non-empty normalized string".to_owned(),
+                );
+            }
+        };
         let provider = resolve_provider(
             &self.config.provider,
-            request.get("subagentProvider").and_then(Value::as_str),
-            self.provider_exists(
-                request
-                    .get("subagentProvider")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&self.config.provider),
-            ),
+            override_provider,
+            self.provider_exists(override_provider.unwrap_or(&self.config.provider)),
         )
         .map_err(|error| error.message)?;
         let max_total_agents =
@@ -397,11 +470,15 @@ impl Engine {
             cancelled: AtomicBool::new(false),
             ptc_run_id: Mutex::new(None),
             ptc_cancel_sent: AtomicBool::new(false),
+            ptc_cancel_reported: AtomicBool::new(false),
             children: Mutex::new(BTreeMap::new()),
             live_agents: Mutex::new(BTreeMap::new()),
             started: AtomicU64::new(0),
             record,
             background,
+            callbacks: Mutex::new(CallbackGate::default()),
+            callbacks_idle: Condvar::new(),
+            release_on_settle: AtomicBool::new(false),
             outcome: Mutex::new(None),
         });
         self.runs
@@ -416,12 +493,22 @@ impl Engine {
         );
         let engine = Arc::clone(self);
         let thread_run = Arc::clone(&run);
-        let handle = std::thread::Builder::new()
+        let handle = match std::thread::Builder::new()
             .name("fr-workflow-run".to_owned())
             .spawn(move || {
                 drive(&engine, &thread_run);
-            })
-            .map_err(|error| format!("workflow run thread spawn failed: {error}"))?;
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let message = format!("workflow run thread spawn failed: {error}");
+                finalize(self, &run, error_result(&run, &message));
+                self.runs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
+                return Err(message);
+            }
+        };
         {
             let mut threads = self
                 .threads
@@ -536,6 +623,7 @@ impl Engine {
             .cloned();
         if let Some(run) = run {
             cancel_run(self, &run, "workflow disposed");
+            run.release_on_settle.store(true, Ordering::Release);
             let settled = run
                 .outcome
                 .lock()
@@ -568,11 +656,15 @@ impl Engine {
                 .cancel_reason()
                 .unwrap_or_else(|| "workflow cancelled".to_owned()));
         }
+        if run.is_settling() {
+            return Err("workflow run has settled".to_owned());
+        }
         Ok(run)
     }
 
     fn guest_begin(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
+        let _callback = run.enter_callback()?;
         let mut init = json!({
             "meta": run.meta,
             "body": run.body,
@@ -586,6 +678,7 @@ impl Engine {
 
     fn guest_start_child(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
+        let _callback = run.enter_callback()?;
         let args = request.get("args").cloned().unwrap_or(Value::Null);
         let Some(object) = args.as_object() else {
             return Err("workflow binding requires an object".to_owned());
@@ -648,12 +741,14 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(call_id, child_id.clone());
-        if run.is_cancelled() {
-            let _ = self.outbound.require_json(
+        if run.is_cancelled() || run.is_settling() {
+            if let Err(error) = self.outbound.require_json(
                 subagents::SERVICE_NAME,
                 subagents::METHOD_ACTIVATION_DISPOSE,
                 &json!({ "childId": child_id }),
-            );
+            ) {
+                eprintln!("fr: workflow-ptc: child dispose failed: {error}");
+            }
             run.children
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -665,6 +760,7 @@ impl Engine {
 
     fn guest_child_result(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
+        let _callback = run.enter_callback()?;
         let (call_id, child_id) = {
             let args = request.get("args").cloned().unwrap_or(Value::Null);
             let call_id = args
@@ -716,6 +812,7 @@ impl Engine {
 
     fn guest_dispose_child(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
+        let _callback = run.enter_callback()?;
         let call_id = request
             .get("args")
             .and_then(|args| args.get("callId"))
@@ -727,16 +824,19 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&call_id)
             .ok_or_else(|| "workflow child call is not active".to_owned())?;
-        self.outbound.require_json(
+        if let Err(error) = self.outbound.require_json(
             subagents::SERVICE_NAME,
             subagents::METHOD_ACTIVATION_DISPOSE,
             &json!({ "childId": child_id }),
-        )?;
+        ) {
+            eprintln!("fr: workflow-ptc: child dispose failed: {error}");
+        }
         Ok(Value::Null)
     }
 
     fn guest_progress(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
+        let _callback = run.enter_callback()?;
         let args = request.get("args").cloned().unwrap_or(Value::Null);
         let Some(events) = args.as_array() else {
             return Err("workflow progress requires an array of events".to_owned());
@@ -959,7 +1059,7 @@ fn validate_agent_info(value: Option<&Value>, end: bool) -> Result<WorkflowAgent
     let seq = info
         .get("seq")
         .and_then(Value::as_u64)
-        .filter(|seq| *seq >= 1)
+        .filter(|seq| *seq >= 1 && *seq <= 9_007_199_254_740_991)
         .ok_or_else(|| "workflow agent sequence must be a positive integer".to_owned())?;
     let label = info
         .get("label")
@@ -972,7 +1072,7 @@ fn validate_agent_info(value: Option<&Value>, end: bool) -> Result<WorkflowAgent
         .ok_or_else(|| "workflow child id must be a string".to_owned())?
         .to_owned();
     let phase = match info.get("phase") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(Value::String(phase)) => Some(phase.clone()),
         Some(_) => return Err("workflow agent phase must be a string".to_owned()),
     };
@@ -1031,17 +1131,30 @@ fn send_ptc_cancel(engine: &Engine, run: &Run, ptc_id: &str, reason: &str) {
     if run.ptc_cancel_sent.swap(true, Ordering::AcqRel) {
         return;
     }
-    let _ = engine.outbound.require_json(
+    if let Err(error) = engine.outbound.require_json(
         ptc_runtime::SERVICE_NAME,
         ptc_runtime::METHOD_CANCEL,
         &json!({ "run_id": ptc_id, "reason": reason }),
-    );
+    ) {
+        run.ptc_cancel_sent.store(false, Ordering::Release);
+        if !run.ptc_cancel_reported.swap(true, Ordering::AcqRel) {
+            eprintln!("fr: workflow-ptc: cancel request failed: {error}");
+        }
+    }
 }
 
 /// The run's driving thread: resolve the directory, start the PTC guest,
 /// poll until settlement, then finalize cleanup/events/records/job.
 fn drive(engine: &Engine, run: &Run) {
     let outcome = execute_run(engine, run);
+    // dsh's catch arm lets cancellation win over every runtime error before
+    // settlement; keep that priority even when the failure happens before
+    // the poll loop.
+    let outcome = if run.is_cancelled() {
+        cancelled_result_if_any(run).unwrap_or(outcome)
+    } else {
+        outcome
+    };
     finalize(engine, run, outcome);
 }
 
@@ -1209,6 +1322,7 @@ fn error_result(run: &Run, error: impl Into<String>) -> WorkflowResult {
 }
 
 fn finalize(engine: &Engine, run: &Run, result: WorkflowResult) {
+    run.close_callbacks();
     let remaining: Vec<(u64, String)> = {
         let mut children = run
             .children
@@ -1274,7 +1388,7 @@ fn finalize(engine: &Engine, run: &Run, result: WorkflowResult) {
     *run.outcome
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-    if run.background.is_some() {
+    if run.background.is_some() || run.release_on_settle.load(Ordering::Acquire) {
         engine
             .runs
             .lock()
@@ -1346,13 +1460,57 @@ mod tests {
             cancelled: AtomicBool::new(false),
             ptc_run_id: Mutex::new(None),
             ptc_cancel_sent: AtomicBool::new(false),
+            ptc_cancel_reported: AtomicBool::new(false),
             children: Mutex::new(BTreeMap::new()),
             live_agents: Mutex::new(BTreeMap::new()),
             started: AtomicU64::new(0),
             record: None,
             background: None,
+            callbacks: Mutex::new(CallbackGate::default()),
+            callbacks_idle: Condvar::new(),
+            release_on_settle: AtomicBool::new(false),
             outcome: Mutex::new(None),
         }
+    }
+
+    #[test]
+    fn early_dispose_releases_the_run_when_it_finally_settles() {
+        let engine = test_engine();
+        let run = Arc::new(test_run("run-early"));
+        engine
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert("run-early".to_owned(), Arc::clone(&run));
+        engine
+            .dispose_run(&json!({"runId": "run-early"}))
+            .expect("early dispose");
+        assert!(
+            engine
+                .runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key("run-early"),
+            "a running run stays addressable until it settles"
+        );
+        finalize(
+            &engine,
+            &run,
+            WorkflowResult {
+                value: Value::Null,
+                stop_reason: WorkflowStopReason::Cancelled,
+                error: Some("workflow run cancelled: workflow disposed".to_owned()),
+                agents_started: 0,
+            },
+        );
+        assert!(
+            engine
+                .runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "the early dispose request releases the run after settlement"
+        );
     }
 
     #[test]
@@ -1517,6 +1675,111 @@ mod tests {
                 .enabled
                 .load(Ordering::Acquire)
         );
+    }
+
+    #[test]
+    fn cancellation_wins_over_runtime_errors() {
+        let engine = test_engine();
+        let run = Arc::new(test_run("run-cancelled"));
+        cancel_run(&engine, &run, "stop requested");
+        drive(&engine, &run);
+        let outcome = run
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .expect("drive settles the run");
+        assert_eq!(outcome.stop_reason, WorkflowStopReason::Cancelled);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("workflow run cancelled: stop requested")
+        );
+    }
+
+    #[test]
+    fn finalize_waits_for_inflight_guest_callbacks_and_rejects_new_ones() {
+        let engine = test_engine();
+        let run = Arc::new(test_run("run-callbacks"));
+        let guard = run.enter_callback().expect("callback admitted");
+        let worker_engine = Arc::clone(&engine);
+        let worker_run = Arc::clone(&run);
+        let worker = std::thread::spawn(move || {
+            finalize(
+                &worker_engine,
+                &worker_run,
+                WorkflowResult {
+                    value: json!("ok"),
+                    stop_reason: WorkflowStopReason::Completed,
+                    error: None,
+                    agents_started: 0,
+                },
+            );
+        });
+        while !run.is_settling() {
+            std::thread::yield_now();
+        }
+        assert!(
+            run.outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none(),
+            "finalize waits for the admitted callback"
+        );
+        assert!(
+            run.enter_callback().is_err(),
+            "new guest callbacks are rejected during settling"
+        );
+        drop(guard);
+        worker.join().expect("finalize worker joins");
+        assert!(
+            run.outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some(),
+            "finalize completes after the callback returns"
+        );
+    }
+
+    #[test]
+    fn guest_dispose_failure_is_contained_and_removes_child() {
+        let engine = test_engine();
+        let run = Arc::new(test_run("run-dispose"));
+        run.children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(7, "child-1".to_owned());
+        engine
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert("run-dispose".to_owned(), Arc::clone(&run));
+        let reply = engine
+            .guest_dispose_child(&json!({"runTag": "run-dispose", "args": {"callId": 7}}))
+            .expect("child dispose failure is logged, not propagated");
+        assert_eq!(reply, Value::Null);
+        assert!(
+            run.children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn failed_ptc_cancel_is_retried_on_the_next_loop() {
+        let engine = test_engine();
+        let run = test_run("run-cancel-retry");
+        send_ptc_cancel(&engine, &run, "ptc-1", "stop");
+        assert!(
+            !run.ptc_cancel_sent.load(Ordering::Acquire),
+            "a failed cancel stays eligible for retry"
+        );
+        assert!(
+            run.ptc_cancel_reported.load(Ordering::Acquire),
+            "the failure is reported once"
+        );
+        send_ptc_cancel(&engine, &run, "ptc-1", "stop");
+        assert!(!run.ptc_cancel_sent.load(Ordering::Acquire));
     }
 
     #[test]
