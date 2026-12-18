@@ -299,14 +299,11 @@ fn register_failures_are_verbatim() {
         .expect("a full JSON Schema MCP parameter table registers");
     // An MCP tool with a bogus `type` word is still refused.
     let mcp_bad = McpBadType {
-        parameters: json!({ "input": { "type": "json" } }),
-        output: ToolOutput {
-            schema: json!({"type": "string"}),
-            render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
-                text_content(value.as_str().unwrap_or_default())
-            }),
-            presentation_meta: None,
-        },
+        parameters: json!({
+            "type": "object",
+            "properties": { "input": { "type": "json" } },
+        }),
+        output: string_output(),
     };
     let refusal = registry.register(Arc::new(mcp_bad)).unwrap_err();
     assert!(
@@ -323,6 +320,43 @@ fn register_failures_are_verbatim() {
     );
     drop(registered);
     assert!(registry.get("echo").is_none());
+}
+
+#[test]
+fn external_tool_parameter_root_must_be_object() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    // An author-side property map (no root `type: "object"`) must not reach
+    // the provider as `function.parameters` (the ctyun tools.13 incident).
+    let mcp_property_map = McpBadType {
+        parameters: json!({
+            "server": { "type": "string", "required": true },
+        }),
+        output: string_output(),
+    };
+    let refusal = registry.register(Arc::new(mcp_property_map)).unwrap_err();
+    assert_eq!(refusal.to_string(), "$.type must be \"object\"");
+    let mcp_array_root = McpBadType {
+        parameters: json!({ "type": "array", "items": { "type": "string" } }),
+        output: string_output(),
+    };
+    let refusal = registry.register(Arc::new(mcp_array_root)).unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("$.type must be \"object\", got \"array\""),
+        "a non-object root schema is refused too: {refusal}"
+    );
+}
+
+/// The string output contract shared by raw test definitions.
+fn string_output() -> ToolOutput {
+    ToolOutput {
+        schema: json!({"type": "string"}),
+        render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
+            text_content(value.as_str().unwrap_or_default())
+        }),
+        presentation_meta: None,
+    }
 }
 
 /// The raw builder fields of one echo-shaped tool.

@@ -1780,15 +1780,18 @@ fn type_error(message: &str) -> ToolError {
 }
 
 /// The model-compatibility gate for an EXTERNAL (MCP) tool's parameter
-/// schema: every `type` keyword must be a real JSON Schema type.
+/// schema: the root must be a JSON Schema object with `type: "object"`,
+/// and every `type` keyword must be a real JSON Schema type.
 ///
 /// MCP servers ship full JSON Schema (`$ref`, `anyOf`, `minimum`, `format`,
 /// …) that the fr value-schema compiler legitimately rejects, so those tools
 /// cannot take the narrower `assert_supported_json_schema` gate. They still
-/// must not ship an invalid `type` word — the one schema fault the model
-/// provider turns into a whole-array rejection (the 2026-11-29
-/// `cordis_inspect_query` `type: json` incident). This walks the tree and
-/// refuses any `type` that is not a JSON Schema type.
+/// must not ship an invalid parameter table — the schema faults a model
+/// provider turns into a whole-array rejection: a bogus `type` word (the
+/// 2026-11-29 `cordis_inspect_query` `type: json` incident) and a root that
+/// is not an object JSON Schema (the 2026-12-18 ctyun `tools.13` incident,
+/// where author-side property maps skipped the `defineTool` compiler). This
+/// walks the tree and refuses any `type` that is not a JSON Schema type.
 ///
 /// # Errors
 ///
@@ -1797,6 +1800,19 @@ fn assert_model_compatible_param_types(schema: &Value) -> Result<(), String> {
     const TYPES: [&str; 7] = [
         "object", "array", "string", "number", "integer", "boolean", "null",
     ];
+    let Some(root) = schema.as_object() else {
+        return Err("$ must be a JSON Schema object".to_owned());
+    };
+    match root.get("type") {
+        Some(Value::String(word)) if word == "object" => {}
+        Some(Value::String(word)) => {
+            return Err(format!("$.type must be \"object\", got \"{word}\""));
+        }
+        Some(other) => {
+            return Err(format!("$.type must be \"object\", got {other}"));
+        }
+        None => return Err("$.type must be \"object\"".to_owned()),
+    }
     let mut stack = vec![(schema, "$".to_owned())];
     while let Some((node, path)) = stack.pop() {
         match node {

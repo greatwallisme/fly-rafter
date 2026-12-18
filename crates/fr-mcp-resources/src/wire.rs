@@ -79,36 +79,43 @@ pub fn resource_servers_section(servers: &[String]) -> String {
     )
 }
 
-/// The shared `server`/`cursor` parameter pair (dsh tools.ts:15-18).
+/// The shared `server`/`cursor` parameter schema (dsh tools.ts:15-18,
+/// compiled by `defineTool` into a root object JSON Schema).
 #[must_use]
 pub fn list_parameters() -> Value {
     json!({
-        "server": {
-            "type": "string",
-            "required": true,
-            "description": "Configured MCP server name.",
+        "type": "object",
+        "properties": {
+            "server": {
+                "type": "string",
+                "description": "Configured MCP server name.",
+            },
+            "cursor": {
+                "type": "string",
+                "description": "Continuation cursor returned by this server.",
+            },
         },
-        "cursor": {
-            "type": "string",
-            "description": "Continuation cursor returned by this server.",
-        },
+        "required": ["server"],
     })
 }
 
-/// The `read_mcp_resource` parameter object (dsh tools.ts:54-58).
+/// The `read_mcp_resource` parameter schema (dsh tools.ts:54-58,
+/// compiled by `defineTool` into a root object JSON Schema).
 #[must_use]
 pub fn read_parameters() -> Value {
     json!({
-        "server": {
-            "type": "string",
-            "required": true,
-            "description": "Configured MCP server name.",
+        "type": "object",
+        "properties": {
+            "server": {
+                "type": "string",
+                "description": "Configured MCP server name.",
+            },
+            "uri": {
+                "type": "string",
+                "description": "Resource URI to read. Use a listed URI or an expanded resource template.",
+            },
         },
-        "uri": {
-            "type": "string",
-            "required": true,
-            "description": "Resource URI to read. Use a listed URI or an expanded resource template.",
-        },
+        "required": ["server", "uri"],
     })
 }
 
@@ -181,4 +188,41 @@ pub fn section_registration() -> Value {
         },
         "interpolate": false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list_parameters, read_parameters, tool_registrations};
+    use serde_json::json;
+
+    #[test]
+    fn resource_tool_parameters_are_root_object_json_schemas() {
+        let list = list_parameters();
+        assert_eq!(list["type"], "object");
+        assert_eq!(list["required"], json!(["server"]));
+        assert_eq!(list["properties"]["server"]["type"], "string");
+        assert_eq!(list["properties"]["cursor"]["type"], "string");
+        assert!(list["properties"]["server"].get("required").is_none());
+
+        let read = read_parameters();
+        assert_eq!(read["type"], "object");
+        assert_eq!(read["required"], json!(["server", "uri"]));
+        assert_eq!(read["properties"]["server"]["type"], "string");
+        assert_eq!(read["properties"]["uri"]["type"], "string");
+        assert!(read["properties"]["uri"].get("required").is_none());
+
+        for registration in tool_registrations() {
+            let parameters = &registration["parameters"];
+            assert_eq!(
+                parameters["type"], "object",
+                "{} parameters must be a root object JSON Schema",
+                registration["name"]
+            );
+            assert!(
+                parameters["properties"].is_object(),
+                "{} parameters must carry a properties object",
+                registration["name"]
+            );
+        }
+    }
 }
