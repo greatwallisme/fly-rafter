@@ -90,7 +90,10 @@ pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> Drive
 ///
 /// The handle lands in the shell's driver registry so the `teardown`
 /// broadcast-and-join half observes it (the v3 thread discipline: every
-/// plugin-owned thread joins before `teardown` returns).
+/// plugin-owned thread joins before `teardown` returns). When `start_gate`
+/// is given, the thread parks on it until the caller releases the gate
+/// after the `agent/created` dispatch settles (the `SessionStart` staging
+/// window), so a pre-attached inbox command cannot run a pre-step first.
 ///
 /// # Errors
 ///
@@ -98,11 +101,15 @@ pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> Drive
 pub fn spawn_driver(
     session_id: &str,
     driver: LoopDriver,
+    start_gate: Option<std::sync::Arc<std::sync::Barrier>>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name(format!("fr-agent-loop:{session_id}"))
         .spawn(move || {
             let mut driver = driver;
+            if let Some(gate) = start_gate {
+                let _ = gate.wait();
+            }
             driver.run();
         })
         .map_err(|error| format!("driver thread spawn failed: {error}"))

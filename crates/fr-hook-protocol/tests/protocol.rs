@@ -278,6 +278,11 @@ fn durable_event_payloads_match_the_wire_shape() {
     );
     assert_eq!(summarize_stderr("   ", 10), None);
     assert_eq!(summarize_stderr("abcdef", 3).as_deref(), Some("abc…"));
+    assert_eq!(
+        summarize_stderr("😀😀😀", 3).as_deref(),
+        Some("😀…"),
+        "the cap counts UTF-16 units and cuts on a char boundary"
+    );
 }
 
 struct RecordingShell {

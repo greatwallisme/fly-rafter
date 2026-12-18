@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use dougong_abi::{HostExports, STATUS_FAILED, STATUS_OK};
 use fr_hook_protocol::bridge::{
-    BridgeState, EV_AGENT_CREATED, EV_PRE_STEP, EV_SUBAGENT_END, EV_SUBAGENT_START, EventReply,
-    setup_bridge,
+    BridgeState, EV_AGENT_CREATED, EV_PRE_STEP, EV_SESSION_DISPOSED, EV_SUBAGENT_END,
+    EV_SUBAGENT_START, EventReply, setup_bridge,
 };
 use fr_hook_protocol::config::Dialect;
 use fr_wire::services::{
@@ -41,6 +41,9 @@ struct FakeHost {
     appends: Mutex<Vec<(String, String, Value)>>,
     grants: Mutex<Vec<(String, String)>>,
     registrations: Mutex<Vec<Value>>,
+    unregistrations: Mutex<Vec<u64>>,
+    fail_registration_at: std::sync::atomic::AtomicU32,
+    fail_wait_once: AtomicBool,
     injected: Mutex<Vec<Value>>,
     steered: Mutex<Vec<Value>>,
     shell_results: Mutex<VecDeque<RawShellResult>>,
@@ -56,6 +59,9 @@ impl FakeHost {
             appends: Mutex::new(Vec::new()),
             grants: Mutex::new(Vec::new()),
             registrations: Mutex::new(Vec::new()),
+            unregistrations: Mutex::new(Vec::new()),
+            fail_registration_at: std::sync::atomic::AtomicU32::new(0),
+            fail_wait_once: AtomicBool::new(false),
             injected: Mutex::new(Vec::new()),
             steered: Mutex::new(Vec::new()),
             shell_results: Mutex::new(VecDeque::new()),
@@ -250,6 +256,9 @@ unsafe extern "C" fn fake_require(
         }
         "jobs" => {
             if method == jobs::METHOD_WAIT {
+                if fake.fail_wait_once.swap(false, Ordering::AcqRel) {
+                    return fail_reply("jobs wait fault", out, cap, out_len);
+                }
                 return reply_json(
                     &json!({ "id": "job-1", "status": "completed" }),
                     out,
@@ -271,11 +280,32 @@ unsafe extern "C" fn fake_require(
                 );
             }
             if method == tools::METHOD_REGISTER_LISTENER {
+                let count = u32::try_from(
+                    fake.registrations
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .len(),
+                )
+                .unwrap_or(u32::MAX);
+                if fake.fail_registration_at.load(Ordering::Acquire) == count + 1 {
+                    return fail_reply("registration refused", out, cap, out_len);
+                }
                 fake.registrations
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(payload);
-                return reply_json(&json!({ "id": "listener" }), out, cap, out_len);
+                return reply_json(&json!({ "id": 101 + count }), out, cap, out_len);
+            }
+            if method == tools::METHOD_UNREGISTER_LISTENER {
+                let id = payload
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                fake.unregistrations
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(id);
+                return reply_json(&json!({}), out, cap, out_len);
             }
         }
         "agent" => {
@@ -980,5 +1010,180 @@ fn bridge_load_failure_is_inactive_and_preserves_the_waterfall_identity() {
     assert!(
         fake.appends().is_empty(),
         "inactive bridge appends no hook events"
+    );
+}
+
+#[test]
+fn bridge_disposal_of_stale_pending_pre_step_does_not_deadlock() {
+    let fake = FakeHost::new();
+    fake.push_shell(shell_json(
+        0,
+        &json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "prompt note"
+            }
+        })
+        .to_string(),
+        "",
+    ));
+    let state = setup_claude(
+        fake,
+        &json!({
+            "UserPromptSubmit": [{
+                "hooks": [{ "type": "command", "command": "prompt-hook" }]
+            }]
+        }),
+    );
+    let pre_step = json!({
+        "sessionId": "s1",
+        "messages": [{
+            "role": "user",
+            "id": "m1",
+            "content": [{ "type": "text", "text": "go" }],
+            "source": { "kind": "user" }
+        }],
+        "turn": 1,
+        "step": 1,
+    });
+    let bytes = pre_step.to_string().into_bytes();
+    let reply = state
+        .on_event(EV_PRE_STEP, &bytes, 1)
+        .expect("pre-step handles");
+    assert_eq!(reply, EventReply::Deferred(None));
+    // The downstream chain never settled: disposal must not deadlock on the
+    // stale pending continuation and must drop its context.
+    let disposed = state
+        .on_event(EV_SESSION_DISPOSED, br#"{"sessionId":"s1"}"#, 0)
+        .expect("disposal handles");
+    assert_eq!(disposed, EventReply::Reply(b"null".to_vec()));
+    let settled = state
+        .on_next(STATUS_OK, &bytes)
+        .expect("continuation settles");
+    assert_eq!(settled, bytes, "the stale context is dropped");
+}
+
+#[test]
+fn bridge_stale_pre_step_context_does_not_leak_into_the_next_invocation() {
+    let fake = FakeHost::new();
+    fake.push_shell(shell_json(
+        0,
+        &json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "session-a note"
+            }
+        })
+        .to_string(),
+        "",
+    ));
+    fake.push_shell(shell_json(0, "{}", ""));
+    let state = setup_claude(
+        fake,
+        &json!({
+            "UserPromptSubmit": [{
+                "hooks": [{ "type": "command", "command": "prompt-hook" }]
+            }]
+        }),
+    );
+    let first = json!({
+        "sessionId": "a",
+        "messages": [{
+            "role": "user",
+            "id": "m1",
+            "content": [{ "type": "text", "text": "go" }],
+            "source": { "kind": "user" }
+        }],
+        "turn": 1,
+        "step": 1,
+    });
+    let first_bytes = first.to_string().into_bytes();
+    let reply = state
+        .on_event(EV_PRE_STEP, &first_bytes, 1)
+        .expect("first pre-step handles");
+    assert_eq!(reply, EventReply::Deferred(None));
+
+    // The first downstream chain failed, so its continuation never ran.
+    let second = json!({
+        "sessionId": "b",
+        "messages": [{
+            "role": "user",
+            "id": "m2",
+            "content": [{ "type": "text", "text": "again" }],
+            "source": { "kind": "user" }
+        }],
+        "turn": 1,
+        "step": 1,
+    });
+    let second_bytes = second.to_string().into_bytes();
+    let reply = state
+        .on_event(EV_PRE_STEP, &second_bytes, 1)
+        .expect("second pre-step handles");
+    assert_eq!(reply, EventReply::Deferred(None));
+    let settled = state
+        .on_next(STATUS_OK, &second_bytes)
+        .expect("second continuation settles");
+    assert_eq!(
+        settled, second_bytes,
+        "session A's context is not injected into session B"
+    );
+}
+
+#[test]
+fn bridge_setup_failure_unregisters_registered_tools_listeners() {
+    let fake = FakeHost::new();
+    fake.fail_registration_at.store(2, Ordering::Release);
+    let path = temp_config("rollback", &json!({ "hooks": {} }));
+    let config = json!({ "config-path": path.to_string_lossy() });
+    assert!(
+        setup_bridge(Dialect::ClaudeCode, host_exports(fake), &config).is_none(),
+        "the second registration failure refuses activation"
+    );
+    let unregistered = fake
+        .unregistrations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(unregistered, vec![101], "the first listener is rolled back");
+}
+
+#[test]
+fn bridge_wait_fault_cancels_the_running_hook_job() {
+    let fake = FakeHost::new();
+    fake.push_shell(shell_json(0, "{}", ""));
+    let state = setup_claude(
+        fake,
+        &json!({
+            "PreToolUse": [{
+                "matcher": "bash",
+                "hooks": [{ "type": "command", "command": "pre-hook" }]
+            }]
+        }),
+    );
+    fake.fail_wait_once.store(true, Ordering::Release);
+    let pre_enter = json!({
+        "stage": "pre-execute",
+        "leg": "enter",
+        "token": 1,
+        "call": {
+            "token": 11,
+            "call_id": "c1",
+            "name": "bash",
+            "arguments": { "command": "ls" },
+            "agent": "s1"
+        }
+    });
+    let reply = state
+        .call(1, pre_enter.to_string().as_bytes())
+        .expect("a wait fault degrades to a non-blocking outcome");
+    assert_eq!(reply, br#"{"kind":"delegate"}"#);
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|(service, method, payload)| {
+            service == jobs::SERVICE_NAME
+                && *method == jobs::METHOD_KILL
+                && payload["reason"] == "hook aborted"
+        }),
+        "the wait fault cancels the running job: {calls:?}"
     );
 }

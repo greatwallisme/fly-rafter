@@ -47,15 +47,27 @@ pub struct HookResultRecord {
 }
 
 /// Truncates a hook's stderr for `hook/result` (`None` when blank).
+///
+/// The cap counts UTF-16 code units like the dsh `string.length` /
+/// `string.slice` boundary; the cut stays on a Rust `char` boundary so the
+/// persisted summary is always valid UTF-8.
 #[must_use]
 pub fn summarize_stderr(stderr: &str, max_chars: usize) -> Option<String> {
     let trimmed = stderr.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let length = trimmed.chars().count();
-    if length > max_chars {
-        let mut summary: String = trimmed.chars().take(max_chars).collect();
+    if trimmed.encode_utf16().count() > max_chars {
+        let mut summary = String::new();
+        let mut used = 0_usize;
+        for character in trimmed.chars() {
+            let units = character.len_utf16();
+            if used + units > max_chars {
+                break;
+            }
+            used += units;
+            summary.push(character);
+        }
         summary.push('…');
         Some(summary)
     } else {

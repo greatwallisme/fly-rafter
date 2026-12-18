@@ -262,17 +262,24 @@ impl HostLink {
     ) -> Result<HookShellOutcome, String> {
         let (job_id, _started) = self.start_hook_job(request)?;
         let remove_payload = json!({ "id": job_id });
-        let mut kill_sent = false;
-        let mut kill_at = None;
+        let mut kill_confirmed = false;
+        let mut kill_at: Option<Instant> = None;
+        let mut kill_error_logged = false;
+        let kill_body = json!({ "id": job_id, "reason": "hook aborted" });
         let result = loop {
-            if cancelled() && !kill_sent {
-                let _kill = self.require_json(
-                    jobs::SERVICE_NAME,
-                    jobs::METHOD_KILL,
-                    &json!({ "id": job_id, "reason": "hook aborted" }),
-                );
-                kill_sent = true;
-                kill_at = Some(Instant::now());
+            if cancelled() && !kill_confirmed {
+                if kill_at.is_none() {
+                    kill_at = Some(Instant::now());
+                }
+                match self.require_json(jobs::SERVICE_NAME, jobs::METHOD_KILL, &kill_body) {
+                    Ok(_reply) => kill_confirmed = true,
+                    Err(error) => {
+                        if !kill_error_logged {
+                            eprintln!("fr-hook-protocol: hook job {job_id} kill failed: {error}");
+                            kill_error_logged = true;
+                        }
+                    }
+                }
             }
             let view = match self.require_json(
                 jobs::SERVICE_NAME,
@@ -280,7 +287,17 @@ impl HostLink {
                 &json!({ "id": job_id, "timeout_ms": HOOK_WAIT_SLICE_MS }),
             ) {
                 Ok(view) => view,
-                Err(error) => break Err(error),
+                Err(error) => {
+                    // A wait fault must not orphan the running hook process:
+                    // request its cancellation before surfacing the failure.
+                    if !kill_confirmed
+                        && let Err(kill_error) =
+                            self.require_json(jobs::SERVICE_NAME, jobs::METHOD_KILL, &kill_body)
+                    {
+                        eprintln!("fr-hook-protocol: hook job {job_id} kill failed: {kill_error}");
+                    }
+                    break Err(error);
+                }
             };
             let status = view.get("status").and_then(Value::as_str).unwrap_or("");
             if status != "running" && status != "stopping" {
@@ -297,11 +314,13 @@ impl HostLink {
                 break Err("hook command did not settle after cancellation".to_owned());
             }
         };
-        let _removed = self.require_raw(
+        if let Err(error) = self.require_raw(
             jobs::SERVICE_NAME,
             jobs::METHOD_REMOVE,
             &serde_json::to_vec(&remove_payload).unwrap_or_default(),
-        );
+        ) {
+            eprintln!("fr-hook-protocol: hook job {job_id} remove failed: {error}");
+        }
         let result = result?;
         let exit_code = result
             .get("exitCode")

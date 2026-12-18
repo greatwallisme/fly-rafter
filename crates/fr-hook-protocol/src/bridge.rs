@@ -337,6 +337,7 @@ pub fn setup_bridge(
             );
             return None;
         }
+        let mut registered: Vec<u64> = Vec::new();
         for (stage, method) in [
             ("pre-execute", tools_callback_method(dialect, true)),
             ("post-execute", tools_callback_method(dialect, false)),
@@ -348,20 +349,52 @@ pub fn setup_bridge(
                     "method": method,
                 },
             });
-            if let Err(error) = link.require_json(
+            let reply = match link.require_json(
                 tools::SERVICE_NAME,
                 tools::METHOD_REGISTER_LISTENER,
                 &registration,
             ) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    unregister_tools_listeners(&link, dialect, &registered);
+                    eprintln!(
+                        "{}: activation refused: tools {stage} listener registration failed: {error}",
+                        dialect.plugin_name()
+                    );
+                    return None;
+                }
+            };
+            let Some(id) = reply.get("id").and_then(Value::as_u64) else {
+                unregister_tools_listeners(&link, dialect, &registered);
                 eprintln!(
-                    "{}: activation refused: tools {stage} listener registration failed: {error}",
+                    "{}: activation refused: tools {stage} listener registration reply carries no id",
                     dialect.plugin_name()
                 );
                 return None;
-            }
+            };
+            registered.push(id);
         }
     }
     Some(Box::new(BridgeState { inner }))
+}
+
+/// Unregisters the tools listeners this activation already registered.
+/// A refused setup must not leave the tools service pointing at a service
+/// the refused activation never provides (the fail-closed endpoint would
+/// deny every later tool call).
+fn unregister_tools_listeners(link: &HostLink, dialect: Dialect, registered: &[u64]) {
+    for id in registered.iter().rev() {
+        if let Err(error) = link.require_json(
+            tools::SERVICE_NAME,
+            tools::METHOD_UNREGISTER_LISTENER,
+            &json!({ "id": id }),
+        ) {
+            eprintln!(
+                "{}: activation rollback: tools listener {id} unregister failed: {error}",
+                dialect.plugin_name()
+            );
+        }
+    }
 }
 
 /// The callback method selector for one tools stage.
@@ -424,6 +457,12 @@ impl BridgeState {
     /// Returns the continuation failure or the reply encode failure.
     pub fn on_next(&self, chain_status: i32, chain: &[u8]) -> Result<Vec<u8>, String> {
         if chain_status != STATUS_OK {
+            let _stale = self
+                .inner
+                .pending_pre_step
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             return Err("hook waterfall continuation failed".to_owned());
         }
         self.inner.handle_pre_step_next(chain)
@@ -865,6 +904,16 @@ impl BridgeInner {
 
     /// Handles the `agent/pre-step` waterfall listener.
     fn handle_pre_step(&self, payload: &[u8], next_available: u32) -> Result<EventReply, String> {
+        // The activation lock spans every deferred waterfall continuation,
+        // so a pending continuation still present when a new pre-step
+        // arrives belongs to an invocation that never settled (its
+        // downstream chain failed or was cancelled). Drop it before it can
+        // leak into this batch.
+        let _stale = self
+            .pending_pre_step
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let original: Value =
             serde_json::from_slice(payload).map_err(|error| format!("agent/pre-step: {error}"))?;
         let session_id = original
@@ -1028,18 +1077,17 @@ impl BridgeInner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_token, pending| pending.session_id.as_deref() != Some(session_id));
-        if let Some(pending) = self
+        let mut pending_pre_step = self
             .pending_pre_step
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending_pre_step
             .as_ref()
-            && pending.session_id == session_id
+            .is_some_and(|pending| pending.session_id == session_id)
         {
-            *self
-                .pending_pre_step
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            *pending_pre_step = None;
         }
+        drop(pending_pre_step);
         self.subagent_children
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

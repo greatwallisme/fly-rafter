@@ -1800,7 +1800,7 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             &flush_body,
         )
         .map_err(|error| format!("session create flush failed: {error}"))?;
-    let reply = attach_session_driver(
+    attach_session_driver(
         state,
         &request.session_id,
         &request.cwd,
@@ -1810,9 +1810,8 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             reasoning_effort: request.reasoning_effort,
             max_tokens: validated_max_tokens(request.max_tokens)?,
         },
-    )?;
-    dispatch_agent_created(state.sessions.outbound, &request.session_id, "startup")?;
-    Ok(reply)
+        "startup",
+    )
 }
 /// The realm-local RESUME arm (the dsh `agents.resume` wire face),
 /// served by a [`Role::Child`] activation: guard the local registry,
@@ -1857,7 +1856,7 @@ fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             },
             Ok,
         )?;
-    let reply = attach_session_driver(
+    attach_session_driver(
         state,
         &request.session_id,
         &cwd,
@@ -1867,9 +1866,8 @@ fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             reasoning_effort: request.reasoning_effort,
             max_tokens: validated_max_tokens(request.max_tokens)?,
         },
-    )?;
-    dispatch_agent_created(state.sessions.outbound, &request.session_id, "resume")?;
-    Ok(reply)
+        "resume",
+    )
 }
 
 /// Publishes the serial `agent/created` lifecycle event after the
@@ -1902,18 +1900,24 @@ fn dispatch_agent_created(
     })
 }
 /// Builds the production driver over the created/claimed session,
-/// spawns its thread, and registers the handle. The mailbox attaches
-/// through the same helper the inbound faces use, so a send queued
-/// before the attach drains into the live driver (decision 46).
+/// spawns its thread, registers the handle, and publishes `agent/created`.
+/// The mailbox attaches through the same helper the inbound faces use, so a
+/// send queued before the attach drains into the live driver (decision 46).
+/// The driver thread parks on a start gate until the `agent/created`
+/// dispatch settles, so a pre-attached command cannot run a pre-step
+/// before `SessionStart` listeners staged their context. A dispatch failure
+/// rolls the attached session back (driver joined, write lease released)
+/// instead of leaving a live driver behind a failed create/resume call.
 ///
 /// # Errors
 ///
-/// Returns the restore or spawn refusal.
+/// Returns the restore, spawn, or `agent/created` dispatch refusal.
 fn attach_session_driver(
     state: &ShellState,
     session_id: &str,
     cwd: &str,
     options: AgentOptions,
+    created_source: &str,
 ) -> Result<Vec<u8>, String> {
     let mailbox = session_mailbox(&state.sessions, session_id);
     let events = Arc::new(AgentEvents::new(
@@ -1928,7 +1932,8 @@ fn attach_session_driver(
         production_deps(state.sessions.outbound, session_id, cwd),
     )
     .map_err(|error| format!("driver restore failed: {error}"))?;
-    let handle = spawn_driver(session_id, driver)?;
+    let start_gate = Arc::new(std::sync::Barrier::new(2));
+    let handle = spawn_driver(session_id, driver, Some(Arc::clone(&start_gate)))?;
     state
         .drivers
         .lock()
@@ -2013,10 +2018,46 @@ fn attach_session_driver(
             handles.push(handle);
         }
     }
+    let dispatch = dispatch_agent_created(state.sessions.outbound, session_id, created_source);
+    // Release the driver thread only after the `agent/created` dispatch
+    // settled (staged SessionStart context is in place for the first
+    // pre-step; a failed dispatch rolls the session back).
+    let _ = start_gate.wait();
+    if let Err(error) = dispatch {
+        rollback_attached_session(state, session_id);
+        return Err(error);
+    }
     Ok(serde_json::to_vec(&serde_json::json!({
         "sessionId": session_id,
     }))
     .unwrap_or_default())
+}
+
+/// Rolls back a driver attached by create/resume after the `agent/created`
+/// dispatch failed: joins the driver thread, drops the mailbox, and
+/// releases the session write lease (the persisted log stays so a retry
+/// can resume cleanly).
+fn rollback_attached_session(state: &ShellState, session_id: &str) {
+    let mailbox = state
+        .sessions
+        .sessions
+        .lock()
+        .expect("session map lock poisoned")
+        .remove(session_id);
+    if let Some(mailbox) = mailbox {
+        mailbox.request_shutdown();
+    }
+    let driver = state
+        .drivers
+        .lock()
+        .expect("driver registry lock poisoned")
+        .remove(session_id);
+    if let Some(driver) = driver {
+        let _joined = driver.join();
+    }
+    if let Err(error) = dispose_session_record(state.sessions.outbound, session_id) {
+        eprintln!("fr: agent-loop: create rollback dispose failed: {error}");
+    }
 }
 
 /// Refuses a second local driver for one session id at a child
@@ -3739,6 +3780,65 @@ mod tests {
             .cloned()
             .expect("resume dispatches agent/created");
         assert_eq!(resumed.2["source"], "resume");
+    }
+
+    /// A dispatch double that fails every call (the listener-failure arm).
+    unsafe extern "C" fn failing_lifecycle_dispatch(
+        _host: *mut c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _mode: u32,
+        _payload: *const u8,
+        _payload_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_FAILED
+    }
+
+    #[test]
+    fn create_dispatch_failure_rolls_back_the_attached_driver() {
+        let root = std::env::temp_dir().join(format!(
+            "fr-agent-loop-created-rollback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _guard = LifecycleTempRoot(root.clone());
+        let (state, service) = lifecycle_state_with_dispatch(&root, failing_lifecycle_dispatch);
+        let create = serde_json::json!({
+            "sessionId": "s-failed",
+            "cwd": "/repo",
+            "provider": "deepseek-official",
+            "model": "deepseek-chat",
+        });
+        let outcome = dispatch_lifecycle(METHOD_CREATE, create.to_string().as_bytes(), &state)
+            .expect("the create arm serves");
+        assert!(
+            outcome.is_err(),
+            "the agent/created dispatch failure propagates"
+        );
+        assert!(
+            state
+                .drivers
+                .lock()
+                .expect("driver registry lock")
+                .is_empty(),
+            "the failed create leaves no live driver behind"
+        );
+        assert!(
+            state
+                .sessions
+                .sessions
+                .lock()
+                .expect("session map lock")
+                .is_empty(),
+            "the failed create drops the session mailbox"
+        );
+        lifecycle_teardown(&state, service);
     }
 
     /// Shuts the session's driver down and joins it, then reclaims the

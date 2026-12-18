@@ -1715,19 +1715,8 @@ impl LoopDriver {
         // A listener append follows the batch it received; a listener may
         // also prepend context before the claimed batch (the hooks
         // SessionStart carrier). Locate the claimed slice so the snapshot
-        // lands after the batch in both shapes, falling back to the old
-        // prefix-length bound when the batch was rewritten away.
-        let split = if claimed.is_empty() {
-            0
-        } else {
-            messages
-                .windows(claimed.len())
-                .position(|window| window == claimed)
-                .map_or_else(
-                    || claimed.len().min(messages.len()),
-                    |start| start + claimed.len(),
-                )
-        };
+        // lands after the batch in both shapes.
+        let split = split_after_claimed_batch(&messages, claimed);
         messages.insert(split, context);
         PreStepDecision::Enter {
             messages,
@@ -2929,6 +2918,37 @@ fn is_runtime_context_message(message: &Message) -> bool {
         ),
         Message::Other(_) => false,
     }
+}
+
+/// Returns the index right after the claimed batch inside `messages`.
+///
+/// The exact slice is preferred (a listener that appended after the batch
+/// it received); when the batch was rewritten in place (content edits keep
+/// the message ids) after a listener prepended context, the last message
+/// carrying a claimed id anchors the split so the runtime-context snapshot
+/// still follows the batch instead of landing between the prepended
+/// context and the prompt. The old prefix-length bound stays the fallback
+/// when neither anchor survives.
+fn split_after_claimed_batch(messages: &[Message], claimed: &[Message]) -> usize {
+    if claimed.is_empty() {
+        return 0;
+    }
+    if let Some(start) = messages
+        .windows(claimed.len())
+        .position(|window| window == claimed)
+    {
+        return start + claimed.len();
+    }
+    let claimed_ids: Vec<&MessageId> = claimed
+        .iter()
+        .filter_map(crate::inbox::message_id)
+        .collect();
+    messages
+        .iter()
+        .rposition(|message| {
+            crate::inbox::message_id(message).is_some_and(|id| claimed_ids.contains(&id))
+        })
+        .map_or_else(|| claimed.len().min(messages.len()), |index| index + 1)
 }
 
 /// The workspace-instructions source kind (dsh
@@ -6742,6 +6762,30 @@ mod tests {
             read_fault: Arc::new(Mutex::new(None)),
         };
         (harness, host)
+    }
+
+    /// Splits after a rewritten claimed batch even when a runner prepended
+    /// context before it (the hooks `SessionStart` carrier).
+    #[test]
+    fn runtime_context_split_follows_a_rewritten_claimed_batch_after_prepended_context() {
+        let claimed = vec![user_message("m1", "task")];
+        let prepended = vec![
+            user_message("ctx", "hooks context"),
+            user_message("m1", "rewritten"),
+            user_message("extra", "reading"),
+        ];
+        assert_eq!(
+            super::split_after_claimed_batch(&prepended, &claimed),
+            2,
+            "the snapshot lands after the rewritten prompt, not between context and prompt"
+        );
+        let exact = vec![
+            user_message("ctx", "hooks context"),
+            user_message("m1", "task"),
+            user_message("extra", "reading"),
+        ];
+        assert_eq!(super::split_after_claimed_batch(&exact, &claimed), 2);
+        assert_eq!(super::split_after_claimed_batch(&exact, &[]), 0);
     }
 
     /// The untouched chain keeps the default tail: the reply echoes the
