@@ -411,6 +411,119 @@ section。
 `tools-builtin` 行是否带上你的配置。"""
 
 
+HOOKS_GUIDE = """## Hooks 桥（`fr-hooks-claude-code` / `fr-hooks-codex`）
+
+`fr-hooks-claude-code`（provide `hooks-claude-code`，dsh `hooks-claude-code` 1:1）与
+`fr-hooks-codex`（provide `hooks-codex`，dsh `hooks-codex` 1:1）把用户现有的
+Claude Code / Codex `hooks.json` 命令钩子桥到 fr 的扩展点。两行在五个 shipped
+bundle 中默认休眠，必须在部署 patch 里 `insert` 后启用；补丁层自底向上为：
+入口默认 bundle → profile bundle → `<profile>/fr.patch.yml` → 家目录
+`<FR_HOME>/fr.patch.yml`（默认 `~/.fly-rafter/fr.patch.yml`，对所有 profile
+生效）→ `--patch <path>`。
+
+### patch 示例
+
+```yaml
+- insert:
+    - id: hooks-claude
+      name: fr-hooks-claude-code
+      config:
+        config-path: /abs/path/to/claude-hooks.json
+        plugin-root: /abs/path/to/plugin
+        project-dir: /abs/path/to/project
+        default-timeout-ms: 600000
+        stderr-summary-max-chars: 500
+    - id: hooks-codex
+      name: fr-hooks-codex
+      config:
+        config-path: /abs/path/to/codex-hooks.json
+        model: ""
+        default-timeout-ms: 600000
+        stderr-summary-max-chars: 500
+```
+
+`config-path` 在激活期读取一次（相对路径按进程启动 cwd 解析，建议绝对路径），
+指向裸 `hooks.json` 事件表或带 `hooks` 键的 settings 文件；读失败/JSON
+解析失败时插件 inactive（stderr 一条告警、不注册任何钩子，会话循环照常运行）。
+配置键统一 kebab-case；未知键、camelCase 键与 schema 外类型在激活期拒绝。
+
+### 配置键
+
+Claude Code 行（`fr-hooks-claude-code`）：
+
+| 键 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `config-path` | string | 是 | — | Claude Code hooks 配置路径 |
+| `plugin-root` | string | 否 | — | 替换命令中的 `${CLAUDE_PLUGIN_ROOT}` |
+| `project-dir` | string | 否 | — | 替换命令中的 `${CLAUDE_PROJECT_DIR}` 并导出同名环境变量；缺省用会话工作目录 |
+| `default-timeout-ms` | number | 否 | `600000` | 钩子未设 `timeout` 时的默认超时（毫秒） |
+| `stderr-summary-max-chars` | number | 否 | `500` | `hook/result` 持久化的 stderr 摘要上限（正整数字，运行期校验） |
+
+Codex 行（`fr-hooks-codex`）：
+
+| 键 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `config-path` | string | 是 | — | Codex hooks 配置路径 |
+| `model` | string | 否 | `""` | 写入每个钩子 payload 的 `model` 字段 |
+| `default-timeout-ms` | number | 否 | `600000` | 钩子未设 `timeout`/`timeoutSec` 时的默认超时（毫秒） |
+| `stderr-summary-max-chars` | number | 否 | `500` | `hook/result` 持久化的 stderr 摘要上限（正整数字，运行期校验） |
+
+### hooks.json 事件与脚本示例
+
+只运行 `type: "command"` 的钩子（`type` 省略视为 command）；其他类型告警跳过。
+钩子进程的 stdin 是 JSON payload，stdout 在 exit 0 时可按协议返回 JSON
+（顶层 `continue`/`stopReason`/`systemMessage`/`decision`，或
+`hookSpecificOutput.hookEventName` + `permissionDecision`/`permissionDecisionReason`/
+`additionalContext`/`updatedInput`）；exit 2 表示 block/deny，trimmed stderr
+作为 reason；其他退出码为不阻塞的错误。
+
+Claude Code 支持事件：`SessionStart`、`UserPromptSubmit`、`PreToolUse`、
+`PostToolUse`、`Stop`、`SubagentStart`、`SubagentStop`（`UserPromptSubmit`/`Stop`
+丢弃 matcher；其余按 tool name/source 等匹配）。示例：
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "startup", "hooks": [{ "type": "command", "command": "/abs/session-start.sh" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "bash", "hooks": [{ "type": "command", "command": "/abs/pre-tool.sh", "timeout": 30 }] }
+    ]
+  }
+}
+```
+
+Codex 支持事件（五事件子集）：`PreToolUse`、`PostToolUse`、`SessionStart`、
+`UserPromptSubmit`、`Stop`；只运行同步命令钩子（`async: true` 告警跳过），
+`timeout` 或 `timeoutSec` 均可（单位秒），stdin 无尾换行。示例：
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "/abs/stop.sh" }] }
+    ]
+  }
+}
+```
+
+### 行为要点
+
+- SessionStart 的 `additionalContext` 暂存并在首个 `agent/pre-step` 前置到 claimed 批次；UserPromptSubmit 的 `additionalContext` 追加到后续批次；注入消息 `source.kind` 为 `hooks-claude-code` / `hooks-codex`。
+- PreToolUse deny 阻断工具（reason 缺省 `blocked by PreToolUse hook`），ask 仅 Claude 生效；PostToolUse deny 以 block 反馈回注且 context 置顶；UserPromptSubmit deny 在模型调用前结束 turn（`blocked`）；Stop deny 以 steer 注入 `reason` 或 `continue: blocked by Stop hook` 触发续步。
+- `hook/invoked` / `hook/result` 成对写入会话日志（仅在 session 与 turn 齐备时；SessionStart/Subagent 点无 turn 不落盘），`handlerId` 关联同一对。
+- `updatedInput` 与 `systemMessage` 目前解析但仅告警不生效；`continue: false` 记录为 `stop` 而不中断运行（dsh 同为 TODO）。
+- 钩子命令经 `shell` 服务以 unowned transient job 运行（不写 owner session 的 job 事件）；取消走 `jobs kill` + 5s 收口宽限，默认超时 600000ms。
+- 结构性偏差（tools pre/post-execute 回调端点、`agent/created` / `agent/turn-stopping` 串行内核事件、fancy-regex、shell-job 取消载体等）登记在 PRD 19.2 条 138。
+
+### 验证与观察
+
+- `fr dump-config --profile headless --patch ./hooks.patch.yml` 确认两行进入合并配置；`fr --patch ./hooks.patch.yml --profile headless "<task>"` 启动启用桥的真实会话。
+- 配置/激活告警带 `fr-hooks-claude-code:` / `fr-hooks-codex:` 前缀写到 stderr；会话日志可查 `hook/invoked` / `hook/result` 事件。
+- hooks 桥不注册模型可见工具，因此 [tool catalog](tool-catalog.md) 不含 hooks 条目。"""
+
+
 def render(entries: dict) -> str:
     lines = [
         "# Fly Rafter Config Catalog",
@@ -432,6 +545,9 @@ def render(entries: dict) -> str:
         ">",
         "> The web tool groups (`web`, `tool-web`, `web-*`) under `fr-tools-builtin` "
         "carry a patch-configuration guide inside that section.",
+        ">",
+        "> The dormant hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry "
+        "a patch-configuration guide at the end of this document.",
         "",
         f"Plugins: {len(entries)}.",
         "",
@@ -468,7 +584,7 @@ def render(entries: dict) -> str:
         if name == "fr-tools-builtin":
             lines.append(WEB_TOOLS_GUIDE)
             lines.append("")
-    return "\n".join(lines).rstrip() + "\n\n" + MCP_CLIENT_GUIDE + "\n"
+    return "\n".join(lines).rstrip() + "\n\n" + MCP_CLIENT_GUIDE + "\n\n" + HOOKS_GUIDE + "\n"
 
 
 def main() -> int:
