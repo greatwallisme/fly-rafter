@@ -735,6 +735,8 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-credentials-local", credentials_local_row()),
         ("fr-lsp-stdio", lsp_stdio_row()),
         ("fr-tool-lsp", tool_lsp_row()),
+        ("fr-hooks-claude-code", hooks_claude_code_row()),
+        ("fr-hooks-codex", hooks_codex_row()),
         ("fr-worktree", worktree_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
@@ -2180,6 +2182,67 @@ fn credentials_local_row() -> Schema {
 /// The timer bound as an integer (the fr-timeout constant is the single
 /// source; the value is exactly representable).
 const MAX_TIMER_DELAY_MS_I64: i64 = 2_147_483_647;
+
+/// The `fr-hooks-claude-code` row (dsh
+/// `@deepseek-ai/dsh-hooks-claude-code` Config 1:1, keys kebab-case).
+fn hooks_claude_code_row() -> Schema {
+    object(vec![
+        required_string_property(
+            "config-path",
+            "Path to a Claude Code hooks.json or a settings file whose hooks key holds the config.",
+        ),
+        optional_string_property(
+            "plugin-root",
+            "Replaces ${CLAUDE_PLUGIN_ROOT} in command strings.",
+        ),
+        optional_string_property(
+            "project-dir",
+            "Replaces ${CLAUDE_PROJECT_DIR} in command strings and is exported as CLAUDE_PROJECT_DIR.",
+        ),
+        number_property(
+            "default-timeout-ms",
+            None,
+            None,
+            600_000.0,
+            "Default per-hook timeout in milliseconds when a hook sets none.",
+        ),
+        number_property(
+            "stderr-summary-max-chars",
+            None,
+            None,
+            500.0,
+            "Character cap for the hook/result event's persisted stderr summary.",
+        ),
+    ])
+}
+
+/// The `fr-hooks-codex` row (dsh `@deepseek-ai/dsh-hooks-codex` Config 1:1,
+/// keys kebab-case).
+fn hooks_codex_row() -> Schema {
+    object(vec![
+        required_string_property("config-path", "Path to a Codex hooks.json."),
+        string_property(
+            "model",
+            &[],
+            "",
+            "The model name stamped on every hook payload.",
+        ),
+        number_property(
+            "default-timeout-ms",
+            None,
+            None,
+            600_000.0,
+            "Default per-hook timeout in milliseconds when a hook sets none.",
+        ),
+        number_property(
+            "stderr-summary-max-chars",
+            None,
+            None,
+            500.0,
+            "Character cap for the hook/result event's persisted stderr summary.",
+        ),
+    ])
+}
 
 /// The `fr-worktree` row (dsh `@deepseek-ai/dsh-experimental-worktree`
 /// Config 1:1, keys kebab-case): the checkout pool, generated name
@@ -5625,5 +5688,85 @@ mod lsp_stdio_rail_tests {
             !violations_empty(schema, &missing_id),
             "the declaration id is required"
         );
+    }
+    #[test]
+    fn hook_bridge_rows_declare_the_dsh_keys_and_defaults() {
+        let claude = lookup("fr-hooks-claude-code").expect("claude hooks schema");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = claude
+        else {
+            panic!("the hooks schema is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "config-path",
+                "plugin-root",
+                "project-dir",
+                "default-timeout-ms",
+                "stderr-summary-max-chars",
+            ]
+        );
+        assert!(
+            violations_empty(
+                claude,
+                &serde_json::json!({ "config-path": "/tmp/hooks.json" })
+            ),
+            "required config-path alone passes"
+        );
+        assert!(
+            !violations_empty(claude, &serde_json::json!({})),
+            "config-path is required"
+        );
+        let defaults: Vec<_> = properties
+            .iter()
+            .filter_map(|property| match &property.schema {
+                Schema::Number { default, .. } => {
+                    default.map(|value| (property.name.clone(), value.get()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            defaults,
+            vec![
+                ("default-timeout-ms".to_owned(), 600_000.0),
+                ("stderr-summary-max-chars".to_owned(), 500.0),
+            ]
+        );
+
+        let codex = lookup("fr-hooks-codex").expect("codex hooks schema");
+        let Schema::Object { properties, .. } = codex else {
+            panic!("the codex hooks schema is an object");
+        };
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "config-path",
+                "model",
+                "default-timeout-ms",
+                "stderr-summary-max-chars",
+            ]
+        );
+        let model = properties
+            .iter()
+            .find(|property| property.name == "model")
+            .expect("model property");
+        let Schema::String { default, .. } = &model.schema else {
+            panic!("model is a string");
+        };
+        assert_eq!(default.as_deref(), Some(""));
     }
 }

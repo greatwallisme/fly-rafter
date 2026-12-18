@@ -894,6 +894,38 @@ pub mod worktrees {
     }
 }
 
+/// The `'hooks-claude-code'` service face (owner crate `fr-hooks-claude-code`).
+///
+/// The dsh hooks bridge is an in-process plugin registering listeners on the
+/// tools extension points. The fr carrier exposes the two tools decision
+/// callbacks as a service face so the tools fabric can call back across the
+/// dynamic channel (the per-artifact callback-endpoint pattern).
+pub mod hooks_claude_code {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "hooks-claude-code";
+    /// Face metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Tools pre-execute enter/exit leg callback (CPS frame).
+    pub const METHOD_PRE_EXECUTE: u32 = 1;
+    /// Tools post-execute enter/exit leg callback (CPS frame).
+    pub const METHOD_POST_EXECUTE: u32 = 2;
+}
+
+/// The `'hooks-codex'` service face (owner crate `fr-hooks-codex`).
+///
+/// The Codex bridge twin of [`hooks_claude_code`]: same tools callback
+/// endpoint surface under its own provided service name.
+pub mod hooks_codex {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "hooks-codex";
+    /// Face metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Tools pre-execute enter/exit leg callback (CPS frame).
+    pub const METHOD_PRE_EXECUTE: u32 = 1;
+    /// Tools post-execute enter/exit leg callback (CPS frame).
+    pub const METHOD_POST_EXECUTE: u32 = 2;
+}
+
 /// The `'approval'` service face (owner crate `fr-approval`).
 pub mod approval {
     /// The provided service name consumers call.
@@ -1848,6 +1880,17 @@ pub mod events {
     /// Targeted session-event routing: the minimal `sandbox/mode` row
     /// (type + mode) for the ptc observer.
     pub const EVENT_SESSION_SANDBOX: &str = "session/event-sandbox";
+    /// Serial: one agent was entered and is ready for per-agent
+    /// initialization (the dsh `agent/created`; the fr wire names the
+    /// session and lifecycle source instead of the live agent object).
+    ///
+    /// The payload carries `{sessionId, source}` where `source` is
+    /// `"startup"` for creates and `"resume"` for persisted restores.
+    pub const EVENT_AGENT_CREATED: &str = "agent/created";
+    /// Serial: a turn is about to close (the dsh `agent/turn-stopping`; the
+    /// payload carries `{sessionId, turn}`). Listeners may steer through the
+    /// `agent` service before the loop re-checks its inbox.
+    pub const EVENT_TURN_STOPPING: &str = "agent/turn-stopping";
     /// Emit: one session was created (the fr-session store feed's
     /// `created` edge; the per-session projection-cell reset point).
     pub const EVENT_SESSION_CREATED: &str = "session/created";

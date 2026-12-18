@@ -72,6 +72,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "credentials",
     "fs",
     "goals",
+    "hooks-claude-code",
+    "hooks-codex",
     "jobs",
     "llm",
     "llm-anthropic",
@@ -1505,4 +1507,28 @@ fn a_clean_composition_carries_no_warnings() {
         "a clean composition warns nothing: {:?}",
         stage.compose_warnings
     );
+}
+
+/// 19.2 entry 134/138: the hook bridge rows stay dormant in every shipped
+/// bundle (deployment patches enable them), while the config catalog names
+/// them in its dormant-row note.
+#[test]
+fn hook_bridge_rows_stay_dormant_in_the_shipped_bundles() {
+    let root = workspace_root();
+    for profile in ["headless", "tui", "acp", "sdk", "web"] {
+        let path = root.join(format!(
+            "crates/fr-config/src/bundles/{profile}/fr.patch.yml"
+        ));
+        let text = std::fs::read_to_string(&path).expect("bundle patch readable");
+        for plugin in ["fr-hooks-claude-code", "fr-hooks-codex"] {
+            assert!(
+                !text.contains(plugin),
+                "{profile} bundle must not compose {plugin} by default"
+            );
+        }
+    }
+    let catalog = std::fs::read_to_string(root.join("doc/catalog/config-catalog.md"))
+        .expect("config catalog readable");
+    assert!(catalog.contains("hooks-claude-code"));
+    assert!(catalog.contains("hooks-codex"));
 }

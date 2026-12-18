@@ -70,6 +70,9 @@ members = [
     "crates/fr-lsp-stdio",
     "crates/fr-worktree",
     "crates/fr-tool-worktree",
+    "crates/fr-hook-protocol",
+    "crates/fr-hooks-claude-code",
+    "crates/fr-hooks-codex",
 ]
 
 [workspace.package]
@@ -102,6 +105,7 @@ yaml-edit = "0.3"
 # counterpart; the 36f Q2a ruling).
 notify = "8"
 regex = "1.13"
+fancy-regex = "0.20"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10.9"
 # M5 W1-b connection cookie signing (appendix v3 §4.2): HMAC-SHA256 over the
@@ -187,6 +191,9 @@ fr-commands = { path = "crates/fr-commands" }
 fr-tui = { path = "crates/fr-tui" }
 fr-worktree = { path = "crates/fr-worktree" }
 fr-tool-worktree = { path = "crates/fr-tool-worktree" }
+fr-hook-protocol = { path = "crates/fr-hook-protocol" }
+fr-hooks-claude-code = { path = "crates/fr-hooks-claude-code" }
+fr-hooks-codex = { path = "crates/fr-hooks-codex" }
 
 # Lint table aligned with the dougong workspace (PRD 21): the zero-warning
 # gates (fmt / clippy -D warnings / test / doc) must stay reproducible.

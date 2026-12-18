@@ -4,7 +4,7 @@
 >
 > The deployment-axis reference: every `config:` key a composed plugin row accepts. The model-facing parameter surface is the [tool catalog](tool-catalog.md).
 >
-> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134).
+> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`, `hooks-claude-code`, `hooks-codex`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134/138).
 >
 > The MCP client row (`fr-mcp`) is likewise user-inserted rather than composed (static single-instance today; multiple servers via ACP `mcpServers`); see 「MCP 客户端接入」 at the end of this document.
 >

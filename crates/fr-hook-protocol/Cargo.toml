@@ -1,0 +1,25 @@
+[package]
+name = "fr-hook-protocol"
+description = "Fly Rafter hook protocol library (dsh packages/experimental/hook-protocol parity) and the shared bridge runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+doctest = false
+
+[dependencies]
+dougong-abi = { workspace = true }
+fancy-regex = { workspace = true }
+fr-wire = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

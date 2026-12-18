@@ -1800,7 +1800,7 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             &flush_body,
         )
         .map_err(|error| format!("session create flush failed: {error}"))?;
-    attach_session_driver(
+    let reply = attach_session_driver(
         state,
         &request.session_id,
         &request.cwd,
@@ -1810,7 +1810,9 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             reasoning_effort: request.reasoning_effort,
             max_tokens: validated_max_tokens(request.max_tokens)?,
         },
-    )
+    )?;
+    dispatch_agent_created(state.sessions.outbound, &request.session_id, "startup")?;
+    Ok(reply)
 }
 /// The realm-local RESUME arm (the dsh `agents.resume` wire face),
 /// served by a [`Role::Child`] activation: guard the local registry,
@@ -1855,7 +1857,7 @@ fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             },
             Ok,
         )?;
-    attach_session_driver(
+    let reply = attach_session_driver(
         state,
         &request.session_id,
         &cwd,
@@ -1865,7 +1867,39 @@ fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             reasoning_effort: request.reasoning_effort,
             max_tokens: validated_max_tokens(request.max_tokens)?,
         },
-    )
+    )?;
+    dispatch_agent_created(state.sessions.outbound, &request.session_id, "resume")?;
+    Ok(reply)
+}
+
+/// Publishes the serial `agent/created` lifecycle event after the
+/// session's driver is attached (the dsh `agents.announce`
+/// initialization window). The dispatch runs on a plugin-owned thread:
+/// the create/resume entry itself is a foreign call whose held instance
+/// lock must not be re-entered by a listener requiring the agent service.
+///
+/// # Errors
+///
+/// Returns the payload encode refusal or the host dispatch failure.
+fn dispatch_agent_created(
+    outbound: Outbound,
+    session_id: &str,
+    source: &str,
+) -> Result<(), String> {
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "sessionId": session_id,
+        "source": source,
+    }))
+    .map_err(|error| format!("agent/created payload encode failed: {error}"))?;
+    let event = fr_wire::services::events::EVENT_AGENT_CREATED;
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || outbound.dispatch(event, crate::outbound::SERIAL_MODE, &payload))
+            .join()
+            .map_err(|_ignored| "agent/created dispatch thread panicked".to_owned())?
+            .map(|_reply| ())
+            .map_err(|error| format!("{event} dispatch failed: {error}"))
+    })
 }
 /// Builds the production driver over the created/claimed session,
 /// spawns its thread, and registers the handle. The mailbox attaches
@@ -3547,11 +3581,32 @@ mod tests {
         }
     }
 
+    /// The lifecycle dispatch double type.
+    type LifecycleDispatch = unsafe extern "C" fn(
+        *mut c_void,
+        *const u8,
+        usize,
+        u32,
+        *const u8,
+        usize,
+        *mut u8,
+        usize,
+        *mut usize,
+    ) -> i32;
+
     /// Builds the shell state over a real fr-session service (the raw
     /// service box stays alive for the driver thread's requires; the
     /// caller reclaims it after joining the driver).
     fn lifecycle_state(
         root: &std::path::Path,
+    ) -> (ShellState, *mut Mutex<fr_session::service::SessionService>) {
+        lifecycle_state_with_dispatch(root, crate::outbound::identity_dispatch)
+    }
+
+    /// [`lifecycle_state`] with a chosen kernel-dispatch vtable entry.
+    fn lifecycle_state_with_dispatch(
+        root: &std::path::Path,
+        dispatch: LifecycleDispatch,
     ) -> (ShellState, *mut Mutex<fr_session::service::SessionService>) {
         let mut vocabulary = fr_session::vocabulary::EventVocabulary::core();
         vocabulary
@@ -3568,7 +3623,7 @@ mod tests {
         let handle = Box::into_raw(service);
         let outbound = Outbound::new(HostExports {
             grant: crate::outbound::quiet_grant,
-            dispatch: crate::outbound::noop_dispatch,
+            dispatch,
             host_handle: handle.cast::<c_void>(),
             require: real_persistence_require,
             emit: quiet_emit,
@@ -3584,6 +3639,106 @@ mod tests {
         realm_adopt_handshake(&state, crate::realm_parent::REALM_ADOPT_PAYLOAD)
             .expect("adopt the child role");
         (state, handle)
+    }
+
+    /// Events recorded by [`recording_lifecycle_dispatch`].
+    static LIFECYCLE_DISPATCHED: Mutex<Vec<(String, u32, serde_json::Value)>> =
+        Mutex::new(Vec::new());
+
+    /// A recording identity dispatch: records `(event, mode, payload)` and
+    /// echoes the payload as the untouched chain value.
+    unsafe extern "C" fn recording_lifecycle_dispatch(
+        _host: *mut c_void,
+        event: *const u8,
+        event_len: usize,
+        mode: u32,
+        payload: *const u8,
+        payload_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the vtable contract provides readable event and payload
+        // slices and a caller-owned out-buffer.
+        let event_name =
+            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)) }
+                .into_owned();
+        // SAFETY: payload is readable for payload_len bytes per the vtable contract.
+        let payload_bytes = unsafe { std::slice::from_raw_parts(payload, payload_len) };
+        let payload_value: serde_json::Value =
+            serde_json::from_slice(payload_bytes).unwrap_or(serde_json::Value::Null);
+        LIFECYCLE_DISPATCHED
+            .lock()
+            .expect("dispatch log lock")
+            .push((event_name, mode, payload_value));
+        // SAFETY: caller-owned buffer contract.
+        if unsafe { dougong_abi::write_out(payload_bytes, out_buf, cap, out_len) } {
+            STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    #[test]
+    fn create_and_resume_publish_agent_created_serial_events() {
+        let root = std::env::temp_dir().join(format!(
+            "fr-agent-loop-created-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _guard = LifecycleTempRoot(root.clone());
+        LIFECYCLE_DISPATCHED
+            .lock()
+            .expect("dispatch log lock")
+            .clear();
+        let (state, service) = lifecycle_state_with_dispatch(&root, recording_lifecycle_dispatch);
+        let create = serde_json::json!({
+            "sessionId": "s-created",
+            "cwd": "/repo",
+            "provider": "deepseek-official",
+            "model": "deepseek-chat",
+        });
+        dispatch_lifecycle(METHOD_CREATE, create.to_string().as_bytes(), &state)
+            .expect("the create arm serves")
+            .expect("the create arm succeeds");
+        lifecycle_teardown(&state, service);
+        let startup = LIFECYCLE_DISPATCHED
+            .lock()
+            .expect("dispatch log lock")
+            .iter()
+            .find(|(event, mode, payload)| {
+                event == "agent/created"
+                    && *mode == crate::outbound::SERIAL_MODE
+                    && payload["sessionId"] == "s-created"
+            })
+            .cloned()
+            .expect("create dispatches agent/created");
+        assert_eq!(startup.2["source"], "startup");
+
+        LIFECYCLE_DISPATCHED
+            .lock()
+            .expect("dispatch log lock")
+            .clear();
+        let (state, service) = lifecycle_state_with_dispatch(&root, recording_lifecycle_dispatch);
+        dispatch_lifecycle(METHOD_RESUME, br#"{"sessionId":"s-created"}"#, &state)
+            .expect("the resume arm serves")
+            .expect("the resume arm succeeds");
+        lifecycle_teardown(&state, service);
+        let resumed = LIFECYCLE_DISPATCHED
+            .lock()
+            .expect("dispatch log lock")
+            .iter()
+            .find(|(event, mode, payload)| {
+                event == "agent/created"
+                    && *mode == crate::outbound::SERIAL_MODE
+                    && payload["sessionId"] == "s-created"
+            })
+            .cloned()
+            .expect("resume dispatches agent/created");
+        assert_eq!(resumed.2["source"], "resume");
     }
 
     /// Shuts the session's driver down and joins it, then reclaims the

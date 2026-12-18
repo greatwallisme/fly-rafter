@@ -17,6 +17,9 @@
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 
+/// The serial dispatch mode (the kernel bus's ordered listener chain;
+/// re-exported so the driver's kernel-family edge stays this module).
+pub use dougong_abi::MODE_SERIAL as SERIAL_MODE;
 /// The waterfall dispatch mode (the kernel bus's compose-around-a-
 /// continuation semantics; re-exported so the driver's kernel-family
 /// edge stays this module).

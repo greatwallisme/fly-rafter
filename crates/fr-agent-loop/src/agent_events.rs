@@ -62,8 +62,9 @@ pub const EVENT_INBOX_INSERTED: &str = "agent/inbox/inserted";
 pub const EVENT_INBOX_DISCARDED: &str = "agent/inbox/discarded";
 /// Middleware event (waterfall): the request config proposal.
 pub const EVENT_REQUEST: &str = "agent/request";
-/// Middleware event (serial): a turn is about to end.
-pub const EVENT_TURN_STOPPING: &str = "agent/turn-stopping";
+/// Middleware event (serial): a turn is about to end (the dsh
+/// `agent/turn-stopping`; the shared protocol table owns the string).
+pub use fr_wire::services::events::EVENT_TURN_STOPPING;
 
 /// The mirror batch ceiling.
 ///

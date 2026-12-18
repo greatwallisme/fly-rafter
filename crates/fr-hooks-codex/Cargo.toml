@@ -1,0 +1,23 @@
+[package]
+name = "fr-hooks-codex"
+description = "Fly Rafter Codex hook bridge plugin (dsh packages/experimental/hooks-codex parity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+dougong-abi = { workspace = true }
+fr-hook-protocol = { workspace = true }
+fr-schema = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

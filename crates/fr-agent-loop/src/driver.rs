@@ -64,7 +64,7 @@ use crate::assistant_stream::{
 };
 use crate::inbox::InboxTarget;
 use crate::loop_inbox::{InboxError, LoopInbox};
-use crate::outbound::WATERFALL_MODE;
+use crate::outbound::{SERIAL_MODE, WATERFALL_MODE};
 use crate::phase::{AbortLatch, Phase, PhaseMachine};
 use crate::plugin_shell::{InboundCommand, InboxMutateAction, RetryWait, SessionMailbox};
 use crate::runtime_context::{
@@ -1628,6 +1628,7 @@ impl LoopDriver {
                 self.events
                     .serial_turn_stopping(TurnStoppingPayload { turn })
                     .map_err(DriverError::Listener)?;
+                self.dispatch_turn_stopping(turn)?;
                 self.poll()?;
             }
             if turn_ends.is_some() && self.inbox.next_step().is_empty() {
@@ -1711,10 +1712,22 @@ impl LoopDriver {
                 starts_request_series,
             };
         };
-        // A listener appends after the batch it received, so the split is
-        // the claimed prefix length. A listener that rewrote the batch
-        // shorter than the prefix bounds the split at the batch itself.
-        let split = claimed.len().min(messages.len());
+        // A listener append follows the batch it received; a listener may
+        // also prepend context before the claimed batch (the hooks
+        // SessionStart carrier). Locate the claimed slice so the snapshot
+        // lands after the batch in both shapes, falling back to the old
+        // prefix-length bound when the batch was rewritten away.
+        let split = if claimed.is_empty() {
+            0
+        } else {
+            messages
+                .windows(claimed.len())
+                .position(|window| window == claimed)
+                .map_or_else(
+                    || claimed.len().min(messages.len()),
+                    |start| start + claimed.len(),
+                )
+        };
         messages.insert(split, context);
         PreStepDecision::Enter {
             messages,
@@ -1748,6 +1761,29 @@ impl LoopDriver {
                 starts_request_series,
             },
         })
+    }
+
+    /// Publishes the serial `agent/turn-stopping` event to the kernel bus
+    /// (the dsh in-process serial face has its cross-plugin twin here).
+    ///
+    /// The loop thread is plugin-owned, so the await-mode dispatch is legal.
+    /// Listeners may steer through the agent service; the caller's following
+    /// `poll()` drains that command before the next inbox check.
+    fn dispatch_turn_stopping(&self, turn: u64) -> Result<(), DriverError> {
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "sessionId": self.session_id.as_str(),
+            "turn": turn,
+        }))
+        .map_err(|error| DriverError::Dispatch(format!("turn-stopping payload: {error}")))?;
+        self.events
+            .outbound()
+            .dispatch(
+                fr_wire::services::events::EVENT_TURN_STOPPING,
+                SERIAL_MODE,
+                &payload,
+            )
+            .map(|_reply| ())
+            .map_err(|error| DriverError::Dispatch(error.to_string()))
     }
 
     /// Proposes one step boundary (dsh `preStep`): claim, assemble,
