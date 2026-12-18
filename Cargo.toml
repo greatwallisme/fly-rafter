@@ -73,6 +73,8 @@ members = [
     "crates/fr-hook-protocol",
     "crates/fr-hooks-claude-code",
     "crates/fr-hooks-codex",
+    "crates/fr-webhook",
+    "crates/fr-webhook-github",
 ]
 
 [workspace.package]
@@ -194,6 +196,8 @@ fr-tool-worktree = { path = "crates/fr-tool-worktree" }
 fr-hook-protocol = { path = "crates/fr-hook-protocol" }
 fr-hooks-claude-code = { path = "crates/fr-hooks-claude-code" }
 fr-hooks-codex = { path = "crates/fr-hooks-codex" }
+fr-webhook = { path = "crates/fr-webhook" }
+fr-webhook-github = { path = "crates/fr-webhook-github" }
 
 # Lint table aligned with the dougong workspace (PRD 21): the zero-warning
 # gates (fmt / clippy -D warnings / test / doc) must stay reproducible.

@@ -84,6 +84,10 @@ pub struct Route {
     pub handler: Endpoint,
     /// The request-body handling this route declares (defaults to `buffered`).
     pub body_mode: BodyMode,
+    /// Optional per-route raw body byte ceiling (fr-own route registration
+    /// field for handlers that enforce a configured body cap; `None` keeps
+    /// the carrier default).
+    pub max_body_bytes: Option<usize>,
 }
 
 impl Route {
@@ -95,6 +99,7 @@ impl Route {
             path,
             handler,
             body_mode: BodyMode::Buffered,
+            max_body_bytes: None,
         }
     }
 }
@@ -210,6 +215,13 @@ impl RouteSnapshot {
     pub fn body_mode(&self, pathname: &str) -> BodyMode {
         self.match_route(pathname)
             .map_or(BodyMode::Buffered, |route| route.body_mode)
+    }
+
+    /// The matched route's optional body byte ceiling.
+    #[must_use]
+    pub fn max_body_bytes(&self, pathname: &str) -> Option<usize> {
+        self.match_route(pathname)
+            .and_then(|route| route.max_body_bytes)
     }
 
     /// Every registered exact route path (the read-only snapshot face).

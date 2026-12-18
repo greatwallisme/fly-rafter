@@ -1,0 +1,29 @@
+[package]
+name = "fr-webhook-github"
+description = "Fly Rafter GitHub webhook adapter plugin: the dsh experimental-webhook-github parity (signed bounded JSON ingress routed to the webhook runtime)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+base64.workspace = true
+dougong-abi.workspace = true
+fr-credentials.workspace = true
+fr-schema.workspace = true
+fr-wire.workspace = true
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+
+[lints]
+workspace = true

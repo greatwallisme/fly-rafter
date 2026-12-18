@@ -111,6 +111,9 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "working-directory",
     // The worktree service pair (PRD 19.2 entry 134 scope expansion).
     "worktrees",
+    // The webhook runtime and GitHub adapter faces (PRD 19.2 entry 139).
+    "webhook-github",
+    "webhookRuntime",
     // M5 Web rows (appendix v3 §9.1; PRD 4.4 amended 2026-11-23).
     "agentPresets",
     "connection",

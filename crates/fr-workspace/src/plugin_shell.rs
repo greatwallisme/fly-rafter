@@ -504,7 +504,7 @@ fn descriptor_json() -> String {
     reason = "the match table mirrors the wire face one arm per method; splitting it would hide the correspondence (the builtin-tools serve precedent)"
 )]
 pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ATTACH_SESSION).contains(&method)
+    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_DETACH_SESSION).contains(&method)
     {
         return Err(format!("unknown workspace method {method}"));
     }
@@ -615,6 +615,12 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
             let id = require_str(&request, "workspaceId")?;
             let session = require_str(&request, "sessionId")?;
             let view = registry.attach_session(&id, &session)?;
+            json!({ "workspace": workspace_view_value(&view) })
+        }
+        workspace_wire::METHOD_DETACH_SESSION => {
+            let id = require_str(&request, "workspaceId")?;
+            let session = require_str(&request, "sessionId")?;
+            let view = registry.detach_session(&id, &session)?;
             json!({ "workspace": workspace_view_value(&view) })
         }
         other => return Err(format!("unknown workspace method {other}")),
@@ -935,6 +941,42 @@ mod tests {
             dispatch(&state, method, payload.to_string().as_bytes()).expect("second attach");
         let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
         assert_eq!(value["workspace"]["sessionIds"], serde_json::json!(["s1"]));
+    }
+
+    #[test]
+    fn detach_session_removes_and_is_idempotent() {
+        let t = crate::support::harness();
+        t.paths.directory("/tmp/ws-a");
+        t.registry.create("/tmp/ws-a").expect("workspace");
+        t.headers.push("s1", Some("/tmp/ws-a"), 100);
+        t.registry.start().expect("starts");
+        let workspace_id = t.registry.baseline().expect("baseline").items[0]
+            .workspace_id
+            .clone();
+        let state = registry_state(t.registry);
+        let payload = serde_json::json!({ "workspaceId": workspace_id, "sessionId": "s1" });
+        dispatch(
+            &state,
+            super::workspace_wire::METHOD_ATTACH_SESSION,
+            payload.to_string().as_bytes(),
+        )
+        .expect("attach");
+        let reply = dispatch(
+            &state,
+            super::workspace_wire::METHOD_DETACH_SESSION,
+            payload.to_string().as_bytes(),
+        )
+        .expect("detach");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["workspace"]["sessionIds"], serde_json::json!([]));
+        let again = dispatch(
+            &state,
+            super::workspace_wire::METHOD_DETACH_SESSION,
+            payload.to_string().as_bytes(),
+        )
+        .expect("idempotent detach");
+        let value: serde_json::Value = serde_json::from_slice(&again).expect("JSON");
+        assert_eq!(value["workspace"]["sessionIds"], serde_json::json!([]));
     }
 
     #[test]

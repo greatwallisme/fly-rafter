@@ -95,6 +95,8 @@ pub const METHOD_API_ATTACH: u32 = fr_wire::services::web_server::METHOD_API_ATT
 pub const METHOD_PUBLISH_READY: u32 = fr_wire::services::web_server::METHOD_PUBLISH_READY;
 /// Method selector (`webServer`): stop the listener (idempotent).
 pub const METHOD_STOP: u32 = 20;
+/// Method selector (`webServer`): remove one named route.
+pub const METHOD_UNREGISTER_ROUTE: u32 = fr_wire::services::web_server::METHOD_UNREGISTER_ROUTE;
 
 /// The one listener the shell owns (W1-a serves one bind per activation).
 #[derive(Debug, Default)]
@@ -592,6 +594,10 @@ struct RouteRequest {
     /// `buffered`, appendix v3 §4.4).
     #[serde(default, rename = "bodyMode")]
     body_mode: Option<String>,
+    /// Optional per-route raw body byte ceiling (fr-own extension for
+    /// buffered handlers that own a configured cap).
+    #[serde(default, rename = "maxBodyBytes")]
+    max_body_bytes: Option<u64>,
 }
 
 impl RouteRequest {
@@ -603,6 +609,23 @@ impl RouteRequest {
             Some(other) => Err(format!("unknown body-mode {other:?} (buffered|streaming)")),
         }
     }
+
+    fn max_body_bytes(&self) -> Result<Option<usize>, String> {
+        match self.max_body_bytes {
+            None => Ok(None),
+            Some(0) => Err("route maxBodyBytes must be a positive integer".to_owned()),
+            Some(value) => usize::try_from(value)
+                .map(Some)
+                .map_err(|_error| "route maxBodyBytes exceeds the platform limit".to_owned()),
+        }
+    }
+}
+
+/// One route removal payload (`unregister-route`).
+#[derive(Debug, Deserialize)]
+struct RouteRemoval {
+    kind: String,
+    path: String,
 }
 
 /// One upgrade registration payload.
@@ -654,7 +677,8 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         | METHOD_RELEASE_FALLBACK
         | METHOD_ADD_CONTRIBUTOR
         | METHOD_ADD_TAP
-        | METHOD_RENDER_INDEX => registration(state, method, payload),
+        | METHOD_RENDER_INDEX
+        | METHOD_UNREGISTER_ROUTE => registration(state, method, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -870,6 +894,7 @@ fn registration(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             let request: RouteRequest = decode(payload)?;
             let kind = parse_kind(&request.kind)?;
             let body_mode = request.body_mode()?;
+            let max_body_bytes = request.max_body_bytes()?;
             state
                 .tables()?
                 .register(Route {
@@ -877,6 +902,7 @@ fn registration(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
                     path: request.path,
                     handler: request.handler,
                     body_mode,
+                    max_body_bytes,
                 })
                 .map_err(|error| error.message().to_owned())?;
             encode_ok("registered")
@@ -917,6 +943,12 @@ fn registration(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             encode_ok("added")
         }
         METHOD_RENDER_INDEX => render(state, payload),
+        METHOD_UNREGISTER_ROUTE => {
+            let request: RouteRemoval = decode(payload)?;
+            let kind = parse_kind(&request.kind)?;
+            state.tables()?.unregister(kind, &request.path);
+            encode_ok("unregistered")
+        }
         other => Err(format!("unknown {PLUGIN_NAME} registration method {other}")),
     }
 }
@@ -1130,8 +1162,8 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 mod tests {
     use super::{
         EVENT_RUNTIME_READY, METHOD_ADOPT_FACTS, METHOD_CLAIM_FALLBACK, METHOD_LISTEN,
-        METHOD_REGISTER_ROUTE, METHOD_STOP, PLUGIN_NAME, PROVIDED_SERVICES, ShellState,
-        descriptor_json, dispatch,
+        METHOD_REGISTER_ROUTE, METHOD_STOP, METHOD_UNREGISTER_ROUTE, PLUGIN_NAME,
+        PROVIDED_SERVICES, ShellState, descriptor_json, dispatch,
     };
 
     fn bare_state() -> ShellState {
@@ -1230,6 +1262,44 @@ mod tests {
         let error = dispatch(&state, METHOD_LISTEN, br#"{"host":"0.0.0.0","port":0}"#)
             .expect_err("wildcard");
         assert!(error.contains("unspecified"), "{error}");
+    }
+
+    #[test]
+    fn route_registration_carries_the_body_limit_and_unregisters() {
+        let state = bare_state();
+        let tables = std::sync::Arc::new(crate::routes::RouteTables::new());
+        state.slot().tables = Some(tables);
+        let payload = serde_json::json!({
+            "kind": "exact",
+            "path": "/hook",
+            "handler": { "service": "s", "method": 1 },
+            "maxBodyBytes": 2048,
+        });
+        dispatch(
+            &state,
+            METHOD_REGISTER_ROUTE,
+            payload.to_string().as_bytes(),
+        )
+        .expect("route registers");
+        let snapshot = state.tables().expect("tables").snapshot();
+        assert_eq!(snapshot.max_body_bytes("/hook"), Some(2048));
+        assert!(snapshot.exact_paths().iter().any(|path| path == "/hook"));
+        dispatch(
+            &state,
+            METHOD_UNREGISTER_ROUTE,
+            br#"{"kind":"exact","path":"/hook"}"#,
+        )
+        .expect("route unregisters");
+        let snapshot = state.tables().expect("tables").snapshot();
+        assert!(snapshot.match_route("/hook").is_none());
+        // A zero ceiling is a registration error, not a silent clamp.
+        let error = dispatch(
+            &state,
+            METHOD_REGISTER_ROUTE,
+            br#"{"kind":"exact","path":"/hook","handler":{"service":"s","method":1},"maxBodyBytes":0}"#,
+        )
+        .expect_err("zero ceiling refused");
+        assert!(error.contains("positive integer"), "{error}");
     }
 
     #[test]

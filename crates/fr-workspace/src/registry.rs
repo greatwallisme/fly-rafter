@@ -457,6 +457,26 @@ impl WorkspaceRegistry {
         Ok(self.record_view(workspace_id, updated))
     }
 
+    /// Removes one session from a workspace's account (the dsh
+    /// `detachSession` rollback face). Idempotent: an unaccounted session
+    /// leaves the record unchanged and does not rewrite storage or publish.
+    ///
+    /// # Errors
+    ///
+    /// An unknown workspace or a storage refusal.
+    pub fn detach_session(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<WorkspaceView, RegistryError> {
+        let _chain = self.lock_chain();
+        let record = self.require_record(workspace_id)?;
+        let updated = self.mutate_record(workspace_id, record, |record| {
+            record.session_ids.retain(|id| id != session_id);
+        })?;
+        Ok(self.record_view(workspace_id, updated))
+    }
+
     /// Moves one accounted session within a workspace's manual order
     /// (the dsh `insertSessionBefore`).
     ///

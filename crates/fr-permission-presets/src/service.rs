@@ -44,6 +44,10 @@ pub const METHOD_COMMAND: u32 = 3;
 
 /// Method selector: the `permissions` projection's wire view.
 pub const METHOD_VIEW: u32 = 4;
+/// Method selector: the preset resolve (`{name}` → the dsh `PresetSpec`).
+pub const METHOD_RESOLVE: u32 = 5;
+/// Method selector: the preset set (`{session, name}` → `{}`; plain writes).
+pub const METHOD_SET: u32 = 6;
 
 /// The `'permission-presets'` service over one assembled domain and its
 /// read seams.
@@ -148,6 +152,25 @@ impl PresetService {
                 }))
                 .unwrap_or_default())
             }
+            METHOD_RESOLVE => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("resolve payload must be JSON: {error}"))?;
+                let name = word(&request, "name")?;
+                let spec = self.domain.resolve(&name)?;
+                serde_json::to_vec(spec).map_err(|error| format!("resolve encode: {error}"))
+            }
+            METHOD_SET => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("set payload must be JSON: {error}"))?;
+                let session = word(&request, "session")?;
+                if session.is_empty() {
+                    return Err("session must be a non-empty string".to_owned());
+                }
+                let name = word(&request, "name")?;
+                self.domain
+                    .set(&session, &name, self.log.as_ref(), self.mode_read.as_ref())?;
+                Ok(b"{}".to_vec())
+            }
             other => Err(format!("unknown permission-presets method {other}")),
         }
     }
@@ -170,7 +193,10 @@ fn expect_empty(payload: &[u8], face: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{METHOD_CATALOG, METHOD_DESCRIBE, METHOD_FOLD, METHOD_VIEW, PresetService};
+    use super::{
+        METHOD_CATALOG, METHOD_DESCRIBE, METHOD_FOLD, METHOD_RESOLVE, METHOD_SET, METHOD_VIEW,
+        PresetService,
+    };
     use crate::{
         ApprovalPolicy, PermissionProjectionState, SandboxMode, SessionLog, baked_presets,
         fold_permissions,
@@ -250,6 +276,91 @@ mod tests {
             super::METHOD_COMMAND,
             fr_wire::services::permission_presets::METHOD_COMMAND
         );
+        assert_eq!(
+            super::METHOD_VIEW,
+            fr_wire::services::permission_presets::METHOD_VIEW
+        );
+        assert_eq!(
+            super::METHOD_RESOLVE,
+            fr_wire::services::permission_presets::METHOD_RESOLVE
+        );
+        assert_eq!(
+            super::METHOD_SET,
+            fr_wire::services::permission_presets::METHOD_SET
+        );
+    }
+
+    struct AppendLog {
+        appends: std::sync::Mutex<Vec<(String, String, Value)>>,
+    }
+
+    impl SessionLog for AppendLog {
+        fn append(&self, session: &str, type_name: &str, data: Value) -> Result<(), String> {
+            self.appends.lock().expect("appends").push((
+                session.to_owned(),
+                type_name.to_owned(),
+                data,
+            ));
+            Ok(())
+        }
+
+        fn read_from(&self, _session: &str, _from: u64) -> Result<crate::ColdLog, String> {
+            Ok(crate::ColdLog::default())
+        }
+    }
+
+    #[test]
+    fn resolve_and_set_expose_the_domain_methods() {
+        let log = Arc::new(AppendLog {
+            appends: std::sync::Mutex::new(Vec::new()),
+        });
+        let domain = crate::PermissionPresets::try_new(
+            baked_presets(),
+            None,
+            Some(&SandboxMode::WorkspaceWrite),
+            ApprovalPolicy::Ask,
+        )
+        .expect("assembles");
+        let service = PresetService::new(
+            domain,
+            Arc::<AppendLog>::clone(&log),
+            Arc::new(FixedMode(SandboxMode::WorkspaceWrite)),
+            Arc::new(RecordingApproval),
+        );
+        let resolved =
+            call(&service, METHOD_RESOLVE, &json!({ "name": "read-only" })).expect("resolve");
+        assert_eq!(resolved["sandbox"], json!("read-only"));
+        assert_eq!(resolved["approval"], json!("ask"));
+        let error = call(&service, METHOD_RESOLVE, &json!({ "name": "missing" }))
+            .expect_err("unknown preset refuses");
+        assert_eq!(
+            error,
+            "permission: unknown preset \"missing\" (known: read-only, workspace-write, danger-full-access)"
+        );
+        call(
+            &service,
+            METHOD_SET,
+            &json!({ "session": "s1", "name": "read-only" }),
+        )
+        .expect("set");
+        let appends = log.appends.lock().expect("appends").clone();
+        assert_eq!(
+            appends
+                .iter()
+                .map(|(_, kind, _)| kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["permission/preset", "sandbox/mode"],
+            "plain set appends the durable preset then the changed knob; no approval notice path"
+        );
+        assert_eq!(appends[0].2["preset"], json!("read-only"));
+        assert_eq!(appends[1].2["mode"], json!("read-only"));
+        let missing = call(
+            &service,
+            METHOD_SET,
+            &json!({ "session": "", "name": "read-only" }),
+        )
+        .expect_err("empty session refuses");
+        assert_eq!(missing, "session must be a non-empty string");
     }
 
     #[test]
@@ -349,10 +460,22 @@ mod tests {
                 .expect_err("bad json")
                 .contains("fold payload must be JSON")
         );
-        // 4 is the `permissions` view arm, so the unknown probe sits past it.
+        // 6 is the `set` arm, so the unknown probe sits past it.
         assert_eq!(
-            service.serve(5, b"{}").expect_err("unknown method"),
-            "unknown permission-presets method 5"
+            service.serve(99, b"{}").expect_err("unknown method"),
+            "unknown permission-presets method 99"
+        );
+        assert!(
+            service
+                .serve(METHOD_RESOLVE, b"{}")
+                .expect_err("missing name")
+                .contains("name must be a string")
+        );
+        assert!(
+            service
+                .serve(METHOD_SET, b"{}")
+                .expect_err("missing session")
+                .contains("session must be a string")
         );
     }
 }

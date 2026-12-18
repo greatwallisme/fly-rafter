@@ -467,6 +467,10 @@ fn serve_connection(socket: TcpStream, shared: &Shared, conn: &str) {
 
 /// The keep-alive request loop for one connection. The stream sits in `slot`
 /// so an upgrade can take it (the mux loop then owns the socket).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the per-connection keep-alive loop keeps the request head, body, route dispatch and response write ordering in one place"
+)]
 fn request_loop(
     slot: &mut Option<Stream>,
     shared: &Shared,
@@ -525,6 +529,11 @@ fn request_loop(
         }
         stream.set_read_timeout(Some(shared.limits.keep_alive));
         let body_limits = resolve_body_limits(shared, &decoded);
+        let route_body_limit = shared
+            .tables
+            .snapshot()
+            .match_route(&decoded)
+            .and_then(|route| route.max_body_bytes);
         // A streaming `/api` route declares its body-mode; the carrier reads the
         // declaration BEFORE any body byte (appendix v3 §4.4) and pumps the body
         // to the handler chunk by chunk. Every other seat buffers.
@@ -550,7 +559,22 @@ fn request_loop(
         let body = match read_body(stream, buffer, framing, &body_limits) {
             Ok(body) => body,
             Err(error) => {
-                write_error(stream, error.status, shared)?;
+                if error.status == 413 && route_body_limit.is_some() {
+                    // The per-route body cap answers with the webhook handler's
+                    // dsh-verbatim text instead of the carrier's bodyless 413.
+                    let response = Response {
+                        status: 413,
+                        headers: vec![(
+                            "content-type".to_owned(),
+                            "text/plain; charset=utf-8".to_owned(),
+                        )],
+                        body: b"request body is too large".to_vec(),
+                    };
+                    write_response(stream, &head, shared.config.gzip.as_ref(), response)
+                        .map_err(|error| format!("response write: {error}"))?;
+                } else {
+                    write_error(stream, error.status, shared)?;
+                }
                 return Ok(());
             }
         };
@@ -900,6 +924,14 @@ fn resolve_body_limits(shared: &Shared, decoded: &str) -> BodyLimits {
             .and_then(|link| link.limits().ok())
     {
         body_limits.max_bytes = limits.max_request_body_bytes;
+    }
+    if let Some(route_limit) = shared
+        .tables
+        .snapshot()
+        .match_route(decoded)
+        .and_then(|route| route.max_body_bytes)
+    {
+        body_limits.max_bytes = route_limit;
     }
     body_limits
 }

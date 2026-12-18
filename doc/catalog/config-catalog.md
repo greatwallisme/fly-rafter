@@ -4,13 +4,13 @@
 >
 > The deployment-axis reference: every `config:` key a composed plugin row accepts. The model-facing parameter surface is the [tool catalog](tool-catalog.md).
 >
-> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`, `hooks-claude-code`, `hooks-codex`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134/138).
+> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`, `hooks-claude-code`, `hooks-codex`, `webhook`, `webhook-github`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134/138/139).
 >
 > The MCP client row (`fr-mcp`) is likewise user-inserted rather than composed (static single-instance today; multiple servers via ACP `mcpServers`); see 「MCP 客户端接入」 at the end of this document.
 >
 > The web tool groups (`web`, `tool-web`, `web-*`) under `fr-tools-builtin` carry a patch-configuration guide inside that section.
 >
-> The dormant hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document.
+> The dormant hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the dormant webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
 Plugins: 46.
 
@@ -1011,3 +1011,62 @@ Codex 支持事件（五事件子集）：`PreToolUse`、`PostToolUse`、`Sessio
 - `fr dump-config --profile headless --patch ./hooks.patch.yml` 确认两行进入合并配置；`fr --patch ./hooks.patch.yml --profile headless "<task>"` 启动启用桥的真实会话。
 - 配置/激活告警带 `fr-hooks-claude-code:` / `fr-hooks-codex:` 前缀写到 stderr；会话日志可查 `hook/invoked` / `hook/result` 事件。
 - hooks 桥不注册模型可见工具，因此 [tool catalog](tool-catalog.md) 不含 hooks 条目。
+
+## Webhook（`fr-webhook` / `fr-webhook-github`）
+
+`fr-webhook`（provide `webhookRuntime`，dsh `experimental/webhook` 1:1）与
+`fr-webhook-github`（provide `webhook-github`，dsh `experimental/webhook-github`
+1:1）把经签名认证的 GitHub 事件转为可选的新根会话。两行在五个 shipped bundle 中
+默认休眠，必须在部署 patch 里 `insert` 后启用；补丁层自底向上与上文相同。
+
+### patch 示例
+
+```yaml
+- insert:
+    - id: webhook-runtime
+      name: fr-webhook
+    - id: webhook-github
+      name: fr-webhook-github
+      config:
+        source: primary-github
+        path: /github
+        secret-env: FR_WEBHOOK_GITHUB_SECRET
+        max-body-bytes: 1048576
+```
+
+`fr-webhook-github` 配置键全部必填（kebab-case）：
+
+| 键 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `source` | string | 是 | — | 非空且无首尾空格的适配器实例名，随 delivery 传给规则 |
+| `path` | string | 是 | — | 精确路由绝对 pathname（非 `/`、无尾斜杠/query/fragment） |
+| `secret-env` | string | 是 | — | GitHub webhook secret 的 credential ref（`^[A-Za-z_][A-Za-z0-9_]*$`） |
+| `max-body-bytes` | number | 是 | — | 原始请求体字节上限（正安全整数） |
+
+secret 每次请求经 `credentials` 解析（轮换即时生效）；HTTP 契约：仅 POST
+`application/json`（可带单个 `charset=utf-8`），要求 `x-hub-signature-256`
+（精确 `sha256=<小写 hex>`，HMAC-SHA256 验原始 body）、`x-github-delivery`、
+`x-github-event` 各恰一个非空值；签名通过后才解析 JSON 且必须为顶层对象；
+成功分发答 `202` 空 body。状态映射：`400/401/405(+allow: POST)/413/415/503`
+文案与 dsh 逐字；任何告警不包含 secret、签名或 payload。
+
+### 规则插件契约（fr 结构差异）
+
+fr 无进程内 JS 回调：规则由插件端点承载，规则插件在自己的 setup 中调用
+`webhookRuntime#register`（`{id, kind, run:{service, method}}`）并
+`host.watch("webhookRuntime", 3)`；worker 以 `{"delivery": <VerifiedWebhookDelivery>}`
+调用 `run` 端点，reply 为 `null`（不创建）或 Session request
+`{workspacePath, title, prompt, agentPreset, permissionPreset, model?}`。规则
+owner 由 `caller_activation` 记录，宿主 teardown 以 release-by-owner 隐藏规则、
+置取消标志并 drain 活跃调用；无跨 dylib `AbortSignal`，规则端点须及时返回。
+`fr-webhook-github` 的路由注册延迟到 `web/api/attach`（listener id 1），
+与 `fr-web` 的监听器绑定时机对齐；teardown 注销该精确路由。结构性偏差登记在
+PRD 19.2 条 139。
+
+### 验证与观察
+
+- `fr dump-config --profile web --patch ./webhook.patch.yml` 确认两行进入合并配置；
+  `fr --profile web --patch ./webhook.patch.yml` 启用后 `POST /github` 签名请求得
+  `202`、坏签名得 `401`。
+- `fr-webhook` 的 register/dispatch/release-by-owner 与 `fr-webhook-github` 的
+  HTTP 契约单测覆盖运行时/适配器；两行无模型可见工具或提示词 section。

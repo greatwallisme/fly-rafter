@@ -737,6 +737,8 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-tool-lsp", tool_lsp_row()),
         ("fr-hooks-claude-code", hooks_claude_code_row()),
         ("fr-hooks-codex", hooks_codex_row()),
+        ("fr-webhook", webhook_row()),
+        ("fr-webhook-github", webhook_github_row()),
         ("fr-worktree", worktree_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
@@ -2182,6 +2184,44 @@ fn credentials_local_row() -> Schema {
 /// The timer bound as an integer (the fr-timeout constant is the single
 /// source; the value is exactly representable).
 const MAX_TIMER_DELAY_MS_I64: i64 = 2_147_483_647;
+
+/// The `fr-webhook` row: dsh `WebhookRuntime` has no Config schema; the fr
+/// rail accepts only the empty object so the loader's config validation and
+/// catalog both carry the row without inventing keys.
+fn webhook_row() -> Schema {
+    object(vec![])
+}
+
+/// The `fr-webhook-github` row (dsh
+/// `@deepseek-ai/dsh-webhook-github` Config 1:1, keys kebab-case).
+fn webhook_github_row() -> Schema {
+    object(vec![
+        required_string_property(
+            "source",
+            "Non-empty trimmed adapter instance name carried to rules.",
+        ),
+        required_string_property(
+            "path",
+            "Exact absolute non-root route pathname without trailing slash, query, or fragment.",
+        ),
+        required_string_property(
+            "secret-env",
+            "Credential reference holding the GitHub webhook secret.",
+        ),
+        Property {
+            name: "max-body-bytes".to_owned(),
+            required: true,
+            schema: Schema::Number {
+                min: Some(1.0),
+                max: Some(9_007_199_254_740_991.0),
+                default: None,
+                description: Some(
+                    "Positive raw request-body byte ceiling (safe-integer maximum).".to_owned(),
+                ),
+            },
+        },
+    ])
+}
 
 /// The `fr-hooks-claude-code` row (dsh
 /// `@deepseek-ai/dsh-hooks-claude-code` Config 1:1, keys kebab-case).
@@ -5768,5 +5808,64 @@ mod lsp_stdio_rail_tests {
             panic!("model is a string");
         };
         assert_eq!(default.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn webhook_rows_declare_the_dsh_keys_and_bounds() {
+        let empty = lookup("fr-webhook").expect("webhook runtime schema");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = empty
+        else {
+            panic!("fr-webhook is an object");
+        };
+        assert!(properties.is_empty(), "fr-webhook accepts no config keys");
+        assert!(!additional_properties, "unknown keys are rejected");
+        assert!(violations_empty(empty, &serde_json::json!({})));
+        assert!(!violations_empty(empty, &serde_json::json!({"x": 1})));
+
+        let github = lookup("fr-webhook-github").expect("webhook github schema");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = github
+        else {
+            panic!("fr-webhook-github is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, ["source", "path", "secret-env", "max-body-bytes"]);
+        assert!(properties.iter().all(|property| property.required));
+        let valid = serde_json::json!({
+            "source": "primary-github",
+            "path": "/github",
+            "secret-env": "FR_WEBHOOK_GITHUB_SECRET",
+            "max-body-bytes": 1024,
+        });
+        assert!(violations_empty(github, &valid));
+        assert!(!violations_empty(
+            github,
+            &serde_json::json!({
+                "source": "primary-github",
+                "path": "/github",
+                "secret-env": "FR_WEBHOOK_GITHUB_SECRET",
+                "max-body-bytes": 0,
+            })
+        ));
+        let bound = properties
+            .iter()
+            .find(|property| property.name == "max-body-bytes")
+            .expect("max-body-bytes property");
+        let Schema::Number { min, max, .. } = &bound.schema else {
+            panic!("max-body-bytes is a number");
+        };
+        assert_eq!(*min, Some(1.0));
+        assert_eq!(*max, Some(9_007_199_254_740_991.0));
     }
 }

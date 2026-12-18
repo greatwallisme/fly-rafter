@@ -237,6 +237,37 @@ fn exact_beats_prefix_and_longest_prefix_wins() {
 }
 
 #[test]
+fn per_route_body_limit_answers_the_handler_text() {
+    let caller = Arc::new(FakeCaller::default());
+    caller.script(1, |_| Ok(text_reply(200, "text/plain", "OK")));
+    let tables = RouteTables::new();
+    let mut limited = route(RouteKind::Exact, "/hook", 1);
+    limited.max_body_bytes = Some(2);
+    tables.register(limited).expect("limited route");
+    let listener = bind(caller, tables, 0);
+    let port = listener.port();
+    let oversized = exchange(
+        port,
+        "POST /hook HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{} ",
+    );
+    assert!(oversized.contains("HTTP/1.1 413"), "{oversized}");
+    assert!(
+        oversized.contains("content-type: text/plain; charset=utf-8"),
+        "{oversized}"
+    );
+    assert!(
+        oversized.contains("request body is too large"),
+        "{oversized}"
+    );
+    let within = exchange(
+        port,
+        "POST /hook HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    );
+    assert!(within.contains("HTTP/1.1 200"), "{within}");
+    assert!(within.contains("OK"), "{within}");
+}
+
+#[test]
 fn duplicate_route_and_second_fallback_are_errors() {
     let tables = RouteTables::new();
     tables

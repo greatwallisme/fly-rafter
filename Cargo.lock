@@ -2053,6 +2053,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-webhook"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "fr-webhook-github"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dougong-abi",
+ "fr-credentials",
+ "fr-schema",
+ "fr-wire",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+]
+
+[[package]]
 name = "fr-wire"
 version = "0.1.0"
 dependencies = [

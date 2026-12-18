@@ -125,15 +125,18 @@ impl ApprovalPolicy {
 }
 
 /// One preset's sandbox/approval bundle and optional client presentation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PresetSpec {
     /// The `sandbox/mode` value the preset writes through.
     pub sandbox: SandboxMode,
     /// The `approval/policy` value the preset writes through.
     pub approval: ApprovalPolicy,
     /// The display label a client shows; the raw table key when omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// One user-facing sentence; omitted when not configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
@@ -415,6 +418,13 @@ pub struct PermissionPresets {
     /// (the `working-directory` `SessionSlot` shape), and it cannot
     /// re-enter — the fold endpoint this crate serves takes no slot lock.
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>>,
+    /// Per-session mutation serial: initial-permission pinning, `set` and the
+    /// write leg of the `/permission` command all hold this lock across their
+    /// read-fold-append sequence. The `session/created` pin runs off-lane in
+    /// the plugin shell, so without this serial a webhook/consumer switch
+    /// racing session creation could interleave its appends and let the pin
+    /// overwrite the requested preset.
+    operations: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl PermissionPresets {
@@ -465,6 +475,7 @@ configure defaultPreset explicitly"
             default_preset: Some(default_preset),
             approval_default,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            operations: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -554,6 +565,20 @@ configure defaultPreset explicitly"
         })
     }
 
+    /// The per-session mutation serial (held across one read-fold-append
+    /// sequence).
+    fn operation_lock(&self, session: &str) -> Arc<Mutex<()>> {
+        let mut operations = self
+            .operations
+            .lock()
+            .expect("permission operation table lock poisoned");
+        Arc::clone(
+            operations
+                .entry(session.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     /// The preset currently effective for one session: fold its log, then
     /// derive (Q110′A′ self-read).
     ///
@@ -585,6 +610,10 @@ configure defaultPreset explicitly"
         mode_read: &dyn SandboxModeRead,
     ) -> Result<(), String> {
         let writer = DirectApproval { log };
+        let operation = self.operation_lock(session);
+        let _guard = operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.apply(session, name, log, mode_read, &writer)
     }
 
@@ -618,6 +647,10 @@ configure defaultPreset explicitly"
                 "unknown preset \"{name}\" (available: {available})"
             )));
         }
+        let operation = self.operation_lock(agent_session);
+        let _guard = operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.apply(agent_session, name, log, mode_read, approval)?;
         Ok(CommandOutcome::success(format!("preset {name}")))
     }
@@ -639,6 +672,10 @@ configure defaultPreset explicitly"
         log: &dyn SessionLog,
         mode_read: &dyn SandboxModeRead,
     ) -> Result<(), String> {
+        let operation = self.operation_lock(session);
+        let _guard = operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = self.projection_state(session, log)?;
         if state.knobs.preset.as_deref() == Some(AUTO_PRESET) {
             // The admission call that would follow needs the Q98-B-absent
@@ -742,6 +779,10 @@ configure defaultPreset explicitly"
     /// Panics when the session table lock is poisoned.
     pub fn forget_session(&self, session: &str) {
         self.sessions.lock().expect("session table").remove(session);
+        self.operations
+            .lock()
+            .expect("permission operation table lock poisoned")
+            .remove(session);
     }
 
     /// The live entry for one session, created on first use.
@@ -1781,6 +1822,119 @@ mod tests {
         assert_eq!(
             baked_default_approval_policy_from(Some("danger-full-access")),
             ApprovalPolicy::Never
+        );
+    }
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the concurrency test keeps its gated log harness and interleaving assertions together"
+    )]
+    fn pin_and_set_are_serialized_per_session() {
+        struct GateLog {
+            events: Mutex<Vec<Value>>,
+            first_read: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+            reads: std::sync::atomic::AtomicUsize,
+        }
+        impl super::SessionLog for GateLog {
+            fn append(&self, _session: &str, type_name: &str, data: Value) -> Result<(), String> {
+                self.events
+                    .lock()
+                    .expect("events")
+                    .push(json!({ "type": type_name, "data": data }));
+                Ok(())
+            }
+            fn read_from(&self, _session: &str, from: u64) -> Result<super::ColdLog, String> {
+                let first = self.reads.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0;
+                if first {
+                    let sender = self.first_read.lock().expect("first").take();
+                    if let Some(tx) = sender {
+                        let _ = tx.send(());
+                    }
+                    let _ = self
+                        .release
+                        .lock()
+                        .expect("release")
+                        .recv_timeout(std::time::Duration::from_secs(5));
+                }
+                let events = self
+                    .events
+                    .lock()
+                    .expect("events")
+                    .iter()
+                    .skip(usize::try_from(from).unwrap_or(usize::MAX))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let total = self.events.lock().expect("events").len() as u64;
+                Ok(super::ColdLog {
+                    events,
+                    total: Some(total),
+                    header: json!({ "id": "s1", "createdAt": 1 }),
+                })
+            }
+        }
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let log = std::sync::Arc::new(GateLog {
+            events: Mutex::new(Vec::new()),
+            first_read: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mode = std::sync::Arc::new(FixedMode(SandboxMode::WorkspaceWrite));
+        let shared_service = std::sync::Arc::new(service());
+        let pin_service = std::sync::Arc::clone(&shared_service);
+        let pin_log = std::sync::Arc::clone(&log);
+        let pin_mode = std::sync::Arc::clone(&mode);
+        let pin = std::thread::spawn(move || {
+            pin_service.pin_initial_permission("s1", pin_log.as_ref(), pin_mode.as_ref())
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("pin entered its read");
+        let set_service = std::sync::Arc::clone(&shared_service);
+        let set_log = std::sync::Arc::clone(&log);
+        let set_mode = std::sync::Arc::clone(&mode);
+        let set = std::thread::spawn(move || {
+            set_service.set("s1", "read-only", set_log.as_ref(), set_mode.as_ref())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            log.events.lock().expect("events").is_empty(),
+            "the set waits behind the pin operation"
+        );
+        assert_eq!(
+            log.reads.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "only the pin has read so far"
+        );
+        let _ = release_tx.send(());
+        pin.join().expect("pin joins").expect("pin succeeds");
+        set.join().expect("set joins").expect("set succeeds");
+        let events = log.events.lock().expect("events").clone();
+        let sequence: Vec<(&str, &str)> = events
+            .iter()
+            .map(|event| {
+                (
+                    event["type"].as_str().expect("type"),
+                    event["data"]["preset"]
+                        .as_str()
+                        .or_else(|| event["data"]["mode"].as_str())
+                        .or_else(|| event["data"]["policy"].as_str())
+                        .unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sequence,
+            vec![
+                ("permission/preset", "workspace-write"),
+                ("sandbox/mode", "workspace-write"),
+                ("approval/policy", "ask"),
+                ("permission/preset", "read-only"),
+                ("sandbox/mode", "read-only"),
+            ],
+            "the pin completes before the set writes"
         );
     }
 }

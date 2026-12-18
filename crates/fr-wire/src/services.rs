@@ -926,6 +926,43 @@ pub mod hooks_codex {
     pub const METHOD_POST_EXECUTE: u32 = 2;
 }
 
+/// The `'webhookRuntime'` service face (owner crate `fr-webhook`; dsh
+/// `packages/experimental/webhook`).
+///
+/// dsh registers trusted in-process callbacks directly. fr crosses a dylib
+/// boundary, so a rule names its callback as a plugin endpoint:
+/// `register` takes `{id, kind, run: {service, method}}`; the runtime worker
+/// calls that endpoint with `{"delivery": <VerifiedWebhookDelivery>}` and the
+/// endpoint replies with `null` or a `WebhookSessionRequest`.
+pub mod webhook_runtime {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "webhookRuntime";
+    /// Face metadata echo (`{name, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Registers one rule (`{id, kind, run: Endpoint}` → `{}`).
+    pub const METHOD_REGISTER: u32 = 1;
+    /// Dispatches one verified delivery (`{delivery}` → `{}`; returns before
+    /// rule callbacks settle).
+    pub const METHOD_DISPATCH: u32 = 2;
+    /// Releases every rule owned by one disposed activation (`{owner}` → `{}`;
+    /// the kernel watch delivery target and the fr effect-disposer carrier).
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 3;
+}
+
+/// The `'webhook-github'` service face (owner crate `fr-webhook-github`;
+/// dsh `packages/experimental/webhook-github`).
+///
+/// The plugin registers its handler endpoint with `webServer` and serves the
+/// signed GitHub HTTP contract on the provided face.
+pub mod webhook_github {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "webhook-github";
+    /// Face metadata echo (`{name, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Serves one `RouteRequest` → one `RouteReply` (`webServer` route handler).
+    pub const METHOD_HANDLE: u32 = 1;
+}
+
 /// The `'approval'` service face (owner crate `fr-approval`).
 pub mod approval {
     /// The provided service name consumers call.
@@ -1135,6 +1172,17 @@ pub mod permission_presets {
     /// derived name needs this plugin's preset table plus the live sandbox
     /// mode, which is exactly why the view executes on the owner side.
     pub const METHOD_VIEW: u32 = 4;
+    /// Resolves one preset's knob bundle (`{name}` → the dsh `PresetSpec`
+    /// `{sandbox, approval, name?, description?}`; the dsh in-process
+    /// `permissionPresets.resolve`).
+    ///
+    /// fr-own wire projection added for the webhook runtime's preflight;
+    /// unknown names refuse with the domain's verbatim message.
+    pub const METHOD_RESOLVE: u32 = 5;
+    /// Applies one preset through its durable identity and plain knob writes
+    /// (`{session, name}` → `{}`; the dsh in-process `permissionPresets.set`,
+    /// no approval notice).
+    pub const METHOD_SET: u32 = 6;
 }
 
 /// The `'sandbox-policy'` service face (owner crate `fr-sandbox`).
@@ -2438,6 +2486,12 @@ pub mod web_server {
     pub const METHOD_API_ATTACH: u32 = 21;
     /// Publishes a runtime-ready announcement held until API registration completes.
     pub const METHOD_PUBLISH_READY: u32 = 22;
+    /// Removes one named route (`{kind, path}` → `{unregistered: bool}`).
+    ///
+    /// The fr carrier face for a route owner's effect disposer (the dsh
+    /// `webServer.register` returned disposer): the route table already
+    /// supports removal, this exposes it across the dynamic channel.
+    pub const METHOD_UNREGISTER_ROUTE: u32 = 23;
 }
 
 /// The `'webApp'` service face (owner crate `fr-web`, appendix v3 §9.1).
@@ -2807,6 +2861,12 @@ pub mod workspace {
     /// carries it explicitly. Idempotent: a session already in the account
     /// is not inserted twice.
     pub const METHOD_ATTACH_SESSION: u32 = 14;
+    /// Removes one Session from a Workspace's account (`{workspaceId,
+    /// sessionId}` → `{workspace}`; the dsh in-process `detachSession`).
+    ///
+    /// fr-own wire projection used by the webhook session-creation rollback;
+    /// idempotent (an absent session leaves the record unchanged).
+    pub const METHOD_DETACH_SESSION: u32 = 15;
 }
 
 /// The `'workspaceFiles'` service face (owner crate `fr-workspace`,
