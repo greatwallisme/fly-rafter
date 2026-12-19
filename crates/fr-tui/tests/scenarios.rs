@@ -474,26 +474,25 @@ fn footer_hides_context_percent_without_a_declared_window() {
 }
 
 #[test]
-fn footer_hides_the_default_model_and_context() {
+fn footer_shows_the_default_model_provider_and_context() {
     let mut model = Model::new("s1", "/work");
     model.model = Some("deepseek-flash".to_owned());
     model.provider = Some("deepseek-official".to_owned());
-    model.default_model = Some("deepseek-flash".to_owned());
-    model.default_provider = Some("deepseek-official".to_owned());
     model.reasoning_effort = Some("high".to_owned());
     model.ctx_used = 42_000;
     model.ctx_window = 100_000;
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
-    assert!(!frame.contains("ctx 42%"), "{frame}");
-    assert!(!frame.contains("deepseek-flash"), "{frame}");
-    assert!(!frame.contains("deepseek-official"), "{frame}");
-    assert!(frame.contains("effort high"), "{frame}");
+    assert!(frame.contains("ctx 42%"), "{frame}");
+    assert!(
+        frame.contains("deepseek-official·deepseek-flash·high"),
+        "{frame}"
+    );
 
     model.model = Some("deepseek-pro".to_owned());
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
     assert!(frame.contains("ctx 42%"), "{frame}");
     assert!(
-        frame.contains("deepseek-pro·deepseek-official·high"),
+        frame.contains("deepseek-official·deepseek-pro·high"),
         "{frame}"
     );
 }

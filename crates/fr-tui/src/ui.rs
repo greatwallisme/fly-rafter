@@ -4258,10 +4258,6 @@ fn pack_footer_segments(
     rows
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the footer builds left stats, right route packing and autocompact markers in one pass"
-)]
 fn footer_lines(
     model: &Model,
     width: u16,
@@ -4270,7 +4266,6 @@ fn footer_lines(
     now_ms: i64,
 ) -> Vec<Line<'static>> {
     let footer_style = fg(palette.footer, mode);
-    let default_model = model.uses_default_model();
     let mut left: Vec<(String, Style)> = vec![(format!("mode {}", model.preset), footer_style)];
     if let Some(agent_preset) = &model.agent_preset {
         left.push((format!("agent {agent_preset}"), footer_style));
@@ -4280,6 +4275,24 @@ fn footer_lines(
     }
     if let Some(phase) = &model.goal_phase {
         left.push((format!("goal {phase}"), footer_style));
+    }
+    if let Some(percent) = model.context_percent() {
+        let style = if mode == ColorMode::None {
+            footer_style
+        } else if percent >= 90.0 {
+            fg(palette.error, mode)
+        } else if percent >= 70.0 {
+            fg(palette.warn, mode)
+        } else {
+            footer_style
+        };
+        left.push((
+            format!(
+                "ctx {percent:.0}%{}",
+                if model.auto_compact { " (auto)" } else { "" }
+            ),
+            style,
+        ));
     }
     left.push((
         format!(
@@ -4305,43 +4318,16 @@ fn footer_lines(
     if let Some(rate) = model.tok_per_sec(now_ms) {
         left.push((format_rate_segment(rate), footer_style));
     }
-    if !default_model && let Some(percent) = model.context_percent() {
-        let style = if mode == ColorMode::None {
-            footer_style
-        } else if percent >= 90.0 {
-            fg(palette.error, mode)
-        } else if percent >= 70.0 {
-            fg(palette.warn, mode)
-        } else {
-            footer_style
-        };
-        left.push((
-            format!(
-                "ctx {percent:.0}% {}/{}{}",
-                format_token_count(model.context_used_tokens().unwrap_or(0)),
-                format_token_count(model.ctx_window),
-                if model.auto_compact { " (auto)" } else { "" }
-            ),
-            style,
-        ));
-    }
     if let Some(hit) = model.cache_hit_percent() {
         left.push((format!("hit {hit:.1}%"), footer_style));
     }
-    let mut right: Option<String> = if default_model {
-        model
-            .reasoning_effort
-            .as_ref()
-            .map(|effort| format!("effort {effort}"))
-    } else {
-        model.model.as_ref().map(|model_name| {
-            let provider = model.provider.as_deref().unwrap_or("");
-            model.reasoning_effort.as_ref().map_or_else(
-                || format!("{model_name}·{provider}"),
-                |effort| format!("{model_name}·{provider}·{effort}"),
-            )
-        })
-    };
+    let mut right: Option<String> = model.model.as_ref().map(|model_name| {
+        let provider = model.provider.as_deref().unwrap_or("");
+        model.reasoning_effort.as_ref().map_or_else(
+            || format!("{provider}·{model_name}"),
+            |effort| format!("{provider}·{model_name}·{effort}"),
+        )
+    });
     let separator = "  ·  ";
     let width = usize::from(width).max(1);
     let mut packed = pack_footer_segments(left, width, separator, footer_style);
@@ -8143,10 +8129,14 @@ mod input_and_overlay_render_tests {
             })
             .collect();
         let joined = text.join("\n");
-        assert!(joined.contains("ctx 42% 42.0k/100.0k"), "{joined}");
+        assert!(joined.contains("ctx 42%"), "{joined}");
+        assert!(
+            joined.find("ctx 42%") < joined.find('↑'),
+            "ctx sits left of the token counts: {joined}"
+        );
         let last = text.last().expect("footer row");
         assert!(
-            last.ends_with("deepseek-flash·deepseek-official"),
+            last.ends_with("deepseek-official·deepseek-flash"),
             "the route is right-aligned on the last row: {last:?}"
         );
         assert_eq!(
@@ -8157,12 +8147,10 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
-    fn footer_hides_default_model_provider_and_context() {
+    fn footer_shows_default_model_provider_and_context() {
         let mut model = Model::new("s", "/work");
         model.model = Some("deepseek-flash".to_owned());
         model.provider = Some("deepseek-official".to_owned());
-        model.default_model = Some("deepseek-flash".to_owned());
-        model.default_provider = Some("deepseek-official".to_owned());
         model.reasoning_effort = Some("high".to_owned());
         model.ctx_used = 42_000;
         model.ctx_window = 100_000;
@@ -8173,16 +8161,17 @@ mod input_and_overlay_render_tests {
                 .collect()
         };
         let joined = footer(&model);
-        assert!(!joined.contains("ctx 42%"), "{joined}");
-        assert!(!joined.contains("deepseek-flash"), "{joined}");
-        assert!(!joined.contains("deepseek-official"), "{joined}");
-        assert!(joined.contains("effort high"), "{joined}");
+        assert!(joined.contains("ctx 42%"), "{joined}");
+        assert!(
+            joined.contains("deepseek-official·deepseek-flash·high"),
+            "{joined}"
+        );
 
         model.model = Some("deepseek-pro".to_owned());
         let joined = footer(&model);
         assert!(joined.contains("ctx 42%"), "{joined}");
         assert!(
-            joined.contains("deepseek-pro·deepseek-official·high"),
+            joined.contains("deepseek-official·deepseek-pro·high"),
             "{joined}"
         );
     }
@@ -8230,8 +8219,8 @@ mod input_and_overlay_render_tests {
         assert!(!joined.contains("Fix login flow"), "{joined}");
         assert!(joined.contains("R200 W50"), "{joined}");
         assert!(joined.contains("$0.002"), "{joined}");
-        assert!(joined.contains("ctx 42% 42.0k/100.0k (auto)"), "{joined}");
-        assert!(joined.contains("mock-1·mock"), "{joined}");
+        assert!(joined.contains("ctx 42% (auto)"), "{joined}");
+        assert!(joined.contains("mock·mock-1"), "{joined}");
     }
 
     #[test]

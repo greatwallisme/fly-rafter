@@ -2312,8 +2312,6 @@ fn switch_session(
     next.show_reasoning = model.show_reasoning;
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
-    next.default_provider.clone_from(&model.default_provider);
-    next.default_model.clone_from(&model.default_model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
     crate::backfill::replay(&mut next, &events)?;
     next.title = title;
@@ -2539,8 +2537,6 @@ fn fork_session(
     next.show_reasoning = model.show_reasoning;
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
-    next.default_provider.clone_from(&model.default_provider);
-    next.default_model.clone_from(&model.default_model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
     next.agent_preset = seed_value
         .get("agentPreset")
@@ -6146,11 +6142,6 @@ async fn ui_loop(
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
-    // The boot route is the composition default (`agent-default-model`);
-    // the footer hides the route and context segments while the active
-    // route still matches it.
-    core.model.default_model.clone_from(&model_name);
-    core.model.default_provider.clone_from(&provider);
     core.model.theme = theme;
     core.model.show_reasoning = show_reasoning;
     core.model.git_branch = read_git_branch(&cwd);
@@ -8102,14 +8093,10 @@ fn clear_session(
     let show_reasoning = model.show_reasoning;
     let keybindings = model.keybindings.clone();
     let git_branch = model.git_branch.clone();
-    let default_provider = model.default_provider.clone();
-    let default_model = model.default_model.clone();
     *model = Model::new(&fresh, cwd);
     model.show_reasoning = show_reasoning;
     model.keybindings = keybindings;
     model.git_branch = git_branch;
-    model.default_provider = default_provider;
-    model.default_model = default_model;
     model.provider = provider.map(str::to_owned);
     model.model = model_name.map(str::to_owned);
     model.reasoning_effort = effort.map(str::to_owned);

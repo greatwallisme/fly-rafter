@@ -13,7 +13,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - 技术栈 MUST：ratatui 0.29（unstable-rendered-line-info）+ crossterm 0.28 + pulldown-cmark 0.10 + unicode-width 0.2；fr-tui 为纯投影层：`Model::apply(event)` fold 进状态，`draw()` 只读渲染。
 - 事件循环 MUST：spawn_blocking 轮询线程 → tokio mpsc → 主循环 `tokio::select!`（按键 rx / 事件 rx / 审批信号 / 问题信号 / 补全 debounce 120ms / 100ms 重绘 ticker / shutdown watch）；通信全走 channel。
-- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 header 显示品牌、工作空间（项目叶子目录名，可带 git branch）与会话身份；footer 左组从 mode 开始，默认模型（当前 route 匹配 `agent-default-model` 的 provider/model）时省略 model/provider 与 ctx 段但保留 `effort <id>`，非默认模型时右对齐 model·provider·effort 并显示 ctx used/window；完整 cwd 仅供 `@` mention 解析（2026-11-29 叶子名请求；2026-12-19 工作空间移至 header、默认模型保留思考强度）。
+- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 header 显示品牌、工作空间（项目叶子目录名，可带 git branch）与会话身份；footer 左组从 mode 开始，左组在输入/输出 token 前显示 `ctx N%`（路由声明窗口时），右对齐 provider·model·effort，默认路由与其他路由一视同仁；完整 cwd 仅供 `@` mention 解析（2026-11-29 叶子名请求；2026-12-19 工作空间移至 header）。
 - 键位表 MUST 全项生效（PRD 18.2 表，2026-12-17 G-07 键位覆盖见新决策）：Enter 发送（running 为 steer）；Ctrl+Enter/Shift+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；Alt+Enter running 为 follow-up（idle 等同 Enter）；Alt+Up 取回队列、Ctrl+Up/Down 切换用户提示；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 按 viewport 高度减 4 行重叠翻页 / 鼠标滚轮滚动 / Ctrl+Home 顶 / Ctrl+End 底；Shift+Tab 循环 permission mode；Ctrl+O 全局展开/收起 Tool/Context 卡片（无卡片时切换最新 Reasoning，见 2026-12-17 G-10 决策）/ Ctrl+T 任务面板 / Ctrl+R 子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
@@ -922,13 +922,13 @@ Scenario: ctx 百分比只对照路由声明窗口
   当 渲染 footer 时
   那么 ctx 段隐藏（禁用任何编造的默认窗口值）
 
-Scenario: 默认模型隐藏 route 与 ctx 段但保留思考强度
+Scenario: 默认模型仍显示 provider 与 ctx 段
   Test:
     Package: fr-tui
-    Filter: footer_hides_the_default_model_and_context
-  假设 当前 provider/model 匹配 boot 读入的 agent-default-model 默认 route，effort=high 且 ctx 有已声明窗口
+    Filter: footer_shows_the_default_model_provider_and_context
+  假设 当前 provider/model 为默认 route，effort=high 且 ctx 有已声明窗口
   当 渲染 footer 时
-  那么 不显示 ctx 段和 model·provider、显示 effort high；切换到非默认 model 后 ctx 与 model·provider·effort 重新显示
+  那么 显示 ctx 段和 provider·model·effort；切换到其他 model 后仍显示 ctx 与 provider·model·effort
 
 Scenario: 固定 subagent 卡片随运行代理出现与退役
   Test:
@@ -1711,9 +1711,9 @@ Scenario: 空输入占位符与 token 高亮
 
 Scenario: footer 右对齐模型并显示 context 总量
   Test: footer_right_aligns_model_and_shows_context_totals
-  假设 footer 宽度充足且有非默认模型/context 信息
+  假设 footer 宽度充足且有模型/context 信息
   当 生成页脚行
-  那么 模型·provider 右对齐在末行，ctx 段显示百分比与 used/window 总量
+  那么 provider·model 右对齐在末行，ctx 段显示 `ctx N%` 且位于输入/输出 token 段左侧
 
 Scenario: 状态（输入上边框）显示运行中工具与耗时
   Test: activity_row_names_the_running_tool_and_elapsed_time
@@ -2058,9 +2058,9 @@ Scenario: 队列预览逐项显示模式与恢复提示
 
 Scenario: Footer 显示缓存/费用/自动压缩
   Test: footer_shows_cache_cost_and_auto_compact
-  假设 cache 读写、cost、auto_compact 与非默认 route 均有值且 Model 带 title
+  假设 cache 读写、cost、auto_compact 与 route 均有值且 Model 带 title
   当 生成 footer 行
-  那么 左段含 R200 W50、$0.002 与 ctx ... (auto) 且不含重复的标题，右对齐 model·provider
+  那么 左段含 R200 W50、$0.002 与 ctx ... (auto) 且不含重复的标题，右对齐 provider·model
 
 Scenario: 补全菜单计数、路径双列与匹配高亮
   Test: completion_menu_shows_count_path_columns_and_match_highlight
