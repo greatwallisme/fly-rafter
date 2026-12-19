@@ -127,6 +127,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 审批超时倒计时（2026-12-17 fr-tui parity G-24 续）：`Model.interaction_timeout_ms` 由 `ShellState` 的 answerer wait budget 经 `run_ui`/`ui_loop` 注入（默认 600000ms，测试注入短预算）；审批卡在 `waiting for decision · waiting Ns` 行后追加 `auto-delegate in Rs if unanswered` 行，`R = timeout_secs - elapsed_secs` 随 ticker 重绘递减；Esc=rejected、Ctrl+C=cancelled、wire delegate 语义不变。OSC 7501 blocked program-status 仍作为终端集成后续项，不伪造。
 
+- 面板与状态显示 parity（2026-12-19 用户裁「开始实现目标」，实现依据 `doc/pannel.md` §1 冻结稿）：band-stack 固定为 Goal strip → tasks dock → subagent → jobs dock → composer；新增单行无边框 compact strip（Todo 折叠条、Job 运行条、Goal 条）与既有 plain 边框 dock。P-01 Todo：首个非空 `todo/write` 自动展开，`Ctrl+T` 在同一进程内记忆显式折叠并显示 `{marker} {current}  ·  {done}/{total} tasks  ·  ctrl+t expand` 折叠条；展开面板标题 ` tasks · done/total done[ · active in progress] `、最多 5 行、活动行优先、溢出 `… +N more tasks`；空清单不显示任何 todo 元素。P-02 Job：UI 线程不阻塞 require，由后台 `fr-tui:aux-worker` 线程以 `LIFECYCLE_SUBSCRIBE`(1009)+`ROWS`(1010) 驱动列表（≤200ms 轮询）、`jobs LIST` 基线、`FOLLOW_OPEN`(1011)+`FOLLOW_POLL`(1012) 每 100ms 跟随输出、`KILL`(1005) 后刷新；模型同时 fold durable `job/registered`/`job/settled` 供回填与历史；列表排序 live 先按 start 升序、终态按 finished 降序；运行中自动 jobs strip、footer `jobs N`、`/jobs` 展开面板（无 sort 字段顺序、空态、stale 标记、k/x kill、所选行保持可见）、Enter 输出 overlay（5000 行帽、dropped 标记、follow/paused/live ended footer、搜索/复制保留）；settled 行 kill 只发 notice；kill 失败回滚乐观 stopping 状态；`Ctrl+B` 维持 readline 左移不改。P-03 `tool-jobs` notice 折为 2 行任务通知卡（`{marker} Task completed/failed/killed · kind "label" · duration · detail` + `ctrl+o expand · /jobs show id`），Ctrl+O/点击展开全文，不走 `Context · tool-jobs`。P-04 fold `working-directory/change` 更新 cwd、header 叶子/分支（非 git 清分支）、`/status`、`@` 补全/mention；切换/clear/fork 使用当前 cwd。P-05 Goal 条显示 phase/round/disarmed/objective，blocked 显示 message(code），complete 隐藏 strip 与 footer goal；`goal/activation-changed` 进程边更新 disarmed。P-06 不新增 Plan dock，冻结 `/plan show`/Ctrl+P overlay 标题与 footer。P-07 `/workflows` 本地命令打开 Workflows 列表/详情 modal，监听 `workflow/start|phase|log|agent-start|agent-end|end` 折 run 状态/phase/agent 计数/500 行 log/error，后台 workflow 仍由 jobs 面显示。P-08 footer `schedule N[ · next t]`（≤5m warn，past 不显示过时 next），监听 `schedule/changed` 与本地命令后后台刷新。P-09 footer `terminals N`，attach 边框标题 `Terminal · shell · title · short-id`（width≥50 附 `esc detach`），后台 pty-send 走 jobs。P-10 marker 经后台 SUMMARY 刷新 footer `changes N`（total>0）。P-11 fold `sandbox/mode`/`approval/policy`，footer 固定 `mode → sandbox → approval → agent → plan → goal → schedule → jobs → terminals → changes → ctx...`，`/status` 增 sandbox/approval 行（缺失 `(default)`）。P-12 保留 subagent card/Ctrl+R 基线且 jobs 面板覆盖后台 subagent job 行。全局：`ColorMode::None` 保留图标/文案；tight(<8) 隐藏新 strip/dock 但 footer 计数兜底；8..11 正文最多 2 行、超预算按 goal→todo→job 隐藏自动 strip；width<24 退化为图标/计数单行；所有截断保留 `…` 不 panic。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2329,7 +2331,7 @@ Scenario: 终端覆盖层显示程序 OSC 标题
   Test: terminal_overlay_shows_osc_program_title
   假设 /terminal 打开标题为 bash 的终端并收到 OSC 2 Build shell
   当 绘制终端覆盖层
-  那么 标题栏显示 bash (Build shell)
+  那么 标题栏显示 Terminal · bash · Build shell · term-1
 
 Scenario: grep/glob/web/read_image 专用工具渲染
   Test: dedicated_grep_glob_web_and_image_renderers
@@ -2348,6 +2350,222 @@ Scenario: Session tree picker Ctrl+Y 复制节点值
   假设 Session tree picker 有 parent 与 child 两行
   当 按 Ctrl+Y 后移到 child 再按 Ctrl+Y
   那么 分别返回 CopyPicker("s-parent") 与 CopyPicker("s-child")
+
+Scenario: Todo 首次写入自动展开与折叠条
+  Test:
+    Package: fr-tui
+    Filter: todo_first_write_auto_expands_and_ctrl_t_collapses_to_strip
+  假设 会话收到首个非空 todo/write；用户随后按 Ctrl+T 折叠；再收到全 completed 清单；另有空清单按 Ctrl+T
+  当 分别绘制面板/折叠条并检查模型状态
+  那么 首次自动展开并显示 `tasks · 1/3 done · 1 in progress`；折叠后显示 `● Design job dock  ·  1/3 tasks  ·  ctrl+t expand`；全完成后 `✓ all tasks done  ·  3/3 tasks  ·  ctrl+t expand`；空清单无任何 todo 元素且 Ctrl+T 不改变状态
+
+Scenario: Todo 面板活动行优先与溢出行
+  Test:
+    Package: fr-tui
+    Filter: todo_panel_keeps_active_rows_visible_and_summarizes_overflow
+  假设 8 条 todo 中第 7 条为 in_progress 且面板展开
+  当 绘制展开面板
+  那么 活动行可见、标题显示计数且末行 `… +3 more tasks`
+
+Scenario: Todo 显式折叠抵抗 resync 重放
+  Test:
+    Package: fr-tui
+    Filter: todo_collapsed_choice_survives_resync_replay
+  假设 首次 todo/write 自动展开后用户 Ctrl+T 折叠
+  当 Model::resync 重放同一 todo 事件
+  那么 仍保持折叠，不被自动展开覆盖
+
+Scenario: Todo 窄条保留计数与快捷键
+  Test:
+    Package: fr-tui
+    Filter: narrow_todo_strip_keeps_counts_and_toggle_hint
+  假设 todo 折叠条在 40/30/24/20/14 列终端绘制
+  当 检查渲染结果
+  那么 至少保留 `1/3`；宽度 ≥24 时保留 `ctrl+t`/`^T`；不 panic
+
+Scenario: Job 事件驱动折叠条与终态历史
+  Test:
+    Package: fr-tui
+    Filter: job_events_drive_strip_footer_sorting_and_settled_history
+  假设 收到 job/registered 与 job/settled durable 事件，随后展开 /jobs 面板，并构造乱序 live/settled 行
+  当 绘制 strip/面板并检查排序
+  那么 运行中显示 `● 1 running · bash cargo test 12s · /jobs manage` 与 footer `jobs 1`；settled 行保留并显示 `completed · 4s ago · exit 0`；live 按 start 升序、终态按 finished 降序
+
+Scenario: Job 折叠条双 token 与溢出
+  Test:
+    Package: fr-tui
+    Filter: jobs_strip_shows_two_live_tokens_and_hidden_overflow
+  假设 同时存在 bash/workflow/pty-send 三个 live job
+  当 以 140 列绘制
+  那么 strip 显示两条 token、`+1` 与 `/jobs manage`，footer 为 `jobs 3`
+
+Scenario: Job 面板空态陈旧标记与 kill 别名
+  Test:
+    Package: fr-tui
+    Filter: jobs_panel_supports_empty_stale_and_kill_alias
+  假设 /jobs 面板为空、随后有 live 行且刷新失败、再按 x；另一 settled 行按 k
+  当 绘制并按键
+  那么 空态显示 `No jobs for this session.`/`esc close`；stale 标题含 `(stale)`；live 行 x 返回 JobKill；settled 行 k 只写入 `Job bash-2 already finished (completed).` notice
+
+Scenario: Job 输出 overlay 跟随、暂停与结束
+  Test:
+    Package: fr-tui
+    Filter: job_output_overlay_follows_pauses_and_reports_live_end
+  假设 running job 的 follow 输出 overlay 已打开并追加输出
+  当 绘制、按 Up 暂停、按 End 恢复，再把 follow_closed 置真并绘制
+  那么 标题/正文显示 running/out/follow 状态；暂停 footer 为 `scrolled up (End to follow)`；End 后恢复 `following live`；结束后标题 `Job · build · completed`、footer `live ended · completed · esc close`
+
+Scenario: Job 输出 5000 行帽与 dropped 标记
+  Test:
+    Package: fr-tui
+    Filter: job_output_keeps_the_newest_5000_lines_and_marks_drops
+  假设 向 follow preview 追加 5010 行
+  当 检查预览行
+  那么 仅保留最新 5000 行、dropped=true、首尾为 line 10/line 5009
+
+Scenario: Job/Schedule/Terminal/Changes 后台 worker 读面
+  Test:
+    Package: fr-tui
+    Filter: panel_worker_helpers_fetch_job_follow_schedule_terminal_and_changes
+  假设 FakeLink 脚本化 jobs LIST/生命周期订阅+ROWS/follow open+poll/kill、schedule LIST、terminals LIST、workspaceChanges SUMMARY
+  当 调用后台 worker helper
+  那么 正确解析 snake/camelCase job 行与 output.total、follow 帧/cursor/closed/status job、kill、schedule 计数+最近时刻、terminal 计数与 changes total（0 隐藏）
+
+Scenario: Job 终态历史重放与新 changes marker 清旧摘要
+  Test:
+    Package: fr-tui
+    Filter: resync_replays_settled_jobs_and_new_changes_marker_clears_footer_total
+  假设 会话日志含 job/registered+job/settled；随后 workspace/changes 从 seq 5/turn 1 更新为 seq 6/turn 2
+  当 Model::resync 重放并应用新 marker
+  那么 终态 job 行按 label/status/finishedAt 恢复；新 marker 立即清空 changes_total，等待 worker 重新 SUMMARY
+
+Scenario: Worker 回复折叠进模型
+  Test:
+    Package: fr-tui
+    Filter: panel_worker_replies_update_jobs_follow_schedule_terminals_and_changes
+  假设 UI 收到 Jobs/Failed/FollowFrames/Schedule/Terminals/Changes 回复
+  当 apply_worker_reply
+  那么 列表/stale、follow 文本+output total+closed+终态、schedule/terminal/changes 字段按协议更新且旧 marker seq 不污染
+
+Scenario: Job 完成通知渲染为任务卡
+  Test:
+    Package: fr-tui
+    Filter: job_completion_notice_renders_as_task_card_not_context
+  假设 后台 job 的 tool-jobs notice（含 id/label/status/detail 与缺失 id 的 failed 变体）折入时间线
+  当 绘制并 Ctrl+O 展开
+  那么 不显示 `Context · tool-jobs`，显示 `✓ Task completed · bash "cargo test --all" · 12s · exit 0` 与 `/jobs show bash-3f9a`，展开显示完整文本；失败变体显示 `✕ Task failed · bash "deploy"` 且缺 id 时省略 `/jobs show`
+
+Scenario: 工作目录变更更新 header 与重放
+  Test:
+    Package: fr-tui
+    Filter: working_directory_change_updates_header_and_resync_keeps_last_cwd
+  假设 会话 cwd 为 /work/project-a，收到 working-directory/change cwd=/work/project-b 并重放
+  当 绘制 header 与 resync
+  那么 header 立即显示 project-b 且无 project-a；重放保留最后一条 cwd
+
+Scenario: 工作目录变更清除旧非 git 分支
+  Test:
+    Package: fr-tui
+    Filter: ui_core_folds_working_directory_change_and_clears_stale_branch
+  假设 UiCore 当前带 git_branch=main，收到指向非 git 临时目录的 working-directory/change
+  当 apply_bus
+  那么 cwd 更新且 git_branch 清空，不保留旧分支
+
+Scenario: Goal 条显示 rounds/blocker/disarmed 并在 complete 隐藏
+  Test:
+    Package: fr-tui
+    Filter: goal_strip_shows_rounds_blocker_activation_and_hides_on_complete
+  假设 goal 经历 active(round 2/5)→disarmed→blocked(message+code)→complete
+  当 绘制并应用 activation 事件
+  那么 active/blocked 文案与 footer 段符合冻结稿、disarmed 段出现；complete 后 strip 与 footer goal 均隐藏而模型仍保留 complete
+
+Scenario: Plan overlay 冻结标题与 footer
+  Test:
+    Package: fr-tui
+    Filter: plan_overlay_uses_the_frozen_title_and_footer
+  假设 Model.plan_preview 打开
+  当 绘制 overlay
+  那么 显示 `Plan · Ship it` 与 `ctrl+f find · ctrl+x copy · esc close`，不新增常驻 dock
+
+Scenario: Workflow 事件填充列表、详情与终态
+  Test:
+    Package: fr-tui
+    Filter: workflow_events_fill_list_detail_and_final_status
+  假设 workflow/start|phase|agent-start|agent-end/end 依次折入并打开 /workflows overlay
+  当 绘制列表、Enter 详情、逐级 Esc，并结束为 error
+  那么 列表标题/行显示 running、phase 2/2: Review、1/1 agents；详情显示 log；结束后显示 failed+error；空态显示 `No workflow runs in this session.`
+
+Scenario: Schedule/Terminal/Changes/Sandbox footer 段
+  Test:
+    Package: fr-tui
+    Filter: schedule_terminal_changes_and_sandbox_footer_segments
+  假设 Model 带 sandbox/approval/schedule(next 3m)/terminals/changes
+  当 绘制 footer 并依次清空/超出 next 窗口
+  那么 段按冻结顺序显示；next 仅 ≤5m 出现；计数为 0/None 时隐藏
+
+Scenario: Sandbox/审批事件 live 与 resync last-wins
+  Test:
+    Package: fr-tui
+    Filter: sandbox_and_approval_events_fold_live_and_resync_last_wins
+  假设 permission/preset、sandbox/mode、approval/policy 事件 live 到达，随后重放多个覆盖事件
+  当 应用并 resync
+  那么 footer/模型按最后一条记录，事件缺失不伪造默认值
+
+Scenario: 后台 worker 监听 schedule/goal/workflow 事件
+  Test:
+    Package: fr-tui
+    Filter: descriptor_listens_to_schedule_goal_and_workflow_events
+  假设 检查 TUI descriptor 与 decode_event
+  当 解码 11..18 号监听事件
+  那么 schedule/changed、goal/activation-changed、workflow/* 均映射为对应 BusEvent
+
+Scenario: UTC schedule 时刻解析
+  Test:
+    Package: fr-tui
+    Filter: utc_instant_parser_matches_canonical_schedule_timestamps
+  假设 canonical scheduledAt 字符串（含非法输入）
+  当 parse_utc_instant_ms
+  那么 1970/2000 基准时刻换算正确，非法字符串返回 None
+
+Scenario: `/status` 显示 sandbox/approval 与 complete goal
+  Test:
+    Package: fr-tui
+    Filter: status_notice_shows_sandbox_approval_and_complete_goal
+  假设 Model 带 sandbox workspace-write、approval ask、goal complete
+  当 status_notice
+  那么 输出 permissions/sandbox/approval 行及 `goal complete`（complete 仍可在 /status 查看）
+
+Scenario: Terminal attach 冻结边框标题
+  Test:
+    Package: fr-tui
+    Filter: terminal_attach_title_has_shell_name_short_id_and_detach_hint
+  假设 attach 打开的 info 含 shell.name=bash、title=dev server、id=term-a1b2
+  当 80 列与 40 列绘制终端 overlay
+  那么 80 列显示 `Terminal · bash · dev server · term-a1b2` 与 `esc detach`；40 列仍显示标题前缀且不 panic
+
+Scenario: 后台 subagent job 行进入 jobs 面板
+  Test:
+    Package: fr-tui
+    Filter: background_subagent_job_row_is_covered_by_the_jobs_panel
+  假设 jobs 快照含 kind=subagent、label=research 的 running 行
+  当 展开 /jobs 面板
+  那么 行显示 kind/label/running 6s 且 footer `jobs 1`，与 Ctrl+R 基线并存
+
+Scenario: 极矮终端隐藏新 strip 但 footer 保留计数
+  Test:
+    Package: fr-tui
+    Filter: tight_terminal_hides_new_strips_but_keeps_footer_fallback
+  假设 6 行终端同时有 goal/todo/live job
+  当 绘制
+  那么 不显示 Goal/Todo strip/Job strip 文案，但 footer 显示 `goal active` 与 `jobs 1`
+
+Scenario: 面板宽度/高度矩阵与退化不 panic
+  Test:
+    Package: fr-tui
+    Filter: page_matrix_keeps_the_new_panels_safe_and_readable
+  假设 宽度 120/80/60/40/24 × 高度 30/24/12/8/6 × TrueColor/None，并含 goal/todo/jobs/footer 新段；另有 job overlay 矩阵
+  当 逐帧绘制
+  那么 均不 panic；tight 隐藏 strip；宽屏高屏保留关键文案与 footer 计数
 
 ## Questions
 

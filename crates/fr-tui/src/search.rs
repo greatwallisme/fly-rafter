@@ -94,6 +94,9 @@ fn raw_block_lines(block: &Block, show_reasoning: bool) -> Vec<String> {
             }
             lines
         }
+        Block::TaskNotification(notice) => {
+            crate::model::format_task_notification_lines(notice, notice.expanded)
+        }
         Block::Notice(notice) => text_lines(&notice.text),
         Block::Tool(card) => {
             let mut lines = vec![card.name.clone()];

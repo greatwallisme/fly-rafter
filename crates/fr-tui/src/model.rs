@@ -164,6 +164,27 @@ pub struct ChangeMarker {
     pub turn: u64,
 }
 
+/// One terminal job-completion notice rendered as a task notification card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskNotification {
+    /// The background job id when it can be recovered from the notice.
+    pub id: Option<String>,
+    /// The producer kind (`bash`, `workflow`, `subagent`, ...).
+    pub kind: String,
+    /// The producer label, when present.
+    pub label: String,
+    /// The settled status word (`completed` / `failed` / `killed`).
+    pub status: String,
+    /// The terminal detail (`exit 0`, `cancelled by user`, ...).
+    pub detail: Option<String>,
+    /// The elapsed duration in milliseconds when it can be derived.
+    pub duration_ms: Option<u64>,
+    /// The complete original notice text (shown when expanded).
+    pub text: String,
+    /// Whether the complete notice text is visible.
+    pub expanded: bool,
+}
+
 /// One timeline block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -171,6 +192,8 @@ pub enum Block {
     User(String),
     /// An injected context card.
     Context(ContextCard),
+    /// A terminal job-completion notification card.
+    TaskNotification(TaskNotification),
     /// A settled assistant message.
     Assistant(String),
     /// A reasoning block.
@@ -242,6 +265,15 @@ fn retry_delay_ms(delay_ms: f64) -> i64 {
     }
     let millis = delay_ms.min(86_400_000.0).round() as u64;
     i64::try_from(millis).unwrap_or(86_400_000)
+}
+
+/// Rounds a JS-safe epoch-millisecond f64 into i64.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "durable job timestamps are JS safe integers; the rounded value fits i64"
+)]
+const fn event_epoch_ms(value: f64) -> i64 {
+    value.round() as i64
 }
 
 /// One queued prompt (the preview line plus its full restore content).
@@ -603,17 +635,216 @@ pub struct JobRow {
     pub progress: Option<String>,
     /// The terminal reason, when settled.
     pub detail: Option<String>,
+    /// Registration time (epoch ms), when known.
+    pub started_at: Option<i64>,
+    /// Settlement time (epoch ms), when known.
+    pub finished_at: Option<i64>,
+    /// Total retained output bytes, when the service reports them.
+    pub output_total: u64,
 }
 
-/// One read-only job-output preview.
+impl JobRow {
+    /// Whether this row is still live (`running` / `stopping`).
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "stopping")
+    }
+
+    /// The display label (`label` when non-empty, else the id).
+    #[must_use]
+    pub fn display_label(&self) -> &str {
+        if self.label.trim().is_empty() {
+            &self.id
+        } else {
+            &self.label
+        }
+    }
+}
+
+/// One read-only job-output preview with live-follow state.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "follow_live/follow_closed/dropped and the newline flag are orthogonal view state"
+)]
 pub struct JobOutputPreview {
     /// The job id.
     pub id: String,
+    /// The producer kind.
+    pub kind: String,
     /// The display title (label, else id).
     pub title: String,
-    /// The assembled output text lines.
+    /// The live or terminal status word.
+    pub status: String,
+    /// Registration time (epoch ms), when known.
+    pub started_at: Option<i64>,
+    /// Settlement time (epoch ms), when known.
+    pub finished_at: Option<i64>,
+    /// Total output bytes reported by the feed.
+    pub output_total: u64,
+    /// The assembled output text lines (bounded to the newest 5000).
     pub lines: Vec<String>,
+    /// The requested vertical scroll offset (updated by the renderer).
+    pub scroll: u16,
+    /// Whether the view follows the newest output.
+    pub follow_live: bool,
+    /// Body height measured by the last draw.
+    pub viewport_rows: u16,
+    /// Maximum top scroll measured by the last draw.
+    pub max_scroll: u16,
+    /// Whether earlier output was dropped from the retained buffer.
+    pub dropped: bool,
+    /// Whether the follow stream has ended.
+    pub follow_closed: bool,
+    /// Whether the last retained line was newline-terminated.
+    ends_with_newline: bool,
+}
+
+impl JobOutputPreview {
+    /// Builds a settled snapshot preview from preassembled lines.
+    #[must_use]
+    pub fn snapshot(id: &str, title: &str, lines: Vec<String>) -> Self {
+        Self {
+            id: id.to_owned(),
+            kind: "job".to_owned(),
+            title: title.to_owned(),
+            status: "completed".to_owned(),
+            started_at: None,
+            finished_at: None,
+            output_total: 0,
+            lines,
+            scroll: 0,
+            follow_live: true,
+            viewport_rows: 0,
+            max_scroll: 0,
+            dropped: false,
+            follow_closed: true,
+            ends_with_newline: true,
+        }
+    }
+
+    /// Opens a live-follow preview for one job, seeded from its row.
+    #[must_use]
+    pub fn begin_follow(id: &str, row: Option<&JobRow>) -> Self {
+        let title = row.map_or_else(|| id.to_owned(), |row| row.display_label().to_owned());
+        Self {
+            id: id.to_owned(),
+            kind: row.map_or_else(|| "job".to_owned(), |row| row.kind.clone()),
+            title,
+            status: row.map_or_else(|| "running".to_owned(), |row| row.status.clone()),
+            started_at: row.and_then(|row| row.started_at),
+            finished_at: row.and_then(|row| row.finished_at),
+            output_total: row.map_or(0, |row| row.output_total),
+            lines: Vec::new(),
+            scroll: 0,
+            follow_live: true,
+            viewport_rows: 0,
+            max_scroll: 0,
+            dropped: false,
+            follow_closed: row.is_some_and(|row| !row.is_live()),
+            ends_with_newline: true,
+        }
+    }
+
+    /// Replaces the retained lines from an assembled output snapshot.
+    pub fn set_snapshot_text(&mut self, text: &str, dropped: bool) {
+        self.lines = text.lines().map(str::to_owned).collect();
+        if self.lines.is_empty() && !text.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.ends_with_newline = text.ends_with('\n') || text.is_empty();
+        self.dropped = dropped;
+        self.trim_lines();
+    }
+
+    /// Appends one streamed output chunk, preserving partial lines.
+    pub fn append_output(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mut rest = text;
+        while !rest.is_empty() {
+            let (part, had_newline) = rest
+                .find('\n')
+                .map_or((rest, false), |index| (&rest[..index], true));
+            if (self.lines.is_empty() || self.ends_with_newline)
+                && (!part.is_empty() || had_newline && self.lines.is_empty())
+            {
+                self.lines.push(String::new());
+                self.ends_with_newline = false;
+            }
+            if !part.is_empty() {
+                if let Some(last) = self.lines.last_mut() {
+                    last.push_str(part.trim_end_matches('\r'));
+                }
+                self.ends_with_newline = false;
+            }
+            if had_newline {
+                self.ends_with_newline = true;
+            }
+            let advance = part.len() + usize::from(had_newline);
+            rest = &rest[advance..];
+        }
+        self.trim_lines();
+    }
+
+    fn trim_lines(&mut self) {
+        const MAX_LINES: usize = 5000;
+        if self.lines.len() > MAX_LINES {
+            let drop_count = self.lines.len() - MAX_LINES;
+            self.lines.drain(..drop_count);
+            self.dropped = true;
+        }
+    }
+}
+
+/// One workflow run folded from the kernel `workflow/*` events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRun {
+    /// The run identity.
+    pub id: String,
+    /// The metadata name.
+    pub name: String,
+    /// Lifecycle status (`running` / `completed` / `cancelled` / `failed`).
+    pub status: String,
+    /// Start timestamp (epoch ms).
+    pub started_ms: i64,
+    /// End timestamp (epoch ms), when settled.
+    pub ended_ms: Option<i64>,
+    /// Current 1-based phase index.
+    pub phase_index: Option<u64>,
+    /// Declared phase count.
+    pub phase_total: Option<u64>,
+    /// Current phase title.
+    pub phase_title: Option<String>,
+    /// Number of agent calls started.
+    pub agents_started: u32,
+    /// Number of agent calls completed.
+    pub agents_done: u32,
+    /// Number of agent calls failed.
+    pub agents_failed: u32,
+    /// Number of agent calls currently live.
+    pub agents_running: u32,
+    /// Terminal error message, when failed.
+    pub error: Option<String>,
+    /// Recent log lines (newest 500 retained).
+    pub log: Vec<String>,
+}
+
+/// One open workflow-list/detail overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowOverlay {
+    /// Highlighted run index in the rendered sorted list.
+    pub selected: usize,
+    /// The open detail view, when any.
+    pub detail: Option<WorkflowDetailView>,
+}
+
+/// One open workflow detail view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDetailView {
+    /// The run identity shown by this detail overlay.
+    pub run_id: String,
     /// The vertical scroll offset.
     pub scroll: u16,
 }
@@ -1035,6 +1266,34 @@ pub struct Model {
     /// The restored goal phase (`active`/`paused`/`blocked`/`complete`),
     /// when the session log carries a goal.
     pub goal_phase: Option<String>,
+    /// The goal objective, when a goal snapshot is present.
+    pub goal_objective: Option<String>,
+    /// The blocked reason message, when the goal is blocked.
+    pub goal_blocked_message: Option<String>,
+    /// The blocked reason code, when the goal is blocked.
+    pub goal_blocked_code: Option<String>,
+    /// Admitted goal rounds, when the goal snapshot carries the count.
+    pub goal_rounds_started: Option<u64>,
+    /// Maximum goal rounds, when the goal snapshot declares one.
+    pub goal_max_rounds: Option<u64>,
+    /// Whether the process-local goal activation edge is disarmed.
+    pub goal_disarmed: bool,
+    /// The effective sandbox mode from `sandbox/mode`, when known.
+    pub sandbox_mode: Option<String>,
+    /// The effective approval policy from `approval/policy`, when known.
+    pub approval_policy: Option<String>,
+    /// Active reminder count from the schedule feed.
+    pub schedule_count: usize,
+    /// Earliest scheduled instant (epoch ms), when known.
+    pub schedule_next_ms: Option<i64>,
+    /// Retained terminal count from the terminal browser.
+    pub terminal_count: usize,
+    /// Latest workspace-changes summary total (`None` hides the footer).
+    pub changes_total: Option<usize>,
+    /// Unified workflow runs folded from kernel workflow events.
+    pub workflows: Vec<WorkflowRun>,
+    /// Open `/workflows` overlay, when any.
+    pub workflow_overlay: Option<WorkflowOverlay>,
     /// The folded session title (the `session-title` boot read; rendered as
     /// the dim subtitle segment between the brand and the session id).
     pub title: Option<String>,
@@ -1200,6 +1459,8 @@ pub struct Model {
     pub todos: Vec<TodoRow>,
     /// Whether the task panel is open.
     pub task_panel: bool,
+    /// Whether the operator explicitly collapsed the task panel this process.
+    todo_collapsed_by_user: bool,
     /// The durable direct-child catalog (Ctrl+R subagent panel).
     pub subagents: Vec<SubagentRow>,
     /// Parent/depth/status metadata for each subagent row.
@@ -1225,6 +1486,10 @@ pub struct Model {
     pub jobs: Vec<JobRow>,
     /// Whether the job panel is open.
     pub job_panel: bool,
+    /// Whether the last background refresh failed (panel shows `(stale)`).
+    pub job_panel_stale: bool,
+    /// Whether `/jobs` is waiting for its first successful refresh reply.
+    pub(crate) job_panel_pending_open: bool,
     /// The highlighted job row.
     pub job_selected: usize,
     /// The open read-only job-output preview, when any.
@@ -1338,6 +1603,20 @@ impl Model {
             provider: None,
             reasoning_effort: None,
             goal_phase: None,
+            goal_objective: None,
+            goal_blocked_message: None,
+            goal_blocked_code: None,
+            goal_rounds_started: None,
+            goal_max_rounds: None,
+            goal_disarmed: false,
+            sandbox_mode: None,
+            approval_policy: None,
+            schedule_count: 0,
+            schedule_next_ms: None,
+            terminal_count: 0,
+            changes_total: None,
+            workflows: Vec::new(),
+            workflow_overlay: None,
             title: None,
             preset: "workspace-write".to_owned(),
             agent_preset: None,
@@ -1412,6 +1691,7 @@ impl Model {
             help_scroll: 0,
             todos: Vec::new(),
             task_panel: false,
+            todo_collapsed_by_user: false,
             subagents: Vec::new(),
             subagent_lineage: HashMap::new(),
             cleared_subagents: std::collections::HashSet::new(),
@@ -1424,6 +1704,8 @@ impl Model {
             subagent_prompt_draft: None,
             jobs: Vec::new(),
             job_panel: false,
+            job_panel_stale: false,
+            job_panel_pending_open: false,
             job_selected: 0,
             job_output: None,
             file_preview: None,
@@ -1538,6 +1820,13 @@ impl Model {
                     }
                     out.push('\n');
                 }
+                Block::TaskNotification(notice) => {
+                    out.push_str(&sanitized(
+                        &format_task_notification_lines(notice, false).join("\n"),
+                        false,
+                    ));
+                    out.push('\n');
+                }
                 Block::Tool(card) => {
                     out.push_str(&sanitized(&card.name, false));
                     if !card.arguments.is_empty() {
@@ -1635,7 +1924,19 @@ impl Model {
         self.inbox_mirror.clear();
         self.plan_active = false;
         self.goal_phase = None;
+        self.goal_objective = None;
+        self.goal_blocked_message = None;
+        self.goal_blocked_code = None;
+        self.goal_rounds_started = None;
+        self.goal_max_rounds = None;
+        self.sandbox_mode = None;
+        self.approval_policy = None;
         self.changes = None;
+        self.changes_total = None;
+        self.jobs.clear();
+        self.job_selected = 0;
+        self.job_panel_stale = false;
+        self.job_panel_pending_open = false;
     }
 
     /// Folds one session event.
@@ -1663,6 +1964,7 @@ impl Model {
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
             });
+            self.changes_total = None;
         }
         match &event.data {
             SessionEventData::TurnStart(data) => {
@@ -1706,6 +2008,18 @@ impl Model {
                             expanded: false,
                         }));
                     }
+                }
+                UserSplit::TaskNotification(mut notice) => {
+                    if let Some(id) = notice.id.as_deref()
+                        && let Some(job) = self.jobs.iter().find(|job| job.id == id)
+                        && let (Some(started), Some(finished)) = (job.started_at, job.finished_at)
+                    {
+                        notice.duration_ms = Some(
+                            u64::try_from(finished.saturating_sub(started).max(0))
+                                .unwrap_or(u64::MAX),
+                        );
+                    }
+                    self.blocks.push(Block::TaskNotification(notice));
                 }
             },
             SessionEventData::AssistantMessage(data) => {
@@ -1880,34 +2194,43 @@ impl Model {
                     self.title = Some(title.to_owned());
                 }
             }
-            "goal/change" => {
-                // The durable goal mutation drives the footer phase live and
-                // through resync replay; a clear removes the goal, while a
-                // snapshot operation adopts its post-change phase.
-                match data.get("operation").and_then(Value::as_str) {
-                    Some("clear") => self.goal_phase = None,
-                    Some("create" | "edit" | "pause" | "resume" | "complete" | "block") => {
-                        let phase = data
-                            .get("goal")
-                            .and_then(Value::as_object)
-                            .and_then(|goal| goal.get("phase"))
-                            .and_then(Value::as_str)
-                            .filter(|phase| {
-                                matches!(*phase, "active" | "paused" | "blocked" | "complete")
-                            });
-                        if let Some(phase) = phase {
-                            self.goal_phase = Some(phase.to_owned());
-                        }
-                    }
-                    _ => {}
+            "goal/change" => self.apply_goal_change(data),
+            "goal/activation-changed" => self.apply_goal_activation(data),
+            "working-directory/change" => {
+                if let Some(cwd) = data
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|cwd| !cwd.trim().is_empty())
+                {
+                    cwd.clone_into(&mut self.cwd);
                 }
             }
+            "job/registered" => self.apply_job_registered(data),
+            "job/settled" => self.apply_job_settled(data),
             "todo/write" => self.apply_todos(data),
             "subagent/catalog" => self.apply_catalog_row(data),
             "agent/inbox/spliced" => self.apply_inbox_splice(data),
             "permission/preset" => {
                 if let Some(preset) = data.get("preset").and_then(Value::as_str) {
                     preset.clone_into(&mut self.preset);
+                }
+            }
+            "sandbox/mode" => {
+                if let Some(mode) = data
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .filter(|mode| !mode.trim().is_empty())
+                {
+                    self.sandbox_mode = Some(mode.to_owned());
+                }
+            }
+            "approval/policy" => {
+                if let Some(policy) = data
+                    .get("policy")
+                    .and_then(Value::as_str)
+                    .filter(|policy| !policy.trim().is_empty())
+                {
+                    self.approval_policy = Some(policy.to_owned());
                 }
             }
             "model/selection" => {
@@ -1982,6 +2305,10 @@ impl Model {
     }
 
     /// Replaces the task-list snapshot from one task-list write payload.
+    ///
+    /// The first non-empty snapshot auto-expands the task panel unless the
+    /// operator explicitly collapsed it this process; an empty list never
+    /// grows an empty panel.
     fn apply_todos(&mut self, data: &serde_json::Map<String, Value>) {
         let Some(items) = data.get("todos").and_then(Value::as_array) else {
             return;
@@ -1999,6 +2326,236 @@ impl Model {
                 })
             })
             .collect();
+        if !self.todos.is_empty() && !self.todo_collapsed_by_user {
+            self.task_panel = true;
+        }
+    }
+
+    /// Toggles the task panel (`Ctrl+T`), remembering an explicit collapse.
+    pub const fn toggle_task_panel(&mut self) {
+        if self.todos.is_empty() {
+            return;
+        }
+        self.task_panel = !self.task_panel;
+        self.todo_collapsed_by_user = !self.task_panel;
+    }
+
+    /// Applies one durable goal snapshot/clear change.
+    fn apply_goal_change(&mut self, data: &serde_json::Map<String, Value>) {
+        match data.get("operation").and_then(Value::as_str) {
+            Some("clear") => {
+                self.goal_phase = None;
+                self.goal_objective = None;
+                self.goal_blocked_message = None;
+                self.goal_blocked_code = None;
+                self.goal_rounds_started = None;
+                self.goal_max_rounds = None;
+            }
+            Some("create" | "edit" | "pause" | "resume" | "complete" | "block") => {
+                let Some(goal) = data.get("goal").and_then(Value::as_object) else {
+                    return;
+                };
+                let Some(phase) = goal
+                    .get("phase")
+                    .and_then(Value::as_str)
+                    .filter(|phase| matches!(*phase, "active" | "paused" | "blocked" | "complete"))
+                else {
+                    return;
+                };
+                self.goal_phase = Some(phase.to_owned());
+                self.goal_objective = goal
+                    .get("objective")
+                    .and_then(Value::as_str)
+                    .filter(|objective| !objective.trim().is_empty())
+                    .map(str::to_owned);
+                self.goal_max_rounds = goal.get("maxGoalRounds").and_then(Value::as_u64);
+                self.goal_rounds_started = data.get("roundsStarted").and_then(Value::as_u64);
+                if phase == "blocked" {
+                    let reason = goal.get("blockedReason").and_then(Value::as_object);
+                    self.goal_blocked_message = reason
+                        .and_then(|reason| reason.get("message"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    self.goal_blocked_code = reason
+                        .and_then(|reason| reason.get("code"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                } else {
+                    self.goal_blocked_message = None;
+                    self.goal_blocked_code = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Folds one process-local `goal/activation-changed` bus payload.
+    pub fn apply_goal_activation_bus(&mut self, payload: &Value) {
+        if let Some(data) = payload.as_object() {
+            self.apply_goal_activation(data);
+        }
+    }
+
+    /// Folds the process-local goal activation edge (`armed`/`disarmed`).
+    fn apply_goal_activation(&mut self, data: &serde_json::Map<String, Value>) {
+        let activation = data
+            .get("goal")
+            .and_then(Value::as_object)
+            .and_then(|goal| goal.get("activation"))
+            .and_then(Value::as_str);
+        if let Some(activation) = activation {
+            self.goal_disarmed = activation == "disarmed";
+        }
+    }
+
+    /// Folds one durable `job/registered` record into the job list.
+    fn apply_job_registered(&mut self, data: &serde_json::Map<String, Value>) {
+        let Some(id) = data.get("jobId").and_then(Value::as_str) else {
+            return;
+        };
+        let kind = data
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("job")
+            .to_owned();
+        let label = data
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let started_at = data
+            .get("startedAt")
+            .and_then(Value::as_f64)
+            .map(event_epoch_ms);
+        self.upsert_job(JobRow {
+            id: id.to_owned(),
+            kind,
+            label,
+            status: "running".to_owned(),
+            progress: None,
+            detail: None,
+            started_at,
+            finished_at: None,
+            output_total: 0,
+        });
+    }
+
+    /// Folds one durable `job/settled` record into the job list.
+    fn apply_job_settled(&mut self, data: &serde_json::Map<String, Value>) {
+        let Some(id) = data.get("jobId").and_then(Value::as_str) else {
+            return;
+        };
+        let status = data
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("completed")
+            .to_owned();
+        let detail = data
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let existing = self.jobs.iter().find(|job| job.id == id).cloned();
+        let started_at = data
+            .get("startedAt")
+            .and_then(Value::as_f64)
+            .map(event_epoch_ms)
+            .or_else(|| existing.as_ref().and_then(|job| job.started_at));
+        let finished_at = data
+            .get("finishedAt")
+            .and_then(Value::as_f64)
+            .map(event_epoch_ms);
+        self.upsert_job(JobRow {
+            id: id.to_owned(),
+            kind: existing
+                .as_ref()
+                .map(|job| job.kind.clone())
+                .or_else(|| data.get("kind").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "job".to_owned()),
+            label: existing
+                .as_ref()
+                .map(|job| job.label.clone())
+                .or_else(|| data.get("label").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_default(),
+            status,
+            progress: None,
+            detail,
+            started_at,
+            finished_at,
+            output_total: existing.as_ref().map_or(0, |job| job.output_total),
+        });
+    }
+
+    /// Inserts or replaces one job row and re-sorts the list.
+    pub fn upsert_job(&mut self, row: JobRow) {
+        if let Some(index) = self.jobs.iter().position(|job| job.id == row.id) {
+            let mut merged = row;
+            if merged.output_total == 0 {
+                merged.output_total = self.jobs[index].output_total;
+            }
+            if merged.is_live() && merged.progress.is_none() {
+                merged.progress.clone_from(&self.jobs[index].progress);
+            }
+            if !merged.is_live() {
+                merged.progress = None;
+            }
+            if merged.started_at.is_none() {
+                merged.started_at = self.jobs[index].started_at;
+            }
+            if merged.finished_at.is_none() {
+                merged.finished_at = self.jobs[index].finished_at;
+            }
+            self.jobs[index] = merged;
+        } else {
+            self.jobs.push(row);
+        }
+        self.sort_jobs();
+        self.job_selected = self.job_selected.min(self.jobs.len().saturating_sub(1));
+    }
+
+    /// Replaces the visible job snapshot and re-sorts it.
+    pub fn set_jobs(&mut self, rows: Vec<JobRow>) {
+        let selected_id = self.jobs.get(self.job_selected).map(|row| row.id.clone());
+        self.jobs = rows;
+        self.sort_jobs();
+        if let Some(id) = selected_id
+            && let Some(index) = self.jobs.iter().position(|job| job.id == id)
+        {
+            self.job_selected = index;
+        }
+        self.job_selected = self.job_selected.min(self.jobs.len().saturating_sub(1));
+    }
+
+    /// Sorts jobs: live first by `started_at` ascending, terminal after by
+    /// `finished_at` descending (same millisecond then `started_at` ascending).
+    pub fn sort_jobs(&mut self) {
+        self.jobs.sort_by(|left, right| {
+            right
+                .is_live()
+                .cmp(&left.is_live())
+                .then_with(|| {
+                    if left.is_live() {
+                        left.started_at
+                            .unwrap_or(i64::MAX)
+                            .cmp(&right.started_at.unwrap_or(i64::MAX))
+                    } else {
+                        right
+                            .finished_at
+                            .unwrap_or(i64::MIN)
+                            .cmp(&left.finished_at.unwrap_or(i64::MIN))
+                    }
+                })
+                .then_with(|| {
+                    left.started_at
+                        .unwrap_or(i64::MAX)
+                        .cmp(&right.started_at.unwrap_or(i64::MAX))
+                })
+        });
+    }
+
+    /// The current live job count (`running` + `stopping`).
+    #[must_use]
+    pub fn active_job_count(&self) -> usize {
+        self.jobs.iter().filter(|job| job.is_live()).count()
     }
 
     /// Upserts one `subagent/catalog` row into the panel snapshot.
@@ -2473,6 +3030,205 @@ impl Model {
             .as_ref()
             .map(|stream| stream.reasoning.as_str())
             .filter(|text| !text.is_empty())
+    }
+
+    /// Folds one kernel `workflow/*` event into the `/workflows` run list.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one ordered match covers the six workflow event shapes"
+    )]
+    pub fn apply_workflow_event(&mut self, type_name: &str, payload: &Value, now_ms: i64) {
+        let info = if type_name == "workflow/start" {
+            payload
+        } else {
+            payload.get("info").unwrap_or(&Value::Null)
+        };
+        let Some(id) = info.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        let meta = info.get("meta").and_then(Value::as_object);
+        let name = meta
+            .and_then(|meta| meta.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_owned();
+        match type_name {
+            "workflow/start" => {
+                if let Some(run) = self.workflows.iter_mut().find(|run| run.id == id) {
+                    run.name = name;
+                    if run.status == "unknown" {
+                        "running".clone_into(&mut run.status);
+                    }
+                } else {
+                    self.workflows.push(WorkflowRun {
+                        id: id.to_owned(),
+                        name,
+                        status: "running".to_owned(),
+                        started_ms: now_ms,
+                        ended_ms: None,
+                        phase_index: None,
+                        phase_total: meta
+                            .and_then(|meta| meta.get("phases"))
+                            .and_then(Value::as_array)
+                            .map(|phases| u64::try_from(phases.len()).unwrap_or(u64::MAX)),
+                        phase_title: None,
+                        agents_started: 0,
+                        agents_done: 0,
+                        agents_failed: 0,
+                        agents_running: 0,
+                        error: None,
+                        log: Vec::new(),
+                    });
+                }
+            }
+            "workflow/phase" => {
+                let title = payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let phases = meta
+                    .and_then(|meta| meta.get("phases"))
+                    .and_then(Value::as_array);
+                let total = phases.map(|phases| u64::try_from(phases.len()).unwrap_or(u64::MAX));
+                let index = phases.and_then(|phases| {
+                    phases
+                        .iter()
+                        .position(|phase| {
+                            phase.get("title").and_then(Value::as_str) == Some(title.as_str())
+                        })
+                        .map(|index| u64::try_from(index + 1).unwrap_or(u64::MAX))
+                });
+                let run = self.ensure_workflow_run(id, &name, now_ms);
+                run.phase_title = (!title.is_empty()).then_some(title.clone());
+                run.phase_index = index;
+                run.phase_total = total;
+                if !title.is_empty() {
+                    push_workflow_log(&mut run.log, format!("▸ {title}"));
+                }
+            }
+            "workflow/log" => {
+                if let Some(message) = payload.get("message").and_then(Value::as_str) {
+                    let run = self.ensure_workflow_run(id, &name, now_ms);
+                    for line in message.lines() {
+                        push_workflow_log(&mut run.log, line.to_owned());
+                    }
+                }
+            }
+            "workflow/agent-start" => {
+                if let Some(agent) = payload.get("agent") {
+                    let seq = agent.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    let label = agent
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("agent");
+                    let run = self.ensure_workflow_run(id, &name, now_ms);
+                    run.agents_started = run.agents_started.saturating_add(1);
+                    run.agents_running = run.agents_running.saturating_add(1);
+                    push_workflow_log(&mut run.log, format!("agent #{seq} {label} started"));
+                }
+            }
+            "workflow/agent-end" => {
+                if let Some(agent) = payload.get("agent") {
+                    let seq = agent.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    let label = agent
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("agent");
+                    let outcome = agent
+                        .get("outcome")
+                        .and_then(Value::as_str)
+                        .unwrap_or("completed");
+                    let run = self.ensure_workflow_run(id, &name, now_ms);
+                    run.agents_running = run.agents_running.saturating_sub(1);
+                    match outcome {
+                        "completed" => run.agents_done = run.agents_done.saturating_add(1),
+                        "failed" => run.agents_failed = run.agents_failed.saturating_add(1),
+                        _ => {}
+                    }
+                    push_workflow_log(&mut run.log, format!("agent #{seq} {label} {outcome}"));
+                }
+            }
+            "workflow/end" => {
+                let result = payload.get("result").cloned().unwrap_or(Value::Null);
+                let stop = result
+                    .get("stopReason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                let status = match stop {
+                    "completed" => "completed",
+                    "cancelled" => "cancelled",
+                    _ => "failed",
+                };
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let started = result
+                    .get("agentsStarted")
+                    .and_then(Value::as_u64)
+                    .and_then(|count| u32::try_from(count).ok());
+                let run = self.ensure_workflow_run(id, &name, now_ms);
+                status.clone_into(&mut run.status);
+                run.ended_ms = Some(now_ms);
+                run.agents_running = 0;
+                if let Some(started) = started {
+                    run.agents_started = started;
+                }
+                run.error = error;
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_workflow_run(&mut self, id: &str, name: &str, now_ms: i64) -> &mut WorkflowRun {
+        if let Some(index) = self.workflows.iter().position(|run| run.id == id) {
+            return &mut self.workflows[index];
+        }
+        self.workflows.push(WorkflowRun {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            status: "running".to_owned(),
+            started_ms: now_ms,
+            ended_ms: None,
+            phase_index: None,
+            phase_total: None,
+            phase_title: None,
+            agents_started: 0,
+            agents_done: 0,
+            agents_failed: 0,
+            agents_running: 0,
+            error: None,
+            log: Vec::new(),
+        });
+        self.workflows.last_mut().expect("the run was just pushed")
+    }
+
+    /// The workflow run indices in display order: running first by start
+    /// order, terminal runs after by end time descending.
+    #[must_use]
+    pub fn workflow_sorted_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<usize> = (0..self.workflows.len()).collect();
+        indices.sort_by(|&left, &right| {
+            let left_run = &self.workflows[left];
+            let right_run = &self.workflows[right];
+            let left_live = left_run.status == "running";
+            let right_live = right_run.status == "running";
+            right_live
+                .cmp(&left_live)
+                .then_with(|| {
+                    if left_live {
+                        left_run.started_ms.cmp(&right_run.started_ms)
+                    } else {
+                        right_run
+                            .ended_ms
+                            .unwrap_or(i64::MIN)
+                            .cmp(&left_run.ended_ms.unwrap_or(i64::MIN))
+                    }
+                })
+                .then_with(|| left.cmp(&right))
+        });
+        indices
     }
 
     /// Advances the running clocks: an unresolved card on a running agent
@@ -3148,6 +3904,7 @@ impl Model {
         match block {
             Block::Tool(card) => card.expanded = !card.expanded,
             Block::Context(card) => card.expanded = !card.expanded,
+            Block::TaskNotification(notice) => notice.expanded = !notice.expanded,
             Block::Reasoning(_) => {
                 let current = self
                     .reasoning_overrides
@@ -3180,6 +3937,10 @@ impl Model {
                     found = true;
                     any_collapsed |= !card.expanded;
                 }
+                Block::TaskNotification(notice) => {
+                    found = true;
+                    any_collapsed |= !notice.expanded;
+                }
                 _ => {}
             }
         }
@@ -3198,6 +3959,7 @@ impl Model {
             match block {
                 Block::Tool(card) => card.expanded = expand,
                 Block::Context(card) => card.expanded = expand,
+                Block::TaskNotification(notice) => notice.expanded = expand,
                 _ => {}
             }
         }
@@ -3594,6 +4356,7 @@ enum UserSplit {
         /// The injected body text.
         text: String,
     },
+    TaskNotification(TaskNotification),
 }
 
 /// Splits one `user/message` event into its timeline view. The dispatch
@@ -3623,6 +4386,12 @@ fn split_user_message(message: &Message) -> UserSplit {
         KnownMessage::User { source, .. } => Some(source),
         _ => None,
     };
+    if let Some(source) = source
+        && let MessageSource::Other(raw) = source
+        && let Some(notice) = task_notification_of(raw, &text)
+    {
+        return UserSplit::TaskNotification(notice);
+    }
     match source {
         Some(MessageSource::Known(KnownMessageSource::User { .. })) => UserSplit::Prompt(text),
         Some(source) => UserSplit::Context {
@@ -3634,6 +4403,83 @@ fn split_user_message(message: &Message) -> UserSplit {
             text,
         },
     }
+}
+
+/// Parses one `tool-jobs` notice message source into a task notification.
+fn task_notification_of(
+    source: &serde_json::Map<String, Value>,
+    text: &str,
+) -> Option<TaskNotification> {
+    if source.get("kind").and_then(Value::as_str) != Some("tool-jobs")
+        || source.get("form").and_then(Value::as_str) != Some("notice")
+    {
+        return None;
+    }
+    let summary = source.get("summary").and_then(Value::as_str).unwrap_or("");
+    let first_line = text.lines().next().unwrap_or("").trim();
+    let id = first_line
+        .strip_prefix("background job ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        })
+        .map(str::to_owned);
+    let (mut kind, mut label, mut status, mut detail) =
+        (String::new(), String::new(), "completed".to_owned(), None);
+    if let Some(prefix) = summary.split(" [status:").next() {
+        let mut parts = prefix.trim().splitn(2, char::is_whitespace);
+        parts.next().unwrap_or("").clone_into(&mut kind);
+        parts.next().unwrap_or("").trim().clone_into(&mut label);
+    }
+    if let Some((_, rest)) = summary.split_once("[status:")
+        && let Some(inside) = rest.split(']').next()
+    {
+        let mut parts = inside.trim().splitn(2, ',');
+        let word = parts.next().unwrap_or("").trim();
+        if matches!(word, "completed" | "failed" | "killed") {
+            word.clone_into(&mut status);
+        }
+        detail = parts
+            .next()
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty())
+            .map(str::to_owned);
+    }
+    if kind.is_empty()
+        && let Some((_, rest)) = first_line.split_once('(')
+        && let Some(inside) = rest.split(')').next()
+        && let Some((parsed_kind, parsed_label)) = inside.split_once(':')
+    {
+        parsed_kind.trim().clone_into(&mut kind);
+        parsed_label.trim().clone_into(&mut label);
+    }
+    if kind.is_empty() {
+        "job".clone_into(&mut kind);
+    }
+    if label.is_empty() && !kind.is_empty() && !summary.is_empty() {
+        summary
+            .trim()
+            .strip_prefix(&kind)
+            .unwrap_or("")
+            .split(" [status:")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .clone_into(&mut label);
+    }
+    Some(TaskNotification {
+        id,
+        kind,
+        label,
+        status,
+        detail,
+        duration_ms: None,
+        text: text.to_owned(),
+        expanded: false,
+    })
 }
 
 /// The context-card label for one message source: the raw `plugin` field,
@@ -3679,6 +4525,70 @@ fn raw_message_text(raw: &serde_json::Map<String, serde_json::Value>) -> String 
         }
     }
     parts.join("\n")
+}
+
+/// Formats one task notification as its two plain text lines (plus the
+/// expanded body when requested). Shared by the renderer and exit transcript.
+#[must_use]
+pub fn format_task_notification_lines(notice: &TaskNotification, expanded: bool) -> Vec<String> {
+    let word = match notice.status.as_str() {
+        "failed" => "failed",
+        "killed" => "killed",
+        _ => "completed",
+    };
+    let marker = match word {
+        "failed" => "✕",
+        "killed" => "■",
+        _ => "✓",
+    };
+    let kind_label = if notice.label.trim().is_empty() {
+        notice.kind.clone()
+    } else {
+        format!("{} \"{}\"", notice.kind, notice.label)
+    };
+    let duration = notice.duration_ms.map(|ms| {
+        let secs = ms / 1000;
+        if secs >= 60 {
+            format!("{}m", secs / 60)
+        } else {
+            format!("{secs}s")
+        }
+    });
+    let detail = notice.detail.as_deref().map(|detail| {
+        detail
+            .strip_prefix("exit code: ")
+            .map_or_else(|| detail.to_owned(), |code| format!("exit {code}"))
+    });
+    let mut head = format!("{marker} Task {word} · {kind_label}");
+    if let Some(duration) = duration {
+        head.push_str(" · ");
+        head.push_str(&duration);
+    }
+    if let Some(detail) = detail {
+        head.push_str(" · ");
+        head.push_str(&detail);
+    }
+    let mut lines = vec![head];
+    let mut second = String::from("  ctrl+o expand");
+    if let Some(id) = notice.id.as_deref() {
+        second.push_str(" · /jobs show ");
+        second.push_str(id);
+    }
+    lines.push(second);
+    if expanded || notice.expanded {
+        lines.extend(notice.text.lines().map(str::to_owned));
+    }
+    lines
+}
+
+/// Appends one workflow log line, keeping the newest 500 lines.
+fn push_workflow_log(log: &mut Vec<String>, line: String) {
+    const MAX_WORKFLOW_LOG_LINES: usize = 500;
+    if log.len() >= MAX_WORKFLOW_LOG_LINES {
+        let drop_count = log.len() + 1 - MAX_WORKFLOW_LOG_LINES;
+        log.drain(..drop_count);
+    }
+    log.push(line);
 }
 
 /// Collapses whitespace and bounds a child activity label to `max_chars`

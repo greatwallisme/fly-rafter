@@ -6,6 +6,8 @@
 //! `draw` never panics on degenerate frames: every band clamps and the
 //! extreme-short-terminal ladder drops the optional bands in order.
 
+use std::fmt::Write as _;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -17,8 +19,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::env::ColorMode;
 use crate::input_layout;
 use crate::model::{
-    ApprovalDialog, Block as TimelineBlock, CellRect, FrameGeometry, InfoPanel, Level, Model,
-    QuestionDialog, QuestionHit, QuestionHitRow, QueueMode, SecretPrompt, ToolStatus,
+    ApprovalDialog, Block as TimelineBlock, CellRect, FrameGeometry, InfoPanel, JobOutputPreview,
+    JobRow, Level, Model, QuestionDialog, QuestionHit, QuestionHitRow, QueueMode, SecretPrompt,
+    TaskNotification, TodoRow, ToolStatus, WorkflowRun,
 };
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
 use crate::render::markdown::{
@@ -54,7 +57,7 @@ pub const HELP_ROWS: [&str; 11] = [
     "Ctrl+C interrupt/clear · Esc close/clear · Ctrl+D exit · Ctrl+W/K/U/Y kill/yank",
     "Shift+Tab permission · Ctrl+O/T/R card/task/subagent · Ctrl+Home/End top/bottom · Alt+Up restore queue · Ctrl+Shift+F search",
     "/model · /status · /resume · /rename <title> · /hotkeys · /settings · /theme",
-    "/schedule · /jobs · /queue · /attach · /pin · /archive",
+    "/schedule · /jobs · /workflows · /queue · /attach · /pin · /archive",
     "/config · /plugins · /mcp  read-only management",
     "/key [<ref>|unset <ref>] · /changes · /terminal [list|new|<id>]",
     "/details · /plan show · /files · /clear or /new · /export · /exit",
@@ -710,6 +713,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     };
     let focus = input_focus(model);
     let rule_height = u16::from(input_height > 0);
+    let bottom_rule_height = if tight && area.height <= 6 {
+        0
+    } else {
+        rule_height
+    };
     let queue_height = if queue_allowed {
         u16::try_from(queue_band_rows(model)).unwrap_or(0)
     } else {
@@ -718,23 +726,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     // The activity band is retired: status lives in the composer's top
     // border, so idle no longer costs a permanent row.
     let activity_height = 0_u16;
+    let compact = !tight && area.height < 12;
     let footer_lines = footer_lines(model, area.width, palette, mode, now_ms);
     let footer_height = u16::try_from(footer_lines.len()).unwrap_or(1);
-    let dock_height = if short || !model.task_panel || model.todos.is_empty() {
-        0
-    } else {
-        u16::try_from(model.todos.len().min(6) + 2).unwrap_or(0)
-    };
     let subagent_height = if short || !model.subagent_panel {
         0
     } else {
         subagent_panel_height(model)
-    };
-    // The `/jobs` panel is a docked band, sibling to the subagent panel.
-    let job_height = if short || !model.job_panel || model.jobs.is_empty() {
-        0
-    } else {
-        u16::try_from(model.jobs.len().min(6) + 3).unwrap_or(0)
     };
     // The running-subagent summary rides below the input while any
     // subagent runs (hidden while the expanded Ctrl+R panel is open).
@@ -746,36 +744,75 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         let overflow = usize::from(running_summaries.len() > cap);
         u16::try_from(running_summaries.len().min(cap) + overflow + 2).unwrap_or(0)
     };
+    let base_chrome = 2
+        + subagent_height
+        + delegation_height
+        + activity_height
+        + rule_height
+        + input_height
+        + bottom_rule_height
+        + queue_height
+        + help_height
+        + footer_height;
+    let goal_visible = !tight
+        && model
+            .goal_phase
+            .as_deref()
+            .is_some_and(|phase| phase != "complete");
+    let task_panel_height = if !tight && model.task_panel && !model.todos.is_empty() {
+        todo_panel_height(model, compact)
+    } else {
+        0
+    };
+    let job_panel_height = if !tight && model.job_panel {
+        job_panel_height(model, compact)
+    } else {
+        0
+    };
+    let mut goal_height = u16::from(goal_visible);
+    let mut task_height = if task_panel_height > 0 {
+        task_panel_height
+    } else {
+        u16::from(!tight && !model.task_panel && !model.todos.is_empty())
+    };
+    let mut job_height = if job_panel_height > 0 {
+        job_panel_height
+    } else {
+        u16::from(!tight && !model.job_panel && model.active_job_count() > 0)
+    };
+    // Compact terminals prefer explicit panels over auto strips; auto strips
+    // yield in the frozen order goal -> todo -> job when the frame overflows.
+    while base_chrome + 1 + goal_height + task_height + job_height > area.height {
+        if goal_height > 0 {
+            goal_height = 0;
+        } else if task_panel_height == 0 && task_height > 0 {
+            task_height = 0;
+        } else if job_panel_height == 0 && job_height > 0 {
+            job_height = 0;
+        } else {
+            break;
+        }
+    }
     // The completion menu is an OVERLAY above the input band, not a
     // band-stack row: a menu row in the chrome made the content band resize
     // twice per keystroke (wipe on edit, re-open after the debounce), which
     // bounced the whole frame. With the overlay the menu opens and closes
     // without moving any other band, so no completion constraint exists in
     // the stack at all.
-    let chrome = 2
-        + dock_height
-        + subagent_height
-        + job_height
-        + delegation_height
-        + activity_height
-        + rule_height
-        + input_height
-        + rule_height
-        + queue_height
-        + help_height
-        + footer_height;
+    let chrome = base_chrome + goal_height + task_height + job_height;
     let content_height = area.height.saturating_sub(chrome).max(1);
     let constraints = [
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(content_height),
-        Constraint::Length(dock_height),
+        Constraint::Length(goal_height),
+        Constraint::Length(task_height),
         Constraint::Length(subagent_height),
         Constraint::Length(job_height),
         Constraint::Length(activity_height),
         Constraint::Length(rule_height),
         Constraint::Length(input_height),
-        Constraint::Length(rule_height),
+        Constraint::Length(bottom_rule_height),
         Constraint::Length(delegation_height),
         Constraint::Length(queue_height),
         Constraint::Length(help_height),
@@ -783,20 +820,21 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     ];
     let sections = Layout::vertical(constraints).split(area);
     let content_area = sections[2];
-    let dock_area = sections[3];
-    let subagent_area = sections[4];
-    let job_area = sections[5];
-    let input_band = sections[8];
+    let goal_area = sections[3];
+    let dock_area = sections[4];
+    let subagent_area = sections[5];
+    let job_area = sections[6];
+    let input_band = sections[9];
     let input_area = Rect {
         x: input_band.x.saturating_add(input_pad),
         y: input_band.y,
         width: input_width,
         height: input_band.height,
     };
-    let delegation_area = sections[10];
-    let queue_area = sections[11];
-    let help_area = sections[12];
-    let footer_area = sections[13];
+    let delegation_area = sections[11];
+    let queue_area = sections[12];
+    let help_area = sections[13];
+    let footer_area = sections[14];
     let picker_rect = model.picker.as_ref().map_or_else(
         || Rect::new(area.x, area.y, 0, 0),
         |picker| picker_overlay_rect(area, picker.rows.len()),
@@ -928,9 +966,18 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         }
     }
 
-    // Docked task panel.
-    if dock_height > 0 {
-        render_task_panel(frame, dock_area, model, palette, mode);
+    // Goal strip (P-05), above the tasks dock.
+    if goal_height > 0 {
+        render_goal_strip(frame, goal_area, model, palette, mode);
+    }
+
+    // Docked task panel or its compact strip (P-01).
+    if task_height > 0 {
+        if task_panel_height > 0 {
+            render_task_panel(frame, dock_area, model, palette, mode, compact);
+        } else {
+            render_task_strip(frame, dock_area, model, palette, mode);
+        }
     }
 
     // Docked subagent catalog (Ctrl+R).
@@ -938,9 +985,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         render_subagent_panel(frame, subagent_area, model, palette, mode, now_ms);
     }
 
-    // Docked background jobs (`/jobs`).
+    // Docked background jobs (`/jobs`) or its compact strip (P-02).
     if job_height > 0 {
-        render_job_panel(frame, job_area, model, palette, mode);
+        if job_panel_height > 0 {
+            render_job_panel(frame, job_area, model, palette, mode, now_ms, compact);
+        } else {
+            render_jobs_strip(frame, job_area, model, palette, mode, now_ms);
+        }
     }
 
     // Input rules and editor. The window follows the caret while keeping a
@@ -992,12 +1043,14 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(top, border_style))),
-            sections[7],
+            sections[8],
         );
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(bottom, border_style))),
-            sections[9],
-        );
+        if bottom_rule_height > 0 {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(bottom, border_style))),
+                sections[10],
+            );
+        }
     }
     if input_height > 0 {
         let lines: Vec<Line> = if model.input.is_empty() && focus == InputFocus::Main {
@@ -1320,7 +1373,17 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             model.preview_search.as_ref(),
             palette,
             mode,
+            now_ms,
         );
+        if let Some(info) = &info
+            && let Some(preview) = model.job_output.as_mut()
+        {
+            preview.viewport_rows = info.viewport_rows;
+            preview.max_scroll = info.max_scroll;
+            if preview.follow_live {
+                preview.scroll = info.effective_scroll;
+            }
+        }
         sync_preview_search(model, info);
     }
     if let Some(preview) = &model.file_preview {
@@ -1344,6 +1407,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             mode,
         );
         sync_preview_search(model, info);
+    }
+    if let Some(overlay_state) = &model.workflow_overlay {
+        draw_workflow_overlay(frame, area, model, overlay_state, palette, mode, now_ms);
     }
     if let Some(prompt) = &model.subagent_prompt {
         let caret = model.subagent_prompt_caret.unwrap_or(prompt.text.len());
@@ -1704,7 +1770,11 @@ const fn input_focus(model: &Model) -> InputFocus {
     if model.picker.is_some() {
         return InputFocus::Picker;
     }
-    if model.info_panel.is_some() || model.terminal.is_some() || model.file_preview.is_some() {
+    if model.info_panel.is_some()
+        || model.terminal.is_some()
+        || model.file_preview.is_some()
+        || model.workflow_overlay.is_some()
+    {
         return InputFocus::None;
     }
     if model.subagent_prompt.is_some() {
@@ -1870,6 +1940,7 @@ fn refresh_timeline_cache(
             let source = match block {
                 TimelineBlock::Tool(_)
                 | TimelineBlock::Context(_)
+                | TimelineBlock::TaskNotification(_)
                 | TimelineBlock::Command { .. }
                 | TimelineBlock::Notice(_)
                 | TimelineBlock::Compaction(_)
@@ -2462,6 +2533,9 @@ fn block_lines(
         }
         TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
         TimelineBlock::Context(card) => context_lines(card, palette, mode),
+        TimelineBlock::TaskNotification(notice) => {
+            task_notification_lines(notice, width, palette, mode)
+        }
         TimelineBlock::Command { name, done, .. } => {
             command_lines(name, done.as_ref(), palette, mode)
         }
@@ -2925,6 +2999,68 @@ fn context_lines(
                 .lines()
                 .map(|line| Line::from(Span::styled(line.to_owned(), fg(palette.dim, mode)))),
         );
+    }
+    lines
+}
+
+/// Renders one job-completion notice as the frozen 2-line task card.
+fn task_notification_lines(
+    notice: &TaskNotification,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let (word, marker, status_color) = match notice.status.as_str() {
+        "failed" => ("failed", "✕", palette.error),
+        "killed" => ("killed", "■", palette.warn),
+        _ => ("completed", "✓", palette.ok),
+    };
+    let kind = if notice.label.trim().is_empty() {
+        notice.kind.clone()
+    } else {
+        format!("{} \"{}\"", notice.kind, notice.label)
+    };
+    let duration = notice.duration_ms.map(|ms| {
+        let secs = ms / 1000;
+        if secs >= 60 {
+            format!("{}m", secs / 60)
+        } else {
+            format!("{secs}s")
+        }
+    });
+    let detail = notice.detail.as_deref().map(normalize_job_detail);
+    let mut head = vec![
+        Span::styled(
+            format!("{marker} Task {word}"),
+            fg(status_color, mode).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" · {kind}"), fg(palette.dim, mode)),
+    ];
+    if let Some(duration) = duration {
+        head.push(Span::styled(
+            format!(" · {duration}"),
+            fg(palette.dim, mode),
+        ));
+    }
+    if let Some(detail) = detail {
+        head.push(Span::styled(format!(" · {detail}"), fg(palette.dim, mode)));
+    }
+    let mut lines = vec![Line::from(truncate_line_spans(head, usize::from(width)))];
+    let mut second = String::from("  ctrl+o expand");
+    if let Some(id) = notice.id.as_deref() {
+        second.push_str(" · /jobs show ");
+        second.push_str(id);
+    }
+    lines.push(Line::from(Span::styled(
+        truncate_to_width(&second, usize::from(width)),
+        fg(palette.dim, mode),
+    )));
+    if notice.expanded {
+        for raw in notice.text.lines() {
+            for part in input_layout::wrap_line(raw, width.max(1)) {
+                lines.push(Line::from(Span::styled(part, fg(palette.dim, mode))));
+            }
+        }
     }
     lines
 }
@@ -4312,6 +4448,24 @@ fn pack_footer_segments(
     rows
 }
 
+/// Formats a positive millisecond delta in the frozen compact relative style.
+fn format_relative_ms(delta_ms: i64) -> String {
+    let secs = delta_ms.max(0) / 1000;
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3_600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the footer segments and greedy wrapping are one ordered layout pass"
+)]
 fn footer_lines(
     model: &Model,
     width: u16,
@@ -4321,14 +4475,58 @@ fn footer_lines(
 ) -> Vec<Line<'static>> {
     let footer_style = fg(palette.footer, mode);
     let mut left: Vec<(String, Style)> = vec![(format!("mode {}", model.preset), footer_style)];
+    if let Some(sandbox) = &model.sandbox_mode {
+        left.push((format!("sandbox {sandbox}"), footer_style));
+    }
+    if let Some(policy) = &model.approval_policy {
+        let style = if policy == "never" {
+            fg(palette.warn, mode)
+        } else {
+            footer_style
+        };
+        left.push((format!("approval {policy}"), style));
+    }
     if let Some(agent_preset) = &model.agent_preset {
         left.push((format!("agent {agent_preset}"), footer_style));
     }
     if model.plan_active {
         left.push(("plan on".to_owned(), footer_style));
     }
-    if let Some(phase) = &model.goal_phase {
+    if let Some(phase) = &model.goal_phase
+        && phase != "complete"
+    {
         left.push((format!("goal {phase}"), footer_style));
+    }
+    if model.schedule_count > 0 {
+        let mut text = format!("schedule {}", model.schedule_count);
+        let mut style = footer_style;
+        if let Some(next_ms) = model.schedule_next_ms {
+            let delta = next_ms.saturating_sub(now_ms);
+            if delta > 0 && delta <= 300_000 {
+                text.push_str(" · next ");
+                text.push_str(&format_relative_ms(delta));
+                style = fg(palette.warn, mode);
+            }
+        }
+        left.push((text, style));
+    }
+    let active_jobs = model.active_job_count();
+    if active_jobs > 0 {
+        let any_running = model.jobs.iter().any(|job| job.status == "running");
+        let style = if any_running {
+            fg(palette.ok, mode).add_modifier(Modifier::BOLD)
+        } else {
+            fg(palette.warn, mode)
+        };
+        left.push((format!("jobs {active_jobs}"), style));
+    }
+    if model.terminal_count > 0 {
+        left.push((format!("terminals {}", model.terminal_count), footer_style));
+    }
+    if let Some(total) = model.changes_total
+        && total > 0
+    {
+        left.push((format!("changes {total}"), footer_style));
     }
     if let Some(percent) = model.context_percent() {
         let style = if mode == ColorMode::None {
@@ -4683,6 +4881,216 @@ fn render_delegation_card(
     }
 }
 
+/// Chooses the visible task rows for a panel of at most `max_rows`: active
+/// rows always win, then the remaining rows keep their original order.
+fn todo_panel_rows(todos: &[TodoRow], max_rows: usize) -> (Vec<usize>, usize) {
+    let total = todos.len();
+    if total <= max_rows {
+        return ((0..total).collect(), 0);
+    }
+    let mut chosen: Vec<usize> = todos
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.status == "in_progress")
+        .map(|(index, _)| index)
+        .collect();
+    for index in 0..total {
+        if chosen.len() >= max_rows {
+            break;
+        }
+        if !chosen.contains(&index) {
+            chosen.push(index);
+        }
+    }
+    chosen.truncate(max_rows);
+    chosen.sort_unstable();
+    let hidden = total.saturating_sub(chosen.len());
+    (chosen, hidden)
+}
+
+/// Height of the expanded task panel (borders + visible rows + overflow).
+fn todo_panel_height(model: &Model, compact: bool) -> u16 {
+    let max_rows = if compact { 2 } else { 5 };
+    let (rows, hidden) = todo_panel_rows(&model.todos, max_rows);
+    u16::try_from(rows.len() + usize::from(hidden > 0) + 2).unwrap_or(u16::MAX)
+}
+
+/// The one-line goal strip (P-05) above the tasks dock.
+fn render_goal_strip(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let Some(phase) = model.goal_phase.as_deref() else {
+        return;
+    };
+    if phase == "complete" || area.width == 0 || area.height == 0 {
+        return;
+    }
+    let phase_color = if phase == "active" {
+        palette.accent
+    } else {
+        palette.warn
+    };
+    let rounds = model
+        .goal_rounds_started
+        .zip(model.goal_max_rounds)
+        .map(|(started, max)| format!(" · round {started}/{max}"))
+        .unwrap_or_default();
+    let width = usize::from(area.width);
+    let objective = model.goal_objective.as_deref().unwrap_or("");
+    let plain = if phase == "blocked" {
+        let message = model.goal_blocked_message.as_deref().unwrap_or("blocked");
+        let code = model.goal_blocked_code.as_deref().unwrap_or("blocked");
+        if width < 40 {
+            format!("◆ Goal · blocked{rounds}")
+        } else if objective.is_empty() {
+            format!("◆ Goal · blocked · {message} ({code})")
+        } else {
+            format!("◆ Goal · blocked · {message} ({code}) · {objective}")
+        }
+    } else if width < 40 {
+        format!("◆ Goal · {phase}{rounds}")
+    } else {
+        let disarmed = if model.goal_disarmed {
+            " · disarmed"
+        } else {
+            ""
+        };
+        if objective.is_empty() {
+            format!("◆ Goal · {phase}{rounds}{disarmed}")
+        } else {
+            format!("◆ Goal · {phase}{rounds}{disarmed} · {objective}")
+        }
+    };
+    let shown = truncate_to_width(&plain, width);
+    // Keep the glyph/status accent and the remaining metadata readable.
+    let head_len = if phase == "blocked" {
+        "◆ Goal · blocked".len()
+    } else {
+        format!("◆ Goal · {phase}").len()
+    };
+    let head_end = split_boundary(&shown, head_len.min(shown.len()));
+    let head = &shown[..head_end];
+    let tail = &shown[head_end..];
+    let line = Line::from(vec![
+        Span::styled(
+            head.to_owned(),
+            fg(phase_color, mode).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(tail.to_owned(), fg(palette.footer, mode)),
+    ]);
+    let _ = tail;
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+/// The compact todo strip (`task_panel == false` with a non-empty list).
+fn render_task_strip(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    if area.width == 0 || area.height == 0 || model.todos.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let total = model.todos.len();
+    let done = model
+        .todos
+        .iter()
+        .filter(|row| row.status == "completed")
+        .count();
+    let active = model.todos.iter().find(|row| row.status == "in_progress");
+    let all_done = done == total;
+    let (marker, marker_color, current) = if all_done {
+        ("✓", palette.ok, "all tasks done".to_owned())
+    } else if let Some(row) = active {
+        ("●", palette.accent, row.content.clone())
+    } else if let Some(row) = model.todos.iter().find(|row| row.status == "pending") {
+        ("○", palette.dim, row.content.clone())
+    } else {
+        ("○", palette.dim, "(no active task)".to_owned())
+    };
+    if width < 24 {
+        let line = format!("{marker} {done}/{total}");
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(&line, width),
+                fg(marker_color, mode).add_modifier(Modifier::BOLD),
+            ))),
+            area,
+        );
+        return;
+    }
+    let prefix = format!("{marker} ");
+    let full_suffix = format!("  ·  {done}/{total} tasks  ·  ctrl+t expand");
+    let short_suffix = format!("  ·  {done}/{total}  ·  ctrl+t");
+    let minimal = format!("{marker} {done}/{total} · ctrl+t");
+    let full_fits = width >= display_width(&format!("{prefix}{current}{full_suffix}"));
+    if full_fits {
+        let line = Line::from(vec![
+            Span::styled(prefix, fg(marker_color, mode).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                current,
+                if active.is_some() {
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+                } else {
+                    fg(palette.footer, mode)
+                },
+            ),
+            Span::styled(full_suffix, fg(palette.dim, mode)),
+        ]);
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+    if width >= display_width(&prefix) + display_width(&short_suffix) + 2 {
+        let current_width =
+            width.saturating_sub(display_width(&prefix) + display_width(&short_suffix));
+        let current_shown = truncate_to_width(&current, current_width.max(1));
+        let line = Line::from(truncate_line_spans(
+            vec![
+                Span::styled(prefix, fg(marker_color, mode).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    current_shown,
+                    if active.is_some() {
+                        fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+                    } else {
+                        fg(palette.footer, mode)
+                    },
+                ),
+                Span::styled(short_suffix, fg(palette.dim, mode)),
+            ],
+            width,
+        ));
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+    if width >= display_width(&minimal) {
+        let (head, tail) = minimal.split_at(marker.len());
+        let line = Line::from(vec![
+            Span::styled(
+                head.to_owned(),
+                fg(marker_color, mode).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(tail.to_owned(), fg(palette.dim, mode)),
+        ]);
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+    let compact = format!("{marker} {done}/{total}");
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_to_width(&compact, width),
+            fg(marker_color, mode).add_modifier(Modifier::BOLD),
+        ))),
+        area,
+    );
+}
+
 /// The docked task panel.
 fn render_task_panel(
     frame: &mut Frame,
@@ -4690,42 +5098,83 @@ fn render_task_panel(
     model: &Model,
     palette: &Palette,
     mode: ColorMode,
+    compact: bool,
 ) {
     let total = model.todos.len();
-    let visible = if total > 6 { 5 } else { 6 };
-    let mut lines: Vec<Line> = model
+    let done = model
         .todos
         .iter()
-        .take(visible)
-        .map(|row| {
-            let marker = match row.status.as_str() {
-                "completed" => "✓",
-                "in_progress" => "●",
-                _ => "○",
-            };
-            let text = truncate_to_width(
-                &format!("{marker} {}", row.content),
-                usize::from(area.width.saturating_sub(2)),
-            );
-            Line::from(Span::styled(text, fg(palette.dim, mode)))
-        })
-        .collect();
-    let hidden = total.saturating_sub(visible);
+        .filter(|row| row.status == "completed")
+        .count();
+    let active = model
+        .todos
+        .iter()
+        .filter(|row| row.status == "in_progress")
+        .count();
+    if area.width < 24 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(&format!("tasks {done}/{total}"), usize::from(area.width)),
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            ))),
+            area,
+        );
+        return;
+    }
+    let max_rows = if compact { 2 } else { 5 };
+    let (chosen, hidden) = todo_panel_rows(&model.todos, max_rows);
+    let inner_width = usize::from(area.width.saturating_sub(2));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for index in chosen {
+        let row = &model.todos[index];
+        let (marker, marker_style, content_style) = match row.status.as_str() {
+            "completed" => ("✓", fg(palette.ok, mode), fg(palette.dim, mode)),
+            "in_progress" => (
+                "●",
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            ),
+            _ => ("○", fg(palette.dim, mode), fg(palette.footer, mode)),
+        };
+        let content = truncate_to_width(
+            &row.content.replace('\n', " "),
+            inner_width.saturating_sub(2),
+        );
+        lines.push(Line::from(truncate_line_spans(
+            vec![
+                Span::styled(format!("{marker} "), marker_style),
+                Span::styled(content, content_style),
+            ],
+            inner_width,
+        )));
+    }
     if hidden > 0 {
         lines.push(Line::from(Span::styled(
-            truncate_to_width(
-                &format!("… +{hidden} more tasks"),
-                usize::from(area.width.saturating_sub(2)),
-            ),
+            truncate_to_width(&format!("… +{hidden} more tasks"), inner_width),
             fg(palette.dim, mode),
         )));
     }
+    let title_full = if active > 0 {
+        format!(" tasks · {done}/{total} done · {active} in progress ")
+    } else {
+        format!(" tasks · {done}/{total} done ")
+    };
+    let title = if display_width(&title_full) <= usize::from(area.width) {
+        title_full
+    } else if active > 0
+        && display_width(&format!(" tasks · {done}/{total} done ")) <= usize::from(area.width)
+    {
+        format!(" tasks · {done}/{total} done ")
+    } else {
+        format!(" tasks {done}/{total} ")
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode))
         .title(Span::styled(
-            format!(" tasks ({total}) "),
-            fg(palette.accent, mode),
+            truncate_to_width(&title, usize::from(area.width)),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -4961,56 +5410,351 @@ fn render_subagent_panel(
     );
 }
 
-/// The docked `/jobs` panel: selected row plus the panel vocabulary.
+/// Formats a byte count compactly (`1.2k`, `3.4M`, `512b`).
+fn format_bytes(bytes: u64) -> String {
+    let scaled = |divisor: u128| -> (u128, u128) {
+        let tenths = (u128::from(bytes) * 10 + divisor / 2) / divisor;
+        (tenths / 10, tenths % 10)
+    };
+    if bytes >= 1_048_576 {
+        let (whole, tenth) = scaled(1_048_576);
+        format!("{whole}.{tenth}M")
+    } else if bytes >= 1_024 {
+        let (whole, tenth) = scaled(1_024);
+        format!("{whole}.{tenth}k")
+    } else {
+        format!("{bytes}b")
+    }
+}
+
+/// The job lifecycle glyph and colour.
+fn job_status_marker(status: &str, palette: &Palette, mode: ColorMode) -> (&'static str, Style) {
+    match status {
+        "running" => ("●", fg(palette.ok, mode).add_modifier(Modifier::BOLD)),
+        "stopping" => ("◐", fg(palette.warn, mode)),
+        "completed" => ("✓", fg(palette.ok, mode)),
+        "failed" => ("✕", fg(palette.error, mode)),
+        "killed" => ("■", fg(palette.warn, mode)),
+        _ => ("○", fg(palette.dim, mode)),
+    }
+}
+
+/// Formats a job duration in the frozen integer-second style (`12s`, `1m`).
+fn format_job_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3_600 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{}h{}m", seconds / 3_600, (seconds % 3_600) / 60)
+    }
+}
+
+/// Normalizes the bash producer's `exit code: N` detail to `exit N`.
+fn normalize_job_detail(detail: &str) -> String {
+    detail
+        .strip_prefix("exit code: ")
+        .map_or_else(|| detail.to_owned(), |code| format!("exit {code}"))
+}
+
+/// Formats a job's elapsed duration from its live start.
+fn job_live_elapsed(row: &JobRow, now_ms: i64) -> String {
+    row.started_at.map_or_else(String::new, |started| {
+        let elapsed = u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
+        format_job_duration(elapsed)
+    })
+}
+
+/// Bounds for the jobs panel window: the selected row is always visible.
+fn job_panel_bounds(model: &Model, max_rows: usize) -> (usize, usize, usize) {
+    let total = model.jobs.len();
+    let start = model
+        .job_selected
+        .saturating_sub(max_rows.saturating_sub(1));
+    let shown = total.saturating_sub(start).min(max_rows);
+    let hidden = total.saturating_sub(shown);
+    (start, shown, hidden)
+}
+
+/// Height of the expanded jobs panel (borders + rows + overflow + hint).
+fn job_panel_height(model: &Model, compact: bool) -> u16 {
+    if model.jobs.is_empty() {
+        return if compact { 4 } else { 5 };
+    }
+    let max_rows = if compact { 2 } else { 6 };
+    let (_, shown, hidden) = job_panel_bounds(model, max_rows);
+    u16::try_from(shown + usize::from(hidden > 0) + 3).unwrap_or(u16::MAX)
+}
+
+/// The compact live-jobs strip (`job_panel == false` with active jobs).
+fn render_jobs_strip(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+    now_ms: i64,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let live: Vec<&JobRow> = model.jobs.iter().filter(|row| row.is_live()).collect();
+    if live.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let has_stopping = live.iter().any(|row| row.status == "stopping");
+    let marker = if has_stopping { "◐" } else { "●" };
+    let marker_color = if has_stopping {
+        palette.warn
+    } else {
+        palette.ok
+    };
+    let word = if has_stopping { "active" } else { "running" };
+    let count = live.len();
+    if width < 24 {
+        let text = format!("{marker} {count} {word}");
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(&text, width),
+                fg(marker_color, mode).add_modifier(Modifier::BOLD),
+            ))),
+            area,
+        );
+        return;
+    }
+    let job_token = |row: &JobRow| {
+        let elapsed = job_live_elapsed(row, now_ms);
+        if elapsed.is_empty() {
+            format!("{} {}", row.kind, row.display_label())
+        } else {
+            format!("{} {} {elapsed}", row.kind, row.display_label())
+        }
+    };
+    let mut plain = format!("{marker} {count} {word}");
+    if let Some(first) = live.first() {
+        plain.push_str(" · ");
+        plain.push_str(&job_token(first));
+    }
+    if let Some(second) = live.get(1)
+        && width >= 72
+    {
+        plain.push_str(" · ");
+        plain.push_str(&job_token(second));
+    }
+    let hidden = live.len().saturating_sub(if width >= 72 { 2 } else { 1 });
+    if hidden > 0 && width >= 48 {
+        let _ = write!(plain, " · +{hidden}");
+    }
+    if width >= 40 {
+        plain.push_str(" · /jobs manage");
+    }
+    let shown = truncate_to_width(&plain, width);
+    let marker_end = split_boundary(&shown, marker.len());
+    let (head, tail) = shown.split_at(marker_end);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                head.to_owned(),
+                fg(marker_color, mode).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(tail.to_owned(), fg(palette.dim, mode)),
+        ])),
+        area,
+    );
+}
+
+/// Finds the nearest char boundary at or before `max_bytes`.
+fn split_boundary(text: &str, max_bytes: usize) -> usize {
+    let mut index = max_bytes.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// The expanded `/jobs` panel (P-02): sorted rows, selection, hint, empty
+/// state and stale marker.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the jobs row formatting, selection styling, overflow and empty state render in one ordered pass"
+)]
 fn render_job_panel(
     frame: &mut Frame,
     area: Rect,
     model: &Model,
     palette: &Palette,
     mode: ColorMode,
+    now_ms: i64,
+    compact: bool,
 ) {
-    let start = model.job_selected.saturating_sub(5);
-    let mut lines: Vec<Line> = model
-        .jobs
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(6)
-        .map(|(index, row)| {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let total = model.jobs.len();
+    let active = model.active_job_count();
+    if area.width < 24 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(&format!("jobs {total}"), usize::from(area.width)),
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            ))),
+            area,
+        );
+        return;
+    }
+    let inner_width = usize::from(area.width.saturating_sub(2));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if total == 0 {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("No jobs for this session.", inner_width),
+            fg(palette.dim, mode),
+        )));
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("esc close", inner_width),
+            fg(palette.dim, mode),
+        )));
+    } else {
+        let max_rows = if compact { 2 } else { 6 };
+        let (start, shown, hidden) = job_panel_bounds(model, max_rows);
+        for index in start..start + shown {
+            let row = &model.jobs[index];
             let selected = index == model.job_selected;
-            let marker = if selected { "> " } else { "  " };
-            let style = if selected {
-                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            let (marker, marker_style) = job_status_marker(&row.status, palette, mode);
+            let kind_raw: String = row.kind.chars().take(10).collect();
+            let kind = format!("{kind_raw:<10}");
+            let mut suffix = String::new();
+            if row.is_live() {
+                let elapsed = job_live_elapsed(row, now_ms);
+                if elapsed.is_empty() {
+                    let _ = write!(suffix, " · {}", row.status);
+                } else {
+                    let _ = write!(suffix, " · {} {elapsed}", row.status);
+                }
+                if let Some(progress) = row.progress.as_deref()
+                    && !progress.trim().is_empty()
+                {
+                    let _ = write!(suffix, " · {progress}");
+                }
             } else {
-                fg(palette.dim, mode)
+                let age = row.finished_at.map_or_else(String::new, |finished| {
+                    let delta = now_ms.saturating_sub(finished).max(0);
+                    format!("{} ago", format_relative_ms(delta))
+                });
+                let detail = row.detail.as_deref().map_or_else(
+                    || match row.status.as_str() {
+                        "failed" => "failed".to_owned(),
+                        "killed" => "cancelled".to_owned(),
+                        _ => "done".to_owned(),
+                    },
+                    normalize_job_detail,
+                );
+                let _ = write!(suffix, " · {}", row.status);
+                if !age.is_empty() {
+                    let _ = write!(suffix, " · {age}");
+                }
+                let _ = write!(suffix, " · {detail}");
+            }
+            if row.output_total > 0 {
+                let _ = write!(suffix, " · out {}", format_bytes(row.output_total));
+            }
+            let label = row.display_label();
+            let show_id = row.label.trim().is_empty() || inner_width >= 100;
+            if show_id {
+                let _ = write!(suffix, " · {}", row.id);
+            }
+            let prefix = format!("{} ", if selected { "› " } else { "  " });
+            let marker_part = format!("{} ", "");
+            let head_width = display_width(&prefix) + 1 + 1 + 10 + 1;
+            let min_label = if inner_width >= 60 { 12 } else { 8 };
+            let suffix_width = display_width(&suffix);
+            let label_room = inner_width
+                .saturating_sub(head_width + suffix_width)
+                .max(min_label);
+            let label_shown = truncate_to_width(label, label_room);
+            let prefix_with_marker = format!("{prefix}{marker}{marker_part}");
+            let _ = marker_part;
+            let text = format!("{prefix_with_marker}{kind} {label_shown}{suffix}");
+            let text = truncate_to_width(&text, inner_width);
+            let line = if selected {
+                let mut line = Line::from(Span::styled(
+                    text,
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+                ));
+                if mode != ColorMode::None {
+                    line = line.style(Style::new().bg(palette.user_bg));
+                }
+                line
+            } else {
+                let prefix_end = split_boundary(&text, prefix_with_marker.len());
+                let kind_end = split_boundary(&text, (prefix_end + kind.len()).min(text.len()));
+                let label_end =
+                    split_boundary(&text, (kind_end + 1 + label_shown.len()).min(text.len()));
+                let prefix_text = &text[..prefix_end];
+                let kind_text = &text[prefix_end..kind_end];
+                let label_text = &text[kind_end..label_end];
+                let suffix_text = &text[label_end..];
+                Line::from(vec![
+                    Span::styled(prefix_text.to_owned(), marker_style),
+                    Span::styled(kind_text.to_owned(), fg(palette.dim, mode)),
+                    Span::styled(label_text.to_owned(), fg(palette.footer, mode)),
+                    Span::styled(suffix_text.to_owned(), fg(palette.dim, mode)),
+                ])
             };
-            let progress = row
-                .progress
-                .as_deref()
-                .or(row.detail.as_deref())
-                .unwrap_or("");
-            let text = truncate_to_width(
-                &format!(
-                    "{marker}{} · {} · {} {progress}",
-                    row.id, row.status, row.label
-                ),
-                usize::from(area.width.saturating_sub(2)),
-            );
-            Line::from(Span::styled(text, style))
-        })
-        .collect();
-    lines.push(Line::from(Span::styled(
-        "↑/↓ select · enter output · k kill · esc close",
-        fg(palette.dim, mode),
-    )));
+            lines.push(line);
+        }
+        if hidden > 0 {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&format!("… +{hidden} more jobs"), inner_width),
+                fg(palette.dim, mode),
+            )));
+        }
+    }
+    let mut title = if active > 0 {
+        format!(" jobs · {active} active · {total} total ")
+    } else {
+        format!(" jobs · {total} total ")
+    };
+    if model.job_panel_stale {
+        title.push_str("(stale) ");
+    }
+    if display_width(&title) > usize::from(area.width) && active > 0 {
+        title = format!(" jobs · {total} total ");
+        if model.job_panel_stale {
+            title.push_str("(stale) ");
+        }
+    }
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode))
         .title(Span::styled(
-            format!(" jobs ({}) ", model.jobs.len()),
-            fg(palette.accent, mode),
+            truncate_to_width(&title, usize::from(area.width)),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
         ));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let hint = "↑/↓ select · enter output · k kill · esc close";
+    if total > 0 {
+        let max_body = inner.height.saturating_sub(1);
+        let lines_shown: Vec<Line> = lines.into_iter().take(usize::from(max_body)).collect();
+        frame.render_widget(Paragraph::new(lines_shown), inner);
+    } else {
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+    let hint_y = inner.y.saturating_add(inner.height.saturating_sub(1));
+    draw_inline_text(
+        frame,
+        inner.x,
+        hint_y,
+        inner.width,
+        &truncate_to_width(hint, usize::from(inner.width)),
+        fg(palette.dim, mode),
+    );
 }
 
 /// The footer status for a scrollable preview: visible line range and
@@ -5035,6 +5779,10 @@ struct PreviewDrawInfo {
     match_rows: Vec<usize>,
     /// Body height of the card in rows.
     viewport_rows: u16,
+    /// Effective top scroll row of the preview at this frame.
+    effective_scroll: u16,
+    /// Maximum top scroll row of the preview at this frame.
+    max_scroll: u16,
 }
 
 /// Refreshes the cached preview search rows after a preview frame.
@@ -5189,6 +5937,8 @@ fn draw_preview_card(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
+        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
+        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
     })
 }
 
@@ -5245,27 +5995,143 @@ fn file_preview_lines(
     out
 }
 
-/// The read-only job-output preview overlay.
+/// The read-only job-output preview overlay with live-follow semantics.
+#[expect(
+    clippy::too_many_lines,
+    clippy::option_if_let_else,
+    reason = "the job preview border/footer/header and follow-aware scroll render in one ordered pass"
+)]
 fn draw_job_output(
     frame: &mut Frame,
     area: Rect,
-    preview: &crate::model::JobOutputPreview,
+    preview: &JobOutputPreview,
     search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
+    now_ms: i64,
 ) -> Option<PreviewDrawInfo> {
-    let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
-    let lines = wrapped_plain_preview(&preview.lines, width, palette, mode);
-    draw_preview_card(
-        frame,
-        area,
-        format!(" Job · {} ", preview.title),
-        lines,
-        usize::from(preview.scroll),
-        search,
-        palette,
-        mode,
-    )
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return None;
+    }
+    let live = matches!(preview.status.as_str(), "running" | "stopping");
+    let elapsed = preview.started_at.map_or_else(String::new, |started| {
+        let delta = u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
+        format_job_duration(delta)
+    });
+    let title = if live && !preview.follow_closed {
+        if elapsed.is_empty() {
+            format!(" Job · {} · {} ", preview.title, preview.status)
+        } else {
+            format!(" Job · {} · {} {elapsed} ", preview.title, preview.status)
+        }
+    } else {
+        format!(" Job · {} · {} ", preview.title, preview.status)
+    };
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode))
+        .title(Span::styled(
+            truncate_to_width(&title, usize::from(overlay.width)),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.width == 0 || inner.height == 0 {
+        return None;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let width = inner.width.max(1);
+    let dim = fg(palette.dim, mode);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let state_text = if preview.follow_closed {
+        format!(
+            "{} · out {} · live ended",
+            preview.status,
+            format_bytes(preview.output_total)
+        )
+    } else {
+        let state = if preview.follow_live {
+            "follow live"
+        } else {
+            "paused"
+        };
+        if elapsed.is_empty() {
+            format!(
+                "{} · out {} · {state}",
+                preview.status,
+                format_bytes(preview.output_total)
+            )
+        } else {
+            format!(
+                "{} {elapsed} · out {} · {state}",
+                preview.status,
+                format_bytes(preview.output_total)
+            )
+        }
+    };
+    for part in input_layout::wrap_line(&state_text, width) {
+        lines.push(Line::from(Span::styled(part, dim)));
+    }
+    if preview.dropped {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("… earlier output dropped", usize::from(width)),
+            dim,
+        )));
+    }
+    for raw in &preview.lines {
+        for part in input_layout::wrap_line(raw, width) {
+            lines.push(Line::from(Span::styled(part, dim)));
+        }
+    }
+    let match_rows = apply_preview_search(&mut lines, search, palette, mode);
+    let total = lines.len();
+    let max_scroll = total.saturating_sub(usize::from(body.height));
+    let scroll = if preview.follow_live {
+        max_scroll
+    } else {
+        usize::from(preview.scroll).min(max_scroll)
+    };
+    let status = scroll_status(scroll, total, usize::from(body.height));
+    let visible: Vec<Line> = lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(borrow_line)
+        .collect();
+    frame.render_widget(Paragraph::new(visible), body);
+    render_scrollbar(frame, body, scroll, total, palette, mode);
+    let footer = if let Some(search) = search {
+        preview_footer_text(&status, Some(search), match_rows.len())
+    } else if preview.follow_closed {
+        format!("{status} · live ended · {} · esc close", preview.status)
+    } else if preview.follow_live {
+        format!("{status} · following live · ctrl+f find · esc close")
+    } else {
+        format!("{status} · scrolled up (End to follow) · ctrl+f find · esc close")
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_to_width(&footer, usize::from(inner.width)),
+            dim,
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
+    Some(PreviewDrawInfo {
+        match_rows,
+        viewport_rows: body.height,
+        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
+        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
+    })
 }
 
 /// The read-only text-file preview overlay.
@@ -5289,6 +6155,239 @@ fn draw_file_preview(
         palette,
         mode,
     )
+}
+
+/// The modal `/workflows` overlay: run list and scrollable detail view.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the workflow list/detail overlays render their chrome, rows and log in one pass"
+)]
+fn draw_workflow_overlay(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    overlay_state: &crate::model::WorkflowOverlay,
+    palette: &Palette,
+    mode: ColorMode,
+    now_ms: i64,
+) {
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    if let Some(detail) = &overlay_state.detail
+        && let Some(run) = model.workflows.iter().find(|run| run.id == detail.run_id)
+    {
+        draw_workflow_detail(frame, overlay, run, detail, palette, mode, now_ms);
+        return;
+    }
+    let total = model.workflows.len();
+    let running = model
+        .workflows
+        .iter()
+        .filter(|run| run.status == "running")
+        .count();
+    let title = format!(" Workflows · {running} running · {total} total ");
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode))
+        .title(Span::styled(
+            truncate_to_width(&title, usize::from(overlay.width)),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let body_height = inner.height.saturating_sub(1);
+    let width = usize::from(inner.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let sorted = model.workflow_sorted_indices();
+    if sorted.is_empty() {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("No workflow runs in this session.", width),
+            fg(palette.dim, mode),
+        )));
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("esc close", width),
+            fg(palette.dim, mode),
+        )));
+    } else {
+        let selected = overlay_state.selected.min(sorted.len() - 1);
+        let visible = usize::from(body_height).max(1);
+        let start = selected.saturating_sub(visible.saturating_sub(1));
+        for (position, index) in sorted.iter().enumerate().skip(start).take(visible) {
+            let run = &model.workflows[*index];
+            let is_selected = position == selected;
+            let (marker, marker_color) = workflow_status_marker(&run.status, palette);
+            let phase = workflow_phase_segment(run);
+            let agents = if run.agents_started > 0 {
+                format!(" · {}/{} agents", run.agents_done, run.agents_started)
+            } else {
+                String::new()
+            };
+            let timing = if run.status == "running" {
+                let elapsed =
+                    u64::try_from(now_ms.saturating_sub(run.started_ms).max(0)).unwrap_or(u64::MAX);
+                format_job_duration(elapsed)
+            } else {
+                let delta = now_ms
+                    .saturating_sub(run.ended_ms.unwrap_or(run.started_ms))
+                    .max(0);
+                format!("{} ago", format_relative_ms(delta))
+            };
+            let error = run
+                .error
+                .as_deref()
+                .filter(|error| !error.trim().is_empty())
+                .map(|error| format!(" · {error}"))
+                .unwrap_or_default();
+            let text = format!(
+                "{}{marker} {} · {} · {timing}{phase}{agents}{error}",
+                if is_selected { "› " } else { "  " },
+                run.name,
+                run.status
+            );
+            let line = if is_selected {
+                let mut line = Line::from(Span::styled(
+                    truncate_to_width(&text, width),
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+                ));
+                if mode != ColorMode::None {
+                    line = line.style(Style::new().bg(palette.user_bg));
+                }
+                line
+            } else {
+                Line::from(vec![
+                    Span::styled(
+                        truncate_to_width(&format!("  {marker} {}", run.name), width),
+                        fg(marker_color, mode),
+                    ),
+                    Span::styled(
+                        truncate_to_width(&text.chars().skip(4).collect::<String>(), width),
+                        fg(palette.footer, mode),
+                    ),
+                ])
+            };
+            lines.push(line);
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    let hint = "↑/↓ select · enter details · esc close";
+    draw_inline_text(
+        frame,
+        inner.x,
+        inner.y.saturating_add(inner.height.saturating_sub(1)),
+        inner.width,
+        &truncate_to_width(hint, width),
+        fg(palette.dim, mode),
+    );
+}
+
+/// The status glyph and color for one workflow run.
+fn workflow_status_marker(
+    status: &str,
+    palette: &Palette,
+) -> (&'static str, ratatui::style::Color) {
+    match status {
+        "running" => ("●", palette.ok),
+        "completed" => ("✓", palette.ok),
+        "failed" => ("✕", palette.error),
+        "cancelled" => ("■", palette.warn),
+        _ => ("○", palette.dim),
+    }
+}
+
+/// The phase segment of a workflow run list row.
+fn workflow_phase_segment(run: &WorkflowRun) -> String {
+    match (run.phase_index, run.phase_total, run.phase_title.as_deref()) {
+        (Some(index), Some(total), Some(title)) if !title.is_empty() => {
+            format!(" · phase {index}/{total}: {title}")
+        }
+        (Some(index), Some(total), _) => format!(" · phase {index}/{total}"),
+        (_, _, Some(title)) if !title.is_empty() => format!(" · phase {title}"),
+        _ => String::new(),
+    }
+}
+
+/// The scrollable workflow detail overlay.
+fn draw_workflow_detail(
+    frame: &mut Frame,
+    overlay: Rect,
+    run: &WorkflowRun,
+    detail: &crate::model::WorkflowDetailView,
+    palette: &Palette,
+    mode: ColorMode,
+    now_ms: i64,
+) {
+    let title = format!(" Workflow · {} · {} ", run.name, run.status);
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode))
+        .title(Span::styled(
+            truncate_to_width(&title, usize::from(overlay.width)),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    let width = inner.width.max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let started = format_relative_ms(now_ms.saturating_sub(run.started_ms).max(0));
+    let mut first = format!("run {} · started {started} ago", run.id);
+    let phase = workflow_phase_segment(run);
+    if !phase.is_empty() {
+        first.push_str(&phase);
+    }
+    lines.push(first);
+    lines.push(format!(
+        "agents: {} running · {} done · {} failed · total {} started",
+        run.agents_running, run.agents_done, run.agents_failed, run.agents_started
+    ));
+    lines.push("── log ──".to_owned());
+    lines.extend(run.log.iter().cloned());
+    if let Some(error) = &run.error {
+        lines.push(format!("error: {error}"));
+    }
+    let wrapped = input_layout::wrap_lines(&lines, width);
+    let styled: Vec<Line<'static>> = wrapped
+        .iter()
+        .map(|line| Line::from(Span::styled(line.clone(), fg(palette.dim, mode))))
+        .collect();
+    let max_scroll = styled.len().saturating_sub(usize::from(body.height));
+    let scroll = usize::from(detail.scroll).min(max_scroll);
+    let status = scroll_status(scroll, styled.len(), usize::from(body.height));
+    let visible: Vec<Line> = styled
+        .iter()
+        .skip(scroll)
+        .take(usize::from(body.height))
+        .map(borrow_line)
+        .collect();
+    frame.render_widget(Paragraph::new(visible), body);
+    render_scrollbar(frame, body, scroll, styled.len(), palette, mode);
+    let footer = format!("{status} · esc close");
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_to_width(&footer, usize::from(inner.width)),
+            fg(palette.dim, mode),
+        ))),
+        Rect {
+            y: inner.y + inner.height.saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
 }
 
 /// The generic read-only management overlay (`/plugins`, `/mcp`,
@@ -5356,6 +6455,8 @@ fn draw_info_panel(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
+        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
+        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
     })
 }
 
@@ -5489,7 +6590,12 @@ fn terminal_cell_style(style: crate::terminal_view::TerminalStyle) -> Style {
 fn terminal_short_id(id: &str) -> String {
     let raw = id.rsplit('-').next().unwrap_or(id);
     let skip = raw.chars().count().saturating_sub(6);
-    raw.chars().skip(skip).collect()
+    let tail: String = raw.chars().skip(skip).collect();
+    if id.starts_with("term-") && id.len() > tail.len() {
+        format!("term-{tail}")
+    } else {
+        tail
+    }
 }
 
 fn terminal_line_spans(line: &[(char, crate::terminal_view::TerminalStyle)]) -> Line<'static> {
@@ -5732,67 +6838,51 @@ fn draw_terminal(
         }
     }
 
-    // Top border: state dot + title + short id; detach hint on the right.
-    let osc_title = view
+    // Top border: the frozen `Terminal · shell · title · short-id` title;
+    // wide frames append the detach hint. Status semantics remain visible in
+    // the suffix while keeping the exact prefix.
+    let program = view
+        .shell
+        .as_deref()
+        .filter(|shell| !shell.trim().is_empty())
+        .unwrap_or(&view.title);
+    let display_title = view
         .osc_title()
         .map(str::trim)
-        .filter(|title| !title.is_empty() && *title != view.title);
-    let primary = osc_title.map_or_else(
-        || view.title.clone(),
-        |title| format!("{} — {title}", view.title),
-    );
-    let state_color = if view.closed {
-        palette.dim
-    } else if view.writable {
-        palette.ok
-    } else {
-        palette.warn
-    };
-    let dot = if view.writable && !view.closed {
-        "●"
-    } else {
-        "○"
-    };
-    let mut title_spans = vec![
-        Span::styled(
-            format!(" {dot} "),
-            fg(state_color, mode).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            primary,
-            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if view.closed {
-        let code = view
-            .exit_code
-            .map_or_else(String::new, |code| format!(" · exit {code}"));
-        title_spans.push(Span::styled(
-            format!(" · closed{code}"),
-            fg(palette.dim, mode),
-        ));
-    } else if !view.writable {
-        title_spans.push(Span::styled(" · read-only", fg(palette.warn, mode)));
+        .filter(|title| !title.is_empty() && *title != program.trim())
+        .unwrap_or_else(|| view.title.trim());
+    let mut title_text = format!(" Terminal · {}", program.trim());
+    if !display_title.is_empty() && display_title != program.trim() {
+        title_text.push_str(" · ");
+        title_text.push_str(display_title);
     }
-    title_spans.push(Span::styled(
-        format!(" · {}", terminal_short_id(&view.id)),
-        fg(palette.dim, mode),
-    ));
-    let detach_hint = "esc detach · ctrl+]";
-    let detach_width = u16::try_from(display_width(detach_hint)).unwrap_or(u16::MAX);
-    let inner_width = inner.width;
-    let show_detach = inner_width >= detach_width.saturating_add(12);
+    if !view.id.trim().is_empty() {
+        title_text.push_str(" · ");
+        title_text.push_str(&terminal_short_id(&view.id));
+    }
+    if view.closed {
+        title_text.push_str(" · closed");
+        if let Some(code) = view.exit_code {
+            let _ = write!(title_text, " exit {code}");
+        }
+    } else if !view.writable {
+        title_text.push_str(" · read-only");
+    }
+    let detach_hint = " · esc detach";
+    let show_detach = area.width >= 50;
+    let detach_width = u16::try_from(display_width(detach_hint)).unwrap_or(0);
     let title_max = if show_detach {
-        inner_width.saturating_sub(detach_width.saturating_add(1))
+        inner.width.saturating_sub(detach_width)
     } else {
-        inner_width
+        inner.width
     };
-    draw_inline_spans(
+    draw_inline_text(
         frame,
         area.x.saturating_add(1),
         area.y,
         title_max,
-        &title_spans,
+        &truncate_to_width(&title_text, usize::from(title_max)),
+        fg(palette.accent, mode).add_modifier(Modifier::BOLD),
     );
     if show_detach {
         draw_inline_text(
@@ -5844,6 +6934,7 @@ fn draw_terminal(
         )
     };
     let right_width = u16::try_from(display_width(&right_hint)).unwrap_or(0);
+    let inner_width = inner.width;
     let show_right = right_width > 0 && inner_width >= right_width.saturating_add(12);
     let status_max = if show_right {
         inner_width.saturating_sub(right_width.saturating_add(1))
@@ -6047,6 +7138,8 @@ fn draw_subagent_preview(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: inner.height,
+        effective_scroll: 0,
+        max_scroll: 0,
     })
 }
 
@@ -6824,9 +7917,14 @@ fn draw_plan_preview(
         .collect();
     frame.render_widget(Paragraph::new(visible), body);
     render_scrollbar(frame, body, scroll, total, palette, mode);
+    let footer = if search.is_some() {
+        preview_footer_text(&status, search, match_rows.len())
+    } else {
+        format!("{status} · ctrl+f find · ctrl+x copy · esc close")
+    };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            preview_footer_text(&status, search, match_rows.len()),
+            truncate_to_width(&footer, usize::from(inner.width)),
             fg(palette.dim, mode),
         ))),
         Rect {
@@ -6838,6 +7936,8 @@ fn draw_plan_preview(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
+        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
+        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
     })
 }
 
@@ -9577,12 +10677,11 @@ mod input_and_overlay_render_tests {
         }
 
         model.file_preview = None;
-        model.job_output = Some(crate::model::JobOutputPreview {
-            id: "j1".to_owned(),
-            title: "job one".to_owned(),
-            lines: vec![format!("JOBSTART {} JOBTAIL", "y".repeat(90))],
-            scroll: 0,
-        });
+        model.job_output = Some(crate::model::JobOutputPreview::snapshot(
+            "j1",
+            "job one",
+            vec![format!("JOBSTART {} JOBTAIL", "y".repeat(90))],
+        ));
         let frame = frame_text(&draw_terminal(&mut model, 50, 20));
         assert!(frame.contains("Job · job one"), "{frame}");
         assert!(
@@ -9945,7 +11044,7 @@ mod input_and_overlay_render_tests {
             .collect();
         model.task_panel = true;
         let frame = frame_text(&draw_terminal(&mut model, 40, 24));
-        assert!(frame.contains("tasks (8)"), "{frame}");
+        assert!(frame.contains("tasks · 0/8 done"), "{frame}");
         assert!(frame.contains("task 0"), "{frame}");
         assert!(frame.contains("+3 more tasks"), "{frame}");
         assert!(
@@ -9972,7 +11071,7 @@ mod input_and_overlay_render_tests {
         let mut model = Model::new("s", "/work");
         model.terminal = Some(view);
         let frame = frame_text(&draw_terminal(&mut model, 80, 24));
-        assert!(frame.contains("bash — Build shell"), "{frame}");
+        assert!(frame.contains("Terminal · bash · Build shell"), "{frame}");
     }
 
     #[test]

@@ -36,8 +36,9 @@ use crate::details::{LocalEffect, ModelChoice, settle_command_line_with_presets}
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
-    ApprovalDialog, Block, CompletionKind, CompletionQuery, EditAction, InfoPanel, Level, Model,
-    QuestionDialog, QuestionOptionView, QuestionView, QueueMode, QueuedPrompt, SecretPrompt,
+    ApprovalDialog, Block, CompletionKind, CompletionQuery, EditAction, InfoPanel,
+    JobOutputPreview, JobRow, Level, Model, QuestionDialog, QuestionOptionView, QuestionView,
+    QueueMode, QueuedPrompt, SecretPrompt, WorkflowOverlay,
 };
 use crate::picker::{Picker, PickerKind, PickerRow};
 use crate::theme::{Palette, Theme};
@@ -111,7 +112,10 @@ const DESCRIPTOR: &[u8] = concat!(
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
-     \"subagent/start\":9,\"subagent/end\":10}}"
+     \"subagent/start\":9,\"subagent/end\":10,\"schedule/changed\":11,\
+     \"goal/activation-changed\":12,\"workflow/start\":13,\"workflow/phase\":14,\
+     \"workflow/log\":15,\"workflow/agent-start\":16,\"workflow/agent-end\":17,\
+     \"workflow/end\":18}}"
 )
 .as_bytes();
 
@@ -264,6 +268,22 @@ pub enum BusEvent {
     SubagentStart(Value),
     /// One child run finished (the `subagent/end` lifecycle edge).
     SubagentEnd(Value),
+    /// The schedule store changed.
+    ScheduleChanged,
+    /// One process-local goal activation edge.
+    GoalActivation {
+        /// The session the edge belongs to.
+        session_id: String,
+        /// The raw activation payload.
+        payload: Value,
+    },
+    /// One kernel workflow lifecycle event.
+    Workflow {
+        /// The kernel event type name.
+        type_name: &'static str,
+        /// The event payload.
+        payload: Value,
+    },
 }
 
 /// One ask delivered to the UI thread.
@@ -599,7 +619,10 @@ fn fold_bus_pop(
                 | BusEvent::CommandsChanged
                 | BusEvent::CommandExecuted { .. }
                 | BusEvent::SubagentStart(_)
-                | BusEvent::SubagentEnd(_) => false,
+                | BusEvent::SubagentEnd(_)
+                | BusEvent::ScheduleChanged
+                | BusEvent::GoalActivation { .. }
+                | BusEvent::Workflow { .. } => false,
             };
             core.apply_bus(event);
             if refresh_pressure {
@@ -696,6 +719,35 @@ fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
                 }),
                 9 => Some(BusEvent::SubagentStart(value)),
                 10 => Some(BusEvent::SubagentEnd(value)),
+                11 => Some(BusEvent::ScheduleChanged),
+                12 => Some(BusEvent::GoalActivation {
+                    session_id: value.get("sessionId")?.as_str()?.to_owned(),
+                    payload: value,
+                }),
+                13 => Some(BusEvent::Workflow {
+                    type_name: "workflow/start",
+                    payload: value,
+                }),
+                14 => Some(BusEvent::Workflow {
+                    type_name: "workflow/phase",
+                    payload: value,
+                }),
+                15 => Some(BusEvent::Workflow {
+                    type_name: "workflow/log",
+                    payload: value,
+                }),
+                16 => Some(BusEvent::Workflow {
+                    type_name: "workflow/agent-start",
+                    payload: value,
+                }),
+                17 => Some(BusEvent::Workflow {
+                    type_name: "workflow/agent-end",
+                    payload: value,
+                }),
+                18 => Some(BusEvent::Workflow {
+                    type_name: "workflow/end",
+                    payload: value,
+                }),
                 _ => None,
             }
         }
@@ -1248,6 +1300,131 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 
 /// The TUI usage text.
 const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
+
+/// Applies one background worker reply to the model.
+fn apply_worker_reply(model: &mut Model, reply: WorkerReply) {
+    match reply {
+        WorkerReply::Jobs { rows } => {
+            model.set_jobs(rows);
+            model.job_panel_stale = false;
+            if model.job_panel_pending_open {
+                model.job_panel_pending_open = false;
+                model.job_panel = true;
+            }
+        }
+        WorkerReply::JobsFailed { message } => {
+            model.job_panel_stale = true;
+            if model.job_panel_pending_open {
+                model.job_panel_pending_open = false;
+                model.notice(format!("Jobs refresh failed: {message}"), Level::Error);
+            }
+        }
+        WorkerReply::FollowOpened { id, job } => {
+            if let Some(preview) = model.job_output.as_mut().filter(|preview| preview.id == id) {
+                preview.kind.clone_from(&job.kind);
+                job.display_label().clone_into(&mut preview.title);
+                preview.status.clone_from(&job.status);
+                preview.started_at = job.started_at;
+                preview.finished_at = job.finished_at;
+                preview.output_total = job.output_total;
+            }
+        }
+        WorkerReply::FollowFrames {
+            id,
+            text,
+            lossy,
+            closed,
+            cursor,
+            job,
+        } => {
+            let job_for_row = job.clone();
+            if let Some(preview) = model.job_output.as_mut().filter(|preview| preview.id == id) {
+                preview.append_output(&text);
+                if lossy {
+                    preview.dropped = true;
+                }
+                if let Some(job) = &job {
+                    preview.kind.clone_from(&job.kind);
+                    job.display_label().clone_into(&mut preview.title);
+                    preview.status.clone_from(&job.status);
+                    preview.started_at = job.started_at;
+                    preview.finished_at = job.finished_at;
+                    preview.output_total = job.output_total;
+                }
+                preview.output_total = preview.output_total.max(cursor);
+                if closed {
+                    preview.follow_closed = true;
+                }
+            }
+            if let Some(job) = job_for_row {
+                model.upsert_job(job);
+            }
+        }
+        WorkerReply::FollowFailed { id, message } => {
+            if model
+                .job_output
+                .as_ref()
+                .is_some_and(|preview| preview.id == id)
+            {
+                model.job_output = None;
+                model.preview_search = None;
+                model.notice(format!("Job output failed: {message}"), Level::Error);
+            }
+        }
+        WorkerReply::KillResult { id, result } => match result {
+            Ok(()) => model.notice(format!("Job {id} kill requested."), Level::Info),
+            Err(message) => {
+                if let Some(row) = model
+                    .jobs
+                    .iter_mut()
+                    .find(|row| row.id == id && row.status == "stopping")
+                {
+                    "running".clone_into(&mut row.status);
+                    model.sort_jobs();
+                }
+                model.notice(format!("Job kill failed: {message}"), Level::Error);
+            }
+        },
+        WorkerReply::Schedule { count, next_ms } => {
+            model.schedule_count = count;
+            model.schedule_next_ms = next_ms;
+        }
+        WorkerReply::Terminals { count } => {
+            model.terminal_count = count;
+        }
+        WorkerReply::Changes { seq, total } => {
+            if model.changes.is_some_and(|marker| marker.seq == seq) {
+                model.changes_total = total;
+            }
+        }
+    }
+}
+
+/// Starts a live follow preview and asks the worker to open the stream.
+fn begin_job_follow(model: &mut Model, requests: &Sender<WorkerRequest>, id: &str) {
+    let row = model.jobs.iter().find(|row| row.id == id).cloned();
+    model.preview_search = None;
+    model.job_output = Some(JobOutputPreview::begin_follow(id, row.as_ref()));
+    let _ = requests.try_send(WorkerRequest::StartFollow(id.to_owned()));
+}
+
+/// Requests a kill for one job, marking live rows stopping immediately.
+fn request_kill_job(model: &mut Model, requests: &Sender<WorkerRequest>, id: &str) {
+    if let Some(row) = model.jobs.iter().find(|row| row.id == id).cloned() {
+        if !row.is_live() {
+            model.notice(
+                format!("Job {} already finished ({}).", row.id, row.status),
+                Level::Info,
+            );
+            return;
+        }
+        if let Some(entry) = model.jobs.iter_mut().find(|entry| entry.id == id) {
+            "stopping".clone_into(&mut entry.status);
+        }
+        model.sort_jobs();
+    }
+    let _ = requests.try_send(WorkerRequest::KillJob(id.to_owned()));
+}
 
 /// Runs the UI thread: session setup, terminal guard, and the select loop.
 #[expect(
@@ -2101,6 +2278,14 @@ fn status_notice(link: &HostLink, model: &Model) -> String {
         format!("  route        {route} · effort {effort}"),
         format!("  permissions  {}", model.preset),
         format!(
+            "  sandbox      {}",
+            model.sandbox_mode.as_deref().unwrap_or("(default)")
+        ),
+        format!(
+            "  approval     {}",
+            model.approval_policy.as_deref().unwrap_or("(default)")
+        ),
+        format!(
             "  agent preset {}",
             model.agent_preset.as_deref().unwrap_or("(plain native)")
         ),
@@ -2315,6 +2500,7 @@ fn switch_session(
     next.reasoning_effort.clone_from(&model.reasoning_effort);
     crate::backfill::replay(&mut next, &events)?;
     next.title = title;
+    next.git_branch = read_git_branch(&next.cwd);
     crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
     let preset = adopt_session(link, target, cwd, provider, model_name, effort)?;
@@ -2538,6 +2724,7 @@ fn fork_session(
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
+    next.git_branch = read_git_branch(&next.cwd);
     next.agent_preset = seed_value
         .get("agentPreset")
         .and_then(Value::as_str)
@@ -2844,51 +3031,15 @@ fn read_file_preview(link: &HostLink, model: &mut Model, path: &str) -> Result<(
 }
 
 /// Fetches the caller-visible background-job rows into the `/jobs` panel.
+#[cfg(test)]
 fn fetch_jobs(link: &HostLink, model: &mut Model) -> Result<(), String> {
-    use fr_wire::services::jobs;
-    let payload = json!({ "caller": model.session_id });
-    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
-    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_LIST, &bytes)?;
-    let value: Value =
-        serde_json::from_slice(&reply).map_err(|error| format!("jobs reply decode: {error}"))?;
-    let rows = value
-        .get("jobs")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    model.jobs = rows
-        .into_iter()
-        .filter_map(|row| {
-            Some(crate::model::JobRow {
-                id: row.get("id")?.as_str()?.to_owned(),
-                kind: row
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("job")
-                    .to_owned(),
-                label: row
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                status: row
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_owned(),
-                progress: row
-                    .get("progress")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                detail: row.get("detail").and_then(Value::as_str).map(str::to_owned),
-            })
-        })
-        .collect();
-    model.job_selected = model.job_selected.min(model.jobs.len().saturating_sub(1));
+    let rows = fetch_jobs_list(link, &model.session_id)?;
+    model.set_jobs(rows);
     Ok(())
 }
 
 /// Opens one job's assembled retained output in the read-only preview.
+#[cfg(test)]
 fn fetch_job_output(link: &HostLink, model: &mut Model, id: &str) -> Result<(), String> {
     use fr_wire::services::jobs;
     let payload = json!({ "id": id, "caller": model.session_id, "from": 0 });
@@ -2916,16 +3067,14 @@ fn fetch_job_output(link: &HostLink, model: &mut Model, id: &str) -> Result<(), 
     let start = lines.len().saturating_sub(2_000);
     let lines = lines.split_off(start);
     model.preview_search = None;
-    model.job_output = Some(crate::model::JobOutputPreview {
-        id: id.to_owned(),
-        title: label.to_owned(),
-        lines,
-        scroll: 0,
-    });
+    let mut preview = crate::model::JobOutputPreview::snapshot(id, label, lines);
+    preview.follow_closed = true;
+    model.job_output = Some(preview);
     Ok(())
 }
 
 /// Kills one job as the current session's caller (the human kill).
+#[cfg(test)]
 fn kill_job(link: &HostLink, model: &Model, id: &str) -> Result<(), String> {
     use fr_wire::services::jobs;
     let payload = json!({
@@ -2940,6 +3089,7 @@ fn kill_job(link: &HostLink, model: &Model, id: &str) -> Result<(), String> {
 
 /// Runs one `/jobs` command: list/open the panel, preview one output, or
 /// kill one job (then refresh the panel).
+#[cfg(test)]
 fn run_jobs_command(
     link: &HostLink,
     model: &mut Model,
@@ -5054,6 +5204,563 @@ struct CompletionReply {
     diagnostic: Option<String>,
 }
 
+/// One background worker request from the UI thread.
+#[derive(Debug)]
+enum WorkerRequest {
+    /// Switch the worker to a new session.
+    SetSession(String),
+    /// Refresh the jobs list from the service baseline.
+    RefreshJobs,
+    /// Open live follow for one job.
+    StartFollow(String),
+    /// Stop the current follow.
+    StopFollow,
+    /// Kill one live job, then refresh the list.
+    KillJob(String),
+    /// Refresh the schedule count/next timestamp.
+    RefreshSchedule,
+    /// Refresh the retained terminal count.
+    RefreshTerminals,
+    /// Refresh changes for a specific durable seq.
+    ChangesFor(u64),
+}
+
+/// One background worker reply folded on the UI thread.
+#[derive(Debug)]
+enum WorkerReply {
+    /// The full caller-visible job list.
+    Jobs { rows: Vec<JobRow> },
+    /// The job refresh failed; the panel keeps its last list and shows stale.
+    JobsFailed { message: String },
+    /// One follow stream opened.
+    FollowOpened { id: String, job: JobRow },
+    /// Incremental follow output/status.
+    FollowFrames {
+        id: String,
+        text: String,
+        lossy: bool,
+        closed: bool,
+        cursor: u64,
+        job: Option<JobRow>,
+    },
+    /// One follow stream failed.
+    FollowFailed { id: String, message: String },
+    /// One kill request settled.
+    KillResult {
+        id: String,
+        result: Result<(), String>,
+    },
+    /// The active reminder count and earliest scheduled instant.
+    Schedule { count: usize, next_ms: Option<i64> },
+    /// The retained terminal count.
+    Terminals { count: usize },
+    /// The workspace-changes summary total for one seq.
+    Changes { seq: u64, total: Option<usize> },
+}
+
+/// One polled follow frame batch.
+struct FollowBatch {
+    text: String,
+    lossy: bool,
+    closed: bool,
+    cursor: u64,
+    job: Option<JobRow>,
+}
+
+/// Spawns the off-thread observer for jobs, follow streams, schedule,
+/// terminals and workspace changes. The UI thread never blocks on these
+/// service reads.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the poll loop is one ordered worker state machine"
+)]
+fn spawn_aux_worker(
+    link: HostLink,
+    session_id: String,
+    stop: Arc<AtomicBool>,
+    reply_tx: Sender<WorkerReply>,
+) -> (Sender<WorkerRequest>, std::thread::JoinHandle<()>) {
+    let (request_tx, mut request_rx) = channel::<WorkerRequest>(64);
+    let handle = std::thread::Builder::new()
+        .name("fr-tui:aux-worker".to_owned())
+        .spawn(move || {
+            let mut session = session_id;
+            let mut feed: Option<(u64, u64)> = None;
+            let mut baseline_pending = true;
+            let mut jobs_error_sent = false;
+            let mut follow: Option<(String, u64)> = None;
+            let mut schedule_due = true;
+            let mut changes_seq: Option<u64> = None;
+            let mut next_jobs = std::time::Instant::now();
+            let mut next_follow = std::time::Instant::now();
+            let mut next_terminals = std::time::Instant::now();
+            while !stop.load(Ordering::SeqCst) {
+                while let Ok(request) = request_rx.try_recv() {
+                    match request {
+                        WorkerRequest::SetSession(next) => {
+                            session = next;
+                            feed = None;
+                            baseline_pending = true;
+                            jobs_error_sent = false;
+                            follow = None;
+                            schedule_due = true;
+                            changes_seq = None;
+                            next_jobs = std::time::Instant::now();
+                            next_terminals = std::time::Instant::now();
+                        }
+                        WorkerRequest::RefreshJobs => {
+                            baseline_pending = true;
+                            jobs_error_sent = false;
+                            next_jobs = std::time::Instant::now();
+                        }
+                        WorkerRequest::StartFollow(id) => {
+                            follow = None;
+                            match open_job_follow(&link, &session, &id) {
+                                Ok((token, job)) => {
+                                    follow = Some((id.clone(), token));
+                                    let _ =
+                                        reply_tx.try_send(WorkerReply::FollowOpened { id, job });
+                                    next_follow = std::time::Instant::now();
+                                }
+                                Err(message) => {
+                                    let _ = reply_tx
+                                        .try_send(WorkerReply::FollowFailed { id, message });
+                                }
+                            }
+                        }
+                        WorkerRequest::StopFollow => follow = None,
+                        WorkerRequest::KillJob(id) => {
+                            let result = kill_job_with_session(&link, &session, &id);
+                            if result.is_ok() {
+                                baseline_pending = true;
+                                next_jobs = std::time::Instant::now();
+                            }
+                            let _ = reply_tx.try_send(WorkerReply::KillResult { id, result });
+                        }
+                        WorkerRequest::RefreshSchedule => schedule_due = true,
+                        WorkerRequest::RefreshTerminals => {
+                            next_terminals = std::time::Instant::now();
+                        }
+                        WorkerRequest::ChangesFor(seq) => changes_seq = Some(seq),
+                    }
+                }
+                let now = std::time::Instant::now();
+                if now >= next_jobs {
+                    if feed.is_none()
+                        && let Ok((token, cursor)) = lifecycle_subscribe(&link, &session)
+                    {
+                        feed = Some((token, cursor));
+                    }
+                    if baseline_pending {
+                        match fetch_jobs_list(&link, &session) {
+                            Ok(rows) => {
+                                baseline_pending = false;
+                                jobs_error_sent = false;
+                                let _ = reply_tx.try_send(WorkerReply::Jobs { rows });
+                            }
+                            Err(message) => {
+                                if !jobs_error_sent {
+                                    jobs_error_sent = true;
+                                    let _ = reply_tx.try_send(WorkerReply::JobsFailed { message });
+                                }
+                            }
+                        }
+                    } else if let Some((token, cursor)) = feed {
+                        match lifecycle_rows(&link, &session, token, cursor) {
+                            Ok((changed, cursor, rows)) => {
+                                feed = Some((token, cursor));
+                                jobs_error_sent = false;
+                                if changed {
+                                    let _ = reply_tx.try_send(WorkerReply::Jobs { rows });
+                                }
+                            }
+                            Err(message) => {
+                                if !jobs_error_sent {
+                                    jobs_error_sent = true;
+                                    let _ = reply_tx.try_send(WorkerReply::JobsFailed { message });
+                                }
+                            }
+                        }
+                    }
+                    next_jobs = now + Duration::from_millis(200);
+                }
+                if let Some((id, token)) = follow.clone()
+                    && now >= next_follow
+                {
+                    match poll_job_follow(&link, token) {
+                        Ok(batch) => {
+                            let closed = batch.closed;
+                            let _ = reply_tx.try_send(WorkerReply::FollowFrames {
+                                id,
+                                text: batch.text,
+                                lossy: batch.lossy,
+                                closed,
+                                cursor: batch.cursor,
+                                job: batch.job,
+                            });
+                            if closed {
+                                follow = None;
+                            }
+                        }
+                        Err(message) => {
+                            let _ = reply_tx.try_send(WorkerReply::FollowFailed { id, message });
+                            follow = None;
+                        }
+                    }
+                    next_follow = now + Duration::from_millis(100);
+                }
+                if schedule_due {
+                    if let Ok((count, next_ms)) = fetch_schedule_snapshot(&link, &session) {
+                        let _ = reply_tx.try_send(WorkerReply::Schedule { count, next_ms });
+                    }
+                    schedule_due = false;
+                }
+                if now >= next_terminals {
+                    if let Ok(count) = fetch_terminal_count(&link, &session) {
+                        let _ = reply_tx.try_send(WorkerReply::Terminals { count });
+                    }
+                    next_terminals = now + Duration::from_secs(1);
+                }
+                if let Some(seq) = changes_seq.take() {
+                    let total = fetch_changes_total(&link, &session, seq).ok().flatten();
+                    let _ = reply_tx.try_send(WorkerReply::Changes { seq, total });
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        })
+        .expect("the aux worker thread starts");
+    (request_tx, handle)
+}
+
+/// Converts a JS-safe integer-valued f64 timestamp into epoch milliseconds.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "wire epoch milliseconds are JS safe integers; the rounded value fits i64"
+)]
+const fn wire_epoch_ms(value: f64) -> i64 {
+    value.round() as i64
+}
+
+/// Converts a JS-safe non-negative f64 count into u64.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "wire byte totals are non-negative JS safe integers"
+)]
+const fn wire_u64(value: f64) -> u64 {
+    value.max(0.0).round() as u64
+}
+
+/// Parses one job projection accepting both `snake_case` (`JobView`) and
+/// camelCase (`web_projection`) wire spellings.
+fn parse_job_row(value: &Value) -> Option<JobRow> {
+    let id = value.get("id")?.as_str()?.to_owned();
+    let output_total = value
+        .pointer("/output/total")
+        .and_then(Value::as_f64)
+        .map_or(0, wire_u64);
+    let started_at = value
+        .get("startedAt")
+        .or_else(|| value.get("started_at"))
+        .and_then(Value::as_f64)
+        .map(wire_epoch_ms);
+    let finished_at = value
+        .get("finishedAt")
+        .or_else(|| value.get("finished_at"))
+        .and_then(Value::as_f64)
+        .map(wire_epoch_ms);
+    Some(JobRow {
+        id,
+        kind: value
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("job")
+            .to_owned(),
+        label: value
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        status: value
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
+        progress: value
+            .get("progress")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        detail: value
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        started_at,
+        finished_at,
+        output_total,
+    })
+}
+
+/// Fetches the caller-visible job baseline through `jobs LIST`.
+fn fetch_jobs_list(link: &HostLink, session: &str) -> Result<Vec<JobRow>, String> {
+    use fr_wire::services::jobs;
+    let payload = json!({ "caller": session });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_LIST, &bytes)?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("jobs reply decode: {error}"))?;
+    Ok(value
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(parse_job_row).collect())
+        .unwrap_or_default())
+}
+
+/// Subscribes the jobs lifecycle feed for one session.
+fn lifecycle_subscribe(link: &HostLink, session: &str) -> Result<(u64, u64), String> {
+    use fr_wire::services::jobs;
+    let bytes =
+        serde_json::to_vec(&json!({ "sessionId": session })).map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_LIFECYCLE_SUBSCRIBE, &bytes)?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("jobs lifecycle subscribe decode: {error}"))?;
+    let token = value
+        .get("token")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "jobs lifecycle subscribe reply lacks token".to_owned())?;
+    let cursor = value.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+    Ok((token, cursor))
+}
+
+/// Polls one jobs lifecycle feed generation for changed rows.
+fn lifecycle_rows(
+    link: &HostLink,
+    session: &str,
+    token: u64,
+    cursor: u64,
+) -> Result<(bool, u64, Vec<JobRow>), String> {
+    use fr_wire::services::jobs;
+    let bytes = serde_json::to_vec(&json!({
+        "token": token,
+        "cursor": cursor,
+        "sessionId": session,
+    }))
+    .map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_ROWS, &bytes)?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("jobs rows decode: {error}"))?;
+    let changed = value
+        .get("changed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let next = value
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .unwrap_or(cursor);
+    let rows = value
+        .get("rows")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(parse_job_row).collect())
+        .unwrap_or_default();
+    Ok((changed, next, rows))
+}
+
+/// Opens one live follow generation and returns `(token, opened job)`.
+fn open_job_follow(link: &HostLink, session: &str, id: &str) -> Result<(u64, JobRow), String> {
+    use fr_wire::services::jobs;
+    let bytes = serde_json::to_vec(&json!({ "sessionId": session, "jobId": id }))
+        .map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_FOLLOW_OPEN, &bytes)?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("job follow open decode: {error}"))?;
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("job follow refused");
+        return Err(message.to_owned());
+    }
+    let token = value
+        .get("token")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "job follow open reply lacks token".to_owned())?;
+    let opened = value.get("opened").cloned().unwrap_or(Value::Null);
+    let job = parse_job_row(&opened).unwrap_or_else(|| JobRow {
+        id: id.to_owned(),
+        kind: "job".to_owned(),
+        label: String::new(),
+        status: "running".to_owned(),
+        progress: None,
+        detail: None,
+        started_at: None,
+        finished_at: None,
+        output_total: 0,
+    });
+    Ok((token, job))
+}
+
+/// Polls one follow generation once and coalesces output chunks/status.
+fn poll_job_follow(link: &HostLink, token: u64) -> Result<FollowBatch, String> {
+    use fr_wire::services::jobs;
+    let bytes =
+        serde_json::to_vec(&json!({ "token": token })).map_err(|error| error.to_string())?;
+    let reply = link.require(jobs::SERVICE_NAME, jobs::METHOD_FOLLOW_POLL, &bytes)?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("job follow poll decode: {error}"))?;
+    let mut text = String::new();
+    let mut lossy = false;
+    let mut job = None;
+    if let Some(frames) = value.get("frames").and_then(Value::as_array) {
+        for frame in frames {
+            match frame.get("type").and_then(Value::as_str) {
+                Some("output") => {
+                    if frame.get("lossy").and_then(Value::as_bool) == Some(true) {
+                        lossy = true;
+                    }
+                    for chunk in frame
+                        .get("chunks")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(part) = chunk.get("text").and_then(Value::as_str) {
+                            text.push_str(part);
+                        }
+                    }
+                }
+                Some("status") => {
+                    if let Some(view) = frame.get("job").filter(|value| value.is_object()) {
+                        job = parse_job_row(view);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(FollowBatch {
+        text,
+        lossy,
+        closed: value
+            .get("closed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        cursor: value.get("cursor").and_then(Value::as_u64).unwrap_or(0),
+        job,
+    })
+}
+
+/// Executes one human kill for a job.
+fn kill_job_with_session(link: &HostLink, session: &str, id: &str) -> Result<(), String> {
+    use fr_wire::services::jobs;
+    let bytes = serde_json::to_vec(&json!({
+        "id": id,
+        "caller": session,
+        "reason": "cancelled by the user",
+    }))
+    .map_err(|error| error.to_string())?;
+    link.require(jobs::SERVICE_NAME, jobs::METHOD_KILL, &bytes)
+        .map(|_reply| ())
+}
+
+/// Fetches the active reminder count and nearest scheduled instant.
+fn fetch_schedule_snapshot(link: &HostLink, session: &str) -> Result<(usize, Option<i64>), String> {
+    use fr_wire::services::schedule;
+    let bytes =
+        serde_json::to_vec(&json!({ "sessionId": session })).map_err(|error| error.to_string())?;
+    let reply = link.require(schedule::SERVICE_NAME, schedule::METHOD_LIST, &bytes)?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("schedule list decode: {error}"))?;
+    if let Some(error) = value.get("message").and_then(Value::as_str) {
+        return Err(error.to_owned());
+    }
+    let records = value
+        .get("records")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let next = records
+        .iter()
+        .filter_map(|record| record.get("scheduledAt").and_then(Value::as_str))
+        .filter_map(parse_utc_instant_ms)
+        .min();
+    Ok((records.len(), next))
+}
+
+/// Fetches the retained terminal count for one session.
+fn fetch_terminal_count(link: &HostLink, session: &str) -> Result<usize, String> {
+    use fr_wire::services::terminals_browser;
+    let bytes =
+        serde_json::to_vec(&json!({ "sessionId": session })).map_err(|error| error.to_string())?;
+    let reply = link.require(
+        terminals_browser::SERVICE_NAME,
+        terminals_browser::METHOD_LIST,
+        &bytes,
+    )?;
+    let value: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("terminal list decode: {error}"))?;
+    if let Some(error) = value.get("error") {
+        return Err(error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("terminal list failed")
+            .to_owned());
+    }
+    Ok(crate::terminal_view::parse_rows(&value).len())
+}
+
+/// Fetches the latest workspace-changes total for one durable marker.
+fn fetch_changes_total(link: &HostLink, session: &str, seq: u64) -> Result<Option<usize>, String> {
+    use fr_wire::services::workspace_changes;
+    let bytes = serde_json::to_vec(&json!({ "sessionId": session, "seq": seq }))
+        .map_err(|error| error.to_string())?;
+    let reply = link.require(
+        workspace_changes::SERVICE_NAME,
+        workspace_changes::METHOD_SUMMARY,
+        &bytes,
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("workspace changes decode: {error}"))?;
+    let total = value
+        .pointer("/summary/total")
+        .and_then(Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok())
+        .filter(|total| *total > 0);
+    Ok(total)
+}
+
+/// Parses a canonical UTC instant (`YYYY-MM-DDTHH:MM:SS.mmmZ`) into epoch ms.
+fn parse_utc_instant_ms(text: &str) -> Option<i64> {
+    if !text.is_ascii() || text.len() != 24 || !text.ends_with('Z') {
+        return None;
+    }
+    let year: i64 = text.get(0..4)?.parse().ok()?;
+    let month: i64 = text.get(5..7)?.parse().ok()?;
+    let day: i64 = text.get(8..10)?.parse().ok()?;
+    let hour: i64 = text.get(11..13)?.parse().ok()?;
+    let minute: i64 = text.get(14..16)?.parse().ok()?;
+    let second: i64 = text.get(17..19)?.parse().ok()?;
+    let millis: i64 = text.get(20..23)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = if adjusted_year >= 0 {
+        adjusted_year
+    } else {
+        adjusted_year - 399
+    } / 400;
+    let year_of_era = adjusted_year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis)
+}
+
 /// Clears the single-in-flight completion flag on drop (including a worker
 /// panic), so a failed computation cannot wedge every later query.
 struct CompletionGuard<F: Fn()>(F);
@@ -5075,6 +5782,8 @@ struct UiCore {
     pending_approval: Option<std::sync::mpsc::Sender<Value>>,
     pending_question: Option<std::sync::mpsc::Sender<Value>>,
     last_exit_arm: Option<i64>,
+    schedule_refresh_pending: bool,
+    changes_refresh_pending: bool,
 }
 
 impl UiCore {
@@ -5092,6 +5801,8 @@ impl UiCore {
             pending_approval: None,
             pending_question: None,
             last_exit_arm: None,
+            schedule_refresh_pending: false,
+            changes_refresh_pending: false,
         }
     }
 
@@ -5102,7 +5813,10 @@ impl UiCore {
         match crate::backfill::read_session_log(link, &self.model.session_id)
             .and_then(|events| self.model.resync(&events))
         {
-            Ok(()) => {}
+            Ok(()) => {
+                self.model.git_branch = read_git_branch(&self.model.cwd);
+                self.changes_refresh_pending = true;
+            }
             Err(message) => self.model.notice(
                 format!("display fell behind and could not resync: {message}"),
                 Level::Warn,
@@ -5137,7 +5851,19 @@ impl UiCore {
             }
             BusEvent::SessionEvent { session_id, event } => {
                 if session_id == self.model.session_id {
+                    let unknown_type = match &event.data {
+                        SessionEventData::Unknown(unknown) => Some(unknown.type_name.as_str()),
+                        _ => None,
+                    };
+                    let cwd_changed = unknown_type == Some("working-directory/change");
+                    let changes_changed = unknown_type == Some("workspace/changes");
                     self.model.apply_event(&event);
+                    if cwd_changed {
+                        self.model.git_branch = read_git_branch(&self.model.cwd);
+                    }
+                    if changes_changed {
+                        self.changes_refresh_pending = true;
+                    }
                 } else {
                     self.model.apply_child_event(&session_id, &event);
                 }
@@ -5148,6 +5874,21 @@ impl UiCore {
             BusEvent::CommandsChanged | BusEvent::CommandExecuted { .. } => {}
             BusEvent::SubagentStart(payload) => self.model.apply_subagent_start(&payload),
             BusEvent::SubagentEnd(payload) => self.model.apply_subagent_end(&payload),
+            BusEvent::ScheduleChanged => {
+                self.schedule_refresh_pending = true;
+            }
+            BusEvent::GoalActivation {
+                session_id,
+                payload,
+            } => {
+                if session_id == self.model.session_id {
+                    self.model.apply_goal_activation_bus(&payload);
+                }
+            }
+            BusEvent::Workflow { type_name, payload } => {
+                self.model
+                    .apply_workflow_event(type_name, &payload, current_epoch_ms());
+            }
         }
     }
 
@@ -5732,6 +6473,7 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("status", "Show session diagnostics"),
     ("terminal", "List, open, or close this session's terminal"),
     ("theme", "Select the terminal theme (auto/dark/light)"),
+    ("workflows", "List workflow runs and inspect their logs"),
     (
         "tui-mode",
         "Switch between fullscreen and regular TUI modes",
@@ -6212,6 +6954,19 @@ async fn ui_loop(
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     crate::backfill::resolve_route_info(&link, &mut core.model);
     crate::backfill::resolve_context_pressure(&link, &mut core.model);
+    core.model.git_branch = read_git_branch(&core.model.cwd);
+    let worker_stop = Arc::new(AtomicBool::new(false));
+    let (worker_reply_tx, mut worker_rx) = channel::<WorkerReply>(256);
+    let (worker_tx, worker_thread) = spawn_aux_worker(
+        link,
+        session_id.clone(),
+        Arc::clone(&worker_stop),
+        worker_reply_tx,
+    );
+    let mut worker_session = session_id.clone();
+    let mut last_changes_seq: Option<u64> = None;
+    let mut active_follow: Option<String> = None;
+    let _ = worker_tx.try_send(WorkerRequest::SetSession(session_id.clone()));
     let (cmd_tx, mut cmd_rx) = channel::<CommandReply>(COMMAND_CAPACITY);
     let (completion_tx, mut completion_rx) = channel::<CompletionReply>(COMPLETION_CAPACITY);
     // At most one completion universe computes at a time. A query needs a
@@ -6582,10 +7337,11 @@ async fn ui_loop(
                                         dirty = true;
                                     }
                                     Some(LocalEffect::Clear) => {
+                                        let current_cwd = core.model.cwd.clone();
                                         match clear_session(
                                             &link,
                                             &mut core.model,
-                                            &cwd,
+                                            &current_cwd,
                                             provider.as_deref(),
                                             model_name.as_deref(),
                                             effort.as_deref(),
@@ -6733,11 +7489,12 @@ async fn ui_loop(
                                         dirty = true;
                                     }
                                     Some(LocalEffect::Fork(Some(boundary))) => {
+                                        let current_cwd = core.model.cwd.clone();
                                         match fork_session(
                                             &link,
                                             &mut core.model,
                                             Some(boundary),
-                                            &cwd,
+                                            &current_cwd,
                                             provider.as_deref(),
                                             model_name.as_deref(),
                                             effort.as_deref(),
@@ -6787,6 +7544,8 @@ async fn ui_loop(
                                                 if ok { Level::Info } else { Level::Error },
                                             );
                                         }
+                                        let _ = worker_tx
+                                            .try_send(WorkerRequest::RefreshSchedule);
                                         dirty = true;
                                     }
                                     Some(LocalEffect::Queue(args)) => {
@@ -6909,16 +7668,48 @@ async fn ui_loop(
                                         }
                                         dirty = true;
                                     }
-                                    Some(LocalEffect::Jobs(args)) => {
-                                        match run_jobs_command(&link, &mut core.model, &args) {
-                                            Ok(Some(notice)) => core
-                                                .model
-                                                .notice(notice, Level::Info),
-                                            Ok(None) => {}
+                                    Some(LocalEffect::Jobs(args)) => match args.as_slice() {
+                                        [] => {
+                                            if !core.model.job_panel {
+                                                core.model.job_panel_pending_open = true;
+                                            }
+                                            let _ = worker_tx
+                                                .try_send(WorkerRequest::RefreshJobs);
+                                        }
+                                        [verb, id] if verb == "show" => {
+                                            begin_job_follow(
+                                                &mut core.model,
+                                                &worker_tx,
+                                                id,
+                                            );
+                                        }
+                                        [verb, id] if verb == "kill" => {
+                                            request_kill_job(
+                                                &mut core.model,
+                                                &worker_tx,
+                                                id,
+                                            );
+                                        }
+                                        [verb] if verb == "kill" || verb == "show" => {
+                                            core.model.notice(
+                                                format!("/jobs {verb} needs a job id."),
+                                                Level::Error,
+                                            );
+                                        }
+                                        _ => core.model.notice(
+                                            "/jobs takes [kill|show] <id> only.",
+                                            Level::Error,
+                                        ),
+                                    },
+                                    Some(LocalEffect::Terminal(args)) => {
+                                        match run_terminal(&link, &mut core.model, &args) {
+                                            Ok(()) => {}
                                             Err(message) => core
                                                 .model
                                                 .notice(message, Level::Error),
                                         }
+                                        let _ = worker_tx
+                                            .try_send(WorkerRequest::RefreshTerminals);
                                         dirty = true;
                                     }
                                     Some(LocalEffect::Plugins) => {
@@ -6966,13 +7757,13 @@ async fn ui_loop(
                                         }
                                         dirty = true;
                                     }
-                                    Some(LocalEffect::Terminal(args)) => {
-                                        match run_terminal(&link, &mut core.model, &args) {
-                                            Ok(()) => {}
-                                            Err(message) => core
-                                                .model
-                                                .notice(message, Level::Error),
-                                        }
+                                    Some(LocalEffect::Workflows) => {
+                                        core.model.preview_search = None;
+                                        core.model.workflow_overlay =
+                                            Some(WorkflowOverlay {
+                                                selected: 0,
+                                                detail: None,
+                                            });
                                         dirty = true;
                                     }
                                     Some(LocalEffect::PlanShow) => {
@@ -7170,24 +7961,11 @@ async fn ui_loop(
                                 dirty = true;
                             }
                             KeyAction::JobShow(id) => {
-                                match fetch_job_output(&link, &mut core.model, &id) {
-                                    Ok(()) => {}
-                                    Err(message) => core.model.notice(message, Level::Error),
-                                }
+                                begin_job_follow(&mut core.model, &worker_tx, &id);
                                 dirty = true;
                             }
                             KeyAction::JobKill(id) => {
-                                match kill_job(&link, &core.model, &id) {
-                                    Ok(()) => {
-                                        let _ = fetch_jobs(&link, &mut core.model);
-                                        core.model
-                                            .notice(format!("Job {id} kill requested."), Level::Info);
-                                    }
-                                    Err(message) => core.model.notice(
-                                        format!("Job kill failed: {message}"),
-                                        Level::Error,
-                                    ),
-                                }
+                                request_kill_job(&mut core.model, &worker_tx, &id);
                                 dirty = true;
                             }
                             KeyAction::PickerPreview(choice) => {
@@ -7252,11 +8030,12 @@ async fn ui_loop(
                                             other => other.parse::<u64>().ok().map(Some),
                                         };
                                         if let Some(boundary) = boundary {
+                                            let current_cwd = core.model.cwd.clone();
                                             match fork_session(
                                                 &link,
                                                 &mut core.model,
                                                 boundary,
-                                                &cwd,
+                                                &current_cwd,
                                                 provider.as_deref(),
                                                 model_name.as_deref(),
                                                 effort.as_deref(),
@@ -7447,6 +8226,10 @@ async fn ui_loop(
                                             text,
                                             if ok { Level::Info } else { Level::Error },
                                         );
+                                        if ok {
+                                            let _ = worker_tx
+                                                .try_send(WorkerRequest::RefreshSchedule);
+                                        }
                                     }
                                     PickerKind::ScheduleHistory => {
                                         let args =
@@ -7625,6 +8408,10 @@ async fn ui_loop(
                 core.apply_completion_reply(reply, now_ms());
                 dirty = true;
             }
+            Some(reply) = worker_rx.recv() => {
+                apply_worker_reply(&mut core.model, reply);
+                dirty = true;
+            }
             _ = ticker.tick() => {
                 let now = now_ms();
                 let blocks_changed = core.tick(now);
@@ -7648,7 +8435,7 @@ async fn ui_loop(
                     completion_in_flight.store(true, Ordering::SeqCst);
                     let tx = completion_tx.clone();
                     let session = session_id.clone();
-                    let query_cwd = cwd.clone();
+                    let query_cwd = core.model.cwd.clone();
                     let in_flight = Arc::clone(&completion_in_flight);
                     let hints = completion_hints(&core.model);
                     tokio::task::spawn_blocking(move || {
@@ -7767,6 +8554,9 @@ async fn ui_loop(
                     || core.model.approval.is_some()
                     || core.model.completion.is_some()
                     || core.model.toast.is_some()
+                    || core.model.active_job_count() > 0
+                    || core.model.job_output.is_some()
+                    || core.model.schedule_next_ms.is_some()
                 {
                     let bucket = now_ms().div_euclid(500);
                     if core.model.completion.is_some() || last_clock_bucket != Some(bucket) {
@@ -7804,6 +8594,46 @@ async fn ui_loop(
                 core.model.notice(message, Level::Error);
             }
             dirty = true;
+        }
+        while let Ok(reply) = worker_rx.try_recv() {
+            apply_worker_reply(&mut core.model, reply);
+            dirty = true;
+        }
+        let current_follow = core
+            .model
+            .job_output
+            .as_ref()
+            .map(|preview| preview.id.clone());
+        if active_follow != current_follow {
+            if active_follow.is_some() && current_follow.is_none() {
+                let _ = worker_tx.try_send(WorkerRequest::StopFollow);
+            }
+            active_follow = current_follow;
+        }
+        if core.schedule_refresh_pending {
+            core.schedule_refresh_pending = false;
+            let _ = worker_tx.try_send(WorkerRequest::RefreshSchedule);
+        }
+        if core.changes_refresh_pending {
+            core.changes_refresh_pending = false;
+            if let Some(marker) = core.model.changes {
+                last_changes_seq = Some(marker.seq);
+                let _ = worker_tx.try_send(WorkerRequest::ChangesFor(marker.seq));
+            } else {
+                last_changes_seq = None;
+            }
+        } else if let Some(marker) = core.model.changes {
+            if last_changes_seq != Some(marker.seq) {
+                last_changes_seq = Some(marker.seq);
+                let _ = worker_tx.try_send(WorkerRequest::ChangesFor(marker.seq));
+            }
+        } else {
+            last_changes_seq = None;
+        }
+        if worker_session != session_id {
+            worker_session.clone_from(&session_id);
+            last_changes_seq = None;
+            let _ = worker_tx.try_send(WorkerRequest::SetSession(session_id.clone()));
         }
         if !dirty {
             continue;
@@ -7862,6 +8692,8 @@ async fn ui_loop(
         let spacing = frame_spacing(draw_started.elapsed());
         next_frame = tokio::time::Instant::now() + spacing;
     }
+    worker_stop.store(true, Ordering::SeqCst);
+    let _ = worker_thread.join();
     {
         let writer = terminal.backend_mut().writer_mut();
         let _ = writer.write_all(crate::env::progress_sequence(false).as_bytes());
@@ -8719,19 +9551,22 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, CompletionReply, DESCRIPTOR, ExitOutput, FRAME,
         HostLink, INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
-        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, apply_tui_mode, attach_path,
-        attach_terminal, base64_encode, clear_session, close_terminal, coalesce_bus,
-        collect_project_paths, command_completion_items, completion_hints,
-        create_session_with_preset, create_terminal, cycle_preset, decode_event,
-        decorate_command_descriptions, effort_picker, export_session, file_completion_items,
+        LOCAL_COMMANDS, ShellState, UiCore, WorkerReply, adopt_session, apply_tui_mode,
+        apply_worker_reply, attach_path, attach_terminal, base64_encode, clear_session,
+        close_terminal, coalesce_bus, collect_project_paths, command_completion_items,
+        completion_hints, create_session_with_preset, create_terminal, cycle_preset, decode_event,
+        decorate_command_descriptions, effort_picker, export_session, fetch_changes_total,
+        fetch_jobs_list, fetch_schedule_snapshot, fetch_terminal_count, file_completion_items,
         fold_bus_pop, fork_picker, fork_session, frame_spacing, interrupt_subagent, interrupt_turn,
-        local_command_row, map_poll_event, message_preview_lines, model_picker, open_files_picker,
+        kill_job_with_session, lifecycle_rows, lifecycle_subscribe, local_command_row,
+        map_poll_event, message_preview_lines, model_picker, open_files_picker, open_job_follow,
         open_session_preview, open_subagent_preview, open_terminal, parse_args,
-        path_completion_items, permission_catalog, persist_tui_setting, poll_terminal,
-        preset_roster, queue_notice, queue_picker, read_default_model, read_file_preview,
-        refresh_after_mode_switch, rename_session, rename_session_for, rename_terminal,
-        resolve_alternate_screen, resolve_autocomplete_max_visible, resolve_default_agent_preset,
-        resolve_editor_padding_x, resolve_exit_output, resolve_exit_transcript, resolve_output_pad,
+        parse_utc_instant_ms, path_completion_items, permission_catalog, persist_tui_setting,
+        poll_job_follow, poll_terminal, preset_roster, queue_notice, queue_picker,
+        read_default_model, read_file_preview, refresh_after_mode_switch, rename_session,
+        rename_session_for, rename_terminal, resolve_alternate_screen,
+        resolve_autocomplete_max_visible, resolve_default_agent_preset, resolve_editor_padding_x,
+        resolve_exit_output, resolve_exit_transcript, resolve_output_pad,
         resolve_show_hardware_cursor, resolve_show_reasoning, resolve_terminal_scrollback,
         resolve_theme, restore_queue, restore_queue_item, resume_picker, run_changes, run_config,
         run_files_command, run_jobs_command, run_key, schedule_notice, schedule_picker,
@@ -8745,7 +9580,9 @@ mod tests {
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
     use crate::keys::{ApprovalChoice, KeyAction};
-    use crate::model::{Block, CompletionKind, CompletionQuery, Level, Model, QueueMode};
+    use crate::model::{
+        Block, CompletionKind, CompletionQuery, JobOutputPreview, JobRow, Level, Model, QueueMode,
+    };
     use crate::theme::Theme;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dougong_abi::HostExports;
@@ -14104,5 +14941,392 @@ mod tests {
             row.starts_with("KEEP"),
             "the refreshed frame repaints cells that match the old buffer: {row:?}"
         );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers every worker reply arm in order"
+    )]
+    fn panel_worker_replies_update_jobs_follow_schedule_terminals_and_changes() {
+        let mut model = Model::new("s1", "/work");
+        let mut running = JobRow {
+            id: "bash-1".to_owned(),
+            kind: "bash".to_owned(),
+            label: "build".to_owned(),
+            status: "running".to_owned(),
+            progress: Some("10%".to_owned()),
+            detail: None,
+            started_at: Some(0),
+            finished_at: None,
+            output_total: 0,
+        };
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::Jobs {
+                rows: vec![running.clone()],
+            },
+        );
+        assert_eq!(model.jobs.len(), 1);
+        assert!(!model.job_panel_stale);
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::JobsFailed {
+                message: "jobs unavailable".to_owned(),
+            },
+        );
+        assert!(model.job_panel_stale);
+        model.job_panel_pending_open = true;
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::JobsFailed {
+                message: "jobs unavailable".to_owned(),
+            },
+        );
+        assert!(!model.job_panel_pending_open);
+        assert!(!model.job_panel);
+        assert!(
+            model
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Notice(notice)
+                if notice.text == "Jobs refresh failed: jobs unavailable"))
+        );
+        model.job_panel_pending_open = true;
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::Jobs {
+                rows: vec![running.clone()],
+            },
+        );
+        assert!(model.job_panel);
+
+        model.job_output = Some(JobOutputPreview::begin_follow("bash-1", Some(&running)));
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::FollowFrames {
+                id: "bash-1".to_owned(),
+                text: "hello\n".to_owned(),
+                lossy: false,
+                closed: false,
+                cursor: 6,
+                job: None,
+            },
+        );
+        let preview = model.job_output.as_ref().expect("preview");
+        assert_eq!(preview.lines, vec!["hello"]);
+        assert_eq!(preview.output_total, 6);
+        running.status = "completed".to_owned();
+        running.progress = None;
+        running.finished_at = Some(1_000);
+        running.output_total = 6;
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::FollowFrames {
+                id: "bash-1".to_owned(),
+                text: String::new(),
+                lossy: false,
+                closed: true,
+                cursor: 6,
+                job: Some(running),
+            },
+        );
+        let preview = model.job_output.as_ref().expect("preview");
+        assert!(preview.follow_closed);
+        assert_eq!(preview.status, "completed");
+        assert_eq!(model.jobs[0].status, "completed");
+        assert_eq!(model.jobs[0].progress, None);
+
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::Schedule {
+                count: 2,
+                next_ms: Some(60_000),
+            },
+        );
+        assert_eq!(model.schedule_count, 2);
+        assert_eq!(model.schedule_next_ms, Some(60_000));
+        apply_worker_reply(&mut model, WorkerReply::Terminals { count: 3 });
+        assert_eq!(model.terminal_count, 3);
+        model.apply_event(&unknown_event(9, "workspace/changes", &json!({"turn": 1})));
+        let seq = model.changes.expect("marker").seq;
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::Changes {
+                seq,
+                total: Some(4),
+            },
+        );
+        assert_eq!(model.changes_total, Some(4));
+    }
+
+    fn unknown_event(seq: u64, type_name: &str, data: &Value) -> fr_wire::event::SessionEvent {
+        fr_wire::event::SessionEvent {
+            seq: fr_wire::ids::SessionSeq::new(seq).expect("seq"),
+            time: i64::try_from(seq).unwrap_or(0),
+            data: fr_wire::event::SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: type_name.to_owned(),
+                data: data.as_object().expect("object").clone(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture exercises every wire helper in order"
+    )]
+    fn panel_worker_helpers_fetch_job_follow_schedule_terminal_and_changes() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_LIST,
+            json!({"jobs": [{
+                "id": "bash-1", "kind": "bash", "label": "build",
+                "status": "running", "progress": "50%",
+                "started_at": 0.0, "output": {"total": 12}
+            }]}),
+        );
+        let rows = fetch_jobs_list(&host, "s1").expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, "bash");
+        assert_eq!(rows[0].output_total, 12);
+        assert_eq!(rows[0].started_at, Some(0));
+
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_LIFECYCLE_SUBSCRIBE,
+            json!({"token": 7, "cursor": 3}),
+        );
+        assert_eq!(lifecycle_subscribe(&host, "s1").expect("subscribe"), (7, 3));
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_ROWS,
+            json!({"changed": true, "cursor": 9, "rows": [{
+                "id": "bash-2", "kind": "bash", "label": "lint",
+                "status": "running", "startedAt": 1.0,
+                "output": {"total": 5}
+            }]}),
+        );
+        let (changed, cursor, rows) = lifecycle_rows(&host, "s1", 7, 3).expect("rows");
+        assert!(changed);
+        assert_eq!(cursor, 9);
+        assert_eq!(rows[0].id, "bash-2");
+        assert_eq!(rows[0].output_total, 5);
+
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_FOLLOW_OPEN,
+            json!({
+                "token": 4, "cursor": 0,
+                "opened": {
+                    "id": "bash-1", "kind": "bash", "label": "build",
+                    "status": "running", "startedAt": 0.0,
+                    "output": {"total": 0}
+                }
+            }),
+        );
+        let (token, opened) = open_job_follow(&host, "s1", "bash-1").expect("follow open");
+        assert_eq!(token, 4);
+        assert_eq!(opened.label, "build");
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_FOLLOW_POLL,
+            json!({
+                "frames": [
+                    {"type": "output", "chunks": [{"text": "hi\n"}]},
+                    {"type": "status", "job": {
+                        "id": "bash-1", "kind": "bash", "label": "build",
+                        "status": "completed", "finishedAt": 1000.0,
+                        "output": {"total": 3}
+                    }}
+                ],
+                "cursor": 3,
+                "closed": true
+            }),
+        );
+        let batch = poll_job_follow(&host, 4).expect("follow poll");
+        assert_eq!(batch.text, "hi\n");
+        assert_eq!(batch.cursor, 3);
+        assert!(batch.closed);
+        assert_eq!(batch.job.expect("status job").status, "completed");
+
+        link.script(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_KILL,
+            json!({"result": "requested"}),
+        );
+        kill_job_with_session(&host, "s1", "bash-1").expect("kill succeeds");
+
+        link.script(
+            fr_wire::services::schedule::SERVICE_NAME,
+            fr_wire::services::schedule::METHOD_LIST,
+            json!({"records": [
+                {"id": "r1", "title": "later", "scheduledAt": "1970-01-01T00:01:00.000Z"},
+                {"id": "r2", "title": "soon", "scheduledAt": "1970-01-01T00:00:30.000Z"}
+            ]}),
+        );
+        let (count, next_ms) = fetch_schedule_snapshot(&host, "s1").expect("schedule");
+        assert_eq!(count, 2);
+        assert_eq!(next_ms, Some(30_000));
+
+        link.script(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_LIST,
+            json!({"terminals": [{"id": "t1"}, {"id": "t2"}]}),
+        );
+        assert_eq!(fetch_terminal_count(&host, "s1").expect("terminals"), 2);
+
+        link.script(
+            fr_wire::services::workspace_changes::SERVICE_NAME,
+            fr_wire::services::workspace_changes::METHOD_SUMMARY,
+            json!({"summary": {"total": 3}}),
+        );
+        assert_eq!(
+            fetch_changes_total(&host, "s1", 5).expect("changes"),
+            Some(3)
+        );
+        link.script(
+            fr_wire::services::workspace_changes::SERVICE_NAME,
+            fr_wire::services::workspace_changes::METHOD_SUMMARY,
+            json!({"summary": {"total": 0}}),
+        );
+        assert_eq!(fetch_changes_total(&host, "s1", 5).expect("changes"), None);
+    }
+
+    #[test]
+    fn working_directory_change_drives_file_completion_from_new_cwd() {
+        let root = std::env::temp_dir().join(format!(
+            "fr-tui-cwd-completion-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let old = root.join("old");
+        let new = root.join("new");
+        std::fs::create_dir_all(&old).expect("old dir");
+        std::fs::create_dir_all(&new).expect("new dir");
+        std::fs::write(old.join("fresh-old.txt"), b"old").expect("old file");
+        std::fs::write(new.join("fresh-new.txt"), b"new").expect("new file");
+        let mut model = Model::new("s1", &old.to_string_lossy());
+        model.apply_event(&unknown_event(
+            1,
+            "working-directory/change",
+            &json!({"cwd": new.to_string_lossy()}),
+        ));
+        assert_eq!(model.cwd, new.to_string_lossy());
+        let items = file_completion_items(std::path::Path::new(&model.cwd), "fresh");
+        assert!(
+            items
+                .iter()
+                .any(|item| item.label.contains("fresh-new.txt")),
+            "the new cwd completion items: {items:?}"
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| !item.label.contains("fresh-old.txt")),
+            "the old cwd must not leak into completion: {items:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn utc_instant_parser_matches_canonical_schedule_timestamps() {
+        assert_eq!(parse_utc_instant_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(
+            parse_utc_instant_ms("1970-01-01T00:01:00.000Z"),
+            Some(60_000)
+        );
+        assert_eq!(
+            parse_utc_instant_ms("2000-01-01T00:00:00.000Z"),
+            Some(946_684_800_000)
+        );
+        assert_eq!(parse_utc_instant_ms("not-a-time"), None);
+    }
+
+    #[test]
+    fn descriptor_listens_to_schedule_goal_and_workflow_events() {
+        let parsed: Value = serde_json::from_slice(DESCRIPTOR).expect("descriptor json");
+        assert_eq!(parsed["listen"]["schedule/changed"], json!(11));
+        assert_eq!(parsed["listen"]["goal/activation-changed"], json!(12));
+        assert_eq!(parsed["listen"]["workflow/start"], json!(13));
+        assert_eq!(parsed["listen"]["workflow/end"], json!(18));
+        assert!(matches!(
+            decode_event(11, b"{}").expect("schedule decoded"),
+            BusEvent::ScheduleChanged
+        ));
+        assert!(matches!(
+            decode_event(
+                12,
+                br#"{"sessionId":"s1","goal":{"id":"g1","revision":1,"activation":"disarmed"}}"#
+            )
+            .expect("goal decoded"),
+            BusEvent::GoalActivation { session_id, .. } if session_id == "s1"
+        ));
+        assert!(matches!(
+            decode_event(13, br#"{"id":"wf-1","meta":{"name":"audit"}}"#)
+                .expect("workflow decoded"),
+            BusEvent::Workflow {
+                type_name: "workflow/start",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn status_notice_shows_sandbox_approval_and_complete_goal() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_STATUS,
+            json!({"status": "idle"}),
+        );
+        let mut model = Model::new("s1", "/work");
+        model.preset = "standard".to_owned();
+        model.sandbox_mode = Some("workspace-write".to_owned());
+        model.approval_policy = Some("ask".to_owned());
+        model.goal_phase = Some("complete".to_owned());
+        let text = status_notice(&host, &model);
+        assert!(text.contains("permissions  standard"), "{text}");
+        assert!(text.contains("sandbox      workspace-write"), "{text}");
+        assert!(text.contains("approval     ask"), "{text}");
+        assert!(text.contains("goal         complete"), "{text}");
+    }
+
+    #[test]
+    fn ui_core_folds_working_directory_change_and_clears_stale_branch() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        core.model.git_branch = Some("main".to_owned());
+        let temp =
+            std::env::temp_dir().join(format!("fr-tui-non-git-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&temp).expect("temp dir");
+        let event = fr_wire::event::SessionEvent {
+            seq: fr_wire::ids::SessionSeq::new(1).expect("seq"),
+            time: 1,
+            data: fr_wire::event::SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "working-directory/change".to_owned(),
+                data: json!({"cwd": temp.to_string_lossy()})
+                    .as_object()
+                    .expect("object")
+                    .clone(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event,
+        });
+        assert_eq!(core.model.cwd, temp.to_string_lossy());
+        assert_eq!(
+            core.model.git_branch, None,
+            "a non-git directory clears the old branch"
+        );
+        let _ = std::fs::remove_dir(&temp);
     }
 }

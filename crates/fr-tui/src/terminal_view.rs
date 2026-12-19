@@ -975,6 +975,8 @@ pub struct TerminalView {
     pub id: String,
     /// The display title.
     pub title: String,
+    /// The shell name from the opening info, when present.
+    pub shell: Option<String>,
     /// The attach stream identity.
     pub stream_id: String,
     /// The poll cursor.
@@ -1034,6 +1036,11 @@ impl TerminalView {
             .and_then(Value::as_str)
             .unwrap_or(id)
             .to_owned();
+        let shell = open
+            .pointer("/info/shell/name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
         let cols = open
             .pointer("/info/cols")
             .and_then(Value::as_u64)
@@ -1058,6 +1065,7 @@ impl TerminalView {
         Ok(Self {
             id: id.to_owned(),
             title,
+            shell,
             stream_id: stream_id.to_owned(),
             cursor: open
                 .get("sequence")

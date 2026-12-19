@@ -370,6 +370,9 @@ fn the_jobs_panel_and_output_preview_render() {
             status: "running".to_owned(),
             progress: Some("50%".to_owned()),
             detail: None,
+            started_at: None,
+            finished_at: None,
+            output_total: 0,
         },
         fr_tui::model::JobRow {
             id: "bash-2".to_owned(),
@@ -378,22 +381,24 @@ fn the_jobs_panel_and_output_preview_render() {
             status: "completed".to_owned(),
             progress: None,
             detail: Some("exit 0".to_owned()),
+            started_at: None,
+            finished_at: None,
+            output_total: 0,
         },
     ];
     model.job_selected = 1;
     model.job_panel = true;
     let frame = screen(&mut model, 70, 30, ColorMode::None, 0);
-    assert!(frame.contains("jobs (2)"), "{frame}");
-    assert!(frame.contains("> bash-2"), "{frame}");
+    assert!(frame.contains("jobs · 1 active · 2 total"), "{frame}");
+    assert!(frame.contains("›  ✓ bash"), "{frame}");
     assert!(frame.contains("enter output"), "{frame}");
-    model.job_output = Some(fr_tui::model::JobOutputPreview {
-        id: "bash-2".to_owned(),
-        title: "test".to_owned(),
-        lines: vec!["compiled".to_owned(), "tests passed".to_owned()],
-        scroll: 0,
-    });
+    model.job_output = Some(fr_tui::model::JobOutputPreview::snapshot(
+        "bash-2",
+        "test",
+        vec!["compiled".to_owned(), "tests passed".to_owned()],
+    ));
     let frame = screen(&mut model, 70, 24, ColorMode::None, 0);
-    assert!(frame.contains("Job · test"), "{frame}");
+    assert!(frame.contains("Job · test · completed"), "{frame}");
     assert!(frame.contains("tests passed"), "{frame}");
     let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
 }
@@ -978,6 +983,10 @@ fn ctrl_o_t_r_toggle_the_three_panels() {
         panic!("the first block must be a tool card");
     };
     assert!(card.expanded);
+    model.todos.push(fr_tui::model::TodoRow {
+        content: "task".to_owned(),
+        status: "pending".to_owned(),
+    });
     assert_eq!(handle_key(&mut model, ctrl('t'), 0), KeyAction::None);
     assert!(model.task_panel);
     assert_eq!(handle_key(&mut model, ctrl('r'), 0), KeyAction::None);
@@ -1234,7 +1243,15 @@ fn ctrl_o_toggles_the_latest_tool() {
 fn ctrl_t_toggles_the_task_panel() {
     let mut model = Model::new("s1", "/work");
     handle_key(&mut model, ctrl('t'), 0);
+    assert!(!model.task_panel, "an empty list has no visible toggle");
+    model.todos.push(fr_tui::model::TodoRow {
+        content: "task".to_owned(),
+        status: "pending".to_owned(),
+    });
+    handle_key(&mut model, ctrl('t'), 0);
     assert!(model.task_panel);
+    handle_key(&mut model, ctrl('t'), 0);
+    assert!(!model.task_panel);
 }
 
 #[test]
