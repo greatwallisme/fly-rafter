@@ -420,6 +420,14 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
         }
         return;
     }
+    if let Some(overlay) = model.workflow_overlay.as_mut() {
+        if frame.full.contains(column, row)
+            && let Some(detail) = overlay.detail.as_mut()
+        {
+            detail.scroll = adjust_u16(detail.scroll, delta);
+        }
+        return;
+    }
     if frame.timeline.contains(column, row) {
         model.scroll_by(delta);
     }
@@ -437,6 +445,7 @@ fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
         || model.job_output.is_some()
         || model.subagent_preview.is_some()
         || model.info_panel.is_some()
+        || model.workflow_overlay.is_some()
     {
         return None;
     }

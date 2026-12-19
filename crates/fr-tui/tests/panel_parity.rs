@@ -989,3 +989,140 @@ fn resync_replays_settled_jobs_and_new_changes_marker_clears_footer_total() {
         "a new turn clears the stale summary total until the worker replies"
     );
 }
+
+#[test]
+fn follow_output_preserves_blank_lines_and_caps_line_bytes() {
+    let mut preview = JobOutputPreview::begin_follow("bash-1", None);
+    preview.append_output("one\n\ntwo\n");
+    assert_eq!(
+        preview.lines,
+        vec!["one".to_owned(), String::new(), "two".to_owned()]
+    );
+    let long = "x".repeat(100_000);
+    preview.append_output(&format!("{long}\n"));
+    let last = preview.lines.last().expect("last line");
+    assert!(last.len() <= 64 * 1024, "long line capped: {}", last.len());
+    assert!(preview.dropped);
+}
+
+#[test]
+fn foreign_durable_job_events_are_ignored() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&unknown(
+        1,
+        0,
+        "job/registered",
+        json!({
+            "jobId": "bash-parent",
+            "owner": "parent-session",
+            "kind": "bash",
+            "label": "parent work",
+            "startedAt": 0,
+        }),
+    ));
+    model.apply_event(&unknown(
+        2,
+        4_000,
+        "job/settled",
+        json!({
+            "jobId": "bash-parent",
+            "owner": "parent-session",
+            "kind": "bash",
+            "label": "parent work",
+            "startedAt": 0,
+            "finishedAt": 4_000,
+            "status": "completed",
+            "detail": "exit code: 0",
+            "cause": "producer",
+            "producerReported": true,
+        }),
+    ));
+    assert!(
+        model.jobs.is_empty(),
+        "copied-history job records do not transfer ownership: {:?}",
+        model.jobs
+    );
+}
+
+#[test]
+fn upsert_job_keeps_the_selected_job_by_id() {
+    let mut model = Model::new("s1", "/work");
+    let first = job_row("bash-1", "running", 0, None);
+    let second = job_row("bash-2", "running", 100, None);
+    model.set_jobs(vec![second, first.clone()]);
+    assert_eq!(model.jobs[0].id, "bash-1");
+    model.job_selected = 0;
+    let mut settled = first;
+    settled.status = "completed".to_owned();
+    settled.finished_at = Some(200);
+    model.upsert_job(settled);
+    assert_eq!(model.jobs[model.job_selected].id, "bash-1");
+    assert_eq!(model.jobs[model.job_selected].status, "completed");
+}
+
+#[test]
+fn workflow_non_selected_rows_keep_a_single_run_name() {
+    let mut model = Model::new("s1", "/work");
+    let info = |name: &str| {
+        json!({
+            "id": format!("wf-{name}"),
+            "meta": {"name": name, "description": "flow"},
+        })
+    };
+    model.apply_workflow_event("workflow/start", &info("audit"), 1_000);
+    model.apply_workflow_event("workflow/start", &info("lint"), 2_000);
+    model.workflow_overlay = Some(WorkflowOverlay {
+        selected: 0,
+        detail: None,
+    });
+    let frame = screen(&mut model, 120, 24, ColorMode::None, 3_000);
+    assert!(frame.contains("lint · running"), "{frame}");
+    assert_eq!(frame.matches("lint").count(), 1, "{frame}");
+}
+
+#[test]
+fn workflow_overlay_blocks_paste_and_yields_to_approval() {
+    let mut model = Model::new("s1", "/work");
+    model.workflow_overlay = Some(WorkflowOverlay {
+        selected: 0,
+        detail: None,
+    });
+    assert_eq!(
+        fr_tui::keys::handle_paste(&mut model, "secret text", 0),
+        KeyAction::None
+    );
+    assert!(
+        model.input.is_empty(),
+        "paste must not reach the hidden editor"
+    );
+    model.approval = Some(fr_tui::model::ApprovalDialog {
+        tool: "bash".to_owned(),
+        kind: "command".to_owned(),
+        command: "rm -rf /tmp/x".to_owned(),
+        selected: 0,
+        queued: 1,
+        agent: "s1".to_owned(),
+    });
+    let frame = screen(&mut model, 80, 24, ColorMode::None, 0);
+    assert!(frame.contains("Yes, proceed"), "{frame}");
+    assert!(!frame.contains("Workflows ·"), "{frame}");
+}
+
+#[test]
+fn truncated_notice_summary_still_shows_failed_status() {
+    let mut model = Model::new("s1", "/work");
+    let label = "deploy-target-".repeat(8);
+    let summary = format!("bash {label}\u{2026}");
+    let text = format!(
+        "background job bash-9 (bash: {label}) finished [status: failed, exit 1]. Read its output with job_output."
+    );
+    let message = notice_message("m-1", &summary, &text);
+    model.apply_event(&event(1, 0, SessionEventData::UserMessage(message)));
+    let Some(fr_tui::model::Block::TaskNotification(notice)) = model.blocks.last() else {
+        panic!("the notice is the last block");
+    };
+    assert_eq!(notice.status, "failed");
+    assert_eq!(notice.detail.as_deref(), Some("exit 1"));
+    let frame = screen(&mut model, 120, 24, ColorMode::None, 0);
+    assert!(frame.contains("✕ Task failed"), "{frame}");
+}

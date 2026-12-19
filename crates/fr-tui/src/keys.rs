@@ -891,6 +891,7 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         || model.subagent_panel
         || model.job_output.is_some()
         || model.job_panel
+        || model.workflow_overlay.is_some()
     {
         return KeyAction::None;
     }

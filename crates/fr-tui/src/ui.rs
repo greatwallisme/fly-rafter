@@ -760,12 +760,20 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             .as_deref()
             .is_some_and(|phase| phase != "complete");
     let task_panel_height = if !tight && model.task_panel && !model.todos.is_empty() {
-        todo_panel_height(model, compact)
+        if area.width < 24 {
+            1
+        } else {
+            todo_panel_height(model, compact)
+        }
     } else {
         0
     };
     let job_panel_height = if !tight && model.job_panel {
-        job_panel_height(model, compact)
+        if area.width < 24 {
+            1
+        } else {
+            job_panel_height(model, compact)
+        }
     } else {
         0
     };
@@ -1365,7 +1373,21 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
         sync_preview_search(model, info);
     }
-    if let Some(preview) = &model.job_output {
+    let lower_overlay_blocked = model.plan_preview.is_some()
+        || model.question.is_some()
+        || model.approval.is_some()
+        || model.secret_prompt.is_some()
+        || model.rename_prompt.is_some()
+        || model.picker.is_some()
+        || model.info_panel.is_some()
+        || model.terminal.is_some()
+        || model.file_preview.is_some()
+        || model.subagent_prompt.is_some()
+        || model.subagent_preview.is_some();
+    if !lower_overlay_blocked
+        && model.workflow_overlay.is_none()
+        && let Some(preview) = &model.job_output
+    {
         let info = draw_job_output(
             frame,
             area,
@@ -1408,7 +1430,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
         sync_preview_search(model, info);
     }
-    if let Some(overlay_state) = &model.workflow_overlay {
+    if !lower_overlay_blocked && let Some(overlay_state) = &model.workflow_overlay {
         draw_workflow_overlay(frame, area, model, overlay_state, palette, mode, now_ms);
     }
     if let Some(prompt) = &model.subagent_prompt {
@@ -3015,11 +3037,6 @@ fn task_notification_lines(
         "killed" => ("killed", "■", palette.warn),
         _ => ("completed", "✓", palette.ok),
     };
-    let kind = if notice.label.trim().is_empty() {
-        notice.kind.clone()
-    } else {
-        format!("{} \"{}\"", notice.kind, notice.label)
-    };
     let duration = notice.duration_ms.map(|ms| {
         let secs = ms / 1000;
         if secs >= 60 {
@@ -3029,13 +3046,20 @@ fn task_notification_lines(
         }
     });
     let detail = notice.detail.as_deref().map(normalize_job_detail);
-    let mut head = vec![
-        Span::styled(
-            format!("{marker} Task {word}"),
-            fg(status_color, mode).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!(" · {kind}"), fg(palette.dim, mode)),
-    ];
+    let mut head = vec![Span::styled(
+        format!("{marker} Task {word}"),
+        fg(status_color, mode).add_modifier(Modifier::BOLD),
+    )];
+    head.push(Span::styled(
+        format!(" · {}", notice.kind),
+        fg(palette.dim, mode),
+    ));
+    if !notice.label.trim().is_empty() {
+        head.push(Span::styled(
+            format!(" \"{}\"", notice.label),
+            fg(palette.footer, mode),
+        ));
+    }
     if let Some(duration) = duration {
         head.push(Span::styled(
             format!(" · {duration}"),
@@ -4941,49 +4965,45 @@ fn render_goal_strip(
         .unwrap_or_default();
     let width = usize::from(area.width);
     let objective = model.goal_objective.as_deref().unwrap_or("");
-    let plain = if phase == "blocked" {
+    let phase_style = fg(phase_color, mode).add_modifier(Modifier::BOLD);
+    let footer_style = fg(palette.footer, mode);
+    let mut spans = vec![Span::styled(
+        if phase == "blocked" {
+            "◆ Goal · blocked".to_owned()
+        } else {
+            format!("◆ Goal · {phase}")
+        },
+        phase_style,
+    )];
+    if width < 40 {
+        if !rounds.is_empty() {
+            spans.push(Span::styled(rounds, footer_style));
+        }
+    } else if phase == "blocked" {
         let message = model.goal_blocked_message.as_deref().unwrap_or("blocked");
         let code = model.goal_blocked_code.as_deref().unwrap_or("blocked");
-        if width < 40 {
-            format!("◆ Goal · blocked{rounds}")
-        } else if objective.is_empty() {
-            format!("◆ Goal · blocked · {message} ({code})")
-        } else {
-            format!("◆ Goal · blocked · {message} ({code}) · {objective}")
+        spans.push(Span::styled(format!(" · {message} ({code})"), footer_style));
+        if !objective.is_empty() {
+            spans.push(Span::styled(format!(" · {objective}"), footer_style));
         }
-    } else if width < 40 {
-        format!("◆ Goal · {phase}{rounds}")
     } else {
-        let disarmed = if model.goal_disarmed {
-            " · disarmed"
-        } else {
-            ""
-        };
-        if objective.is_empty() {
-            format!("◆ Goal · {phase}{rounds}{disarmed}")
-        } else {
-            format!("◆ Goal · {phase}{rounds}{disarmed} · {objective}")
+        if !rounds.is_empty() {
+            spans.push(Span::styled(rounds, footer_style));
         }
-    };
-    let shown = truncate_to_width(&plain, width);
-    // Keep the glyph/status accent and the remaining metadata readable.
-    let head_len = if phase == "blocked" {
-        "◆ Goal · blocked".len()
-    } else {
-        format!("◆ Goal · {phase}").len()
-    };
-    let head_end = split_boundary(&shown, head_len.min(shown.len()));
-    let head = &shown[..head_end];
-    let tail = &shown[head_end..];
-    let line = Line::from(vec![
-        Span::styled(
-            head.to_owned(),
-            fg(phase_color, mode).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(tail.to_owned(), fg(palette.footer, mode)),
-    ]);
-    let _ = tail;
-    frame.render_widget(Paragraph::new(line), area);
+        if phase == "active" && model.goal_disarmed {
+            spans.push(Span::styled(
+                " · disarmed".to_owned(),
+                fg(palette.warn, mode),
+            ));
+        }
+        if !objective.is_empty() {
+            spans.push(Span::styled(format!(" · {objective}"), footer_style));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(truncate_line_spans(spans, width))),
+        area,
+    );
 }
 
 /// The compact todo strip (`task_panel == false` with a non-empty list).
@@ -5537,14 +5557,14 @@ fn render_jobs_strip(
         plain.push_str(" · ");
         plain.push_str(&job_token(first));
     }
-    if let Some(second) = live.get(1)
-        && width >= 72
-    {
+    let show_second = live.len() > 1 && width >= 72;
+    if show_second && let Some(second) = live.get(1) {
         plain.push_str(" · ");
         plain.push_str(&job_token(second));
     }
-    let hidden = live.len().saturating_sub(if width >= 72 { 2 } else { 1 });
-    if hidden > 0 && width >= 48 {
+    let shown_tokens = if show_second { 2 } else { 1 };
+    let hidden = live.len().saturating_sub(shown_tokens);
+    if live.len() > 2 && hidden > 0 && width >= 48 {
         let _ = write!(plain, " · +{hidden}");
     }
     if width >= 40 {
@@ -6261,15 +6281,14 @@ fn draw_workflow_overlay(
                 }
                 line
             } else {
+                let marker_prefix = format!("  {marker} {}", run.name);
+                let suffix = format!(" · {} · {timing}{phase}{agents}{error}", run.status);
                 Line::from(vec![
                     Span::styled(
-                        truncate_to_width(&format!("  {marker} {}", run.name), width),
+                        truncate_to_width(&marker_prefix, width),
                         fg(marker_color, mode),
                     ),
-                    Span::styled(
-                        truncate_to_width(&text.chars().skip(4).collect::<String>(), width),
-                        fg(palette.footer, mode),
-                    ),
+                    Span::styled(truncate_to_width(&suffix, width), fg(palette.footer, mode)),
                 ])
             };
             lines.push(line);

@@ -286,6 +286,15 @@ pub enum BusEvent {
     },
 }
 
+/// Extracts the workflow run identity from one kernel workflow event payload.
+fn workflow_event_run_id<'a>(type_name: &str, payload: &'a Value) -> Option<&'a str> {
+    if type_name == "workflow/start" {
+        payload.get("id").and_then(Value::as_str)
+    } else {
+        payload.pointer("/info/id").and_then(Value::as_str)
+    }
+}
+
 /// One ask delivered to the UI thread.
 #[derive(Debug)]
 pub struct Ask {
@@ -1302,6 +1311,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
 
 /// Applies one background worker reply to the model.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the fold handles every worker reply arm in one ordered match"
+)]
 fn apply_worker_reply(model: &mut Model, reply: WorkerReply) {
     match reply {
         WorkerReply::Jobs { rows } => {
@@ -1371,7 +1384,11 @@ fn apply_worker_reply(model: &mut Model, reply: WorkerReply) {
                 model.notice(format!("Job output failed: {message}"), Level::Error);
             }
         }
-        WorkerReply::KillResult { id, result } => match result {
+        WorkerReply::KillResult {
+            id,
+            result,
+            previous_status,
+        } => match result {
             Ok(()) => model.notice(format!("Job {id} kill requested."), Level::Info),
             Err(message) => {
                 if let Some(row) = model
@@ -1379,7 +1396,11 @@ fn apply_worker_reply(model: &mut Model, reply: WorkerReply) {
                     .iter_mut()
                     .find(|row| row.id == id && row.status == "stopping")
                 {
-                    "running".clone_into(&mut row.status);
+                    row.status = if previous_status.is_empty() {
+                        "running".to_owned()
+                    } else {
+                        previous_status
+                    };
                     model.sort_jobs();
                 }
                 model.notice(format!("Job kill failed: {message}"), Level::Error);
@@ -1389,8 +1410,14 @@ fn apply_worker_reply(model: &mut Model, reply: WorkerReply) {
             model.schedule_count = count;
             model.schedule_next_ms = next_ms;
         }
+        WorkerReply::ScheduleFailed { message } => {
+            model.notice(format!("Schedule refresh failed: {message}"), Level::Error);
+        }
         WorkerReply::Terminals { count } => {
             model.terminal_count = count;
+        }
+        WorkerReply::TerminalsFailed { message } => {
+            model.notice(format!("Terminal refresh failed: {message}"), Level::Error);
         }
         WorkerReply::Changes { seq, total } => {
             if model.changes.is_some_and(|marker| marker.seq == seq) {
@@ -1405,12 +1432,21 @@ fn begin_job_follow(model: &mut Model, requests: &Sender<WorkerRequest>, id: &st
     let row = model.jobs.iter().find(|row| row.id == id).cloned();
     model.preview_search = None;
     model.job_output = Some(JobOutputPreview::begin_follow(id, row.as_ref()));
-    let _ = requests.try_send(WorkerRequest::StartFollow(id.to_owned()));
+    if requests
+        .try_send(WorkerRequest::StartFollow(id.to_owned()))
+        .is_err()
+    {
+        model.job_output = None;
+        model.notice(
+            "Job output failed: the background worker queue is full.".to_owned(),
+            Level::Error,
+        );
+    }
 }
 
 /// Requests a kill for one job, marking live rows stopping immediately.
 fn request_kill_job(model: &mut Model, requests: &Sender<WorkerRequest>, id: &str) {
-    if let Some(row) = model.jobs.iter().find(|row| row.id == id).cloned() {
+    let previous_status = if let Some(row) = model.jobs.iter().find(|row| row.id == id).cloned() {
         if !row.is_live() {
             model.notice(
                 format!("Job {} already finished ({}).", row.id, row.status),
@@ -1422,8 +1458,28 @@ fn request_kill_job(model: &mut Model, requests: &Sender<WorkerRequest>, id: &st
             "stopping".clone_into(&mut entry.status);
         }
         model.sort_jobs();
+        row.status
+    } else {
+        String::new()
+    };
+    if requests
+        .try_send(WorkerRequest::KillJob {
+            id: id.to_owned(),
+            previous_status: previous_status.clone(),
+        })
+        .is_err()
+    {
+        if !previous_status.is_empty()
+            && let Some(entry) = model.jobs.iter_mut().find(|entry| entry.id == id)
+        {
+            entry.status = previous_status;
+            model.sort_jobs();
+        }
+        model.notice(
+            "Job kill failed: the background worker queue is full.".to_owned(),
+            Level::Error,
+        );
     }
-    let _ = requests.try_send(WorkerRequest::KillJob(id.to_owned()));
 }
 
 /// Runs the UI thread: session setup, terminal guard, and the select loop.
@@ -2504,7 +2560,9 @@ fn switch_session(
     crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
     let preset = adopt_session(link, target, cwd, provider, model_name, effort)?;
-    next.agent_preset = preset;
+    if next.agent_preset.is_none() {
+        next.agent_preset = preset;
+    }
     dispose_abandoned_session(link, &previous);
     *model = next;
     Ok(())
@@ -2679,11 +2737,7 @@ fn fork_session(
         .and_then(Value::as_u64)
         .unwrap_or_default();
     let child = format!("session-{}", uuid::Uuid::new_v4());
-    let child_cwd = seed_value
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|cwd| !cwd.is_empty())
-        .unwrap_or(cwd);
+    let child_cwd = cwd.to_owned();
     let mut meta = json!({
         "parentSession": model.session_id,
         "isSeeded": true,
@@ -2719,12 +2773,11 @@ fn fork_session(
             return Err(format!("forked session cannot be loaded: {error}"));
         }
     };
-    let mut next = Model::new(&child, child_cwd);
+    let mut next = Model::new(&child, &child_cwd);
     next.show_reasoning = model.show_reasoning;
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
-    next.git_branch = read_git_branch(&next.cwd);
     next.agent_preset = seed_value
         .get("agentPreset")
         .and_then(Value::as_str)
@@ -2734,6 +2787,7 @@ fn fork_session(
         dispose_abandoned_session(link, &child);
         return Err(error);
     }
+    next.git_branch = read_git_branch(&next.cwd);
     crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
     dispose_abandoned_session(link, &previous);
@@ -5216,7 +5270,12 @@ enum WorkerRequest {
     /// Stop the current follow.
     StopFollow,
     /// Kill one live job, then refresh the list.
-    KillJob(String),
+    KillJob {
+        /// The target job identity.
+        id: String,
+        /// The status to restore when the KILL request fails.
+        previous_status: String,
+    },
     /// Refresh the schedule count/next timestamp.
     RefreshSchedule,
     /// Refresh the retained terminal count.
@@ -5249,13 +5308,79 @@ enum WorkerReply {
     KillResult {
         id: String,
         result: Result<(), String>,
+        previous_status: String,
     },
     /// The active reminder count and earliest scheduled instant.
     Schedule { count: usize, next_ms: Option<i64> },
+    /// The schedule refresh failed.
+    ScheduleFailed { message: String },
     /// The retained terminal count.
     Terminals { count: usize },
+    /// The terminal list refresh failed.
+    TerminalsFailed { message: String },
     /// The workspace-changes summary total for one seq.
     Changes { seq: u64, total: Option<usize> },
+}
+
+/// One session-tagged worker reply drained on the UI thread.
+#[derive(Debug)]
+struct WorkerReport {
+    /// The worker session that produced the reply.
+    session: String,
+    /// The reply value.
+    reply: WorkerReply,
+}
+
+/// Short backoff while the bounded worker reply lane is full.
+const REPLY_RETRY_DELAY: Duration = Duration::from_millis(5);
+
+/// Sends one session-tagged worker reply, applying backpressure while running.
+fn send_worker_report(
+    tx: &Sender<WorkerReport>,
+    stop: &AtomicBool,
+    session: &str,
+    reply: WorkerReply,
+) {
+    let mut report = WorkerReport {
+        session: session.to_owned(),
+        reply,
+    };
+    loop {
+        match tx.try_send(report) {
+            Ok(()) | Err(TrySendError::Closed(_)) => return,
+            Err(TrySendError::Full(returned)) => {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                report = returned;
+                std::thread::sleep(REPLY_RETRY_DELAY);
+            }
+        }
+    }
+}
+
+/// Stops and joins the background worker on every `ui_loop` exit path.
+struct AuxWorkerGuard {
+    /// Shared stop flag.
+    stop: Arc<AtomicBool>,
+    /// The worker thread handle, taken on the first stop.
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AuxWorkerGuard {
+    /// Signals the worker to stop and joins it once.
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for AuxWorkerGuard {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
 }
 
 /// One polled follow frame batch.
@@ -5278,7 +5403,7 @@ fn spawn_aux_worker(
     link: HostLink,
     session_id: String,
     stop: Arc<AtomicBool>,
-    reply_tx: Sender<WorkerReply>,
+    reply_tx: Sender<WorkerReport>,
 ) -> (Sender<WorkerRequest>, std::thread::JoinHandle<()>) {
     let (request_tx, mut request_rx) = channel::<WorkerRequest>(64);
     let handle = std::thread::Builder::new()
@@ -5290,10 +5415,17 @@ fn spawn_aux_worker(
             let mut jobs_error_sent = false;
             let mut follow: Option<(String, u64)> = None;
             let mut schedule_due = true;
+            let mut schedule_error_sent = false;
+            let mut terminal_error_sent = false;
             let mut changes_seq: Option<u64> = None;
             let mut next_jobs = std::time::Instant::now();
             let mut next_follow = std::time::Instant::now();
+            let mut next_schedule = std::time::Instant::now();
             let mut next_terminals = std::time::Instant::now();
+            let send_worker_reply =
+                |tx: &Sender<WorkerReport>, session: &str, reply: WorkerReply| {
+                    send_worker_report(tx, &stop, session, reply);
+                };
             while !stop.load(Ordering::SeqCst) {
                 while let Ok(request) = request_rx.try_recv() {
                     match request {
@@ -5304,8 +5436,11 @@ fn spawn_aux_worker(
                             jobs_error_sent = false;
                             follow = None;
                             schedule_due = true;
+                            schedule_error_sent = false;
+                            terminal_error_sent = false;
                             changes_seq = None;
                             next_jobs = std::time::Instant::now();
+                            next_schedule = std::time::Instant::now();
                             next_terminals = std::time::Instant::now();
                         }
                         WorkerRequest::RefreshJobs => {
@@ -5318,26 +5453,44 @@ fn spawn_aux_worker(
                             match open_job_follow(&link, &session, &id) {
                                 Ok((token, job)) => {
                                     follow = Some((id.clone(), token));
-                                    let _ =
-                                        reply_tx.try_send(WorkerReply::FollowOpened { id, job });
+                                    send_worker_reply(
+                                        &reply_tx,
+                                        &session,
+                                        WorkerReply::FollowOpened { id, job },
+                                    );
                                     next_follow = std::time::Instant::now();
                                 }
                                 Err(message) => {
-                                    let _ = reply_tx
-                                        .try_send(WorkerReply::FollowFailed { id, message });
+                                    send_worker_reply(
+                                        &reply_tx,
+                                        &session,
+                                        WorkerReply::FollowFailed { id, message },
+                                    );
                                 }
                             }
                         }
                         WorkerRequest::StopFollow => follow = None,
-                        WorkerRequest::KillJob(id) => {
+                        WorkerRequest::KillJob {
+                            id,
+                            previous_status,
+                        } => {
                             let result = kill_job_with_session(&link, &session, &id);
-                            if result.is_ok() {
-                                baseline_pending = true;
-                                next_jobs = std::time::Instant::now();
-                            }
-                            let _ = reply_tx.try_send(WorkerReply::KillResult { id, result });
+                            baseline_pending = true;
+                            next_jobs = std::time::Instant::now();
+                            send_worker_reply(
+                                &reply_tx,
+                                &session,
+                                WorkerReply::KillResult {
+                                    id,
+                                    result,
+                                    previous_status,
+                                },
+                            );
                         }
-                        WorkerRequest::RefreshSchedule => schedule_due = true,
+                        WorkerRequest::RefreshSchedule => {
+                            schedule_due = true;
+                            next_schedule = std::time::Instant::now();
+                        }
                         WorkerRequest::RefreshTerminals => {
                             next_terminals = std::time::Instant::now();
                         }
@@ -5346,22 +5499,36 @@ fn spawn_aux_worker(
                 }
                 let now = std::time::Instant::now();
                 if now >= next_jobs {
-                    if feed.is_none()
-                        && let Ok((token, cursor)) = lifecycle_subscribe(&link, &session)
-                    {
-                        feed = Some((token, cursor));
+                    if feed.is_none() {
+                        match lifecycle_subscribe(&link, &session) {
+                            Ok((token, cursor)) => feed = Some((token, cursor)),
+                            Err(message) => {
+                                if !baseline_pending && !jobs_error_sent {
+                                    jobs_error_sent = true;
+                                    send_worker_reply(
+                                        &reply_tx,
+                                        &session,
+                                        WorkerReply::JobsFailed { message },
+                                    );
+                                }
+                            }
+                        }
                     }
                     if baseline_pending {
                         match fetch_jobs_list(&link, &session) {
                             Ok(rows) => {
                                 baseline_pending = false;
                                 jobs_error_sent = false;
-                                let _ = reply_tx.try_send(WorkerReply::Jobs { rows });
+                                send_worker_reply(&reply_tx, &session, WorkerReply::Jobs { rows });
                             }
                             Err(message) => {
                                 if !jobs_error_sent {
                                     jobs_error_sent = true;
-                                    let _ = reply_tx.try_send(WorkerReply::JobsFailed { message });
+                                    send_worker_reply(
+                                        &reply_tx,
+                                        &session,
+                                        WorkerReply::JobsFailed { message },
+                                    );
                                 }
                             }
                         }
@@ -5371,13 +5538,22 @@ fn spawn_aux_worker(
                                 feed = Some((token, cursor));
                                 jobs_error_sent = false;
                                 if changed {
-                                    let _ = reply_tx.try_send(WorkerReply::Jobs { rows });
+                                    send_worker_reply(
+                                        &reply_tx,
+                                        &session,
+                                        WorkerReply::Jobs { rows },
+                                    );
                                 }
                             }
                             Err(message) => {
+                                feed = None;
                                 if !jobs_error_sent {
                                     jobs_error_sent = true;
-                                    let _ = reply_tx.try_send(WorkerReply::JobsFailed { message });
+                                    send_worker_reply(
+                                        &reply_tx,
+                                        &session,
+                                        WorkerReply::JobsFailed { message },
+                                    );
                                 }
                             }
                         }
@@ -5390,40 +5566,83 @@ fn spawn_aux_worker(
                     match poll_job_follow(&link, token) {
                         Ok(batch) => {
                             let closed = batch.closed;
-                            let _ = reply_tx.try_send(WorkerReply::FollowFrames {
-                                id,
-                                text: batch.text,
-                                lossy: batch.lossy,
-                                closed,
-                                cursor: batch.cursor,
-                                job: batch.job,
-                            });
+                            send_worker_reply(
+                                &reply_tx,
+                                &session,
+                                WorkerReply::FollowFrames {
+                                    id,
+                                    text: batch.text,
+                                    lossy: batch.lossy,
+                                    closed,
+                                    cursor: batch.cursor,
+                                    job: batch.job,
+                                },
+                            );
                             if closed {
                                 follow = None;
                             }
                         }
                         Err(message) => {
-                            let _ = reply_tx.try_send(WorkerReply::FollowFailed { id, message });
+                            send_worker_reply(
+                                &reply_tx,
+                                &session,
+                                WorkerReply::FollowFailed { id, message },
+                            );
                             follow = None;
                         }
                     }
                     next_follow = now + Duration::from_millis(100);
                 }
-                if schedule_due {
-                    if let Ok((count, next_ms)) = fetch_schedule_snapshot(&link, &session) {
-                        let _ = reply_tx.try_send(WorkerReply::Schedule { count, next_ms });
+                if schedule_due && now >= next_schedule {
+                    match fetch_schedule_snapshot(&link, &session) {
+                        Ok((count, next_ms)) => {
+                            schedule_due = false;
+                            schedule_error_sent = false;
+                            send_worker_reply(
+                                &reply_tx,
+                                &session,
+                                WorkerReply::Schedule { count, next_ms },
+                            );
+                        }
+                        Err(message) => {
+                            next_schedule = now + Duration::from_secs(2);
+                            if !schedule_error_sent {
+                                schedule_error_sent = true;
+                                send_worker_reply(
+                                    &reply_tx,
+                                    &session,
+                                    WorkerReply::ScheduleFailed { message },
+                                );
+                            }
+                        }
                     }
-                    schedule_due = false;
                 }
                 if now >= next_terminals {
-                    if let Ok(count) = fetch_terminal_count(&link, &session) {
-                        let _ = reply_tx.try_send(WorkerReply::Terminals { count });
+                    match fetch_terminal_count(&link, &session) {
+                        Ok(count) => {
+                            terminal_error_sent = false;
+                            send_worker_reply(
+                                &reply_tx,
+                                &session,
+                                WorkerReply::Terminals { count },
+                            );
+                        }
+                        Err(message) => {
+                            if !terminal_error_sent {
+                                terminal_error_sent = true;
+                                send_worker_reply(
+                                    &reply_tx,
+                                    &session,
+                                    WorkerReply::TerminalsFailed { message },
+                                );
+                            }
+                        }
                     }
                     next_terminals = now + Duration::from_secs(1);
                 }
                 if let Some(seq) = changes_seq.take() {
                     let total = fetch_changes_total(&link, &session, seq).ok().flatten();
-                    let _ = reply_tx.try_send(WorkerReply::Changes { seq, total });
+                    send_worker_reply(&reply_tx, &session, WorkerReply::Changes { seq, total });
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -5886,8 +6105,12 @@ impl UiCore {
                 }
             }
             BusEvent::Workflow { type_name, payload } => {
-                self.model
-                    .apply_workflow_event(type_name, &payload, current_epoch_ms());
+                if let Some(id) = workflow_event_run_id(type_name, &payload)
+                    && self.model.owns_workflow_run(id)
+                {
+                    self.model
+                        .apply_workflow_event(type_name, &payload, current_epoch_ms());
+                }
             }
         }
     }
@@ -6956,13 +7179,17 @@ async fn ui_loop(
     crate::backfill::resolve_context_pressure(&link, &mut core.model);
     core.model.git_branch = read_git_branch(&core.model.cwd);
     let worker_stop = Arc::new(AtomicBool::new(false));
-    let (worker_reply_tx, mut worker_rx) = channel::<WorkerReply>(256);
+    let (worker_reply_tx, mut worker_rx) = channel::<WorkerReport>(256);
     let (worker_tx, worker_thread) = spawn_aux_worker(
         link,
         session_id.clone(),
         Arc::clone(&worker_stop),
         worker_reply_tx,
     );
+    let mut worker_guard = AuxWorkerGuard {
+        stop: worker_stop,
+        handle: Some(worker_thread),
+    };
     let mut worker_session = session_id.clone();
     let mut last_changes_seq: Option<u64> = None;
     let mut active_follow: Option<String> = None;
@@ -7437,11 +7664,12 @@ async fn ui_loop(
                                         dirty = true;
                                     }
                                     Some(LocalEffect::Resume(Some(target))) => {
+                                        let current_cwd = core.model.cwd.clone();
                                         match switch_session(
                                             &link,
                                             &mut core.model,
                                             &target,
-                                            &cwd,
+                                            &current_cwd,
                                             provider.as_deref(),
                                             model_name.as_deref(),
                                             effort.as_deref(),
@@ -7673,8 +7901,17 @@ async fn ui_loop(
                                             if !core.model.job_panel {
                                                 core.model.job_panel_pending_open = true;
                                             }
-                                            let _ = worker_tx
-                                                .try_send(WorkerRequest::RefreshJobs);
+                                            if worker_tx
+                                                .try_send(WorkerRequest::RefreshJobs)
+                                                .is_err()
+                                            {
+                                                core.model.job_panel_pending_open = false;
+                                                core.model.notice(
+                                                    "Jobs refresh failed: the background worker queue is full."
+                                                        .to_owned(),
+                                                    Level::Error,
+                                                );
+                                            }
                                         }
                                         [verb, id] if verb == "show" => {
                                             begin_job_follow(
@@ -7999,11 +8236,12 @@ async fn ui_loop(
                                                 Level::Warn,
                                             );
                                         } else {
+                                            let current_cwd = core.model.cwd.clone();
                                             match switch_session(
                                                 &link,
                                                 &mut core.model,
                                                 &choice.value,
-                                                &cwd,
+                                                &current_cwd,
                                                 provider.as_deref(),
                                                 model_name.as_deref(),
                                                 effort.as_deref(),
@@ -8408,9 +8646,11 @@ async fn ui_loop(
                 core.apply_completion_reply(reply, now_ms());
                 dirty = true;
             }
-            Some(reply) = worker_rx.recv() => {
-                apply_worker_reply(&mut core.model, reply);
-                dirty = true;
+            Some(report) = worker_rx.recv() => {
+                if report.session == session_id {
+                    apply_worker_reply(&mut core.model, report.reply);
+                    dirty = true;
+                }
             }
             _ = ticker.tick() => {
                 let now = now_ms();
@@ -8595,10 +8835,21 @@ async fn ui_loop(
             }
             dirty = true;
         }
-        while let Ok(reply) = worker_rx.try_recv() {
-            apply_worker_reply(&mut core.model, reply);
-            dirty = true;
+        while let Ok(report) = worker_rx.try_recv() {
+            if report.session == session_id {
+                apply_worker_reply(&mut core.model, report.reply);
+                dirty = true;
+            }
         }
+        if worker_session != session_id
+            && worker_tx
+                .try_send(WorkerRequest::SetSession(session_id.clone()))
+                .is_ok()
+        {
+            worker_session.clone_from(&session_id);
+            last_changes_seq = None;
+        }
+        let worker_session_synced = worker_session == session_id;
         let current_follow = core
             .model
             .job_output
@@ -8610,30 +8861,27 @@ async fn ui_loop(
             }
             active_follow = current_follow;
         }
-        if core.schedule_refresh_pending {
+        if worker_session_synced && core.schedule_refresh_pending {
             core.schedule_refresh_pending = false;
             let _ = worker_tx.try_send(WorkerRequest::RefreshSchedule);
         }
-        if core.changes_refresh_pending {
-            core.changes_refresh_pending = false;
-            if let Some(marker) = core.model.changes {
-                last_changes_seq = Some(marker.seq);
-                let _ = worker_tx.try_send(WorkerRequest::ChangesFor(marker.seq));
+        if worker_session_synced {
+            if core.changes_refresh_pending {
+                core.changes_refresh_pending = false;
+                if let Some(marker) = core.model.changes {
+                    last_changes_seq = Some(marker.seq);
+                    let _ = worker_tx.try_send(WorkerRequest::ChangesFor(marker.seq));
+                } else {
+                    last_changes_seq = None;
+                }
+            } else if let Some(marker) = core.model.changes {
+                if last_changes_seq != Some(marker.seq) {
+                    last_changes_seq = Some(marker.seq);
+                    let _ = worker_tx.try_send(WorkerRequest::ChangesFor(marker.seq));
+                }
             } else {
                 last_changes_seq = None;
             }
-        } else if let Some(marker) = core.model.changes {
-            if last_changes_seq != Some(marker.seq) {
-                last_changes_seq = Some(marker.seq);
-                let _ = worker_tx.try_send(WorkerRequest::ChangesFor(marker.seq));
-            }
-        } else {
-            last_changes_seq = None;
-        }
-        if worker_session != session_id {
-            worker_session.clone_from(&session_id);
-            last_changes_seq = None;
-            let _ = worker_tx.try_send(WorkerRequest::SetSession(session_id.clone()));
         }
         if !dirty {
             continue;
@@ -8692,8 +8940,8 @@ async fn ui_loop(
         let spacing = frame_spacing(draw_started.elapsed());
         next_frame = tokio::time::Instant::now() + spacing;
     }
-    worker_stop.store(true, Ordering::SeqCst);
-    let _ = worker_thread.join();
+    core.settle();
+    worker_guard.stop_and_join();
     {
         let writer = terminal.backend_mut().writer_mut();
         let _ = writer.write_all(crate::env::progress_sequence(false).as_bytes());
@@ -8702,7 +8950,6 @@ async fn ui_loop(
         }
         let _ = writer.flush();
     }
-    core.settle();
     let transcript = match exit_transcript {
         ExitOutput::Transcript => core.model.plain_transcript(),
         ExitOutput::ResumeHint => {
@@ -13607,7 +13854,7 @@ mod tests {
             json!({
                 "seed": [],
                 "inheritedEventCount": 0,
-                "cwd": "/work",
+                "cwd": "/stale-header-cwd",
                 "agentPreset": "minimal",
             }),
         );
@@ -13623,13 +13870,14 @@ mod tests {
             &host,
             &mut model,
             Some(7),
-            "/work",
+            "/current-cwd",
             Some("deepseek-official"),
             Some("deepseek-flash"),
             Some("high"),
         )
         .expect("fork succeeds");
         assert_eq!(model.session_id, child);
+        assert_eq!(model.cwd, "/current-cwd");
         assert_eq!(model.agent_preset.as_deref(), Some("minimal"));
         let calls = link.calls();
         assert!(calls.iter().any(|(service, method, payload)| {
@@ -13642,6 +13890,8 @@ mod tests {
             service == fr_wire::services::agent::SERVICE_NAME
                 && *method == fr_wire::services::agent::METHOD_CREATE
                 && payload["sessionId"] == json!(child)
+                && payload["cwd"] == json!("/current-cwd")
+                && payload["meta"]["cwd"] == json!("/current-cwd")
                 && payload["meta"]["parentSession"] == json!("s1")
                 && payload["meta"]["isSeeded"] == json!(true)
                 && payload["inheritedEventCount"] == json!(0)
@@ -15046,8 +15296,34 @@ mod tests {
         );
         assert_eq!(model.schedule_count, 2);
         assert_eq!(model.schedule_next_ms, Some(60_000));
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::ScheduleFailed {
+                message: "schedule down".to_owned(),
+            },
+        );
         apply_worker_reply(&mut model, WorkerReply::Terminals { count: 3 });
         assert_eq!(model.terminal_count, 3);
+        apply_worker_reply(
+            &mut model,
+            WorkerReply::TerminalsFailed {
+                message: "terminals down".to_owned(),
+            },
+        );
+        assert!(
+            model
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Notice(notice)
+                if notice.text == "Schedule refresh failed: schedule down"))
+        );
+        assert!(
+            model
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Notice(notice)
+                if notice.text == "Terminal refresh failed: terminals down"))
+        );
         model.apply_event(&unknown_event(9, "workspace/changes", &json!({"turn": 1})));
         let seq = model.changes.expect("marker").seq;
         apply_worker_reply(
@@ -15058,6 +15334,72 @@ mod tests {
             },
         );
         assert_eq!(model.changes_total, Some(4));
+    }
+
+    #[test]
+    fn workflow_bus_events_are_scoped_to_recorded_session_runs() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        core.apply_bus(BusEvent::Workflow {
+            type_name: "workflow/start",
+            payload: json!({"id": "wf-foreign", "meta": {"name": "foreign"}}),
+        });
+        assert!(
+            core.model.workflows.is_empty(),
+            "a foreign workflow cannot enter the current session view"
+        );
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event: unknown_event(
+                1,
+                "tool-workflow/run-start",
+                &json!({"runId": "wf-own", "name": "own"}),
+            ),
+        });
+        assert!(core.model.owns_workflow_run("wf-own"));
+        core.apply_bus(BusEvent::Workflow {
+            type_name: "workflow/phase",
+            payload: json!({
+                "info": {"id": "wf-own", "meta": {"name": "own"}},
+                "title": "Scan",
+            }),
+        });
+        assert_eq!(core.model.workflows.len(), 1);
+        assert_eq!(core.model.workflows[0].name, "own");
+        assert_eq!(core.model.workflows[0].phase_title.as_deref(), Some("Scan"));
+        core.apply_bus(BusEvent::Workflow {
+            type_name: "workflow/end",
+            payload: json!({
+                "info": {"id": "wf-foreign", "meta": {"name": "foreign"}},
+                "result": {"stopReason": "completed", "agentsStarted": 0},
+            }),
+        });
+        assert_eq!(core.model.workflows.len(), 1);
+    }
+
+    #[test]
+    fn worker_reply_backpressure_does_not_drop_the_second_report() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::WorkerReport>(1);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        super::send_worker_report(
+            &tx,
+            &stop,
+            "s1",
+            WorkerReply::Schedule {
+                count: 1,
+                next_ms: None,
+            },
+        );
+        let sender_stop = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            super::send_worker_report(&tx, &sender_stop, "s1", WorkerReply::Terminals { count: 2 });
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!handle.is_finished(), "the sender backpressures while full");
+        let first = rx.try_recv().expect("first report");
+        assert!(matches!(first.reply, WorkerReply::Schedule { .. }));
+        let second = rx.blocking_recv().expect("second report after drain");
+        assert!(matches!(second.reply, WorkerReply::Terminals { count: 2 }));
+        handle.join().expect("sender finishes");
     }
 
     fn unknown_event(seq: u64, type_name: &str, data: &Value) -> fr_wire::event::SessionEvent {

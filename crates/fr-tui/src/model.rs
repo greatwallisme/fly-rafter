@@ -701,6 +701,11 @@ pub struct JobOutputPreview {
 }
 
 impl JobOutputPreview {
+    /// Maximum bytes retained from one streamed output line.
+    const MAX_LINE_BYTES: usize = 64 * 1024;
+    /// Maximum retained bytes across the live follow buffer.
+    const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
     /// Builds a settled snapshot preview from preassembled lines.
     #[must_use]
     pub fn snapshot(id: &str, title: &str, lines: Vec<String>) -> Self {
@@ -768,7 +773,7 @@ impl JobOutputPreview {
                 .find('\n')
                 .map_or((rest, false), |index| (&rest[..index], true));
             if (self.lines.is_empty() || self.ends_with_newline)
-                && (!part.is_empty() || had_newline && self.lines.is_empty())
+                && (!part.is_empty() || had_newline)
             {
                 self.lines.push(String::new());
                 self.ends_with_newline = false;
@@ -776,6 +781,14 @@ impl JobOutputPreview {
             if !part.is_empty() {
                 if let Some(last) = self.lines.last_mut() {
                     last.push_str(part.trim_end_matches('\r'));
+                    if last.len() > Self::MAX_LINE_BYTES {
+                        let mut cut = last.len() - Self::MAX_LINE_BYTES;
+                        while cut < last.len() && !last.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        last.drain(..cut);
+                        self.dropped = true;
+                    }
                 }
                 self.ends_with_newline = false;
             }
@@ -794,6 +807,19 @@ impl JobOutputPreview {
             let drop_count = self.lines.len() - MAX_LINES;
             self.lines.drain(..drop_count);
             self.dropped = true;
+        }
+        let total: usize = self.lines.iter().map(String::len).sum();
+        if total > Self::MAX_TOTAL_BYTES && self.lines.len() > 1 {
+            let mut excess = total - Self::MAX_TOTAL_BYTES;
+            let mut drop_count = 0;
+            while excess > 0 && drop_count + 1 < self.lines.len() {
+                excess = excess.saturating_sub(self.lines[drop_count].len());
+                drop_count += 1;
+            }
+            if drop_count > 0 {
+                self.lines.drain(..drop_count);
+                self.dropped = true;
+            }
         }
     }
 }
@@ -1292,6 +1318,8 @@ pub struct Model {
     pub changes_total: Option<usize>,
     /// Unified workflow runs folded from kernel workflow events.
     pub workflows: Vec<WorkflowRun>,
+    /// Workflow run ids recorded in this session's durable records.
+    workflow_owned: std::collections::HashSet<String>,
     /// Open `/workflows` overlay, when any.
     pub workflow_overlay: Option<WorkflowOverlay>,
     /// The folded session title (the `session-title` boot read; rendered as
@@ -1616,6 +1644,7 @@ impl Model {
             terminal_count: 0,
             changes_total: None,
             workflows: Vec::new(),
+            workflow_owned: std::collections::HashSet::new(),
             workflow_overlay: None,
             title: None,
             preset: "workspace-write".to_owned(),
@@ -1935,8 +1964,6 @@ impl Model {
         self.changes_total = None;
         self.jobs.clear();
         self.job_selected = 0;
-        self.job_panel_stale = false;
-        self.job_panel_pending_open = false;
     }
 
     /// Folds one session event.
@@ -2207,6 +2234,18 @@ impl Model {
             }
             "job/registered" => self.apply_job_registered(data),
             "job/settled" => self.apply_job_settled(data),
+            "tool-workflow/run-start" => {
+                self.apply_workflow_record_start(data, event_time_ms);
+            }
+            "tool-workflow/run-end" => {
+                self.apply_workflow_record_end(data, event_time_ms);
+            }
+            "tool-workflow/agent-start" => {
+                self.apply_workflow_record_agent_start(data, event_time_ms);
+            }
+            "tool-workflow/agent-end" => {
+                self.apply_workflow_record_agent_end(data, event_time_ms);
+            }
             "todo/write" => self.apply_todos(data),
             "subagent/catalog" => self.apply_catalog_row(data),
             "agent/inbox/spliced" => self.apply_inbox_splice(data),
@@ -2410,6 +2449,13 @@ impl Model {
 
     /// Folds one durable `job/registered` record into the job list.
     fn apply_job_registered(&mut self, data: &serde_json::Map<String, Value>) {
+        if data
+            .get("owner")
+            .and_then(Value::as_str)
+            .is_some_and(|owner| !owner.is_empty() && owner != self.session_id)
+        {
+            return;
+        }
         let Some(id) = data.get("jobId").and_then(Value::as_str) else {
             return;
         };
@@ -2442,6 +2488,13 @@ impl Model {
 
     /// Folds one durable `job/settled` record into the job list.
     fn apply_job_settled(&mut self, data: &serde_json::Map<String, Value>) {
+        if data
+            .get("owner")
+            .and_then(Value::as_str)
+            .is_some_and(|owner| !owner.is_empty() && owner != self.session_id)
+        {
+            return;
+        }
         let Some(id) = data.get("jobId").and_then(Value::as_str) else {
             return;
         };
@@ -2487,6 +2540,7 @@ impl Model {
 
     /// Inserts or replaces one job row and re-sorts the list.
     pub fn upsert_job(&mut self, row: JobRow) {
+        let selected_id = self.jobs.get(self.job_selected).map(|job| job.id.clone());
         if let Some(index) = self.jobs.iter().position(|job| job.id == row.id) {
             let mut merged = row;
             if merged.output_total == 0 {
@@ -2509,6 +2563,11 @@ impl Model {
             self.jobs.push(row);
         }
         self.sort_jobs();
+        if let Some(id) = selected_id
+            && let Some(index) = self.jobs.iter().position(|job| job.id == id)
+        {
+            self.job_selected = index;
+        }
         self.job_selected = self.job_selected.min(self.jobs.len().saturating_sub(1));
     }
 
@@ -3030,6 +3089,88 @@ impl Model {
             .as_ref()
             .map(|stream| stream.reasoning.as_str())
             .filter(|text| !text.is_empty())
+    }
+
+    /// Whether one workflow run id was recorded in this session's durable log.
+    #[must_use]
+    pub fn owns_workflow_run(&self, id: &str) -> bool {
+        self.workflow_owned.contains(id)
+    }
+
+    fn apply_workflow_record_start(&mut self, data: &serde_json::Map<String, Value>, at_ms: i64) {
+        let Some(id) = data.get("runId").and_then(Value::as_str) else {
+            return;
+        };
+        self.workflow_owned.insert(id.to_owned());
+        let name = data
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id);
+        let run = self.ensure_workflow_run(id, name, at_ms);
+        if !name.is_empty() {
+            name.clone_into(&mut run.name);
+        }
+        if run.status == "unknown" {
+            "running".clone_into(&mut run.status);
+        }
+    }
+
+    fn apply_workflow_record_end(&mut self, data: &serde_json::Map<String, Value>, at_ms: i64) {
+        let Some(id) = data.get("runId").and_then(Value::as_str) else {
+            return;
+        };
+        self.workflow_owned.insert(id.to_owned());
+        let status = match data.get("stopReason").and_then(Value::as_str) {
+            Some("completed") => "completed",
+            Some("cancelled") => "cancelled",
+            _ => "failed",
+        };
+        let run = self.ensure_workflow_run(id, id, at_ms);
+        status.clone_into(&mut run.status);
+        run.ended_ms = Some(at_ms);
+        run.agents_running = 0;
+    }
+
+    fn apply_workflow_record_agent_start(
+        &mut self,
+        data: &serde_json::Map<String, Value>,
+        at_ms: i64,
+    ) {
+        let Some(id) = data.get("runId").and_then(Value::as_str) else {
+            return;
+        };
+        self.workflow_owned.insert(id.to_owned());
+        let seq = data.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let label = data.get("label").and_then(Value::as_str).unwrap_or("agent");
+        let run = self.ensure_workflow_run(id, id, at_ms);
+        run.agents_started = run.agents_started.saturating_add(1);
+        run.agents_running = run.agents_running.saturating_add(1);
+        push_workflow_log(&mut run.log, format!("agent #{seq} {label} started"));
+    }
+
+    fn apply_workflow_record_agent_end(
+        &mut self,
+        data: &serde_json::Map<String, Value>,
+        at_ms: i64,
+    ) {
+        let Some(id) = data.get("runId").and_then(Value::as_str) else {
+            return;
+        };
+        self.workflow_owned.insert(id.to_owned());
+        let seq = data.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let outcome = data
+            .get("outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("completed");
+        let run = self.ensure_workflow_run(id, id, at_ms);
+        run.agents_running = run.agents_running.saturating_sub(1);
+        match outcome {
+            "completed" => run.agents_done = run.agents_done.saturating_add(1),
+            "failed" => run.agents_failed = run.agents_failed.saturating_add(1),
+            _ => {}
+        }
+        push_workflow_log(&mut run.log, format!("agent #{seq} {outcome}"));
     }
 
     /// Folds one kernel `workflow/*` event into the `/workflows` run list.
@@ -4405,6 +4546,23 @@ fn split_user_message(message: &Message) -> UserSplit {
     }
 }
 
+/// Parses `[status: <word>[, <detail>]]` out of one tool-jobs notice text.
+fn parse_notice_status(text: &str) -> Option<(String, Option<String>)> {
+    let (_, rest) = text.split_once("[status:")?;
+    let inside = rest.split(']').next()?;
+    let mut parts = inside.trim().splitn(2, ',');
+    let word = parts.next()?.trim();
+    if !matches!(word, "completed" | "failed" | "killed") {
+        return None;
+    }
+    let detail = parts
+        .next()
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+        .map(str::to_owned);
+    Some((word.to_owned(), detail))
+}
+
 /// Parses one `tool-jobs` notice message source into a task notification.
 fn task_notification_of(
     source: &serde_json::Map<String, Value>,
@@ -4427,26 +4585,20 @@ fn task_notification_of(
                     .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
         })
         .map(str::to_owned);
-    let (mut kind, mut label, mut status, mut detail) =
-        (String::new(), String::new(), "completed".to_owned(), None);
+    let (mut kind, mut label) = (String::new(), String::new());
     if let Some(prefix) = summary.split(" [status:").next() {
         let mut parts = prefix.trim().splitn(2, char::is_whitespace);
         parts.next().unwrap_or("").clone_into(&mut kind);
         parts.next().unwrap_or("").trim().clone_into(&mut label);
     }
-    if let Some((_, rest)) = summary.split_once("[status:")
-        && let Some(inside) = rest.split(']').next()
-    {
-        let mut parts = inside.trim().splitn(2, ',');
-        let word = parts.next().unwrap_or("").trim();
-        if matches!(word, "completed" | "failed" | "killed") {
-            word.clone_into(&mut status);
-        }
-        detail = parts
-            .next()
-            .map(str::trim)
-            .filter(|detail| !detail.is_empty())
-            .map(str::to_owned);
+    let parsed_summary = parse_notice_status(summary);
+    let parsed_line = parse_notice_status(first_line);
+    let line_detail = parsed_line.as_ref().and_then(|(_, detail)| detail.clone());
+    let (status, mut detail) = parsed_summary
+        .or(parsed_line)
+        .unwrap_or_else(|| ("completed".to_owned(), None));
+    if detail.is_none() {
+        detail = line_detail;
     }
     if kind.is_empty()
         && let Some((_, rest)) = first_line.split_once('(')

@@ -324,6 +324,11 @@ struct WebFeed {
     job: Option<String>,
 }
 
+/// Maximum live job-list and follow feed generations retained; the oldest
+/// generations are pruned at admission so an unclosed feed cannot grow the
+/// table without bound.
+const MAX_FEEDS: usize = 256;
+
 impl std::fmt::Debug for LocalJobRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalJobRegistry")
@@ -1475,29 +1480,28 @@ impl LocalJobRegistry {
         }
     }
 
+    /// Prunes the oldest feed generations down to the admission cap.
+    fn prune_feeds(&self) {
+        let mut feeds = self
+            .feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while feeds.len() >= MAX_FEEDS
+            && let Some(oldest) = feeds.keys().copied().min()
+        {
+            feeds.remove(&oldest);
+        }
+        drop(feeds);
+    }
+
     /// Mints one `job.list` feed generation (the wire 1009 face).
     #[must_use]
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the prune holds the feeds guard across the eviction loop (one atomic admission; the dsh subscribe equivalence)"
-    )]
     pub fn lifecycle_subscribe(&self, session: Option<&str>) -> (u64, u64) {
         // The feed cap: a feed whose mux stream died is never explicitly
         // unsubscribed (the adapter-poll tail has no close callback —
         // the PRD 19.2 W4-c deviation), so the table prunes the oldest
         // feeds past the cap instead of growing unbounded.
-        const MAX_FEEDS: usize = 256;
-        {
-            let mut feeds = self
-                .feeds
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while feeds.len() >= MAX_FEEDS
-                && let Some(oldest) = feeds.keys().copied().min()
-            {
-                feeds.remove(&oldest);
-            }
-        }
+        self.prune_feeds();
         let token = {
             let mut next = self
                 .next_feed
@@ -1618,6 +1622,7 @@ impl LocalJobRegistry {
                 *next += 1;
                 token
             };
+            self.prune_feeds();
             self.feeds
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1785,6 +1790,33 @@ mod tests {
             recover(&self.records).push((session.to_owned(), event_type.to_owned()));
             Ok(())
         }
+    }
+
+    /// Follow generations share the bounded feed-admission cap so repeated
+    /// opens cannot grow the table past `MAX_FEEDS`.
+    #[test]
+    fn follow_feeds_share_the_bounded_admission_cap() {
+        let registry = registry();
+        let _controller = registry.attach_controller();
+        let id = registry
+            .start(JobSpec {
+                kind: "bash".to_owned(),
+                label: "label".to_owned(),
+                owner: None,
+                tool_call: None,
+                output_limit_bytes: None,
+                output: Vec::new(),
+                run: Box::new(|_handle| Ok(noop_hooks())),
+            })
+            .expect("job starts");
+        for _ in 0..(MAX_FEEDS + 5) {
+            let _ = registry.follow_open(None, &id, None).expect("follow opens");
+        }
+        let feeds = registry
+            .feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(feeds.len(), MAX_FEEDS);
     }
 
     /// The silent announce double (tests assert the registry's own
