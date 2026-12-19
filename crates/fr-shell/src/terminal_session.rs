@@ -75,6 +75,14 @@ pub(crate) trait TerminalSessionHandle: Send + Sync {
     fn done(&self) -> crate::terminal::TerminalOutcome;
     /// Blocks until the termination ladder settles.
     fn wait_termination(&self) -> Result<(), String>;
+    /// Whether the transport dropped terminal output (lossy tail or eviction).
+    fn truncated(&self) -> bool {
+        false
+    }
+    /// The transport failure text, when the transport broke.
+    fn failure(&self) -> Option<String> {
+        None
+    }
 }
 
 impl TerminalSessionHandle for TerminalHandle {
@@ -623,6 +631,7 @@ impl LocalPtySession {
             let scrollback = recover(&self.scrollback);
             (scrollback.snapshot_text(), scrollback.truncated())
         };
+        let truncated = truncated || self.handle.truncated();
         let lines: Vec<&str> = if retained.is_empty() {
             Vec::new()
         } else {
@@ -682,8 +691,14 @@ impl LocalPtySession {
     ///
     /// Returns the exited-session refusal or the PTY write failure text.
     pub fn write_interactive_input(&self, text: &str) -> Result<(), String> {
-        if recover(&self.core).status_value != SessionStatus::Running {
-            return Err("PTY session has exited".to_owned());
+        {
+            let core = recover(&self.core);
+            if let Some(error) = &core.transport_failure {
+                return Err(error.clone());
+            }
+            if core.status_value != SessionStatus::Running {
+                return Err("PTY session has exited".to_owned());
+            }
         }
         self.handle.write(text)
     }
@@ -708,6 +723,9 @@ impl LocalPtySession {
             let mut core = recover(&self.core);
             if core.closing {
                 return Err("PTY session is closing".to_owned());
+            }
+            if let Some(error) = &core.transport_failure {
+                return Err(error.clone());
             }
             if core.status_value != SessionStatus::Running {
                 return Err("PTY session has exited".to_owned());
@@ -1202,7 +1220,11 @@ fn settle_and_release(
     reason: WaitReason,
 ) {
     let retain = !op.input_write_settled() || session.feed.pending();
-    op.settle(reason, core.status_value.clone(), false);
+    op.settle(
+        reason,
+        core.status_value.clone(),
+        session.handle.truncated(),
+    );
     if !retain {
         core.active = None;
         core.interrupting = None;
@@ -1239,11 +1261,20 @@ fn poller_tick(session: &LocalPtySession) -> bool {
 
     // Exit observed: settle every outstanding operation with session_exit.
     if core.lifecycle.exited_observed {
+        let truncated = session.handle.truncated();
         if let Some(op) = core.active.take() {
-            op.settle(WaitReason::SessionExit, core.status_value.clone(), false);
+            op.settle(
+                WaitReason::SessionExit,
+                core.status_value.clone(),
+                truncated,
+            );
         }
         if let Some(op) = core.interrupting.take() {
-            op.settle(WaitReason::SessionExit, core.status_value.clone(), false);
+            op.settle(
+                WaitReason::SessionExit,
+                core.status_value.clone(),
+                truncated,
+            );
         }
         return true;
     }
@@ -1336,7 +1367,11 @@ fn deadline_arm(
         return None;
     }
     let retain = !op.input_write_settled() || session.feed.pending();
-    op.settle(WaitReason::Timeout, core.status_value.clone(), false);
+    op.settle(
+        WaitReason::Timeout,
+        core.status_value.clone(),
+        session.handle.truncated(),
+    );
     if !retain {
         core.active = None;
     }
@@ -1438,6 +1473,10 @@ fn run_poller(session: &LocalPtySession) {
 /// ends, then settles any outstanding send with `session_exit`.
 fn run_exit_watcher(session: &LocalPtySession) {
     let outcome = session.handle.done();
+    if let Some(error) = session.handle.failure() {
+        session.on_transport_failure(&error);
+        return;
+    }
     let stream_deadline = Instant::now() + Duration::from_millis(session.config.dispose_grace_ms);
     {
         let core = recover(&session.core);
@@ -1455,11 +1494,12 @@ fn run_exit_watcher(session: &LocalPtySession) {
         let mut core = recover(&session.core);
         core.status_value = status.clone();
         core.lifecycle.exited_observed = true;
+        let truncated = session.handle.truncated();
         if let Some(op) = core.active.take() {
-            op.settle(WaitReason::SessionExit, status.clone(), false);
+            op.settle(WaitReason::SessionExit, status.clone(), truncated);
         }
         if let Some(op) = core.interrupting.take() {
-            op.settle(WaitReason::SessionExit, status, false);
+            op.settle(WaitReason::SessionExit, status, truncated);
         }
     }
     session.core_ready.notify_all();

@@ -20,7 +20,7 @@
 
 ## 数据流与状态机
 
-- 读取顺序：入口默认 bundle（嵌入常量）→ 内置 bundles → profile 的 bundle 栈与其 patch → home patch → 命令行 overlay；同一 `id` 后者覆盖前者。
+- 读取顺序：入口默认 bundle（嵌入常量）→ 内置 bundles → profile 的 bundle 栈与其 patch → home patch → 命令行 overlay；同一 `id` 后者覆盖前者。home patch 即 settings 文档用户层：稀疏行 config 递归合并到基行（`merge_user_patch_configs`），其余 patch 层仍整段覆盖 config；boot 与 dump 同路径。
 - 每个 patch 行归一化为 `{name, source, config, isolate}` 槽位；相对路径 `./`/`../` 在解析期锚定到补丁文件所在目录（词法归一，不解析符号链接）。
 - `.env` 按层读取并合并，读错误跳层继续。
 

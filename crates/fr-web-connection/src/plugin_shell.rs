@@ -575,6 +575,15 @@ fn attach(state: &ShellState, payload: &[u8]) -> Result<(), String> {
         cookie_max_age_days,
         max_request_body_bytes,
     )?;
+    // The web-runtime shell-env contributor (dsh `surface-context`):
+    // register the advertised URL when the launch surface context is on.
+    // Register before granting/publishing anything so a refused registration
+    // leaves no half-attached connection face behind.
+    if payload.surface_context
+        && let Some(root) = payload.surface.as_deref().filter(|root| !root.is_empty())
+    {
+        state.link.register_web_url(root)?;
+    }
     // Grant the connection face to the now-committed webServer owner BEFORE
     // publishing the service, so a failed grant leaves no half-built state (the
     // carrier would otherwise call an ungranted endpoint). The owner is the
@@ -596,15 +605,6 @@ fn attach(state: &ShellState, payload: &[u8]) -> Result<(), String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    // The web-runtime shell-env contributor (dsh `surface-context`):
-    // register the advertised URL when the launch surface context is on.
-    // The registry owns the FR_WEB_URL key; a refused registration fails
-    // the attach loudly (the runtime face promised the variable).
-    if payload.surface_context
-        && let Some(root) = advertised.as_deref().filter(|root| !root.is_empty())
-    {
-        state.link.register_web_url(root)?;
-    }
     // Read the authenticated URL under the lock, then RELEASE it before the
     // emit: the emit dispatches on the kernel bus and may block, and holding a
     // connection guard across it would serialize every concurrent request.

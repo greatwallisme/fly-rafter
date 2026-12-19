@@ -203,6 +203,8 @@ struct HandleState {
     settled: bool,
     quiescent: bool,
     kill_reason: Option<String>,
+    /// The terminal output stream pump reached EOF (all bytes retained).
+    output_done: bool,
 }
 
 struct RemoteHandle {
@@ -1253,7 +1255,9 @@ impl SshProcessService {
             if let Some(error) = &state.error {
                 return Err(error.clone());
             }
-            if let Some(outcome) = &state.outcome {
+            if let Some(outcome) = &state.outcome
+                && state.output_done
+            {
                 let mut value = json!({ "settled": true });
                 if let Some(code) = outcome.exit_code {
                     value["exit_code"] = json!(code);
@@ -1278,6 +1282,10 @@ impl SshProcessService {
     fn terminal_read(&self, request: &Value) -> Result<Value, RpcError> {
         let record = self.terminal_record(request)?;
         let from = request.get("from").and_then(Value::as_u64).unwrap_or(0);
+        let finalized = {
+            let state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.output_done || state.error.is_some()
+        };
         let output = record.output.lock().unwrap_or_else(PoisonError::into_inner);
         let total = output.total;
         let base = total.saturating_sub(output.bytes.len() as u64);
@@ -1289,11 +1297,23 @@ impl SshProcessService {
                 .unwrap_or(usize::MAX)
                 .min(output.bytes.len())
         };
-        let text = String::from_utf8_lossy(&output.bytes[start..]).into_owned();
+        let slice = &output.bytes[start..];
+        // Hold back a trailing incomplete UTF-8 sequence until the next byte
+        // arrives (or the terminal settles) so a multibyte character split
+        // across reads is not permanently replaced with U+FFFD.
+        let (text, consumed) = match std::str::from_utf8(slice) {
+            Ok(text) => (text.to_owned(), slice.len()),
+            Err(error) if error.error_len().is_none() && !finalized => {
+                let valid = error.valid_up_to();
+                (String::from_utf8_lossy(&slice[..valid]).into_owned(), valid)
+            }
+            Err(_) => (String::from_utf8_lossy(slice).into_owned(), slice.len()),
+        };
+        let next_offset = total - (slice.len() - consumed) as u64;
         drop(output);
         Ok(json!({
             "text": text,
-            "next_offset": total,
+            "next_offset": next_offset,
             "lossy": lossy,
         }))
     }
@@ -1337,4 +1357,8 @@ fn pump_terminal_output(reader: &mut SecureReader, record: &Arc<TerminalRecord>)
             }
         }
     }
+    let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.output_done = true;
+    drop(state);
+    record.ready.notify_all();
 }

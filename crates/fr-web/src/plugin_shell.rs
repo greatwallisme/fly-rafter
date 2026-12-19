@@ -466,7 +466,7 @@ impl ShellState {
     ///
     /// Surfaces a malformed setup config (the listen face reports the same
     /// refusal).
-    fn attach_payload(&self) -> Value {
+    fn attach_payload(&self) -> Result<Value, String> {
         // The overlaid document: a `--public-url`/`--host` flag must reach the
         // connection row (it computes the authenticated URL from `surface`).
         let document = self.listener_document();
@@ -480,22 +480,33 @@ impl ShellState {
         let runtime = self.runtime_config();
         let surface_context = runtime.surface_context;
         // The advertised root: the configured `public-url`, else the listener
-        // origin (dsh `publicUrl ?? ctx.webServer.getOrigin()`). Without the
-        // origin fallback the connection row would have no root to
+        // origin (dsh `publicUrl ?? ctx.webServer.getOrigin()`). The configured
+        // value goes through the same URL validation as `--public-url` before
+        // it reaches the connection row / `FR_WEB_URL` (a config-file value
+        // could otherwise smuggle userinfo into every model shell). Without
+        // the origin fallback the connection row would have no root to
         // authenticate and the URL line would stay bare.
-        let surface_root = runtime
+        let public_url = runtime
             .public_url
-            .or_else(|| self.slot().listener.as_ref().and_then(|l| l.origin().ok()));
+            .as_deref()
+            .map(|raw| {
+                crate::web_startup::parse_public_url(raw, "public-url")
+                    .map(|url| url.normalized().to_owned())
+                    .map_err(|error| format!("webserver: {error}"))
+            })
+            .transpose()?;
+        let surface_root =
+            public_url.or_else(|| self.slot().listener.as_ref().and_then(|l| l.origin().ok()));
         // The connection row reads its own declared config from ITS setup
         // document (only the entry row receives the boot facts), so the attach
         // carries only the carrier-side listener facts plus the surface
         // context switch (the FR_WEB_URL contributor gate).
-        json!({
+        Ok(json!({
             "scheme": scheme,
             "bindHost": bind_host,
             "surface": surface_root,
             "surfaceContext": surface_context,
-        })
+        }))
     }
 
     /// Builds the one-directional connection link and stores it once the attach
@@ -745,7 +756,7 @@ fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         // Emit the attach so the connection row grants its face to this
         // now-committed webServer owner, then build the one-directional link
         // the carrier calls per request.
-        let attach = state.attach_payload();
+        let attach = state.attach_payload()?;
         state.emit(fr_wire::services::WEB_ATTACH_EVENT, &attach)?;
         state.install_connection_link()?;
         // The API face is authorized and registered on runtime-ready, where
@@ -1496,7 +1507,7 @@ mod tests {
             None,
             serde_json::json!({ "host": "127.0.0.1", "port": 3080 }),
         );
-        let payload = state.attach_payload();
+        let payload = state.attach_payload().expect("attach payload");
         assert_eq!(payload["scheme"], serde_json::json!("http:"));
         assert_eq!(payload["bindHost"], serde_json::json!("127.0.0.1"));
         assert_eq!(payload["surfaceContext"], serde_json::json!(true));
@@ -1509,9 +1520,23 @@ mod tests {
             }),
         );
         assert_eq!(
-            disabled.attach_payload()["surfaceContext"],
+            disabled.attach_payload().expect("attach payload")["surfaceContext"],
             serde_json::json!(false)
         );
+        // A config-file public-url carrying credentials refuses like the
+        // `--public-url` flag instead of flowing into FR_WEB_URL.
+        let credentialled = ShellState::with_config(
+            None,
+            serde_json::json!({
+                "host": "127.0.0.1",
+                "port": 3080,
+                "public-url": "https://alice:hunter2@app.example/",
+            }),
+        );
+        let error = credentialled
+            .attach_payload()
+            .expect_err("credentialled public-url refuses");
+        assert!(error.contains("credentials"), "{error}");
         // No listener bound in this bare state: the origin fallback is absent,
         // so the surface is null (the real entry binds first).
         assert!(payload["surface"].is_null(), "{payload}");

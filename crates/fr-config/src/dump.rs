@@ -117,7 +117,8 @@ pub fn collect_dump_layers(
             });
         }
         let home_patch = home.join(PATCH_FILENAME);
-        if let Some(patches) = load_raw_optional(&home_patch, bin)? {
+        if let Some(mut patches) = load_raw_optional(&home_patch, bin)? {
+            merge_raw_home_patch(&mut patches, &layers);
             layers.push(DumpLayer {
                 label: home_patch.display().to_string(),
                 patches,
@@ -132,6 +133,83 @@ pub fn collect_dump_layers(
         }
     }
     Ok(layers)
+}
+
+/// Merges the raw home patch (the settings document) row configs over the
+/// composed prior layers, mirroring the boot stack's user-layer merge so the
+/// dump still re-parses to the boot mount.
+fn merge_raw_home_patch(patches: &mut [Value], prior: &[DumpLayer]) {
+    let flattened: Vec<Value> = prior
+        .iter()
+        .flat_map(|layer| layer.patches.iter().cloned())
+        .collect();
+    let mut warnings = Vec::new();
+    let mut base_rows = apply_entry_patches(&[], &flattened, &mut warnings);
+    let id_key = Value::String("id".into());
+    let name_key = Value::String("name".into());
+    let insert_key = Value::String("insert".into());
+    let config_key = Value::String("config".into());
+    for patch in patches {
+        let Some(map) = patch.as_mapping() else {
+            continue;
+        };
+        if map.get(&insert_key).is_some_and(js_truthy) {
+            continue;
+        }
+        let Some(Value::String(id)) = map.get(&id_key) else {
+            continue;
+        };
+        let id = id.clone();
+        let Some(position) = base_rows.iter().position(|row| {
+            row.as_mapping()
+                .and_then(|row_map| row_map.get(&id_key))
+                .is_some_and(|value| matches!(value, Value::String(text) if *text == id))
+        }) else {
+            continue;
+        };
+        if let Some(name) = map.get(&name_key).filter(|value| js_truthy(value)) {
+            let base_name = base_rows[position]
+                .as_mapping()
+                .and_then(|row_map| row_map.get(&name_key))
+                .and_then(|value| match value {
+                    Value::String(text) => Some(text.as_str()),
+                    _ => None,
+                });
+            if !matches!(name, Value::String(text) if base_name == Some(text.as_str())) {
+                continue;
+            }
+        }
+        let Some(config) = map.get(&config_key).cloned() else {
+            continue;
+        };
+        let merged = base_rows[position]
+            .as_mapping()
+            .and_then(|row_map| row_map.get(&config_key))
+            .map_or_else(|| config.clone(), |base| merge_raw_configs(base, &config));
+        if let Some(map_mut) = patch.as_mapping_mut() {
+            map_mut.insert(config_key.clone(), merged.clone());
+        }
+        if let Some(row_mut) = base_rows[position].as_mapping_mut() {
+            row_mut.insert(config_key.clone(), merged);
+        }
+    }
+}
+
+fn merge_raw_configs(under: &Value, over: &Value) -> Value {
+    match (under, over) {
+        (Value::Mapping(under_map), Value::Mapping(over_map)) => {
+            let mut merged = under_map.clone();
+            for (key, value) in over_map {
+                let next = merged.get(key).map_or_else(
+                    || value.clone(),
+                    |existing| merge_raw_configs(existing, value),
+                );
+                merged.insert(key.clone(), next);
+            }
+            Value::Mapping(merged)
+        }
+        (_, over) => over.clone(),
+    }
 }
 
 /// Builds the `dump-config-schema` document from real assembly (dsh

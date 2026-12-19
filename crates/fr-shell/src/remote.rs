@@ -218,6 +218,25 @@ fn terminate_and_dispose(requester: &Arc<dyn RemoteSubprocess>, handle: &str) {
     let _ignored = requester.call(face::METHOD_DISPOSE, &json!({ "handle": handle }));
 }
 
+/// Terminates one remote terminal handle and disposes its provider record,
+/// returning the cleanup failure text when either call failed.
+fn terminate_and_dispose_terminal(
+    requester: &Arc<dyn RemoteSubprocess>,
+    handle: &str,
+) -> Option<String> {
+    let mut failures = Vec::new();
+    if let Err(error) = requester.call(
+        face::METHOD_TERMINAL_TERMINATE,
+        &json!({ "handle": handle }),
+    ) {
+        failures.push(format!("remote terminal terminate failed: {error}"));
+    }
+    if let Err(error) = requester.call(face::METHOD_DISPOSE, &json!({ "handle": handle })) {
+        failures.push(format!("remote terminal dispose failed: {error}"));
+    }
+    (!failures.is_empty()).then(|| failures.join("; "))
+}
+
 /// Spawns one remote process through the provider, returning its managed
 /// handle and observed stdio mirrors.
 ///
@@ -336,6 +355,16 @@ struct RemoteTerminalShared {
     ready: Condvar,
 }
 
+/// The bounded local staging buffer for remote terminal output (matches the
+/// provider's 4 MiB retained tail; reading pauses above this so memory stays
+/// bounded while the pump drains).
+const MAX_TERMINAL_PENDING_BYTES: usize = 4 * 1024 * 1024;
+/// The terminal monitor's per-call provider wait (short so the dougong
+/// plugin instance lock is not held continuously).
+const TERMINAL_MONITOR_DONE_TIMEOUT_MS: f64 = 1.0;
+/// The terminal monitor's idle poll interval between provider calls.
+const TERMINAL_MONITOR_POLL_MS: u64 = 5;
+
 /// The remote terminal's cross-thread state.
 #[derive(Debug, Default)]
 struct RemoteTerminalState {
@@ -345,6 +374,8 @@ struct RemoteTerminalState {
     outcome: Option<TerminalOutcome>,
     error: Option<String>,
     termination: Option<Result<(), String>>,
+    terminating: bool,
+    truncated: bool,
 }
 
 /// A terminal transport backed by the `'subprocess-ssh'` terminal methods.
@@ -354,7 +385,6 @@ struct RemoteTerminalHandle {
     pid: u32,
     shared: Arc<RemoteTerminalShared>,
     reader_taken: AtomicBool,
-    termination_started: AtomicBool,
 }
 
 impl std::fmt::Debug for RemoteTerminalHandle {
@@ -383,7 +413,6 @@ impl RemoteTerminalHandle {
             pid,
             shared: Arc::new(RemoteTerminalShared::default()),
             reader_taken: AtomicBool::new(false),
-            termination_started: AtomicBool::new(false),
         });
         let monitor = Arc::clone(&terminal);
         std::thread::Builder::new()
@@ -401,24 +430,50 @@ impl RemoteTerminalHandle {
             .read_offset
     }
 
-    fn poll_read(&self) -> bool {
+    fn poll_read(&self, limited: bool) -> bool {
+        if limited {
+            let state = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.pending.len() >= MAX_TERMINAL_PENDING_BYTES {
+                return false;
+            }
+        }
         let from = self.offset();
-        let Ok(reply) = self.requester.call(
+        let reply = match self.requester.call(
             face::METHOD_TERMINAL_READ,
             &json!({ "handle": self.handle, "from": from }),
-        ) else {
-            return false;
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                let mut state = self
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if state.error.is_none() {
+                    state.error = Some(error);
+                }
+                drop(state);
+                return false;
+            }
         };
         let text = reply
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let next = reply.get("next_offset").and_then(Value::as_u64);
+        let lossy = reply.get("lossy").and_then(Value::as_bool).unwrap_or(false);
         let mut state = self
             .shared
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if lossy {
+            state.truncated = true;
+        }
         if let Some(next) = next
             && next >= state.read_offset
         {
@@ -441,7 +496,7 @@ impl RemoteTerminalHandle {
 
     fn drain_reads(&self) {
         for _ in 0..8 {
-            if !self.poll_read() {
+            if !self.poll_read(false) {
                 break;
             }
         }
@@ -450,7 +505,10 @@ impl RemoteTerminalHandle {
     fn poll_done(&self) -> bool {
         match self.requester.call(
             face::METHOD_TERMINAL_DONE,
-            &json!({ "handle": self.handle, "timeout_ms": 25.0 }),
+            &json!({
+                "handle": self.handle,
+                "timeout_ms": TERMINAL_MONITOR_DONE_TIMEOUT_MS,
+            }),
         ) {
             Ok(reply) => {
                 if reply.get("settled").and_then(Value::as_bool) != Some(true) {
@@ -500,11 +558,22 @@ impl RemoteTerminalHandle {
 
     fn monitor(&self) {
         loop {
-            let _ = self.poll_read();
+            let _ = self.poll_read(true);
             if self.poll_done() {
                 break;
             }
+            std::thread::sleep(Duration::from_millis(TERMINAL_MONITOR_POLL_MS));
         }
+    }
+
+    fn terminated_ok(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .termination
+            .as_ref()
+            .is_some_and(std::result::Result::is_ok)
     }
 
     fn exited(&self) -> bool {
@@ -639,8 +708,27 @@ impl TerminalSessionHandle for RemoteTerminalHandle {
     }
 
     fn terminate(&self) {
-        if self.termination_started.swap(true, Ordering::AcqRel) {
+        if self.terminated_ok() {
             return;
+        }
+        {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.terminating
+                || state
+                    .termination
+                    .as_ref()
+                    .is_some_and(std::result::Result::is_ok)
+            {
+                return;
+            }
+            state.terminating = true;
+            // Clear any prior failed result so a retry's wait_termination
+            // waits for the fresh attempt.
+            state.termination = None;
         }
         let requester = Arc::clone(&self.requester);
         let handle = self.handle.clone();
@@ -651,10 +739,26 @@ impl TerminalSessionHandle for RemoteTerminalHandle {
             let result = requester
                 .call(
                     face::METHOD_TERMINAL_TERMINATE,
-                    &json!({ "handle": handle }),
+                    &json!({ "handle": &handle }),
                 )
                 .map(|_reply| ());
+            if result.is_ok() {
+                // Wait until the monitor has observed the settled outcome so
+                // no terminal_done/read call is in flight before the provider
+                // record is disposed.
+                let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+                while state.outcome.is_none() {
+                    let (next, _timeout) = shared
+                        .ready
+                        .wait_timeout(state, Duration::from_millis(200))
+                        .unwrap_or_else(PoisonError::into_inner);
+                    state = next;
+                }
+                drop(state);
+                let _ignored = requester.call(face::METHOD_DISPOSE, &json!({ "handle": &handle }));
+            }
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.terminating = false;
             state.termination = Some(result);
             drop(state);
             shared.ready.notify_all();
@@ -664,6 +768,7 @@ impl TerminalSessionHandle for RemoteTerminalHandle {
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            state.terminating = false;
             state.termination = Some(Err(format!(
                 "remote terminal terminate thread spawn failed: {error}"
             )));
@@ -715,6 +820,23 @@ impl TerminalSessionHandle for RemoteTerminalHandle {
                 .unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
+    }
+
+    fn truncated(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .truncated
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .error
+            .clone()
     }
 }
 
@@ -780,15 +902,9 @@ impl RemoteTerminalBackend {
             standing.mode.as_str(),
         )?;
         let argv = confined_argv(&self.config, &standing, self.confine.as_ref())?;
-        let cwd = spec
-            .cwd
-            .clone()
-            .or_else(|| {
-                std::env::current_dir()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .ok()
-            })
-            .unwrap_or_else(|| ".".to_owned());
+        // The remote helper resolves `.` against its own working directory;
+        // the local host's current_dir is not a remote path.
+        let cwd = spec.cwd.clone().unwrap_or_else(|| ".".to_owned());
         let env: serde_json::Map<String, Value> = child_environment(spec, dialect)
             .into_iter()
             .map(|(key, value)| (key, Value::String(value)))
@@ -827,26 +943,20 @@ impl RemoteTerminalBackend {
             .and_then(Value::as_u64)
             .and_then(|pid| u32::try_from(pid).ok())
             .ok_or_else(|| {
-                let _ignored = self.remote.call(
-                    face::METHOD_TERMINAL_TERMINATE,
-                    &json!({ "handle": handle }),
-                );
+                let cleanup = terminate_and_dispose_terminal(&self.remote, &handle);
                 BackendSpawnError {
                     message: "remote terminal spawn reply requires a valid pid".to_owned(),
-                    cleanup: None,
+                    cleanup,
                 }
             })?;
         let remote_handle =
             match RemoteTerminalHandle::new(Arc::clone(&self.remote), handle.clone(), pid) {
                 Ok(remote_handle) => remote_handle,
                 Err(error) => {
-                    let _ignored = self.remote.call(
-                        face::METHOD_TERMINAL_TERMINATE,
-                        &json!({ "handle": handle }),
-                    );
+                    let cleanup = terminate_and_dispose_terminal(&self.remote, &handle);
                     return Err(BackendSpawnError {
                         message: error,
-                        cleanup: None,
+                        cleanup,
                     });
                 }
             };

@@ -443,9 +443,10 @@ impl TerminalHandle {
         }
     }
 
-    /// Starts the teardown ladder once (the dsh `terminate()`); the awaited
+    /// Starts the teardown ladder (the dsh `terminate()`); the awaited
     /// result surfaces through [`Self::termination`] or
-    /// [`Self::wait_termination`].
+    /// [`Self::wait_termination`]. A failed ladder publishes its error and
+    /// allows a later retry (the close fence retry path).
     ///
     /// # Panics
     ///
@@ -457,21 +458,23 @@ impl TerminalHandle {
         if self.state.termination_started.swap(true, Ordering::AcqRel) {
             return;
         }
+        {
+            let mut slot = recover(&self.state.termination);
+            *slot = None;
+        }
         let state = Arc::clone(&self.state);
         std::thread::Builder::new()
             .name("fr-shell-pty-close".to_owned())
             .spawn(move || {
                 let result = close_once(&state);
-                let first_publication = {
+                let failed = result.is_err();
+                {
                     let mut slot = recover(&state.termination);
-                    let first = slot.is_none();
-                    if first {
-                        *slot = Some(result);
-                    }
-                    first
-                };
-                if first_publication {
-                    state.termination_ready.notify_all();
+                    *slot = Some(result);
+                }
+                state.termination_ready.notify_all();
+                if failed {
+                    state.termination_started.store(false, Ordering::Release);
                 }
             })
             .expect("spawning the termination ladder never fails under the plugin contract");

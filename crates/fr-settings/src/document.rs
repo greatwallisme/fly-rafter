@@ -70,19 +70,7 @@ impl SettingsError {
 /// lower layer wholesale.
 #[must_use]
 pub fn merge_layers(under: &Value, over: &Value) -> Value {
-    match (under, over) {
-        (Value::Object(under_map), Value::Object(over_map)) => {
-            let mut merged = under_map.clone();
-            for (key, value) in over_map {
-                let next = merged
-                    .get(key)
-                    .map_or_else(|| value.clone(), |existing| merge_layers(existing, value));
-                merged.insert(key.clone(), next);
-            }
-            Value::Object(merged)
-        }
-        (_, over) => over.clone(),
-    }
+    fr_config::merge_layers(under, over)
 }
 
 /// Validates one write input in a single walk before persistence (dsh
@@ -387,13 +375,17 @@ impl AssemblySnapshot {
         // non-user-layer fact. The user layer then composes over it for
         // the value face.
         let boot_outcome = compose(&boot_layers);
+        let mut base_rows = boot_outcome.rows;
         let mut base_by_id = std::collections::BTreeMap::new();
-        for row in &boot_outcome.rows {
+        for row in &base_rows {
             base_by_id.insert(row.id.clone(), row.config.clone());
         }
-        let user = load_optional_patches("fr", &home.join(fr_config::PATCH_FILENAME), eval)
+        let mut user = load_optional_patches("fr", &home.join(fr_config::PATCH_FILENAME), eval)
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
+        // The settings document is a sparse user section over the boot base:
+        // merge each row config so the composed snapshot equals the boot value.
+        fr_config::merge_user_patch_configs(&mut user, &mut base_rows);
         let mut layers = boot_layers;
         layers.push(user);
         let outcome = compose(&layers);
@@ -656,11 +648,13 @@ impl SettingsEngine {
         let revision = self.revision_of(ns)?;
         let user_config = self.user_section_of(ns)?;
         // The value is the document-immediate composed fact (REQ-FR-WEB-SETTINGS-1
-        // 条 48) in the BOOT composition semantics: the user layer overrides the
-        // row's config wholesale (compose's per-key replacement), so the value a
-        // boot would load is the user section itself when present — never a
-        // merge over the bundle values that no boot performs.
-        let value = user_config.clone().unwrap_or_else(|| row.config.clone());
+        // 条 48) in the BOOT composition semantics: the sparse user section
+        // merges over the row's base config (the same merge the settings write
+        // schema check validates).
+        let value = user_config.as_ref().map_or_else(
+            || row.config.clone(),
+            |section| merge_layers(&row.base, section),
+        );
         Ok(Some(NamespaceView {
             ns: ns.to_owned(),
             schema: self.snapshot.schema_of(ns).unwrap_or(Value::Null),
@@ -773,8 +767,8 @@ impl SettingsEngine {
     }
 
     /// The composed value of one namespace after the write (`{value}`) in
-    /// the BOOT composition semantics: the user section overrides the row's
-    /// config wholesale when present (the same fact a restart loads).
+    /// the BOOT composition semantics: the sparse user section merges over
+    /// the base row config (the same fact a restart loads).
     ///
     /// # Errors
     ///
@@ -784,7 +778,10 @@ impl SettingsEngine {
             return Ok(Value::Null);
         };
         let user = self.user_section_of(ns)?;
-        Ok(user.unwrap_or_else(|| row.config.clone()))
+        Ok(user.map_or_else(
+            || row.config.clone(),
+            |section| merge_layers(&row.base, &section),
+        ))
     }
 }
 

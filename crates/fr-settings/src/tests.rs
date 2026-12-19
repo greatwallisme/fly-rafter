@@ -330,6 +330,10 @@ fn an_existing_user_row_survives_a_restart_without_becoming_the_default() {
         .find(|view| view.ns == "web-entry")
         .expect("row");
     assert_eq!(view.to_value()["user"], json!({ "port": 3090 }));
+    // The sparse user section composes over the base row: the effective value
+    // keeps the base host while the user port overrides the bundle port.
+    assert_eq!(view.to_value()["value"]["host"], json!("127.0.0.1"));
+    assert_eq!(view.to_value()["value"]["port"], json!(3090));
 }
 
 #[test]

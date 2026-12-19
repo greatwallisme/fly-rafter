@@ -821,7 +821,12 @@ pub fn load_stack(
     };
     layers.extend(profile_layers);
     layers.extend(profile_patch);
-    if let Some(home_layer) = load_optional_patches(bin, &home.join(PATCH_FILENAME), ctx)? {
+    if let Some(mut home_layer) = load_optional_patches(bin, &home.join(PATCH_FILENAME), ctx)? {
+        // The home patch is the settings document: its sparse row configs
+        // compose over the base row config instead of replacing it wholesale
+        // (the effective value the settings write schema check validates).
+        let mut base_rows = crate::patch::compose(&layers).rows;
+        crate::patch::merge_user_patch_configs(&mut home_layer, &mut base_rows);
         layers.push(home_layer);
     }
     for overlay in overlays {

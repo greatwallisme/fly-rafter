@@ -28,7 +28,7 @@ pub use fr_schema::dump::schema_diagnostic_line;
 pub use fr_schema::lookup as schema_lookup;
 pub use patch::{
     CompileFailure, CompileOutcome, ComposeOutcome, FlatRow, PatchLine, compile_to_loader_doc,
-    compose, parse_patch_lines,
+    compose, merge_layers, merge_user_patch_configs, parse_patch_lines,
 };
 pub use source::{PathResolver, SourceKind, SourceSpec, check_trust_boundary};
 pub use stack::{

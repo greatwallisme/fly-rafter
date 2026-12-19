@@ -173,10 +173,12 @@
     # services in one artifact. fr-web <-> fr-web-connection consume each
     # other through activation-time lazy ctx.inject: neither descriptor
     # carries a static edge into the other (W0 assembly probe pins the
-    # cycle-free wiring); fr-web-connection's single static edge is
-    # credentials.
-    # fr-web-connection injects credentials (its single static edge); the
-    # credentials-local row is the provider (the tui bundle precedent).
+    # cycle-free wiring); fr-web-connection's static edges are credentials
+    # and builtin-tools (the latter registers the FR_WEB_URL shell-env
+    # contributor).
+    # fr-web-connection injects credentials and builtin-tools; the
+    # credentials-local row is the credentials provider (the tui bundle
+    # precedent).
     - id: credentials-local
       name: fr-credentials-local
     - id: web-connection

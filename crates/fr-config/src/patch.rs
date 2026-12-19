@@ -521,6 +521,62 @@ pub fn compose(layers: &[Vec<PatchLine>]) -> ComposeOutcome {
     ComposeOutcome { rows, warnings }
 }
 
+/// Merges two configuration values recursively (objects merge by key,
+/// scalars and arrays replace).
+///
+/// Used by the settings user layer: its sparse `fr.patch.yml` row sections
+/// compose over the bundle/base row config (the effective value the settings
+/// write schema check validates), unlike the wholesale config replacement of
+/// ordinary patch layers.
+#[must_use]
+pub fn merge_layers(under: &Value, over: &Value) -> Value {
+    match (under, over) {
+        (Value::Object(under_map), Value::Object(over_map)) => {
+            let mut merged = under_map.clone();
+            for (key, value) in over_map {
+                let next = merged
+                    .get(key)
+                    .map_or_else(|| value.clone(), |existing| merge_layers(existing, value));
+                merged.insert(key.clone(), next);
+            }
+            Value::Object(merged)
+        }
+        (_, over) => over.clone(),
+    }
+}
+
+/// Merges one settings/user patch layer's object configs over the composed
+/// base rows it overrides.
+///
+/// The layer rows' `config` values become the effective merged values so a
+/// subsequent `compose` produces what boot sees.
+pub fn merge_user_patch_configs(patches: &mut [PatchLine], base_rows: &mut [FlatRow]) {
+    for line in patches {
+        if line.insert.is_some() {
+            continue;
+        }
+        let Some(id) = &line.id else {
+            continue;
+        };
+        let Some(position) = base_rows.iter().position(|row| &row.id == id) else {
+            continue;
+        };
+        if let Some(name) = &line.name
+            && base_rows[position].name != *name
+        {
+            continue;
+        }
+        if let Some(config) = line.config.as_mut() {
+            let merged = merge_layers(&base_rows[position].config, config);
+            *config = merged.clone();
+            base_rows[position].config = merged;
+        }
+        if let Some(disabled) = line.disabled {
+            base_rows[position].disabled = disabled;
+        }
+    }
+}
+
 /// One row that failed artifact resolution or trust-boundary validation.
 ///
 /// Failed rows are excluded from the compiled document (fail-closed) without
