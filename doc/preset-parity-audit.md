@@ -110,3 +110,14 @@
 - `standard_rows_restore_skill_present_and_subagent_models`：标准/ptc/cordis 暴露三工具，minimal 不暴露。
 - `minimal_mounts_the_persistent_bash`：minimal 挂载 persistent bash 且带 description。
 - `persistent_shell_registrations_honor_preset_descriptions`：persistent-shell 注册面接受并覆盖 description。
+
+
+## 五、全功能 preset（full，示例部署）
+
+- 位置：`example/patch/fr.patch.tui-full.example.yml`（合并到 `<FR_HOME>/fr.patch.yml` 使用）。
+- 行 id `preset-full`，preset id `full`，把当前 fr 全部工具能力纳入 allow 集合：
+  - 原有 standard/cordis 工具之外，补 `tool-terminal`（六个 terminal_*）、`tool-lsp`（`lsp`）、`tool-worktree`（`create_worktree`）、`tool-working-directory`（`working_directory`）、`tool-session-query`（五个 session-query 工具）；
+  - 使用 `persistent-shell` 分组挂载持久 `bash`/`pwsh`（覆盖 plain shell），其余标准工具继续由对应行声明。
+- 执行器配套（`crates/fr-agent-preset/src/executor.rs`）：`PRESET_MANAGED_TOOLS` 增补 `create_worktree`（48 项），`PRESET_TOOLS` 增补上述扩展行映射；新测试 `full_mode_rows_cover_every_managed_tool` 验证 allow 全集与持久 shell 挂载。
+- 示例 patch 同时通过部署行启用/门控 worktree、LSP stdio、hooks、webhook（仅 web）与 SSH（环境变量门控）；未设置环境变量时对应插件行 disabled，不阻断 TUI 启动。
+- 注意：`fr-agent-preset` 的注册表只读内置层 + profile bundle + `<FR_HOME>/fr.patch.yml`，不读 `--patch` overlay，所以 `preset-full` 必须放进家目录 patch 才能在 TUI `/preset` 中出现。

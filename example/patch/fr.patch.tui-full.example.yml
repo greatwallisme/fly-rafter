@@ -1,0 +1,291 @@
+# Fly Rafter 配置样例：TUI 全功能 preset（full）
+#
+# 用途：
+#   给 fr tui 提供一套把当前 fr 全部能力都纳入的 Agent preset（id: full），
+#   并把可在 TUI 装配的随仓扩展插件一起启用；full 同时成为默认 preset。
+#   TUI 启动后可直接用 /preset 看到 full（默认即 full）；也可 /preset full 切换。
+#
+# 使用方式：
+#   1. 将本文件合并/追加到 <FR_HOME>/fr.patch.yml（默认 ~/.fly-rafter/fr.patch.yml）。
+#      注意：fr-agent-preset 的注册表读取启动层（内置 bundle + profile）
+#      和家目录 fr.patch.yml；--patch 传入的 overlay 不会进入 preset 名册，
+#      所以要让 full 出现在 /preset 中，必须写入 <FR_HOME>/fr.patch.yml。
+#      （如果该文件已有同名 `- id:` 行，请把本文件内容作为追加条目合并。）
+#   2. 按需设置环境变量（未设置时对应扩展行保持禁用，不影响 TUI 启动）：
+#        FR_HOOKS_CLAUDE_CONFIG=/abs/path/to/claude-hooks.json   # 启用 Claude Code hooks 桥
+#        FR_HOOKS_CODEX_CONFIG=/abs/path/to/codex-hooks.json     # 启用 Codex hooks 桥
+#        FR_LSP_COMMAND=/abs/path/to/lsp-server                  # 默认 rust-analyzer
+#        FR_ENABLE_WEBHOOKS=1                                    # 仅 web profile 有意义；见下
+#        FR_SSH_HOST=dev@build-01                                # 启用 SSH 远程执行
+#        FR_SSH_HELPER=/abs/remote/path/fr-ssh-helper
+#        FR_SSH_HELPER_HASH=<64 位小写 sha256>
+#        FR_SSH_WORKSPACE=/abs/remote/workspace
+#   3. 启动：
+#        fr tui
+#   4. 可选检查装配结果：
+#        fr dump-config --profile tui
+#
+# 说明：
+# - fr patch 的 `config` 是整块替换（不深合并）；下面为保留原 TUI 默认值，
+#   覆盖 tools-builtin / shell / sandbox 时把原 bundle 的键一并写回。
+# - webhook 适配器依赖 webServer，只能在 `fr --profile web` 下真实工作；
+#   本文件默认用 FR_ENABLE_WEBHOOKS 门控，避免 TUI 下插入依赖缺失的 Web 行。
+# - SSH 三后端同时由 FR_SSH_HOST 门控；设置后 tools-builtin/shell/sandbox
+#   自动切到 ssh。若只设置部分 SSH 变量，连接会按插件自身校验 fail-closed。
+# - full preset 的 plugins 清单只作为声明式装配描述；实际生效由
+#   fr-agent-preset 执行器把行映射为工具 allow 集合与持久 shell 挂载。
+#   要启用 worktree 工具和真实 LSP provider，必须保留下面插入的
+#   fr-worktree / fr-tool-worktree 与 fr-lsp-stdio 行。
+
+# ---- 部署覆盖：默认 preset 设为 full；保留原 TUI 默认配置并挂载可选后端 ----
+- id: agent-preset-registry
+  config:
+    default: full
+
+- id: tools-builtin
+  config:
+    allow-parallel-in-progress: true
+    sample-over-cap-glob-results: false
+    fs-backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
+    web:
+      search-provider: deepseek-official
+      fetch-provider: http
+    tool-web:
+      fetch: true
+      search-timeout-ms: 60000
+
+- id: shell
+  config:
+    terminal-backend: true
+    execution-backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
+
+- id: sandbox
+  config:
+    mode: !!js "env.FR_PERMISSION_MODE ?? 'workspace-write'"
+    backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
+
+# ---- 插入：full preset 与所有随仓扩展插件 ----
+- insert:
+    # full：当前 fr 全工具/全能力 preset（含 terminal_*、lsp、create_worktree、
+    # working_directory、session_query 五件套、持久 bash/pwsh、workflow 等）。
+    - id: preset-full
+      name: fr-agent-preset
+      config:
+        id: full
+        name: Full mode
+        description: All fr capabilities enabled, including terminal, LSP, worktree, session query, persistent shells, and workflow.
+        order: 5
+        plugins:
+          - id: time-context
+            name: fr-time-context
+          - id: tool-working-directory
+            name: fr-tools-builtin
+          - id: tool-bash
+            name: fr-shell
+            disabled: !!js platform === 'windows'
+          - id: tool-pwsh
+            name: fr-shell
+            disabled: !!js "platform === 'windows' ? false : true"
+          - id: persistent-shell
+            name: cordis:group
+            group: true
+            isolate:
+              terminals: true
+            config:
+              - id: pty
+                name: fr-shell
+              - id: terminal-bash
+                name: fr-shell
+                disabled: !!js platform === 'windows'
+                config:
+                  timeoutMs: 300000
+              - id: persistent-bash
+                name: fr-shell
+                disabled: !!js platform === 'windows'
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a bash shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * Network access depends on the task environment. Prefer configured mirrors/proxies when they are available.
+                    * State is persistent across command calls and discussions with the user.
+                    * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.
+              - id: terminal-pwsh
+                name: fr-shell
+                disabled: !!js "platform === 'windows' ? false : true"
+                config:
+                  shellDialect: pwsh
+                  timeoutMs: 300000
+              - id: persistent-pwsh
+                name: fr-shell
+                disabled: !!js "platform === 'windows' ? false : true"
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a PowerShell shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * You don't have access to the internet via this tool.
+                    * State is persistent across command calls and discussions with the user.
+                    * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
+          - id: tool-fs
+            name: fr-tools
+          - id: tool-fs-search
+            name: fr-tools-builtin
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: fr-tools-builtin
+          - id: tool-schedule
+            name: fr-tools-builtin
+          - id: tool-session-query
+            name: fr-tools-builtin
+          - id: skill-filesystem
+            name: fr-tools-builtin
+          - id: tool-skill
+            name: fr-tools-builtin
+          - id: command-goal
+            name: fr-tools-builtin
+          - id: tool-goal
+            name: fr-tools-builtin
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: fr-ptc
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+              - id: command-compact
+                name: fr-commands
+              - id: tool-result-pruner
+                name: fr-compaction
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: fr-subagent
+              - id: tool-subagent-list-agents
+                name: fr-subagent
+              - id: tool-subagent
+                name: fr-subagent
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelectionSettings: true
+              - id: tool-subagent-fork
+                name: fr-subagent
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: fr-workflow-ptc
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: fr-tool-workflow
+          - id: tool-ask-user
+            name: fr-tools-builtin
+          - id: tool-todo
+            name: fr-tools-builtin
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: fr-tools-builtin
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: present
+            name: fr-tools-builtin
+          - id: tool-cordis
+            name: fr-tools-builtin/cordis
+          - id: tool-terminal
+            name: fr-tools-builtin
+          - id: tool-lsp
+            name: fr-tool-lsp
+          - id: tool-worktree
+            name: fr-tool-worktree
+
+    # worktree 服务与 create_worktree 工具（默认 bundle 休眠，需插入）。
+    - id: worktree-service
+      name: fr-worktree
+    - id: worktree-tool
+      name: fr-tool-worktree
+
+    # LSP stdio provider（默认 bundle 只有 lsp 服务/工具，无 provider）。
+    # 按实际语言服务器修改 command / extension-to-language / args。
+    - id: lsp-stdio
+      name: fr-lsp-stdio
+      config:
+        servers:
+          rust:
+            command: !!js "env.FR_LSP_COMMAND ?? 'rust-analyzer'"
+            extension-to-language:
+              .rs: rust
+            args: []
+
+    # Hooks 桥（设置对应环境变量后启用；config-path 指向 hooks.json）。
+    - id: hooks-claude
+      name: fr-hooks-claude-code
+      disabled: !!js "env.FR_HOOKS_CLAUDE_CONFIG === null"
+      config:
+        config-path: !!js "env.FR_HOOKS_CLAUDE_CONFIG ?? ''"
+    - id: hooks-codex
+      name: fr-hooks-codex
+      disabled: !!js "env.FR_HOOKS_CODEX_CONFIG === null"
+      config:
+        config-path: !!js "env.FR_HOOKS_CODEX_CONFIG ?? ''"
+
+    # Webhook 运行时 + GitHub 适配器（仅 web profile 使用；需 FR_ENABLE_WEBHOOKS=1，
+    # 且在 web 下配置 credentials 中的 FR_WEBHOOK_GITHUB_SECRET 与规则插件）。
+    - id: webhook-runtime
+      name: fr-webhook
+      disabled: !!js "env.FR_ENABLE_WEBHOOKS === null"
+    - id: webhook-github
+      name: fr-webhook-github
+      disabled: !!js "env.FR_ENABLE_WEBHOOKS === null"
+      config:
+        source: primary-github
+        path: /github
+        secret-env: FR_WEBHOOK_GITHUB_SECRET
+        max-body-bytes: 1048576
+
+    # SSH 远程执行（设置 FR_SSH_* 后启用；四个插件行需成组启用）。
+    - id: ssh-runtime
+      name: fr-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"
+      config:
+        host: !!js "env.FR_SSH_HOST ?? 'placeholder'"
+        launch:
+          kind: executable
+        helper: !!js "env.FR_SSH_HELPER ?? '/placeholder/fr-ssh-helper'"
+        helper-hash: !!js "env.FR_SSH_HELPER_HASH ?? '0000000000000000000000000000000000000000000000000000000000000000'"
+        workspace: !!js "env.FR_SSH_WORKSPACE ?? '/placeholder'"
+    - id: fs-ssh
+      name: fr-fs-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"
+    - id: subprocess-ssh
+      name: fr-subprocess-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"
+    - id: sandbox-ssh
+      name: fr-sandbox-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"

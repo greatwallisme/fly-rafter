@@ -71,16 +71,19 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 /// The set is the every-entry registrations: `fr-tools-builtin`
 /// (including the six terminal tools, the cordis inspect pair,
 /// session-query tools, working directory, and web tools), `fr-shell`'s
-/// plain shell pair, the six `fr-subagent` tools, and `fr-tool-lsp`'s
-/// `lsp` tool. Tools outside this set are external/dynamic globals (MCP
-/// server tools, MCP resource tools, user-inserted plugin tools) and are
-/// inherited as dsh presets inherit root globals.
-pub const PRESET_MANAGED_TOOLS: [&str; 47] = [
+/// plain shell pair, the six `fr-subagent` tools, `fr-tool-lsp`'s `lsp`
+/// tool, and `fr-tool-worktree`'s `create_worktree` tool when that
+/// deployment patch is mounted. Tools outside this set are
+/// external/dynamic globals (MCP server tools, MCP resource tools,
+/// user-inserted plugin tools) and are inherited as dsh presets inherit
+/// root globals.
+pub const PRESET_MANAGED_TOOLS: [&str; 48] = [
     "ask_user_question",
     "bash",
     "cordis_inspect_list",
     "cordis_inspect_query",
     "create_goal",
+    "create_worktree",
     "edit",
     "exit_plan_mode",
     "get_goal",
@@ -125,9 +128,10 @@ pub const PRESET_MANAGED_TOOLS: [&str; 47] = [
     "workflow",
 ];
 
-/// The dsh row id → fr tool names table (the merged-plugin projection of
-/// `packages/bundle/web-app/presets/*.patch.yml`; the fr catalog's 38
-/// model-facing names at the 2026-11-29 snapshot).
+/// The row id → fr tool names table (the merged-plugin projection of
+/// `packages/bundle/web-app/presets/*.patch.yml` plus the fr-extended
+/// rows for the tools outside the dsh presets: terminal, LSP, worktree,
+/// session-query, working-directory).
 const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // dsh `tool-bash` / `tool-pwsh` (the fr-shell merged twins).
     ("tool-bash", &["bash"]),
@@ -146,6 +150,47 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // dsh `tool-fs-search` (glob/grep; the row config's
     // `sampleOverCapGlobResults` rides the caps face, not the names).
     ("tool-fs-search", &["glob", "grep"]),
+    // dsh `tool-working-directory` (the cwd switcher; fr registers the
+    // tool from the merged builtin activation).
+    ("tool-working-directory", &["working_directory"]),
+    // dsh `tool-session-query` (`optional-tool-session-query` in the
+    // session-search bundle): the five read-only history tools.
+    (
+        "tool-session-query",
+        &[
+            "session_search",
+            "session_event_search",
+            "session_trace",
+            "session_event_trace",
+            "session_event_read",
+        ],
+    ),
+    (
+        "optional-tool-session-query",
+        &[
+            "session_search",
+            "session_event_search",
+            "session_trace",
+            "session_event_trace",
+            "session_event_read",
+        ],
+    ),
+    // dsh `tool-terminal`: the six persistent-terminal controls.
+    (
+        "tool-terminal",
+        &[
+            "terminal_open",
+            "terminal_send",
+            "terminal_read",
+            "terminal_signal",
+            "terminal_close",
+            "terminal_list",
+        ],
+    ),
+    // fr-tool-lsp: the four read-only LSP queries behind one model tool.
+    ("tool-lsp", &["lsp"]),
+    // dsh experimental `tool-worktree`: create_worktree.
+    ("tool-worktree", &["create_worktree"]),
     // dsh `tool-jobs` (the three controls; the background-job registry
     // stays host-plane per the dsh base comment).
     ("tool-jobs", &["job_output", "job_list", "job_kill"]),
@@ -955,6 +1000,123 @@ mod tests {
         );
         assert_eq!(plan.mode, None);
         assert_eq!(plan.sample_over_cap, Some(false), "the §1.4 caps fix");
+    }
+
+    /// Every fr tool under preset management must be reachable through a
+    /// row mapping; the full-mode preset uses these rows to expose the
+    /// complete tool surface (including terminals, LSP, worktree,
+    /// working-directory, session-query, persistent shells, and workflow).
+    #[test]
+    fn full_mode_rows_cover_every_managed_tool() {
+        let plugins = json!([
+            {"id": "tool-bash", "name": "fr-shell"},
+            {"id": "tool-pwsh", "name": "fr-shell"},
+            {"id": "persistent-bash", "name": "fr-shell"},
+            {"id": "persistent-pwsh", "name": "fr-shell"},
+            {"id": "tool-working-directory", "name": "fr-tools-builtin"},
+            {"id": "tool-fs", "name": "fr-tools"},
+            {"id": "tool-fs-search", "name": "fr-tools-builtin"},
+            {"id": "tool-jobs", "name": "fr-tools-builtin"},
+            {"id": "tool-schedule", "name": "fr-tools-builtin"},
+            {"id": "skill-filesystem", "name": "fr-tools-builtin"},
+            {"id": "tool-skill", "name": "fr-tools-builtin"},
+            {"id": "command-goal", "name": "fr-tools-builtin"},
+            {"id": "tool-goal", "name": "fr-tools-builtin"},
+            {"id": "plan-mode", "name": "fr-ptc"},
+            {"id": "compaction-basic", "name": "fr-compaction"},
+            {"id": "command-compact", "name": "fr-commands"},
+            {"id": "tool-result-pruner", "name": "fr-compaction"},
+            {"id": "tool-subagent-control", "name": "fr-subagent"},
+            {"id": "tool-subagent-list-agents", "name": "fr-subagent"},
+            {
+                "id": "tool-subagent",
+                "name": "fr-subagent",
+                "config": {"modelSelectionSettings": true}
+            },
+            {"id": "tool-subagent-fork", "name": "fr-subagent"},
+            {"id": "workflow-ptc", "name": "fr-workflow-ptc"},
+            {"id": "tool-workflow", "name": "fr-tool-workflow"},
+            {"id": "tool-ask-user", "name": "fr-tools-builtin"},
+            {"id": "tool-todo", "name": "fr-tools-builtin"},
+            {"id": "tool-web", "name": "fr-tools-builtin"},
+            {"id": "present", "name": "fr-tools-builtin"},
+            {"id": "tool-cordis", "name": "fr-tools-builtin/cordis"},
+            {"id": "tool-terminal", "name": "fr-tools-builtin"},
+            {"id": "tool-session-query", "name": "fr-tools-builtin"},
+            {"id": "tool-lsp", "name": "fr-tool-lsp"},
+            {"id": "tool-worktree", "name": "fr-tool-worktree"},
+        ]);
+        let plan = tool_plan(&plugins);
+        let mut expected: Vec<String> = super::PRESET_MANAGED_TOOLS
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        expected.sort();
+        assert_eq!(plan.allow, expected, "the full-mode allow set drifts");
+        assert_eq!(
+            plan.mounts,
+            vec!["bash".to_owned(), "pwsh".to_owned()],
+            "the persistent-shell twins ride the session overlay"
+        );
+    }
+
+    /// The shipped example patch (`example/patch/fr.patch.tui-full.example.yml`)
+    /// must register the `full` preset as the default and compile to the entire
+    /// managed tool surface on the host platform.
+    #[test]
+    fn example_full_patch_registers_a_complete_default_preset() {
+        let home = std::env::temp_dir().join(format!(
+            "fr-agent-preset-full-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let patch = include_str!("../../../example/patch/fr.patch.tui-full.example.yml");
+        std::fs::write(home.join("fr.patch.yml"), patch).expect("example patch written");
+        let registry =
+            crate::registry::Registry::load(&home, Some("tui"), &fr_config::EvalContext::neutral())
+                .expect("example patch composes and loads");
+        let default = registry.resolve(None).expect("default resolves");
+        assert_eq!(
+            default.id, "full",
+            "the example patch selects full by default"
+        );
+        let plan = tool_plan(&default.plugins);
+        let mut expected: Vec<String> = super::PRESET_MANAGED_TOOLS
+            .iter()
+            .filter(|name| {
+                // The platform-gated shell row on the other OS is disabled at
+                // boot (`!!js platform === ...`), so its tool is masked too.
+                if cfg!(unix) {
+                    **name != "pwsh"
+                } else if cfg!(windows) {
+                    **name != "bash"
+                } else {
+                    true
+                }
+            })
+            .map(ToString::to_string)
+            .collect();
+        expected.sort();
+        assert_eq!(
+            plan.allow, expected,
+            "the example full preset allow set drifts"
+        );
+        assert_eq!(
+            plan.mounts,
+            if cfg!(unix) {
+                vec!["bash".to_owned()]
+            } else if cfg!(windows) {
+                vec!["pwsh".to_owned()]
+            } else {
+                vec!["bash".to_owned(), "pwsh".to_owned()]
+            },
+            "the persistent-shell overlay mounts the host shell twin"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
