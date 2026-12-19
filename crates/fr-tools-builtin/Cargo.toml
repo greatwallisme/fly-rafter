@@ -12,6 +12,13 @@ categories.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["plugin"]
+# The DSO export table is omitted for rlib consumers so multiple first-party
+# rlibs can link into one helper binary without DOUGONG_PLUGIN_EXPORTS
+# collisions.
+plugin = []
+
 [dependencies]
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
@@ -23,7 +30,7 @@ dougong-abi.workspace = true
 encoding_rs = "0.8"
 percent-encoding = "2.3"
 fr-net = { version = "0.1.0", path = "../fr-net" }
-fr-sandbox.workspace = true
+fr-sandbox = { workspace = true, default-features = false }
 fr-session.workspace = true
 fr-wire.workspace = true
 html-to-markdown-rs = { version = "3.19.1", default-features = false }

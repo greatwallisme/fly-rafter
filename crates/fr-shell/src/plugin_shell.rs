@@ -1,3 +1,11 @@
+#![cfg_attr(
+    not(feature = "plugin"),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the DSO export shell is gated off for rlib consumers"
+    )
+)]
 // Rust guideline compliant 2026-10-29
 //! The dylib artifact shell: descriptor, activation wiring, and the
 //! export table (the fr-sandbox judgment shape).
@@ -83,6 +91,23 @@ impl HostLink {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, String> {
+        match self.require_status(service, method, payload) {
+            Ok(reply) => Ok(reply),
+            Err((status, buf)) => Err(format!(
+                "require {service}.{method} failed with host status {status}: {}",
+                String::from_utf8_lossy(&buf)
+            )),
+        }
+    }
+
+    /// Raw status-preserving call (structured error bodies for the remote
+    /// subprocess bridge).
+    pub(crate) fn require_status(
+        &self,
+        service: &str,
+        method: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, (i32, Vec<u8>)> {
         let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
@@ -104,10 +129,7 @@ impl HostLink {
             };
             if status == dougong_abi::STATUS_CAPACITY {
                 if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
+                    return Err((STATUS_FAILED, b"reply exceeds the size ceiling".to_vec()));
                 }
                 cap = cap.saturating_mul(2);
                 continue;
@@ -116,10 +138,7 @@ impl HostLink {
             if status == STATUS_OK {
                 return Ok(buf);
             }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
+            return Err((status, buf));
         }
     }
 
@@ -260,6 +279,47 @@ impl PolicyResolve for WirePolicy {
     }
 }
 
+/// The remote subprocess bridge over the granted `'subprocess-ssh'`
+/// provider face.
+struct HostRemoteSubprocess {
+    link: HostLink,
+}
+
+impl crate::remote::RemoteSubprocess for HostRemoteSubprocess {
+    fn call(&self, method: u32, payload: &Value) -> Result<Value, String> {
+        let bytes = serde_json::to_vec(payload)
+            .map_err(|error| format!("subprocess-ssh payload encode failed: {error}"))?;
+        match self.link.require_status(
+            fr_wire::services::subprocess_ssh::SERVICE_NAME,
+            method,
+            &bytes,
+        ) {
+            Ok(reply) => serde_json::from_slice(&reply)
+                .map_err(|error| format!("subprocess-ssh reply decode failed: {error}")),
+            Err((status, body)) => {
+                if let Ok(value) = serde_json::from_slice::<Value>(&body)
+                    && let Some(error) = value.get("error")
+                {
+                    if let Some(object) = error.as_object() {
+                        return Err(object
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("remote subprocess operation failed")
+                            .to_owned());
+                    }
+                    if let Some(message) = error.as_str() {
+                        return Err(message.to_owned());
+                    }
+                }
+                Err(format!(
+                    "subprocess-ssh call failed with host status {status}: {}",
+                    String::from_utf8_lossy(&body)
+                ))
+            }
+        }
+    }
+}
+
 /// The shell state: the three-band service over one copied vtable.
 pub struct ShellState {
     service: ShellService,
@@ -288,6 +348,19 @@ pub struct RowConfig {
     /// mounts the terminal controller while the base bundle mounts none;
     /// the bake gate stays the row's default-false arm).
     pub(crate) terminal_backend: bool,
+    /// Process execution backend (`local` default, or `ssh` for the remote
+    /// subprocess provider face; PRD 19.2 entry 141).
+    pub(crate) execution_backend: ShellExecutionBackend,
+}
+
+/// The process execution backend selected by the fr-shell row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ShellExecutionBackend {
+    /// Host-local subprocess primitives.
+    #[default]
+    Local,
+    /// Remote SSH helper processes.
+    Ssh,
 }
 
 impl Default for RowConfig {
@@ -297,6 +370,7 @@ impl Default for RowConfig {
             executor: crate::executors::ExecutorConfigs::bundle().bash,
             backend: crate::terminal_bash::RawBackendConfig::default(),
             terminal_backend: false,
+            execution_backend: ShellExecutionBackend::Local,
         }
     }
 }
@@ -386,6 +460,10 @@ impl RowConfig {
     /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
     /// yields the baked values. Unknown keys are ignored (the assembly
     /// rail owns the closed-object gate).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the row parser mirrors the flat dsh Config key table one key per arm"
+    )]
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let value: serde_json::Value = if bytes.is_empty() {
             serde_json::Value::Null
@@ -448,6 +526,17 @@ impl RowConfig {
         // The web profile's browser-terminal band mount (default false;
         // the dsh base bundle assembles no terminal rows).
         config.terminal_backend = row.boolean("terminal-backend")?.unwrap_or(false);
+        if let Some(word) = row.string("execution-backend")? {
+            config.execution_backend = match word.as_str() {
+                "local" => ShellExecutionBackend::Local,
+                "ssh" => ShellExecutionBackend::Ssh,
+                other => {
+                    return Err(format!(
+                        "fr-shell config: unknown execution-backend {other:?} (known: `local`, `ssh`)"
+                    ));
+                }
+            };
+        }
         if let Some(parsed) = row.number("rows")? {
             config.backend.rows = Some(row_number_u16("rows", parsed)?);
         }
@@ -595,7 +684,11 @@ impl ShellState {
         // port record; the coded OWNER_NOT_LIVE texts stay pinned by
         // the registry tests through injected closures).
         let terminals = Arc::new(TerminalRegistry::new(Box::new(|_owner: &str| true)));
-        let service = ShellService::new(
+        let remote: Option<Arc<dyn crate::remote::RemoteSubprocess>> =
+            (config.execution_backend == ShellExecutionBackend::Ssh).then(|| {
+                Arc::new(HostRemoteSubprocess { link }) as Arc<dyn crate::remote::RemoteSubprocess>
+            });
+        let service = ShellService::new_with_remote(
             registry,
             confine,
             policy,
@@ -607,6 +700,7 @@ impl ShellState {
             &config.backend,
             config.terminal_backend,
             Some(link),
+            remote,
         )
         .ok()?;
         Some(Self { service })
@@ -810,6 +904,7 @@ unsafe extern "C" fn teardown(handle: *mut c_void) {
 }
 
 /// Export table for the fr-shell dylib artifact.
+#[cfg(feature = "plugin")]
 #[unsafe(no_mangle)]
 pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     abi_version: ABI_VERSION,

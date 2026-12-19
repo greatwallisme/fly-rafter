@@ -1,3 +1,11 @@
+#![cfg_attr(
+    not(feature = "plugin"),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the DSO export shell is gated off for rlib consumers"
+    )
+)]
 // Rust guideline compliant 2026-10-29
 //! The dylib artifact shell: descriptor, activation wiring, and the
 //! export table (the fr-approval judgment shape).
@@ -21,8 +29,8 @@ use crate::provider::LocalSandboxProvider;
 use crate::provider::ProviderConfig;
 use crate::provider::SandboxInternals;
 use crate::seam::SandboxMode;
-use crate::service::SandboxPolicyService;
 use crate::service::SessionFactsRead;
+use crate::service::{SANDBOX_UNAVAILABLE_PREFIX, SandboxPolicyService};
 
 pub use crate::service::METHOD_CONFINE;
 pub use crate::service::METHOD_CONTEXT_TEXT;
@@ -216,6 +224,7 @@ impl SessionFactsRead for WireSessionFacts {
 pub struct ShellState {
     service: SandboxPolicyService,
     provider: LocalSandboxProvider,
+    remote: Option<HostLink>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -223,6 +232,7 @@ impl std::fmt::Debug for ShellState {
         f.debug_struct("ShellState")
             .field("service", &self.service)
             .field("provider", &self.provider)
+            .field("remote", &self.remote)
             .finish()
     }
 }
@@ -242,6 +252,30 @@ pub struct RowConfig {
     /// Absolute fallback root for agentless calls; `None` resolves the
     /// process cwd at construction.
     pub workspace_root: Option<String>,
+    /// The confinement backend selection (`local` default, or `ssh` for
+    /// the remote provider face; PRD 19.2 entry 141).
+    pub backend: SandboxBackend,
+}
+
+/// The confinement backend selected by the fr-sandbox row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxBackend {
+    /// The host-local platform runner chain.
+    #[default]
+    Local,
+    /// The remote SSH helper's sandbox provider.
+    Ssh,
+}
+
+impl SandboxBackend {
+    /// Parses the config word.
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "local" => Some(Self::Local),
+            "ssh" => Some(Self::Ssh),
+            _ => None,
+        }
+    }
 }
 
 impl RowConfig {
@@ -262,6 +296,7 @@ impl RowConfig {
             return Ok(Self {
                 mode,
                 workspace_root: None,
+                backend: SandboxBackend::Local,
             });
         }
         let mode = match value.get("mode") {
@@ -282,9 +317,16 @@ impl RowConfig {
                 return Err("fr-sandbox config: workspace-root must be a string".to_owned());
             }
         };
+        let backend = match value.get("backend") {
+            None | Some(serde_json::Value::Null) => SandboxBackend::Local,
+            Some(serde_json::Value::String(word)) => SandboxBackend::parse(word)
+                .ok_or_else(|| format!("fr-sandbox config: unknown backend {word:?}"))?,
+            Some(_) => return Err("fr-sandbox config: backend must be a string".to_owned()),
+        };
         Ok(Self {
             mode,
             workspace_root,
+            backend,
         })
     }
 }
@@ -379,10 +421,12 @@ impl ShellState {
         })
         .ok()?;
         let provider = LocalSandboxProvider::new(&ProviderConfig::default(), internals).ok()?;
+        let remote = (config.backend == SandboxBackend::Ssh).then_some(link);
         let sessions = Arc::new(WireSessionFacts { link });
         Some(Self {
             service: SandboxPolicyService::new(home, sessions),
             provider,
+            remote,
         })
     }
 
@@ -427,9 +471,37 @@ pub fn baked_default_mode_from(mode: Option<&str>) -> Option<SandboxMode> {
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
 pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     if method >= fr_wire::services::sandbox::METHOD_DESCRIBE {
+        if method == fr_wire::services::sandbox::METHOD_CONFINE
+            && let Some(link) = state.remote
+        {
+            return serve_remote_confine(&link, payload);
+        }
         crate::service::serve_seam(&state.provider, method, payload)
     } else {
         state.service.serve(method, payload)
+    }
+}
+
+/// Serves one remote confinement query through the granted
+/// `'sandbox-ssh'` provider face; every remote failure is fail-closed
+/// with the sandbox-unavailable prefix.
+fn serve_remote_confine(link: &HostLink, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("confine payload must be JSON: {error}"))?;
+    let bytes = serde_json::to_vec(&request)
+        .map_err(|error| format!("confine payload encode failed: {error}"))?;
+    match link.require(
+        fr_wire::services::sandbox_ssh::SERVICE_NAME,
+        fr_wire::services::sandbox_ssh::METHOD_CONFINE,
+        &bytes,
+    ) {
+        Ok(reply) => {
+            let confined: crate::seam::ConfinedArgv = serde_json::from_slice(&reply)
+                .map_err(|error| format!("{SANDBOX_UNAVAILABLE_PREFIX}sandbox facts: {error}"))?;
+            serde_json::to_vec(&confined)
+                .map_err(|error| format!("sandbox confine reply encode failed: {error}"))
+        }
+        Err(error) => Err(format!("{SANDBOX_UNAVAILABLE_PREFIX}{error}")),
     }
 }
 
@@ -575,6 +647,7 @@ unsafe extern "C" fn teardown(handle: *mut c_void) {
 }
 
 /// Export table for the fr-sandbox dylib artifact.
+#[cfg(feature = "plugin")]
 #[unsafe(no_mangle)]
 pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     abi_version: ABI_VERSION,

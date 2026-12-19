@@ -99,6 +99,11 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "storage-domain",
     "subagents",
     "subprocess",
+    // The SSH connection and its three remote provider faces (PRD 19.2 entry 141).
+    "ssh",
+    "fs-ssh",
+    "subprocess-ssh",
+    "sandbox-ssh",
     "system-prompt",
     "terminals",
     "time-context",

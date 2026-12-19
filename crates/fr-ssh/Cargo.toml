@@ -1,0 +1,42 @@
+[package]
+name = "fr-ssh"
+description = "Fly Rafter SSH connection plugin and wire runtime (dsh packages/ssh/ssh parity: OpenSSH master, versioned POSIX helper RPC, authenticated stream endpoints)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[features]
+default = ["plugin"]
+# The DSO export table is omitted for rlib consumers (helper runtime and the
+# SSH provider plugins) so two first-party rlibs can link into one artifact
+# without colliding on DOUGONG_PLUGIN_EXPORTS.
+plugin = []
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+dougong-abi.workspace = true
+fr-schema.workspace = true
+fr-wire.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

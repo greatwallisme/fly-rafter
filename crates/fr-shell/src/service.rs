@@ -30,6 +30,7 @@ use crate::executors::{
 use crate::jobs_local::{ControllerGuard, JobHooks, JobSpec, LocalJobRegistry};
 use crate::jobs_types::{JobOutcome, JobSourceRead, JobToolCall};
 use crate::recover;
+use crate::remote::RemoteSubprocess;
 use crate::shell_types::AbortSignal;
 use crate::subprocess::{Outcome, SpawnSpec, StdinMode, Stdio, SubprocessHandle};
 use crate::terminal_registry::{SpawnRequest, TerminalRegistry, TerminalSessionSnapshot};
@@ -372,6 +373,11 @@ pub struct ShellService {
     /// The copied host vtable (external producer job cancellation rides
     /// its outbound require).
     link: Option<crate::plugin_shell::HostLink>,
+    /// The remote subprocess provider bridge when the row selects
+    /// `execution-backend: ssh`.
+    remote: Option<Arc<dyn RemoteSubprocess>>,
+    /// Remote subprocess handle tool-call bindings (the kill sweep face).
+    remote_subprocesses: Mutex<HashMap<String, Option<WireToolCall>>>,
 }
 
 impl std::fmt::Debug for ShellService {
@@ -410,6 +416,40 @@ impl ShellService {
         mount_terminal: bool,
         link: Option<crate::plugin_shell::HostLink>,
     ) -> Result<Self, String> {
+        Self::new_with_remote(
+            registry,
+            confine,
+            policy,
+            configs,
+            terminals,
+            backend,
+            mount_terminal,
+            link,
+            None,
+        )
+    }
+
+    /// Assembles the service with an optional remote subprocess provider
+    /// bridge (`execution-backend: ssh`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the default-mode read or backend configuration failures.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the owning constructor carries the service's full seam roster plus the remote bridge"
+    )]
+    pub fn new_with_remote(
+        registry: Arc<LocalJobRegistry>,
+        confine: Arc<dyn SandboxConfine>,
+        policy: Arc<dyn PolicyResolve>,
+        configs: executors::ExecutorConfigs,
+        terminals: Arc<TerminalRegistry>,
+        backend: &crate::terminal_bash::RawBackendConfig,
+        mount_terminal: bool,
+        link: Option<crate::plugin_shell::HostLink>,
+        remote: Option<Arc<dyn RemoteSubprocess>>,
+    ) -> Result<Self, String> {
         // The backend row reaches the resolver here; the row's
         // `terminal-backend` flag decides whether the terminal family
         // mounts at all (the dsh base bundle assembles no terminal rows;
@@ -426,6 +466,7 @@ impl ShellService {
                 .register_backend(Arc::new(backend))
                 .map_err(|failure| failure.message)?;
         }
+        let executor_remote = remote.clone();
         let executors = [ShellKind::Bash, ShellKind::Pwsh]
             .into_iter()
             .map(move |kind| {
@@ -435,6 +476,11 @@ impl ShellService {
                     configs.pwsh.clone()
                 };
                 let local = LocalExecutor::new(kind, config);
+                let local = if let Some(remote) = &executor_remote {
+                    local.with_remote(Arc::clone(remote))
+                } else {
+                    local
+                };
                 let sandbox =
                     SandboxExecutor::new(local, Arc::clone(&confine), Arc::clone(&policy))?;
                 Ok::<_, String>((kind, Arc::new(sandbox) as Arc<dyn ShellExecutorFace>))
@@ -452,6 +498,8 @@ impl ShellService {
             browser: crate::terminal_browser::BrowserTerminals::new(Arc::clone(&terminals)),
             terminals,
             link,
+            remote,
+            remote_subprocesses: Mutex::new(HashMap::new()),
         })
     }
 
@@ -646,6 +694,21 @@ impl ShellService {
             handle.terminate();
             let _ignored = handle.wait_for_exit(None);
         }
+        if let Some(remote) = &self.remote {
+            let remote_handles: Vec<String> = self
+                .remote_subprocesses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain()
+                .map(|(handle, _)| handle)
+                .collect();
+            for handle in remote_handles {
+                let _ignored = remote.call(
+                    fr_wire::services::subprocess::METHOD_TERMINATE,
+                    &json!({ "handle": handle }),
+                );
+            }
+        }
         self.registry.dispose_all();
         let _ignored = self.terminals.dispose_all();
         let threads: Vec<std::thread::JoinHandle<()>> = {
@@ -749,6 +812,11 @@ impl ShellService {
 
     /// Serves the `'subprocess'` low band.
     fn serve_subprocess(&self, method: u32, request: &Value) -> Result<Value, String> {
+        if method != 0
+            && let Some(remote) = &self.remote
+        {
+            return self.serve_remote_subprocess(remote, method, request);
+        }
         match method {
             0 => Ok(json!({
                 "plugin": crate::plugin_shell::PLUGIN_NAME,
@@ -835,6 +903,50 @@ impl ShellService {
                 let handle = require_str(request, "handle", "subprocess dispose")?;
                 self.retire_subprocess(&handle);
                 Ok(json!({}))
+            }
+            other => Err(format!("unknown subprocess method {other}")),
+        }
+    }
+
+    /// Forwards one `'subprocess'` operation to the granted
+    /// `'subprocess-ssh'` provider face (the fr structural carrier for dsh
+    /// subprocess-ssh's remote ctx.subprocess).
+    fn serve_remote_subprocess(
+        &self,
+        remote: &Arc<dyn RemoteSubprocess>,
+        method: u32,
+        request: &Value,
+    ) -> Result<Value, String> {
+        match method {
+            1 => {
+                let tool_call = match request.get("tool_call") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => {
+                        Some(serde_json::from_value(value.clone()).map_err(|error| {
+                            format!("subprocess spawn tool_call decode: {error}")
+                        })?)
+                    }
+                };
+                let reply = remote.call(1, request)?;
+                let handle = reply
+                    .get("handle")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "subprocess-ssh spawn reply requires handle".to_owned())?
+                    .to_owned();
+                self.remote_subprocesses
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(handle, tool_call);
+                Ok(reply)
+            }
+            2..=8 | 10 => remote.call(method, request),
+            9 => {
+                let handle = require_str(request, "handle", "subprocess dispose")?;
+                self.remote_subprocesses
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&handle);
+                remote.call(method, request)
             }
             other => Err(format!("unknown subprocess method {other}")),
         }
@@ -1199,6 +1311,27 @@ impl ShellService {
     /// rides back).
     fn sweep_subprocesses_by_tool_call(&self, call_id: &str, reason: Option<&str>) -> usize {
         let prefix = format!("{call_id}:ptc:");
+        if let Some(remote) = &self.remote {
+            let matched: Vec<String> = self
+                .remote_subprocesses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, tool_call)| {
+                    tool_call.as_ref().is_some_and(|call| {
+                        call.call_id == call_id || call.call_id.starts_with(&prefix)
+                    })
+                })
+                .map(|(handle, _)| handle.clone())
+                .collect();
+            for handle in &matched {
+                let _ignored = remote.call(
+                    fr_wire::services::subprocess::METHOD_TERMINATE,
+                    &json!({ "handle": handle, "reason": reason }),
+                );
+            }
+            return matched.len();
+        }
         let handles: Vec<Arc<SubprocessHandle>> = {
             let table = self
                 .subprocesses

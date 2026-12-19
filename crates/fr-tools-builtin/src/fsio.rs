@@ -699,7 +699,7 @@ pub struct StreamWholeText {
     carry: Vec<u8>,
     sampled_bytes: usize,
     eof: bool,
-    signal: Box<dyn Fn() -> bool>,
+    signal: Box<dyn Fn() -> bool + Send>,
 }
 
 impl std::fmt::Debug for StreamWholeText {
@@ -718,7 +718,10 @@ impl StreamWholeText {
     /// # Errors
     ///
     /// The stat preflight refusal.
-    pub fn open(target: &LocalTarget, signal: Box<dyn Fn() -> bool>) -> Result<Self, FsError> {
+    pub fn open(
+        target: &LocalTarget,
+        signal: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<Self, FsError> {
         stat_regular_file(target, "read", signal.as_ref())?;
         let file = File::open(&target.target_key).map_err(|error| {
             if is_missing(&error) {

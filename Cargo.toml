@@ -78,6 +78,11 @@ members = [
     "crates/fr-workflow",
     "crates/fr-workflow-ptc",
     "crates/fr-tool-workflow",
+    "crates/fr-ssh",
+    "crates/fr-ssh-helper-runtime",
+    "crates/fr-fs-ssh",
+    "crates/fr-subprocess-ssh",
+    "crates/fr-sandbox-ssh",
 ]
 
 [workspace.package]
@@ -113,6 +118,10 @@ regex = "1.13"
 fancy-regex = "0.20"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10.9"
+# SSH stream-capability AEAD and key derivation (pure-Rust, cached crates; the
+# TLS-PSK structural replacement path lands in fr-ssh/security.rs).
+aes-gcm = "0.10"
+hkdf = "0.12"
 # M5 W1-b connection cookie signing (appendix v3 §4.2): HMAC-SHA256 over the
 # base64url body plus a constant-time comparison; both crates already sit in
 # the lock via the rustls/aws-lc-rs and ACP lines.
@@ -204,6 +213,11 @@ fr-webhook-github = { path = "crates/fr-webhook-github" }
 fr-workflow = { path = "crates/fr-workflow" }
 fr-workflow-ptc = { path = "crates/fr-workflow-ptc" }
 fr-tool-workflow = { path = "crates/fr-tool-workflow" }
+fr-ssh = { path = "crates/fr-ssh" }
+fr-ssh-helper-runtime = { path = "crates/fr-ssh-helper-runtime" }
+fr-fs-ssh = { path = "crates/fr-fs-ssh" }
+fr-subprocess-ssh = { path = "crates/fr-subprocess-ssh" }
+fr-sandbox-ssh = { path = "crates/fr-sandbox-ssh" }
 
 # Lint table aligned with the dougong workspace (PRD 21): the zero-warning
 # gates (fmt / clippy -D warnings / test / doc) must stay reproducible.

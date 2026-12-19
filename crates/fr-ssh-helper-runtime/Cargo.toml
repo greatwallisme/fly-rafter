@@ -1,0 +1,41 @@
+[package]
+name = "fr-ssh-helper-runtime"
+description = "Fly Rafter SSH helper executable and runtime (dsh packages/ssh/ssh-helper-runtime parity: private POSIX helper process serving the SSH file, process, terminal and sandbox protocol)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "fr_ssh_helper_runtime"
+crate-type = ["rlib"]
+doctest = false
+
+[[bin]]
+name = "fr-ssh-helper"
+path = "src/bin/fr-ssh-helper.rs"
+
+[dependencies]
+base64.workspace = true
+fr-sandbox = { workspace = true, default-features = false }
+fr-shell = { workspace = true, default-features = false }
+fr-ssh = { workspace = true, default-features = false }
+fr-tools-builtin = { workspace = true, default-features = false }
+fr-wire.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+fr-fs-ssh = { workspace = true, default-features = false }
+fr-sandbox-ssh = { workspace = true, default-features = false }
+fr-subprocess-ssh = { workspace = true, default-features = false }
+
+[lints]
+workspace = true

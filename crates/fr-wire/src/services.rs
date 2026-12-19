@@ -3521,3 +3521,133 @@ mod tests {
 }
 
 // Rust guideline compliant 2026-11-07
+
+/// The `'ssh'` service face (owner crate `fr-ssh`).
+///
+/// The connection owns one OpenSSH master, the versioned helper RPC and the
+/// per-stream capability forwarding addresses. Requests are asynchronous
+/// handles (`request-start` returns an id; `request-poll` reports
+/// pending/done/error) so the dougong per-instance lock is never held across
+/// a remote wait, matching the workflow/pm-runtime handle convention.
+pub mod ssh {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "ssh";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// The verified helper handshake coordinates (`{}` → the hello object).
+    pub const METHOD_HELLO: u32 = 1;
+    /// The verified remote PTC launch configuration (`{}` → the launch
+    /// object or an error).
+    pub const METHOD_PTC_LAUNCH: u32 = 2;
+    /// Starts one helper operation (`{method, params, wait?}` → `{id}`).
+    pub const METHOD_REQUEST_START: u32 = 3;
+    /// Polls one helper operation (`{id}` → `{status:"pending"}`,
+    /// `{status:"done", value}` or `{status:"error", error}`).
+    pub const METHOD_REQUEST_POLL: u32 = 4;
+    /// Cancels one outstanding helper operation (`{id}` → `{}`).
+    pub const METHOD_REQUEST_CANCEL: u32 = 5;
+    /// Prepares one authenticated stream forwarding address
+    /// (`{path, capability}` → `{path, token}`).
+    pub const METHOD_STREAM_ADDRESS: u32 = 6;
+    /// Releases one stream forwarding reservation (`{token}` → `{}`).
+    pub const METHOD_STREAM_RELEASE: u32 = 7;
+}
+
+/// The `'fs-ssh'` provider face (owner crate `fr-fs-ssh`; the fr structural
+/// carrier for dsh `fs-ssh`'s remote `ctx.fs` operations).
+pub mod fs_ssh {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "fs-ssh";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Resolve one path into a remote target.
+    pub const METHOD_RESOLVE: u32 = 1;
+    /// Observe target metadata.
+    pub const METHOD_STAT: u32 = 2;
+    /// Path-level metadata preserving a final symlink.
+    pub const METHOD_LSTAT: u32 = 3;
+    /// Read whole decoded UTF-8 text.
+    pub const METHOD_READ_TEXT: u32 = 4;
+    /// Open one pull text stream (`{target}` → `{id}`).
+    pub const METHOD_STREAM_OPEN: u32 = 5;
+    /// Pull one text chunk (`{id}` → `{done, value}`).
+    pub const METHOD_STREAM_NEXT: u32 = 6;
+    /// Close one text stream (`{id}` → `{}`).
+    pub const METHOD_STREAM_CLOSE: u32 = 7;
+    /// Read raw bytes with an inclusive cap.
+    pub const METHOD_READ_BYTES: u32 = 8;
+    /// Read one raw byte window.
+    pub const METHOD_READ_BYTE_RANGE: u32 = 9;
+    /// List direct children.
+    pub const METHOD_LIST_DIR: u32 = 10;
+    /// Guarded atomic write.
+    pub const METHOD_WRITE_TEXT: u32 = 11;
+    /// Guarded atomic literal edit.
+    pub const METHOD_EDIT_TEXT: u32 = 12;
+    /// Non-recursive directory creation.
+    pub const METHOD_MKDIR: u32 = 13;
+    /// Filesystem watching refusal.
+    pub const METHOD_WATCH: u32 = 14;
+}
+
+/// The `'subprocess-ssh'` provider face (owner crate `fr-subprocess-ssh`;
+/// the fr structural carrier for dsh `subprocess-ssh`'s remote processes,
+/// collected output, control streams and terminals).
+pub mod subprocess_ssh {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "subprocess-ssh";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Spawn one fully-specified remote subprocess.
+    pub const METHOD_SPAWN: u32 = 1;
+    /// Read one collected stream without consuming.
+    pub const METHOD_READ: u32 = 2;
+    /// Bounded wait for settlement.
+    pub const METHOD_WAIT: u32 = 3;
+    /// Begin remote managed-range termination (idempotent).
+    pub const METHOD_TERMINATE: u32 = 4;
+    /// Resolve an executable in the remote world.
+    pub const METHOD_RESOLVE_EXECUTABLE: u32 = 5;
+    /// Write one chunk to streamed stdin.
+    pub const METHOD_WRITE: u32 = 6;
+    /// Close streamed stdin without terminating the child.
+    pub const METHOD_CLOSE_STDIN: u32 = 7;
+    /// Bounded slice wait over a collected stream.
+    pub const METHOD_WAIT_OUTPUT: u32 = 8;
+    /// Retire one settled handle row.
+    pub const METHOD_DISPOSE: u32 = 9;
+    /// Force-stop every live managed range at host exit.
+    pub const METHOD_HOST_EXIT: u32 = 10;
+    /// The terminal environment facts.
+    pub const METHOD_TERMINAL_ENVIRONMENT: u32 = 100;
+    /// Allocate one remote terminal.
+    pub const METHOD_TERMINAL_SPAWN: u32 = 101;
+    /// Write terminal input.
+    pub const METHOD_TERMINAL_WRITE: u32 = 102;
+    /// Resize one allocated terminal.
+    pub const METHOD_TERMINAL_RESIZE: u32 = 103;
+    /// Observe the foreground process group.
+    pub const METHOD_TERMINAL_INSPECT: u32 = 104;
+    /// Observe conservative shell activity.
+    pub const METHOD_TERMINAL_ACTIVITY: u32 = 105;
+    /// Deliver a foreground signal.
+    pub const METHOD_TERMINAL_SIGNAL: u32 = 106;
+    /// Terminate one terminal.
+    pub const METHOD_TERMINAL_TERMINATE: u32 = 107;
+    /// Await one terminal's direct result.
+    pub const METHOD_TERMINAL_DONE: u32 = 108;
+    /// Read retained terminal output from a byte offset.
+    pub const METHOD_TERMINAL_READ: u32 = 109;
+}
+
+/// The `'sandbox-ssh'` provider face (owner crate `fr-sandbox-ssh`; the fr
+/// structural carrier for dsh `sandbox-ssh`'s remote confinement queries).
+pub mod sandbox_ssh {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "sandbox-ssh";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// Wrap one argv under the remote host's confinement backend and return
+    /// its enforcement facts (`{argv, policy}` → the facts object).
+    pub const METHOD_CONFINE: u32 = 1;
+}

@@ -1,3 +1,11 @@
+#![cfg_attr(
+    not(feature = "plugin"),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the DSO export shell is gated off for rlib consumers"
+    )
+)]
 // Rust guideline compliant 2026-10-29
 //! The dylib artifact shell: descriptor, activation wiring, and the
 //! export table (the fr-shell judgment shape).
@@ -103,12 +111,28 @@ impl HostLink {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, String> {
+        match self.require_status(service, method, payload) {
+            Ok(reply) => Ok(reply),
+            Err((status, buf)) => Err(format!(
+                "require {service}.{method} failed with host status {status}: {}",
+                String::from_utf8_lossy(&buf)
+            )),
+        }
+    }
+
+    /// Calls one service method and preserves the host status and raw error
+    /// body (the structured-code carrier for the remote fs backend).
+    pub(crate) fn require_status(
+        &self,
+        service: &str,
+        method: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, (i32, Vec<u8>)> {
         let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table
-            // contract.
+            // SAFETY: buffers are caller-owned per the export-table contract.
             let status = unsafe {
                 (self.host.require)(
                     self.host.host_handle,
@@ -124,10 +148,7 @@ impl HostLink {
             };
             if status == dougong_abi::STATUS_CAPACITY {
                 if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
+                    return Err((STATUS_FAILED, b"reply exceeds the size ceiling".to_vec()));
                 }
                 cap = cap.saturating_mul(2);
                 continue;
@@ -136,10 +157,7 @@ impl HostLink {
             if status == STATUS_OK {
                 return Ok(buf);
             }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
+            return Err((status, buf));
         }
     }
 
@@ -3008,16 +3026,37 @@ impl BuiltinState {
     /// Assembles the state over one copied vtable with the resolved web,
     /// terminal, and persistent configurations; `None` declines the
     /// activation fail-closed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the assembly mirrors the dsh plugin composition one arm per domain; splitting it would hide the correspondence"
-    )]
     #[must_use]
     pub fn try_new_with_configs(
         link: Option<HostLink>,
         web_config: &crate::web_config::WebConfig,
         terminal_config: &crate::terminal_tools::TerminalConfig,
         persistent_config: &crate::persistent::PersistentConfig,
+    ) -> Option<Self> {
+        Self::try_new_with_configs_and_backend(
+            link,
+            web_config,
+            terminal_config,
+            persistent_config,
+            "local",
+        )
+    }
+
+    /// Assembles the state with the selected filesystem backend (`local`
+    /// or `ssh`); the SSH selection delegates the fs domain to the granted
+    /// `'fs-ssh'` provider face while every tool body keeps the same
+    /// `FsDomain` facade.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the assembly mirrors the dsh plugin composition one arm per domain; splitting it would hide the correspondence"
+    )]
+    #[must_use]
+    pub fn try_new_with_configs_and_backend(
+        link: Option<HostLink>,
+        web_config: &crate::web_config::WebConfig,
+        terminal_config: &crate::terminal_tools::TerminalConfig,
+        persistent_config: &crate::persistent::PersistentConfig,
+        fs_backend: &str,
     ) -> Option<Self> {
         let link = link?;
 
@@ -3105,11 +3144,16 @@ impl BuiltinState {
         // service over the wire).
         let config = crate::fs_domain::FsDomainConfig::new().ok()?;
         let policy = WireStandingPolicy { link };
-        let fs = Arc::new(crate::fs_domain::FsDomain::new(
+        let domain = crate::fs_domain::FsDomain::new(
             config,
             Box::new(policy),
             escalation.first().map(|mode| (*mode).to_owned()),
-        ));
+        );
+        let fs = Arc::new(if fs_backend == "ssh" {
+            domain.with_remote(Arc::new(WireRemoteFs { link }))
+        } else {
+            domain
+        });
 
         // The todo domain over the wire append seam (the baked
         // `allow-parallel-in-progress: true` bundle judgment).
@@ -3288,6 +3332,352 @@ impl BuiltinState {
     #[must_use]
     pub const fn gate(&self) -> &crate::observation::ObservedStateGate {
         &self.gate
+    }
+}
+
+/// The remote filesystem backend over the granted `'fs-ssh'` provider face
+/// (PRD 19.2 entry 141 structural carrier).
+struct WireRemoteFs {
+    link: HostLink,
+}
+
+impl WireRemoteFs {
+    fn call(&self, method: u32, payload: &Value) -> Result<Value, crate::fs_types::FsError> {
+        let bytes = serde_json::to_vec(payload).map_err(|error| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                format!("fs-ssh payload encode failed: {error}"),
+            )
+        })?;
+        let reply = self
+            .link
+            .require_status(fr_wire::services::fs_ssh::SERVICE_NAME, method, &bytes)
+            .map_err(|(status, body)| remote_fs_error(&body, status))?;
+        serde_json::from_slice(&reply).map_err(|error| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                format!("fs-ssh reply decode failed: {error}"),
+            )
+        })
+    }
+}
+
+fn fs_code_from_word(word: &str) -> Option<crate::fs_types::FsErrorCode> {
+    use crate::fs_types::FsErrorCode;
+    Some(match word {
+        "FS_NOT_FOUND" => FsErrorCode::NotFound,
+        "FS_NOT_DIRECTORY" => FsErrorCode::NotDirectory,
+        "FS_NOT_TEXT" => FsErrorCode::NotText,
+        "FS_NOT_REGULAR_FILE" => FsErrorCode::NotRegularFile,
+        "FS_TOO_LARGE" => FsErrorCode::TooLarge,
+        "FS_PERMISSION_DENIED" => FsErrorCode::PermissionDenied,
+        "FS_SANDBOX_DENIED" => FsErrorCode::SandboxDenied,
+        "FS_IO_ERROR" => FsErrorCode::IoError,
+        "FS_STALE_VERSION" => FsErrorCode::StaleVersion,
+        "FS_NOT_OBSERVED" => FsErrorCode::NotObserved,
+        "FS_EDIT_NOT_FOUND" => FsErrorCode::EditNotFound,
+        "FS_AMBIGUOUS_EDIT" => FsErrorCode::AmbiguousEdit,
+        "FS_ABORTED" => FsErrorCode::Aborted,
+        _ => return None,
+    })
+}
+
+fn remote_fs_error(body: &[u8], status: i32) -> crate::fs_types::FsError {
+    use crate::fs_types::FsError;
+    use crate::fs_types::FsErrorCode;
+    if let Ok(value) = serde_json::from_slice::<Value>(body)
+        && let Some(error) = value.get("error")
+    {
+        let (message, code) = error.as_object().map_or_else(
+            || {
+                (
+                    error
+                        .as_str()
+                        .unwrap_or("remote filesystem operation failed")
+                        .to_owned(),
+                    None,
+                )
+            },
+            |object| {
+                (
+                    object
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("remote filesystem operation failed")
+                        .to_owned(),
+                    object.get("code").and_then(Value::as_str),
+                )
+            },
+        );
+        return FsError::new(
+            code.and_then(fs_code_from_word)
+                .unwrap_or(FsErrorCode::IoError),
+            message,
+        );
+    }
+    FsError::new(
+        FsErrorCode::IoError,
+        format!(
+            "remote filesystem call failed with host status {status}: {}",
+            String::from_utf8_lossy(body)
+        ),
+    )
+}
+
+fn decode_target_value(
+    value: &Value,
+) -> Result<crate::fs_types::FsTarget, crate::fs_types::FsError> {
+    serde_json::from_value(value.clone()).map_err(|error| {
+        crate::fs_types::FsError::new(
+            crate::fs_types::FsErrorCode::IoError,
+            format!("remote target decode failed: {error}"),
+        )
+    })
+}
+
+fn decode_reply_field<T: serde::de::DeserializeOwned>(
+    reply: &Value,
+    field: &str,
+) -> Result<T, crate::fs_types::FsError> {
+    let value = reply.get(field).cloned().ok_or_else(|| {
+        crate::fs_types::FsError::new(
+            crate::fs_types::FsErrorCode::IoError,
+            format!("remote reply is missing `{field}`"),
+        )
+    })?;
+    serde_json::from_value(value).map_err(|error| {
+        crate::fs_types::FsError::new(
+            crate::fs_types::FsErrorCode::IoError,
+            format!("remote reply `{field}` decode failed: {error}"),
+        )
+    })
+}
+
+impl crate::fs_domain::RemoteFs for WireRemoteFs {
+    fn resolve(
+        &self,
+        path: &str,
+        cwd: Option<&str>,
+    ) -> Result<crate::fs_types::FsTarget, crate::fs_types::FsError> {
+        let mut payload = json!({ "path": path });
+        if let Some(cwd) = cwd {
+            payload["cwd"] = json!(cwd);
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_RESOLVE, &payload)?;
+        let target = reply.get("target").ok_or_else(|| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                "fs-ssh resolve reply requires target",
+            )
+        })?;
+        decode_target_value(target)
+    }
+
+    fn stat(
+        &self,
+        target: &crate::fs_types::FsTarget,
+    ) -> Result<Option<crate::fs_types::FsInfo>, crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_STAT,
+            &json!({ "target": target }),
+        )?;
+        let info = reply.get("info").cloned().unwrap_or(Value::Null);
+        if info.is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value(info).map(Some).map_err(|error| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                format!("remote info decode failed: {error}"),
+            )
+        })
+    }
+
+    fn lstat(
+        &self,
+        path: &str,
+        cwd: Option<&str>,
+    ) -> Result<Option<crate::fs_types::FsPathInfo>, crate::fs_types::FsError> {
+        let mut payload = json!({ "path": path });
+        if let Some(cwd) = cwd {
+            payload["cwd"] = json!(cwd);
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_LSTAT, &payload)?;
+        let info = reply.get("info").cloned().unwrap_or(Value::Null);
+        if info.is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value(info).map(Some).map_err(|error| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                format!("remote path info decode failed: {error}"),
+            )
+        })
+    }
+
+    fn read_text(
+        &self,
+        target: &crate::fs_types::FsTarget,
+    ) -> Result<String, crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_READ_TEXT,
+            &json!({ "target": target }),
+        )?;
+        decode_reply_field(&reply, "text")
+    }
+
+    fn stream_open(
+        &self,
+        target: &crate::fs_types::FsTarget,
+    ) -> Result<String, crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_STREAM_OPEN,
+            &json!({ "target": target }),
+        )?;
+        decode_reply_field(&reply, "id")
+    }
+
+    fn stream_next(&self, id: &str) -> Result<(bool, String), crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_STREAM_NEXT,
+            &json!({ "id": id }),
+        )?;
+        Ok((
+            reply.get("done").and_then(Value::as_bool).unwrap_or(true),
+            reply
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        ))
+    }
+
+    fn stream_close(&self, id: &str) {
+        let _ignored = self.call(
+            fr_wire::services::fs_ssh::METHOD_STREAM_CLOSE,
+            &json!({ "id": id }),
+        );
+    }
+
+    fn read_bytes(
+        &self,
+        target: &crate::fs_types::FsTarget,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_READ_BYTES,
+            &json!({ "target": target, "max_bytes": max_bytes }),
+        )?;
+        let encoded: String = decode_reply_field(&reply, "bytes")?;
+        fr_wire::base64::decode_base64(&encoded).map_err(|_error| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                "remote bytes reply is not valid base64",
+            )
+        })
+    }
+
+    fn read_byte_range(
+        &self,
+        target: &crate::fs_types::FsTarget,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_READ_BYTE_RANGE,
+            &json!({ "target": target, "offset": offset, "length": length }),
+        )?;
+        let encoded: String = decode_reply_field(&reply, "bytes")?;
+        fr_wire::base64::decode_base64(&encoded).map_err(|_error| {
+            crate::fs_types::FsError::new(
+                crate::fs_types::FsErrorCode::IoError,
+                "remote bytes reply is not valid base64",
+            )
+        })
+    }
+
+    fn list_dir(
+        &self,
+        target: &crate::fs_types::FsTarget,
+    ) -> Result<Vec<crate::fs_types::FsDirEntry>, crate::fs_types::FsError> {
+        let reply = self.call(
+            fr_wire::services::fs_ssh::METHOD_LIST_DIR,
+            &json!({ "target": target }),
+        )?;
+        decode_reply_field(&reply, "entries")
+    }
+
+    fn mkdir(
+        &self,
+        path: &str,
+        cwd: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<String, crate::fs_types::FsError> {
+        let mut payload = json!({ "path": path });
+        if let Some(cwd) = cwd {
+            payload["cwd"] = json!(cwd);
+        }
+        if let Some(policy) = policy {
+            payload["policy"] = policy.clone();
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_MKDIR, &payload)?;
+        Ok(reply
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    fn write_text(
+        &self,
+        target: &crate::fs_types::FsTarget,
+        content: &str,
+        expected: Option<&crate::fs_types::FsWriteIntent>,
+        policy: Option<&Value>,
+    ) -> Result<crate::fs_types::FsWriteOutcome, crate::fs_types::FsError> {
+        let mut payload = json!({
+            "target": target,
+            "content": content,
+        });
+        if let Some(expected) = expected {
+            payload["expected"] = serde_json::to_value(expected).map_err(|error| {
+                crate::fs_types::FsError::new(
+                    crate::fs_types::FsErrorCode::IoError,
+                    format!("write intent encode failed: {error}"),
+                )
+            })?;
+        }
+        if let Some(policy) = policy {
+            payload["policy"] = policy.clone();
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_WRITE_TEXT, &payload)?;
+        decode_reply_field(&reply, "outcome")
+    }
+
+    fn edit_text(
+        &self,
+        target: &crate::fs_types::FsTarget,
+        edit: &crate::fs_types::FsEditRequest,
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<crate::fs_types::FsEditOutcome, crate::fs_types::FsError> {
+        let mut payload = json!({
+            "target": target,
+            "edit": serde_json::to_value(edit).map_err(|error| {
+                crate::fs_types::FsError::new(
+                    crate::fs_types::FsErrorCode::IoError,
+                    format!("edit encode failed: {error}"),
+                )
+            })?,
+        });
+        if let Some(version) = expected {
+            payload["expected"] = json!({ "version": version });
+        }
+        if let Some(policy) = policy {
+            payload["policy"] = policy.clone();
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_EDIT_TEXT, &payload)?;
+        decode_reply_field(&reply, "outcome")
     }
 }
 
@@ -4170,6 +4560,14 @@ unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         }
     };
+    let fs_backend = match config_value.get("fs-backend") {
+        None | Some(serde_json::Value::Null) => "local",
+        Some(serde_json::Value::String(word)) if word == "local" || word == "ssh" => word.as_str(),
+        Some(other) => {
+            eprintln!("fr-tools-builtin: setup refused: invalid fs-backend {other}");
+            return std::ptr::null_mut();
+        }
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -4177,9 +4575,13 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) =
-        BuiltinState::try_new_with_configs(link, &web_config, &terminal_config, &persistent_config)
-    else {
+    let Some(state) = BuiltinState::try_new_with_configs_and_backend(
+        link,
+        &web_config,
+        &terminal_config,
+        &persistent_config,
+        fs_backend,
+    ) else {
         // Decline activation (null handle): a half-wired tools fabric
         // must not exist.
         return std::ptr::null_mut();
@@ -4215,7 +4617,7 @@ unsafe extern "C" fn call(
     // The fs domain and the tool bands ride the same export table (the
     // per-artifact method-space judgment; the fr-shell three-band
     // precedent).
-    let reply = if (fr_wire::services::fs::METHOD_DESCRIBE..=fr_wire::services::fs::METHOD_WATCH)
+    let reply = if (fr_wire::services::fs::METHOD_DESCRIBE..=fr_wire::services::fs::METHOD_MKDIR)
         .contains(&method)
     {
         state.fs().serve(method, payload)
@@ -4768,6 +5170,7 @@ fn handle_session_disposed(
 }
 
 /// Export table for the fr-tools-builtin dylib artifact.
+#[cfg(feature = "plugin")]
 #[unsafe(no_mangle)]
 pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     abi_version: ABI_VERSION,

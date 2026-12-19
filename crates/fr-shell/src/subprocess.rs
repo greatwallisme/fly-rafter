@@ -101,6 +101,9 @@ pub enum OutputMode {
     Inherit,
     /// Buffer boundedly with offset-based reads.
     Collect(SubprocessCollect),
+    /// Expose the raw pipe for streaming consumers (the SSH helper's
+    /// per-channel forwarder reads it directly).
+    Pipe,
 }
 
 /// Per-stream stdio dispositions, all explicit (dsh `SubprocessStdio`).
@@ -132,6 +135,43 @@ pub struct SpawnSpec {
     /// Explicit environment entries merged onto the scrubbed parent base;
     /// `None` is a tombstone that removes an ordinary ambient entry.
     pub env: Option<HashMap<String, Option<String>>>,
+}
+
+/// The transport-agnostic process control face the executors' watch and
+/// kill paths use (local `SubprocessHandle` and the remote SSH process
+/// wrapper implement it).
+pub trait ManagedProcess: Send + Sync {
+    /// Blocks until the direct process settles (the dsh `done` promise).
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider/transport failure text.
+    fn done(&self) -> Result<Outcome, String>;
+    /// Begins the managed-range termination procedure (idempotent).
+    fn terminate(&self);
+}
+
+impl ManagedProcess for SubprocessHandle {
+    fn done(&self) -> Result<Outcome, String> {
+        Self::done(self)
+    }
+
+    fn terminate(&self) {
+        Self::terminate(self);
+    }
+}
+
+/// The output-reader abstraction the execution views use (local
+/// `OutputCollector` or the SSH remote snapshot mirror).
+pub trait OutputSource: Send + Sync {
+    /// Reads the retained tail from an absolute whole-stream byte offset.
+    fn read_from(&self, from: u64) -> OutputRead;
+}
+
+impl OutputSource for OutputCollector {
+    fn read_from(&self, from: u64) -> OutputRead {
+        Self::read_from(self, from)
+    }
 }
 
 /// Exit facts of one closed process — the close-event vocabulary (dsh
@@ -381,6 +421,22 @@ impl OutputCollector {
             lossy,
             spill_path: state.spill_file.clone(),
         }
+    }
+
+    /// The raw retained tail bytes and whole-stream total in absolute byte
+    /// coordinates (the SSH helper snapshot projection: base64 tail without
+    /// lossy text conversion).
+    #[must_use]
+    pub fn snapshot_bytes(&self) -> (Vec<u8>, u64) {
+        let state = recover(&self.inner);
+        (state.chunks.concat(), state.total)
+    }
+
+    /// Replaces the advertised spill path without touching any local file
+    /// (the remote collector's spill lives on the SSH host).
+    pub fn set_spill_path(&self, path: Option<String>) {
+        let mut state = recover(&self.inner);
+        state.spill_file = path;
     }
 
     /// Closes the spill file once the stream has ended; a failed close
@@ -643,6 +699,8 @@ pub struct SubprocessHandle {
     pid: u32,
     state: Arc<HandleState>,
     collected: Option<(Arc<OutputCollector>, Arc<OutputCollector>)>,
+    stdout_pipe: Mutex<Option<std::process::ChildStdout>>,
+    stderr_pipe: Mutex<Option<std::process::ChildStderr>>,
 }
 
 /// The host-exit face of one managed range (the `atexit` registry's
@@ -698,6 +756,22 @@ impl SubprocessHandle {
     #[must_use]
     pub fn stderr_collector(&self) -> Option<&Arc<OutputCollector>> {
         self.collected.as_ref().map(|(_, stderr)| stderr)
+    }
+
+    /// Takes the raw stdout pipe when stdout used the stream disposition.
+    pub fn take_stdout_pipe(&self) -> Option<std::process::ChildStdout> {
+        self.stdout_pipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Takes the raw stderr pipe when stderr used the stream disposition.
+    pub fn take_stderr_pipe(&self) -> Option<std::process::ChildStderr> {
+        self.stderr_pipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Records the kill cause before the termination starts (the
@@ -1009,7 +1083,7 @@ fn prepare_command(spec: &SpawnSpec) -> std::process::Command {
         OutputMode::Inherit => {
             command.stdout(std::process::Stdio::inherit());
         }
-        OutputMode::Collect(_) => {
+        OutputMode::Collect(_) | OutputMode::Pipe => {
             command.stdout(std::process::Stdio::piped());
         }
     }
@@ -1017,7 +1091,7 @@ fn prepare_command(spec: &SpawnSpec) -> std::process::Command {
         OutputMode::Inherit => {
             command.stderr(std::process::Stdio::inherit());
         }
-        OutputMode::Collect(_) => {
+        OutputMode::Collect(_) | OutputMode::Pipe => {
             command.stderr(std::process::Stdio::piped());
         }
     }
@@ -1108,7 +1182,8 @@ pub fn spawn_detailed(
     debug_assert_eq!(tier, ContainmentTier::ProcessGroup);
     let mut child = prepare_command(spec).spawn().map_err(SpawnFailure::Io)?;
     let pid = child.id();
-    let collected = drain_stdin_and_wire_collectors(spec, &mut child);
+    let drained = drain_stdin_and_wire_collectors(spec, &mut child);
+    let collected = drained.collected;
     let state = Arc::new(new_handle_state(pid, spec.grace_ms));
     // The host-exit registration: the process-exit handler SIGKILLs this
     // range if the graceful teardown outlives the shutdown grace (the dsh
@@ -1118,6 +1193,8 @@ pub fn spawn_detailed(
         pid,
         state: Arc::clone(&state),
         collected: collected.clone(),
+        stdout_pipe: Mutex::new(None),
+        stderr_pipe: Mutex::new(None),
     });
     crate::host_exit::register(group_pid_of(pid), Arc::clone(&registered));
     if matches!(spec.stdio.stdin, StdinMode::Stream) {
@@ -1135,15 +1212,23 @@ pub fn spawn_detailed(
         pid,
         state,
         collected,
+        stdout_pipe: Mutex::new(drained.stdout_pipe),
+        stderr_pipe: Mutex::new(drained.stderr_pipe),
     })
 }
 
 /// Writes the batch stdin (best-effort, EPIPE contained) and spawns the
 /// two collector drain threads for collect-mode streams.
+struct DrainedStreams {
+    collected: Option<(Arc<OutputCollector>, Arc<OutputCollector>)>,
+    stdout_pipe: Option<std::process::ChildStdout>,
+    stderr_pipe: Option<std::process::ChildStderr>,
+}
+
 fn drain_stdin_and_wire_collectors(
     spec: &SpawnSpec,
     child: &mut std::process::Child,
-) -> Option<(Arc<OutputCollector>, Arc<OutputCollector>)> {
+) -> DrainedStreams {
     // Batch stdin is written and closed up front; write errors (EPIPE)
     // are best-effort. The take happens only in the Data arm: a tuple
     // pattern would evaluate `child.stdin.take()` for every disposition
@@ -1158,32 +1243,45 @@ fn drain_stdin_and_wire_collectors(
     // Reader threads push stream bytes into the collectors; the two
     // sides share one drain helper.
     let stdout_pipe = child.stdout.take();
-    let stdout_collector = match (&spec.stdio.stdout, stdout_pipe) {
-        (OutputMode::Collect(collect), Some(stream)) => Some(spawn_collector(
-            "stdout",
-            "fr-shell-collect-stdout",
-            collect.max_bytes,
-            collect.spill.clone(),
-            stream,
-        )),
-        _ => None,
+    let (stdout_collector, stdout_stream) = match (&spec.stdio.stdout, stdout_pipe) {
+        (OutputMode::Collect(collect), Some(stream)) => (
+            Some(spawn_collector(
+                "stdout",
+                "fr-shell-collect-stdout",
+                collect.max_bytes,
+                collect.spill.clone(),
+                stream,
+            )),
+            None,
+        ),
+        (OutputMode::Pipe, Some(stream)) => (None, Some(stream)),
+        _ => (None, None),
     };
     let stderr_pipe = child.stderr.take();
-    let stderr_collector = match (&spec.stdio.stderr, stderr_pipe) {
-        (OutputMode::Collect(collect), Some(stream)) => Some(spawn_collector(
-            "stderr",
-            "fr-shell-collect-stderr",
-            collect.max_bytes,
-            collect.spill.clone(),
-            stream,
-        )),
-        _ => None,
+    let (stderr_collector, stderr_stream) = match (&spec.stdio.stderr, stderr_pipe) {
+        (OutputMode::Collect(collect), Some(stream)) => (
+            Some(spawn_collector(
+                "stderr",
+                "fr-shell-collect-stderr",
+                collect.max_bytes,
+                collect.spill.clone(),
+                stream,
+            )),
+            None,
+        ),
+        (OutputMode::Pipe, Some(stream)) => (None, Some(stream)),
+        _ => (None, None),
     };
-    match (stdout_collector, stderr_collector) {
+    let collected = match (stdout_collector, stderr_collector) {
         (Some(stdout), Some(stderr)) => Some((stdout, stderr)),
         (Some(stdout), None) => Some((stdout, Arc::new(OutputCollector::new(1, "stderr", None)))),
         (None, Some(stderr)) => Some((Arc::new(OutputCollector::new(1, "stdout", None)), stderr)),
         (None, None) => None,
+    };
+    DrainedStreams {
+        collected,
+        stdout_pipe: stdout_stream,
+        stderr_pipe: stderr_stream,
     }
 }
 

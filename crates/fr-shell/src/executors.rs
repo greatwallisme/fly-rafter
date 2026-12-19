@@ -41,8 +41,8 @@ use crate::jobs_types::{JobChannel, JobOutcome, JobOutputSource, JobSourceRead, 
 use crate::recover;
 use crate::shell_types::AbortSignal;
 use crate::subprocess::{
-    CollectedOutput, OutputCollector, OutputRead, SpawnFailure, SpawnSpec, SpillCap, StdinMode,
-    Stdio,
+    CollectedOutput, ManagedProcess, OutputCollector, OutputRead, OutputSource, SpawnFailure,
+    SpawnSpec, SpillCap, StdinMode, Stdio,
 };
 
 /// The two shell kinds (dsh's two executor families; Q16a-3A mounts both
@@ -590,7 +590,7 @@ impl Classification {
 /// The spawn-step facts one execution's watcher acts on.
 enum WatchStep {
     /// The subprocess spawned; its exit settles the handle.
-    Live(Arc<crate::subprocess::SubprocessHandle>),
+    Live(Arc<dyn ManagedProcess>),
     /// Preparation outlived the deadline: the executor's own timed-out
     /// shape (exit facts `null`/`null`).
     PreparedTimeout,
@@ -668,14 +668,14 @@ struct ExecutionInner {
     /// Settled watchers wake here.
     settled: Condvar,
     /// Captured stdout.
-    stdout: Arc<OutputCollector>,
+    stdout: Arc<dyn OutputSource>,
     /// Captured stderr.
-    stderr: Arc<OutputCollector>,
+    stderr: Arc<dyn OutputSource>,
     /// The infrastructure failure, once the spawn rejected.
     provider: Mutex<Option<ProviderFailure>>,
     /// The live subprocess (absent for a preparation timeout or a
     /// refused spawn).
-    handle: Mutex<Option<Arc<crate::subprocess::SubprocessHandle>>>,
+    handle: Mutex<Option<Arc<dyn ManagedProcess>>>,
     /// The armed deadline, disarmed at settlement.
     armed: Mutex<Option<ArmedDeadline>>,
     /// The kill-on-abort watcher: the fused (or caller) signal aborting
@@ -716,9 +716,9 @@ impl ShellExecution {
     /// starts the settlement watcher.
     fn new(
         classification: Classification,
-        stdout: Arc<OutputCollector>,
-        stderr: Arc<OutputCollector>,
-        handle: Option<Arc<crate::subprocess::SubprocessHandle>>,
+        stdout: Arc<dyn OutputSource>,
+        stderr: Arc<dyn OutputSource>,
+        handle: Option<Arc<dyn ManagedProcess>>,
         armed: Option<ArmedDeadline>,
         facts_slot: Option<Arc<Mutex<Option<SandboxFacts>>>>,
         step: WatchStep,
@@ -940,8 +940,8 @@ impl ShellExecution {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stdout = final_output(&self.inner.stdout);
-        let stderr = final_output(&self.inner.stderr);
+        let stdout = final_output(self.inner.stdout.as_ref());
+        let stderr = final_output(self.inner.stderr.as_ref());
         // The confined classification: runner failure outranks denial
         // because the command did not run (the dsh decorateResult map
         // and mapError arms).
@@ -1231,7 +1231,7 @@ fn sandbox_notes(
 
 /// Projects a settled collect-mode reader into the final output shape
 /// (dsh `finalOutput`).
-fn final_output(reader: &OutputCollector) -> CollectedOutput {
+fn final_output(reader: &dyn OutputSource) -> CollectedOutput {
     let read = reader.read_from(0);
     CollectedOutput {
         text: read.text,
@@ -1326,6 +1326,7 @@ pub struct LocalExecutor {
     /// dsh volatile re-probe tracks live config changes fr does not
     /// have).
     pwsh_path: String,
+    remote: Option<Arc<dyn crate::remote::RemoteSubprocess>>,
 }
 
 impl std::fmt::Debug for LocalExecutor {
@@ -1334,6 +1335,7 @@ impl std::fmt::Debug for LocalExecutor {
             .field("kind", &self.kind)
             .field("config", &self.config)
             .field("pwsh_path", &self.pwsh_path)
+            .field("remote", &self.remote.is_some())
             .finish()
     }
 }
@@ -1352,7 +1354,16 @@ impl LocalExecutor {
             kind,
             config,
             pwsh_path,
+            remote: None,
         }
+    }
+
+    /// Replaces the process spawner with the remote SSH subprocess provider
+    /// while keeping the command/spec/deadline semantics unchanged.
+    #[must_use]
+    pub fn with_remote(mut self, remote: Arc<dyn crate::remote::RemoteSubprocess>) -> Self {
+        self.remote = Some(remote);
+        self
     }
 
     /// The kind this executor serves.
@@ -1440,6 +1451,11 @@ impl LocalExecutor {
     /// A prepare failure that is not the deadline's own timeout
     /// (deadline-armed executions settle as the timed-out shape
     /// instead).
+    #[expect(
+        clippy::too_many_lines,
+        clippy::option_if_let_else,
+        reason = "the spawn arms mirror the local/remote backend and deadline fast paths in one linear flow"
+    )]
     pub(crate) fn execute_argv(
         &self,
         spec: &ShellExecSpec,
@@ -1489,34 +1505,62 @@ impl LocalExecutor {
         // A synchronous spawn throw is contained into the same
         // settled-killed shape as an asynchronous spawn rejection, so
         // execute itself never fails for a spawn problem.
-        let step = if preparation_timed_out {
-            WatchStep::PreparedTimeout
+        let (step, shared_handle, stdout, stderr) = if preparation_timed_out {
+            (
+                WatchStep::PreparedTimeout,
+                None,
+                empty_collector(),
+                empty_collector(),
+            )
         } else {
             let abort_reason = spawn_signal
                 .as_ref()
                 .filter(|signal| signal.is_aborted())
                 .map(|signal| signal.reason_text());
-            match crate::subprocess::spawn_detailed(&self.spawn_spec(spec, argv), abort_reason) {
-                Ok(handle) => WatchStep::Live(Arc::new(handle)),
-                Err(failure) => WatchStep::Failed(failure),
+            if let Some(reason) = abort_reason {
+                (
+                    WatchStep::Failed(SpawnFailure::Invalid(reason)),
+                    None,
+                    empty_collector(),
+                    empty_collector(),
+                )
+            } else if let Some(remote) = &self.remote {
+                match crate::remote::spawn_remote(Arc::clone(remote), &self.spawn_spec(spec, argv))
+                {
+                    Ok((handle, stdout, stderr)) => {
+                        let shared = Some(Arc::clone(&handle));
+                        (WatchStep::Live(handle), shared, stdout, stderr)
+                    }
+                    Err(error) => (
+                        WatchStep::Failed(SpawnFailure::Invalid(error)),
+                        None,
+                        empty_collector(),
+                        empty_collector(),
+                    ),
+                }
+            } else {
+                match crate::subprocess::spawn_detailed(&self.spawn_spec(spec, argv), None) {
+                    Ok(handle) => {
+                        let handle = Arc::new(handle);
+                        let stdout: Arc<dyn OutputSource> = handle
+                            .stdout_collector()
+                            .cloned()
+                            .map_or_else(empty_collector, |collector| collector);
+                        let stderr: Arc<dyn OutputSource> = handle
+                            .stderr_collector()
+                            .cloned()
+                            .map_or_else(empty_collector, |collector| collector);
+                        let shared = Some(Arc::clone(&handle) as Arc<dyn ManagedProcess>);
+                        (WatchStep::Live(handle), shared, stdout, stderr)
+                    }
+                    Err(failure) => (
+                        WatchStep::Failed(failure),
+                        None,
+                        empty_collector(),
+                        empty_collector(),
+                    ),
+                }
             }
-        };
-        let shared_handle = match &step {
-            WatchStep::Live(handle) => Some(Arc::clone(handle)),
-            _ => None,
-        };
-        let (stdout, stderr) = match &step {
-            WatchStep::Live(handle) => (
-                handle
-                    .stdout_collector()
-                    .cloned()
-                    .unwrap_or_else(empty_collector),
-                handle
-                    .stderr_collector()
-                    .cloned()
-                    .unwrap_or_else(empty_collector),
-            ),
-            _ => (empty_collector(), empty_collector()),
         };
         Ok(ShellExecution::new(
             Classification {
@@ -1612,7 +1656,7 @@ fn current_dir() -> String {
 
 /// An empty collector stands in for a collect disposition the provider
 /// dropped (unreachable by the seam contract; the dsh defensive arm).
-fn empty_collector() -> Arc<OutputCollector> {
+fn empty_collector() -> Arc<dyn OutputSource> {
     Arc::new(OutputCollector::new(1, "stdout", None))
 }
 

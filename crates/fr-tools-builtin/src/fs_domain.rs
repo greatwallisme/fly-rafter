@@ -73,6 +73,160 @@ pub trait StandingPolicy: Send + Sync {
     fn resolve(&self, session: Option<&str>) -> Result<Value, String>;
 }
 
+/// The remote filesystem backend seam consumed when the builtin row selects
+/// the SSH backend (the `'fs-ssh'` provider face, PRD 19.2 entry 141).
+pub trait RemoteFs: Send + Sync {
+    /// Resolves one path in the remote world.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn resolve(&self, path: &str, cwd: Option<&str>) -> Result<FsTarget, FsError>;
+    /// Follows a target's metadata.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn stat(&self, target: &FsTarget) -> Result<Option<FsInfo>, FsError>;
+    /// Probes path metadata without following a final symlink.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn lstat(&self, path: &str, cwd: Option<&str>) -> Result<Option<FsPathInfo>, FsError>;
+    /// Reads whole decoded UTF-8 text.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn read_text(&self, target: &FsTarget) -> Result<String, FsError>;
+    /// Opens one remote pull text stream.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn stream_open(&self, target: &FsTarget) -> Result<String, FsError>;
+    /// Pulls one remote text chunk (`done`, `value`).
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn stream_next(&self, id: &str) -> Result<(bool, String), FsError>;
+    /// Closes one remote text stream (best effort).
+    fn stream_close(&self, id: &str);
+    /// Reads raw bytes under an inclusive cap.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn read_bytes(&self, target: &FsTarget, max_bytes: u64) -> Result<Vec<u8>, FsError>;
+    /// Reads one raw byte window.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn read_byte_range(
+        &self,
+        target: &FsTarget,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, FsError>;
+    /// Lists direct children.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn list_dir(&self, target: &FsTarget) -> Result<Vec<FsDirEntry>, FsError>;
+    /// Creates one non-recursive directory behind the policy fence.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn mkdir(
+        &self,
+        path: &str,
+        cwd: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<String, FsError>;
+    /// Executes one guarded atomic write on the remote host.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn write_text(
+        &self,
+        target: &FsTarget,
+        content: &str,
+        expected: Option<&FsWriteIntent>,
+        policy: Option<&Value>,
+    ) -> Result<FsWriteOutcome, FsError>;
+    /// Executes one guarded atomic literal edit on the remote host.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn edit_text(
+        &self,
+        target: &FsTarget,
+        edit: &FsEditRequest,
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<FsEditOutcome, FsError>;
+}
+
+/// One remote text iterator over the pull protocol.
+struct RemoteTextStream {
+    remote: Arc<dyn RemoteFs>,
+    id: String,
+    signal: Box<dyn Fn() -> bool + Send>,
+    ended: bool,
+}
+
+impl Iterator for RemoteTextStream {
+    type Item = Result<String, FsError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.ended {
+                return None;
+            }
+            if (self.signal)() {
+                self.ended = true;
+                self.remote.stream_close(&self.id);
+                return Some(Err(FsError::new(FsErrorCode::Aborted, "read aborted")));
+            }
+            match self.remote.stream_next(&self.id) {
+                Ok((done, value)) => {
+                    if value.is_empty() {
+                        if done {
+                            self.ended = true;
+                            return None;
+                        }
+                        continue;
+                    }
+                    if done {
+                        self.ended = true;
+                    }
+                    return Some(Ok(value));
+                }
+                Err(error) => {
+                    self.ended = true;
+                    self.remote.stream_close(&self.id);
+                    return Some(Err(error));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for RemoteTextStream {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.remote.stream_close(&self.id);
+        }
+    }
+}
+
 /// The local filesystem domain (the dsh `LocalFileSystem` + fence
 /// composition).
 pub struct FsDomain {
@@ -80,6 +234,7 @@ pub struct FsDomain {
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     policy: Box<dyn StandingPolicy>,
     default_mode: Option<String>,
+    remote: Option<Arc<dyn RemoteFs>>,
 }
 
 impl std::fmt::Debug for FsDomain {
@@ -105,7 +260,23 @@ impl FsDomain {
             locks: Mutex::new(HashMap::new()),
             policy,
             default_mode,
+            remote: None,
         }
+    }
+
+    /// Attaches one remote backend, switching every filesystem operation to
+    /// the SSH helper while keeping the local standing-policy seam (the
+    /// fr-tools-builtin row's `fs-backend: ssh` selector).
+    #[must_use]
+    pub fn with_remote(mut self, remote: Arc<dyn RemoteFs>) -> Self {
+        self.remote = Some(remote);
+        self
+    }
+
+    /// Whether this domain delegates to a remote backend.
+    #[must_use]
+    pub const fn is_remote(&self) -> bool {
+        self.remote.is_some()
     }
 
     /// The deployment default mode — the capability fact the tool layer
@@ -139,6 +310,9 @@ impl FsDomain {
     ///
     /// The `resolveLocalTarget` refusal family.
     pub fn resolve(&self, path: &str, cwd: Option<&str>) -> Result<FsTarget, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.resolve(path, cwd);
+        }
         let local = fsio::resolve_local_target(cwd.unwrap_or(&self.config.cwd), path)?;
         Ok(FsTarget {
             target_key: local.target_key,
@@ -161,6 +335,17 @@ impl FsDomain {
         std::path::Path::new(host_path)
             .is_absolute()
             .then(|| fsio::lexical_resolve("/", host_path))
+    }
+
+    /// The backend-aware host-path mapping: remote worlds never map host
+    /// paths (dsh fs-ssh `processPathFromHostPath()` stays unavailable).
+    #[must_use]
+    pub fn process_path_from_host_path_backend(&self, host_path: &str) -> Option<String> {
+        if self.remote.is_some() {
+            None
+        } else {
+            Self::process_path_from_host_path(host_path)
+        }
     }
 
     /// The canonical `file:` URI for a target (the dsh `fileUrl`; the
@@ -230,6 +415,9 @@ impl FsDomain {
     ///
     /// A non-missing metadata fault.
     pub fn stat(&self, target: &FsTarget) -> Result<Option<FsInfo>, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.stat(target);
+        }
         let info = fsio::probe(&target.target_key)?;
         Ok(info.map(|info| FsInfo {
             version: info.version,
@@ -245,6 +433,9 @@ impl FsDomain {
     ///
     /// An empty path or a non-missing metadata fault.
     pub fn lstat(&self, path: &str, cwd: Option<&str>) -> Result<Option<FsPathInfo>, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.lstat(path, cwd);
+        }
         if path.trim().is_empty() {
             return Err(FsError::new(
                 FsErrorCode::NotFound,
@@ -267,6 +458,9 @@ impl FsDomain {
     ///
     /// The read-family refusals.
     pub fn read_text(&self, target: &FsTarget) -> Result<String, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.read_text(target);
+        }
         let local = fsio::LocalTarget {
             display_path: target.display_path.clone(),
             target_key: target.target_key.clone(),
@@ -283,13 +477,23 @@ impl FsDomain {
     pub fn stream_text(
         &self,
         target: &FsTarget,
-        signal: Box<dyn Fn() -> bool>,
-    ) -> Result<fsio::StreamWholeText, FsError> {
+        signal: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<Box<dyn Iterator<Item = Result<String, FsError>> + Send>, FsError> {
+        if let Some(remote) = &self.remote {
+            let id = remote.stream_open(target)?;
+            return Ok(Box::new(RemoteTextStream {
+                remote: Arc::clone(remote),
+                id,
+                signal,
+                ended: false,
+            }));
+        }
         let local = fsio::LocalTarget {
             display_path: target.display_path.clone(),
             target_key: target.target_key.clone(),
         };
-        fsio::StreamWholeText::open(&local, signal)
+        let stream = fsio::StreamWholeText::open(&local, signal)?;
+        Ok(Box::new(stream))
     }
 
     /// Read the whole regular file as raw bytes with an inclusive byte
@@ -299,6 +503,9 @@ impl FsDomain {
     ///
     /// The cap or preflight refusals.
     pub fn read_bytes(&self, target: &FsTarget, max_bytes: u64) -> Result<Vec<u8>, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.read_bytes(target, max_bytes);
+        }
         let local = fsio::LocalTarget {
             display_path: target.display_path.clone(),
             target_key: target.target_key.clone(),
@@ -318,6 +525,9 @@ impl FsDomain {
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.read_byte_range(target, offset, length);
+        }
         let local = fsio::LocalTarget {
             display_path: target.display_path.clone(),
             target_key: target.target_key.clone(),
@@ -332,6 +542,9 @@ impl FsDomain {
     ///
     /// The listing refusal family.
     pub fn list_dir(&self, target: &FsTarget) -> Result<Vec<FsDirEntry>, FsError> {
+        if let Some(remote) = &self.remote {
+            return remote.list_dir(target);
+        }
         let local = fsio::LocalTarget {
             display_path: target.display_path.clone(),
             target_key: target.target_key.clone(),
@@ -362,6 +575,10 @@ impl FsDomain {
     /// The typed fs refusal (the fence's sandbox denial, the existing
     /// entry, or the create failure).
     pub fn mkdir(&self, path: &str, cwd: Option<&str>) -> Result<String, FsError> {
+        if let Some(remote) = &self.remote {
+            let policy = self.effective_policy(None)?;
+            return remote.mkdir(path, cwd, Some(&policy));
+        }
         let target = self.resolve(path, cwd)?;
         let policy = self.effective_policy(None)?;
         let fresh = fence::checked_target(&target, Some(&policy))?;
@@ -397,6 +614,10 @@ impl FsDomain {
         expected: Option<&FsWriteIntent>,
         policy: Option<&Value>,
     ) -> Result<FsWriteOutcome, FsError> {
+        if let Some(remote) = &self.remote {
+            let resolved = self.effective_policy(policy)?;
+            return remote.write_text(target, content, expected, Some(&resolved));
+        }
         let policy = self.effective_policy(policy)?;
         let fresh = fence::checked_target(target, Some(&policy))?;
         let signal = || false;
@@ -503,6 +724,10 @@ impl FsDomain {
         expected: Option<&str>,
         policy: Option<&Value>,
     ) -> Result<FsEditOutcome, FsError> {
+        if let Some(remote) = &self.remote {
+            let resolved = self.effective_policy(policy)?;
+            return remote.edit_text(target, edit, expected, Some(&resolved));
+        }
         let policy = self.effective_policy(policy)?;
         let fresh = fence::checked_target(target, Some(&policy))?;
         let signal = || false;
@@ -647,7 +872,7 @@ impl FsDomain {
                 // refuse every call and degrade every host-path chain to
                 // its no-path arm.
                 let path = require_str(request, "hostPath")?;
-                json!({ "path": Self::process_path_from_host_path(path) })
+                json!({ "path": self.process_path_from_host_path_backend(path) })
             }
             face::METHOD_FILE_URL => {
                 let target: FsTarget = parse_target(request)?;
@@ -841,6 +1066,7 @@ fn describe_methods() -> Value {
         "write_text": face::METHOD_WRITE_TEXT,
         "edit_text": face::METHOD_EDIT_TEXT,
         "watch": face::METHOD_WATCH,
+        "mkdir": face::METHOD_MKDIR,
     })
 }
 

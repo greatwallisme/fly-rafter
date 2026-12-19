@@ -12,9 +12,16 @@ categories.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["plugin"]
+# The DSO export table is omitted for rlib consumers so multiple first-party
+# rlibs can link into one helper binary without DOUGONG_PLUGIN_EXPORTS
+# collisions.
+plugin = []
+
 [dependencies]
 dougong-abi.workspace = true
-fr-sandbox.workspace = true
+fr-sandbox = { workspace = true, default-features = false }
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 fr-timeout.workspace = true

@@ -289,6 +289,7 @@ Plugins: 48.
 |---|---|---|---|---|---|
 | `mode` | string 或 null 或 表达式（!!js） | 否 | read-only | — | File-sandbox mode a session starts from (the fail-safe default). |
 | `workspace-root` | string 或 null 或 表达式（!!js） | 否 | — | — | Absolute fallback root for agentless calls and sessions without a cwd. |
+| `backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Confinement backend: the host-local platform runner chain or the remote SSH helper's sandbox provider. |
 
 ## `fr-schedule`
 
@@ -399,6 +400,7 @@ Plugins: 48.
 | `shell-path` | string 或 null 或 表达式（!!js） | 否 | — | — | Interactive shell executable; empty selects the dialect default. |
 | `shell-args` | array 或 null 或 表达式（!!js） | 否 | — | — | Shell argument list; empty selects the dialect default. |
 | `terminal-backend` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Mount the local PTY backend family (the web profile's browser-terminal band; the dsh web bundle mounts the terminal controller while the base bundle mounts none). |
+| `execution-backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Process and terminal execution backend: local providers or the remote SSH helper provider face (PRD 19.2 entry 141). |
 | `rows` | number 或 null 或 表达式（!!js） | 否 | 40.0 | — | Terminal rows. |
 | `cols` | number 或 null 或 表达式（!!js） | 否 | 160.0 | — | Terminal columns. |
 | `scrollback-lines` | number 或 null 或 表达式（!!js） | 否 | 10000.0 | — | Maximum retained logical lines. |
@@ -502,6 +504,7 @@ Plugins: 48.
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
+| `fs-backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Filesystem backend: the host-local fs domain or the remote SSH helper filesystem provider face (PRD 19.2 entry 141). |
 | `default-max-goal-rounds` | number 或 null 或 表达式（!!js） | 否 | 256.0 | — | Total rounds used when a create request omits its own cap. |
 | `delivery-history-days` | integer 或 null 或 表达式（!!js） | 否 | 30 | — | Delivery-history window retained per task, in days. |
 | `delivery-history-records` | integer 或 null 或 表达式（!!js） | 否 | 200 | — | Retained delivery records per task; the older of the cap and the window wins. |

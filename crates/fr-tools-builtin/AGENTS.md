@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v10）。
+- 形态：cdylib 插件（ABI v10）；支持 `plugin` feature（默认开）隔离 DSO 导出符号以便 rlib 消费者链接。
 - provide：`builtin-tools`, `fs`, `user-questions`, `plan-mode`, `goals`, `session-query`, `skills`。
 - inject：`tools`, `shell`, `jobs`, `sandbox-policy`, `approval`, `session-persistence`, `system-prompt`, `subprocess`, `attachments`, `llm`, `session-projections`, `session-projection-cache`, `storage-domain`, `terminals`, `working-directory`。
 - listen：`agent/inbox/claimed`, `job/settled`, `session/created`, `session/event-projection`, `session/disposed`。（`agent/pre-step` 的 plan-mode 挂起选择冲刷由 `fr-agent-preset` 代理调用 `plan-mode#METHOD_PRE_STEP_BOUNDARY`，避免 fs 提供方持有实例锁跨 deferred continuation 触发 `reentrancy_cycle`。）
@@ -14,7 +14,7 @@
 - `src/plugin_shell.rs` — 激活序列：grant 四个消费者（tools/session-projections/working-directory/system-prompt）→ 读 shell 默认模式与 attachments → 本地构造全部域 → 登记三个 `RELEASE_BY_OWNER` watch → 注册 10 条 `tool:*` section（web/pty 按门追加）+ plan-policy section + 四个自有投影（todos/goal/userQuestions/plan）+ 30 个工具 → `ENSURE` 声明 change 词表 → 打开 schedule 存储域 → 最后 spawn worker；任一拒绝使 setup 返回 null，内核失败回滚按 watch 注销已完成注册；teardown join 调度 worker 后向 storage-domain 发 `CLOSE` 关闭 schedule 域（同进程再激活可重开）。
 - `src/service.rs` — `builtin-tools` 服务端点（0 describe，bash 1-4，pwsh 11-14，投影 fold 901-904；900 属 working-directory 服务面）。
 - `src/tools.rs` / `src/persistent.rs` / `src/render.rs` / `src/schema.rs` — bash/pwsh 工具体、持久 shell 对、渲染与 schema。
-- `src/fs_domain.rs` / `src/fs_tools.rs` / `src/fsio.rs` / `src/fence.rs` / `src/observation.rs` — fs 域、工具体、本地 IO、策略围栏、观察门。
+- `src/fs_domain.rs` / `src/fs_tools.rs` / `src/fsio.rs` / `src/fence.rs` / `src/observation.rs` — fs 域、工具体、本地 IO、策略围栏、观察门；`RemoteFs` trait 支持行键 `fs-backend: ssh` 委托 `fs-ssh`（含 1016 mkdir）。
 - `src/search_core.rs` / `src/search_tools.rs` / `src/search_views.rs` — glob/grep。
 - `src/goal*.rs` / `src/plan_*.rs` / `src/todo.rs` / `src/user_questions.rs` — 状态与交互域。
 - `src/skill_runtime.rs` / `src/skill_filesystem.rs` / `src/skill_tools.rs` — skill 能力、文件系统 provider 与加载工具。

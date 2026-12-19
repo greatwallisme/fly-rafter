@@ -12,6 +12,13 @@ categories.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["plugin"]
+# The DSO export table is omitted for rlib consumers so multiple first-party
+# rlibs can link into one helper binary without DOUGONG_PLUGIN_EXPORTS
+# collisions.
+plugin = []
+
 # Q99-B full port: the Windows ACL backend and its runner ride cfg(windows)
 # modules; the Landlock launcher rides cfg(target_os = "linux"). Both bins
 # compile as empty shells elsewhere so the cross-compile gate stays green.

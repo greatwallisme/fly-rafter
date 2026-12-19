@@ -102,6 +102,12 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     false,
                     "Mount the local PTY backend family (the web profile's browser-terminal band; the dsh web bundle mounts the terminal controller while the base bundle mounts none).",
                 ),
+                string_property(
+                    "execution-backend",
+                    &["local", "ssh"],
+                    "local",
+                    "Process and terminal execution backend: local providers or the remote SSH helper provider face (PRD 19.2 entry 141).",
+                ),
                 number_property("rows", None, None, 40.0, "Terminal rows."),
                 number_property("cols", None, None, 160.0, "Terminal columns."),
                 number_property(
@@ -210,6 +216,12 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         (
             "fr-tools-builtin",
             object(vec![
+                string_property(
+                    "fs-backend",
+                    &["local", "ssh"],
+                    "local",
+                    "Filesystem backend: the host-local fs domain or the remote SSH helper filesystem provider face (PRD 19.2 entry 141).",
+                ),
                 number_property(
                     "default-max-goal-rounds",
                     None,
@@ -742,6 +754,10 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-worktree", worktree_row()),
         ("fr-workflow-ptc", workflow_ptc_row()),
         ("fr-tool-workflow", tool_workflow_row()),
+        ("fr-ssh", ssh_row()),
+        ("fr-fs-ssh", object(vec![])),
+        ("fr-subprocess-ssh", object(vec![])),
+        ("fr-sandbox-ssh", object(vec![])),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
@@ -2055,6 +2071,12 @@ fn sandbox_row() -> Schema {
             "workspace-root",
             "Absolute fallback root for agentless calls and sessions without a cwd.",
         ),
+        string_property(
+            "backend",
+            &["local", "ssh"],
+            "local",
+            "Confinement backend: the host-local platform runner chain or the remote SSH helper's sandbox provider.",
+        ),
     ])
 }
 
@@ -2379,6 +2401,87 @@ fn workflow_ptc_row() -> Schema {
             Some(MAX_SAFE_INTEGER),
             5_000,
             "VM timeout for the script's initial synchronous slice, in milliseconds.",
+        ),
+    ])
+}
+
+/// The `fr-ssh` row (dsh `packages/ssh/ssh` Config 1:1, keys kebab-case).
+fn ssh_row() -> Schema {
+    let launch_node = object(vec![
+        Property {
+            name: "kind".to_owned(),
+            required: true,
+            schema: Schema::String {
+                candidates: vec!["node-script".to_owned()],
+                default: None,
+                description: Some("Run the installed helper script.".to_owned()),
+            },
+        },
+        required_string_property("node", "Absolute remote runtime executable."),
+        optional_string_property("bootstrap-path", "Absolute remote PTC bootstrap path."),
+        optional_string_property("bootstrap-hash", "Lowercase SHA-256 of the bootstrap path."),
+    ]);
+    let launch_executable = object(vec![Property {
+        name: "kind".to_owned(),
+        required: true,
+        schema: Schema::String {
+            candidates: vec!["executable".to_owned()],
+            default: None,
+            description: Some("Run the self-contained helper executable.".to_owned()),
+        },
+    }]);
+    object(vec![
+        required_string_property(
+            "host",
+            "OpenSSH host alias, including its existing user, key and known-host configuration.",
+        ),
+        Property {
+            name: "launch".to_owned(),
+            required: true,
+            schema: Schema::Union {
+                alternatives: vec![launch_node, launch_executable],
+                default: None,
+                description: Some(
+                    "Explicit script or self-contained executable invocation.".to_owned(),
+                ),
+            },
+        },
+        required_string_property(
+            "helper",
+            "Absolute path to the installed, bundled helper entry.",
+        ),
+        required_string_property(
+            "helper-hash",
+            "Lowercase SHA-256 of that bundled helper; mismatches refuse the connection.",
+        ),
+        required_string_property("workspace", "Absolute remote default workspace."),
+        integer_property(
+            "request-timeout-ms",
+            1,
+            Some(2_147_483_647),
+            30_000,
+            "Connection and administrative-request deadline in milliseconds.",
+        ),
+        integer_property(
+            "max-frame-bytes",
+            1,
+            Some(64 * 1024 * 1024),
+            64 * 1024 * 1024,
+            "Maximum JSON payload bytes per helper request or response.",
+        ),
+        integer_property(
+            "max-pending",
+            1,
+            Some(128),
+            128,
+            "Maximum ordinary requests; heartbeat and bounded cleanup reserve capacity.",
+        ),
+        integer_property(
+            "lease-ms",
+            3_000,
+            Some(600_000),
+            30_000,
+            "Remote helper heartbeat lease; loss of heartbeats starts remote cleanup.",
         ),
     ])
 }
@@ -3553,6 +3656,7 @@ mod tests {
                 "shell-path",
                 "shell-args",
                 "terminal-backend",
+                "execution-backend",
                 "rows",
                 "cols",
                 "scrollback-lines",
@@ -5369,7 +5473,7 @@ mod rail_defaults_tests {
     #[test]
     fn sandbox_config_pins_the_default_mode() {
         let schema = lookup("fr-sandbox").expect("the sandbox declaration");
-        assert_eq!(names(schema), vec!["mode", "workspace-root"]);
+        assert_eq!(names(schema), vec!["mode", "workspace-root", "backend"]);
         assert_eq!(default_of(schema, "mode"), serde_json::json!("read-only"));
         assert_eq!(
             violations(
@@ -6001,5 +6105,72 @@ mod lsp_stdio_rail_tests {
             tool,
             &serde_json::json!({"max-result-chars":0})
         ));
+    }
+    /// The SSH connection rail pins required keys, launch union and timer
+    /// bounds; provider rails are closed empty objects (PRD 19.2 entry 141).
+    #[test]
+    fn ssh_rails_pin_the_connection_and_provider_surfaces() {
+        let schema = lookup("fr-ssh").expect("the ssh declaration");
+        let Schema::Object { properties, .. } = schema else {
+            panic!("the ssh declaration is an object");
+        };
+        let names: Vec<&str> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "host",
+                "launch",
+                "helper",
+                "helper-hash",
+                "workspace",
+                "request-timeout-ms",
+                "max-frame-bytes",
+                "max-pending",
+                "lease-ms",
+            ]
+        );
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({
+                "host": "dev@build-01",
+                "launch": { "kind": "executable" },
+                "helper": "/opt/fr/fr-ssh-helper",
+                "helper-hash": "a".repeat(64),
+                "workspace": "/srv/work"
+            })
+        ));
+        assert!(!violations_empty(schema, &serde_json::json!({})));
+        assert!(!violations_empty(
+            schema,
+            &serde_json::json!({
+                "host": "build",
+                "launch": { "kind": "node-script" },
+                "helper": "/opt/fr/helper",
+                "helper-hash": "a".repeat(64),
+                "workspace": "/srv/work"
+            })
+        ));
+        assert!(!violations_empty(
+            schema,
+            &serde_json::json!({
+                "host": "build",
+                "launch": { "kind": "executable" },
+                "helper": "/opt/fr/helper",
+                "helper-hash": "a".repeat(64),
+                "workspace": "/srv/work",
+                "max-pending": 129
+            })
+        ));
+        for plugin in ["fr-fs-ssh", "fr-subprocess-ssh", "fr-sandbox-ssh"] {
+            let provider = lookup(plugin).expect("provider rail");
+            assert!(violations_empty(provider, &serde_json::json!({})));
+            assert!(!violations_empty(
+                provider,
+                &serde_json::json!({"extra": true})
+            ));
+        }
     }
 }

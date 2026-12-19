@@ -33,6 +33,7 @@ pub mod jobs_local;
 pub mod jobs_types;
 pub mod plugin_shell;
 pub mod pump;
+pub mod remote;
 pub mod ring;
 pub mod service;
 pub mod shell_types;
