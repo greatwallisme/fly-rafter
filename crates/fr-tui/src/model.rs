@@ -509,6 +509,19 @@ pub struct SubagentRow {
     pub created_at: u64,
 }
 
+/// Tree and lifecycle metadata for one subagent row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentLineage {
+    /// The parent session identity (the root session or another child).
+    pub parent: Option<String>,
+    /// Nesting depth (1 = direct child of the current session).
+    pub depth: usize,
+    /// Lifecycle word (`running`/`inactive`/`done`/`failed`/`stopped`).
+    pub status: String,
+    /// Optional error/stop detail.
+    pub detail: Option<String>,
+}
+
 /// One running delegation row for the fixed subagent card.
 ///
 /// The row follows the `subagent/start` → `subagent/end` lifecycle
@@ -925,6 +938,10 @@ pub(crate) struct FrameGeometry {
     pub subagent_prompt: CellRect,
     /// Subagent prompt content.
     pub subagent_prompt_inner: CellRect,
+    /// Terminal attach body (inner content without borders).
+    pub terminal_body: CellRect,
+    /// Terminal attach right-border scrollbar column.
+    pub terminal_scrollbar: CellRect,
     /// Effective question scroll of this frame.
     pub question_scroll: u16,
     /// Effective approval scroll of this frame.
@@ -1185,6 +1202,8 @@ pub struct Model {
     pub task_panel: bool,
     /// The durable direct-child catalog (Ctrl+R subagent panel).
     pub subagents: Vec<SubagentRow>,
+    /// Parent/depth/status metadata for each subagent row.
+    subagent_lineage: HashMap<String, SubagentLineage>,
     /// The running delegations (the fixed card; `subagent/start` adds,
     /// `subagent/end` retires).
     delegations: Vec<DelegationRow>,
@@ -1392,6 +1411,7 @@ impl Model {
             todos: Vec::new(),
             task_panel: false,
             subagents: Vec::new(),
+            subagent_lineage: HashMap::new(),
             delegations: Vec::new(),
             subagent_progress: HashMap::new(),
             subagent_panel: false,
@@ -2003,9 +2023,25 @@ impl Model {
         let task = self.delegation_task(&label);
         let created_at = row.created_at;
         match self.subagents.iter_mut().find(|entry| entry.id == id) {
-            Some(entry) => *entry = row,
+            Some(entry) => {
+                entry.label = row.label;
+                entry.mode = row.mode;
+                if row.created_at > 0 {
+                    entry.created_at = row.created_at;
+                }
+            }
             None => self.subagents.push(row),
         }
+        let root = self.session_id.clone();
+        let lineage = self.subagent_lineage.entry(id.to_owned()).or_default();
+        lineage.parent.get_or_insert(root);
+        if lineage.depth == 0 {
+            lineage.depth = 1;
+        }
+        if lineage.status.is_empty() {
+            "inactive".clone_into(&mut lineage.status);
+        }
+        self.reorder_subagents();
         self.subagent_selected = self
             .subagent_selected
             .min(self.subagents.len().saturating_sub(1));
@@ -2592,6 +2628,14 @@ impl Model {
         if started_ms > 0 {
             progress.updated_ms = started_ms;
         }
+        let root = self.session_id.clone();
+        let lineage = self.subagent_lineage.entry(id.to_owned()).or_default();
+        lineage.parent.get_or_insert(root);
+        if lineage.depth == 0 {
+            lineage.depth = 1;
+        }
+        "running".clone_into(&mut lineage.status);
+        lineage.detail = None;
     }
 
     /// Retires one `subagent/end` edge's row.
@@ -2600,15 +2644,310 @@ impl Model {
             return;
         };
         self.delegations.retain(|row| row.id != id);
+        let reason = payload
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         if let Some(progress) = self.subagent_progress.get_mut(id) {
-            progress.activity = payload
-                .get("stopReason")
-                .and_then(Value::as_str)
-                .map_or_else(
-                    || "finished".to_owned(),
-                    |reason| format!("finished: {}", truncate_activity(reason, 24)),
-                );
+            progress.activity = reason.as_deref().map_or_else(
+                || "finished".to_owned(),
+                |reason| format!("finished: {}", truncate_activity(reason, 24)),
+            );
         }
+        let status = match reason.as_deref().unwrap_or("completed") {
+            "aborted" | "cancelled" | "canceled" => "stopped",
+            "failed" | "error" => "failed",
+            _ => "done",
+        };
+        let lineage = self.subagent_lineage.entry(id.to_owned()).or_default();
+        status.clone_into(&mut lineage.status);
+        lineage.detail = reason;
+    }
+
+    /// Applies one `listDescendants` entry list, merging nested children and
+    /// refreshing their tree status/parent links.
+    pub fn apply_descendant_rows(&mut self, entries: &[Value]) -> bool {
+        let mut changed = false;
+        let root = self.session_id.clone();
+        for entry in entries {
+            let Some(id) = entry.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("child");
+            let parent = entry
+                .get("parent")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.subagent_lineage
+                        .get(id)
+                        .and_then(|row| row.parent.clone())
+                })
+                .or_else(|| (id != root).then(|| root.clone()));
+            let depth = entry
+                .get("depth")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or_else(|| {
+                    if parent.as_deref() == Some(root.as_str()) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            let (status, detail, label) = if kind == "diagnostic" {
+                let reason = entry
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unavailable");
+                (
+                    "failed".to_owned(),
+                    Some(reason.to_owned()),
+                    Some(format!("{id} ({reason})")),
+                )
+            } else {
+                (
+                    entry
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("inactive")
+                        .to_owned(),
+                    None,
+                    entry
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .filter(|label| !label.is_empty())
+                        .map(str::to_owned),
+                )
+            };
+            if let Some(row) = self.subagents.iter_mut().find(|row| row.id == id) {
+                if let Some(label) = label
+                    && row.label.as_deref() != Some(label.as_str())
+                {
+                    row.label = Some(label);
+                    changed = true;
+                }
+                if kind == "diagnostic" && row.mode != "diagnostic" {
+                    "diagnostic".clone_into(&mut row.mode);
+                    changed = true;
+                }
+            } else {
+                self.subagents.push(SubagentRow {
+                    id: id.to_owned(),
+                    label,
+                    mode: if kind == "diagnostic" {
+                        "diagnostic".to_owned()
+                    } else {
+                        "nested".to_owned()
+                    },
+                    created_at: 0,
+                });
+                changed = true;
+            }
+            let lineage = self.subagent_lineage.entry(id.to_owned()).or_default();
+            if lineage.parent != parent
+                || lineage.depth != depth
+                || lineage.status != status
+                || lineage.detail != detail
+            {
+                lineage.parent = parent;
+                lineage.depth = depth;
+                lineage.status = status;
+                lineage.detail = detail;
+                changed = true;
+            }
+        }
+        if changed {
+            self.reorder_subagents();
+            self.subagent_selected = self
+                .subagent_selected
+                .min(self.subagents.len().saturating_sub(1));
+        }
+        changed
+    }
+
+    fn reorder_subagents(&mut self) {
+        fn visit(
+            parent: &str,
+            by_parent: &mut HashMap<Option<String>, Vec<SubagentRow>>,
+            ordered: &mut Vec<SubagentRow>,
+            visited: &mut std::collections::HashSet<String>,
+        ) {
+            if let Some(children) = by_parent.remove(&Some(parent.to_owned())) {
+                for child in children {
+                    if visited.insert(child.id.clone()) {
+                        let id = child.id.clone();
+                        ordered.push(child);
+                        visit(&id, by_parent, ordered, visited);
+                    }
+                }
+            }
+        }
+        let root = self.session_id.clone();
+        let rows = std::mem::take(&mut self.subagents);
+        let mut by_parent: HashMap<Option<String>, Vec<SubagentRow>> = HashMap::new();
+        for row in rows {
+            let parent = self
+                .subagent_lineage
+                .get(&row.id)
+                .and_then(|lineage| lineage.parent.clone());
+            by_parent.entry(parent).or_default().push(row);
+        }
+        let mut ordered = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        visit(&root, &mut by_parent, &mut ordered, &mut visited);
+        let mut remaining: Vec<SubagentRow> = by_parent
+            .into_values()
+            .flatten()
+            .filter(|row| visited.insert(row.id.clone()))
+            .collect();
+        ordered.append(&mut remaining);
+        self.subagents = ordered;
+    }
+
+    /// The lineage metadata for one subagent row.
+    #[must_use]
+    pub fn subagent_lineage(&self, id: &str) -> Option<&SubagentLineage> {
+        self.subagent_lineage.get(id)
+    }
+
+    /// The effective lifecycle word for one subagent row.
+    #[must_use]
+    pub fn subagent_effective_status(&self, id: &str) -> String {
+        if self.delegations.iter().any(|row| row.id == id) {
+            return "running".to_owned();
+        }
+        self.subagent_lineage
+            .get(id)
+            .map(|lineage| lineage.status.clone())
+            .filter(|status| !status.is_empty())
+            .unwrap_or_else(|| "inactive".to_owned())
+    }
+
+    /// Whether one subagent is currently running.
+    #[must_use]
+    pub fn subagent_is_running(&self, id: &str) -> bool {
+        self.subagent_effective_status(id) == "running"
+    }
+
+    /// The start timestamp for elapsed display, when known.
+    #[must_use]
+    pub fn subagent_started_ms(&self, id: &str) -> i64 {
+        if let Some(delegation) = self.delegations.iter().find(|row| row.id == id)
+            && delegation.started_ms > 0
+        {
+            return delegation.started_ms;
+        }
+        self.subagents
+            .iter()
+            .find(|row| row.id == id)
+            .filter(|row| row.created_at > 0)
+            .and_then(|row| i64::try_from(row.created_at).ok())
+            .unwrap_or(0)
+    }
+
+    /// Number of descendants below one subagent row.
+    #[must_use]
+    pub fn subagent_descendant_count(&self, id: &str) -> usize {
+        let mut count = 0_usize;
+        let mut stack: Vec<String> = self
+            .subagent_lineage
+            .iter()
+            .filter(|(_, lineage)| lineage.parent.as_deref() == Some(id))
+            .map(|(child, _)| child.clone())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(child) = stack.pop() {
+            if !seen.insert(child.clone()) {
+                continue;
+            }
+            count += 1;
+            stack.extend(
+                self.subagent_lineage
+                    .iter()
+                    .filter(|(_, lineage)| lineage.parent.as_deref() == Some(child.as_str()))
+                    .map(|(next, _)| next.clone()),
+            );
+        }
+        count
+    }
+
+    /// All descendant ids below one subagent row.
+    fn subagent_descendant_ids(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack: Vec<String> = self
+            .subagent_lineage
+            .iter()
+            .filter(|(_, lineage)| lineage.parent.as_deref() == Some(id))
+            .map(|(child, _)| child.clone())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(child) = stack.pop() {
+            if !seen.insert(child.clone()) {
+                continue;
+            }
+            out.push(child.clone());
+            stack.extend(
+                self.subagent_lineage
+                    .iter()
+                    .filter(|(_, lineage)| lineage.parent.as_deref() == Some(child.as_str()))
+                    .map(|(next, _)| next.clone()),
+            );
+        }
+        out
+    }
+
+    /// Removes one finished subagent row (with a finished subtree); returns
+    /// false while it or any descendant is still running.
+    pub fn clear_finished_subagent(&mut self, id: &str) -> bool {
+        if self.subagent_is_running(id) {
+            return false;
+        }
+        let descendants = self.subagent_descendant_ids(id);
+        if descendants
+            .iter()
+            .any(|child| self.subagent_is_running(child))
+        {
+            return false;
+        }
+        self.subagents
+            .retain(|row| row.id != id && !descendants.contains(&row.id));
+        self.subagent_lineage.remove(id);
+        for child in descendants {
+            self.subagent_lineage.remove(&child);
+        }
+        self.subagent_selected = self
+            .subagent_selected
+            .min(self.subagents.len().saturating_sub(1));
+        true
+    }
+
+    /// Removes all finished subagent rows (whole finished subtrees).
+    pub fn clear_finished_subagents(&mut self) {
+        loop {
+            let before = self.subagents.len();
+            let ids: Vec<String> = self.subagents.iter().map(|row| row.id.clone()).collect();
+            for id in ids {
+                let _ = self.clear_finished_subagent(&id);
+            }
+            if self.subagents.len() == before {
+                break;
+            }
+        }
+        self.subagent_selected = self
+            .subagent_selected
+            .min(self.subagents.len().saturating_sub(1));
+    }
+
+    /// The display label for one subagent (label, else short id).
+    #[must_use]
+    pub fn subagent_display_name(&self, id: &str) -> String {
+        self.subagents
+            .iter()
+            .find(|row| row.id == id)
+            .and_then(|row| row.label.clone())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| id.to_owned())
     }
 
     /// The live progress record for one child session, when any event has

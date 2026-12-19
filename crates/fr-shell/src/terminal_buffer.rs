@@ -145,9 +145,83 @@ impl BoundedTextBuffer {
     }
 }
 
+/// A bounded raw terminal-output buffer with monotonic byte offsets.
+///
+/// Unlike [`BoundedTextBuffer`], this retains the decoded PTY bytes verbatim
+/// (ANSI escapes, carriage returns, backspaces) so screen-aware attach
+/// clients can replay and incrementally parse the real terminal stream.
+#[derive(Debug)]
+pub struct RawOutputBuffer {
+    text: String,
+    total_bytes: u64,
+    max_bytes: usize,
+}
+
+impl RawOutputBuffer {
+    /// Builds one raw buffer retaining at most `max_bytes` bytes.
+    #[must_use]
+    pub const fn new(max_bytes: usize) -> Self {
+        Self {
+            text: String::new(),
+            total_bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// Appends one decoded output chunk and evicts the oldest bytes.
+    pub fn append(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.total_bytes = self
+            .total_bytes
+            .saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
+        self.text.push_str(text);
+        if self.max_bytes == 0 {
+            self.text.clear();
+            return;
+        }
+        if self.text.len() > self.max_bytes {
+            let mut cut = self.text.len() - self.max_bytes;
+            while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.text.drain(..cut);
+        }
+    }
+
+    /// Returns the retained tail and the monotonic total byte count.
+    #[must_use]
+    pub fn snapshot(&self) -> (String, u64) {
+        (self.text.clone(), self.total_bytes)
+    }
+
+    /// Returns bytes after `offset`, the new total, and whether bytes before
+    /// the retained window were lost (the caller should reset its screen).
+    #[must_use]
+    pub fn since(&self, offset: u64) -> (String, u64, bool) {
+        let total = self.total_bytes;
+        if offset >= total {
+            return (String::new(), total, false);
+        }
+        let retained = u64::try_from(self.text.len()).unwrap_or(u64::MAX);
+        let start = total.saturating_sub(retained);
+        if offset < start {
+            return (self.text.clone(), total, true);
+        }
+        let skip = usize::try_from(offset - start).unwrap_or(usize::MAX);
+        let skip = skip.min(self.text.len());
+        let mut boundary = skip;
+        while boundary < self.text.len() && !self.text.is_char_boundary(boundary) {
+            boundary += 1;
+        }
+        (self.text[boundary..].to_owned(), total, false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::BoundedTextBuffer;
+    use super::{BoundedTextBuffer, RawOutputBuffer};
 
     #[test]
     fn append_evicts_head_bytes_and_counts_truncation() {
@@ -191,5 +265,37 @@ mod tests {
         assert!(buffer.is_empty());
         assert_eq!(buffer.snapshot_text(), "");
         assert!(!buffer.truncated());
+    }
+
+    #[test]
+    fn raw_output_tracks_offsets_and_reports_eviction() {
+        let mut buffer = RawOutputBuffer::new(8);
+        buffer.append("abc");
+        assert_eq!(buffer.snapshot(), ("abc".to_owned(), 3));
+        buffer.append("\u{1b}[2Jde");
+        let (text, total, truncated) = buffer.since(3);
+        assert_eq!((text.as_str(), total, truncated), ("\u{1b}[2Jde", 9, false));
+        assert_eq!(buffer.snapshot().0, "bc\u{1b}[2Jde");
+        let (tail, total, truncated) = buffer.since(0);
+        assert_eq!(
+            (tail.as_str(), total, truncated),
+            ("bc\u{1b}[2Jde", 9, true)
+        );
+        let (tail, total, truncated) = buffer.since(1);
+        assert_eq!(
+            (tail.as_str(), total, truncated),
+            ("bc\u{1b}[2Jde", 9, false)
+        );
+        assert_eq!(buffer.since(9), (String::new(), 9, false));
+    }
+
+    #[test]
+    fn raw_output_evicts_on_a_character_boundary() {
+        let mut buffer = RawOutputBuffer::new(4);
+        buffer.append("a鱼");
+        // 1 + 3 = 4 bytes retained; appending another 3 evicts "a" and keeps
+        // a whole trailing character rather than splitting UTF-8.
+        buffer.append("鱼");
+        assert_eq!(buffer.snapshot().0, "鱼");
     }
 }

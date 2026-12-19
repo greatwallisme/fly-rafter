@@ -727,10 +727,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     };
     let subagent_height = if short || !model.subagent_panel {
         0
-    } else if model.subagents.is_empty() {
-        4
     } else {
-        u16::try_from(model.subagents.len().min(6) + 3).unwrap_or(0)
+        subagent_panel_height(model)
     };
     // The `/jobs` panel is a docked band, sibling to the subagent panel.
     let job_height = if short || !model.job_panel || model.jobs.is_empty() {
@@ -738,13 +736,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         u16::try_from(model.jobs.len().min(6) + 3).unwrap_or(0)
     };
-    // The fixed subagent card rides above the input while delegations
-    // are in flight; it hides itself the moment none run.
-    let delegations = model.running_delegations();
-    let delegation_height = if short || delegations.is_empty() {
+    // The running-subagent summary rides below the input while any
+    // subagent runs (hidden while the expanded Ctrl+R panel is open).
+    let running_summaries = running_summary_rows(model, now_ms);
+    let delegation_height = if short || running_summaries.is_empty() || model.subagent_panel {
         0
     } else {
-        u16::try_from(delegations.len().min(6) + 2).unwrap_or(0)
+        let cap = 4_usize;
+        let overflow = usize::from(running_summaries.len() > cap);
+        u16::try_from(running_summaries.len().min(cap) + overflow + 2).unwrap_or(0)
     };
     // The completion menu is an OVERLAY above the input band, not a
     // band-stack row: a menu row in the chrome made the content band resize
@@ -772,11 +772,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         Constraint::Length(dock_height),
         Constraint::Length(subagent_height),
         Constraint::Length(job_height),
-        Constraint::Length(delegation_height),
         Constraint::Length(activity_height),
         Constraint::Length(rule_height),
         Constraint::Length(input_height),
         Constraint::Length(rule_height),
+        Constraint::Length(delegation_height),
         Constraint::Length(queue_height),
         Constraint::Length(help_height),
         Constraint::Length(footer_height),
@@ -786,14 +786,14 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let dock_area = sections[3];
     let subagent_area = sections[4];
     let job_area = sections[5];
-    let delegation_area = sections[6];
-    let input_band = sections[9];
+    let input_band = sections[8];
     let input_area = Rect {
         x: input_band.x.saturating_add(input_pad),
         y: input_band.y,
         width: input_width,
         height: input_band.height,
     };
+    let delegation_area = sections[10];
     let queue_area = sections[11];
     let help_area = sections[12];
     let footer_area = sections[13];
@@ -828,6 +828,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         secret_inner: cell(bordered_inner(secret_rect)),
         subagent_prompt: cell(subagent_prompt_box),
         subagent_prompt_inner: cell(bordered_inner(subagent_prompt_box)),
+        terminal_body: CellRect::default(),
+        terminal_scrollbar: CellRect::default(),
         question_scroll: 0,
         approval_scroll: 0,
     };
@@ -990,11 +992,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(top, border_style))),
-            sections[8],
+            sections[7],
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(bottom, border_style))),
-            sections[10],
+            sections[9],
         );
     }
     if input_height > 0 {
@@ -1278,20 +1280,26 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             model.show_hardware_cursor,
         );
     }
-    if let Some(prompt) = &model.subagent_prompt {
-        let caret = model.subagent_prompt_caret.unwrap_or(prompt.text.len());
-        draw_subagent_prompt(
-            frame,
-            area,
-            prompt,
-            palette,
-            mode,
-            focus == InputFocus::SubagentPrompt,
-            caret,
-            model.show_hardware_cursor,
-        );
-    }
+    let preview_meta = model
+        .subagent_preview
+        .as_ref()
+        .filter(|preview| preview.heading == "Subagent")
+        .map(|preview| {
+            let mode = model
+                .subagents
+                .iter()
+                .find(|row| row.id == preview.id)
+                .map_or_else(|| "unknown".to_owned(), |row| row.mode.clone());
+            (
+                mode,
+                model.subagent_effective_status(&preview.id),
+                model.subagent_started_ms(&preview.id),
+            )
+        });
     if let Some(preview) = &model.subagent_preview {
+        let meta = preview_meta
+            .as_ref()
+            .map(|(mode, status, started)| (mode.as_str(), status.as_str(), *started));
         let info = draw_subagent_preview(
             frame,
             area,
@@ -1299,6 +1307,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             model.preview_search.as_ref(),
             palette,
             mode,
+            now_ms,
+            meta,
         );
         sync_preview_search(model, info);
     }
@@ -1335,8 +1345,46 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
         sync_preview_search(model, info);
     }
+    if let Some(prompt) = &model.subagent_prompt {
+        let caret = model.subagent_prompt_caret.unwrap_or(prompt.text.len());
+        let target_name = model.subagent_display_name(&prompt.target);
+        let target_status = model.subagent_effective_status(&prompt.target);
+        draw_subagent_prompt(
+            frame,
+            area,
+            prompt,
+            &target_name,
+            &target_status,
+            palette,
+            mode,
+            focus == InputFocus::SubagentPrompt,
+            caret,
+            model.show_hardware_cursor,
+        );
+    }
     if let Some(view) = &model.terminal {
-        draw_terminal(frame, area, view, palette, mode);
+        let inner = Rect {
+            x: area.x.saturating_add(1),
+            y: area.y.saturating_add(1),
+            width: area.width.saturating_sub(2),
+            height: area.height.saturating_sub(2),
+        };
+        model.frame.terminal_body = cell(inner);
+        model.frame.terminal_scrollbar = cell(Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(1)),
+            y: inner.y,
+            width: u16::from(area.width > 0 && inner.height > 0),
+            height: inner.height,
+        });
+        draw_terminal(
+            frame,
+            area,
+            view,
+            palette,
+            mode,
+            model.show_hardware_cursor,
+            now_ms,
+        );
     }
     if model.search.is_some() {
         crate::search::refresh(model);
@@ -4423,9 +4471,144 @@ fn subagent_progress_suffix(progress: Option<&crate::model::SubagentProgress>) -
     }
 }
 
-/// The fixed subagent card (the in-flight delegations): spinner, name,
-/// task, live activity/usage, elapsed, overflow and clickable-looking
-/// status styling.
+/// One compact running-subagent summary row for the auto card.
+struct RunningSummaryRow {
+    name: String,
+    depth: usize,
+    activity: String,
+    elapsed: String,
+}
+
+fn running_summary_rows(model: &Model, now_ms: i64) -> Vec<RunningSummaryRow> {
+    let mut rows = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in &model.subagents {
+        if model.subagent_effective_status(&row.id) != "running" {
+            continue;
+        }
+        seen.insert(row.id.clone());
+        let progress = model.subagent_progress(&row.id);
+        let activity = progress
+            .map(|progress| progress.activity.clone())
+            .filter(|activity| !activity.trim().is_empty() && activity != "starting")
+            .or_else(|| {
+                model
+                    .running_delegations()
+                    .into_iter()
+                    .find(|delegation| delegation.id == row.id)
+                    .map(|delegation| delegation.task)
+                    .filter(|task| !task.trim().is_empty())
+            })
+            .unwrap_or_else(|| "running".to_owned());
+        let started = model.subagent_started_ms(&row.id);
+        let elapsed = if started > 0 {
+            let elapsed = u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
+            format!(" · {}", format_elapsed(elapsed))
+        } else {
+            String::new()
+        };
+        let depth = model
+            .subagent_lineage(&row.id)
+            .map_or(1, |lineage| lineage.depth.max(1));
+        rows.push(RunningSummaryRow {
+            name: model.subagent_display_name(&row.id),
+            depth,
+            activity,
+            elapsed,
+        });
+    }
+    for delegation in model.running_delegations() {
+        if !seen.insert(delegation.id.clone()) {
+            continue;
+        }
+        let progress = model.subagent_progress(&delegation.id);
+        let activity = progress
+            .map(|progress| progress.activity.clone())
+            .filter(|activity| !activity.trim().is_empty())
+            .unwrap_or_else(|| delegation.task.clone());
+        let elapsed = if delegation.started_ms > 0 {
+            let elapsed = u64::try_from(now_ms.saturating_sub(delegation.started_ms).max(0))
+                .unwrap_or(u64::MAX);
+            format!(" · {}", format_elapsed(elapsed))
+        } else {
+            String::new()
+        };
+        rows.push(RunningSummaryRow {
+            name: if delegation.label.is_empty() {
+                "subagent".to_owned()
+            } else {
+                delegation.label.clone()
+            },
+            depth: 1,
+            activity,
+            elapsed,
+        });
+    }
+    rows
+}
+
+fn subagent_tree_prefix(model: &Model, index: usize) -> String {
+    let row = &model.subagents[index];
+    let Some(lineage) = model.subagent_lineage(&row.id) else {
+        return String::new();
+    };
+    if lineage.depth <= 1 {
+        return String::new();
+    }
+    let has_next_sibling = model.subagents[index + 1..].iter().any(|next| {
+        model
+            .subagent_lineage(&next.id)
+            .is_some_and(|next_lineage| {
+                next_lineage.parent == lineage.parent && next_lineage.depth == lineage.depth
+            })
+    });
+    let branch = if has_next_sibling {
+        "├─ "
+    } else {
+        "└─ "
+    };
+    format!("{}{branch}", "  ".repeat(lineage.depth.saturating_sub(1)))
+}
+
+fn subagent_status_style(status: &str, palette: &Palette, mode: ColorMode) -> Style {
+    match status {
+        "running" => fg(palette.ok, mode).add_modifier(Modifier::BOLD),
+        "failed" => fg(palette.error, mode),
+        "stopped" => fg(palette.warn, mode),
+        _ => fg(palette.dim, mode),
+    }
+}
+
+fn subagent_status_marker(status: &str) -> &'static str {
+    match status {
+        "running" => "●",
+        "failed" => "✕",
+        "stopped" => "■",
+        "done" => "✓",
+        _ => "○",
+    }
+}
+
+fn subagent_status_label(model: &Model, id: &str, now_ms: i64) -> String {
+    let status = model.subagent_effective_status(id);
+    if status == "running" {
+        let started = model.subagent_started_ms(id);
+        if started > 0 {
+            let elapsed = u64::try_from(now_ms.saturating_sub(started).max(0)).unwrap_or(u64::MAX);
+            format!("running {}", format_elapsed(elapsed))
+        } else {
+            "running".to_owned()
+        }
+    } else if let Some(lineage) = model.subagent_lineage(id)
+        && !lineage.status.is_empty()
+    {
+        lineage.status.clone()
+    } else {
+        "inactive".to_owned()
+    }
+}
+
+/// The fixed running-subagent card below the input (auto-visible while runs exist).
 fn render_delegation_card(
     frame: &mut Frame,
     area: Rect,
@@ -4434,58 +4617,64 @@ fn render_delegation_card(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let delegations = model.running_delegations();
-    let spinner = spinner_frame(now_ms);
+    let rows = running_summary_rows(model, now_ms);
     let width = usize::from(area.width.saturating_sub(2));
-    let cap = if delegations.len() > 6 { 5 } else { 6 };
-    let mut lines: Vec<Line<'static>> = delegations
+    let cap = 4_usize;
+    let mut lines: Vec<Line<'static>> = rows
         .iter()
         .take(cap)
         .map(|row| {
-            let name = if row.label.is_empty() {
-                "subagent"
-            } else {
-                row.label.as_str()
-            };
-            let task = row.task.replace('\n', " ");
-            let task = truncate_to_width(&task, 40);
-            let progress = subagent_progress_suffix(model.subagent_progress(&row.id));
-            let elapsed = if row.started_ms > 0 {
-                let elapsed =
-                    u64::try_from(now_ms.saturating_sub(row.started_ms).max(0)).unwrap_or(u64::MAX);
-                format!(" · {}", format_elapsed(elapsed))
-            } else {
-                String::new()
-            };
-            let text = if task.is_empty() {
-                format!("{spinner} {name}{progress}{elapsed}")
-            } else {
-                format!("{spinner} {name} · {task}{progress}{elapsed}")
-            };
-            let text = truncate_to_width(&text, width);
+            let indent = "  ".repeat(row.depth.saturating_sub(1));
+            let activity = truncate_to_width(&row.activity.replace('\n', " "), 48);
+            let text = truncate_to_width(
+                &format!("{indent}● {} · {activity}{}", row.name, row.elapsed),
+                width,
+            );
             Line::from(Span::styled(
                 text,
                 fg(palette.accent, mode).add_modifier(Modifier::BOLD),
             ))
         })
         .collect();
-    if delegations.len() > cap {
+    if rows.len() > cap {
         lines.push(Line::from(Span::styled(
-            truncate_to_width(
-                &format!("  … +{} more delegations", delegations.len() - cap),
-                width,
-            ),
+            truncate_to_width(&format!("  … +{} more running", rows.len() - cap), width),
             fg(palette.dim, mode),
         )));
     }
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(
-            format!(" subagents ({}) ", delegations.len()),
-            fg(palette.accent, mode),
-        ));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+        .border_style(fg(palette.dim, mode));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    let title = format!(" ● subagents · {} running ", rows.len());
+    draw_inline_text(
+        frame,
+        area.x.saturating_add(1),
+        area.y,
+        inner.width,
+        &truncate_to_width(&title, usize::from(inner.width)),
+        fg(palette.ok, mode).add_modifier(Modifier::BOLD),
+    );
+    let hint = "ctrl+r expand";
+    let hint_width = u16::try_from(display_width(hint)).unwrap_or(0);
+    if inner.width >= hint_width.saturating_add(16) {
+        draw_inline_text(
+            frame,
+            area.x
+                .saturating_add(area.width.saturating_sub(1))
+                .saturating_sub(hint_width),
+            area.y,
+            hint_width,
+            hint,
+            fg(palette.dim, mode),
+        );
+    }
 }
 
 /// The docked task panel.
@@ -4552,8 +4741,35 @@ fn short_subagent_id(id: &str) -> String {
     }
 }
 
-/// The docked subagent catalog (Ctrl+R): label-first rows with running/idle
-/// status, mode, elapsed, selection counter, overflow and an empty state.
+const SUBAGENT_PANEL_ROWS: usize = 4;
+
+fn subagent_panel_bounds(model: &Model) -> (usize, usize, usize) {
+    let total = model.subagents.len();
+    let start = model
+        .subagent_selected
+        .saturating_sub(SUBAGENT_PANEL_ROWS.saturating_sub(1));
+    let shown = total.saturating_sub(start).min(SUBAGENT_PANEL_ROWS);
+    let hidden = total.saturating_sub(start.saturating_add(shown));
+    (start, shown, hidden)
+}
+
+/// Height of the docked subagent panel (two lines per row).
+fn subagent_panel_height(model: &Model) -> u16 {
+    let total = model.subagents.len();
+    if total == 0 {
+        return 4;
+    }
+    let (_, shown, _) = subagent_panel_bounds(model);
+    let overflow = usize::from(total > SUBAGENT_PANEL_ROWS);
+    u16::try_from(shown.saturating_mul(2) + overflow + 2).unwrap_or(u16::MAX)
+}
+
+/// The docked subagent catalog (Ctrl+R): tree rows with status, mode,
+/// activity/usage, selection highlight, overflow and an empty state.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the two-line tree rows, selection highlight, border title and hints render in one ordered pass"
+)]
 fn render_subagent_panel(
     frame: &mut Frame,
     area: Rect,
@@ -4563,11 +4779,7 @@ fn render_subagent_panel(
     now_ms: i64,
 ) {
     let total = model.subagents.len();
-    let delegations = model.running_delegations();
-    let rows_cap: usize = if total > 6 { 5 } else { 6 };
-    let start = model
-        .subagent_selected
-        .saturating_sub(rows_cap.saturating_sub(1));
+    let (start, shown, hidden) = subagent_panel_bounds(model);
     let width = usize::from(area.width.saturating_sub(2));
     let mut lines: Vec<Line<'static>> = Vec::new();
     if total == 0 {
@@ -4576,85 +4788,171 @@ fn render_subagent_panel(
             fg(palette.dim, mode),
         )));
     } else {
-        for (index, row) in model
-            .subagents
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(rows_cap)
-        {
+        for index in start..start + shown {
+            let row = &model.subagents[index];
             let selected = index == model.subagent_selected;
-            let label = row
-                .label
-                .as_deref()
-                .filter(|label| !label.is_empty())
-                .map_or_else(|| short_subagent_id(&row.id), str::to_owned);
-            let running = delegations.iter().find(|entry| entry.id == row.id);
-            let status = running.map_or_else(
-                || "○ idle".to_owned(),
-                |delegation| {
-                    if delegation.started_ms > 0 {
-                        let elapsed =
-                            u64::try_from(now_ms.saturating_sub(delegation.started_ms).max(0))
-                                .unwrap_or(u64::MAX);
-                        format!("● running · {}", format_elapsed(elapsed))
-                    } else {
-                        "● running".to_owned()
-                    }
-                },
-            );
-            let marker = if selected { "> " } else { "  " };
-            let style = if selected {
+            let status = model.subagent_effective_status(&row.id);
+            let status_style = subagent_status_style(&status, palette, mode);
+            let status_text = subagent_status_label(model, &row.id, now_ms);
+            let marker = if selected { "› " } else { "  " };
+            let prefix = subagent_tree_prefix(model, index);
+            let name = model.subagent_display_name(&row.id);
+            let short_id = short_subagent_id(&row.id);
+            let descendants = model.subagent_descendant_count(&row.id);
+            let label_style = if selected || status == "running" {
                 fg(palette.accent, mode).add_modifier(Modifier::BOLD)
-            } else if running.is_some() {
-                fg(palette.accent, mode)
+            } else if status == "failed" {
+                fg(palette.error, mode)
             } else {
                 fg(palette.dim, mode)
             };
-            let short_id = short_subagent_id(&row.id);
-            let id_suffix = if short_id == label {
+            let mut first_spans = vec![
+                Span::styled(
+                    format!("{marker}{prefix}{} ", subagent_status_marker(&status)),
+                    status_style,
+                ),
+                Span::styled(name.clone(), label_style),
+                Span::styled(format!(" · {}", row.mode), fg(palette.dim, mode)),
+                Span::styled(format!(" · {status_text}"), status_style),
+            ];
+            if descendants > 0 {
+                first_spans.push(Span::styled(
+                    format!(" (+{descendants})"),
+                    fg(palette.dim, mode),
+                ));
+            }
+            let first = truncate_line_spans(first_spans, width);
+            let mut line = Line::from(first);
+            if selected && mode != ColorMode::None {
+                line = line.style(Style::new().bg(palette.user_bg));
+            }
+            lines.push(line);
+
+            let mut details = Vec::new();
+            if let Some(progress) = model.subagent_progress(&row.id) {
+                if !progress.activity.trim().is_empty() {
+                    details.push(progress.activity.trim().to_owned());
+                }
+                let usage = subagent_usage_text(progress);
+                if !usage.is_empty() {
+                    details.push(usage);
+                }
+                if progress.turns > 0 {
+                    details.push(format!("{} turns", progress.turns));
+                }
+            }
+            if let Some(lineage) = model.subagent_lineage(&row.id)
+                && matches!(status.as_str(), "failed" | "stopped")
+                && let Some(detail) = lineage.detail.as_deref()
+                && !detail.is_empty()
+            {
+                details.push(detail.to_owned());
+            }
+            if short_id != name {
+                details.push(short_id);
+            }
+            let indent = format!("  {prefix}  ");
+            let second_text = if details.is_empty() {
                 String::new()
             } else {
-                format!(" · {short_id}")
+                format!("{indent}{}", details.join(" · "))
             };
-            let progress = subagent_progress_suffix(model.subagent_progress(&row.id));
-            let text = truncate_to_width(
-                &format!(
-                    "{marker}{label} · {} · {status}{progress}{id_suffix}",
-                    row.mode
-                ),
-                width,
-            );
-            lines.push(Line::from(Span::styled(text, style)));
-        }
-        let hidden = total.saturating_sub(start.saturating_add(rows_cap));
-        if hidden > 0 {
+            let second_style = if selected && mode != ColorMode::None {
+                Style::new().bg(palette.user_bg).fg(palette.dim)
+            } else {
+                fg(palette.dim, mode)
+            };
             lines.push(Line::from(Span::styled(
-                truncate_to_width(&format!("  … +{hidden} more subagents"), width),
+                truncate_to_width(&second_text, width),
+                second_style,
+            )));
+        }
+        if total > SUBAGENT_PANEL_ROWS {
+            let overflow = if hidden > 0 {
+                format!("  … +{hidden} more subagents")
+            } else {
+                String::new()
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&overflow, width),
                 fg(palette.dim, mode),
             )));
         }
     }
-    lines.push(Line::from(Span::styled(
-        truncate_to_width(
-            "↑/↓ pgup/pgdn select · enter open · i interrupt · p message · esc close",
-            width,
-        ),
-        fg(palette.dim, mode),
-    )));
-    let title = if total == 0 {
-        " subagents ".to_owned()
-    } else {
-        format!(
-            " subagents ({}/{total}) ",
-            model.subagent_selected.min(total - 1) + 1
-        )
-    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(title, fg(palette.accent, mode)));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+        .border_style(fg(palette.dim, mode));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    if mode != ColorMode::None && total > 0 && model.subagent_selected >= start {
+        let selected_row = model.subagent_selected.saturating_sub(start);
+        if let Ok(offset) = u16::try_from(selected_row.saturating_mul(2))
+            && offset < inner.height
+        {
+            let y = inner.y + offset;
+            for x in inner.x..inner.x + inner.width {
+                if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+                    let style = cell.style().patch(Style::new().bg(palette.user_bg));
+                    cell.set_style(style);
+                }
+            }
+        }
+    }
+    let running_count = model
+        .subagents
+        .iter()
+        .filter(|row| model.subagent_is_running(&row.id))
+        .count();
+    let failed_count = model
+        .subagents
+        .iter()
+        .filter(|row| model.subagent_effective_status(&row.id) == "failed")
+        .count();
+    let (dot, dot_style) = if running_count > 0 {
+        ("●", fg(palette.ok, mode).add_modifier(Modifier::BOLD))
+    } else if failed_count > 0 {
+        ("●", fg(palette.error, mode).add_modifier(Modifier::BOLD))
+    } else {
+        ("○", fg(palette.dim, mode))
+    };
+    let title = if total == 0 {
+        format!(" {dot} subagents (0) ")
+    } else {
+        let mut title = format!(
+            " {dot} subagents ({}/{total}) · {running_count} running",
+            model.subagent_selected.min(total - 1) + 1
+        );
+        if failed_count > 0 {
+            title.push_str(" · ");
+            title.push_str(&failed_count.to_string());
+            title.push_str(" failed");
+        }
+        title.push(' ');
+        title
+    };
+    draw_inline_text(
+        frame,
+        area.x.saturating_add(1),
+        area.y,
+        inner.width,
+        &truncate_to_width(&title, usize::from(inner.width)),
+        dot_style,
+    );
+    let hint = "↑/↓ select · enter transcript · p message · i interrupt · x clear · esc close";
+    let hint_shown = truncate_to_width(hint, usize::from(inner.width));
+    draw_inline_text(
+        frame,
+        area.x.saturating_add(1),
+        area.y.saturating_add(area.height.saturating_sub(1)),
+        inner.width,
+        &hint_shown,
+        fg(palette.dim, mode),
+    );
 }
 
 /// The docked `/jobs` panel: selected row plus the panel vocabulary.
@@ -5182,80 +5480,403 @@ fn terminal_cell_style(style: crate::terminal_view::TerminalStyle) -> Style {
     out
 }
 
+fn terminal_short_id(id: &str) -> String {
+    let raw = id.rsplit('-').next().unwrap_or(id);
+    let skip = raw.chars().count().saturating_sub(6);
+    raw.chars().skip(skip).collect()
+}
+
+fn terminal_line_spans(line: &[(char, crate::terminal_view::TerminalStyle)]) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut text = String::new();
+    let mut current: Option<crate::terminal_view::TerminalStyle> = None;
+    for &(ch, style) in line {
+        if current != Some(style) && !text.is_empty() {
+            spans.push(Span::styled(
+                std::mem::take(&mut text),
+                terminal_cell_style(current.unwrap_or_default()),
+            ));
+        }
+        current = Some(style);
+        text.push(ch);
+    }
+    if !text.is_empty() {
+        spans.push(Span::styled(
+            text,
+            terminal_cell_style(current.unwrap_or_default()),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn draw_inline_text(
+    frame: &mut Frame,
+    x: u16,
+    y: u16,
+    max_width: u16,
+    text: &str,
+    style: Style,
+) -> u16 {
+    if max_width == 0 {
+        return 0;
+    }
+    let buffer = frame.buffer_mut();
+    let mut column = x;
+    let end = x.saturating_add(max_width);
+    for ch in text.chars() {
+        let width = u16::try_from(display_width(&ch.to_string())).unwrap_or(1);
+        if width == 0 {
+            continue;
+        }
+        if column.saturating_add(width) > end {
+            break;
+        }
+        if let Some(cell) = buffer.cell_mut((column, y)) {
+            cell.set_symbol(&ch.to_string());
+            cell.set_style(style);
+        }
+        if width == 2
+            && column.saturating_add(1) < end
+            && let Some(cell) = buffer.cell_mut((column.saturating_add(1), y))
+        {
+            cell.set_symbol(" ");
+            cell.set_style(style);
+        }
+        column += width;
+    }
+    column.saturating_sub(x)
+}
+
+fn truncate_line_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0_usize;
+    'outer: for span in spans {
+        let mut text = String::new();
+        for ch in span.content.chars() {
+            let width = display_width(&ch.to_string());
+            if used.saturating_add(width) > max_width {
+                if !text.is_empty() {
+                    out.push(Span::styled(text, span.style));
+                }
+                break 'outer;
+            }
+            used += width;
+            text.push(ch);
+        }
+        if !text.is_empty() {
+            out.push(Span::styled(text, span.style));
+        }
+    }
+    out
+}
+
+fn draw_inline_spans(frame: &mut Frame, x: u16, y: u16, max_width: u16, spans: &[Span<'_>]) -> u16 {
+    let mut used = 0_u16;
+    for span in spans {
+        let remaining = max_width.saturating_sub(used);
+        if remaining == 0 {
+            break;
+        }
+        used = used.saturating_add(draw_inline_text(
+            frame,
+            x.saturating_add(used),
+            y,
+            remaining,
+            &span.content,
+            span.style,
+        ));
+    }
+    used
+}
+
+#[expect(
+    clippy::too_many_lines,
+    clippy::option_if_let_else,
+    reason = "one terminal frame lays out body, cursor, selection, scrollbar, and border chrome in order"
+)]
 fn draw_terminal(
     frame: &mut Frame,
     area: Rect,
     view: &TerminalView,
     palette: &Palette,
     mode: ColorMode,
+    hardware: bool,
+    now_ms: i64,
 ) {
     frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let cursor = if view.writable && !view.closed && view.cursor_visible() {
+        view.cursor()
+    } else {
+        None
+    };
+    let total = view
+        .line_count()
+        .max(cursor.map_or(0, |(line, _)| line.saturating_add(1)));
+    let height = usize::from(inner.height);
+    let max_scroll = total.saturating_sub(height);
+    let back = usize::from(view.scroll).min(max_scroll);
+    let scroll = max_scroll.saturating_sub(back);
+    let lines = view.styled_lines_range(scroll, height);
+    let visible: Vec<Line> = lines.iter().map(|line| terminal_line_spans(line)).collect();
+    frame.render_widget(Paragraph::new(visible), inner);
+
+    let search_style = if mode == ColorMode::None {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().bg(palette.warn).fg(palette.user_bg)
+    };
+    if let Some(search) = view.search() {
+        for hit in &search.matches {
+            if hit.line < scroll || hit.line >= scroll + height {
+                continue;
+            }
+            let row = inner.y + u16::try_from(hit.line - scroll).unwrap_or(u16::MAX);
+            let last_col = usize::from(inner.width.saturating_sub(1));
+            let first = hit.start_col.min(last_col);
+            let last = hit.end_col.min(last_col);
+            for column in first..=last {
+                let x = inner.x + u16::try_from(column).unwrap_or(u16::MAX);
+                if let Some(cell) = frame.buffer_mut().cell_mut((x, row)) {
+                    cell.set_style(search_style);
+                }
+            }
+        }
+    }
+    let selection_style = if mode == ColorMode::None {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().bg(palette.accent).fg(palette.user_bg)
+    };
+    if let Some(selection) = view.selection() {
+        let ((start_line, start_col), (end_line, end_col)) = selection.ordered();
+        for line_index in start_line..=end_line {
+            if line_index < scroll || line_index >= scroll + height {
+                continue;
+            }
+            let row = inner.y + u16::try_from(line_index - scroll).unwrap_or(u16::MAX);
+            let first = if line_index == start_line {
+                start_col
+            } else {
+                0
+            };
+            let last = if line_index == end_line {
+                end_col
+            } else {
+                usize::from(inner.width.saturating_sub(1))
+            };
+            let first = first.min(usize::from(inner.width.saturating_sub(1)));
+            let last = last.min(usize::from(inner.width.saturating_sub(1)));
+            for column in first..=last {
+                let x = inner.x + u16::try_from(column).unwrap_or(u16::MAX);
+                if let Some(cell) = frame.buffer_mut().cell_mut((x, row)) {
+                    cell.set_style(selection_style);
+                }
+            }
+        }
+    }
+
+    if let Some((line, column)) = cursor
+        && back == 0
+        && line >= scroll
+        && line < scroll + height
+        && inner.width > 0
+    {
+        let row = inner.y + u16::try_from(line - scroll).unwrap_or(u16::MAX);
+        let column = column.min(usize::from(inner.width.saturating_sub(1)));
+        let x = inner.x + u16::try_from(column).unwrap_or(u16::MAX);
+        if hardware {
+            frame.set_cursor_position(Position::new(x, row));
+        } else if let Some(cell) = frame.buffer_mut().cell_mut((x, row)) {
+            let style = if mode == ColorMode::None {
+                Style::new().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::new().bg(palette.accent).fg(palette.user_bg)
+            };
+            cell.set_style(style);
+        }
+    }
+
+    let right_x = area.x.saturating_add(area.width.saturating_sub(1));
+    if max_scroll > 0 && inner.height > 0 && area.width > 0 {
+        let total_height = usize::from(inner.height);
+        let thumb_height = ((total_height * total_height) / total.max(1)).clamp(1, total_height);
+        let travel = total_height.saturating_sub(thumb_height);
+        let thumb_top = scroll.saturating_mul(travel) / max_scroll.max(1);
+        for row in 0..total_height {
+            let y = inner.y + u16::try_from(row).unwrap_or(u16::MAX);
+            let thumb = row >= thumb_top && row < thumb_top.saturating_add(thumb_height);
+            let (symbol, style) = if thumb {
+                ("█", fg(palette.accent, mode))
+            } else {
+                ("│", fg(palette.dim, mode))
+            };
+            if let Some(cell) = frame.buffer_mut().cell_mut((right_x, y)) {
+                cell.set_symbol(symbol);
+                cell.set_style(style);
+            }
+        }
+    }
+
+    // Top border: state dot + title + short id; detach hint on the right.
     let osc_title = view
         .osc_title()
         .map(str::trim)
         .filter(|title| !title.is_empty() && *title != view.title);
-    let name = osc_title.map_or_else(
+    let primary = osc_title.map_or_else(
         || view.title.clone(),
-        |title| format!("{} ({title})", view.title),
+        |title| format!("{} — {title}", view.title),
     );
-    let title = if view.closed {
-        format!(" Terminal · {name} · closed ")
+    let state_color = if view.closed {
+        palette.dim
     } else if view.writable {
-        format!(" Terminal · {name} · attached ")
+        palette.ok
     } else {
-        format!(" Terminal · {name} · read-only ")
+        palette.warn
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .title(Span::styled(
-            title,
+    let dot = if view.writable && !view.closed {
+        "●"
+    } else {
+        "○"
+    };
+    let mut title_spans = vec![
+        Span::styled(
+            format!(" {dot} "),
+            fg(state_color, mode).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            primary,
             fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-    let body = Rect {
-        height: inner.height.saturating_sub(1),
-        ..inner
-    };
-    let lines = view.styled_lines();
-    let total = lines.len();
-    let max_scroll = total.saturating_sub(usize::from(body.height));
-    let back = usize::from(view.scroll).min(max_scroll);
-    let scroll = max_scroll.saturating_sub(back);
-    let status = scroll_status(scroll, total, usize::from(body.height));
-    let visible: Vec<Line> = lines
-        .iter()
-        .skip(scroll)
-        .take(usize::from(body.height))
-        .map(|line| {
-            Line::from(
-                line.iter()
-                    .map(|(ch, style)| Span::styled(ch.to_string(), terminal_cell_style(*style)))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(visible), body);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!(
-                "{status} · type to send · esc detach · shift+↑/↓ pgup/pgdn scroll · ctrl+c ^C"
-            ),
+        ),
+    ];
+    if view.closed {
+        let code = view
+            .exit_code
+            .map_or_else(String::new, |code| format!(" · exit {code}"));
+        title_spans.push(Span::styled(
+            format!(" · closed{code}"),
             fg(palette.dim, mode),
-        ))),
-        Rect {
-            y: inner.y + inner.height.saturating_sub(1),
-            height: 1,
-            ..inner
-        },
+        ));
+    } else if !view.writable {
+        title_spans.push(Span::styled(" · read-only", fg(palette.warn, mode)));
+    }
+    title_spans.push(Span::styled(
+        format!(" · {}", terminal_short_id(&view.id)),
+        fg(palette.dim, mode),
+    ));
+    let detach_hint = "ctrl+] detach";
+    let detach_width = u16::try_from(display_width(detach_hint)).unwrap_or(u16::MAX);
+    let inner_width = inner.width;
+    let show_detach = inner_width >= detach_width.saturating_add(12);
+    let title_max = if show_detach {
+        inner_width.saturating_sub(detach_width.saturating_add(1))
+    } else {
+        inner_width
+    };
+    draw_inline_spans(
+        frame,
+        area.x.saturating_add(1),
+        area.y,
+        title_max,
+        &title_spans,
     );
+    if show_detach {
+        draw_inline_text(
+            frame,
+            area.x
+                .saturating_add(area.width.saturating_sub(1))
+                .saturating_sub(detach_width),
+            area.y,
+            detach_width,
+            detach_hint,
+            fg(palette.dim, mode),
+        );
+    }
+
+    // Bottom border: scroll/live status on the left, new-output/live hint right.
+    let bottom_y = area.y.saturating_add(area.height.saturating_sub(1));
+    let (status_text, status_style, right_hint) = if let Some(search) = view.search() {
+        let matches = search.matches.len();
+        let right = if matches == 0 {
+            "No matches".to_owned()
+        } else {
+            format!("{}/{}", search.selected + 1, matches)
+        };
+        (
+            format!("/{}", search.query),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+            right,
+        )
+    } else if let Some(flash) = view.flash_text(now_ms) {
+        (flash.to_owned(), fg(palette.ok, mode), String::new())
+    } else if back > 0 {
+        (
+            format!(
+                "↑{back} · SCROLL · {}",
+                scroll_status(scroll, total, height)
+            ),
+            fg(palette.warn, mode),
+            if view.new_lines() > 0 {
+                format!("↓ {} new lines", view.new_lines())
+            } else {
+                "shift+End live".to_owned()
+            },
+        )
+    } else {
+        (
+            format!("● LIVE · {total}/{total}"),
+            fg(palette.ok, mode),
+            String::new(),
+        )
+    };
+    let right_width = u16::try_from(display_width(&right_hint)).unwrap_or(0);
+    let show_right = right_width > 0 && inner_width >= right_width.saturating_add(12);
+    let status_max = if show_right {
+        inner_width.saturating_sub(right_width.saturating_add(1))
+    } else {
+        inner_width
+    };
+    let status_shown = truncate_to_width(&status_text, usize::from(status_max));
+    draw_inline_text(
+        frame,
+        area.x.saturating_add(1),
+        bottom_y,
+        status_max,
+        &status_shown,
+        status_style,
+    );
+    if show_right {
+        draw_inline_text(
+            frame,
+            area.x
+                .saturating_add(area.width.saturating_sub(1))
+                .saturating_sub(right_width),
+            bottom_y,
+            right_width,
+            &right_hint,
+            if view.new_lines() > 0 {
+                fg(palette.accent, mode)
+            } else {
+                fg(palette.dim, mode)
+            },
+        );
+    }
 }
 
 /// The read-only child-session preview overlay.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the preview renderer receives the overlay, palette, search state and subagent chrome metadata"
+)]
 fn draw_subagent_preview(
     frame: &mut Frame,
     area: Rect,
@@ -5263,31 +5884,159 @@ fn draw_subagent_preview(
     search: Option<&crate::model::PreviewSearch>,
     palette: &Palette,
     mode: ColorMode,
+    now_ms: i64,
+    meta: Option<(&str, &str, i64)>,
 ) -> Option<PreviewDrawInfo> {
-    let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
-    let lines = if preview.heading == "Subagent" {
-        let rendered =
-            render_markdown_with(&preview.lines.join("\n"), md_colors(palette, mode), width);
-        let mut wrapped: Vec<Line<'static>> = Vec::new();
-        for line in &rendered.lines {
-            for spans in wrap_styled_line(line, usize::from(width)) {
-                wrapped.push(Line::from(spans));
-            }
+    if preview.heading != "Subagent" {
+        let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
+        let lines = wrapped_plain_preview(&preview.lines, width, palette, mode);
+        return draw_preview_card(
+            frame,
+            area,
+            format!(" {} · {} ", preview.heading, preview.title),
+            lines,
+            usize::from(preview.scroll),
+            search,
+            palette,
+            mode,
+        );
+    }
+    let overlay = preview_overlay_rect(area);
+    if overlay.width == 0 || overlay.height == 0 {
+        return None;
+    }
+    let width = overlay.width.saturating_sub(2).max(1);
+    let rendered = render_markdown_with(&preview.lines.join("\n"), md_colors(palette, mode), width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for line in &rendered.lines {
+        for spans in wrap_styled_line(line, usize::from(width)) {
+            lines.push(Line::from(spans));
         }
-        wrapped
+    }
+    let match_rows = apply_preview_search(&mut lines, search, palette, mode);
+    frame.render_widget(Clear, overlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(fg(palette.dim, mode));
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
+    if inner.width == 0 || inner.height == 0 {
+        return None;
+    }
+    let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
+    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let status = scroll_status(scroll, lines.len(), usize::from(inner.height));
+    let visible: Vec<Line> = lines
+        .iter()
+        .skip(scroll)
+        .take(usize::from(inner.height))
+        .map(borrow_line)
+        .collect();
+    frame.render_widget(Paragraph::new(visible), inner);
+    render_scrollbar(frame, inner, scroll, lines.len(), palette, mode);
+
+    let (mode_word, status_word, started_ms) = meta.unwrap_or(("unknown", "inactive", 0));
+    let status_style = subagent_status_style(status_word, palette, mode);
+    let dot = subagent_status_marker(status_word);
+    let elapsed = if status_word == "running" && started_ms > 0 {
+        let elapsed = u64::try_from(now_ms.saturating_sub(started_ms).max(0)).unwrap_or(u64::MAX);
+        format!(" {}", format_elapsed(elapsed))
     } else {
-        wrapped_plain_preview(&preview.lines, width, palette, mode)
+        String::new()
     };
-    draw_preview_card(
+    let short_id = short_subagent_id(&preview.id);
+    let mut title_spans = vec![
+        Span::styled(
+            format!(" {dot} "),
+            status_style.add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("Subagent · {}", preview.title),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !matches!(mode_word, "" | "unknown" | "nested") {
+        title_spans.push(Span::styled(
+            format!(" · {mode_word}"),
+            fg(palette.dim, mode),
+        ));
+    }
+    title_spans.push(Span::styled(
+        format!(" · {status_word}{elapsed}"),
+        status_style,
+    ));
+    title_spans.push(Span::styled(
+        format!(" · {short_id} "),
+        fg(palette.dim, mode),
+    ));
+    let right_hint = "p msg · i int";
+    let right_width = u16::try_from(display_width(right_hint)).unwrap_or(0);
+    let title_total: usize = title_spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum();
+    let show_right =
+        usize::from(inner.width) >= title_total.saturating_add(usize::from(right_width) + 2);
+    let title_max = if show_right {
+        inner.width.saturating_sub(right_width.saturating_add(1))
+    } else {
+        inner.width
+    };
+    draw_inline_spans(
         frame,
-        area,
-        format!(" {} · {} ", preview.heading, preview.title),
-        lines,
-        usize::from(preview.scroll),
-        search,
-        palette,
-        mode,
-    )
+        overlay.x.saturating_add(1),
+        overlay.y,
+        title_max,
+        &truncate_line_spans(title_spans, usize::from(title_max)),
+    );
+    if show_right {
+        draw_inline_text(
+            frame,
+            overlay
+                .x
+                .saturating_add(overlay.width.saturating_sub(1))
+                .saturating_sub(right_width),
+            overlay.y,
+            right_width,
+            right_hint,
+            fg(palette.dim, mode),
+        );
+    }
+    let bottom_y = overlay.y.saturating_add(overlay.height.saturating_sub(1));
+    let esc_hint = "esc close";
+    let esc_width = u16::try_from(display_width(esc_hint)).unwrap_or(0);
+    let show_esc = inner.width >= esc_width.saturating_add(16);
+    let status_max = if show_esc {
+        inner.width.saturating_sub(esc_width.saturating_add(1))
+    } else {
+        inner.width
+    };
+    draw_inline_text(
+        frame,
+        overlay.x.saturating_add(1),
+        bottom_y,
+        status_max,
+        &truncate_to_width(&status, usize::from(status_max)),
+        fg(palette.dim, mode),
+    );
+    if show_esc {
+        draw_inline_text(
+            frame,
+            overlay
+                .x
+                .saturating_add(overlay.width.saturating_sub(1))
+                .saturating_sub(esc_width),
+            bottom_y,
+            esc_width,
+            esc_hint,
+            fg(palette.dim, mode),
+        );
+    }
+    Some(PreviewDrawInfo {
+        match_rows,
+        viewport_rows: inner.height,
+    })
 }
 
 /// The parent-to-child message composer (bottom-anchored overlay).
@@ -5299,6 +6048,8 @@ fn draw_subagent_prompt(
     frame: &mut Frame,
     area: Rect,
     prompt: &crate::model::SubagentPrompt,
+    target_name: &str,
+    target_status: &str,
     palette: &Palette,
     mode: ColorMode,
     focused: bool,
@@ -5315,10 +6066,7 @@ fn draw_subagent_prompt(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .title(Span::styled(
-            format!(" message {} · enter send · esc cancel ", prompt.target),
-            fg(palette.accent, mode),
-        ));
+        .border_style(fg(palette.dim, mode));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     if inner.width == 0 || inner.height == 0 {
@@ -5353,6 +6101,36 @@ fn draw_subagent_prompt(
         let column = layout.caret_col.min(inner.width.saturating_sub(1));
         place_focused_cursor(frame, hardware, inner.x + column, inner.y + row);
     }
+    let status_style = subagent_status_style(target_status, palette, mode);
+    let dot = subagent_status_marker(target_status);
+    let title_spans = vec![
+        Span::styled(
+            format!(" {dot} "),
+            status_style.add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("message → {target_name}"),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" · {target_status} "), status_style),
+    ];
+    draw_inline_spans(
+        frame,
+        rect.x.saturating_add(1),
+        rect.y,
+        inner.width,
+        &truncate_line_spans(title_spans, usize::from(inner.width)),
+    );
+    let hint = "enter send · shift+enter newline · esc cancel";
+    let bottom_y = rect.y.saturating_add(rect.height.saturating_sub(1));
+    draw_inline_text(
+        frame,
+        rect.x.saturating_add(1),
+        bottom_y,
+        inner.width,
+        &truncate_to_width(hint, usize::from(inner.width)),
+        fg(palette.dim, mode),
+    );
 }
 
 /// Rendered approval-card facts: effective command scroll and option hit rows.
@@ -9142,7 +9920,94 @@ mod input_and_overlay_render_tests {
         let mut model = Model::new("s", "/work");
         model.terminal = Some(view);
         let frame = frame_text(&draw_terminal(&mut model, 80, 24));
-        assert!(frame.contains("bash (Build shell)"), "{frame}");
+        assert!(frame.contains("bash — Build shell"), "{frame}");
+    }
+
+    #[test]
+    fn terminal_mouse_selects_text_locally_and_ctrl_shift_c_copies() {
+        let mut model = Model::new("s", "/work");
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                    "sequence":1,"screen":"alpha\r\nbeta","writable":true,
+                    "info":{"cols":20,"rows":4}
+                }}}),
+            )
+            .expect("view"),
+        );
+        let _ = draw_terminal(&mut model, 80, 24);
+        let body = model.frame.terminal_body;
+        let down = mouse(
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            body.x + 1,
+            body.y,
+        );
+        assert_eq!(
+            crate::mouse::handle_mouse_outcome(&mut model, down),
+            crate::mouse::MouseOutcome::None
+        );
+        let drag = mouse(
+            crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+            body.x + 2,
+            body.y + 1,
+        );
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, drag);
+        let up = mouse(
+            crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            body.x + 2,
+            body.y + 1,
+        );
+        let _ = crate::mouse::handle_mouse_outcome(&mut model, up);
+        assert_eq!(
+            model
+                .terminal
+                .as_ref()
+                .and_then(crate::terminal_view::TerminalView::selected_text)
+                .as_deref(),
+            Some("lpha\nbet")
+        );
+        let copy = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('C'),
+            crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::SHIFT,
+        );
+        assert_eq!(
+            handle_key(&mut model, copy, 0),
+            KeyAction::CopySelection("lpha\nbet".to_owned())
+        );
+    }
+
+    #[test]
+    fn terminal_chrome_shows_live_and_scrolled_status() {
+        use std::fmt::Write as _;
+        let mut screen = String::from("\u{1b}[?1000h");
+        for i in 0..40 {
+            let _ = write!(screen, "row{i}\r\n");
+        }
+        let mut model = Model::new("s", "/work");
+        model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                    "sequence":1,
+                    "screen": screen,
+                    "writable":true,
+                    "info":{"cols":20,"rows":3,"title":"bash"}
+                }}}),
+            )
+            .expect("view"),
+        );
+        let live = frame_text(&draw_terminal(&mut model, 60, 10));
+        assert!(live.contains("● LIVE"), "{live}");
+        assert!(live.contains("ctrl+] detach"), "{live}");
+        let up = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::PageUp,
+            crossterm::event::KeyModifiers::SHIFT,
+        );
+        let _ = handle_key(&mut model, up, 0);
+        let scrolled = frame_text(&draw_terminal(&mut model, 60, 10));
+        assert!(scrolled.contains("SCROLL"), "{scrolled}");
+        assert!(scrolled.contains("shift+End live"), "{scrolled}");
     }
 
     #[test]
@@ -9152,7 +10017,7 @@ mod input_and_overlay_render_tests {
             crate::terminal_view::TerminalView::from_open(
                 "term-1",
                 &serde_json::json!({"stream":{"streamId":"s-1","open":{
-                    "sequence":1,"screen":"","writable":true
+                    "sequence":1,"screen":"\u{1b}[?1000h","writable":true
                 }}}),
             )
             .expect("view"),
@@ -9657,6 +10522,107 @@ mod input_and_overlay_render_tests {
     }
 
     #[test]
+    fn subagent_tree_auto_summary_and_clear_finished_subtree() {
+        let mut model = Model::new("s", "/work");
+        model.apply_descendant_rows(&[
+            serde_json::json!({"kind":"child","id":"child-1","label":"research","status":"inactive","parent":"s","depth":1}),
+            serde_json::json!({"kind":"child","id":"child-2","label":"review","status":"running","parent":"s","depth":1}),
+            serde_json::json!({"kind":"child","id":"grand-1","label":"nested","status":"running","parent":"child-1","depth":2}),
+        ]);
+        let ids: Vec<&str> = model.subagents.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["child-1", "grand-1", "child-2"]);
+        assert_eq!(model.subagent_descendant_count("child-1"), 1);
+        model.apply_subagent_start(&serde_json::json!({
+            "id": "child-1",
+            "parent": "s",
+            "local": true,
+        }));
+        let frame = frame_text(&draw_terminal(&mut model, 80, 32));
+        assert!(frame.contains("● subagents · 3 running"), "{frame}");
+        let input_at = frame.find("Type a message").expect("input row");
+        let summary_at = frame
+            .find("● subagents · 2 running")
+            .or_else(|| frame.find("● subagents · 3 running"));
+        assert!(summary_at.is_some_and(|at| at > 0));
+        assert!(
+            input_at < frame.find("nested").expect("nested activity"),
+            "the running summary sits below the input: {frame}"
+        );
+        model.subagent_panel = true;
+        let frame = frame_text(&draw_terminal(&mut model, 80, 32));
+        assert!(frame.contains("subagents (1/3)"), "{frame}");
+        assert!(frame.contains("└─ "), "{frame}");
+        assert!(frame.contains("(+1)"), "{frame}");
+        assert!(frame.contains("nested"), "{frame}");
+
+        model.apply_subagent_end(&serde_json::json!({
+            "id": "child-1",
+            "parent": "s",
+            "stopReason": "completed",
+        }));
+        assert!(!model.clear_finished_subagent("child-1"));
+        model.apply_subagent_end(&serde_json::json!({
+            "id": "grand-1",
+            "parent": "child-1",
+            "stopReason": "aborted",
+        }));
+        model.subagent_selected = 0;
+        assert_eq!(
+            handle_key(
+                &mut model,
+                plain_key(crossterm::event::KeyCode::Char('x')),
+                0
+            ),
+            KeyAction::None
+        );
+        assert_eq!(model.subagents.len(), 1);
+        assert_eq!(model.subagents[0].id, "child-2");
+        let frame = frame_text(&draw_terminal(&mut model, 80, 32));
+        assert!(frame.contains("subagents (1/1)"), "{frame}");
+    }
+
+    #[test]
+    fn subagent_preview_keys_message_and_interrupt() {
+        let mut model = Model::new("s", "/work");
+        model.apply_descendant_rows(&[serde_json::json!({
+            "kind":"child","id":"child-2","label":"review","status":"running","parent":"s","depth":1
+        })]);
+        model.subagent_preview = Some(crate::model::SubagentPreview {
+            heading: "Subagent".to_owned(),
+            id: "child-2".to_owned(),
+            title: "review".to_owned(),
+            lines: vec!["user: go".to_owned()],
+            scroll: 0,
+        });
+        let frame = frame_text(&draw_terminal(&mut model, 70, 24));
+        assert!(frame.contains("Subagent · review"), "{frame}");
+        assert!(frame.contains("running"), "{frame}");
+        assert!(frame.contains("p msg"), "{frame}");
+        assert!(frame.contains("esc close"), "{frame}");
+        assert_eq!(
+            handle_key(
+                &mut model,
+                plain_key(crossterm::event::KeyCode::Char('p')),
+                0
+            ),
+            KeyAction::None
+        );
+        assert_eq!(
+            model.subagent_prompt.as_ref().map(|p| p.target.as_str()),
+            Some("child-2")
+        );
+        model.subagent_prompt = None;
+        assert_eq!(
+            handle_key(
+                &mut model,
+                plain_key(crossterm::event::KeyCode::Char('i')),
+                0
+            ),
+            KeyAction::SubagentInterrupt("child-2".to_owned())
+        );
+    }
+
+    #[test]
     fn subagent_panel_empty_state_status_overflow_and_preview_markdown() {
         let mut model = Model::new("s", "/work");
         model.subagent_panel = true;
@@ -9665,7 +10631,8 @@ mod input_and_overlay_render_tests {
             frame.contains("No subagents — use the subagent tool to delegate."),
             "{frame}"
         );
-        assert!(frame.contains("pgup/pgdn"), "{frame}");
+        assert!(frame.contains("enter transcript"), "{frame}");
+        assert!(frame.contains("x clear"), "{frame}");
         for index in 0..8 {
             model.subagents.push(crate::model::SubagentRow {
                 id: format!("child-{index}-abcdefghijklmnop"),
@@ -9682,8 +10649,8 @@ mod input_and_overlay_render_tests {
         let frame = frame_text(&draw_terminal(&mut model, 80, 24));
         assert!(frame.contains("subagents (1/8)"), "{frame}");
         assert!(frame.contains("worker 0"), "{frame}");
-        assert!(frame.contains("● running"), "{frame}");
-        assert!(frame.contains("… +3 more subagents"), "{frame}");
+        assert!(frame.contains("· running"), "{frame}");
+        assert!(frame.contains("… +4 more subagents"), "{frame}");
         model.subagent_preview = Some(crate::model::SubagentPreview {
             heading: "Subagent".to_owned(),
             id: "child-0-abcdefghijklmnop".to_owned(),

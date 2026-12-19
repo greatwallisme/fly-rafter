@@ -1459,6 +1459,7 @@ impl ShellService {
                     backend_type: require_str(request, "type", "terminals spawn")?,
                     name: opt_str(request, "name"),
                     cwd: opt_str(request, "cwd"),
+                    interactive: false,
                 };
                 let result = self
                     .terminals
@@ -1650,10 +1651,14 @@ impl ShellService {
             wire::METHOD_ATTACH_OPEN => {
                 let session_id = require_str(request, "sessionId", "terminals attach")?;
                 let id = require_str(request, "id", "terminals attach")?;
-                self.browser().attach_open(&session_id, &id).map_or_else(
-                    |failure| Ok(refused(failure)),
-                    |open| Ok(json!({ "stream": open })),
-                )
+                let raw_projection =
+                    request.get("projection").and_then(Value::as_str) == Some("ansi");
+                self.browser()
+                    .attach_open(&session_id, &id, raw_projection)
+                    .map_or_else(
+                        |failure| Ok(refused(failure)),
+                        |open| Ok(json!({ "stream": open })),
+                    )
             }
             wire::METHOD_ATTACH_POLL => {
                 let stream_id = require_str(request, "streamId", "terminals attach poll")?;
@@ -3395,6 +3400,75 @@ mod tests {
             "cursor {polled} must pass the pre-write {cursor}"
         );
         let close = terminals_call(&service, 4009, &json!({ "sessionId": "s-web", "id": "t1" }));
+        assert_eq!(close["closed"], true, "{close}");
+        service.dispose();
+    }
+
+    #[test]
+    fn the_web_band_ansi_projection_streams_raw_pty_bytes() {
+        let service = terminal_service();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let create = terminals_call(
+            &service,
+            4003,
+            &json!({
+                "sessionId": "s-ansi",
+                "cwd": cwd,
+                "request": { "id": "t1", "cols": 80, "rows": 24 },
+            }),
+        );
+        assert_eq!(create["terminal"]["state"], "running", "{create}");
+        let open = terminals_call(
+            &service,
+            4006,
+            &json!({ "sessionId": "s-ansi", "id": "t1", "projection": "ansi" }),
+        );
+        let snapshot = open["stream"]["open"]["screen"]
+            .as_str()
+            .expect("raw snapshot screen")
+            .to_owned();
+        assert!(
+            snapshot.contains('\u{1b}'),
+            "raw projection keeps ANSI bytes: {snapshot:?}"
+        );
+        let stream_id = open["stream"]["streamId"]
+            .as_str()
+            .expect("attach stream")
+            .to_owned();
+        let _ = terminals_call(
+            &service,
+            4007,
+            &json!({
+                "streamId": stream_id,
+                "deposit": { "type": "write", "sequence": 1, "data": "printf 'A\\bB'\n" },
+            }),
+        );
+        let mut output = String::new();
+        for _ in 0..50 {
+            let reply = terminals_call(
+                &service,
+                4007,
+                &json!({ "streamId": stream_id, "cursor": 0 }),
+            );
+            for frame in reply["frames"].as_array().cloned().unwrap_or_default() {
+                if frame["type"] == "output" {
+                    output.push_str(frame["data"].as_str().unwrap_or(""));
+                }
+            }
+            if output.contains("A\u{8}B") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            output.contains("A\u{8}B"),
+            "raw output keeps the backspace echo: {output:?}"
+        );
+        let close = terminals_call(
+            &service,
+            4009,
+            &json!({ "sessionId": "s-ansi", "id": "t1" }),
+        );
         assert_eq!(close["closed"], true, "{close}");
         service.dispose();
     }

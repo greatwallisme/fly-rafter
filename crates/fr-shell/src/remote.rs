@@ -1159,6 +1159,7 @@ mod remote_terminal_tests {
                 backend_type: "shell".to_owned(),
                 name: None,
                 cwd: Some("/tmp".to_owned()),
+                interactive: false,
             })
             .expect("remote terminal spawns");
         assert_eq!(session.pid(), Some(4242));

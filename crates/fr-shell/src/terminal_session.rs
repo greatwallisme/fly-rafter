@@ -48,7 +48,7 @@ impl Dimensions for SessionSize {
 }
 
 use crate::terminal::{TerminalForeground, TerminalHandle};
-use crate::terminal_buffer::BoundedTextBuffer;
+use crate::terminal_buffer::{BoundedTextBuffer, RawOutputBuffer};
 use crate::terminal_registry::BackendSession;
 use crate::terminal_sanitize::{CONTROLLED_PROMPT, TerminalSanitizer};
 
@@ -526,6 +526,8 @@ pub struct LocalPtySession {
     core_ready: Condvar,
     /// The retained scrollback (pump writer, readers).
     scrollback: Mutex<BoundedTextBuffer>,
+    /// Raw decoded PTY output for screen-aware attach clients.
+    raw_output: Mutex<RawOutputBuffer>,
     /// The emulator reply feed (listener writer, reply-writer reader).
     feed: Arc<ReplyFeed>,
     /// The sanitizer state (pump thread exclusive under its lock).
@@ -553,6 +555,7 @@ impl LocalPtySession {
         let feed = Arc::new(ReplyFeed::default());
         let scrollback =
             BoundedTextBuffer::new(config.scrollback_max_bytes, Some(config.scrollback_lines));
+        let raw_output = RawOutputBuffer::new(config.scrollback_max_bytes);
         let sanitizer = TerminalSanitizer::new(config.max_read_bytes);
         let session = Arc::new(Self {
             handle,
@@ -582,6 +585,7 @@ impl LocalPtySession {
             }),
             core_ready: Condvar::new(),
             scrollback: Mutex::new(scrollback),
+            raw_output: Mutex::new(raw_output),
             sanitizer: Mutex::new(sanitizer),
             feed: Arc::clone(&feed),
             scrollback_truncated: AtomicBool::new(false),
@@ -613,6 +617,18 @@ impl LocalPtySession {
     /// `scrollback.isEmpty` startup gate).
     fn scrollback_is_empty(&self) -> bool {
         recover(&self.scrollback).is_empty()
+    }
+
+    /// Returns the retained raw PTY transcript and its total byte count.
+    #[must_use]
+    pub fn raw_snapshot(&self) -> (String, u64) {
+        recover(&self.raw_output).snapshot()
+    }
+
+    /// Returns raw PTY bytes after `offset`, flagging buffer eviction.
+    #[must_use]
+    pub fn raw_since(&self, offset: u64) -> (String, u64, bool) {
+        recover(&self.raw_output).since(offset)
     }
 
     /// Awaits the settled result of the active send, if any.
@@ -880,6 +896,14 @@ impl BackendSession for LocalPtySession {
         Self::read(self, offset, count)
     }
 
+    fn raw_snapshot(&self) -> Option<(String, u64)> {
+        Some(Self::raw_snapshot(self))
+    }
+
+    fn raw_since(&self, offset: u64) -> Option<(String, u64, bool)> {
+        Some(Self::raw_since(self, offset))
+    }
+
     fn signal(&self, name: &str) -> Result<i64, String> {
         Self::signal(self, name)
     }
@@ -1100,6 +1124,7 @@ fn run_pump(session: &LocalPtySession, reader: &mut dyn Read, feed: &Arc<ReplyFe
         if decoded.is_empty() {
             continue;
         }
+        recover(&session.raw_output).append(&decoded);
         processor.advance(&mut term, decoded.as_bytes());
         session.absorb_sanitized(&decoded);
     }

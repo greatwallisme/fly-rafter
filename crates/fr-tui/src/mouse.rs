@@ -37,18 +37,8 @@ pub fn handle_mouse(model: &mut Model, mouse: MouseEvent) -> Option<KeyEvent> {
     reason = "pointer routing covers terminal forwarding, wheel, clicks, scrollbar drag, selection drag and hover"
 )]
 pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
-    if let Some(view) = model.terminal.as_ref() {
-        let writable = view.writable && !view.closed;
-        if writable
-            && !matches!(
-                mouse.kind,
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-            )
-        {
-            return MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
-                terminal_mouse_sequence(mouse),
-            ));
-        }
+    if model.terminal.is_some() {
+        return handle_terminal_mouse(model, mouse);
     }
     match mouse.kind {
         MouseEventKind::ScrollUp => {
@@ -164,6 +154,130 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
             MouseOutcome::None
         }
         _ => MouseOutcome::None,
+    }
+}
+
+/// Routes one mouse event while the terminal attach overlay is open.
+fn handle_terminal_mouse(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
+    let body = model.frame.terminal_body;
+    let scrollbar = model.frame.terminal_scrollbar;
+    let Some(view) = model.terminal.as_ref() else {
+        return MouseOutcome::None;
+    };
+    let writable = view.writable && !view.closed;
+    let alt_screen = view.alt_screen();
+    let mouse_mode = view.mouse_reporting();
+    let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left)
+            if scrollbar.height > 0 && scrollbar.contains(mouse.column, mouse.row) =>
+        {
+            model.scrollbar_drag = true;
+            terminal_scrollbar_to_row(model, mouse.row);
+            return MouseOutcome::None;
+        }
+        MouseEventKind::Drag(MouseButton::Left) if model.scrollbar_drag => {
+            terminal_scrollbar_to_row(model, mouse.row);
+            return MouseOutcome::None;
+        }
+        MouseEventKind::Up(MouseButton::Left) if model.scrollbar_drag => {
+            model.scrollbar_drag = false;
+            return MouseOutcome::None;
+        }
+        _ => {}
+    }
+    if writable && mouse_mode && !shift {
+        return MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
+            terminal_mouse_sequence(mouse),
+        ));
+    }
+    match mouse.kind {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let up = mouse.kind == MouseEventKind::ScrollUp;
+            if alt_screen {
+                if writable {
+                    let sequence = if up { "\u{1b}[A" } else { "\u{1b}[B" };
+                    return MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
+                        sequence.to_owned(),
+                    ));
+                }
+                return MouseOutcome::None;
+            }
+            if let Some(view) = model.terminal.as_mut() {
+                view.scroll_by(if up { 1 } else { -1 });
+            }
+            MouseOutcome::None
+        }
+        MouseEventKind::Down(MouseButton::Left) if body.contains(mouse.column, mouse.row) => {
+            if let Some((line, column)) = terminal_point(model, mouse.column, mouse.row)
+                && let Some(view) = model.terminal.as_mut()
+            {
+                view.start_selection(line, column);
+            }
+            MouseOutcome::None
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if let Some((line, column)) = terminal_point(model, mouse.column, mouse.row)
+                && let Some(view) = model.terminal.as_mut()
+            {
+                view.update_selection(line, column);
+            }
+            MouseOutcome::None
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            if let Some(view) = model.terminal.as_mut() {
+                view.finish_selection();
+            }
+            MouseOutcome::None
+        }
+        _ => MouseOutcome::None,
+    }
+}
+
+/// Maps one pointer coordinate to terminal content `(line, display column)`.
+fn terminal_point(model: &Model, column: u16, row: u16) -> Option<(usize, usize)> {
+    let view = model.terminal.as_ref()?;
+    let body = model.frame.terminal_body;
+    if body.width == 0 || body.height == 0 {
+        return None;
+    }
+    let col = usize::from(
+        column
+            .saturating_sub(body.x)
+            .min(body.width.saturating_sub(1)),
+    );
+    let row_in = usize::from(
+        row.saturating_sub(body.y)
+            .min(body.height.saturating_sub(1)),
+    );
+    let top = view.scroll_top(usize::from(body.height));
+    Some((top + row_in, col))
+}
+
+/// Maps one scrollbar row onto the terminal scroll offset.
+fn terminal_scrollbar_to_row(model: &mut Model, row: u16) {
+    let body = model.frame.terminal_body;
+    if body.height < 2 {
+        return;
+    }
+    let Some(view) = model.terminal.as_ref() else {
+        return;
+    };
+    let cursor_line = view.cursor().map_or(0, |(line, _)| line.saturating_add(1));
+    let total = view.line_count().max(cursor_line);
+    let max_scroll = total.saturating_sub(usize::from(body.height));
+    if max_scroll == 0 {
+        if let Some(view) = model.terminal.as_mut() {
+            view.scroll_to(0);
+        }
+        return;
+    }
+    let pos = usize::from(row.saturating_sub(body.y).min(body.height - 1));
+    let travel = usize::from(body.height - 1).max(1);
+    let top = pos.saturating_mul(max_scroll) / travel;
+    let back = max_scroll.saturating_sub(top);
+    if let Some(view) = model.terminal.as_mut() {
+        view.scroll_to(u16::try_from(back).unwrap_or(u16::MAX));
     }
 }
 

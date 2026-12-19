@@ -146,6 +146,8 @@ pub struct SpawnRequest {
     pub name: Option<String>,
     /// The optional working directory.
     pub cwd: Option<String>,
+    /// Whether this is a user-facing interactive terminal (real TERM/pagers).
+    pub interactive: bool,
 }
 
 /// One published PTY session snapshot (the dsh `TerminalSessionSnapshot`).
@@ -205,6 +207,8 @@ pub struct BackendSpawnSpec {
     pub name: Option<String>,
     /// The optional working directory.
     pub cwd: Option<String>,
+    /// Whether this is a user-facing interactive terminal (real TERM/pagers).
+    pub interactive: bool,
 }
 
 /// One replaceable PTY backend (the dsh `TerminalBackend`).
@@ -246,6 +250,16 @@ pub trait BackendSession: Send + Sync + crate::host_exit::HostExitTarget {
     ///
     /// Returns the backend's read validation text.
     fn read(&self, offset: Option<usize>, count: Option<usize>) -> Result<ReadPage, String>;
+
+    /// Returns the retained raw PTY transcript and its total byte count.
+    fn raw_snapshot(&self) -> Option<(String, u64)> {
+        None
+    }
+
+    /// Returns raw PTY bytes after `offset`, flagging buffer eviction.
+    fn raw_since(&self, _offset: u64) -> Option<(String, u64, bool)> {
+        None
+    }
 
     /// Delivers one allowed signal to the foreground group.
     ///
@@ -618,6 +632,7 @@ impl TerminalRegistry {
             backend_type: request.backend_type.clone(),
             name: request.name.clone(),
             cwd: request.cwd.clone(),
+            interactive: request.interactive,
         });
         match spawned {
             Ok(session) => {
@@ -905,6 +920,41 @@ impl TerminalRegistry {
             Arc::clone(&state.expect_owned(owner, session_id)?.session)
         };
         session.read(offset, count).map_err(TerminalFailure::plain)
+    }
+
+    /// Reads the retained raw PTY transcript for screen-aware attach clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ownership failure.
+    pub fn raw_snapshot(
+        &self,
+        owner: &str,
+        session_id: &str,
+    ) -> Result<Option<(String, u64)>, TerminalFailure> {
+        let session = {
+            let mut state = self.lock();
+            Arc::clone(&state.expect_owned(owner, session_id)?.session)
+        };
+        Ok(session.raw_snapshot())
+    }
+
+    /// Reads raw PTY bytes after `offset` and reports buffer eviction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ownership failure.
+    pub fn raw_since(
+        &self,
+        owner: &str,
+        session_id: &str,
+        offset: u64,
+    ) -> Result<Option<(String, u64, bool)>, TerminalFailure> {
+        let session = {
+            let mut state = self.lock();
+            Arc::clone(&state.expect_owned(owner, session_id)?.session)
+        };
+        Ok(session.raw_since(offset))
     }
 
     /// Delivers an allowed signal through an owned backend session.
@@ -1489,6 +1539,7 @@ mod tests {
             backend_type: backend_type.to_owned(),
             name: name.map(str::to_owned),
             cwd: None,
+            interactive: false,
         }
     }
 
@@ -1698,6 +1749,7 @@ mod tests {
                     backend_type: "pwsh".to_owned(),
                     name: Some("held".to_owned()),
                     cwd: None,
+                    interactive: false,
                 },
             )
         });

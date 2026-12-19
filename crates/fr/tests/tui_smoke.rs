@@ -112,6 +112,15 @@ fn tmux_smoke_covers_approvals_questions_holdback_and_exit() {
     run_smoke().expect("the TUI tmux acceptance run");
 }
 
+/// The `/terminal` tmux smoke: line editing (backspace), screen clearing,
+/// resize propagation, Ctrl+C forwarding, detach, and clean exit.
+#[test]
+fn tmux_smoke_covers_the_terminal_page() {
+    require_artifacts();
+    require_tool("tmux");
+    run_script("scripts/tui-terminal-smoke.sh", 180).expect("the TUI terminal acceptance run");
+}
+
 /// The TUI `/` skill face (bug.md acceptance): the menu lists a real
 /// `<FR_HOME>/skills` row, a prefix narrows it, and both the picked row and
 /// the hand-typed `/name` line start a turn whose request carries the skill

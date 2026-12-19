@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # P2 terminal-page tmux smoke: `/terminal new` under the danger-full-access
 # mode (the terminal backend is sandbox-confined; workspace-write refuses
-# the PTY device), attach, type one command, observe output, detach, exit.
+# the PTY device), attach, exercise line editing/backspace, screen clearing,
+# resize propagation, Ctrl+C delivery, detach, and clean exit.
 #
 # Requires: target/debug/fr (cargo build --workspace), tmux.
 # Usage: scripts/tui-terminal-smoke.sh
@@ -38,6 +39,26 @@ wait_for() {
     snapshot >&2
     return 1
 }
+wait_for_count() {
+    local pattern=$1 count=$2 tries=${3:-200}
+    for _ in $(seq 1 "$tries"); do
+        if (( $(snapshot | grep -cF -- "$pattern" || true) >= count )); then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "timed out waiting for $count occurrences of: $pattern" >&2
+    snapshot >&2
+    return 1
+}
+assert_absent() {
+    local pattern=$1 message=$2
+    if snapshot | grep -qF -- "$pattern"; then
+        echo "$message" >&2
+        snapshot >&2
+        exit 1
+    fi
+}
 
 tmux new-session -d -s "$SESSION" -x 100 -y 32 "bash --noprofile --norc"
 tmux send-keys -t "$SESSION" "cd $WORK/ws" C-m
@@ -54,12 +75,51 @@ sleep 0.2
 tmux send-keys -t "$SESSION" Enter
 wait_for "Shells"
 tmux send-keys -t "$SESSION" Enter
-wait_for "Terminal ·"
-tmux send-keys -t "$SESSION" "echo tui-term"
+wait_for "fr>"
+wait_for "ctrl+] detach"
+
+# Line editing: the shell deletes the suffix, and the rendered screen must
+# show the edited line rather than appending stale characters.
+tmux send-keys -t "$SESSION" "echo tui-XED"
+sleep 0.3
+tmux send-keys -t "$SESSION" BSpace BSpace BSpace
+sleep 0.3
+tmux send-keys -t "$SESSION" "OK"
+wait_for "echo tui-OK"
+assert_absent "XED" "backspace did not remove the stale text from the rendered terminal"
+tmux send-keys -t "$SESSION" Enter
+wait_for_count "tui-OK" 2
+
+# Cursor-addressed screen output (clear) must replace the old viewport.
+# The echoed command spells the expression, not its expansion, so the marker
+# below appears only once the command has actually run.
+tmux send-keys -t "$SESSION" "clear; echo SCREEN-\$((40+2))-OK"
 sleep 0.2
 tmux send-keys -t "$SESSION" Enter
-wait_for "tui-term"
-tmux send-keys -t "$SESSION" Escape
+wait_for "SCREEN-42-OK"
+assert_absent "tui-OK" "clear did not repaint the terminal viewport"
+
+# Window resize must propagate to the PTY and keep the shell responsive.
+tmux resize-window -t "$SESSION" -x 120 -y 36
+sleep 0.5
+tmux send-keys -t "$SESSION" "echo RESIZE-OK"
+sleep 0.2
+tmux send-keys -t "$SESSION" Enter
+wait_for_count "RESIZE-OK" 2
+
+# Ctrl+C is forwarded as 0x03 to the child process (not consumed locally).
+tmux send-keys -t "$SESSION" "sleep 30"
+sleep 0.2
+tmux send-keys -t "$SESSION" Enter
+sleep 0.3
+tmux send-keys -t "$SESSION" C-c
+sleep 0.4
+tmux send-keys -t "$SESSION" "echo CTRL-C-OK"
+sleep 0.2
+tmux send-keys -t "$SESSION" Enter
+wait_for_count "CTRL-C-OK" 2
+
+tmux send-keys -t "$SESSION" C-]
 sleep 0.2
 tmux send-keys -t "$SESSION" C-c
 sleep 0.2

@@ -253,14 +253,30 @@ pub fn validate_config(config: &ResolvedBackendConfig) -> Result<(), String> {
 /// installs.
 #[must_use]
 pub fn child_environment(spec: &BackendSpawnSpec, dialect: ShellDialect) -> Vec<(String, String)> {
-    let mut common = vec![
-        ("TERM".to_owned(), "dumb".to_owned()),
-        ("PAGER".to_owned(), "cat".to_owned()),
-        ("GIT_PAGER".to_owned(), "cat".to_owned()),
-        ("FR_SHELL".to_owned(), "1".to_owned()),
-        ("FR_SESSION_ID".to_owned(), spec.owner.clone()),
-        ("FR_PTY_SESSION_ID".to_owned(), spec.session_id.clone()),
-    ];
+    let mut common = if spec.interactive {
+        // Browser/TUI terminals are real interactive screens: keep the
+        // caller's TERM (falling back to xterm-256color) and leave pager
+        // preferences to the user's environment so full-screen programs work.
+        let term = std::env::var("TERM")
+            .ok()
+            .filter(|value| !value.is_empty() && value != "dumb")
+            .unwrap_or_else(|| "xterm-256color".to_owned());
+        vec![
+            ("TERM".to_owned(), term),
+            ("FR_SHELL".to_owned(), "1".to_owned()),
+            ("FR_SESSION_ID".to_owned(), spec.owner.clone()),
+            ("FR_PTY_SESSION_ID".to_owned(), spec.session_id.clone()),
+        ]
+    } else {
+        vec![
+            ("TERM".to_owned(), "dumb".to_owned()),
+            ("PAGER".to_owned(), "cat".to_owned()),
+            ("GIT_PAGER".to_owned(), "cat".to_owned()),
+            ("FR_SHELL".to_owned(), "1".to_owned()),
+            ("FR_SESSION_ID".to_owned(), spec.owner.clone()),
+            ("FR_PTY_SESSION_ID".to_owned(), spec.session_id.clone()),
+        ]
+    };
     if dialect == ShellDialect::Pwsh {
         // pwsh ignores PS1/PROMPT_COMMAND; its prompt is installed by
         // the startup bootstrap instead, and NO_COLOR keeps the
@@ -696,8 +712,23 @@ mod tests {
             backend_type: "shell".to_owned(),
             name: None,
             cwd: None,
+            interactive: false,
         };
         let bash = child_environment(&spec, ShellDialect::Bash);
+        let interactive_spec = crate::terminal_registry::BackendSpawnSpec {
+            interactive: true,
+            ..spec.clone()
+        };
+        let interactive = child_environment(&interactive_spec, ShellDialect::Bash);
+        let interactive_find = |key: &str| {
+            interactive
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
+        assert_ne!(interactive_find("TERM").as_deref(), Some("dumb"));
+        assert_eq!(interactive_find("PAGER"), None);
+        assert_eq!(interactive_find("GIT_PAGER"), None);
         let find = |key: &str| {
             bash.iter()
                 .find(|(name, _)| name == key)
@@ -830,6 +861,7 @@ mod tests {
                     backend_type: "shell".to_owned(),
                     name: None,
                     cwd: None,
+                    interactive: false,
                 },
             )
             .expect("the quiet backend publishes");
@@ -873,6 +905,7 @@ mod tests {
                     backend_type: "shell".to_owned(),
                     name: None,
                     cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+                    interactive: false,
                 },
             )
             .expect("the interactive bash reaches readiness");

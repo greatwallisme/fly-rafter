@@ -3477,14 +3477,22 @@ fn terminal_shell_picker(link: &HostLink) -> Result<Picker, String> {
     Ok(Picker::new(PickerKind::Shell, "Shells", rows))
 }
 
+/// The terminal overlay's body dimensions (border excluded).
+fn terminal_overlay_size() -> Option<(u16, u16)> {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(cols, rows)| (cols.saturating_sub(2).max(2), rows.saturating_sub(2).max(1)))
+}
+
 /// Creates one terminal and attaches it.
 fn create_terminal(link: &HostLink, model: &mut Model, shell: Option<&str>) -> Result<(), String> {
     use fr_wire::services::terminals_browser;
     let id = format!("term-{}", uuid::Uuid::new_v4().simple());
+    let (cols, rows) = terminal_overlay_size().unwrap_or((80, 24));
     let mut request = json!({
         "sessionId": model.session_id,
         "cwd": model.cwd,
-        "request": { "id": id, "cols": 80, "rows": 24 }
+        "request": { "id": id, "cols": cols, "rows": rows }
     });
     if let Some(shell) = shell {
         request["request"]["shellPath"] = json!(shell);
@@ -3506,7 +3514,7 @@ fn attach_terminal(link: &HostLink, model: &mut Model, id: &str) -> Result<(), S
     let reply = link.require(
         terminals_browser::SERVICE_NAME,
         terminals_browser::METHOD_ATTACH_OPEN,
-        &json!({ "sessionId": model.session_id, "id": id })
+        &json!({ "sessionId": model.session_id, "id": id, "projection": "ansi" })
             .to_string()
             .into_bytes(),
     )?;
@@ -3793,12 +3801,9 @@ fn dispatch_terminal_send(link: &HostLink, model: &mut Model, data: &str) {
 /// Propagates terminal-size changes to an attached PTY as a `resize`
 /// deposit command (the terminal view keeps the last sent dimensions).
 fn sync_terminal_resize(link: &HostLink, model: &mut Model) {
-    let Ok((cols, rows)) = crossterm::terminal::size() else {
+    let Some((cols, rows)) = terminal_overlay_size() else {
         return;
     };
-    // The overlay draws a border plus footer around the terminal body.
-    let cols = cols.saturating_sub(2).max(2);
-    let rows = rows.saturating_sub(3).max(1);
     let error = model.terminal.as_mut().and_then(|view| {
         view.resize_command(cols, rows)
             .and_then(|command| send_terminal_deposit(link, view, &command).err())
@@ -3809,13 +3814,15 @@ fn sync_terminal_resize(link: &HostLink, model: &mut Model) {
 }
 
 /// Polls the open attach stream and folds its frames.
-fn poll_terminal(link: &HostLink, model: &mut Model) -> Result<(), String> {
+///
+/// Returns whether the view changed (so an idle terminal does not repaint).
+fn poll_terminal(link: &HostLink, model: &mut Model) -> Result<bool, String> {
     use fr_wire::services::terminals_browser;
     let Some(view) = model.terminal.as_mut() else {
-        return Ok(());
+        return Ok(false);
     };
     if view.closed {
-        return Ok(());
+        return Ok(false);
     }
     let reply = link.require(
         terminals_browser::SERVICE_NAME,
@@ -3905,6 +3912,32 @@ fn message_preview_lines(events: &[fr_wire::event::SessionEvent]) -> Vec<String>
     }
     let start = lines.len().saturating_sub(120);
     lines.split_off(start)
+}
+
+/// Refreshes the subagent tree from the catalog's `listDescendants` face.
+fn refresh_subagent_tree(link: &HostLink, model: &mut Model) -> Result<bool, String> {
+    use fr_wire::services::subagents;
+    let payload = json!({ "rootSessionId": model.session_id });
+    let reply = link.require(
+        subagents::SERVICE_NAME,
+        subagents::METHOD_LIST_DESCENDANTS,
+        &payload.to_string().into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("subagent descendants decode failed: {error}"))?;
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("subagent descendants refused");
+        return Err(message.to_owned());
+    }
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(model.apply_descendant_rows(&entries))
 }
 
 fn open_subagent_preview(link: &HostLink, model: &mut Model, target: &str) -> Result<(), String> {
@@ -6204,6 +6237,9 @@ async fn ui_loop(
     let mut was_running = false;
     let mut last_trim = std::time::Instant::now();
     let mut last_preview_refresh = std::time::Instant::now();
+    let mut last_subagent_refresh = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
@@ -6262,14 +6298,28 @@ async fn ui_loop(
                             crate::mouse::MouseOutcome::Action(
                                 KeyAction::CopySelection(text),
                             ) => {
-                                let notice = match copy_text(
+                                let copied = copy_text(
                                     terminal.backend_mut().writer_mut(),
                                     &text,
-                                ) {
-                                    Ok(()) => ("Copied selection.".to_owned(), Level::Info),
-                                    Err(message) => (message, Level::Error),
+                                );
+                                let message = match copied {
+                                    Ok(()) => "Copied selection.".to_owned(),
+                                    Err(ref message) => message.clone(),
                                 };
-                                core.model.notice(notice.0, notice.1);
+                                let level = if copied.is_ok() {
+                                    Level::Info
+                                } else {
+                                    Level::Error
+                                };
+                                if let Some(view) = core.model.terminal.as_mut() {
+                                    let flash = if copied.is_ok() {
+                                        format!("Copied {} chars", text.chars().count())
+                                    } else {
+                                        message.clone()
+                                    };
+                                    view.set_flash(flash, now_ms());
+                                }
+                                core.model.notice(message, level);
                                 dirty = true;
                                 None
                             }
@@ -6353,14 +6403,28 @@ async fn ui_loop(
                                 dirty = true;
                             }
                             KeyAction::CopySelection(text) => {
-                                let notice = match copy_text(
+                                let copied = copy_text(
                                     terminal.backend_mut().writer_mut(),
                                     &text,
-                                ) {
-                                    Ok(()) => ("Copied selection.".to_owned(), Level::Info),
-                                    Err(message) => (message, Level::Error),
+                                );
+                                let message = match copied {
+                                    Ok(()) => "Copied selection.".to_owned(),
+                                    Err(ref message) => message.clone(),
                                 };
-                                core.model.notice(notice.0, notice.1);
+                                let level = if copied.is_ok() {
+                                    Level::Info
+                                } else {
+                                    Level::Error
+                                };
+                                if let Some(view) = core.model.terminal.as_mut() {
+                                    let flash = if copied.is_ok() {
+                                        format!("Copied {} chars", text.chars().count())
+                                    } else {
+                                        message.clone()
+                                    };
+                                    view.set_flash(flash, now_ms());
+                                }
+                                core.model.notice(message, level);
                                 dirty = true;
                             }
                             KeyAction::CopyPreview(text) => {
@@ -7089,6 +7153,13 @@ async fn ui_loop(
                                         Level::Info,
                                     ),
                                     Err(message) => {
+                                        // Keep the draft so the operator can retry.
+                                        core.model.subagent_prompt =
+                                            Some(crate::model::SubagentPrompt {
+                                                target: target.clone(),
+                                                text: text.clone(),
+                                            });
+                                        core.model.subagent_prompt_caret = Some(text.len());
                                         core.model.notice(
                                             format!("Subagent message failed: {message}"),
                                             Level::Error,
@@ -7609,13 +7680,26 @@ async fn ui_loop(
                     .as_ref()
                     .is_some_and(|view| !view.closed)
                 {
-                    if let Err(message) = poll_terminal(&link, &mut core.model) {
-                        core.model.notice(message, Level::Error);
-                        core.model.terminal = None;
-                    } else {
-                        sync_terminal_resize(&link, &mut core.model);
+                    match poll_terminal(&link, &mut core.model) {
+                        Ok(true) => dirty = true,
+                        Ok(false) => {}
+                        Err(message) => {
+                            core.model.notice(message, Level::Error);
+                            core.model.terminal = None;
+                            dirty = true;
+                        }
                     }
-                    dirty = true;
+                    sync_terminal_resize(&link, &mut core.model);
+                }
+                let tree_wanted = core.model.subagent_panel
+                    || !core.model.running_delegations().is_empty();
+                if tree_wanted
+                    && last_subagent_refresh.elapsed() >= std::time::Duration::from_millis(500)
+                {
+                    last_subagent_refresh = std::time::Instant::now();
+                    if matches!(refresh_subagent_tree(&link, &mut core.model), Ok(true)) {
+                        dirty = true;
+                    }
                 }
                 if last_preview_refresh.elapsed() >= std::time::Duration::from_millis(500)
                     && let Some(target) = core
@@ -13682,7 +13766,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_overlay_owns_keys_and_esc_detaches() {
+    fn terminal_overlay_owns_keys_and_ctrl_bracket_detaches() {
         let mut model = Model::new("s1", "/work");
         model.terminal = Some(
             crate::terminal_view::TerminalView::from_open(
@@ -13697,9 +13781,50 @@ mod tests {
         );
         assert_eq!(
             crate::keys::handle_key(&mut model, key(KeyCode::Esc), 0),
+            KeyAction::TerminalSend("\u{1b}".to_owned())
+        );
+        let detach = crossterm::event::KeyEvent::new(
+            KeyCode::Char(']'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut model, detach, 0),
             KeyAction::None
         );
         assert!(model.terminal.is_none());
+
+        let mut search_model = Model::new("s1", "/work");
+        search_model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":"alpha","writable":true}}}),
+            )
+            .expect("view"),
+        );
+        let open_search = crossterm::event::KeyEvent::new(
+            KeyCode::Char('F'),
+            crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::SHIFT,
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut search_model, open_search, 0),
+            KeyAction::None
+        );
+        assert!(
+            search_model
+                .terminal
+                .as_ref()
+                .is_some_and(|v| v.search().is_some())
+        );
+        assert_eq!(
+            crate::keys::handle_key(&mut search_model, key(KeyCode::Esc), 0),
+            KeyAction::None
+        );
+        assert!(
+            search_model
+                .terminal
+                .as_ref()
+                .is_some_and(|v| v.search().is_none())
+        );
     }
 
     #[test]

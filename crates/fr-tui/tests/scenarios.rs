@@ -659,9 +659,9 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
     assert!(frame.contains("subagents"));
     assert!(frame.contains("child-1"));
     assert!(frame.contains("continuable"));
-    assert!(frame.contains("enter open"), "{frame}");
+    assert!(frame.contains("enter transcript"), "{frame}");
     assert!(
-        frame.contains("> research"),
+        frame.contains("› ○ research"),
         "the selected row is marked label-first: {frame}"
     );
 }
@@ -697,7 +697,7 @@ fn subagent_preview_and_message_overlays_render() {
         text: "hello child".to_owned(),
     });
     let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
-    assert!(frame.contains("message child-1"), "{frame}");
+    assert!(frame.contains("message → child-1"), "{frame}");
     assert!(frame.contains("hello child"), "{frame}");
     let _ = screen(&mut model, 1, 1, ColorMode::None, 0);
 }

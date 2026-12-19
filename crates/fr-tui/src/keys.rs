@@ -1830,21 +1830,43 @@ fn handle_secret_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 /// Routes one key inside the terminal attach overlay.
 ///
 /// Plain keys and arrows are forwarded to the PTY (vi/less/full-screen
-/// programs stay usable); Shift+arrows/PageUp/PageDown scroll the local
-/// view. `Esc` remains detach and `Ctrl+C` sends `0x03` per PRD 18.2.
+/// programs stay usable); `Ctrl+]` detaches, `Esc` goes to the child, and
+/// `Ctrl+Shift+C` copies the local selection. Shift+arrows/PageUp/PageDown
+/// scroll the local view on the main screen.
 fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
-    if key.code == KeyCode::Esc {
+    if matches!(key.code, KeyCode::Char(']' | '5')) && key.modifiers.contains(KeyModifiers::CONTROL)
+    {
         model.terminal = None;
         return KeyAction::None;
     }
     let Some(view) = model.terminal.as_mut() else {
         return KeyAction::None;
     };
+    if matches!(key.code, KeyCode::Char(ch) if ch.eq_ignore_ascii_case(&'c'))
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && key.modifiers.contains(KeyModifiers::SHIFT)
+    {
+        return view
+            .selected_text()
+            .map_or(KeyAction::None, KeyAction::CopySelection);
+    }
+    if view.search().is_some() {
+        return handle_terminal_search_key(view, key);
+    }
+    if matches!(key.code, KeyCode::Char(ch) if ch.eq_ignore_ascii_case(&'f'))
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && key.modifiers.contains(KeyModifiers::SHIFT)
+    {
+        view.clear_selection();
+        view.open_search();
+        return KeyAction::None;
+    }
     if view.closed {
         return KeyAction::None;
     }
-    if key.modifiers.contains(KeyModifiers::SHIFT) {
-        let delta: Option<i32> = match key.code {
+    if key.modifiers.contains(KeyModifiers::SHIFT)
+        && !view.alt_screen()
+        && let Some(delta) = match key.code {
             KeyCode::Up => Some(1),
             KeyCode::Down => Some(-1),
             KeyCode::PageUp => Some(10),
@@ -1852,28 +1874,25 @@ fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             KeyCode::Home => Some(i32::from(u16::MAX)),
             KeyCode::End => Some(-i32::from(u16::MAX)),
             _ => None,
-        };
-        if let Some(delta) = delta {
-            let next = i32::from(view.scroll).saturating_add(delta).max(0);
-            view.scroll = u16::try_from(next).unwrap_or(u16::MAX);
-            return KeyAction::None;
         }
+    {
+        view.scroll_by(delta);
+        return KeyAction::None;
     }
     if !view.writable {
-        let delta: Option<i32> = match key.code {
+        if let Some(delta) = match key.code {
             KeyCode::Up => Some(1),
             KeyCode::Down => Some(-1),
             KeyCode::PageUp => Some(10),
             KeyCode::PageDown => Some(-10),
             _ => None,
-        };
-        if let Some(delta) = delta {
-            let next = i32::from(view.scroll).saturating_add(delta).max(0);
-            view.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+        } {
+            view.scroll_by(delta);
         }
         return KeyAction::None;
     }
     let bytes = match key.code {
+        KeyCode::Esc => Some("\u{1b}".to_owned()),
         KeyCode::Enter => Some("\r".to_owned()),
         KeyCode::Backspace => Some("\u{7f}".to_owned()),
         KeyCode::Tab => Some("\t".to_owned()),
@@ -1910,7 +1929,32 @@ fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         KeyCode::Char(character) => Some(character.to_string()),
         _ => None,
     };
+    if bytes.is_some() {
+        view.clear_selection();
+    }
     bytes.map_or(KeyAction::None, KeyAction::TerminalSend)
+}
+
+/// Routes one key while the terminal scrollback search bar is open.
+fn handle_terminal_search_key(
+    view: &mut crate::terminal_view::TerminalView,
+    key: KeyEvent,
+) -> KeyAction {
+    match key.code {
+        KeyCode::Esc => view.close_search(),
+        KeyCode::Enter | KeyCode::Tab | KeyCode::Down => view.search_step(true),
+        KeyCode::BackTab | KeyCode::Up => view.search_step(false),
+        KeyCode::Backspace => view.search_backspace(),
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => view.search_clear(),
+        KeyCode::Char(ch)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            view.search_push(ch);
+        }
+        _ => {}
+    }
+    KeyAction::None
 }
 
 /// Routes one key inside the Ctrl+R subagent catalog (docked, not modal:
@@ -1965,11 +2009,7 @@ fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             let Some(row) = model.subagents.get(model.subagent_selected) else {
                 return KeyAction::None;
             };
-            if !model
-                .running_delegations()
-                .iter()
-                .any(|delegation| delegation.id == row.id)
-            {
+            if !model.subagent_is_running(&row.id) {
                 model.notice(
                     format!("Subagent {} is not running; nothing to interrupt.", row.id),
                     crate::model::Level::Info,
@@ -1979,23 +2019,50 @@ fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             KeyAction::SubagentInterrupt(row.id.clone())
         }
         KeyCode::Char('p') => {
-            if let Some(row) = model.subagents.get(model.subagent_selected) {
-                let draft = model
-                    .subagent_prompt_draft
-                    .take()
-                    .filter(|(target, _)| *target == row.id)
-                    .map(|(_, text)| text)
-                    .unwrap_or_default();
-                model.subagent_prompt = Some(crate::model::SubagentPrompt {
-                    target: row.id.clone(),
-                    text: draft,
-                });
-                model.subagent_prompt_caret = None;
+            if let Some(id) = model
+                .subagents
+                .get(model.subagent_selected)
+                .map(|row| row.id.clone())
+            {
+                open_subagent_prompt(model, &id);
             }
+            KeyAction::None
+        }
+        KeyCode::Char('x') => {
+            if let Some(id) = model
+                .subagents
+                .get(model.subagent_selected)
+                .map(|row| row.id.clone())
+                && !model.clear_finished_subagent(&id)
+            {
+                model.notice(
+                    format!("Subagent {id} is still running; interrupt it first."),
+                    crate::model::Level::Info,
+                );
+            }
+            KeyAction::None
+        }
+        KeyCode::Char('X') => {
+            model.clear_finished_subagents();
             KeyAction::None
         }
         _ => KeyAction::None,
     }
+}
+
+/// Opens the message composer for one subagent, restoring a saved draft.
+fn open_subagent_prompt(model: &mut Model, target: &str) {
+    let draft = model
+        .subagent_prompt_draft
+        .take()
+        .filter(|(saved, _)| saved == target)
+        .map(|(_, text)| text)
+        .unwrap_or_default();
+    model.subagent_prompt = Some(crate::model::SubagentPrompt {
+        target: target.to_owned(),
+        text: draft,
+    });
+    model.subagent_prompt_caret = None;
 }
 
 /// Current caret byte offset inside the subagent prompt text.
@@ -2111,6 +2178,29 @@ fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     if let Some(action) = handle_preview_chrome_key(model, key) {
         return action;
+    }
+    let target = model
+        .subagent_preview
+        .as_ref()
+        .map(|preview| (preview.id.clone(), preview.heading == "Subagent"));
+    if let Some((target, true)) = target {
+        match key.code {
+            KeyCode::Char('p') => {
+                open_subagent_prompt(model, &target);
+                return KeyAction::None;
+            }
+            KeyCode::Char('i') => {
+                if model.subagent_is_running(&target) {
+                    return KeyAction::SubagentInterrupt(target);
+                }
+                model.notice(
+                    format!("Subagent {target} is not running; nothing to interrupt."),
+                    crate::model::Level::Info,
+                );
+                return KeyAction::None;
+            }
+            _ => {}
+        }
     }
     let Some(preview) = model.subagent_preview.as_mut() else {
         return KeyAction::None;

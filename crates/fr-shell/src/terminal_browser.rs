@@ -307,6 +307,10 @@ struct BrowserTerminal {
     /// increment source: everything appended after this byte count is
     /// new output).
     observed_bytes: usize,
+    /// The raw transcript byte watermark when [`Self::raw_projection`] is on.
+    observed_raw: u64,
+    /// Whether this terminal's attach stream carries raw ANSI output.
+    raw_projection: bool,
     /// The next frame sequence (the dsh per-terminal counter).
     sequence: u64,
 }
@@ -581,6 +585,7 @@ impl BrowserTerminals {
             backend_type: "shell".to_owned(),
             name: Some(identity.clone()),
             cwd: Some(cwd.to_owned()),
+            interactive: true,
         };
         let result = self
             .registry
@@ -615,6 +620,8 @@ impl BrowserTerminals {
             followers: HashMap::new(),
             follower_bytes: HashMap::new(),
             observed_bytes: 0,
+            observed_raw: 0,
+            raw_projection: false,
             sequence: 0,
         };
         let info = terminal.info.to_value();
@@ -735,7 +742,12 @@ impl BrowserTerminals {
         clippy::significant_drop_tightening,
         reason = "the admission-and-snapshot read is one atomic critical section under the owners lock (the dsh event-loop equivalence)"
     )]
-    pub fn attach_open(&self, session_id: &str, identity: &str) -> Result<Value, BrowserFailure> {
+    pub fn attach_open(
+        &self,
+        session_id: &str,
+        identity: &str,
+        raw_projection: bool,
+    ) -> Result<Value, BrowserFailure> {
         let mut owners = recover(&self.owners);
         let Some(owner) = owners.get_mut(session_id) else {
             return Err(BrowserFailure::unavailable(
@@ -755,31 +767,48 @@ impl BrowserTerminals {
         let stream_id = format!("term-attach-{}", uuid::Uuid::new_v4());
         terminal.sequence += 1;
         let snapshot_sequence = terminal.sequence;
-        // The screen snapshot: the newest page inside the viewport the
-        // deployment scrollback allows (the fr plain-text projection).
-        let page = self
-            .registry
-            .read(
-                &Self::owner_of(session_id),
-                &terminal.session_id,
-                Some(0),
-                Some(SCROLLBACK_ROWS),
-            )
-            .map_err(|failure| BrowserFailure {
-                code: "terminal/unavailable",
-                message: "the terminal session could not be read in this execution environment",
-                details: json!({ "cause": failure.message }),
-            })?;
+        let owner_word = Self::owner_of(session_id);
+        let read_failure = |failure: crate::terminal_registry::TerminalFailure| BrowserFailure {
+            code: "terminal/unavailable",
+            message: "the terminal session could not be read in this execution environment",
+            details: json!({ "cause": failure.message }),
+        };
+        let raw_snapshot = if raw_projection {
+            self.registry
+                .raw_snapshot(&owner_word, &terminal.session_id)
+                .map_err(read_failure)?
+        } else {
+            None
+        };
+        let (screen, observed_bytes, observed_raw, used_raw) =
+            if let Some((raw, total)) = raw_snapshot {
+                (raw, 0, total, true)
+            } else {
+                // The screen snapshot: the newest page inside the viewport the
+                // deployment scrollback allows (the plain-text projection).
+                let page = self
+                    .registry
+                    .read(
+                        &owner_word,
+                        &terminal.session_id,
+                        Some(0),
+                        Some(SCROLLBACK_ROWS),
+                    )
+                    .map_err(read_failure)?;
+                let observed = page.text.len();
+                (page.text, observed, 0, false)
+            };
         let snapshot = json!({
             "type": "snapshot",
             "sequence": snapshot_sequence,
-            "screen": page.text,
+            "screen": screen,
             "info": terminal.info.to_value(),
             "writable": true,
         });
-        let observed = page.text.len();
         terminal.controller = Some(stream_id.clone());
-        terminal.observed_bytes = observed;
+        terminal.observed_bytes = observed_bytes;
+        terminal.observed_raw = observed_raw;
+        terminal.raw_projection = used_raw;
         terminal
             .followers
             .insert(stream_id.clone(), VecDeque::new());
@@ -1126,21 +1155,46 @@ impl BrowserTerminals {
             }
             // The output diff rides the live byte watermark (the dsh
             // sequence counter): everything appended after the observed
-            // end is new output.
-            let page = self
-                .registry
-                .read(&owner_word, &terminal.session_id, None, None)
-                .map_err(|failure| failure.message)?;
-            let total_bytes = page.text.len();
-            if total_bytes > terminal.observed_bytes {
-                let fresh = page.text[terminal.observed_bytes..].to_owned();
-                terminal.observed_bytes = total_bytes;
-                terminal.sequence += 1;
-                frames.push(json!({
-                    "type": "output",
-                    "sequence": terminal.sequence,
-                    "data": fresh,
-                }));
+            // end is new output. Raw projection replays the real PTY stream
+            // (ANSI, CR, backspace) so an attach client can keep a true screen.
+            if terminal.raw_projection {
+                if let Some((fresh, total, truncated)) = self
+                    .registry
+                    .raw_since(&owner_word, &terminal.session_id, terminal.observed_raw)
+                    .map_err(|failure| failure.message)?
+                    && total != terminal.observed_raw
+                {
+                    terminal.observed_raw = total;
+                    if !fresh.is_empty() {
+                        let data = if truncated {
+                            format!("\u{1b}[0m\u{1b}[2J\u{1b}[H{fresh}")
+                        } else {
+                            fresh
+                        };
+                        terminal.sequence += 1;
+                        frames.push(json!({
+                            "type": "output",
+                            "sequence": terminal.sequence,
+                            "data": data,
+                        }));
+                    }
+                }
+            } else {
+                let page = self
+                    .registry
+                    .read(&owner_word, &terminal.session_id, None, None)
+                    .map_err(|failure| failure.message)?;
+                let total_bytes = page.text.len();
+                if total_bytes > terminal.observed_bytes {
+                    let fresh = page.text[terminal.observed_bytes..].to_owned();
+                    terminal.observed_bytes = total_bytes;
+                    terminal.sequence += 1;
+                    frames.push(json!({
+                        "type": "output",
+                        "sequence": terminal.sequence,
+                        "data": fresh,
+                    }));
+                }
             }
             // The exit projection: a dead process ends the generation.
             if terminal.info.state == "running" {
