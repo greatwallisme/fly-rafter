@@ -13,7 +13,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - 技术栈 MUST：ratatui 0.29（unstable-rendered-line-info）+ crossterm 0.28 + pulldown-cmark 0.10 + unicode-width 0.2；fr-tui 为纯投影层：`Model::apply(event)` fold 进状态，`draw()` 只读渲染。
 - 事件循环 MUST：spawn_blocking 轮询线程 → tokio mpsc → 主循环 `tokio::select!`（按键 rx / 事件 rx / 审批信号 / 问题信号 / 补全 debounce 120ms / 100ms 重绘 ticker / shutdown watch）；通信全走 channel。
-- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 footer 的项目段只渲染当前项目的文件夹名（叶子目录名，`/` 根保留自身标签），完整 cwd 不进 footer——`@` mention 解析仍用 model.cwd 全路径（2026-11-29 用户请求）。
+- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（上限 max(5, floor(rows*0.3))，见 2026-12-17 输入区视觉决策）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 header 显示品牌、工作空间（项目叶子目录名，可带 git branch）与会话身份；footer 左组从 mode 开始，默认模型（当前 route 匹配 `agent-default-model` 的 provider/model）时省略 model/provider 与 ctx 段但保留 `effort <id>`，非默认模型时右对齐 model·provider·effort 并显示 ctx used/window；完整 cwd 仅供 `@` mention 解析（2026-11-29 叶子名请求；2026-12-19 工作空间移至 header、默认模型保留思考强度）。
 - 键位表 MUST 全项生效（PRD 18.2 表，2026-12-17 G-07 键位覆盖见新决策）：Enter 发送（running 为 steer）；Ctrl+Enter/Shift+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；Alt+Enter running 为 follow-up（idle 等同 Enter）；Alt+Up 取回队列、Ctrl+Up/Down 切换用户提示；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 按 viewport 高度减 4 行重叠翻页 / 鼠标滚轮滚动 / Ctrl+Home 顶 / Ctrl+End 底；Shift+Tab 循环 permission mode；Ctrl+O 全局展开/收起 Tool/Context 卡片（无卡片时切换最新 Reasoning，见 2026-12-17 G-10 决策）/ Ctrl+T 任务面板 / Ctrl+R 子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
@@ -40,7 +40,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 回填失败 fail-closed（同裁 Q2=a；2026-12-16 分页补遗）：SESSION_READ / PERSISTED_COLD_READ 的传输、解码、非存活以外的失败，或分页范围/页完整性拒绝 → ui_loop 以 Err 返回，stderr 错误行 + `tui/exit {code:1}`，不进入事件循环；超长日志由分页与超限减半消化，不再以 16MiB 单回复超限作为失败条件；新会话（无 `--session-id`）不执行回填读；空日志（0 事件）合法，渲染空时间线。
 - 展示面会话观察直连持久化（2026-12-16 缺陷修复）：`/fork` 选择器、`/resume` Ctrl+V 预览、子代理预览、`--session-id` 预检与 `@session:<id>` 引用的观察面 MUST 直接经 `session-persistence` 分页读 `SESSION_READ`（live）→ `PERSISTED_COLD_READ`（cold），不得在 TUI UI 线程同步 require `session-query` 服务。理由：`session-query` 位于 `fr-tools-builtin`，该实例锁可能在内置工具等待 TUI 审批/提问 answerer 时被持有，UI 线程再同步查询会自锁到交互预算耗尽；持久化是纯日志面无出站回调，不会闭合该锁环。
 - route 预检（同裁 Q3=c）：回填事件上 findLast `request/header` 取 `{provider, model}`，缺则回退最后 `assistant/message` source；路由存在且 llm `METHOD_LIST_PROVIDERS`(10) 注册表不含该 provider → 启动失败，文案逐字 `session is complete, but route is currently unavailable (provider/model)`（dsh resume.ts 同文）；无路由记录跳过检查。
-- header 身份与标题（2026-12-17 用户裁决，替换 2026-11-13 Q3=c 的两行副标题形态）：header 单行且不显示 opaque session id；身份按「会话标题 → 首条 user prompt（折叠空白、截断 40 显示列）→ 项目 label（空会话）」回退，标题/prompt 后跟项目 branch 与仅在有效时的状态徽标（compacting/running、plan、goal phase）。boot 仍经 `session-title` METHOD_GET(1702) `{id}` 读快照，且 `Model::apply_event` 折叠 live `session/title`（last wins）使自动标题与 `/rename` 即时更新 header；完整 session id 留在 `/status`、`/resume` 与退出提示；footer 不再重复标题段。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
+- header 身份与标题（2026-12-17 用户裁决，2026-12-19 调整，替换 2026-11-13 Q3=c 的两行副标题形态）：header 单行且不显示 opaque session id；从左到右为品牌 + 工作空间（`项目叶子 (branch)`，空分支仅叶子）+ 会话身份，身份按「会话标题 → 首条 user prompt（折叠空白、截断 40 显示列）」取值，空会话没有身份段（避免再次重复工作空间 label）；运行/compaction/plan/goal 不进入 header。boot 仍经 `session-title` METHOD_GET(1702) `{id}` 读快照，且 `Model::apply_event` 折叠 live `session/title`（last wins）使自动标题与 `/rename` 即时更新 header；完整 session id 留在 `/status`、`/resume` 与退出提示；footer 不再重复标题段。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
 - goal 恢复 dormant 缝（同裁 Q3=c）：回填事件上严格折 goal-source `user/message` 源内嵌的 `goal/change` 变更记录（dsh `decodeGoalEvent` 语义：round 0 的 goal-source 消息在 `source.change` 携完整变更；版本/操作六种/相位四种/块原因/转换链严格解码，非法形状按 dsh 诊断拒绝=启动失败）；折出目标存在且 phase≠complete → notice 逐字 `Goal restored (phase) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.`；fr 无 goal 提供方 → 日志无 goal-source 消息，notice 不可达（dormant；goal 功能面属 19.2 条 45 M2+ backlog，同日志同行为即 1:1）。
 
 - 本地命令面补缺（2026-12-11 用户裁「实现 TUI 功能缺口」）：`/model [<provider>/<model> [effort]]`（无参打开可过滤模型选择器并标当前路由；选中声明 efforts 的模型后进入第二级 effort 选择器，Enter 应用；有参经 `agent SET_OPTIONS` 切当前路由，并 best-effort 追加 `model/selection`；`/model` 的 route 语法在本地校验）、`/status`（只读诊断：session/cwd/title/route/effort/permission/agent preset/status/turn/queue/tokens/context/plan/goal/subagents；`agent STATUS` 为权威 status 源，不发模型请求）、`/resume [<id>]`（无参打开可过滤会话选择器：默认仅当前 cwd（2026-12-11 用户明确不跨项目；2026-12-17 G-08 起 Tab 可切换 All 显示其它 cwd，标题显示 Current Folder/All）；按 createdAt 降序，过滤 subagent origin 与 current/live 会话，保留 seeded fork 并标 [fork]；Ctrl+V 经 `session-persistence` 分页读（live→cold）打开候选会话尾部只读预览（标题 `Session · <title>`），Esc 关预览回到同一选择器；有参先读目标日志并重放，再 RESUME + dispose 旧会话，失败保留当前会话）、`/new`（`/clear` 别名）、`/rename [<title>]`（`session-title RENAME`，无参报当前标题）、`/fork [<seq>]`（无参打开 checkpoint 选择器：首行 `Fork at the end` 保持旧行为，其余为本会话真实 user prompt 的 durable seq、最新在前；有参直接走 `session-persistence SESSION_FORK_SEED` + `agent CREATE` 建 seeded 子会话并切换视图）、`/schedule [list|catalog|history [<id>] [limit]|delete [<id>]]`（无 id 的 history/delete 打开提醒选择器）、`/queue [list|drop [<n>]|edit [<n>]|steer [<n>]]`（`agent INBOX_MUTATE`，1-based 位置；无 position 的 drop/steer/edit 打开队列选择器；`/queue edit <n>` 与 QueueEdit 选择器把完整文本取回并置于当前草稿之前，不再用首行覆盖草稿或接受行内替换文本；接受后同步预览行）、`/attach [<path>]`（无参打开可导航文件浏览器，文件行把 `@path` 提及写入草稿；有参直接写入）、`/pin`/`/unpin`/`/archive`/`/unarchive`（workspace 注册表）、`/files [<path>|read <path>]`（无参打开可导航文件浏览器：目录行进入、文件行打开只读预览；显式路径仍列目录/预览）。所有命令都经本地 settle 面消费，绝不回落为普通消息；参数错误以 notice 保留草稿。
@@ -66,7 +66,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - Question Other 完整编辑器与外部编辑器模式一致性（2026-12-17 fr-tui parity G-02/G-04）：question Other 以字节 caret 编辑（Left/Right/Home/End/Delete/Backspace、Ctrl/Alt 词移动与词删、Ctrl+U/K/A/E、Ctrl+Z 撤销与 Ctrl+Shift+Z 重做、粘贴在 caret 处插入），绘制光标与 `input_layout` 同一折行结果；`$VISUAL/$EDITOR` 退出时按当前 `alternate-screen` 配置对称恢复模式，主屏模式绝不切换 alternate screen。
 
-- 输入区视觉与显示配置（2026-12-17 fr-tui parity G-03）：输入可见行上限随终端高度动态取 `max(5, floor(rows*0.3))`（折行计数、光标与滚动共用 `input_layout`），窗口保持滚动偏移并在上下边框嵌入 `↑ N more` / `↓ N more` 隐藏行提示；边框颜色按 reasoning effort 分级（off/none=dim，low=读蓝，medium=accent 青，high=编辑洋红，xhigh/max=warn）。新增 fr-tui rail 键 `editor-padding-x`（整数 0..=3 默认 0，输入内容左右缩进并减少布局宽度）、`output-pad`（整数 0..=1 默认 1，时间线内容左右留白）、`show-hardware-cursor`（布尔默认 false：默认绘制反显块假光标，true 时定位硬件光标）；三键经 entryConfig 读取并进入 config-catalog。
+- 输入区视觉与显示配置（2026-12-17 fr-tui parity G-03）：输入可见行上限随终端高度动态取 `max(5, floor(rows*0.3))`（折行计数、光标与滚动共用 `input_layout`），窗口保持滚动偏移并在上下边框嵌入 `↑ N more` / `↓ N more` 隐藏行提示；边框颜色按 reasoning effort 分级（off/none=dim，low=读蓝，medium=accent 青，high=编辑洋红，xhigh/max=warn）；boot/`/model` 选择未显式给 effort 时经 `llm RESOLVE_MODEL_INFO` 的 `reasoning.defaultEffort` 解析出实际默认 effort（2026-12-19：避免默认模型因 `None` 显示 dim 灰白、切换模型后才变色）。新增 fr-tui rail 键 `editor-padding-x`（整数 0..=3 默认 0，输入内容左右缩进并减少布局宽度）、`output-pad`（整数 0..=1 默认 1，时间线内容左右留白）、`show-hardware-cursor`（布尔默认 false：默认绘制反显块假光标，true 时定位硬件光标）；三键经 entryConfig 读取并进入 config-catalog。
 
 - 时间线滚动与导航（2026-12-17 fr-tui parity G-05）：PageUp/PageDown 以渲染 viewport 高度减 4 行重叠（pi `PAGE_SCROLL_OVERLAP`）翻页，fallback 最小 1 行；Ctrl+Home/Ctrl+End 滚动到顶/底（全屏模式下覆盖编辑器 buffer 首尾，对齐 pi `tui.altScreen.top/bottom`）；溢出时时间线右缘绘制 1 列滚动条（`│` 轨道、`█` thumb），点击轨道跳转、按住拖动跟随、左键松开结束；离开底部时时间线底部居中绘制可点击 `↓ Jump to latest message · Ctrl+End` 浮层，点击回底并恢复 auto-follow；keybindings 新增可配置动作 `scroll-half-page-up`/`scroll-half-page-down`/`scroll-line-up`/`scroll-line-down`/`scroll-top`/`scroll-bottom`（无默认 chord）。
 
@@ -190,9 +190,9 @@ Scenario: docked 卡不遮挡时间线
 
 Scenario: footer 贪心打包
   Test: footer_packs_segments_greedily_into_rows
-  假设 统计项较多
+  假设 统计项较多且工作空间已移至 header
   当 渲染 footer 时
-  那么 统计项贪心打包占多行
+  那么 统计项贪心打包占多行且 header 显示项目叶子名
 
 Scenario: 多行 notice 逐行渲染
   Test: a_multi_line_notice_renders_one_line_per_row
@@ -764,11 +764,11 @@ Scenario: agentPreset 选择折叠进 footer 且与权限 preset 独立
   当 折叠进 Model 时
   那么 agent_preset 末次胜为 ptc，permission preset 不受影响
 
-Scenario: footer 只显示项目文件夹名
+Scenario: header 工作空间只显示项目文件夹名
   Test: footer_shows_only_the_project_folder_name
   假设 会话 cwd 为 /home/me/projects/fly-rafter/（或根 /）
-  当 渲染 footer 时
-  那么 项目段只显示 fly-rafter（根显示 /），完整路径不出现
+  当 渲染界面时
+  那么 header 工作空间只显示 fly-rafter（根显示 /），完整路径不出现
 
 Scenario: fr-tui rail 声明 show-reasoning
   Test: tui_rail_declares_show_reasoning_default_true
@@ -842,9 +842,9 @@ Scenario: header 有 title 显示会话身份
   Test:
     Package: fr-tui
     Filter: header_shows_the_title_when_present
-  假设 session-title GET 返回含 title 的快照
+  假设 session-title GET 返回含 title 的快照且 model 带 git_branch
   当 渲染 header 时
-  那么 品牌后显示该 title 与项目 label，不显示 opaque session id
+  那么 品牌后显示工作空间（分支）与该 title，不显示 opaque session id 或状态徽标
 
 Scenario: header 无 title 回退首条 user prompt
   Test:
@@ -852,15 +852,15 @@ Scenario: header 无 title 回退首条 user prompt
     Filter: header_falls_back_to_the_first_prompt_without_a_title
   假设 会话没有 title 且首条 user prompt 为 Fix the header display
   当 渲染 header 时
-  那么 品牌后显示首条 prompt 摘要，不显示 session id
+  那么 品牌与工作空间后显示首条 prompt 摘要，不显示 session id
 
-Scenario: header 无 title 无 prompt 回退项目 label
+Scenario: header 启动无对话时只显示工作空间不重复身份
   Test:
     Package: fr-tui
-    Filter: header_falls_back_to_the_project_when_empty
+    Filter: header_shows_workspace_without_identity_before_conversation
   假设 会话没有 title 且时间线为空
   当 渲染 header 时
-  那么 品牌后显示项目 label，不显示 session id
+  那么 品牌后只显示一次工作空间 label，不再以项目 label 回退身份，不显示 session id
 
 Scenario: live session/title 事件即时更新 header
   Test:
@@ -921,6 +921,14 @@ Scenario: ctx 百分比只对照路由声明窗口
   假设 会话已产生 usage（ctx_used>0）但路由未声明 context window
   当 渲染 footer 时
   那么 ctx 段隐藏（禁用任何编造的默认窗口值）
+
+Scenario: 默认模型隐藏 route 与 ctx 段但保留思考强度
+  Test:
+    Package: fr-tui
+    Filter: footer_hides_the_default_model_and_context
+  假设 当前 provider/model 匹配 boot 读入的 agent-default-model 默认 route，effort=high 且 ctx 有已声明窗口
+  当 渲染 footer 时
+  那么 不显示 ctx 段和 model·provider、显示 effort high；切换到非默认 model 后 ctx 与 model·provider·effort 重新显示
 
 Scenario: 固定 subagent 卡片随运行代理出现与退役
   Test:
@@ -1703,7 +1711,7 @@ Scenario: 空输入占位符与 token 高亮
 
 Scenario: footer 右对齐模型并显示 context 总量
   Test: footer_right_aligns_model_and_shows_context_totals
-  假设 footer 宽度充足且有模型/context 信息
+  假设 footer 宽度充足且有非默认模型/context 信息
   当 生成页脚行
   那么 模型·provider 右对齐在末行，ctx 段显示百分比与 used/window 总量
 
@@ -1845,11 +1853,11 @@ Scenario: Ctrl 上下跳转用户提示
   当 按 Ctrl+Up / Ctrl+Down（或 Alt+Up）
   那么 视口跳到上一个/下一个用户 prompt 块，Alt+Up 返回 RestoreQueue
 
-Scenario: footer 显示 git 分支与附件占位卡片
+Scenario: header 显示 git 分支与附件占位卡片
   Test: footer_shows_git_branch_and_attachment_placeholders_become_cards
   假设 model 有 git_branch 与用户消息含 [image: ...] 占位
   当 绘制界面
-  那么 footer 显示 `项目 (分支)`，占位行显示为 `▣ [image: ...]` 卡片样式
+  那么 header 显示 `项目 (分支)` 且 footer 不再重复，占位行显示为 `▣ [image: ...]` 卡片样式
 
 Scenario: 终端 ANSI 光标定位与擦除渲染真屏幕
   Test: ansi_cursor_positioning_and_erase_render_a_true_screen
@@ -2050,7 +2058,7 @@ Scenario: 队列预览逐项显示模式与恢复提示
 
 Scenario: Footer 显示缓存/费用/自动压缩
   Test: footer_shows_cache_cost_and_auto_compact
-  假设 cache 读写、cost、auto_compact 与 route 均有值且 Model 带 title
+  假设 cache 读写、cost、auto_compact 与非默认 route 均有值且 Model 带 title
   当 生成 footer 行
   那么 左段含 R200 W50、$0.002 与 ctx ... (auto) 且不含重复的标题，右对齐 model·provider
 

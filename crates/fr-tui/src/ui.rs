@@ -834,25 +834,27 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     model.question_hits.clear();
     model.approval_hits.clear();
 
-    // Header. Only the brand and the session identity (title, else first user
-    // prompt, else project label): the project, run state, plan and goal live
-    // in the footer and composer bands, and the opaque session id stays in
+    // Header. Brand, workspace (branch), and the session identity (title,
+    // else first user prompt): the workspace moved up from the footer, and
+    // the identity stays absent before a conversation starts so the project
+    // label cannot repeat the workspace. The opaque session id stays in
     // `/status` and the resume picker.
     let brand = concat!(" fly-rafter v", env!("CARGO_PKG_VERSION"));
     let mut header_spans = vec![Span::styled(
         brand,
         fg(palette.accent, mode).add_modifier(Modifier::BOLD),
     )];
-    let remaining = usize::from(area.width).saturating_sub(display_width(brand));
+    let header_style = fg(palette.footer, mode);
+    let mut remaining = usize::from(area.width).saturating_sub(display_width(brand));
     if remaining > 0 {
-        let identity = format!(
-            "  {}",
-            truncate_to_width(&header_identity(model), HEADER_IDENTITY_WIDTH)
-        );
-        let shown = truncate_to_width(&identity, remaining);
-        if !shown.is_empty() {
-            header_spans.push(Span::styled(shown, fg(palette.footer, mode)));
-        }
+        let workspace = truncate_to_width(&workspace_label(model), HEADER_WORKSPACE_WIDTH);
+        append_header_segment(&mut header_spans, &mut remaining, &workspace, header_style);
+    }
+    if remaining > 0
+        && let Some(identity) = header_identity(model)
+    {
+        let identity = truncate_to_width(&identity, HEADER_IDENTITY_WIDTH);
+        append_header_segment(&mut header_spans, &mut remaining, &identity, header_style);
     }
     let header = Line::from(header_spans);
     frame.render_widget(
@@ -4120,35 +4122,65 @@ pub fn format_elapsed(ms: u64) -> String {
 /// Maximum display width of the header's session identity.
 const HEADER_IDENTITY_WIDTH: usize = 40;
 
-/// The header session identity: the title, else the first user prompt,
-/// else the project folder name.
-fn header_identity(model: &Model) -> String {
+/// Maximum display width of the header's workspace segment.
+const HEADER_WORKSPACE_WIDTH: usize = 40;
+
+/// Appends one two-space-separated header segment, clipped to the remaining
+/// width.
+fn append_header_segment(
+    header_spans: &mut Vec<Span<'static>>,
+    remaining: &mut usize,
+    text: &str,
+    style: Style,
+) {
+    if *remaining == 0 || text.is_empty() {
+        return;
+    }
+    let prefixed = format!("  {text}");
+    let shown = truncate_to_width(&prefixed, *remaining);
+    let used = display_width(&shown);
+    if used == 0 {
+        return;
+    }
+    header_spans.push(Span::styled(shown, style));
+    *remaining = remaining.saturating_sub(used);
+}
+
+/// The header session identity: the title, else the first user prompt.
+/// Before a conversation starts there is no identity segment: the old
+/// project-label fallback only repeated the workspace now shown beside the
+/// brand.
+fn header_identity(model: &Model) -> Option<String> {
     if let Some(title) = model
         .title
         .as_deref()
         .map(str::trim)
         .filter(|title| !title.is_empty())
     {
-        return title.to_owned();
+        return Some(title.to_owned());
     }
-    if let Some(prompt) = model.blocks.iter().find_map(|block| match block {
+    model.blocks.iter().find_map(|block| match block {
         TimelineBlock::User(text) => {
             let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
             (!collapsed.is_empty()).then_some(collapsed)
         }
         _ => None,
-    }) {
-        return prompt;
-    }
-    project_label(&model.cwd)
+    })
 }
 
-/// The greedy footer rows.
-///
-/// The project segment shows only the project's folder name (the user's
-/// request, 2026-11-29): the full working directory is noise in the
-/// footer, and an operator reads the leaf as the project identity. The
-/// model keeps the full path — the `@` mention resolver needs it.
+/// The workspace segment: the project's leaf folder name plus the Git
+/// branch, when the repository has one. The full working directory stays
+/// in `model.cwd` for the `@` mention resolver.
+fn workspace_label(model: &Model) -> String {
+    model.git_branch.as_ref().map_or_else(
+        || project_label(&model.cwd),
+        |branch| format!("{} ({branch})", project_label(&model.cwd)),
+    )
+}
+
+/// The project leaf label (the workspace segment shows only the project's
+/// folder name, the user's 2026-11-29 request; `2026-12-19`: the segment
+/// moved from the footer to the header).
 fn project_label(cwd: &str) -> String {
     let trimmed = cwd.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
@@ -4238,12 +4270,8 @@ fn footer_lines(
     now_ms: i64,
 ) -> Vec<Line<'static>> {
     let footer_style = fg(palette.footer, mode);
-    let project = model.git_branch.as_ref().map_or_else(
-        || project_label(&model.cwd),
-        |branch| format!("{} ({branch})", project_label(&model.cwd)),
-    );
-    let mut left: Vec<(String, Style)> = vec![(project, footer_style)];
-    left.push((format!("mode {}", model.preset), footer_style));
+    let default_model = model.uses_default_model();
+    let mut left: Vec<(String, Style)> = vec![(format!("mode {}", model.preset), footer_style)];
     if let Some(agent_preset) = &model.agent_preset {
         left.push((format!("agent {agent_preset}"), footer_style));
     }
@@ -4277,7 +4305,7 @@ fn footer_lines(
     if let Some(rate) = model.tok_per_sec(now_ms) {
         left.push((format_rate_segment(rate), footer_style));
     }
-    if let Some(percent) = model.context_percent() {
+    if !default_model && let Some(percent) = model.context_percent() {
         let style = if mode == ColorMode::None {
             footer_style
         } else if percent >= 90.0 {
@@ -4300,13 +4328,20 @@ fn footer_lines(
     if let Some(hit) = model.cache_hit_percent() {
         left.push((format!("hit {hit:.1}%"), footer_style));
     }
-    let mut right: Option<String> = model.model.as_ref().map(|model_name| {
-        let provider = model.provider.as_deref().unwrap_or("");
-        model.reasoning_effort.as_ref().map_or_else(
-            || format!("{model_name}·{provider}"),
-            |effort| format!("{model_name}·{provider}·{effort}"),
-        )
-    });
+    let mut right: Option<String> = if default_model {
+        model
+            .reasoning_effort
+            .as_ref()
+            .map(|effort| format!("effort {effort}"))
+    } else {
+        model.model.as_ref().map(|model_name| {
+            let provider = model.provider.as_deref().unwrap_or("");
+            model.reasoning_effort.as_ref().map_or_else(
+                || format!("{model_name}·{provider}"),
+                |effort| format!("{model_name}·{provider}·{effort}"),
+            )
+        })
+    };
     let separator = "  ·  ";
     let width = usize::from(width).max(1);
     let mut packed = pack_footer_segments(left, width, separator, footer_style);
@@ -7840,7 +7875,7 @@ mod input_and_overlay_render_tests {
 
         let mut model = Model::new("session-1234567890", "/work");
         model.title = Some("很长的中文标题超长标题".to_owned());
-        let terminal = draw_terminal(&mut model, 24, 20);
+        let terminal = draw_terminal(&mut model, 32, 20);
         let header = row_text(&terminal, 0);
         assert!(header.contains("fly-rafter"), "{header}");
         assert!(header.contains('…'), "narrow header truncates: {header}");
@@ -8118,6 +8153,37 @@ mod input_and_overlay_render_tests {
             display_width(last),
             100,
             "the right-aligned row fills width"
+        );
+    }
+
+    #[test]
+    fn footer_hides_default_model_provider_and_context() {
+        let mut model = Model::new("s", "/work");
+        model.model = Some("deepseek-flash".to_owned());
+        model.provider = Some("deepseek-official".to_owned());
+        model.default_model = Some("deepseek-flash".to_owned());
+        model.default_provider = Some("deepseek-official".to_owned());
+        model.reasoning_effort = Some("high".to_owned());
+        model.ctx_used = 42_000;
+        model.ctx_window = 100_000;
+        let footer = |model: &Model| -> String {
+            footer_lines(model, 120, &Palette::default(), ColorMode::None, 0)
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+                .collect()
+        };
+        let joined = footer(&model);
+        assert!(!joined.contains("ctx 42%"), "{joined}");
+        assert!(!joined.contains("deepseek-flash"), "{joined}");
+        assert!(!joined.contains("deepseek-official"), "{joined}");
+        assert!(joined.contains("effort high"), "{joined}");
+
+        model.model = Some("deepseek-pro".to_owned());
+        let joined = footer(&model);
+        assert!(joined.contains("ctx 42%"), "{joined}");
+        assert!(
+            joined.contains("deepseek-pro·deepseek-official·high"),
+            "{joined}"
         );
     }
 
@@ -9159,8 +9225,18 @@ mod input_and_overlay_render_tests {
         model
             .blocks
             .push(TimelineBlock::User("[image: photo.png 640x480]".to_owned()));
-        let frame = frame_text(&draw_terminal(&mut model, 80, 24));
-        assert!(frame.contains("work (main)"), "{frame}");
+        let terminal = draw_terminal(&mut model, 80, 24);
+        let frame = frame_text(&terminal);
+        let header = row_text(&terminal, 0);
+        assert!(header.contains("work (main)"), "{header}");
+        let footer: String = footer_lines(&model, 80, &Palette::default(), ColorMode::None, 0)
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect();
+        assert!(
+            !footer.contains("work (main)"),
+            "workspace moved to the header: {footer}"
+        );
         assert!(frame.contains("▣ [image: photo.png 640x480]"), "{frame}");
     }
     #[test]

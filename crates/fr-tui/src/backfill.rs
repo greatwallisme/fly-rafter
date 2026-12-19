@@ -121,13 +121,9 @@ pub(crate) fn fetch_title(link: &HostLink, session_id: &str) -> Result<Option<St
         .map(str::to_owned))
 }
 
-/// The route's declared context window (`{provider, model}` →
-/// `{context: {contextWindow}}`; `None` when the route declares none).
-fn fetch_context_window(
-    link: &HostLink,
-    provider: &str,
-    model_id: &str,
-) -> Result<Option<u64>, String> {
+/// The route's declared metadata (`{provider, model}` → the
+/// `RESOLVE_MODEL_INFO` reply document).
+fn fetch_route_info(link: &HostLink, provider: &str, model_id: &str) -> Result<Value, String> {
     let reply = link.require(
         llm::SERVICE_NAME,
         llm::METHOD_RESOLVE_MODEL_INFO,
@@ -135,26 +131,55 @@ fn fetch_context_window(
             .to_string()
             .into_bytes(),
     )?;
-    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
-    Ok(value
-        .get("context")
-        .and_then(|context| context.get("contextWindow"))
-        .and_then(Value::as_u64))
+    serde_json::from_slice(&reply).map_err(|error| error.to_string())
 }
 
-/// Resolves the model's declared context window into the model (the
-/// footer `ctx %` denominator). Degrades silently: a route that declares
-/// no window leaves the segment hidden rather than failing the boot or
-/// rendering against a fabricated default.
-pub(crate) fn resolve_context_window(link: &HostLink, model: &mut Model) {
-    if model.ctx_window != 0 {
+/// The declared context window in one route-info document.
+fn context_window_of(value: &Value) -> Option<u64> {
+    value
+        .get("context")
+        .and_then(|context| context.get("contextWindow"))
+        .and_then(Value::as_u64)
+}
+
+/// The declared default reasoning effort in one route-info document.
+fn default_effort_of(value: &Value) -> Option<String> {
+    value
+        .pointer("/reasoning/defaultEffort")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Resolves the route's declared context window (the footer `ctx %`
+/// denominator) and default reasoning effort (the composer border colour and
+/// footer `effort` segment) into the model, filling each missing value from
+/// one metadata read. Degrades silently: a route that declares none keeps the
+/// segment hidden rather than failing the boot or fabricating a default.
+///
+/// The effort resolution matters at boot and after `/clear`/`/model` without
+/// an explicit effort: without it the model carries `None`, the border uses
+/// the dim/none colour, and the default route looks colourless until the
+/// operator picks an effort explicitly even though the adapter applies its
+/// own default (for example `high`).
+pub(crate) fn resolve_route_info(link: &HostLink, model: &mut Model) {
+    if model.ctx_window != 0 && model.reasoning_effort.is_some() {
         return;
     }
     let (Some(provider), Some(model_id)) = (model.provider.clone(), model.model.clone()) else {
         return;
     };
-    if let Ok(Some(window)) = fetch_context_window(link, &provider, &model_id) {
+    let Ok(value) = fetch_route_info(link, &provider, &model_id) else {
+        return;
+    };
+    if model.ctx_window == 0
+        && let Some(window) = context_window_of(&value)
+    {
         model.ctx_window = window;
+    }
+    if model.reasoning_effort.is_none()
+        && let Some(effort) = default_effort_of(&value)
+    {
+        model.reasoning_effort = Some(effort);
     }
 }
 
@@ -355,7 +380,9 @@ pub(crate) fn boot_backfill(
                 "session is complete, but route is currently unavailable ({provider}/{model_id})"
             ));
         }
-        if let Ok(Some(window)) = fetch_context_window(link, &provider, &model_id) {
+        if let Ok(value) = fetch_route_info(link, &provider, &model_id)
+            && let Some(window) = context_window_of(&value)
+        {
             model.ctx_window = window;
         }
     }

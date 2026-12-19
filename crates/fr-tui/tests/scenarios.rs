@@ -136,15 +136,16 @@ fn header_shows_the_title_when_present() {
     let out = screen(&mut model, 60, 20, ColorMode::None, 0);
     let first_line = out.lines().next().expect("header line");
     assert!(first_line.contains("fly-rafter"), "{first_line}");
+    assert!(first_line.contains("work (main)"), "{first_line}");
     assert!(first_line.contains("my session"), "{first_line}");
     assert!(
         !first_line.contains("session-s1"),
         "the opaque session id stays out of the header: {first_line}"
     );
-    for redundant in ["work", "main", "running", "plan", "goal"] {
+    for redundant in ["running", "plan", "goal"] {
         assert!(
             !first_line.contains(redundant),
-            "header keeps only brand and identity ({redundant}): {first_line}"
+            "header keeps only brand, workspace, and identity ({redundant}): {first_line}"
         );
     }
 }
@@ -159,6 +160,7 @@ fn header_falls_back_to_the_first_prompt_without_a_title() {
     let out = screen(&mut model, 80, 20, ColorMode::None, 0);
     let first_line = out.lines().next().expect("header line");
     assert!(first_line.contains("fly-rafter"), "{first_line}");
+    assert!(first_line.contains("work"), "{first_line}");
     assert!(
         first_line.contains("Fix the header display"),
         "{first_line}"
@@ -167,12 +169,17 @@ fn header_falls_back_to_the_first_prompt_without_a_title() {
 }
 
 #[test]
-fn header_falls_back_to_the_project_when_empty() {
+fn header_shows_workspace_without_identity_before_conversation() {
     let mut model = Model::new("session-s1", "/work");
     let out = screen(&mut model, 60, 20, ColorMode::None, 0);
     let first_line = out.lines().next().expect("header line");
     assert!(first_line.contains("fly-rafter"), "{first_line}");
     assert!(first_line.contains("work"), "{first_line}");
+    assert_eq!(
+        first_line.matches("work").count(),
+        1,
+        "the workspace appears once without repeating it as a title fallback: {first_line}"
+    );
     assert!(!first_line.contains("session-s1"), "{first_line}");
 }
 
@@ -187,6 +194,7 @@ fn live_session_title_event_updates_the_header() {
     assert_eq!(model.title.as_deref(), Some("Header fix"));
     let out = screen(&mut model, 80, 20, ColorMode::None, 0);
     let first_line = out.lines().next().expect("header line");
+    assert!(first_line.contains("work"), "{first_line}");
     assert!(first_line.contains("Header fix"), "{first_line}");
     assert!(!first_line.contains("session-s1"), "{first_line}");
 }
@@ -335,18 +343,18 @@ fn footer_packs_segments_greedily_into_rows() {
     model.ctx_used = 42_000;
     model.ctx_window = 100_000;
     let frame = screen(&mut model, 28, 30, ColorMode::None, 0);
-    // The project segment is the leaf folder name, not the whole path
-    // (the user's 2026-11-29 request).
-    assert!(frame.contains("project"));
+    // The workspace segment moved to the header and shows only the leaf
+    // folder name, not the whole path (the user's 2026-11-29/12-19 requests).
+    let header = frame.lines().next().expect("header line");
+    assert!(header.contains("project"), "{header}");
     assert!(!frame.contains("/very/long"), "only the leaf renders");
     assert!(frame.contains("ctx 42%"));
-    let cwd_row = frame
+    let ctx_row = frame
         .lines()
-        .find(|line| line.contains("project "))
-        .or_else(|| frame.lines().find(|line| line.starts_with("project")))
-        .expect("the project row");
+        .find(|line| line.contains("ctx 42%"))
+        .expect("the ctx row");
     assert!(
-        !cwd_row.contains("ctx 42%"),
+        !ctx_row.contains("mode workspace-write"),
         "the footer wrapped to another row"
     );
 }
@@ -437,7 +445,8 @@ fn footer_shows_only_the_project_folder_name() {
     model.model = Some("deepseek-flash".to_owned());
     model.provider = Some("deepseek-official".to_owned());
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
-    assert!(frame.contains("fly-rafter"));
+    let header = frame.lines().next().expect("header line");
+    assert!(header.contains("fly-rafter"), "{header}");
     assert!(
         !frame.contains("/home/me/projects"),
         "the full path must not render"
@@ -447,7 +456,11 @@ fn footer_shows_only_the_project_folder_name() {
     root.model = Some("deepseek-flash".to_owned());
     root.provider = Some("deepseek-official".to_owned());
     let frame = screen(&mut root, 80, 30, ColorMode::None, 0);
-    assert!(frame.contains('/'), "the root cwd still has a label");
+    let header = frame.lines().next().expect("header line");
+    assert!(
+        header.contains('/'),
+        "the root cwd still has a label: {header}"
+    );
 }
 
 #[test]
@@ -458,6 +471,31 @@ fn footer_hides_context_percent_without_a_declared_window() {
     model.ctx_used = 42_000;
     let frame = screen(&mut model, 28, 30, ColorMode::None, 0);
     assert!(!frame.contains("ctx "), "no declared window, no percentage");
+}
+
+#[test]
+fn footer_hides_the_default_model_and_context() {
+    let mut model = Model::new("s1", "/work");
+    model.model = Some("deepseek-flash".to_owned());
+    model.provider = Some("deepseek-official".to_owned());
+    model.default_model = Some("deepseek-flash".to_owned());
+    model.default_provider = Some("deepseek-official".to_owned());
+    model.reasoning_effort = Some("high".to_owned());
+    model.ctx_used = 42_000;
+    model.ctx_window = 100_000;
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(!frame.contains("ctx 42%"), "{frame}");
+    assert!(!frame.contains("deepseek-flash"), "{frame}");
+    assert!(!frame.contains("deepseek-official"), "{frame}");
+    assert!(frame.contains("effort high"), "{frame}");
+
+    model.model = Some("deepseek-pro".to_owned());
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("ctx 42%"), "{frame}");
+    assert!(
+        frame.contains("deepseek-pro·deepseek-official·high"),
+        "{frame}"
+    );
 }
 
 #[test]

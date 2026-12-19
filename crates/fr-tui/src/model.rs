@@ -1011,8 +1011,15 @@ pub struct Model {
     pub cwd: String,
     /// The model id.
     pub model: Option<String>,
+    /// The composition default model id read from `agent-default-model` at
+    /// boot; the footer hides the route and context segments while the
+    /// active model matches the default.
+    pub default_model: Option<String>,
     /// The provider id.
     pub provider: Option<String>,
+    /// The composition default provider id read from `agent-default-model`
+    /// at boot.
+    pub default_provider: Option<String>,
     /// The selected reasoning effort id, when the route declares one.
     pub reasoning_effort: Option<String>,
     /// The restored goal phase (`active`/`paused`/`blocked`/`complete`),
@@ -1314,7 +1321,9 @@ impl Model {
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
             model: None,
+            default_model: None,
             provider: None,
+            default_provider: None,
             reasoning_effort: None,
             goal_phase: None,
             title: None,
@@ -2488,6 +2497,19 @@ impl Model {
         }
         self.turn_started_ms = None;
         self.turn_out = 0;
+    }
+
+    /// Whether the active route matches the composition default read from
+    /// `agent-default-model`. The footer uses this to omit the model,
+    /// provider, and context segments for the default route.
+    #[must_use]
+    pub fn uses_default_model(&self) -> bool {
+        let (Some(provider), Some(model)) = (self.provider.as_deref(), self.model.as_deref())
+        else {
+            return false;
+        };
+        self.default_provider.as_deref() == Some(provider)
+            && self.default_model.as_deref() == Some(model)
     }
 
     /// The context-window percentage, when both the usage and the
@@ -4245,5 +4267,23 @@ mod tests {
             transcript.contains("\x1b]133;A\x07› hello"),
             "{transcript:?}"
         );
+    }
+
+    #[test]
+    fn uses_default_model_matches_the_boot_default_route() {
+        let mut model = Model::new("s", "/work");
+        model.default_provider = Some("deepseek-official".to_owned());
+        model.default_model = Some("deepseek-flash".to_owned());
+        assert!(!model.uses_default_model(), "no active route yet");
+        model.provider = Some("deepseek-official".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        assert!(model.uses_default_model());
+        model.reasoning_effort = Some("high".to_owned());
+        assert!(model.uses_default_model());
+        model.model = Some("deepseek-pro".to_owned());
+        assert!(!model.uses_default_model());
+        model.model = Some("deepseek-flash".to_owned());
+        model.provider = Some("other-provider".to_owned());
+        assert!(!model.uses_default_model());
     }
 }

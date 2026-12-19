@@ -1897,9 +1897,12 @@ fn select_model(
         model.reasoning_effort = Some(effort.clone());
     }
     // A route switch invalidates the old window denominator; resolve the
-    // new route's declaration (a route without one stays hidden).
+    // new route's declaration (a route without one stays hidden). When the
+    // selection carried no effort and none was set before, the route's
+    // declared default fills it so the border colour and footer follow the
+    // adapter's actual default.
     model.ctx_window = 0;
-    crate::backfill::resolve_context_window(link, model);
+    crate::backfill::resolve_route_info(link, model);
     // The durable pick (the dsh `selectForNextRequest` record): a failed
     // append does not undo the live selection, exactly as the web adapter.
     let mut selection = json!({
@@ -2309,10 +2312,12 @@ fn switch_session(
     next.show_reasoning = model.show_reasoning;
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
+    next.default_provider.clone_from(&model.default_provider);
+    next.default_model.clone_from(&model.default_model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
     crate::backfill::replay(&mut next, &events)?;
     next.title = title;
-    crate::backfill::resolve_context_window(link, &mut next);
+    crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
     let preset = adopt_session(link, target, cwd, provider, model_name, effort)?;
     next.agent_preset = preset;
@@ -2534,6 +2539,8 @@ fn fork_session(
     next.show_reasoning = model.show_reasoning;
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
+    next.default_provider.clone_from(&model.default_provider);
+    next.default_model.clone_from(&model.default_model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
     next.agent_preset = seed_value
         .get("agentPreset")
@@ -2544,7 +2551,7 @@ fn fork_session(
         dispose_abandoned_session(link, &child);
         return Err(error);
     }
-    crate::backfill::resolve_context_window(link, &mut next);
+    crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
     dispose_abandoned_session(link, &previous);
     *model = next;
@@ -6139,6 +6146,11 @@ async fn ui_loop(
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
+    // The boot route is the composition default (`agent-default-model`);
+    // the footer hides the route and context segments while the active
+    // route still matches it.
+    core.model.default_model.clone_from(&model_name);
+    core.model.default_provider.clone_from(&provider);
     core.model.theme = theme;
     core.model.show_reasoning = show_reasoning;
     core.model.git_branch = read_git_branch(&cwd);
@@ -6174,7 +6186,7 @@ async fn ui_loop(
     // the first live consumption, so the timeline carries the persisted
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
-    crate::backfill::resolve_context_window(&link, &mut core.model);
+    crate::backfill::resolve_route_info(&link, &mut core.model);
     crate::backfill::resolve_context_pressure(&link, &mut core.model);
     let (cmd_tx, mut cmd_rx) = channel::<CommandReply>(COMMAND_CAPACITY);
     let (completion_tx, mut completion_rx) = channel::<CompletionReply>(COMPLETION_CAPACITY);
@@ -8090,10 +8102,18 @@ fn clear_session(
     let show_reasoning = model.show_reasoning;
     let keybindings = model.keybindings.clone();
     let git_branch = model.git_branch.clone();
+    let default_provider = model.default_provider.clone();
+    let default_model = model.default_model.clone();
     *model = Model::new(&fresh, cwd);
     model.show_reasoning = show_reasoning;
     model.keybindings = keybindings;
     model.git_branch = git_branch;
+    model.default_provider = default_provider;
+    model.default_model = default_model;
+    model.provider = provider.map(str::to_owned);
+    model.model = model_name.map(str::to_owned);
+    model.reasoning_effort = effort.map(str::to_owned);
+    crate::backfill::resolve_route_info(link, model);
     model.agent_preset = agent_preset;
     *session_id = fresh;
     dispose_abandoned_session(link, &previous);
@@ -9890,6 +9910,35 @@ mod tests {
             fr_wire::services::agent_presets::METHOD_SELECT,
         ));
         select_agent_preset(&host, "s1", "ptc").expect_err("the refusal surfaces");
+    }
+
+    /// `/clear` keeps the active route facts on the fresh view, so the
+    /// composer border and footer do not fall back to the colourless
+    /// `reasoning_effort = None` state.
+    #[test]
+    fn clear_session_keeps_the_active_route_and_effort() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_RESOLVE,
+            json!({ "agentPreset": "standard" }),
+        );
+        let mut model = Model::new("old", "/work");
+        let mut session_id = "old".to_owned();
+        clear_session(
+            &host,
+            &mut model,
+            "/work",
+            Some("deepseek-official"),
+            Some("deepseek-flash"),
+            Some("high"),
+            &mut session_id,
+        )
+        .expect("cleared");
+        assert_eq!(model.provider.as_deref(), Some("deepseek-official"));
+        assert_eq!(model.model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(model.reasoning_effort.as_deref(), Some("high"));
     }
 
     /// `/clear` starts the same kind of session the boot create does: it
@@ -11692,6 +11741,44 @@ mod tests {
         let choice = picker.confirm().expect("confirm");
         assert_eq!(choice.value, "max");
         assert_eq!(choice.target, picker.target);
+    }
+
+    #[test]
+    fn select_model_without_an_explicit_effort_resolves_the_route_default() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+            json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+        );
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_MODELS,
+            json!({"models": [{"id": "deepseek-pro", "name": "DeepSeek Pro"}]}),
+        );
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+            json!({
+                "context": {"contextWindow": 128_000},
+                "reasoning": {"defaultEffort": "high"},
+            }),
+        );
+        let mut model = Model::new("s1", "/work");
+        let choice = crate::details::ModelChoice {
+            provider: "deepseek-official".to_owned(),
+            model: "deepseek-pro".to_owned(),
+            reasoning_effort: None,
+        };
+        select_model(&host, &mut model, &choice, false).expect("selection applies");
+        assert_eq!(model.reasoning_effort.as_deref(), Some("high"));
+        let calls = link.calls();
+        assert!(calls.iter().any(|(service, method, payload)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_SET_OPTIONS
+                && payload.get("reasoningEffort").is_none()
+        }));
     }
 
     #[test]
