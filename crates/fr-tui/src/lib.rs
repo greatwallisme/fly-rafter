@@ -7,6 +7,7 @@
 //! `complete`, `env`) carry shadow-tui provenance headers; everything
 //! else is the Fly Rafter rewrite PRD 18.2 specifies.
 
+pub(crate) mod availability;
 pub mod backfill;
 pub(crate) mod bus;
 pub mod complete;

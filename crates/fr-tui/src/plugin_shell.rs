@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
+use crate::availability::{CommandAvailability, PresetRow};
 use crate::bus::{BoundedQueue, Pop};
 use fr_wire::event::SessionEventData;
 
@@ -6620,6 +6621,7 @@ fn command_completion_items_with_hints(
     let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
         return (Vec::new(), None);
     };
+    let availability = command_availability(link, hints);
     let mut scored: Vec<(i64, String, String)> = value
         .get("commands")
         .and_then(Value::as_array)
@@ -6627,6 +6629,9 @@ fn command_completion_items_with_hints(
             rows.iter()
                 .filter_map(|row| {
                     let name = row.get("name")?.as_str()?;
+                    if !availability.allows_command(name) {
+                        return None;
+                    }
                     let score = fuzzy_score(name, query)?;
                     let description = row
                         .get("description")
@@ -6639,6 +6644,9 @@ fn command_completion_items_with_hints(
         })
         .unwrap_or_default();
     for (name, description) in LOCAL_COMMANDS {
+        if !availability.allows_command(name) {
+            continue;
+        }
         if let Some(row) = local_command_row(name, description, query) {
             scored.push(row);
         }
@@ -6647,7 +6655,11 @@ fn command_completion_items_with_hints(
     // both. The pre-step gesture pass recognizes a leading `/name` and injects
     // the skill body, which means a skill row here is a real, loadable pick —
     // not a suggestion the submit face then ignores.
-    let (skill_rows, diagnostic) = skill_completion_rows(link, session, query);
+    let (skill_rows, diagnostic) = if availability.allows_skills() {
+        skill_completion_rows(link, session, query)
+    } else {
+        (Vec::new(), None)
+    };
     scored.extend(skill_rows);
     scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
     let mut items: Vec<CompletionItem> = scored
@@ -6656,6 +6668,83 @@ fn command_completion_items_with_hints(
         .collect();
     decorate_command_descriptions(&mut items, hints);
     (items, diagnostic)
+}
+
+/// Resolves the active preset rows and patch-disabled modules for one
+/// completion pass. A missing face degrades to permissive checks.
+fn command_availability(link: &HostLink, hints: &CompletionHints) -> CommandAvailability {
+    let preset_rows = hints
+        .agent_preset
+        .as_deref()
+        .and_then(|preset| fetch_preset_rows(link, preset));
+    let disabled_modules = fetch_disabled_modules(link);
+    CommandAvailability::new(preset_rows, disabled_modules)
+}
+
+/// Reads one preset's flattened plugin rows from the compositions face.
+fn fetch_preset_rows(link: &HostLink, preset: &str) -> Option<Vec<PresetRow>> {
+    let reply = link
+        .require(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_COMPOSITIONS,
+            b"{}",
+        )
+        .ok()?;
+    let value: Value = serde_json::from_slice(&reply).ok()?;
+    let group = value
+        .get("agentPresets")?
+        .as_array()?
+        .iter()
+        .find(|group| group.get("id").and_then(Value::as_str) == Some(preset))?;
+    let rows = group.get("rows")?.as_array()?;
+    Some(rows.iter().filter_map(preset_row_from_json).collect())
+}
+
+/// Decodes one compositions row.
+fn preset_row_from_json(row: &Value) -> Option<PresetRow> {
+    let module_name = row.get("moduleName")?.as_str()?.to_owned();
+    let entry_id = row
+        .get("entryId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let enabled = row.get("enabled").and_then(Value::as_bool)?;
+    Some(PresetRow {
+        entry_id,
+        module_name,
+        enabled,
+    })
+}
+
+/// Collects modules the loaded patch explicitly disabled (an absent module
+/// keeps the shipped bundle's enabled state).
+fn fetch_disabled_modules(link: &HostLink) -> std::collections::BTreeSet<String> {
+    let Ok(reply) = link.require(
+        fr_wire::services::plugin_inventory::SERVICE_NAME,
+        fr_wire::services::plugin_inventory::METHOD_LIST,
+        b"{}",
+    ) else {
+        return std::collections::BTreeSet::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return std::collections::BTreeSet::new();
+    };
+    let Some(entries) = value.get("entries").and_then(Value::as_array) else {
+        return std::collections::BTreeSet::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut enabled = std::collections::BTreeSet::new();
+    for entry in entries {
+        let Some(module) = entry.get("moduleName").and_then(Value::as_str) else {
+            continue;
+        };
+        seen.insert(module.to_owned());
+        if entry.get("enabled").and_then(Value::as_bool) == Some(true) {
+            enabled.insert(module.to_owned());
+        }
+    }
+    seen.into_iter()
+        .filter(|module| !enabled.contains(module))
+        .collect()
 }
 
 /// The local commands the TUI serves without the commands service, with the
@@ -9796,12 +9885,13 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Args, Ask, AskKind, BusEvent, CommandReply, CompletionReply, DESCRIPTOR, ExitOutput, FRAME,
-        HostLink, INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
-        LOCAL_COMMANDS, ShellState, UiCore, WorkerReply, adopt_session, apply_tui_mode,
-        apply_worker_reply, attach_path, attach_terminal, base64_encode, clear_session,
-        close_terminal, coalesce_bus, collect_project_paths, command_completion_items,
-        completion_hints, create_session_with_preset, create_terminal, cycle_preset, decode_event,
+        Args, Ask, AskKind, BusEvent, CommandReply, CompletionHints, CompletionReply, DESCRIPTOR,
+        ExitOutput, FRAME, HostLink, INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION,
+        INTERACTION_WAIT_SLICE, LOCAL_COMMANDS, ShellState, UiCore, WorkerReply, adopt_session,
+        apply_tui_mode, apply_worker_reply, attach_path, attach_terminal, base64_encode,
+        clear_session, close_terminal, coalesce_bus, collect_project_paths,
+        command_completion_items, command_completion_items_with_hints, completion_hints,
+        create_session_with_preset, create_terminal, cycle_preset, decode_event,
         decorate_command_descriptions, effort_picker, export_session, fetch_changes_total,
         fetch_jobs_list, fetch_schedule_snapshot, fetch_terminal_count, file_completion_items,
         fold_bus_pop, fork_picker, fork_session, frame_spacing, interrupt_subagent, interrupt_turn,
@@ -12141,6 +12231,132 @@ mod tests {
         assert!(labels.contains(&"/rust-guidelines"), "{labels:?}");
         assert!(labels.contains(&"/rust-concurrency"), "{labels:?}");
         assert!(!labels.contains(&"/demo"), "fuzzy gate filters: {labels:?}");
+    }
+
+    /// The slash menu follows the active Agent preset's declared features:
+    /// the minimal preset does not advertise commands whose preset rows it
+    /// omits, while the standard preset keeps them.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture scripts both preset compositions end to end"
+    )]
+    fn the_slash_menu_follows_the_active_preset_composition() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::commands::SERVICE_NAME,
+            fr_wire::services::commands::METHOD_LIST,
+            json!({"commands": [
+                {"name": "goal", "description": "Goal"},
+                {"name": "plan", "description": "Plan"},
+                {"name": "compact", "description": "Compact"},
+                {"name": "feedback", "description": "Feedback"},
+                {"name": "permission", "description": "Permission"},
+            ]}),
+        );
+        link.script(
+            fr_wire::services::skills::SERVICE_NAME,
+            fr_wire::services::skills::METHOD_LIST,
+            json!({"skills": [
+                {"name": "rust-guidelines", "description": "Rust discipline", "whenToUse": null},
+            ]}),
+        );
+        link.script(
+            fr_wire::services::plugin_inventory::SERVICE_NAME,
+            fr_wire::services::plugin_inventory::METHOD_LIST,
+            json!({"entries": []}),
+        );
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_COMPOSITIONS,
+            json!({"agentPresets": [{"id": "minimal", "rows": [
+                {"entryId": "tool-fs", "moduleName": "fr-tools", "enabled": true},
+                {"entryId": "command-compact", "moduleName": "fr-commands", "enabled": true},
+                {"entryId": "pty", "moduleName": "fr-shell", "enabled": true},
+            ]}]}),
+        );
+        let minimal = CompletionHints {
+            agent_preset: Some("minimal".to_owned()),
+            ..CompletionHints::default()
+        };
+        let (items, _) = command_completion_items_with_hints(&host, "s1", "", &minimal);
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        for hidden in [
+            "/goal",
+            "/plan",
+            "/jobs",
+            "/schedule",
+            "/workflows",
+            "/rust-guidelines",
+        ] {
+            assert!(
+                !labels.contains(&hidden),
+                "{hidden} must be hidden: {labels:?}"
+            );
+        }
+        for shown in [
+            "/compact",
+            "/feedback",
+            "/permission",
+            "/terminal",
+            "/details",
+            "/model",
+            "/preset",
+        ] {
+            assert!(labels.contains(&shown), "{shown} must stay: {labels:?}");
+        }
+
+        link.script(
+            fr_wire::services::commands::SERVICE_NAME,
+            fr_wire::services::commands::METHOD_LIST,
+            json!({"commands": [
+                {"name": "goal", "description": "Goal"},
+                {"name": "plan", "description": "Plan"},
+                {"name": "compact", "description": "Compact"},
+                {"name": "feedback", "description": "Feedback"},
+                {"name": "permission", "description": "Permission"},
+            ]}),
+        );
+        link.script(
+            fr_wire::services::skills::SERVICE_NAME,
+            fr_wire::services::skills::METHOD_LIST,
+            json!({"skills": [
+                {"name": "rust-guidelines", "description": "Rust discipline", "whenToUse": null},
+            ]}),
+        );
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_COMPOSITIONS,
+            json!({"agentPresets": [{"id": "standard", "rows": [
+                {"entryId": "tool-fs", "moduleName": "fr-tools", "enabled": true},
+                {"entryId": "command-compact", "moduleName": "fr-commands", "enabled": true},
+                {"entryId": "command-goal", "moduleName": "fr-tools-builtin", "enabled": true},
+                {"entryId": "plan-mode", "moduleName": "fr-ptc", "enabled": true},
+                {"entryId": "tool-jobs", "moduleName": "fr-tools-builtin", "enabled": true},
+                {"entryId": "tool-schedule", "moduleName": "fr-tools-builtin", "enabled": true},
+                {"entryId": "tool-skill", "moduleName": "fr-tools-builtin", "enabled": true},
+                {"entryId": "workflow-ptc", "moduleName": "fr-workflow-ptc", "enabled": true},
+                {"entryId": "tool-bash", "moduleName": "fr-shell", "enabled": true},
+            ]}]}),
+        );
+        let standard = CompletionHints {
+            agent_preset: Some("standard".to_owned()),
+            ..CompletionHints::default()
+        };
+        let (items, _) = command_completion_items_with_hints(&host, "s1", "", &standard);
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        for shown in [
+            "/goal",
+            "/plan",
+            "/compact",
+            "/jobs",
+            "/schedule",
+            "/workflows",
+            "/rust-guidelines",
+        ] {
+            assert!(labels.contains(&shown), "{shown} must show: {labels:?}");
+        }
     }
 
     /// A refusing skills selector is reported instead of silently shrinking
