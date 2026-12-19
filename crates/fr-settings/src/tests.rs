@@ -118,16 +118,16 @@ fn update_merges_recursively_and_rewrites_the_document() {
     let (engine, _home) = engine("update");
     let payload = json!({ "port": 3081, "compression": { "level": 6 } });
     let direct = update_change(payload);
-    let (_, _, revision) = engine.write("web-entry", &direct, None).expect("write");
+    let (_, _, revision) = engine.write("llm-primary", &direct, None).expect("write");
     assert_eq!(revision, 1);
     // The document now carries the row; a re-read composes the merge.
-    let value = engine.composed_after_write("web-entry").expect("compose");
+    let value = engine.composed_after_write("llm-primary").expect("compose");
     assert_eq!(value["port"], json!(3081));
     // The compression sub-object survives a partial patch (recursive merge).
     assert_eq!(value["compression"]["level"], json!(6));
-    // The settings row's bytes are untouched (only web-entry's slot changed).
+    // The settings row's bytes are untouched (only llm-primary's slot changed).
     let text = std::fs::read_to_string(engine.document_path()).expect("document readable");
-    assert!(text.contains("web-entry"), "{text}");
+    assert!(text.contains("llm-primary"), "{text}");
 }
 
 #[test]
@@ -148,15 +148,15 @@ fn mutate_sets_paths_creates_intermediates_and_unsets_array_items() {
     let (engine, _home) = engine("mutate");
     let payload = json!({ "list": ["a", "b"] });
     let seeded = update_change(payload);
-    engine.write("web-entry", &seeded, None).expect("seed");
+    engine.write("llm-primary", &seeded, None).expect("seed");
     let set = [PathOp {
         op: "set".to_owned(),
         path: vec!["list".to_owned(), "0".to_owned()],
         value: json!("z"),
     }];
     let set_change = mutate_change(set.to_vec());
-    engine.write("web-entry", &set_change, None).expect("set");
-    let after_set = user_config_of(&engine, "web-entry");
+    engine.write("llm-primary", &set_change, None).expect("set");
+    let after_set = user_config_of(&engine, "llm-primary");
     assert_eq!(after_set["list"], json!(["z", "b"]));
     let unset = [PathOp {
         op: "unset".to_owned(),
@@ -165,9 +165,9 @@ fn mutate_sets_paths_creates_intermediates_and_unsets_array_items() {
     }];
     let unset_change = mutate_change(unset.to_vec());
     engine
-        .write("web-entry", &unset_change, None)
+        .write("llm-primary", &unset_change, None)
         .expect("unset");
-    let after_unset = user_config_of(&engine, "web-entry");
+    let after_unset = user_config_of(&engine, "llm-primary");
     assert_eq!(after_unset["list"], json!(["b"]));
     let deep = [PathOp {
         op: "set".to_owned(),
@@ -176,9 +176,9 @@ fn mutate_sets_paths_creates_intermediates_and_unsets_array_items() {
     }];
     let deep_change = mutate_change(deep.to_vec());
     engine
-        .write("web-entry", &deep_change, None)
+        .write("llm-primary", &deep_change, None)
         .expect("deep set");
-    let after_deep = user_config_of(&engine, "web-entry");
+    let after_deep = user_config_of(&engine, "llm-primary");
     assert_eq!(
         after_deep["tls"]["cert-file"],
         json!("/x.pem"),
@@ -300,13 +300,13 @@ fn update_merges_into_the_stored_section_instead_of_replacing_it() {
     let (engine, _home) = engine("update-merge");
     let first = json!({ "port": 3081, "keep": "me" });
     engine
-        .write("web-entry", &update_change(first), None)
+        .write("llm-primary", &update_change(first), None)
         .expect("first");
     let second = json!({ "port": 3082 });
     engine
-        .write("web-entry", &update_change(second), None)
+        .write("llm-primary", &update_change(second), None)
         .expect("second");
-    let user_section = user_config_of(&engine, "web-entry");
+    let user_section = user_config_of(&engine, "llm-primary");
     assert_eq!(
         user_section,
         json!({ "port": 3082, "keep": "me" }),
@@ -374,12 +374,12 @@ fn describe_redacts_secret_named_fields_from_value_and_user() {
     let (engine, _home) = engine("secrets");
     let payload = json!({ "api-key": "sk-supersecret", "provider": "deepseek" });
     engine
-        .write("web-entry", &update_change(payload), None)
+        .write("llm-primary", &update_change(payload), None)
         .expect("write");
     let views = engine.describe().expect("describe");
     let view = views
         .iter()
-        .find(|view| view.ns == "web-entry")
+        .find(|view| view.ns == "llm-primary")
         .expect("row");
     let document = view.to_value();
     // The literal never rides value or user.
@@ -425,20 +425,26 @@ fn the_base_face_carries_the_boot_composition_fact() {
         "without a user layer the base IS the boot fact"
     );
     // 用户层覆盖后：base 保持 boot 事实、value=user、user=字面。
-    let ns = first.to_value()["ns"].as_str().expect("ns").to_owned();
-    let change = crate::document::update_change(serde_json::json!({ "w3b": "user-value" }));
+    let ns = "llm-primary";
+    let change = crate::document::update_change(serde_json::json!({ "provider": "user-value" }));
     let (_, _, _revision) = engine
-        .write(&ns, &change, None)
+        .write(ns, &change, None)
         .expect("the user write lands");
     let view = engine
-        .view_of(&ns)
+        .view_of(ns)
         .expect("view reads")
         .expect("the row persists");
     let value = view.to_value();
-    assert_eq!(value["value"]["w3b"], "user-value", "value = user face");
-    assert_eq!(value["user"]["w3b"], "user-value", "user = the literal");
+    assert_eq!(
+        value["value"]["provider"], "user-value",
+        "value = user face"
+    );
+    assert_eq!(
+        value["user"]["provider"], "user-value",
+        "user = the literal"
+    );
     assert!(
-        value["base"].get("w3b").is_none(),
+        value["base"].get("provider").is_none(),
         "base keeps the boot fact (no user key): {}",
         value["base"]
     );
@@ -453,12 +459,16 @@ fn a_write_answers_the_full_namespace_view_with_the_bumped_revision() {
     let (engine, _home) = engine("write-reply");
     // A secret-named field proves the reply runs the same redaction walk as
     // `describe` (PRD 19.2 条 51): the literal never rides the answer.
-    let payload = json!({ "port": 3099, "api-key": "sk-reply-secret" });
+    let payload = json!({
+        "provider": "deepseek-official",
+        "reasoning-effort": "max",
+        "api-key": "sk-reply-secret",
+    });
     let (_, _, revision) = engine
-        .write("web-entry", &update_change(payload), None)
+        .write("llm-primary", &update_change(payload), None)
         .expect("write lands");
     assert_eq!(revision, 1);
-    let view = engine.view_after_write("web-entry").expect("view");
+    let view = engine.view_after_write("llm-primary").expect("view");
     let document = view.to_value();
     let keys: Vec<&str> = document
         .as_object()
@@ -481,9 +491,9 @@ fn a_write_answers_the_full_namespace_view_with_the_bumped_revision() {
         ],
         "the write reply carries the dsh namespace-view key order"
     );
-    assert_eq!(document["ns"], json!("web-entry"));
+    assert_eq!(document["ns"], json!("llm-primary"));
     assert_eq!(document["revision"], json!(1), "the bumped revision rides");
-    assert_eq!(document["value"]["port"], json!(3099));
+    assert_eq!(document["value"]["reasoning-effort"], json!("max"));
     assert!(
         !document.to_string().contains("sk-reply-secret"),
         "the secret literal never rides the write reply: {document}"
@@ -638,7 +648,7 @@ fn a_comment_only_js_mention_does_not_block_a_write() {
     let (engine, home) = engine("comment-js");
     std::fs::write(
         home.dir.join("fr.patch.yml"),
-        "- id: web-entry\n  config:\n    note: 'avoid !json here'\n",
+        "- id: web-entry\n  config:\n    public-url: 'https://avoid.example/!json'\n",
     )
     .expect("seed");
     engine
@@ -649,4 +659,43 @@ fn a_comment_only_js_mention_does_not_block_a_write() {
             .expect("patch")
             .contains("port: 3091")
     );
+}
+
+#[test]
+fn a_write_violating_the_row_schema_refuses_without_touching_the_document() {
+    let (engine, home) = engine("schema-guard");
+    let error = engine
+        .write(
+            "web-entry",
+            &update_change(json!({ "port": "not-a-number" })),
+            None,
+        )
+        .expect_err("schema violation refuses");
+    assert_eq!(error.code, "settings/rejected");
+    assert!(
+        error
+            .message
+            .contains("fr-web config: port: expected integer"),
+        "{error:?}"
+    );
+    assert!(
+        !home.dir.join("fr.patch.yml").exists(),
+        "a rejected write must not create the document"
+    );
+    // An unknown key on a closed row schema refuses as well.
+    let error = engine
+        .write(
+            "web-entry",
+            &update_change(json!({ "bogus-key": true })),
+            None,
+        )
+        .expect_err("unknown key refuses");
+    assert_eq!(error.code, "settings/rejected");
+    assert!(
+        error
+            .message
+            .contains("fr-web config: unknown key `bogus-key`"),
+        "{error:?}"
+    );
+    assert!(!home.dir.join("fr.patch.yml").exists());
 }

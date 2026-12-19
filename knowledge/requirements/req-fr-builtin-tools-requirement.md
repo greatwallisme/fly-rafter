@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-BUILTIN-TOOLS
 title: "内置工具集"
-status: proposed
+status: accepted
 liveness: auto
 tags: [builtin-tools, tools]
 ---
@@ -20,6 +20,7 @@ tags: [builtin-tools, tools]
 - [REQ-FR-BUILTIN-TOOLS-5] MUST NOT 实现 plugin_market。
 - [REQ-FR-BUILTIN-TOOLS-6] web_search 与 web_fetch MUST 支持 provider 可换（deepseek-official / exa / perplexity / http 适配位）。
 - [REQ-FR-BUILTIN-TOOLS-7] attachments 服务面文件宿主路径选择子 MUST（2026-11-22 缺陷修复补遗，dsh attachment fileHostPath 对位）：`attachments` face 暴露 `METHOD_FILE_HOST_PATH`（fr-wire 方法号 9；既有 1-8 不动）——`{ref: FileAttachmentRef}` → `{path: string|null}`，返回存储根内该逐字文件对象的宿主路径（fr-attachment `LocalFileStore::file_host_path` 已有实现，本条款补 wire 暴露义务）；无效引用拒绝为 ATTACHMENT_NOT_FOUND 族错误（与 READ_FILE 同族）；owner 侧本地选择子以等值钉测绑定 fr-wire 表；消费者（provider adapter 投影链）经该选择子 + fs face `processPathFromHostPath` 完成 file 句柄文本路径解析（REQ-FR-LLM-14）。
+- [REQ-FR-BUILTIN-TOOLS-8] ShellEnvRegistry 与 contributor 注册 MUST（PRD 19.2 条 25/143/144，2026-12-19）：五内置键 `FR_HOME`/`FR_SHELL`/`FR_SESSION_ID`/`FR_PROFILE`/`FR_PROFILE_DIR`；profile 对在 launcher 进程事实 `FR_PROFILE` 与 `FR_PROFILE_DIR` 均非空时成对出现在 collect 快照，缺席则保持缺席（`ShellEnvRegistry::with_launch_profile`）；contributor 注册拒绝族（空名/重复名/非法键/保留键/无描述/重复键/未声明值）文案逐字对齐 dsh shell-env；`builtin-tools` 服务增 `METHOD_REGISTER_ENV_CONTRIBUTOR=206`，载荷 `{name, variables:{key:{description}}, values:{key}}` 注册固定值 contributor（值必须已声明，重复/非法键由 registry 拒绝）。
 
 ## Scenarios
 
@@ -84,6 +85,18 @@ Rule: REQ-FR-BUILTIN-TOOLS-7 — attachments 文件宿主路径选择子
   假设 fr-attachment 本地选择子常量
   当 与 fr-wire services 表 METHOD_FILE_HOST_PATH 比对时
   那么 两值等值（等值钉测绑定）
+
+Rule: REQ-FR-BUILTIN-TOOLS-8 — ShellEnvRegistry 与 contributor 注册
+
+场景: profile 进程事实进入模型 shell 环境
+  假设 以 profile 事实（web / /profiles/web）构造 ShellEnvRegistry，或无事实构造
+  当 collect
+  那么 有事实时快照含 FR_HOME/FR_PROFILE/FR_PROFILE_DIR/FR_SESSION_ID/FR_SHELL 五键；无事实时保持 FR_HOME/FR_SESSION_ID/FR_SHELL
+
+场景: contributor 信封注册与拒绝
+  假设 空 ShellEnvRegistry
+  当 StaticContributor::from_wire(web-runtime 信封) 后 register 再 collect；另尝试重复 name 与未声明 value
+  那么 FR_WEB_URL=value 出现在快照；重复 name 拒绝；未声明 value 解码拒绝
 
 Rule: REQ-FR-BUILTIN-TOOLS-4 — ask 类 fail-closed
 

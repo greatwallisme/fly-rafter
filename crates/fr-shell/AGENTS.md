@@ -15,11 +15,11 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - `src/service.rs` — 四分带 wire 服务面（subprocess/jobs/shell/terminals）；jobs 1014–1017 为外部生产者面（register-external/append/progress/settle，供 workflow 后台运行，PRD 19.2 条 140）。
 - `src/executors.rs` — 四种 dsh executor 变体合一执行模型。
 - `src/subprocess.rs` — 进程 plumbing：完整 spawn（含 Pipe 原始流）、per-stream stdio、tail-keep 与私有 spill 文件、ManagedProcess/OutputSource trait。
-- `src/remote.rs` — 行键 `execution-backend: ssh` 的远程子进程桥：spawn 转发 `subprocess-ssh`、collect 输出镜像与 bounded wait 轮询。
+- `src/remote.rs` — 行键 `execution-backend: ssh` 的远程桥：subprocess spawn、collect 输出镜像与 bounded wait 轮询；`execution-backend: ssh` 且 terminal-backend 挂载时以 `RemoteTerminalBackend` 经 `subprocess-ssh` terminal 100–109 驱动远端 PTY（PRD 19.2 条 141(g)/145）。
 - `src/jobs_local.rs` / `src/jobs_types.rs` — 内存 job 注册表与 client-safe 视图。
 - `src/ring.rs` / `src/pump.rs` — 有界输出环与 registry 拉取泵。
 - `src/shell_types.rs` — 执行请求/结果与首因分类。
-- `src/terminal*.rs` — PTY 原语、持久 shell 后端、有界滚动缓冲、控制序列清洗、终端注册表与会话状态机。
+- `src/terminal*.rs` — PTY 原语、持久 shell 后端、有界滚动缓冲、控制序列清洗、终端注册表与会话状态机；`LocalPtySession` 经 `TerminalSessionHandle` 统一本地 `TerminalHandle` 与 `RemoteTerminalHandle`（远端 monitor 轮询 done/read、reader 喂 pump、write/resize/inspect/signal/terminate 透传）。
 - `src/inspect.rs` — Linux `/proc` 进程检查。
 
 ## 数据流与状态机

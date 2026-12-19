@@ -391,6 +391,10 @@ pub const METHOD_SKILL_PRESENT_CALL: u32 = 203;
 pub const METHOD_PRESENT_EXECUTE: u32 = 204;
 /// Method selector: the `present` render projection.
 pub const METHOD_PRESENT_RENDER: u32 = 205;
+/// Method selector: register one fixed-value shell-environment
+/// contributor (the `FR_WEB_URL` consumer face; PRD 19.2 条 78).
+pub const METHOD_REGISTER_ENV_CONTRIBUTOR: u32 =
+    fr_wire::services::builtin::METHOD_REGISTER_ENV_CONTRIBUTOR;
 
 /// The escalate-to modes this composition advertises (the dsh
 /// `ESCALATION_TARGETS` words in table order).
@@ -1510,6 +1514,13 @@ impl BuiltinTools {
                 &request,
                 self.persistent_config.description.as_deref(),
             )?,
+            METHOD_REGISTER_ENV_CONTRIBUTOR => {
+                let contributor = crate::shell_env::StaticContributor::from_wire(&request)?;
+                self.env
+                    .register(Box::new(contributor))
+                    .map_err(|error| format!("environment contributor refused: {error}"))?;
+                json!({ "registered": true })
+            }
             other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
         };
         serde_json::to_vec(&reply)

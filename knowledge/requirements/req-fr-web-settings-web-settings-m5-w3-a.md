@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-SETTINGS
 title: "Web settings 面（M5 W3-a 切片模型）"
-status: proposed
+status: accepted
 liveness: auto
 tags: [web, entry, rpc, settings]
 ---
@@ -19,6 +19,7 @@ tags: [web, entry, rpc, settings]
 - [REQ-FR-WEB-SETTINGS-4] 乐观并发 MUST（dsh write :295 冲突臂 + SettingsConflictError）：带 `expectedRevision` 的写入在变更应用前校验（check+apply 同锁原子——双写竞争一胜一负）；`expectedRevision ≠ 当前` → `settings/conflict` `{ns, expected:<提交值>, actual:<当前值>}`（消息 `settings namespace "<ns>" changed since it was read (expected revision E, now A)` 逐字）；省略 expectedRevision → 无条件写。
 - [REQ-FR-WEB-SETTINGS-5] openSettingsDocument MUST（dsh :166 + 条 49 裁决）：无参 → 物化（fr.patch.yml 路径已存在即为物化完成）→ 头部环境检测（`DISPLAY`/`WAYLAND_DISPLAY` 皆缺 → `gateway/internal` `settings document open failed: no desktop environment`，不 spawn）→ `xdg-open <path>` spawn（不等待退出）；成功 → `{opened:true}`；xdg-open spawn 失败 → `gateway/internal` `path open failed: ...`（dsh 文案族逐字）；`settings/document-updated` **不**发射（无写入）。
 - [REQ-FR-WEB-SETTINGS-6] 适配器与白名单 MUST：`fr-web-api` descriptor 表增五行（settings describe/update/replace/mutate/openSettingsDocument，全部 unary、无参数描述（dsh 无参方法 descriptor parameters=[]）——update/replace/mutate 的 ns/patch/section/ops/expectedRevision 载荷自校验（zod `ns.min(1)` 对位）；`settings` 非本组命名空间答 None（聚合派发既有序不变）；`fr-wire` forwarded_events 表 `settings/document-updated` provision Dead→NewEmit（四关钉测 `each_forwarded_event_provision_is_one_of_the_four_kinds` 的 NewEmit↔api-session/ 前缀等值断言随本片扩形：NewEmit 集 = 五条 api-session + 本条）；网关 broadcast_listened_events 动态派生（翻 provision 即接线，无第二真源）；静态 inject 集（fr-web-api 与 fr-settings）不变（fr-config 宿主库直链 + 装配期事实环境面，非服务）。
+- [REQ-FR-WEB-SETTINGS-7] 写入 schema 校验 MUST（PRD 19.2 条 50/142，2026-12-19）：声明行（fr-schema lookup 命中 `row.name`）的 `write` 在 `!!js` 文档拒绝检查之后、文档落盘之前校验有效表单值 `merge_layers(row.base, next_section)`（`row.base`=boot 层组合基值；`next_section`=本次变更后的用户段；保留稀疏 patch 语义）；违规 → `settings/rejected`，message 为 `fr_schema::validate_plugin_config` 文案（`<plugin> config: <path>: <message>` 或根级 `<plugin> config: <message>`），details `{ns}`；文档不动、revision 不 bump、document-updated 不发射；无声明行（schema 查缺）保持 absent 不校验；`!!js` 文档校验优先于 schema 校验。
 
 ## Scenarios
 
@@ -42,13 +43,13 @@ Rule: REQ-FR-WEB-SETTINGS-1 — describe
 Rule: REQ-FR-WEB-SETTINGS-2 — 写入三法
 
 场景: update 深合并与整体替换
-  假设 用户层 web-entry config={compression:{level:1,threshold:1024}}
-  当 settings.update{ns:'web-entry',patch:{compression:{level:6}}}
-  那么 用户层 config={compression:{level:6,threshold:1024}}（对象递归合并）；应答为完整命名空间视图（value=合并后、revision=新值、secrets=剥离清单）；文档重写且其他行字节保留
+  假设 用户层无 llm-primary 行
+  当 settings.update{ns:'llm-primary',patch:{port:3081,compression:{level:6}}}
+  那么 用户层 config={port:3081,compression:{level:6}}（对象递归合并；fr-llm-deepseek schema additionalProperties 开放）；应答为完整命名空间视图（value=合并后、revision=新值、secrets=剥离清单）；文档重写且其他行字节保留
 
 场景: 写应答携带完整视图与秘密剥离
-  假设 web-entry 行有 fr-schema 声明；patch 含 api-key 字面量
-  当 settings.update{ns:'web-entry',patch:{port:3099,'api-key':'sk-x'}}
+  假设 llm-primary 行有 fr-schema 声明（fr-llm-deepseek additionalProperties 开放）；patch 含 api-key 字面量
+  当 settings.update{ns:'llm-primary',patch:{provider:'deepseek-official',reasoning-effort:'max','api-key':'sk-x'}}
   那么 应答键序 ns/autoGenerate/schema/value/base/user/applies/secrets/revision；revision=1；值不含 sk-x 而 secrets 含 {path:['api-key'],set:true}；schema 为对象
 
 场景: 无声明行的写应答
@@ -62,8 +63,8 @@ Rule: REQ-FR-WEB-SETTINGS-2 — 写入三法
   那么 用户层 config={host:'127.0.0.1'}（用户层既有清空后整段替换；bundle 基值不受影响）
 
 场景: mutate 的 set 与数组 unset
-  假设 用户层某行 config={list:['a','b']}
-  当 settings.mutate{ops:[{op:'set',path:['list','0'],value:'z'}]} 与 settings.mutate{ops:[{op:'unset',path:['list','0']}]}
+  假设 用户层 llm-primary 行 config={list:['a','b']}（fr-llm-deepseek additionalProperties 开放）
+  当 settings.mutate{ns:'llm-primary',ops:[{op:'set',path:['list','0'],value:'z'}]} 与 settings.mutate{ns:'llm-primary',ops:[{op:'unset',path:['list','0']}]}
   那么 set 后 list=['z','b']；unset 后 list=['b']；set 创中间对象（{a:{b:1}}）
 
 场景: cloneJsonShaped 拒绝
@@ -128,6 +129,18 @@ Rule: REQ-FR-WEB-SETTINGS-6 — 适配器与白名单
   假设 fr-settings 写入后 bus emit document-updated
   当 网关自监听
   那么 $events 收到 {event:'settings/document-updated', args:[{ns,revision}]}
+
+Rule: REQ-FR-WEB-SETTINGS-7 — 写入 schema 校验
+
+场景: 非法值被 schema 拒绝且不落盘
+  假设 web-entry 行声明 fr-web schema；无用户层文档
+  当 settings.update{ns:'web-entry',patch:{port:'not-a-number'}}
+  那么 settings/rejected，消息含 `fr-web config: port: expected integer`；fr.patch.yml 未创建、revision 不 bump、无 document-updated
+
+场景: 封闭 schema 的未知键拒绝而合法稀疏 patch 通过
+  假设 同前一行 schema
+  当 update 写 {bogus-key:true} 与另一路 update 写 {port:3090}
+  那么 前者以 unknown key `bogus-key` 拒绝且不落盘；后者成功落盘
 
 ## Dependencies
 

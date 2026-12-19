@@ -31,6 +31,8 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - terminal/persistent-shell 工具族落地（2026-12-17 决策 137）：terminal 六件套随 fr-tools-builtin 默认注册（tool:pty section 与 terminal finalize listener 同挂），行配置 enable-run-in-background/max-result-bytes 驱动 terminal_send 后台参数/后台禁用与 render/finalize 截断；persistent bash/pwsh 不全局注册，经 preset scoped overlay 挂载（minimal 默认），backend-type/timeout-ms/max-output-chars/description 行配置驱动 spawn/超时/截断/注册描述；preset managed allow 表纳入 lsp 与 terminal_* 遮蔽全局项。
 - session-query 观察面分页 MUST（2026-12-16 缺陷修复）：`WireSessionQuery` 的 live read / persisted cold read 经 fr-wire 共享分页 helper（metadata probe 取 total，128 条分页，单页触发 16MiB ABI ceiling 时按实际跨度减半重试，兼容旧无 total 全量回复）累加完整事件；observe/preview/corpus 的全量事件语义不变，不再以单次回复读取超过上限的长日志。
 
+- BUILTIN-TOOLS-8 ShellEnvRegistry 与 contributor 注册（PRD 19.2 条 25/143/144，2026-12-19）：五内置键 `FR_HOME`/`FR_SHELL`/`FR_SESSION_ID`/`FR_PROFILE`/`FR_PROFILE_DIR`；profile 对由 `with_launch_profile()` 在 `FR_PROFILE`/`FR_PROFILE_DIR` 均非空时成对进入 collect，缺席保持缺席；contributor 注册拒绝族逐字；`builtin-tools` 服务增 `METHOD_REGISTER_ENV_CONTRIBUTOR=206` 解码固定值信封 `{name, variables:{key:{description}}, values:{key}}` 并注册进同一 registry。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -2690,6 +2692,18 @@ Scenario: 子进程句柄随调用方最后一次使用退休
   假设 一条前台搜索子进程已结算且其输出已被读取
   当 调用方显式 dispose 该句柄时
   那么 子进程表删除该行、后续对该句柄的调用报未知句柄；仅结算而不 dispose 时该行保留以便继续读取
+
+Scenario: profile 进程事实进入模型 shell 环境
+  Test: collect_carries_the_profile_pair_when_present
+  假设 以 profile 事实（web / /profiles/web）构造 ShellEnvRegistry，或无事实构造
+  当 collect
+  那么 有事实时快照含 FR_HOME/FR_PROFILE/FR_PROFILE_DIR/FR_SESSION_ID/FR_SHELL 五键；无事实时保持 FR_HOME/FR_SESSION_ID/FR_SHELL
+
+Scenario: contributor 信封注册与拒绝
+  Test: static_wire_contributor_registers_and_enforces_duplicates
+  假设 空 ShellEnvRegistry
+  当 StaticContributor::from_wire(web-runtime 信封) 后 register 再 collect；另尝试重复 name 与未声明 value
+  那么 FR_WEB_URL=value 出现在快照；重复 name 拒绝；未声明 value 解码拒绝
 
 ## Questions
 

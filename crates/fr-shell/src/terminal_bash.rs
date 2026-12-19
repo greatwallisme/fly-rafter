@@ -308,7 +308,7 @@ pub fn fence_refusal(current: &str, next: &str) -> String {
 /// One spawn-time fence observation (the sync-port record): the dsh
 /// fence rejects the mode-change dispatch itself; fr observes the
 /// standing policy at each spawn and refuses while activity exists.
-fn observe_fence(
+pub(crate) fn observe_fence(
     fences: &Mutex<HashMap<String, String>>,
     registry: &TerminalRegistry,
     owner: &str,
@@ -424,7 +424,7 @@ impl BashTerminalBackend {
             message: error,
             cleanup: None,
         })?;
-        let session = LocalPtySession::new(terminal, self.config.session.clone());
+        let session = LocalPtySession::new(Arc::new(terminal), self.config.session.clone());
         match startup_session(&session, dialect, self.config.session.timeout_ms) {
             Ok(()) => Ok(session),
             Err(error) => {
@@ -452,28 +452,42 @@ impl BashTerminalBackend {
         &self,
         standing: &SandboxExecutionPolicy,
     ) -> Result<Vec<String>, BackendSpawnError> {
-        let argv = [
-            vec![self.config.session.shell_path.clone()],
-            self.config.session.shell_args.clone(),
-        ]
-        .concat();
-        if standing.mode == SandboxMode::DangerFullAccess {
-            return Ok(argv);
-        }
-        let Some(confined_policy) = SandboxPolicy::confine_from(standing) else {
-            return Err(BackendSpawnError {
-                message: "terminal-bash: confinement policy unavailable".to_owned(),
-                cleanup: None,
-            });
-        };
-        self.confine
-            .confine(&argv, &confined_policy)
-            .map(|confined| confined.argv)
-            .map_err(|error| BackendSpawnError {
-                message: format!("terminal-bash: confinement failed: {error}"),
-                cleanup: None,
-            })
+        confined_argv(&self.config, standing, self.confine.as_ref())
     }
+}
+
+/// Wraps the configured shell argv under the confinement seam unless the
+/// standing mode is `danger-full-access` (the dsh `spawnArgv`).
+///
+/// # Errors
+///
+/// The confinement seam's fail-closed refusal.
+pub(crate) fn confined_argv(
+    config: &ResolvedBackendConfig,
+    standing: &SandboxExecutionPolicy,
+    confine: &dyn SandboxConfine,
+) -> Result<Vec<String>, BackendSpawnError> {
+    let argv = [
+        vec![config.session.shell_path.clone()],
+        config.session.shell_args.clone(),
+    ]
+    .concat();
+    if standing.mode == SandboxMode::DangerFullAccess {
+        return Ok(argv);
+    }
+    let Some(confined_policy) = SandboxPolicy::confine_from(standing) else {
+        return Err(BackendSpawnError {
+            message: "terminal-bash: confinement policy unavailable".to_owned(),
+            cleanup: None,
+        });
+    };
+    confine
+        .confine(&argv, &confined_policy)
+        .map(|confined| confined.argv)
+        .map_err(|error| BackendSpawnError {
+            message: format!("terminal-bash: confinement failed: {error}"),
+            cleanup: None,
+        })
 }
 
 impl TerminalBackend for BashTerminalBackend {
@@ -498,7 +512,7 @@ impl TerminalBackend for BashTerminalBackend {
 /// # Errors
 ///
 /// The dsh startup failure texts.
-fn startup_session(
+pub(crate) fn startup_session(
     session: &Arc<LocalPtySession>,
     dialect: ShellDialect,
     timeout_ms: u64,

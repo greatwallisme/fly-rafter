@@ -3135,8 +3135,9 @@ impl BuiltinState {
             crate::job_tools::BAKED_WAKE_BUDGET,
         ));
 
-        // The managed-environment registry over the resolved home.
-        let env = ShellEnvRegistry::new(None).ok()?;
+        // The managed-environment registry over the resolved home and the
+        // launcher's profile facts (FR_PROFILE / FR_PROFILE_DIR).
+        let env = ShellEnvRegistry::new(None).ok()?.with_launch_profile();
 
         // The in-crate fs domain (the dsh ctx.fs isomorph; the `'fs'`
         // service and the skills provider own it — the working-directory

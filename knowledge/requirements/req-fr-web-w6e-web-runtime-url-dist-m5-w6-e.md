@@ -2,7 +2,7 @@
 kind: requirement
 id: REQ-FR-WEB-W6E
 title: "Web runtime 旗标面 + URL 行 + 静态 dist 面真装配认领（M5 W6-e 切片模型）"
-status: proposed
+status: accepted
 liveness: auto
 tags: [web, entry, runtime, static, m5]
 ---
@@ -41,6 +41,7 @@ dsh 的真源是两处：`packages/bundle/web-app/src/startup.ts`（旗标 → `
 - [REQ-FR-WEB-W6E-10] 浏览器 e2e 门 MUST（附录 §13 第 8 条）：独立门 `scripts/check-web-e2e.sh`（Playwright + 真 Chromium + 真 `fr --profile web` 宿主，不进 Rust 四关）；每个用例的宿主一律 `--port 0`；覆盖 token→cookie→shell 挂载、设置页 describe 渲染、附件座位、roster 四席（terminal、jobs+schedule、settings、session list）、一次 HTTPS 会话（自签证书按未信任被拒 + 显式信任后挂载）、反代部署形态（`--public-url` 广告与监听端口独立 + `--trusted-host` 准入），以及 loopback 绑定不产暴露警告。
 - [REQ-FR-WEB-W6E-11] 依赖真实 turn 的 e2e 用例 MUST 显式 `test.fixme` 并指回缺陷报告 `doc/w6f-web-turn-not-driven.md`：`fr --profile web` 下 `session/prompt` 答 `accepted:true` 但 turn 不驱动（W6-f 未修前），既不得以跳过冒充通过，也不得长期红。
 - [REQ-FR-WEB-W6E-12] 启动诊断两处可达性提示 MUST（PRD 19.2 条 85 登记，fr 新增于 dsh 之外）：a）listener bind 失败且底层错误为 `AddrInUse` 时，错误文案在原始 `webserver: cannot bind <addr>: <err>` 之后追加一句点名「可能有 fr web 已在服务该地址」并给出停止残留实例（`pkill -f 'fr (--profile )?web'`，该模式同时命中 `--profile web` 与文档化的 `fr web` 简写）或换 `--port` 的处置；非 `AddrInUse` 的失败保持原始文案不加句。b）SSH 启动、`print-url` 打开、绑定地址为 loopback、且**未配置 `public-url`**（广告根即打印根，loopback 绑定不再描述该 URL，提示会自相矛盾）时，URL 行之后打印一行可达性提示，含 `ssh -L <port>:<host>:<port>` 转发与 `--host <可达地址>` 换绑两条出路；其中转发主机名取 `bind_url_host` 的 URL 形（IPv6 loopback 记作 `[::1]`、loopback `%zone` 丢弃），使示例命令可直接粘贴、且绝不把原始 host 文本（可能含 `%` 后缀元字符）插入 shell 命令；无 URL 形时静默不打印。非 SSH 或非 loopback 绑定不打印该提示。两处均不改变既有可观察行为（URL 行、暴露警告、SSH 抑制、退出码全不变）。
+- [REQ-FR-WEB-W6E-13] FR_WEB_URL 模型 shell 注册 MUST（PRD 19.2 条 78/143，2026-12-19）：`fr-web` attach payload 携 `surfaceContext=surface-context`；`fr-web-connection` 静态 inject 增 `builtin-tools`，并在 `surfaceContext` 为真且广告根非空时以 `{name:'web-runtime', variables:{FR_WEB_URL:{description:'Advertised URL of the Fly Rafter Web GUI serving this session.'}}, values:{FR_WEB_URL:<advertisedRoot>}}` 调 `builtin-tools#METHOD_REGISTER_ENV_CONTRIBUTOR`(206) 注册；注册拒绝使 attach fail-closed；`fr-web` 仍零静态 inject；模型 shell `fr_env` 含 `FR_WEB_URL`（值=广告根，不含 token），`surface-context:false` 时不注册。
 
 ## Scenarios
 
@@ -193,6 +194,23 @@ Rule: REQ-FR-WEB-W6E-12 — 启动诊断提示
   当 计算计划
   那么 reachability_hint 缺省
 
+Rule: REQ-FR-WEB-W6E-13 — FR_WEB_URL 模型 shell 注册
+
+场景: attach payload 携带 surfaceContext
+  假设 fr-web 默认 surface-context（true）与显式 false
+  当 构造 attach_payload
+  那么 默认 payload.surfaceContext=true；设为 false 时为 false
+
+场景: web-connection 以广告根注册 FR_WEB_URL
+  假设 scripted host 捕获 require 并答 {registered:true}
+  当 fr-web-connection 注册 http://127.0.0.1:3080
+  那么 调 builtin-tools#METHOD_REGISTER_ENV_CONTRIBUTOR，载荷 name=web-runtime、variables.FR_WEB_URL.description 非空、values.FR_WEB_URL=该广告根；非确认应答失败
+
+场景: builtin-tools contributor 信封注册与去重
+  假设 ShellEnvRegistry 空
+  当 StaticContributor::from_wire 注册 web-runtime 后 collect
+  那么 fr_env 含 FR_WEB_URL=value；重复 name 拒绝；未声明 value 解码拒绝
+
 ## Dependencies
 
 - REQ-FR-WEB-ASSEMBLY
@@ -201,5 +219,5 @@ Rule: REQ-FR-WEB-W6E-12 — 启动诊断提示
 ## Source Trace
 
 - doc/appendix-web-v3.md §9.3（CLI 旗标）、§9.4（非容器部署形态）、§10（前端工程/FR_WEB_DIST）、§12 W6、§13 第 1/8 条
-- doc/prd.md#18.5（Web 能力清单）、PRD 19.2 条 77/78（本切片登记的两条结构差异）
+- doc/prd.md#18.5（Web 能力清单）、PRD 19.2 条 77/78/143（本切片登记的结构差异与 FR_WEB_URL 接线）
 - 参考实现：`packages/bundle/web-app/src/{startup,public-url,index}.ts`、`packages/host/frontend-static/src/index.ts`、`packages/util/launch-environment/src/index.ts`

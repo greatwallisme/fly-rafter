@@ -18,7 +18,7 @@ settings 服务：装配行的设置面（W3-a 已交付，附录 v3 §8.4/§9.1
 ## 数据流与状态机
 
 - 读：describe → 快照合成行 × fr-schema registry 投影 JSON Schema；user 层 = fr.patch.yml 行 config（合成基行配对读取——单独 compose 用户层恒空，compose 只对 insert 行造新行）。
-- 写：update/replace/mutate → 冲突校验（revision 锁内 check+apply 原子）→ 用户层行 config 整键替换（新行走根级 insert 组——compose 只 mint insert 行；组内行必须 id+name 双字段，name 取 snapshot.name_of）→ serde_yaml_ng 全文重写 → revision bump + bus emit `{ns, revision}`。
+- 写：update/replace/mutate → 冲突校验（revision 锁内 check+apply 原子）→ `!!js` 文档保护 → 声明行 schema 校验（`merge_layers(row.base, next_section)`，违规 `settings/rejected` 且不落盘/bump/emit）→ 用户层行 config 整键替换（新行走根级 insert 组——compose 只 mint insert 行；组内行必须 id+name 双字段，name 取 snapshot.name_of）→ serde_yaml_ng 全文重写 → revision bump + bus emit `{ns, revision}`。
 - 行值重启生效（条 48：fr 无 watcher/热重载）；revision 与事件进程内即时。
 
 ## 失败路径与不变量

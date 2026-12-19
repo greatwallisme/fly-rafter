@@ -736,6 +736,21 @@ impl SettingsEngine {
             .user_section_of(ns)?
             .unwrap_or_else(|| Value::Object(Map::new()));
         let next_section = change(&current_section)?;
+        // The !!js carrier guard runs before schema validation so a document
+        // carrying handwritten expressions keeps its own refusal text.
+        ensure_writable_document(&self.home).map_err(|error| SettingsError::rejected(ns, error))?;
+        // The write-side row schema check (PRD 19.2 条 50): validate the
+        // effective form value a boot would load (the base row merged with
+        // the persisted user section) so an invalid write fails now instead
+        // of surfacing fail-closed at the next boot. Declared rows only;
+        // rows absent from the registry keep the dsh absent semantics.
+        if let Some(row) = self.snapshot.row(ns)
+            && fr_schema::lookup(&row.name).is_some()
+        {
+            let effective = merge_layers(&row.base, &next_section);
+            fr_schema::validate_plugin_config(&row.name, &effective)
+                .map_err(|error| SettingsError::rejected(ns, error))?;
+        }
         // Rewrites go through the shared document carrier: the user layer is
         // re-emitted as patch rows with only this row's config replaced (the
         // 条 30 carrier semantics; other rows keep their bytes).
@@ -824,6 +839,22 @@ fn has_js_tag(raw: &str) -> bool {
     false
 }
 
+/// Refuses a document carrying `!!js` rows before any write can re-encode it.
+fn ensure_writable_document(home: &Path) -> Result<(), String> {
+    let path = home.join(fr_config::PATCH_FILENAME);
+    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    // Only YAML content is an expression; the stock template's comment also
+    // mentions `!!js` and must not make a new profile permanently unwritable.
+    if has_js_tag(&raw) {
+        return Err(
+            "the settings document carries unevaluated !!js rows; a settings write would \
+             replace them with evaluated literals — edit fr.patch.yml by hand instead"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn rewrite_user_layer(
     home: &Path,
     eval: &EvalContext,
@@ -837,16 +868,7 @@ fn rewrite_user_layer(
     // evaluates tags against THIS process's environment — not even the
     // value the boot saw). Such a document refuses instead of destroying
     // the user's conditional rows (PRD 19.2 条 50).
-    let raw = std::fs::read_to_string(&path).unwrap_or_default();
-    // Only YAML content is an expression; the stock template's comment also
-    // mentions `!!js` and must not make a new profile permanently unwritable.
-    if has_js_tag(&raw) {
-        return Err(
-            "the settings document carries unevaluated !!js rows; a settings write would \
-             replace them with evaluated literals — edit fr.patch.yml by hand instead"
-                .to_owned(),
-        );
-    }
+    ensure_writable_document(home)?;
     let existing = load_optional_patches("fr", &path, eval)
         .map_err(|error| error.to_string())?
         .unwrap_or_default();

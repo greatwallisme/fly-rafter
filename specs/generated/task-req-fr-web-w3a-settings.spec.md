@@ -19,6 +19,7 @@ M5 Web 入口的 W3-a 首片（附录 v3 §8.4/§11.3 rows 407-411/§12 W3）：
 - **openSettingsDocument（条 49）**：头部环境检测（DISPLAY/WAYLAND_DISPLAY 皆缺 → `gateway/internal` `settings document open failed: no desktop environment`，不 spawn 必败进程）→ `xdg-open <path>` spawn（stdin/stdout/stderr 全 null，不等待退出；spawn 失败 → `path open failed: ...` dsh 文案族）；成功 `{opened:true}`；不发射 document-updated（无写入）。
 - **装配与静态边**：fr-settings descriptor inject=**空**（fr-config 宿主库直链——附录 §9.1 行表 "storage" 的落地形态是链接依赖而非服务注入；baked 事实 FR_HOME/FR_PROFILE 环境面，fr-storage baked_storage_root 判例）；fr-web-api INJECTED_SERVICES 增 `settings`（dougong undeclared_dependency 门：激活期 require(provider 服务) 必须在 descriptor inject 声明——真机探点逮出的缺陷，grant 不能替代）；fr-web-api descriptor 表增五行（settings describe/update/replace/mutate/openSettingsDocument，全部 unary）。**网关 exact-named-args gate 是严格键集**（W1-c schema_gate 实证：未声明键拒绝非剔除），写法行声明参数：update=[ns!,patch!,expectedRevision?]、replace=[ns!,section!,expectedRevision?]、mutate=[ns!,ops!,expectedRevision?]（值校验由引擎自担）；聚合派发链 `session → aux_rpc → settings → upload`（settings 非本组命名空间答 None，未导出 settings 方法答 invocation-unavailable）。**host 错误体解包**：dougong host require 把 callee STATUS_FAILED 包装为 `service_error` 信封（message 内嵌引擎体），适配器解包后引擎 code/details 直传浏览器；host 自身拒付（inactive_dependency 等）为顶层 `{code,class,message}` 无 error 键，不伪造引擎语义。
 - **写载体保护（PRD 19.2 条 50）**：settings 文档含 `!!js` 或 `!js` 行时全部写法拒绝（settings/rejected + 手改指引，文档字节不动）——载体重编码会把表达式字面量化为本进程求值且与 boot 求值可不一致；**原子发布**：fr.patch.yml 经同目录 tmp+rename 落盘（torn file=boot fail-closed，fr-storage atomicity 判例）；**xdg-open reaping**：Child 由后台线程 wait（长活进程不积僵尸）。
+- **写面 schema 校验（PRD 19.2 条 50/142，2026-12-19）**：`!!js` 文档拒绝之后、文档落盘之前，声明行按 fr-schema registry 校验 `merge_layers(row.base, next_section)`（保留稀疏 patch 语义）；违规 `settings/rejected` 携 `fr_schema::validate_plugin_config` 的 `<plugin> config: ...` 文案，文档不动、revision 不 bump、不 emit；查缺行保持 absent 不校验。
 - **测试面**：引擎钉测（真 web bundle 快照 + 临时 home 落盘）：快照投影/三法写入（含二次 update 合并）/冲突逐字/幂等/键序/!!js 拒绝；适配器 scripted-Services 钉测（转发选择子/payload 逐字/结构化 refusal 直传/host 信封解包/transport→internal/命名空间隔离）；真机装配探点（describe + update 双 probe：业务应答 + 写路径 gate-crossing 与 refusal 直传）。
 
 ## Boundaries
@@ -71,9 +72,9 @@ M5 Web 入口的 W3-a 首片（附录 v3 §8.4/§11.3 rows 407-411/§12 W3）：
   测试:
     Package: fr-settings
     Filter: update_merges_recursively_and_rewrites_the_document
-  假设 用户层无 web-entry 行
-  当 settings.update{ns:'web-entry',patch:{port:3081,compression:{level:6}}}
-  那么 revision=1；composed_after_write 的 value.port=3081 且 compression.level=6（bundle 基值递归合并）；文档落盘含该行
+  假设 用户层无 llm-primary 行（fr-llm-deepseek additionalProperties 开放）
+  当 settings.update{ns:'llm-primary',patch:{port:3081,compression:{level:6}}}
+  那么 revision=1；composed_after_write 的 value.port=3081 且 compression.level=6；文档落盘含该行
 
 场景: replace 以用户层为基
   测试:
@@ -87,15 +88,15 @@ M5 Web 入口的 W3-a 首片（附录 v3 §8.4/§11.3 rows 407-411/§12 W3）：
   测试:
     Package: fr-settings
     Filter: update_merges_into_the_stored_section_instead_of_replacing_it
-  假设 用户层 web-entry config={port:3081,keep:'me'}（首次写已落）
-  当 settings.update{ns:'web-entry',patch:{port:3082}}
+  假设 用户层 llm-primary config={port:3081,keep:'me'}（首次写已落；additionalProperties 开放）
+  当 settings.update{ns:'llm-primary',patch:{port:3082}}
   那么 用户层 config={port:3082,keep:'me'}（mergeLayers(current,patch)；首次字段不丢）
 
 场景: mutate 的 set 与数组 unset
   测试:
     Package: fr-settings
     Filter: mutate_sets_paths_creates_intermediates_and_unsets_array_items
-  假设 用户层 list=['a','b']
+  假设 用户层 llm-primary 行 list=['a','b']（additionalProperties 开放）
   当 set list/0='z'、unset list/0、set tls/cert-file
   那么 list=['z','b']→['b']；tls 对象中间创建
 
@@ -130,6 +131,24 @@ M5 Web 入口的 W3-a 首片（附录 v3 §8.4/§11.3 rows 407-411/§12 W3）：
   假设 fr.patch.yml 含手写 !!js 表达式行
   当 任一写法
   那么 settings/rejected（unevaluated !!js 消息）；文档字节不动（表达式原样保留）
+
+### Rule: write-schema — 写入 schema 校验（REQ-FR-WEB-SETTINGS-7）
+
+场景: 非法值被 schema 拒绝且不落盘
+  测试:
+    Package: fr-settings
+    Filter: a_write_violating_the_row_schema_refuses_without_touching_the_document
+  假设 web-entry 行声明 fr-web schema；无用户层文档
+  当 settings.update{ns:'web-entry',patch:{port:'not-a-number'}}
+  那么 settings/rejected，消息含 `fr-web config: port: expected integer`；fr.patch.yml 未创建、revision 不 bump、无 document-updated
+
+场景: 封闭 schema 的未知键拒绝
+  测试:
+    Package: fr-settings
+    Filter: a_write_violating_the_row_schema_refuses_without_touching_the_document
+  假设 同前一行 schema
+  当 update 写 {bogus-key:true} 与另一路 update 写 {port:3090}
+  那么 bogus-key 以 unknown key 拒绝且不落盘；port patch 成功落盘
 
 ### Rule: concurrency — 乐观并发
 

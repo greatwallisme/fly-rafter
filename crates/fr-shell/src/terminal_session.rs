@@ -52,6 +52,73 @@ use crate::terminal_buffer::BoundedTextBuffer;
 use crate::terminal_registry::BackendSession;
 use crate::terminal_sanitize::{CONTROLLED_PROMPT, TerminalSanitizer};
 
+/// The terminal transport `LocalPtySession` drives: a local PTY handle or a
+/// remote helper terminal (the dsh `SubprocessTerminalHandle` seam).
+pub(crate) trait TerminalSessionHandle: Send + Sync {
+    /// The provider process id.
+    fn pid(&self) -> u32;
+    /// Takes the master output reader exactly once.
+    fn take_reader(&self) -> Option<Box<dyn Read + Send>>;
+    /// Writes one chunk to the terminal input.
+    fn write(&self, data: &str) -> Result<(), String>;
+    /// Resizes the terminal window.
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String>;
+    /// Observes the foreground process group.
+    fn inspect_foreground(&self) -> Result<Option<TerminalForeground>, String>;
+    /// Delivers one allowed signal to the foreground group.
+    fn signal_foreground(&self, signal: &str) -> Result<i64, String>;
+    /// Starts the termination ladder.
+    fn terminate(&self);
+    /// Synchronous host-exit force stop.
+    fn terminate_for_host_exit(&self);
+    /// Blocks until the exit facts publish.
+    fn done(&self) -> crate::terminal::TerminalOutcome;
+    /// Blocks until the termination ladder settles.
+    fn wait_termination(&self) -> Result<(), String>;
+}
+
+impl TerminalSessionHandle for TerminalHandle {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn take_reader(&self) -> Option<Box<dyn Read + Send>> {
+        Self::take_reader(self)
+    }
+
+    fn write(&self, data: &str) -> Result<(), String> {
+        Self::write(self, data)
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        Self::resize(self, cols, rows)
+    }
+
+    fn inspect_foreground(&self) -> Result<Option<TerminalForeground>, String> {
+        Self::inspect_foreground(self)
+    }
+
+    fn signal_foreground(&self, signal: &str) -> Result<i64, String> {
+        Self::signal_foreground(self, signal)
+    }
+
+    fn terminate(&self) {
+        Self::terminate(self);
+    }
+
+    fn terminate_for_host_exit(&self) {
+        Self::terminate_for_host_exit(self);
+    }
+
+    fn done(&self) -> crate::terminal::TerminalOutcome {
+        Self::done(self)
+    }
+
+    fn wait_termination(&self) -> Result<(), String> {
+        Self::wait_termination(self)
+    }
+}
+
 /// Why one interactive send returned control to its caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitReason {
@@ -442,7 +509,7 @@ struct SessionCore {
 /// One persistent PTY session (the dsh `LocalPtySession`).
 pub struct LocalPtySession {
     /// The provider terminal handle.
-    handle: Arc<TerminalHandle>,
+    handle: Arc<dyn TerminalSessionHandle>,
     /// The resolved configuration.
     config: SessionConfig,
     /// The guarded session state.
@@ -474,14 +541,13 @@ impl LocalPtySession {
     /// Never in practice: thread builders only fail on OS resource
     /// exhaustion, which the plugin contract treats as unreachable.
     #[must_use]
-    pub fn new(handle: TerminalHandle, config: SessionConfig) -> Arc<Self> {
-        let handle = Arc::new(handle);
+    pub(crate) fn new(handle: Arc<dyn TerminalSessionHandle>, config: SessionConfig) -> Arc<Self> {
         let feed = Arc::new(ReplyFeed::default());
         let scrollback =
             BoundedTextBuffer::new(config.scrollback_max_bytes, Some(config.scrollback_lines));
         let sanitizer = TerminalSanitizer::new(config.max_read_bytes);
         let session = Arc::new(Self {
-            handle: Arc::clone(&handle),
+            handle,
             config,
             core: Mutex::new(SessionCore {
                 active: None,
@@ -781,7 +847,7 @@ impl LocalPtySession {
 /// dsh `TerminalBackendSession`).
 impl BackendSession for LocalPtySession {
     fn pid(&self) -> Option<u32> {
-        Some(self.handle.pid)
+        Some(self.handle.pid())
     }
 
     fn status(&self) -> SessionStatus {
@@ -1473,7 +1539,7 @@ mod tests {
     fn make_session_with(config: SessionConfig, argv: &[&str]) -> Arc<LocalPtySession> {
         let handle = spawn_terminal(&spawn_spec(argv), Arc::new(ProcFs))
             .expect("spawning the test shell never fails");
-        LocalPtySession::new(handle, config)
+        LocalPtySession::new(Arc::new(handle), config)
     }
 
     fn close_quietly(session: &Arc<LocalPtySession>) {

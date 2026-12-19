@@ -12,12 +12,12 @@
 //!
 //! The five built-in keys mirror dsh's built-ins: `FR_HOME`,
 //! `FR_SHELL`, `FR_SESSION_ID`, `FR_PROFILE`, `FR_PROFILE_DIR`. The
-//! profile pair rides the profile context, which no M1 composition
-//! mounts — the pair is absent from every snapshot, and the absence is
-//! the pinned behavior (the dsh `profileContext` slot is equally
-//! optional).
+//! profile pair is present when the launcher published the profile
+//! facts (`FR_PROFILE` / `FR_PROFILE_DIR`) and absent otherwise — the
+//! dsh optional `profileContext` slot.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 
@@ -99,6 +99,86 @@ pub trait EnvContributor: Send + Sync {
     fn resolve(&self, execution: &Execution) -> Result<BTreeMap<String, String>, String>;
 }
 
+/// One fixed-value contributor registered over the wire (the fr carrier
+/// for a plugin-owned `shellEnv.register` contribution such as the web
+/// runtime's `FR_WEB_URL`).
+#[derive(Debug, Clone)]
+pub struct StaticContributor {
+    name: String,
+    variables: BTreeMap<String, EnvVariable>,
+    values: BTreeMap<String, String>,
+}
+
+impl StaticContributor {
+    /// Decodes the wire registration document:
+    /// `{name, variables: {key: {description}}, values: {key: value}}`.
+    ///
+    /// # Errors
+    ///
+    /// A malformed name, variables map, description, or values map.
+    pub fn from_wire(request: &Value) -> Result<Self, String> {
+        let name = request
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "environment contributor requires a string name".to_owned())?
+            .to_owned();
+        let variables = request
+            .get("variables")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "environment contributor requires a variables object".to_owned())?;
+        let mut parsed_variables = BTreeMap::new();
+        for (key, metadata) in variables {
+            let description = metadata
+                .get("description")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    format!("environment contributor variable \"{key}\" requires a description")
+                })?;
+            parsed_variables.insert(
+                key.clone(),
+                EnvVariable {
+                    description: description.to_owned(),
+                },
+            );
+        }
+        let values = request
+            .get("values")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "environment contributor requires a values object".to_owned())?;
+        let mut parsed_values = BTreeMap::new();
+        for (key, value) in values {
+            let text = value.as_str().ok_or_else(|| {
+                format!("environment contributor value for \"{key}\" must be a string")
+            })?;
+            if !parsed_variables.contains_key(key) {
+                return Err(format!(
+                    "environment contributor value for \"{key}\" is undeclared"
+                ));
+            }
+            parsed_values.insert(key.clone(), text.to_owned());
+        }
+        Ok(Self {
+            name,
+            variables: parsed_variables,
+            values: parsed_values,
+        })
+    }
+}
+
+impl EnvContributor for StaticContributor {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn variables(&self) -> &BTreeMap<String, EnvVariable> {
+        &self.variables
+    }
+
+    fn resolve(&self, _execution: &Execution) -> Result<BTreeMap<String, String>, String> {
+        Ok(self.values.clone())
+    }
+}
+
 /// The execution context a collection reads (the dsh `ToolExecution`
 /// projection the registry needs: the calling agent, when any).
 #[derive(Debug, Clone, Default)]
@@ -118,22 +198,39 @@ pub struct EnvVariableInfo {
     pub key: String,
 }
 
+/// The launcher-published profile facts (dsh `profileContext`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProfileFacts {
+    /// The active profile name.
+    name: String,
+    /// The active profile directory.
+    dir: String,
+}
+
+/// The guarded contributor table.
+struct RegistryCore {
+    contributors: BTreeMap<String, Arc<dyn EnvContributor>>,
+    key_owners: BTreeMap<String, String>,
+}
+
 /// The registry of trusted, per-execution `FR_*` variables (dsh
 /// `ShellEnvRegistry`).
 pub struct ShellEnvRegistry {
-    contributors: BTreeMap<String, Box<dyn EnvContributor>>,
-    key_owners: BTreeMap<String, String>,
+    core: Mutex<RegistryCore>,
     home: String,
+    profile: Option<ProfileFacts>,
 }
 
 impl std::fmt::Debug for ShellEnvRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
         f.debug_struct("ShellEnvRegistry")
             .field(
                 "contributors",
-                &self.contributors.keys().collect::<Vec<_>>(),
+                &core.contributors.keys().collect::<Vec<_>>(),
             )
             .field("home", &self.home)
+            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }
@@ -150,10 +247,34 @@ impl ShellEnvRegistry {
     /// resolvable user home).
     pub fn new(home_override: Option<&str>) -> Result<Self, String> {
         Ok(Self {
-            contributors: BTreeMap::new(),
-            key_owners: BTreeMap::new(),
+            core: Mutex::new(RegistryCore {
+                contributors: BTreeMap::new(),
+                key_owners: BTreeMap::new(),
+            }),
             home: resolve_home(home_override)?,
+            profile: None,
         })
+    }
+
+    /// Attaches the launcher profile facts to the registry.
+    #[must_use]
+    pub fn with_profile(mut self, name: impl Into<String>, dir: impl Into<String>) -> Self {
+        let name = name.into();
+        let dir = dir.into();
+        if !name.is_empty() && !dir.is_empty() {
+            self.profile = Some(ProfileFacts { name, dir });
+        }
+        self
+    }
+
+    /// Attaches the process-environment profile facts when the launcher
+    /// published both (`FR_PROFILE` and `FR_PROFILE_DIR`).
+    #[must_use]
+    pub fn with_launch_profile(self) -> Self {
+        match (std::env::var(PROFILE_KEY), std::env::var(PROFILE_DIR_KEY)) {
+            (Ok(name), Ok(dir)) => self.with_profile(name, dir),
+            _ => self,
+        }
     }
 
     /// The resolved home directory the `FR_HOME` fact carries.
@@ -169,12 +290,13 @@ impl ShellEnvRegistry {
     ///
     /// The dsh refusal family: an empty name, a duplicate name, an
     /// invalid or reserved or duplicated key, an undescribed key.
-    pub fn register(&mut self, contributor: Box<dyn EnvContributor>) -> Result<(), String> {
+    pub fn register(&self, contributor: Box<dyn EnvContributor>) -> Result<(), String> {
         let name = contributor.name().to_owned();
         if name.trim().is_empty() {
             return Err("bash env contributor name must be non-empty".to_owned());
         }
-        if self.contributors.contains_key(&name) {
+        let mut core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
+        if core.contributors.contains_key(&name) {
             return Err(format!(
                 "bash env contributor \"{name}\" is already registered"
             ));
@@ -195,7 +317,7 @@ impl ShellEnvRegistry {
                     "bash env contributor \"{name}\" must describe \"{key}\""
                 ));
             }
-            if let Some(owner) = self.key_owners.get(key) {
+            if let Some(owner) = core.key_owners.get(key) {
                 return Err(format!(
                     "bash env key \"{key}\" is already owned by contributor \"{owner}\"; \
 contributor \"{name}\" cannot also own it"
@@ -203,9 +325,10 @@ contributor \"{name}\" cannot also own it"
             }
         }
         for key in contributor.variables().keys() {
-            self.key_owners.insert(key.clone(), name.clone());
+            core.key_owners.insert(key.clone(), name.clone());
         }
-        self.contributors.insert(name, contributor);
+        core.contributors.insert(name, Arc::from(contributor));
+        drop(core);
         Ok(())
     }
 
@@ -224,13 +347,23 @@ contributor \"{name}\" cannot also own it"
         if let Some(agent) = &execution.agent {
             values.insert(SESSION_ID_KEY.to_owned(), agent.clone());
         }
-        // The profile pair stays absent: no M1 composition mounts a
-        // profile context, and the absence is the pinned behavior.
+        if let Some(profile) = &self.profile {
+            values.insert(PROFILE_KEY.to_owned(), profile.name.clone());
+            values.insert(PROFILE_DIR_KEY.to_owned(), profile.dir.clone());
+        }
 
         // dsh iterates contributors in `localeCompare` name order; the
         // BTreeMap iteration is that order for the ASCII names the
         // registry admits.
-        for contributor in self.contributors.values() {
+        let contributors: Vec<Arc<dyn EnvContributor>> = self
+            .core
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contributors
+            .values()
+            .cloned()
+            .collect();
+        for contributor in contributors {
             let resolved = contributor.resolve(execution)?;
             for (raw_key, value) in resolved {
                 if !contributor.variables().contains_key(&raw_key) {
@@ -252,6 +385,9 @@ contributor \"{name}\" cannot also own it"
     #[must_use]
     pub fn list(&self) -> Vec<EnvVariableInfo> {
         let mut infos: Vec<EnvVariableInfo> = self
+            .core
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .contributors
             .values()
             .flat_map(|contributor| {
@@ -418,10 +554,77 @@ mod tests {
         assert_eq!(bare_keys, vec!["FR_HOME", "FR_SHELL"]);
     }
 
+    /// The wire contributor envelope registers, resolves and refuses duplicates.
+    #[test]
+    fn static_wire_contributor_registers_and_enforces_duplicates() {
+        let payload = serde_json::json!({
+            "name": "web-runtime",
+            "variables": {
+                "FR_WEB_URL": {
+                    "description": "Advertised URL of the Fly Rafter Web GUI serving this session."
+                }
+            },
+            "values": { "FR_WEB_URL": "http://127.0.0.1:3080" }
+        });
+        let contributor = StaticContributor::from_wire(&payload).expect("decode");
+        let registry = registry();
+        registry.register(Box::new(contributor)).expect("register");
+        let pairs = registry
+            .collect(&Execution::default())
+            .expect("collect")
+            .pairs();
+        let by_key: std::collections::HashMap<&str, &str> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(by_key["FR_WEB_URL"], "http://127.0.0.1:3080");
+        let duplicate = StaticContributor::from_wire(&payload).expect("decode");
+        assert_eq!(
+            registry.register(Box::new(duplicate)).unwrap_err(),
+            "bash env contributor \"web-runtime\" is already registered"
+        );
+        let undeclared = StaticContributor::from_wire(&serde_json::json!({
+            "name": "bad",
+            "variables": {},
+            "values": { "FR_X": "v" }
+        }))
+        .expect_err("undeclared value refuses");
+        assert!(undeclared.contains("is undeclared"), "{undeclared}");
+    }
+
+    /// The launcher profile facts ride the snapshot when both keys exist.
+    #[test]
+    fn collect_carries_the_profile_pair_when_present() {
+        let registry = registry().with_profile("web", "/profiles/web");
+        let pairs = registry
+            .collect(&Execution {
+                agent: Some("s1".to_owned()),
+            })
+            .expect("collect")
+            .pairs();
+        let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "FR_HOME",
+                "FR_PROFILE",
+                "FR_PROFILE_DIR",
+                "FR_SESSION_ID",
+                "FR_SHELL"
+            ]
+        );
+        let by_key: std::collections::HashMap<&str, &str> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(by_key["FR_PROFILE"], "web");
+        assert_eq!(by_key["FR_PROFILE_DIR"], "/profiles/web");
+    }
+
     /// The eight registration refusals ride the dsh texts verbatim.
     #[test]
     fn register_refusals_pin_the_dsh_texts() {
-        let mut registry = registry();
+        let registry = registry();
         assert_eq!(
             registry
                 .register(Box::new(contributor(" ", &["FR_A"])))
@@ -484,7 +687,7 @@ mod tests {
     /// sorts by key.
     #[test]
     fn collect_refuses_undeclared_keys_and_list_sorts() {
-        let mut registry = registry();
+        let registry = registry();
         registry
             .register(Box::new(contributor("one", &["FR_B"])))
             .expect("one");
@@ -505,7 +708,7 @@ mod tests {
                 .all(|info| info.contributor == "one" || info.contributor == "two")
         );
 
-        let mut rogue_registry = ShellEnvRegistry::new(Some("/harness-home")).expect("home");
+        let rogue_registry = ShellEnvRegistry::new(Some("/harness-home")).expect("home");
         rogue_registry
             .register(Box::new(UndeclaredContributor))
             .expect("register");

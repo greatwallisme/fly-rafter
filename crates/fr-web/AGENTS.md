@@ -11,7 +11,7 @@ Web 入口载体：httpd + static + runtime（附录 v3 §3/§5/§9.1 B 案第 1
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor（三 provide、零静态 inject）、web-startup 的 ADOPT_FACTS 事实中转（Mutex 快照，headless 先例）、`webServer` 控制面（listen/info/register/claim/render/stop）与 `VtableCaller`（端点 require over copied vtable）。
+- `src/plugin_shell.rs` — dylib 壳：descriptor（三 provide、零静态 inject）、web-startup 的 ADOPT_FACTS 事实中转（Mutex 快照，headless 先例）、`webServer` 控制面（listen/info/register/claim/render/stop）与 `VtableCaller`（端点 require over copied vtable）；attach payload 携 `surfaceContext`（连接行据此注册 `FR_WEB_URL`）。
 - `src/addr.rs` — bind 字面量校验（域名/通配拒绝逐字文案）、IPv4-mapped 归一、dotted-quad 尾改写、URL host 形与 origin。
 - `src/config.rs` — 激活行 config 解析（`entryConfig` 段优先；host/port/tls/gzip/runtime 键）。
 - `src/tls.rs` — TLS 材料一次性装载（四种失败 fail-closed，绝不回落明文）。

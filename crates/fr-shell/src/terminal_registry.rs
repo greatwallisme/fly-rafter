@@ -1558,7 +1558,7 @@ mod tests {
                 message: error,
                 cleanup: None,
             })?;
-            let session = LocalPtySession::new(handle, test_session_config());
+            let session = LocalPtySession::new(Arc::new(handle), test_session_config());
             if let Err(error) = session.initialize() {
                 let _ = wait_close(&LocalPtySession::close(&session));
                 return Err(BackendSpawnError {

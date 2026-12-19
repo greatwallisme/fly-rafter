@@ -456,14 +456,25 @@ impl ShellService {
         // the web bundle mounts the controller family).
         if mount_terminal {
             let resolved = crate::terminal_bash::resolve_config(backend)?;
-            let backend = crate::terminal_bash::BashTerminalBackend::new(
-                resolved,
-                Arc::clone(&confine),
-                Arc::clone(&policy),
-                Arc::clone(&terminals),
-            );
+            let backend: Arc<dyn crate::terminal_registry::TerminalBackend> =
+                if let Some(remote) = &remote {
+                    Arc::new(crate::remote::RemoteTerminalBackend::new(
+                        resolved,
+                        Arc::clone(&confine),
+                        Arc::clone(&policy),
+                        Arc::clone(&terminals),
+                        Arc::clone(remote),
+                    ))
+                } else {
+                    Arc::new(crate::terminal_bash::BashTerminalBackend::new(
+                        resolved,
+                        Arc::clone(&confine),
+                        Arc::clone(&policy),
+                        Arc::clone(&terminals),
+                    ))
+                };
             terminals
-                .register_backend(Arc::new(backend))
+                .register_backend(backend)
                 .map_err(|failure| failure.message)?;
         }
         let executor_remote = remote.clone();

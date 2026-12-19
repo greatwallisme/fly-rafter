@@ -21,7 +21,7 @@ tags: [web, entry, runtime, static, m5]
 - **SSH 抑制只压浏览器交接**：`SSH_CONNECTION`/`SSH_TTY` 非空即抑制 open-browser；URL 行与警告照常（dsh `launchedThroughSsh`）。
 - **`--help` 是独立结果而非错误**：打印旗标面并 emit `web/exit {code:0}`，不绑端口（dsh 的 commander action 在 help 路径不 provide `webStartup`，故无 server 绑定）。`web/exit` 是第五入口的退出通道（`headless/exit` 判例）。
 - **运行时副作用走注入边界**：`RuntimeHost` trait（print/warn/open_browser/has_desktop/launched_through_ssh/register_web_url）使 11 条决策钉测零副作用（不真开浏览器、不写进程环境）。
-- **`FR_WEB_URL` 的模型 shell 注册本期未接线**：`fr-tools-builtin` 的 shell-env registry 只有 crate 内 `register(Box<dyn EnvContributor>)`，无跨插件注册面。接线要给 `tools` 服务新增 wire 方法（下一空位 22），属新跨插件契约、需走 PRD 4.4 先增后引 + 独立钉测。`ProcessRuntimeHost::env_registrar` 的 seam 已预留给该切片（`None` 时 register 为 no-op）。登记 PRD 19.2 条 78 尾句，不在本片伪造。
+- **`FR_WEB_URL` 的模型 shell 注册（PRD 19.2 条 78/143，2026-12-19）**：`fr-tools-builtin` builtin-tools 服务增 `METHOD_REGISTER_ENV_CONTRIBUTOR=206`（载荷 `{name, variables:{key:{description}}, values:{key}}`，固定值 contributor 注册与 dsh 拒绝族）；`fr-web` attach payload 增 `surfaceContext`；`fr-web-connection` 静态 inject 增 `builtin-tools`，在 surfaceContext 为真且广告根非空时以 `web-runtime`/`FR_WEB_URL` 注册广告根（描述 `Advertised URL of the Fly Rafter Web GUI serving this session.`，值不含 token），拒绝使 attach fail-closed；fr-web 仍零静态 inject。
 - **启动诊断两处提示是 fr 新增于 dsh 之外**（PRD 19.2 条 85，2026-12-06 用户裁决「(a)+(b) 都做」）：bind 失败（`AddrInUse`）在原始文案后追加「可能已有 fr web 在服务该地址」+ `pkill -f 'fr (--profile )?web'` / 换 `--port` 处置（`bind_failure`）；SSH + print-url + loopback 绑定 + 未设 `public-url` 时 URL 行之后打印转发/换绑提示（`reachability_hint` 随 `plan` 产出、`announce` 打印），转发主机名用 `bind_url_host` 的 URL 形（IPv6 = `[::1]`、loopback `%zone` 丢弃）以免示例命令不可粘贴或注入 shell。两处不改变既有 URL 行、暴露警告、SSH 抑制、退出码。dsh 无此两处提示。
 
 ## 边界
@@ -36,6 +36,7 @@ tags: [web, entry, runtime, static, m5]
 - crates/fr-web/src/lib.rs
 - crates/fr-web-connection/src/plugin_shell.rs
 - crates/fr-wire/src/services.rs
+- crates/fr-tools-builtin/**
 - crates/fr/src/exit_watcher.rs
 - crates/fr/tests/web_entry.rs
 - doc/prd.md
@@ -48,7 +49,7 @@ tags: [web, entry, runtime, static, m5]
 - 不得让 `fr-web` 的 descriptor 声明非空静态 inject（W0 不变量；实测会引入 reentrancy 并让 `web_assembly_registers_session_descriptors` 变红）
 - 不得在 entry 的 `adopt`/`call` 帧内 require 任何正在 attach 的行
 - 不得把 `FR_WEB_DIST` 当 index 文件路径解析
-- 不得伪造 `FR_WEB_URL` 的模型 shell 可见性（registry 无跨插件面即如实不接线）
+- 不得伪造 `FR_WEB_URL` 的模型 shell 可见性（registry 注册拒绝或 surfaceContext=false 时必须 fail-closed，不得静默放行）
 - 不得让暴露警告被广告根豁免
 - 不得让 `--help` 绑端口或返回非 0 退出码
 - 不得修改本合约 `satisfies` 的 knowledge 条款
@@ -261,7 +262,7 @@ tags: [web, entry, runtime, static, m5]
   层级: integration
   假设 web bundle 编译出 loader 文档
   当 检查行集与四工件 descriptor 常量时
-  那么 entry==Web、12 行齐、全 Dylib 源、failures 空；fr-web 零静态 inject、connection 恰一条 credentials 边
+  那么 entry==Web、12 行齐、全 Dylib 源、failures 空；fr-web 零静态 inject、connection 恰 credentials 与 builtin-tools 两条边
 
 场景: session 描述符注册不被装配方向打断
   测试:
@@ -376,6 +377,32 @@ tags: [web, entry, runtime, static, m5]
   假设 绑定一个明文 listener
   当 读 `Listener::protocol()` 并喂入暴露谓词
   那么 协议值为 `http:`；非 loopback 判为暴露、loopback 判为安静（防 `://` 形让警告在生产静默失效）
+
+### Rule: shell-env-url — FR_WEB_URL 注册（REQ-FR-WEB-W6E-13）
+
+场景: attach payload 携带 surfaceContext
+  测试:
+    Package: fr-web
+    Filter: the_attach_payload_falls_back_to_the_listener_origin
+  假设 fr-web 默认 surface-context（true）与显式 false
+  当 构造 attach_payload
+  那么 默认 payload.surfaceContext=true；设为 false 时为 false
+
+场景: web-connection 以广告根注册 FR_WEB_URL
+  测试:
+    Package: fr-web-connection
+    Filter: register_web_url_sends_the_contributor_envelope_to_builtin_tools
+  假设 scripted host 捕获 require 并答 {registered:true}
+  当 fr-web-connection 注册 http://127.0.0.1:3080
+  那么 调 builtin-tools#METHOD_REGISTER_ENV_CONTRIBUTOR，载荷 name=web-runtime、variables.FR_WEB_URL.description 非空、values.FR_WEB_URL=该广告根；非确认应答失败
+
+场景: builtin-tools contributor 信封注册与去重
+  测试:
+    Package: fr-tools-builtin
+    Filter: static_wire_contributor_registers_and_enforces_duplicates
+  假设 ShellEnvRegistry 空
+  当 StaticContributor::from_wire 注册 web-runtime 后 collect；另重复注册与未声明值
+  那么 FR_WEB_URL=value 出现在快照；重复 name 拒绝；未声明 value 解码拒绝
 
 ## Questions
 

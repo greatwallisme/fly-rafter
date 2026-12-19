@@ -12,7 +12,7 @@
 ## 关键文件
 
 - `src/plugin_shell.rs` — 激活序列：grant 四个消费者（tools/session-projections/working-directory/system-prompt）→ 读 shell 默认模式与 attachments → 本地构造全部域 → 登记三个 `RELEASE_BY_OWNER` watch → 注册 10 条 `tool:*` section（web/pty 按门追加）+ plan-policy section + 四个自有投影（todos/goal/userQuestions/plan）+ 30 个工具 → `ENSURE` 声明 change 词表 → 打开 schedule 存储域 → 最后 spawn worker；任一拒绝使 setup 返回 null，内核失败回滚按 watch 注销已完成注册；teardown join 调度 worker 后向 storage-domain 发 `CLOSE` 关闭 schedule 域（同进程再激活可重开）。
-- `src/service.rs` — `builtin-tools` 服务端点（0 describe，bash 1-4，pwsh 11-14，投影 fold 901-904；900 属 working-directory 服务面）。
+- `src/service.rs` — `builtin-tools` 服务端点（0 describe，bash 1-4，pwsh 11-14，投影 fold 901-904，`METHOD_REGISTER_ENV_CONTRIBUTOR=206` 注册固定值 shell-env contributor；900 属 working-directory 服务面）。
 - `src/tools.rs` / `src/persistent.rs` / `src/render.rs` / `src/schema.rs` — bash/pwsh 工具体、持久 shell 对、渲染与 schema。
 - `src/fs_domain.rs` / `src/fs_tools.rs` / `src/fsio.rs` / `src/fence.rs` / `src/observation.rs` — fs 域、工具体、本地 IO、策略围栏、观察门；`RemoteFs` trait 支持行键 `fs-backend: ssh` 委托 `fs-ssh`（含 1016 mkdir）。
 - `src/search_core.rs` / `src/search_tools.rs` / `src/search_views.rs` — glob/grep。
@@ -21,6 +21,7 @@
 - `src/session_query*.rs` — session-query 引擎与五个模型工具。
 - `src/web_*.rs` — web seam 与各 search/fetch provider。
 - `src/terminal_*.rs` — PTY 工具与渲染。
+- `src/shell_env.rs` — `ShellEnvRegistry`：五内置键（`with_launch_profile()` 读取 `FR_PROFILE`/`FR_PROFILE_DIR` 成对注入）、dsh contributor 拒绝族、`StaticContributor` wire 信封解码。
 - `src/catalog_gen.rs` / `src/verify.rs` — 工具目录常量（生成物，禁止手改）与冻结校验。
 
 ## 数据流与状态机

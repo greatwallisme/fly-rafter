@@ -405,7 +405,8 @@ fn web_descriptor_graph_has_no_web_cycle() {
     // services; the only cycle the B-case forbids is a static edge between
     // fr-web and fr-web-connection in the opposite direction (their mutual
     // consumption is activation-time lazy). fr-web-connection keeps exactly
-    // its single credentials edge.
+    // its credentials and builtin-tools edges (the latter registers the
+    // web-runtime FR_WEB_URL contributor through the shell-env wire face).
     let read_inject_line = |crate_name: &str| -> String {
         let source = std::fs::read_to_string(format!(
             "{}/../{crate_name}/src/plugin_shell.rs",
@@ -441,13 +442,14 @@ fn web_descriptor_graph_has_no_web_cycle() {
         "fr-web-connection must not statically inject fr-web services: {connection_inject}"
     );
     assert!(
-        connection_inject.contains("\"credentials\""),
-        "fr-web-connection keeps the single credentials edge: {connection_inject}"
+        connection_inject.contains("\"credentials\"")
+            && connection_inject.contains("\"builtin-tools\""),
+        "fr-web-connection keeps credentials and builtin-tools edges: {connection_inject}"
     );
     assert_eq!(
         connection_inject.matches('"').count(),
-        2,
-        "fr-web-connection declares exactly one static inject edge: {connection_inject}"
+        4,
+        "fr-web-connection declares exactly two static inject edges: {connection_inject}"
     );
 }
 

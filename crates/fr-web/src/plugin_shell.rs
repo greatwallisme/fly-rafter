@@ -478,6 +478,7 @@ impl ShellState {
         };
         let bind_host = section.get("host").and_then(Value::as_str);
         let runtime = self.runtime_config();
+        let surface_context = runtime.surface_context;
         // The advertised root: the configured `public-url`, else the listener
         // origin (dsh `publicUrl ?? ctx.webServer.getOrigin()`). Without the
         // origin fallback the connection row would have no root to
@@ -487,11 +488,13 @@ impl ShellState {
             .or_else(|| self.slot().listener.as_ref().and_then(|l| l.origin().ok()));
         // The connection row reads its own declared config from ITS setup
         // document (only the entry row receives the boot facts), so the attach
-        // carries only the carrier-side listener facts.
+        // carries only the carrier-side listener facts plus the surface
+        // context switch (the FR_WEB_URL contributor gate).
         json!({
             "scheme": scheme,
             "bindHost": bind_host,
             "surface": surface_root,
+            "surfaceContext": surface_context,
         })
     }
 
@@ -1496,6 +1499,19 @@ mod tests {
         let payload = state.attach_payload();
         assert_eq!(payload["scheme"], serde_json::json!("http:"));
         assert_eq!(payload["bindHost"], serde_json::json!("127.0.0.1"));
+        assert_eq!(payload["surfaceContext"], serde_json::json!(true));
+        let disabled = ShellState::with_config(
+            None,
+            serde_json::json!({
+                "host": "127.0.0.1",
+                "port": 3080,
+                "surface-context": false,
+            }),
+        );
+        assert_eq!(
+            disabled.attach_payload()["surfaceContext"],
+            serde_json::json!(false)
+        );
         // No listener bound in this bare state: the origin fallback is absent,
         // so the surface is null (the real entry binds first).
         assert!(payload["surface"].is_null(), "{payload}");

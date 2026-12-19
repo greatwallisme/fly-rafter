@@ -29,7 +29,7 @@ pub const PLUGIN_NAME: &str = "fr-web-connection";
 pub const PROVIDED_SERVICES: &[&str] = &["connection"];
 
 /// Every service this artifact injects (descriptor static edges).
-pub const INJECTED_SERVICES: &[&str] = &["credentials"];
+pub const INJECTED_SERVICES: &[&str] = &["credentials", "builtin-tools"];
 
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
@@ -60,7 +60,7 @@ const fn descriptor_bytes() -> &'static [u8] {
     concat!(
         r#"{"name":"fr-web-connection","version":""#,
         env!("CARGO_PKG_VERSION"),
-        r#"","provide":["connection"],"inject":["credentials"],"listen":{"web/connection/attach":1}}"#
+        r#"","provide":["connection"],"inject":["credentials","builtin-tools"],"listen":{"web/connection/attach":1}}"#
     )
     .as_bytes()
 }
@@ -94,6 +94,41 @@ impl HostLink {
                 Err(error) => Err(format!("credentials record reply is not JSON: {error}")),
             },
             Err(error) => Err(error),
+        }
+    }
+
+    /// Registers the advertised `FR_WEB_URL` value with the model-shell
+    /// environment registry (the dsh `surface-context` contributor).
+    ///
+    /// # Errors
+    ///
+    /// A missing declaration edge, a registry refusal (duplicate/invalid),
+    /// or a malformed reply.
+    fn register_web_url(&self, root: &str) -> Result<(), String> {
+        let description = "Advertised URL of the Fly Rafter Web GUI serving this session.";
+        let payload = json!({
+            "name": "web-runtime",
+            "variables": {
+                "FR_WEB_URL": { "description": description },
+            },
+            "values": {
+                "FR_WEB_URL": root,
+            },
+        });
+        let bytes = serde_json::to_vec(&payload).map_err(|error| {
+            format!("web-runtime environment contributor encode failed: {error}")
+        })?;
+        let reply = self.require(
+            fr_wire::services::builtin::SERVICE_NAME,
+            fr_wire::services::builtin::METHOD_REGISTER_ENV_CONTRIBUTOR,
+            &bytes,
+        )?;
+        let value: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("environment contributor reply decode failed: {error}"))?;
+        if value.get("registered").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err("environment contributor reply did not confirm registration".to_owned())
         }
     }
 
@@ -271,7 +306,7 @@ impl ShellState {
     }
 }
 
-/// One attach payload (`{scheme, bindHost, surface, config}`).
+/// One attach payload (`{scheme, bindHost, surface, surfaceContext}`).
 #[derive(serde::Deserialize)]
 struct AttachPayload {
     /// The listener scheme (`http:` / `https:`).
@@ -283,6 +318,9 @@ struct AttachPayload {
     /// The advertised application root.
     #[serde(default)]
     surface: Option<String>,
+    /// Whether the model-shell surface context contributes `FR_WEB_URL`.
+    #[serde(default, rename = "surfaceContext")]
+    surface_context: bool,
 }
 
 fn default_scheme() -> String {
@@ -558,6 +596,15 @@ fn attach(state: &ShellState, payload: &[u8]) -> Result<(), String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    // The web-runtime shell-env contributor (dsh `surface-context`):
+    // register the advertised URL when the launch surface context is on.
+    // The registry owns the FR_WEB_URL key; a refused registration fails
+    // the attach loudly (the runtime face promised the variable).
+    if payload.surface_context
+        && let Some(root) = advertised.as_deref().filter(|root| !root.is_empty())
+    {
+        state.link.register_web_url(root)?;
+    }
     // Read the authenticated URL under the lock, then RELEASE it before the
     // emit: the emit dispatches on the kernel bus and may block, and holding a
     // connection guard across it would serialize every concurrent request.
@@ -844,6 +891,80 @@ mod tests {
             .expect("record");
         assert!(record.is_some(), "a real record reads through: {record:?}");
         *REPLY.lock().expect("lock") = None;
+    }
+
+    #[test]
+    fn register_web_url_sends_the_contributor_envelope_to_builtin_tools() {
+        use std::os::raw::c_void;
+
+        static SEEN: Mutex<Option<(String, u32, Value)>> = Mutex::new(None);
+        static REPLY: Mutex<&'static [u8]> = Mutex::new(br#"{"registered":true}"#);
+        unsafe extern "C" fn require(
+            _host: *mut c_void,
+            service: *const u8,
+            service_len: usize,
+            method: u32,
+            in_data: *const u8,
+            in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let name = if in_len == 0 || in_data.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: in_len is nonzero and in_data is valid for it.
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                    .unwrap_or(Value::Null)
+            };
+            // SAFETY: service_len is the byte length of the host-provided name.
+            let service = String::from_utf8_lossy(unsafe {
+                std::slice::from_raw_parts(service, service_len)
+            })
+            .into_owned();
+            *SEEN.lock().expect("lock") = Some((service, method, name));
+            let reply = *REPLY.lock().expect("lock");
+            if reply.len() > cap {
+                return dougong_abi::STATUS_CAPACITY;
+            }
+            // SAFETY: capacity checked; the host supplies the buffer.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            dougong_abi::STATUS_OK
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let link = super::HostLink::new(host);
+        link.register_web_url("http://127.0.0.1:3080")
+            .expect("registration succeeds");
+        let seen = SEEN.lock().expect("lock").clone().expect("call seen");
+        assert_eq!(seen.0, fr_wire::services::builtin::SERVICE_NAME);
+        assert_eq!(
+            seen.1,
+            fr_wire::services::builtin::METHOD_REGISTER_ENV_CONTRIBUTOR
+        );
+        assert_eq!(seen.2["name"], serde_json::json!("web-runtime"));
+        assert_eq!(
+            seen.2["values"]["FR_WEB_URL"],
+            serde_json::json!("http://127.0.0.1:3080")
+        );
+        assert!(
+            seen.2["variables"]["FR_WEB_URL"]["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{seen:?}"
+        );
+        // A non-confirming reply fails closed.
+        *REPLY.lock().expect("lock") = br#"{"registered":false}"#;
+        let error = link
+            .register_web_url("http://127.0.0.1:3080")
+            .expect_err("non-confirming reply refuses");
+        assert!(error.contains("did not confirm"), "{error}");
     }
 
     #[test]

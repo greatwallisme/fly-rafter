@@ -502,6 +502,13 @@ pub mod builtin {
     ///
     /// Mirrors `fr-tools-builtin::service::METHOD_PERSISTENT_SHELL_REGISTRATIONS`.
     pub const METHOD_PERSISTENT_SHELL_REGISTRATIONS: u32 = 78;
+    /// Registers one fixed-value `FR_*` contributor in the shell-env
+    /// registry (the `FR_WEB_URL` consumer face; PRD 19.2 条 78).
+    ///
+    /// The payload carries `{name, variables: {key: {description}},
+    /// values: {key: string}}`; the registry applies the dsh contributor
+    /// refusal family.
+    pub const METHOD_REGISTER_ENV_CONTRIBUTOR: u32 = 206;
 }
 
 /// The `'tools'` service face (owner crate `fr-tools`).

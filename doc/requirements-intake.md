@@ -4806,6 +4806,7 @@ None.
 - [REQ-FR-BUILTIN-TOOLS-5] MUST NOT 实现 plugin_market。
 - [REQ-FR-BUILTIN-TOOLS-6] web_search 与 web_fetch MUST 支持 provider 可换（deepseek-official / exa / perplexity / http 适配位）。
 - [REQ-FR-BUILTIN-TOOLS-7] attachments 服务面文件宿主路径选择子 MUST（2026-11-22 缺陷修复补遗，dsh attachment fileHostPath 对位）：`attachments` face 暴露 `METHOD_FILE_HOST_PATH`（fr-wire 方法号 9；既有 1-8 不动）——`{ref: FileAttachmentRef}` → `{path: string|null}`，返回存储根内该逐字文件对象的宿主路径（fr-attachment `LocalFileStore::file_host_path` 已有实现，本条款补 wire 暴露义务）；无效引用拒绝为 ATTACHMENT_NOT_FOUND 族错误（与 READ_FILE 同族）；owner 侧本地选择子以等值钉测绑定 fr-wire 表；消费者（provider adapter 投影链）经该选择子 + fs face `processPathFromHostPath` 完成 file 句柄文本路径解析（REQ-FR-LLM-14）。
+- [REQ-FR-BUILTIN-TOOLS-8] ShellEnvRegistry 与 contributor 注册 MUST（PRD 19.2 条 25/143/144，2026-12-19）：五内置键 `FR_HOME`/`FR_SHELL`/`FR_SESSION_ID`/`FR_PROFILE`/`FR_PROFILE_DIR`；profile 对在 launcher 进程事实 `FR_PROFILE` 与 `FR_PROFILE_DIR` 均非空时成对出现在 collect 快照，缺席则保持缺席（`ShellEnvRegistry::with_launch_profile`）；contributor 注册拒绝族（空名/重复名/非法键/保留键/无描述/重复键/未声明值）文案逐字对齐 dsh shell-env；`builtin-tools` 服务增 `METHOD_REGISTER_ENV_CONTRIBUTOR=206`，载荷 `{name, variables:{key:{description}}, values:{key}}` 注册固定值 contributor（值必须已声明，重复/非法键由 registry 拒绝）。
 
 ## Scenarios
 
@@ -4870,6 +4871,18 @@ Rule: REQ-FR-BUILTIN-TOOLS-7 — attachments 文件宿主路径选择子
   假设 fr-attachment 本地选择子常量
   当 与 fr-wire services 表 METHOD_FILE_HOST_PATH 比对时
   那么 两值等值（等值钉测绑定）
+
+Rule: REQ-FR-BUILTIN-TOOLS-8 — ShellEnvRegistry 与 contributor 注册
+
+场景: profile 进程事实进入模型 shell 环境
+  假设 以 profile 事实（web / /profiles/web）构造 ShellEnvRegistry，或无事实构造
+  当 collect
+  那么 有事实时快照含 FR_HOME/FR_PROFILE/FR_PROFILE_DIR/FR_SESSION_ID/FR_SHELL 五键；无事实时保持 FR_HOME/FR_SESSION_ID/FR_SHELL
+
+场景: contributor 信封注册与拒绝
+  假设 空 ShellEnvRegistry
+  当 StaticContributor::from_wire(web-runtime 信封) 后 register 再 collect；另尝试重复 name 与未声明 value
+  那么 FR_WEB_URL=value 出现在快照；重复 name 拒绝；未声明 value 解码拒绝
 
 Rule: REQ-FR-BUILTIN-TOOLS-4 — ask 类 fail-closed
 
@@ -9952,6 +9965,7 @@ Rule: REQ-FR-WEB-UPLOAD-4 — 聚合归属
 - [REQ-FR-WEB-SETTINGS-4] 乐观并发 MUST（dsh write :295 冲突臂 + SettingsConflictError）：带 `expectedRevision` 的写入在变更应用前校验（check+apply 同锁原子——双写竞争一胜一负）；`expectedRevision ≠ 当前` → `settings/conflict` `{ns, expected:<提交值>, actual:<当前值>}`（消息 `settings namespace "<ns>" changed since it was read (expected revision E, now A)` 逐字）；省略 expectedRevision → 无条件写。
 - [REQ-FR-WEB-SETTINGS-5] openSettingsDocument MUST（dsh :166 + 条 49 裁决）：无参 → 物化（fr.patch.yml 路径已存在即为物化完成）→ 头部环境检测（`DISPLAY`/`WAYLAND_DISPLAY` 皆缺 → `gateway/internal` `settings document open failed: no desktop environment`，不 spawn）→ `xdg-open <path>` spawn（不等待退出）；成功 → `{opened:true}`；xdg-open spawn 失败 → `gateway/internal` `path open failed: ...`（dsh 文案族逐字）；`settings/document-updated` **不**发射（无写入）。
 - [REQ-FR-WEB-SETTINGS-6] 适配器与白名单 MUST：`fr-web-api` descriptor 表增五行（settings describe/update/replace/mutate/openSettingsDocument，全部 unary、无参数描述（dsh 无参方法 descriptor parameters=[]）——update/replace/mutate 的 ns/patch/section/ops/expectedRevision 载荷自校验（zod `ns.min(1)` 对位）；`settings` 非本组命名空间答 None（聚合派发既有序不变）；`fr-wire` forwarded_events 表 `settings/document-updated` provision Dead→NewEmit（四关钉测 `each_forwarded_event_provision_is_one_of_the_four_kinds` 的 NewEmit↔api-session/ 前缀等值断言随本片扩形：NewEmit 集 = 五条 api-session + 本条）；网关 broadcast_listened_events 动态派生（翻 provision 即接线，无第二真源）；静态 inject 集（fr-web-api 与 fr-settings）不变（fr-config 宿主库直链 + 装配期事实环境面，非服务）。
+- [REQ-FR-WEB-SETTINGS-7] 写入 schema 校验 MUST（PRD 19.2 条 50/142，2026-12-19）：声明行（fr-schema lookup 命中 `row.name`）的 `write` 在 `!!js` 文档拒绝检查之后、文档落盘之前校验有效表单值 `merge_layers(row.base, next_section)`（`row.base`=boot 层组合基值；`next_section`=本次变更后的用户段；保留稀疏 patch 语义）；违规 → `settings/rejected`，message 为 `fr_schema::validate_plugin_config` 文案（`<plugin> config: <path>: <message>` 或根级 `<plugin> config: <message>`），details `{ns}`；文档不动、revision 不 bump、document-updated 不发射；无声明行（schema 查缺）保持 absent 不校验；`!!js` 文档校验优先于 schema 校验。
 
 ## Scenarios
 
@@ -9975,13 +9989,13 @@ Rule: REQ-FR-WEB-SETTINGS-1 — describe
 Rule: REQ-FR-WEB-SETTINGS-2 — 写入三法
 
 场景: update 深合并与整体替换
-  假设 用户层 web-entry config={compression:{level:1,threshold:1024}}
-  当 settings.update{ns:'web-entry',patch:{compression:{level:6}}}
-  那么 用户层 config={compression:{level:6,threshold:1024}}（对象递归合并）；应答为完整命名空间视图（value=合并后、revision=新值、secrets=剥离清单）；文档重写且其他行字节保留
+  假设 用户层无 llm-primary 行
+  当 settings.update{ns:'llm-primary',patch:{port:3081,compression:{level:6}}}
+  那么 用户层 config={port:3081,compression:{level:6}}（对象递归合并；fr-llm-deepseek schema additionalProperties 开放）；应答为完整命名空间视图（value=合并后、revision=新值、secrets=剥离清单）；文档重写且其他行字节保留
 
 场景: 写应答携带完整视图与秘密剥离
-  假设 web-entry 行有 fr-schema 声明；patch 含 api-key 字面量
-  当 settings.update{ns:'web-entry',patch:{port:3099,'api-key':'sk-x'}}
+  假设 llm-primary 行有 fr-schema 声明（fr-llm-deepseek additionalProperties 开放）；patch 含 api-key 字面量
+  当 settings.update{ns:'llm-primary',patch:{provider:'deepseek-official',reasoning-effort:'max','api-key':'sk-x'}}
   那么 应答键序 ns/autoGenerate/schema/value/base/user/applies/secrets/revision；revision=1；值不含 sk-x 而 secrets 含 {path:['api-key'],set:true}；schema 为对象
 
 场景: 无声明行的写应答
@@ -9995,8 +10009,8 @@ Rule: REQ-FR-WEB-SETTINGS-2 — 写入三法
   那么 用户层 config={host:'127.0.0.1'}（用户层既有清空后整段替换；bundle 基值不受影响）
 
 场景: mutate 的 set 与数组 unset
-  假设 用户层某行 config={list:['a','b']}
-  当 settings.mutate{ops:[{op:'set',path:['list','0'],value:'z'}]} 与 settings.mutate{ops:[{op:'unset',path:['list','0']}]}
+  假设 用户层 llm-primary 行 config={list:['a','b']}（fr-llm-deepseek additionalProperties 开放）
+  当 settings.mutate{ns:'llm-primary',ops:[{op:'set',path:['list','0'],value:'z'}]} 与 settings.mutate{ns:'llm-primary',ops:[{op:'unset',path:['list','0']}]}
   那么 set 后 list=['z','b']；unset 后 list=['b']；set 创中间对象（{a:{b:1}}）
 
 场景: cloneJsonShaped 拒绝
@@ -10061,6 +10075,18 @@ Rule: REQ-FR-WEB-SETTINGS-6 — 适配器与白名单
   假设 fr-settings 写入后 bus emit document-updated
   当 网关自监听
   那么 $events 收到 {event:'settings/document-updated', args:[{ns,revision}]}
+
+Rule: REQ-FR-WEB-SETTINGS-7 — 写入 schema 校验
+
+场景: 非法值被 schema 拒绝且不落盘
+  假设 web-entry 行声明 fr-web schema；无用户层文档
+  当 settings.update{ns:'web-entry',patch:{port:'not-a-number'}}
+  那么 settings/rejected，消息含 `fr-web config: port: expected integer`；fr.patch.yml 未创建、revision 不 bump、无 document-updated
+
+场景: 封闭 schema 的未知键拒绝而合法稀疏 patch 通过
+  假设 同前一行 schema
+  当 update 写 {bogus-key:true} 与另一路 update 写 {port:3090}
+  那么 前者以 unknown key `bogus-key` 拒绝且不落盘；后者成功落盘
 
 ## Dependencies
 
@@ -11985,6 +12011,7 @@ dsh 的真源是两处：`packages/bundle/web-app/src/startup.ts`（旗标 → `
 - [REQ-FR-WEB-W6E-10] 浏览器 e2e 门 MUST（附录 §13 第 8 条）：独立门 `scripts/check-web-e2e.sh`（Playwright + 真 Chromium + 真 `fr --profile web` 宿主，不进 Rust 四关）；每个用例的宿主一律 `--port 0`；覆盖 token→cookie→shell 挂载、设置页 describe 渲染、附件座位、roster 四席（terminal、jobs+schedule、settings、session list）、一次 HTTPS 会话（自签证书按未信任被拒 + 显式信任后挂载）、反代部署形态（`--public-url` 广告与监听端口独立 + `--trusted-host` 准入），以及 loopback 绑定不产暴露警告。
 - [REQ-FR-WEB-W6E-11] 依赖真实 turn 的 e2e 用例 MUST 显式 `test.fixme` 并指回缺陷报告 `doc/w6f-web-turn-not-driven.md`：`fr --profile web` 下 `session/prompt` 答 `accepted:true` 但 turn 不驱动（W6-f 未修前），既不得以跳过冒充通过，也不得长期红。
 - [REQ-FR-WEB-W6E-12] 启动诊断两处可达性提示 MUST（PRD 19.2 条 85 登记，fr 新增于 dsh 之外）：a）listener bind 失败且底层错误为 `AddrInUse` 时，错误文案在原始 `webserver: cannot bind <addr>: <err>` 之后追加一句点名「可能有 fr web 已在服务该地址」并给出停止残留实例（`pkill -f 'fr (--profile )?web'`，该模式同时命中 `--profile web` 与文档化的 `fr web` 简写）或换 `--port` 的处置；非 `AddrInUse` 的失败保持原始文案不加句。b）SSH 启动、`print-url` 打开、绑定地址为 loopback、且**未配置 `public-url`**（广告根即打印根，loopback 绑定不再描述该 URL，提示会自相矛盾）时，URL 行之后打印一行可达性提示，含 `ssh -L <port>:<host>:<port>` 转发与 `--host <可达地址>` 换绑两条出路；其中转发主机名取 `bind_url_host` 的 URL 形（IPv6 loopback 记作 `[::1]`、loopback `%zone` 丢弃），使示例命令可直接粘贴、且绝不把原始 host 文本（可能含 `%` 后缀元字符）插入 shell 命令；无 URL 形时静默不打印。非 SSH 或非 loopback 绑定不打印该提示。两处均不改变既有可观察行为（URL 行、暴露警告、SSH 抑制、退出码全不变）。
+- [REQ-FR-WEB-W6E-13] FR_WEB_URL 模型 shell 注册 MUST（PRD 19.2 条 78/143，2026-12-19）：`fr-web` attach payload 携 `surfaceContext=surface-context`；`fr-web-connection` 静态 inject 增 `builtin-tools`，并在 `surfaceContext` 为真且广告根非空时以 `{name:'web-runtime', variables:{FR_WEB_URL:{description:'Advertised URL of the Fly Rafter Web GUI serving this session.'}}, values:{FR_WEB_URL:<advertisedRoot>}}` 调 `builtin-tools#METHOD_REGISTER_ENV_CONTRIBUTOR`(206) 注册；注册拒绝使 attach fail-closed；`fr-web` 仍零静态 inject；模型 shell `fr_env` 含 `FR_WEB_URL`（值=广告根，不含 token），`surface-context:false` 时不注册。
 
 ## Scenarios
 
@@ -12137,6 +12164,23 @@ Rule: REQ-FR-WEB-W6E-12 — 启动诊断提示
   当 计算计划
   那么 reachability_hint 缺省
 
+Rule: REQ-FR-WEB-W6E-13 — FR_WEB_URL 模型 shell 注册
+
+场景: attach payload 携带 surfaceContext
+  假设 fr-web 默认 surface-context（true）与显式 false
+  当 构造 attach_payload
+  那么 默认 payload.surfaceContext=true；设为 false 时为 false
+
+场景: web-connection 以广告根注册 FR_WEB_URL
+  假设 scripted host 捕获 require 并答 {registered:true}
+  当 fr-web-connection 注册 http://127.0.0.1:3080
+  那么 调 builtin-tools#METHOD_REGISTER_ENV_CONTRIBUTOR，载荷 name=web-runtime、variables.FR_WEB_URL.description 非空、values.FR_WEB_URL=该广告根；非确认应答失败
+
+场景: builtin-tools contributor 信封注册与去重
+  假设 ShellEnvRegistry 空
+  当 StaticContributor::from_wire 注册 web-runtime 后 collect
+  那么 fr_env 含 FR_WEB_URL=value；重复 name 拒绝；未声明 value 解码拒绝
+
 ## Dependencies
 
 - REQ-FR-WEB-ASSEMBLY
@@ -12145,7 +12189,7 @@ Rule: REQ-FR-WEB-W6E-12 — 启动诊断提示
 ## Source Trace
 
 - doc/appendix-web-v3.md §9.3（CLI 旗标）、§9.4（非容器部署形态）、§10（前端工程/FR_WEB_DIST）、§12 W6、§13 第 1/8 条
-- doc/prd.md#18.5（Web 能力清单）、PRD 19.2 条 77/78（本切片登记的两条结构差异）
+- doc/prd.md#18.5（Web 能力清单）、PRD 19.2 条 77/78/143（本切片登记的结构差异与 FR_WEB_URL 接线）
 - 参考实现：`packages/bundle/web-app/src/{startup,public-url,index}.ts`、`packages/host/frontend-static/src/index.ts`、`packages/util/launch-environment/src/index.ts`
 
 <!-- /agent-spec:requirement -->
@@ -13324,7 +13368,8 @@ dsh 以 `packages/ssh` 五包（`ssh`、`fs-ssh`、`sandbox-ssh`、`subprocess-s
 - [REQ-FR-SSH-3] fr-fs-ssh MUST 是 dougong 插件（插件名/schema 键 `fr-fs-ssh`，provide `fs-ssh`，inject `ssh`，配置空对象；setup grant `builtin-tools` 调 `fs-ssh`）：服务方法 0 describe/1 resolve/2 stat/3 lstat/4 readText/5 streamOpen/6 streamNext/7 streamClose/8 readBytes/9 readByteRange/10 listDir/11 writeText/12 editText/13 mkdir/14 watch；把 fr FsTarget（snake_case）/sandbox policy（snake workspace_root）/kebab-case 写 intent 与编辑请求转为 helper dsh camelCase schema，并把 helper 的 type camelCase 往返映射为 fr FsKind/PathKind 与 FsTarget；13 码 FsError 经结构化错误 code 无损往返（未知码降级 FS_IO_ERROR）；watch 不发 RPC，直接拒绝 `Filesystem watching is not supported by this provider.`；streamText 以 open/next/close 拉取并跳过空非终止块、结束不额外 close；写入/编辑缺失 policy 时由本地 standing-policy 解析后随调用发送。
 - [REQ-FR-SSH-4] fr-sandbox-ssh MUST 是 dougong 插件（插件名/schema 键 `fr-sandbox-ssh`，provide `sandbox-ssh`，inject `ssh`，配置空对象；setup grant `sandbox-policy` 调 `sandbox-ssh`）：服务方法 0 describe/1 confine；把 fr SandboxPolicy（snake workspace_root/session_id）转为 helper camelCase policy 并调用 `sandbox {argv,policy}`；校验 facts（argv 非空、enforcement full|partial、规则 fatalSignatures 非空）并映射 `leading_line_only = allowed_exit_codes.is_none()`；任何 helper 失败或畸形 facts 由 fr-sandbox 调用方 fail-closed 为 `SANDBOX_UNAVAILABLE: ` 前缀，无本地回退/重试；fr-sandbox 行新增 kebab-case 键 `backend: local|ssh`（默认 local）并只在 ssh 时经 `sandbox-ssh` 转发 CONFINE（DESCRIBE 仍本地面）。
 - [REQ-FR-SSH-5] fr-subprocess-ssh MUST 是 dougong 插件（插件名/schema 键 `fr-subprocess-ssh`，provide `subprocess-ssh`，inject `ssh`，配置空对象；setup grant `shell` 调 `subprocess-ssh`）：服务方法 0 describe/1 spawn/2 read/3 wait/4 terminate/5 resolveExecutable/6 write/7 closeStdin/8 waitOutput/9 dispose/10 hostExit 与 terminal 段 100 environment/101 spawn/102 write/103 resize/104 inspect/105 activity/106 signal/107 terminate/108 done/109 read；spawn 按 fr WireSpawnSpec 形（stdio stdin ignore/data/stream、stdout/stderr inherit|collect{max_bytes,spill}、env map null tombstone、grace_ms）转 helper dsh spawn schema，准备/连接/启动失败释放 forwarding token；collect 通道以 snapshot RPC 更新带 base/total 的本地镜像，拒绝非法坐标 `SSH helper returned invalid collected output coordinates` 与回退 `SSH helper rewound collected output`，done 缺失/多余 collected 报 `SSH helper returned mismatched output collection modes`，read 保留绝对字节偏移与 UTF-8 替换解码，wait 超时切片、waitOutput 有界等增长、terminate 幂等且完成后不重复发送、dispose 释放 token、hostExit 尽力终止全部；stdin 流在 spawn 返回后经通道排队写入并关闭、非流 handle 写入拒绝 `subprocess handle has no streamed stdin`；terminal 方法覆盖 spawn 参数校验/PTY 输出保留 4MiB 尾/写入/调整/查询/信号/终止/结果等待/读取；resolveExecutable 透传 SUBPROCESS_EXECUTABLE_NOT_FOUND 码；fr-shell 行新增 kebab-case 键 `execution-backend: local|ssh`（默认 local），ssh 时 subprocess 服务 1–10 转发 `subprocess-ssh`，bash/pwsh SandboxExecutor 经 ManagedProcess/OutputSource 与远程 spawn 镜像执行（保留命令/超时/取消/沙箱分类语义），连接丢失/清理失败 fail-closed 而非静默重试。
-- [REQ-FR-SSH-6] 装配、schema、目录与文档 MUST：fr-wire `services` 增 `ssh`/`fs_ssh`/`subprocess_ssh`/`sandbox_ssh` 服务名与方法常量，fr-schema 增 `fr-ssh` 完整行（launch union 与全部约束/默认值）、三提供者空对象行，并为 `fr-tools-builtin` 增 `fs-backend: local|ssh`、`fr-shell` 增 `execution-backend: local|ssh`、`fr-sandbox` 增 `backend: local|ssh`（默认均 local）；fr-tools-builtin 的 FsDomain 经 `RemoteFs` trait + WireRemoteFs 接入 `fs-ssh`（远端起 `processPathFromHostPath` 返回 null，fs 面 1016 mkdir 纳入 dispatch 与 describe），fr-shell 增 `ShellService::new_with_remote` 与 `remote.rs` 镜像，fr-sandbox 经 `sandbox-ssh` 转发 CONFINE；五入口 shipped 默认 bundle 不加载 SSH 行（经部署补丁插入并按 grant 目标已提交顺序摆放）；fr-ssh/helper/三提供者 crate 以 `plugin` feature 隔离 DSO 导出符号以便单进程多 rlib 链接；PRD 19.2 条 141 登记全部结构偏差（流认证替代 TLS-PSK、无 fd7 control、同步 spawn 语义、内部 provider 服务面、fr 本地 helper 实现与无嵌入 PTC、并发简化、fr-shell 终端后端未切换）；工具/配置目录与各 crate AGENTS 卡随生成器与切片更新。
+- [REQ-FR-SSH-6] 装配、schema、目录与文档 MUST：fr-wire `services` 增 `ssh`/`fs_ssh`/`subprocess_ssh`/`sandbox_ssh` 服务名与方法常量，fr-schema 增 `fr-ssh` 完整行（launch union 与全部约束/默认值）、三提供者空对象行，并为 `fr-tools-builtin` 增 `fs-backend: local|ssh`、`fr-shell` 增 `execution-backend: local|ssh`、`fr-sandbox` 增 `backend: local|ssh`（默认均 local）；fr-tools-builtin 的 FsDomain 经 `RemoteFs` trait + WireRemoteFs 接入 `fs-ssh`（远端起 `processPathFromHostPath` 返回 null，fs 面 1016 mkdir 纳入 dispatch 与 describe），fr-shell 增 `ShellService::new_with_remote` 与 `remote.rs` 镜像，fr-sandbox 经 `sandbox-ssh` 转发 CONFINE；五入口 shipped 默认 bundle 不加载 SSH 行（经部署补丁插入并按 grant 目标已提交顺序摆放）；fr-ssh/helper/三提供者 crate 以 `plugin` feature 隔离 DSO 导出符号以便单进程多 rlib 链接；PRD 19.2 条 141 登记全部结构偏差（流认证替代 TLS-PSK、无 fd7 control、同步 spawn 语义、内部 provider 服务面、fr 本地 helper 实现与无嵌入 PTC、并发简化；fr-shell 终端后端已于 2026-12-19 决策 145 切换，见 REQ-FR-SSH-7）；工具/配置目录与各 crate AGENTS 卡随生成器与切片更新。
+- [REQ-FR-SSH-7] SSH 远端终端后端 MUST（PRD 19.2 条 141(g)/145，2026-12-19）：fr-shell 在 `execution-backend: ssh` 且 terminal-backend 挂载时注册 `RemoteTerminalBackend`（实现 TerminalBackend）经 `subprocess-ssh` terminal 方法 100–109 驱动远端 PTY；`LocalPtySession` 经 `TerminalSessionHandle` 统一本地 `TerminalHandle` 与 `RemoteTerminalHandle`（pid/take_reader/write/resize/inspect_foreground/signal_foreground/terminate/terminate_for_host_exit/done/wait_termination）；spawn 用 `confined_argv`+`child_environment` 形成远端 argv/env/rows/cols/grace_ms，`terminal_spawn` 返回 handle/pid，复用 `startup_session`（bash initialize / pwsh bootstrap），close 走 `terminal_terminate` 与终止结果；远端 handle monitor 轮询 `terminal_done`/`terminal_read` 供 reader/pump，写入/调整/inspect/signal 透传对应方法（inspect 解析 camelCase `processGroupId`/`inputWaiting`）；覆盖 terminal_* 工具、persistent bash/pwsh 与 TUI /terminal。
 ## Scenarios
 Rule: REQ-FR-SSH-1 — 连接、协议与流认证
 
@@ -13416,6 +13461,13 @@ Rule: REQ-FR-SSH-5 — subprocess-ssh 提供者插件
   当 解析 JSON
   那么 插件名 fr-subprocess-ssh、provide subprocess-ssh、inject ssh
 
+Rule: REQ-FR-SSH-7 — 远端终端后端
+
+场景: execution-backend ssh 驱动远端 PTY
+  假设 fake subprocess-ssh 应答 terminal_spawn(handle,pid=4242)/read(提示符)/inspect(processGroupId=4242)/write/resize/signal/terminate/done；DangerPolicy
+  当 fr-shell RemoteTerminalBackend spawn 后 write_input、signal SIGINT、read 与 close
+  那么 spawn 载荷 argv=[/bin/bash,...]/cwd/terminal_type=dumb/env 含 FR_SESSION_ID 与 FR_PTY_SESSION_ID；写入与信号各命中 terminal_write/terminal_signal；读回提示符；close 命中 terminal_terminate 并完成
+
 ## Dependencies
 
 - REQ-FR-CONFIG
@@ -13425,7 +13477,7 @@ Rule: REQ-FR-SSH-5 — subprocess-ssh 提供者插件
 
 ## Source Trace
 
-- doc/prd.md 19.2 条 134、141
+- doc/prd.md 19.2 条 134、141、145
 - dsh packages/ssh/{ssh,fs-ssh,sandbox-ssh,subprocess-ssh,ssh-helper-runtime}/src/*.ts 与 docs/subsystems/ssh.md
 - fr carrier extensions: crates/fr-wire/src/services.rs、crates/fr-schema/src/registry.rs、crates/fr-tools-builtin/src/{fs_domain,plugin_shell}.rs、crates/fr-shell/src/{executors,remote,service,plugin_shell}.rs、crates/fr-sandbox/src/plugin_shell.rs
 - confidence: high（行为与错误文案对齐；结构性偏差登记 19.2 条 141）
