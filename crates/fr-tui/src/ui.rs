@@ -1787,6 +1787,7 @@ fn refresh_timeline_cache(
     let mut entries: Vec<crate::model::TimelineCacheEntry> = Vec::with_capacity(model.blocks.len());
     let mut previous = std::mem::take(&mut cache.blocks).into_iter().peekable();
     let mut first = true;
+    let mut previous_was_context = false;
     let mut has_live = false;
     let mut windowed_blocks = false;
     for (block_index, block) in model.blocks.iter().enumerate() {
@@ -1858,7 +1859,11 @@ fn refresh_timeline_cache(
                 // never consumes the first-slot separator.
                 continue;
             }
-            if !first {
+            // Consecutive context cards form one compact group: the injected
+            // context burst would otherwise double in height with a blank row
+            // between every header.
+            let is_context = matches!(block, TimelineBlock::Context(_));
+            if !(first || previous_was_context && is_context) {
                 lines.insert(0, Line::default());
             }
             let height = wrapped_height(&lines, area.width);
@@ -1885,6 +1890,7 @@ fn refresh_timeline_cache(
             continue;
         }
         first = false;
+        previous_was_context = matches!(block, TimelineBlock::Context(_));
         entries.push(entry);
     }
     drop(previous);
@@ -7160,6 +7166,47 @@ mod notice_render_tests {
             block_lines(0, &empty, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
             0
         );
+    }
+
+    /// Consecutive context cards (the injected context burst at turn start)
+    /// render as one compact group with no blank row between their headers,
+    /// while the group still separates from the surrounding prompt/answer.
+    #[test]
+    fn consecutive_context_cards_render_without_blank_separators() {
+        let mut model = Model::new("session-x", "/work");
+        model
+            .blocks
+            .push(crate::model::Block::User("first prompt".to_owned()));
+        for label in ["agent-instructions", "runtime-context", "time-context"] {
+            model
+                .blocks
+                .push(crate::model::Block::Context(crate::model::ContextCard {
+                    label: label.to_owned(),
+                    text: "injected body".to_owned(),
+                    expanded: false,
+                }));
+        }
+        model
+            .blocks
+            .push(crate::model::Block::Assistant("answer".to_owned()));
+        draw_once(&mut model, 80, 24, 0);
+        let blocks = &model.timeline_cache.blocks;
+        assert_eq!(blocks.len(), 5);
+        let line_text = |entry: &crate::model::TimelineCacheEntry, index: usize| -> String {
+            entry.lines[index]
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        // The first context card still has the separator from the prompt.
+        assert_eq!(line_text(&blocks[1], 0), "");
+        assert_eq!(line_text(&blocks[1], 1), "Context · agent-instructions");
+        // The remaining context cards are packed directly under each other.
+        assert_eq!(line_text(&blocks[2], 0), "Context · runtime-context");
+        assert_eq!(line_text(&blocks[3], 0), "Context · time-context");
+        // The answer after the context group keeps its blank separator.
+        assert_eq!(line_text(&blocks[4], 0), "");
     }
 
     fn draw_once(model: &mut Model, width: u16, height: u16, now_ms: i64) {
