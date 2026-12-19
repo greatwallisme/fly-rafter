@@ -479,14 +479,8 @@ impl RemoteProcesses {
                 if !expired {
                     return;
                 }
-                let unused = manager
-                    .records
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&timer_id)
-                    .is_none_or(|current| !current.start_requested.load(Ordering::SeqCst));
-                if unused {
-                    let _ignored = manager.release(&timer_id);
+                if let Some(record) = manager.take_unstarted(&timer_id) {
+                    let _ignored = Self::release_record(&record);
                 }
             });
     }
@@ -498,10 +492,19 @@ impl RemoteProcesses {
     /// Returns duplicate-start, capacity/closing, stream, spawn or
     /// termination failures.
     pub fn start(self: &Arc<Self>, id: &str, token: &CancelToken) -> Result<Value, RpcError> {
-        let record = self.record(id)?;
-        if record.start_requested.swap(true, Ordering::SeqCst) {
-            return Err(RpcError::new("SSH process launch was already requested"));
-        }
+        let record = {
+            let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+            let record = records
+                .get(id)
+                .cloned()
+                .ok_or_else(|| RpcError::new("Unknown or expired SSH process handle"))?;
+            let already_requested = record.start_requested.swap(true, Ordering::SeqCst);
+            drop(records);
+            if already_requested {
+                return Err(RpcError::new("SSH process launch was already requested"));
+            }
+            record
+        };
         if self.closing.load(Ordering::SeqCst) {
             return Err(RpcError::new("SSH helper is closing"));
         }
@@ -535,6 +538,11 @@ impl RemoteProcesses {
             let stream = endpoint.wait_connected(token, &record.controller)?;
             streams.insert(name.clone(), stream);
         }
+        token.check().map_err(RpcError::new)?;
+        record.controller.check().map_err(RpcError::new)?;
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(RpcError::new("SSH helper is closing"));
+        }
         let request = record.request.clone();
         let cwd = self.fs.resolve_path(&request.cwd, None)?;
         if let Some(terminal) = request.terminal.as_ref() {
@@ -546,10 +554,6 @@ impl RemoteProcesses {
             return Ok(json!({ "pid": pid }));
         }
         let handle = Self::spawn_ordinary_process(record, &request, &cwd, &mut streams)?;
-        *record
-            .ordinary
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&handle));
         self.start_monitor(id.to_owned(), Arc::clone(record), Arc::clone(&handle));
         Ok(json!({}))
     }
@@ -599,6 +603,10 @@ impl RemoteProcesses {
         };
         let handle = subprocess::spawn(&spec, None).map_err(RpcError::new)?;
         let handle = Arc::new(handle);
+        *record
+            .ordinary
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&handle));
         let stdout_pipe = handle.take_stdout_pipe();
         let stderr_pipe = handle.take_stderr_pipe();
         if let Some(pipe) = stdout_pipe {
@@ -1350,6 +1358,18 @@ impl RemoteProcesses {
         drop(completed);
     }
 
+    fn take_unstarted(&self, id: &str) -> Option<Arc<ProcessRecord>> {
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = records.get(id).cloned()?;
+        if record.start_requested.load(Ordering::SeqCst) {
+            drop(records);
+            return None;
+        }
+        records.remove(id);
+        drop(records);
+        Some(record)
+    }
+
     fn release(&self, id: &str) -> Result<(), RpcError> {
         let record = self
             .records
@@ -1359,6 +1379,10 @@ impl RemoteProcesses {
         let Some(record) = record else {
             return Ok(());
         };
+        Self::release_record(&record)
+    }
+
+    fn release_record(record: &Arc<ProcessRecord>) -> Result<(), RpcError> {
         if record.released.swap(true, Ordering::SeqCst) {
             return Ok(());
         }

@@ -847,6 +847,10 @@ impl FsDomain {
     }
 
     /// Serves one `'fs'` operation to its reply value.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the dispatch table mirrors the fs face one arm per method"
+    )]
     fn serve_op(&self, method: u32, request: &Value) -> Result<Value, FsError> {
         use fr_wire::services::fs as face;
         Ok(match method {
@@ -946,7 +950,10 @@ impl FsDomain {
                 let target: FsTarget = parse_target(request)?;
                 json!({ "entries": self.list_dir(&target)? })
             }
-            face::METHOD_WRITE_TEXT | face::METHOD_EDIT_TEXT | face::METHOD_WATCH => {
+            face::METHOD_WRITE_TEXT
+            | face::METHOD_EDIT_TEXT
+            | face::METHOD_WATCH
+            | face::METHOD_MKDIR => {
                 return self.serve_write_op(method, request);
             }
             // The band pre-check in `serve` rejects everything else.

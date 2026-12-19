@@ -279,7 +279,7 @@ impl HelperFs {
             "fs.lstat" => self.lstat(params),
             "fs.stat" => self.stat(params),
             "fs.list" => self.list(params),
-            "fs.readText" => self.read_text(params),
+            "fs.readText" => self.read_text(params, token),
             "fs.stream" => self.stream(params),
             "fs.next" => self.next(params, token),
             "fs.streamClose" => self.stream_close(params),
@@ -358,17 +358,16 @@ impl HelperFs {
             .map_err(|error| RpcError::new(format!("entries encode failed: {error}")))
     }
 
-    fn read_text(&self, params: &Value) -> Result<Value, RpcError> {
+    fn read_text(&self, params: &Value, token: &CancelToken) -> Result<Value, RpcError> {
         let target = local_target(decode_target(
             params
                 .get("target")
                 .ok_or_else(|| RpcError::new("fs.readText requires target"))?,
         )?);
-        let abort = Arc::new(AtomicBool::new(false));
-        let abort_flag = Arc::clone(&abort);
+        let abort_token = token.clone();
         let mut stream = self
             .domain
-            .stream_text(&target, Box::new(move || abort_flag.load(Ordering::SeqCst)))
+            .stream_text(&target, Box::new(move || abort_token.is_aborted()))
             .map_err(fs_error)?;
         let mut text = String::new();
         let mut bytes = 0_u64;
@@ -664,7 +663,7 @@ impl HelperFs {
         let target = self.domain.resolve(path, Some(&base)).map_err(fs_error)?;
         let policy = match params.get("policy") {
             None | Some(Value::Null) => json!({
-                "mode": "workspace-write",
+                "mode": "read-only",
                 "workspace_root": self.workspace(),
             }),
             Some(value) => self.policy_value(&decode_policy(value)?)?,

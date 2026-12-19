@@ -36,6 +36,22 @@ struct MirrorState {
     sealed: bool,
 }
 
+/// One provider read reply, including the raw tail when the provider
+/// supplies it (byte offsets stay exact across invalid UTF-8).
+#[derive(Debug, serde::Deserialize)]
+struct MirrorRead {
+    text: String,
+    next_offset: u64,
+    #[serde(default)]
+    lossy: bool,
+    #[serde(default)]
+    spill_path: Option<String>,
+    #[serde(default)]
+    tail_base64: Option<String>,
+    #[serde(default)]
+    tail_base: Option<u64>,
+}
+
 /// A bounded local mirror of the remote collected output (snapshot
 /// coordinates preserved: absolute total bytes and tail base).
 #[derive(Debug)]
@@ -50,11 +66,23 @@ impl RemoteOutput {
         }
     }
 
-    fn update(&self, read: &OutputRead) {
+    fn update(&self, read: &MirrorRead) {
+        let fallback = || {
+            (
+                read.text.as_bytes().to_vec(),
+                read.next_offset.saturating_sub(read.text.len() as u64),
+            )
+        };
+        let (tail, base) = match (&read.tail_base64, read.tail_base) {
+            (Some(encoded), Some(base)) => fr_wire::base64::decode_base64(encoded)
+                .map_or_else(|_| fallback(), |bytes| (bytes, base)),
+            _ if read.lossy => (read.text.as_bytes().to_vec(), 0),
+            _ => fallback(),
+        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.tail = read.text.as_bytes().to_vec();
+        state.tail = tail;
         state.total = read.next_offset;
-        state.base = read.next_offset.saturating_sub(state.tail.len() as u64);
+        state.base = base.min(state.total);
         state.spill_path.clone_from(&read.spill_path);
     }
 
@@ -174,6 +202,11 @@ pub type RemoteSpawn = (
     Arc<dyn OutputSource>,
 );
 
+fn terminate_and_dispose(requester: &Arc<dyn RemoteSubprocess>, handle: &str) {
+    let _ignored = requester.call(face::METHOD_TERMINATE, &json!({ "handle": handle }));
+    let _ignored = requester.call(face::METHOD_DISPOSE, &json!({ "handle": handle }));
+}
+
 /// Spawns one remote process through the provider, returning its managed
 /// handle and observed stdio mirrors.
 ///
@@ -215,16 +248,23 @@ pub fn spawn_remote(
     let monitor_process = Arc::clone(&process);
     let monitor_stdout = Arc::clone(&stdout);
     let monitor_stderr = Arc::clone(&stderr);
-    let monitor_handle = handle;
-    let _ignored = std::thread::Builder::new()
+    let monitor_handle = handle.clone();
+    let cleanup_requester = Arc::clone(&requester);
+    let cleanup_handle = handle;
+    let spawn = std::thread::Builder::new()
         .name("fr-shell-remote-monitor".to_owned())
         .spawn(move || {
             let poll_outputs = |stdout: &RemoteOutput, stderr: &RemoteOutput| {
                 for (name, output) in [("stdout", stdout), ("stderr", stderr)] {
                     if let Ok(reply) = requester.call(
                         face::METHOD_READ,
-                        &json!({ "handle": monitor_handle, "stream": name, "from": 0 }),
-                    ) && let Ok(read) = serde_json::from_value::<OutputRead>(reply)
+                        &json!({
+                            "handle": monitor_handle,
+                            "stream": name,
+                            "from": 0,
+                            "raw": true,
+                        }),
+                    ) && let Ok(read) = serde_json::from_value::<MirrorRead>(reply)
                     {
                         output.update(&read);
                     }
@@ -268,6 +308,53 @@ pub fn spawn_remote(
             monitor_process.ready.notify_all();
             let _ignored = sender.send(());
         });
+    if let Err(error) = spawn {
+        terminate_and_dispose(&cleanup_requester, &cleanup_handle);
+        return Err(format!(
+            "remote subprocess monitor thread spawn failed: {error}"
+        ));
+    }
     drop(receiver);
     Ok((process, stdout, stderr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_wire::base64::encode_base64;
+
+    #[test]
+    fn mirror_preserves_byte_offsets_across_invalid_utf8() {
+        let output = RemoteOutput::new();
+        let raw = vec![0xff_u8, 0xfe, 0x41];
+        output.update(&MirrorRead {
+            text: String::from_utf8_lossy(&raw).into_owned(),
+            next_offset: raw.len() as u64,
+            lossy: false,
+            spill_path: None,
+            tail_base64: Some(encode_base64(&raw)),
+            tail_base: Some(0),
+        });
+        let full = output.read_from(0);
+        assert_eq!(full.text, String::from_utf8_lossy(&raw));
+        assert_eq!(full.next_offset, raw.len() as u64);
+        assert!(!full.lossy);
+        let at_end = output.read_from(raw.len() as u64);
+        assert_eq!(at_end.text, "");
+        assert_eq!(at_end.next_offset, raw.len() as u64);
+
+        // A tail whose base slid forward reports the dropped prefix lossily.
+        output.update(&MirrorRead {
+            text: "A".to_owned(),
+            next_offset: 5,
+            lossy: false,
+            spill_path: None,
+            tail_base64: Some(encode_base64(b"A")),
+            tail_base: Some(4),
+        });
+        let lossy = output.read_from(0);
+        assert_eq!(lossy.text, "A");
+        assert!(lossy.lossy);
+        assert_eq!(lossy.next_offset, 5);
+    }
 }

@@ -595,7 +595,7 @@ impl RpcPeer {
         }
     }
 
-    fn receive(&self, frame: Frame) -> Result<(), RpcError> {
+    fn receive(self: &Arc<Self>, frame: Frame) -> Result<(), RpcError> {
         match frame {
             Frame::Result { id, value } => {
                 let entry = self
@@ -637,11 +637,18 @@ impl RpcPeer {
                 }
                 Ok(())
             }
-            Frame::Request { id, method, params } => self.handle_incoming(id, method, params),
+            Frame::Request { id, method, params } => {
+                Self::handle_incoming(self, &id, method, params)
+            }
         }
     }
 
-    fn handle_incoming(&self, id: String, method: String, params: Value) -> Result<(), RpcError> {
+    fn handle_incoming(
+        self: &Arc<Self>,
+        id: &str,
+        method: String,
+        params: Value,
+    ) -> Result<(), RpcError> {
         let Some(handler) = &self.handler else {
             return Err(RpcError::new(
                 "SSH helper received an unexpected or excessive request",
@@ -651,101 +658,38 @@ impl RpcPeer {
         let token = CancelToken::new();
         {
             let mut state = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.active.contains_key(&id)
+            if state.active.contains_key(id)
                 || active_at_capacity(&state.active, class, self.max_pending)
             {
                 return Err(RpcError::new(
                     "SSH helper received an unexpected or excessive request",
                 ));
             }
-            state.active.insert(id.clone(), (class, token.clone()));
+            state.active.insert(id.to_owned(), (class, token.clone()));
         }
-        let peer_state = Arc::clone(&self.state);
+        let peer = Arc::clone(self);
         let handler = Arc::clone(handler);
-        // The response must travel through an owned handle; the writer is
-        // copied as an Arc.
-        let writer = Arc::clone(&self.writer);
-        let queued = Arc::clone(&self.queued_bytes);
-        let failure = self
-            .state
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .failure
-            .clone();
-        let _ = failure;
-        // A dedicated responder reuses Send logic through a lightweight
-        // closure: construct the frame and write it under the writer lock.
-        // To keep close handling unified we call back into a peer clone
-        // impossible without Arc<Self>; instead the response writes via a
-        // helper that mimics send's limit check and reports failures to
-        // close through the state slot.
-        let max_frame = self.max_frame_bytes;
+        let thread_id = id.to_owned();
         let thread_name = format!("fr-ssh-rpc-handler-{id}");
-        let _spawned = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
                 let result = handler(&method, params, token);
-                let frame = match result {
-                    Ok(value) => Frame::Result {
-                        id: id.clone(),
-                        value,
-                    },
-                    Err(error) => Frame::Error {
-                        id: id.clone(),
-                        error: error.into(),
-                    },
-                };
-                let send_result =
-                    write_frame_direct(&writer, &queued, max_frame, &frame, &peer_state);
-                if let Err(error) = send_result {
-                    let mut state = peer_state.0.lock().unwrap_or_else(PoisonError::into_inner);
-                    if state.failure.is_none() {
-                        state.failure = Some(error);
-                    }
-                }
-                let mut state = peer_state.0.lock().unwrap_or_else(PoisonError::into_inner);
-                state.active.remove(&id);
+                let _ignored = peer.respond(&thread_id, result);
+                let mut state = peer.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+                state.active.remove(&thread_id);
             });
+        if let Err(error) = spawned {
+            {
+                let mut state = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+                state.active.remove(id);
+            }
+            return Err(RpcError::new(format!(
+                "SSH helper handler thread spawn failed: {error}"
+            )));
+        }
         Ok(())
     }
-}
-
-fn write_frame_direct(
-    writer: &SharedWriter,
-    queued_bytes: &AtomicUsize,
-    max_frame_bytes: usize,
-    frame: &Frame,
-    state: &Arc<(Mutex<PeerState>, Condvar)>,
-) -> Result<(), RpcError> {
-    let body = serde_json::to_vec(frame)
-        .map_err(|error| RpcError::new(format!("SSH frame encode failed: {error}")))?;
-    if body.len() > max_frame_bytes
-        || queued_bytes.load(Ordering::SeqCst) + body.len() + 4 > max_frame_bytes.saturating_mul(2)
-    {
-        return Err(RpcError::new(
-            "SSH helper frame or write queue limit exceeded",
-        ));
-    }
-    queued_bytes.fetch_add(body.len() + 4, Ordering::SeqCst);
-    let result = (|| -> Result<(), RpcError> {
-        let mut output = writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let len = u32::try_from(body.len())
-            .map_err(|_error| RpcError::new("SSH frame exceeds the 32-bit length field"))?;
-        output
-            .write_all(&len.to_be_bytes())
-            .and_then(|()| output.write_all(&body))
-            .and_then(|()| output.flush())
-            .map_err(|error| RpcError::new(error.to_string()))
-    })();
-    queued_bytes.fetch_sub(body.len() + 4, Ordering::SeqCst);
-    if let Err(error) = &result {
-        let mut state = state.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.failure.is_none() {
-            state.failure = Some(error.clone());
-        }
-    }
-    result
 }
 
 fn pending_at_capacity(
@@ -798,7 +742,7 @@ fn read_frames(input: &mut dyn Read, peer: &Arc<RpcPeer>) -> Option<RpcError> {
             Ok(frame) => frame,
             Err(error) => return Some(RpcError::new(format!("SSH frame parse failed: {error}"))),
         };
-        if let Err(error) = peer.receive(frame) {
+        if let Err(error) = RpcPeer::receive(peer, frame) {
             return Some(error);
         }
     }

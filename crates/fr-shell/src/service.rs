@@ -707,6 +707,10 @@ impl ShellService {
                     fr_wire::services::subprocess::METHOD_TERMINATE,
                     &json!({ "handle": handle }),
                 );
+                let _ignored = remote.call(
+                    fr_wire::services::subprocess::METHOD_DISPOSE,
+                    &json!({ "handle": handle }),
+                );
             }
         }
         self.registry.dispose_all();

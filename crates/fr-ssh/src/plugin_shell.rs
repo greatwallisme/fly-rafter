@@ -112,8 +112,20 @@ impl ShellState {
         let worker_reason = Arc::clone(&reason);
         let table = Arc::clone(&self.requests);
         let connection = Arc::clone(&self.connection);
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.clone(),
+                RequestEntry {
+                    status: RequestStatus::Pending,
+                    cancel,
+                    reason,
+                    join: None,
+                },
+            );
         let worker_id = id.clone();
-        let join = std::thread::Builder::new()
+        let spawn = std::thread::Builder::new()
             .name(format!("fr-ssh-request-{worker_id}"))
             .spawn(move || {
                 let pair = (worker_cancel, worker_reason);
@@ -125,20 +137,25 @@ impl ShellState {
                         Err(error) => RequestStatus::Error(error),
                     };
                 }
-            })
-            .map_err(|error| format!("ssh request worker spawn failed: {error}"))?;
-        self.requests
+            });
+        let join = match spawn {
+            Ok(join) => join,
+            Err(error) => {
+                self.requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                return Err(format!("ssh request worker spawn failed: {error}"));
+            }
+        };
+        if let Some(entry) = self
+            .requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id.clone(),
-                RequestEntry {
-                    status: RequestStatus::Pending,
-                    cancel,
-                    reason,
-                    join: Some(join),
-                },
-            );
+            .get_mut(&id)
+        {
+            entry.join = Some(join);
+        }
         Ok(json!({ "id": id }))
     }
 

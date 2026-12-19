@@ -1519,7 +1519,9 @@ impl LocalExecutor {
                 .map(|signal| signal.reason_text());
             if let Some(reason) = abort_reason {
                 (
-                    WatchStep::Failed(SpawnFailure::Invalid(reason)),
+                    WatchStep::Failed(SpawnFailure::Invalid(format!(
+                        "aborted before spawn: {reason}"
+                    ))),
                     None,
                     empty_collector(),
                     empty_collector(),

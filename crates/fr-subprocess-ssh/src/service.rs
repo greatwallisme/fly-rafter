@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use fr_ssh::schemas::{
 use fr_ssh::security::{
     SecureReader, SecureStream, SecureWriter, client_handshake, decode_capability,
 };
-use fr_wire::base64::decode_base64;
+use fr_wire::base64::{decode_base64, encode_base64};
 use fr_wire::services::subprocess_ssh as face;
 use serde_json::{Value, json};
 
@@ -51,15 +51,16 @@ fn milliseconds_u64(value: f64, field: &str) -> Result<u64, RpcError> {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the caller validates a non-negative finite millisecond bound"
+    reason = "the caller validates a positive finite millisecond bound"
 )]
 fn wait_milliseconds(value: f64, field: &str) -> Result<u64, RpcError> {
-    if !value.is_finite() || value < 0.0 || value > 2_147_483_647.0 {
+    if !value.is_finite() || value <= 0.0 || value > 2_147_483_647.0 {
         return Err(RpcError::new(format!(
-            "{field} must be a non-negative millisecond bound"
+            "{field} must be a positive millisecond bound"
         )));
     }
-    Ok(value.round() as u64)
+    // Node's timer floor: a sub-millisecond delay schedules 1 ms.
+    Ok((value.round() as u64).max(1))
 }
 
 const MAX_TERMINAL_RETAIN: usize = 4 * 1024 * 1024;
@@ -138,8 +139,7 @@ impl RemoteCollector {
         Ok(())
     }
 
-    fn read_from(&self, offset: u64) -> OutputRead {
-        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    fn read_state(state: &CollectorState, offset: u64) -> OutputRead {
         if offset < state.base {
             let read = state.collector.read_from(0);
             OutputRead {
@@ -157,6 +157,18 @@ impl RemoteCollector {
                 spill_path: state.spill_path.clone(),
             }
         }
+    }
+
+    fn read_from(&self, offset: u64) -> OutputRead {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::read_state(&state, offset)
+    }
+
+    fn read_with_raw(&self, offset: u64) -> (OutputRead, (Vec<u8>, u64)) {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = Self::read_state(&state, offset);
+        let (bytes, _) = state.collector.snapshot_bytes();
+        (read, (bytes, state.base))
     }
 
     fn wait_for_growth(&self, from: u64, timeout: Duration) -> (OutputRead, bool) {
@@ -196,7 +208,7 @@ struct HandleState {
 struct RemoteHandle {
     remote_id: String,
     stdin_enabled: bool,
-    stdin_sender: Mutex<Option<Sender<StdinCommand>>>,
+    stdin_sender: Mutex<Option<SyncSender<StdinCommand>>>,
     collectors: HashMap<&'static str, Arc<RemoteCollector>>,
     state: Mutex<HandleState>,
     ready: Condvar,
@@ -211,9 +223,15 @@ impl std::fmt::Debug for RemoteHandle {
     }
 }
 
+#[derive(Debug, Default)]
+struct TerminalOutput {
+    bytes: Vec<u8>,
+    total: u64,
+}
+
 struct TerminalRecord {
     remote_id: String,
-    output: Mutex<Vec<u8>>,
+    output: Mutex<TerminalOutput>,
     state: Mutex<HandleState>,
     ready: Condvar,
     tokens: Mutex<Vec<String>>,
@@ -362,15 +380,30 @@ fn parse_spawn_payload(
 fn connect_endpoint(
     endpoint: &StreamEndpoint,
     prepare: &StreamPreparer,
+    release: &StreamReleaser,
     timeout_ms: u64,
 ) -> Result<(SecureStream, String), RpcError> {
     let address = prepare(endpoint)?;
-    let capability = decode_capability(&endpoint.capability).map_err(RpcError::new)?;
-    let raw = UnixStream::connect(&address.path)
-        .map_err(|error| RpcError::new(format!("SSH stream connect failed: {error}")))?;
+    let capability = match decode_capability(&endpoint.capability) {
+        Ok(capability) => capability,
+        Err(error) => {
+            release(&address.token);
+            return Err(RpcError::new(error));
+        }
+    };
+    let raw = match UnixStream::connect(&address.path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            release(&address.token);
+            return Err(RpcError::new(format!("SSH stream connect failed: {error}")));
+        }
+    };
     match client_handshake(&raw, &capability, Duration::from_millis(timeout_ms)) {
         Ok(secure) => Ok((secure, address.token)),
-        Err(error) => Err(RpcError::new(error)),
+        Err(error) => {
+            release(&address.token);
+            Err(RpcError::new(error))
+        }
     }
 }
 
@@ -470,7 +503,7 @@ impl SshProcessService {
         let remote_id = prepared.id.clone();
         let mut tokens = Vec::new();
         let mut collector_map: HashMap<&'static str, Arc<RemoteCollector>> = HashMap::new();
-        let mut stdin_sender: Option<Sender<StdinCommand>> = None;
+        let mut stdin_sender: Option<SyncSender<StdinCommand>> = None;
         let cleanup = |tokens: &[String]| {
             for token in tokens {
                 (self.release_stream)(token);
@@ -488,8 +521,12 @@ impl SshProcessService {
                     }
                     continue;
                 };
-                let (secure, token) =
-                    connect_endpoint(&endpoint, &self.prepare_stream, self.timeout_ms)?;
+                let (secure, token) = connect_endpoint(
+                    &endpoint,
+                    &self.prepare_stream,
+                    &self.release_stream,
+                    self.timeout_ms,
+                )?;
                 tokens.push(token);
                 let (reader, writer) = secure.split();
                 match kind {
@@ -555,11 +592,15 @@ impl SshProcessService {
                 let endpoint = prepared.streams.get("stdin").ok_or_else(|| {
                     RpcError::new("SSH prepared process omitted the stdin stream")
                 })?;
-                let (secure, token) =
-                    connect_endpoint(endpoint, &self.prepare_stream, self.timeout_ms)?;
+                let (secure, token) = connect_endpoint(
+                    endpoint,
+                    &self.prepare_stream,
+                    &self.release_stream,
+                    self.timeout_ms,
+                )?;
                 tokens.push(token);
                 let (_reader, mut writer) = secure.split();
-                let (sender, receiver) = std::sync::mpsc::channel::<StdinCommand>();
+                let (sender, receiver) = std::sync::mpsc::sync_channel::<StdinCommand>(4);
                 let _ignored = std::thread::Builder::new()
                     .name("fr-subprocess-ssh-stdin".to_owned())
                     .spawn(move || stdin_pump(&receiver, &mut writer));
@@ -707,14 +748,7 @@ impl SshProcessService {
                         state.quiescent = true;
                         drop(state);
                         handle.ready.notify_all();
-                        let sender = handle
-                            .stdin_sender
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take();
-                        if let Some(sender) = sender {
-                            let _ignored = sender.send(StdinCommand::Close);
-                        }
+                        close_stdin_stream(&handle.stdin_sender);
                     }
                 }
             });
@@ -744,8 +778,18 @@ impl SshProcessService {
             .collectors
             .get(stream)
             .ok_or_else(|| RpcError::new(format!("handle has no collected {stream} stream")))?;
-        serde_json::to_value(collector.read_from(from))
-            .map_err(|error| RpcError::new(format!("read encode failed: {error}")))
+        let value = if request.get("raw").and_then(Value::as_bool) == Some(true) {
+            let (read, (tail, base)) = collector.read_with_raw(from);
+            let mut value = serde_json::to_value(read)
+                .map_err(|error| RpcError::new(format!("read encode failed: {error}")))?;
+            value["tail_base64"] = json!(encode_base64(&tail));
+            value["tail_base"] = json!(base);
+            value
+        } else {
+            serde_json::to_value(collector.read_from(from))
+                .map_err(|error| RpcError::new(format!("read encode failed: {error}")))?
+        };
+        Ok(value)
     }
 
     fn wait(&self, request: &Value) -> Result<Value, RpcError> {
@@ -791,6 +835,12 @@ impl SshProcessService {
 
     fn terminate(&self, request: &Value) -> Result<Value, RpcError> {
         let handle = self.handle(request)?;
+        if let Some(reason) = request.get("reason").and_then(Value::as_str) {
+            let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.kill_reason.is_none() {
+                state.kill_reason = Some(reason.to_owned());
+            }
+        }
         {
             let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.quiescent && (state.outcome.is_some() || state.error.is_some()) {
@@ -804,14 +854,7 @@ impl SshProcessService {
             drop(state);
             handle.ready.notify_all();
         }
-        let sender = handle
-            .stdin_sender
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(sender) = sender {
-            let _ignored = sender.send(StdinCommand::Close);
-        }
+        close_stdin_stream(&handle.stdin_sender);
         Ok(json!({}))
     }
 
@@ -834,14 +877,7 @@ impl SshProcessService {
     fn write_stdin(&self, request: &Value, close: bool) -> Result<Value, RpcError> {
         let handle = self.handle(request)?;
         if close {
-            let sender = handle
-                .stdin_sender
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(sender) = sender {
-                let _ignored = sender.send(StdinCommand::Close);
-            }
+            close_stdin_stream(&handle.stdin_sender);
             return Ok(json!({}));
         }
         let data = request
@@ -895,27 +931,73 @@ impl SshProcessService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(handle_id);
+        let mut tokens = Vec::new();
         if let Some(handle) = removed {
-            for token in handle
-                .tokens
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .drain(..)
-            {
-                (self.release_stream)(&token);
+            let settled = {
+                let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.quiescent && (state.outcome.is_some() || state.error.is_some())
+            };
+            if !settled {
+                let _ignored = self.call(
+                    "process.terminate",
+                    json!({ "id": handle.remote_id }),
+                    false,
+                );
             }
+            tokens.extend(
+                handle
+                    .tokens
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain(..),
+            );
+        }
+        let terminal = self
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(handle_id);
+        if let Some(record) = terminal {
+            let settled = {
+                let state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.quiescent && (state.outcome.is_some() || state.error.is_some())
+            };
+            if !settled {
+                let _ignored = self.call(
+                    "process.terminate",
+                    json!({ "id": record.remote_id }),
+                    false,
+                );
+            }
+            tokens.extend(
+                record
+                    .tokens
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain(..),
+            );
+        }
+        for token in tokens {
+            (self.release_stream)(&token);
         }
         Ok(json!({}))
     }
 
     fn host_exit(&self) -> Value {
-        let remote_ids: Vec<String> = self
+        let mut remote_ids: Vec<String> = self
             .handles
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .map(|handle| handle.remote_id.clone())
             .collect();
+        remote_ids.extend(
+            self.terminals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .map(|record| record.remote_id.clone()),
+        );
         for remote_id in remote_ids {
             let _ignored = self.call("process.terminate", json!({ "id": remote_id }), false);
         }
@@ -999,25 +1081,29 @@ impl SshProcessService {
             serde_json::from_value(self.call("process.prepare", payload, false)?)
                 .map_err(|error| RpcError::new(format!("prepared terminal: {error}")))?;
         let remote_id = prepared.id.clone();
-        let mut tokens = Vec::new();
-        let endpoint = prepared
-            .streams
-            .get("terminal")
-            .ok_or_else(|| RpcError::new("prepared terminal omitted the terminal stream"))?;
-        let (secure, token) =
-            match connect_endpoint(endpoint, &self.prepare_stream, self.timeout_ms) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    let _ignored =
-                        self.call("process.terminate", json!({ "id": remote_id }), false);
-                    return Err(error);
-                }
-            };
-        tokens.push(token);
+        let Some(endpoint) = prepared.streams.get("terminal") else {
+            let _ignored = self.call("process.terminate", json!({ "id": remote_id }), false);
+            return Err(RpcError::new(
+                "prepared terminal omitted the terminal stream",
+            ));
+        };
+        let (secure, token) = match connect_endpoint(
+            endpoint,
+            &self.prepare_stream,
+            &self.release_stream,
+            self.timeout_ms,
+        ) {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ignored = self.call("process.terminate", json!({ "id": remote_id }), false);
+                return Err(error);
+            }
+        };
+        let tokens = vec![token];
         let (mut reader, _writer) = secure.split();
         let record = Arc::new(TerminalRecord {
             remote_id: remote_id.clone(),
-            output: Mutex::new(Vec::new()),
+            output: Mutex::new(TerminalOutput::default()),
             state: Mutex::new(HandleState::default()),
             ready: Condvar::new(),
             tokens: Mutex::new(tokens),
@@ -1030,6 +1116,14 @@ impl SshProcessService {
             Ok(value) => value,
             Err(error) => {
                 let _ignored = self.call("process.terminate", json!({ "id": remote_id }), false);
+                for token in record
+                    .tokens
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain(..)
+                {
+                    (self.release_stream)(&token);
+                }
                 return Err(error);
             }
         };
@@ -1185,15 +1279,30 @@ impl SshProcessService {
         let record = self.terminal_record(request)?;
         let from = request.get("from").and_then(Value::as_u64).unwrap_or(0);
         let output = record.output.lock().unwrap_or_else(PoisonError::into_inner);
-        let total = output.len() as u64;
-        let start = usize::try_from(from.min(total)).unwrap_or(usize::MAX);
-        let text = String::from_utf8_lossy(&output[start..]).into_owned();
+        let total = output.total;
+        let base = total.saturating_sub(output.bytes.len() as u64);
+        let lossy = from < base;
+        let start = if lossy {
+            0
+        } else {
+            usize::try_from(from - base)
+                .unwrap_or(usize::MAX)
+                .min(output.bytes.len())
+        };
+        let text = String::from_utf8_lossy(&output.bytes[start..]).into_owned();
         drop(output);
         Ok(json!({
             "text": text,
             "next_offset": total,
-            "lossy": from > total,
+            "lossy": lossy,
         }))
+    }
+}
+
+fn close_stdin_stream(slot: &Mutex<Option<SyncSender<StdinCommand>>>) {
+    let sender = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(sender) = sender {
+        let _ignored = sender.try_send(StdinCommand::Close);
     }
 }
 
@@ -1219,10 +1328,11 @@ fn pump_terminal_output(reader: &mut SecureReader, record: &Arc<TerminalRecord>)
             Ok(0) | Err(_) => break,
             Ok(count) => {
                 let mut output = record.output.lock().unwrap_or_else(PoisonError::into_inner);
-                output.extend_from_slice(&buffer[..count]);
-                if output.len() > MAX_TERMINAL_RETAIN {
-                    let excess = output.len() - MAX_TERMINAL_RETAIN;
-                    output.drain(..excess);
+                output.total = output.total.saturating_add(count as u64);
+                output.bytes.extend_from_slice(&buffer[..count]);
+                if output.bytes.len() > MAX_TERMINAL_RETAIN {
+                    let excess = output.bytes.len() - MAX_TERMINAL_RETAIN;
+                    output.bytes.drain(..excess);
                 }
             }
         }

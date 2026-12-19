@@ -3621,11 +3621,7 @@ impl crate::fs_domain::RemoteFs for WireRemoteFs {
             payload["policy"] = policy.clone();
         }
         let reply = self.call(fr_wire::services::fs_ssh::METHOD_MKDIR, &payload)?;
-        Ok(reply
-            .get("target")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        decode_reply_field(&reply, "target")
     }
 
     fn write_text(

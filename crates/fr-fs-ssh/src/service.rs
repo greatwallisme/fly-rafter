@@ -208,9 +208,13 @@ impl FsSshService {
                     params["policy"] = policy_to_wire(policy)?;
                 }
                 let reply = self.call("fs.mkdir", params)?;
+                let target = reply
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::new("fs.mkdir reply requires target"))?;
                 Ok(json!({
                     "created": true,
-                    "target": reply.get("target").cloned().unwrap_or(Value::Null),
+                    "target": target,
                 }))
             }
             face::METHOD_WATCH => Err(RpcError::named(
