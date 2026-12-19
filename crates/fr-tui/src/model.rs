@@ -1204,6 +1204,8 @@ pub struct Model {
     pub subagents: Vec<SubagentRow>,
     /// Parent/depth/status metadata for each subagent row.
     subagent_lineage: HashMap<String, SubagentLineage>,
+    /// Subagent ids the operator cleared locally (not re-added by refresh).
+    cleared_subagents: std::collections::HashSet<String>,
     /// The running delegations (the fixed card; `subagent/start` adds,
     /// `subagent/end` retires).
     delegations: Vec<DelegationRow>,
@@ -1412,6 +1414,7 @@ impl Model {
             task_panel: false,
             subagents: Vec::new(),
             subagent_lineage: HashMap::new(),
+            cleared_subagents: std::collections::HashSet::new(),
             delegations: Vec::new(),
             subagent_progress: HashMap::new(),
             subagent_panel: false,
@@ -2599,6 +2602,7 @@ impl Model {
         else {
             return;
         };
+        self.cleared_subagents.remove(id);
         // Only this session's direct children belong on its card; the
         // bus also carries grandchildren's edges.
         if payload.get("parent").and_then(Value::as_str) != Some(self.session_id.as_str()) {
@@ -2655,9 +2659,11 @@ impl Model {
             );
         }
         let status = match reason.as_deref().unwrap_or("completed") {
-            "aborted" | "cancelled" | "canceled" => "stopped",
-            "failed" | "error" => "failed",
-            _ => "done",
+            "completed" => "done",
+            "aborted" | "cancelled" | "canceled" | "interrupted" => "stopped",
+            // error/failed/max-tokens/refusal and unknown spellings never
+            // render as a successful completion.
+            _ => "failed",
         };
         let lineage = self.subagent_lineage.entry(id.to_owned()).or_default();
         status.clone_into(&mut lineage.status);
@@ -2666,6 +2672,10 @@ impl Model {
 
     /// Applies one `listDescendants` entry list, merging nested children and
     /// refreshing their tree status/parent links.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the flat descendants merge, terminal-status preservation and tree reorder stay one ordered pass"
+    )]
     pub fn apply_descendant_rows(&mut self, entries: &[Value]) -> bool {
         let mut changed = false;
         let root = self.session_id.clone();
@@ -2673,6 +2683,9 @@ impl Model {
             let Some(id) = entry.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            if self.cleared_subagents.contains(id) {
+                continue;
+            }
             let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("child");
             let parent = entry
                 .get("parent")
@@ -2706,13 +2719,25 @@ impl Model {
                     Some(format!("{id} ({reason})")),
                 )
             } else {
+                let catalog = entry
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("inactive");
+                let existing = self.subagent_lineage.get(id);
+                // The catalog only knows running/inactive; preserve the
+                // terminal lifecycle state and stop detail set by events.
+                let (status, detail) = if catalog == "running" {
+                    ("running".to_owned(), None)
+                } else if let Some(lineage) = existing
+                    && matches!(lineage.status.as_str(), "done" | "failed" | "stopped")
+                {
+                    (lineage.status.clone(), lineage.detail.clone())
+                } else {
+                    (catalog.to_owned(), None)
+                };
                 (
-                    entry
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("inactive")
-                        .to_owned(),
-                    None,
+                    status,
+                    detail,
                     entry
                         .get("label")
                         .and_then(Value::as_str)
@@ -2913,8 +2938,10 @@ impl Model {
         self.subagents
             .retain(|row| row.id != id && !descendants.contains(&row.id));
         self.subagent_lineage.remove(id);
+        self.cleared_subagents.insert(id.to_owned());
         for child in descendants {
             self.subagent_lineage.remove(&child);
+            self.cleared_subagents.insert(child);
         }
         self.subagent_selected = self
             .subagent_selected
@@ -4584,5 +4611,45 @@ mod tests {
             transcript.contains("\x1b]133;A\x07› hello"),
             "{transcript:?}"
         );
+    }
+    #[test]
+    fn descendant_refresh_preserves_terminal_status_and_cleared_rows() {
+        let mut model = Model::new("s", "/w");
+        model.apply_descendant_rows(&[json!({
+            "kind":"child","id":"c1","label":"research","status":"running",
+            "parent":"s","depth":1
+        })]);
+        model.apply_subagent_start(&json!({"id":"c1","parent":"s"}));
+        model.apply_subagent_end(&json!({
+            "id":"c1","parent":"s","stopReason":"error"
+        }));
+        assert_eq!(model.subagent_effective_status("c1"), "failed");
+        assert_eq!(
+            model
+                .subagent_lineage("c1")
+                .and_then(|lineage| lineage.detail.as_deref()),
+            Some("error")
+        );
+        model.apply_descendant_rows(&[json!({
+            "kind":"child","id":"c1","label":"research","status":"inactive",
+            "parent":"s","depth":1
+        })]);
+        assert_eq!(model.subagent_effective_status("c1"), "failed");
+        assert!(model.clear_finished_subagent("c1"));
+        assert_eq!(model.subagents.len(), 0);
+        assert!(!model.apply_descendant_rows(&[json!({
+            "kind":"child","id":"c1","label":"research","status":"inactive",
+            "parent":"s","depth":1
+        })]));
+        assert_eq!(model.subagents.len(), 0);
+
+        model.apply_descendant_rows(&[json!({
+            "kind":"child","id":"c2","label":"worker","status":"running",
+            "parent":"s","depth":1
+        })]);
+        model.apply_subagent_end(&json!({
+            "id":"c2","parent":"s","stopReason":"max-tokens"
+        }));
+        assert_eq!(model.subagent_effective_status("c2"), "failed");
     }
 }

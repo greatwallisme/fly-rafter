@@ -76,7 +76,7 @@ tmux send-keys -t "$SESSION" Enter
 wait_for "Shells"
 tmux send-keys -t "$SESSION" Enter
 wait_for "fr>"
-wait_for "ctrl+] detach"
+wait_for "esc detach"
 
 # Line editing: the shell deletes the suffix, and the rendered screen must
 # show the edited line rather than appending stale characters.

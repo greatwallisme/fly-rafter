@@ -303,16 +303,16 @@ struct BrowserTerminal {
     followers: HashMap<String, VecDeque<StreamFrame>>,
     /// The follower queue byte counts.
     follower_bytes: HashMap<String, usize>,
-    /// The session's retained scrollback size at the last diff (the
-    /// increment source: everything appended after this byte count is
-    /// new output).
-    observed_bytes: usize,
-    /// The raw transcript byte watermark when [`Self::raw_projection`] is on.
-    observed_raw: u64,
-    /// Whether this terminal's attach stream carries raw ANSI output.
-    raw_projection: bool,
     /// The next frame sequence (the dsh per-terminal counter).
     sequence: u64,
+}
+
+/// Prefix sent before a raw projection baseline: reset attributes, leave
+/// the alternate screen, restore cursor/mouse modes, clear scrollback and
+/// screen, then home. Every raw client starts from a known state even when
+/// the retained buffer was truncated.
+const fn raw_reset_prefix() -> &'static str {
+    "\u{1b}[0m\u{1b}[?1049l\u{1b}[?25h\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1015l\u{1b}[3J\u{1b}[2J\u{1b}[H"
 }
 
 impl BrowserTerminal {
@@ -419,6 +419,13 @@ struct StreamGeneration {
     /// The per-stream follower queue the state broadcasts write into
     /// (mirrors the terminal's own queue for this generation only).
     follower_frames: HashMap<String, Vec<StreamFrame>>,
+    /// Whether this stream's attach projection carries raw ANSI output.
+    raw_projection: bool,
+    /// This stream's raw-transcript byte watermark (the increment source
+    /// when [`Self::raw_projection`] is on).
+    observed_raw: u64,
+    /// This stream's plain scrollback byte watermark.
+    observed_bytes: usize,
 }
 
 impl std::fmt::Debug for BrowserTerminals {
@@ -619,9 +626,6 @@ impl BrowserTerminals {
             controller: None,
             followers: HashMap::new(),
             follower_bytes: HashMap::new(),
-            observed_bytes: 0,
-            observed_raw: 0,
-            raw_projection: false,
             sequence: 0,
         };
         let info = terminal.info.to_value();
@@ -723,6 +727,9 @@ impl BrowserTerminals {
             finished: false,
             queued: None,
             follower_frames: HashMap::new(),
+            raw_projection: false,
+            observed_raw: 0,
+            observed_bytes: 0,
         };
         self.streams
             .lock()
@@ -782,7 +789,7 @@ impl BrowserTerminals {
         };
         let (screen, observed_bytes, observed_raw, used_raw) =
             if let Some((raw, total)) = raw_snapshot {
-                (raw, 0, total, true)
+                (format!("{}{raw}", raw_reset_prefix()), 0, total, true)
             } else {
                 // The screen snapshot: the newest page inside the viewport the
                 // deployment scrollback allows (the plain-text projection).
@@ -806,9 +813,6 @@ impl BrowserTerminals {
             "writable": true,
         });
         terminal.controller = Some(stream_id.clone());
-        terminal.observed_bytes = observed_bytes;
-        terminal.observed_raw = observed_raw;
-        terminal.raw_projection = used_raw;
         terminal
             .followers
             .insert(stream_id.clone(), VecDeque::new());
@@ -826,6 +830,9 @@ impl BrowserTerminals {
                 map.insert(stream_id.clone(), Vec::new());
                 map
             },
+            raw_projection: used_raw,
+            observed_raw,
+            observed_bytes,
         };
         self.streams
             .lock()
@@ -949,7 +956,15 @@ impl BrowserTerminals {
         // re-takes streams to commit the cursor (the ABBA inversion
         // fix; the follower queue drains into the frames here, so the
         // broadcast frames reach the browser).
-        let (snapshot_input, queued) = {
+        let (
+            snapshot_input,
+            queued,
+            session_id,
+            identity,
+            raw_projection,
+            observed_raw,
+            observed_bytes,
+        ) = {
             let mut streams = self
                 .streams
                 .lock()
@@ -968,35 +983,21 @@ impl BrowserTerminals {
             if let Some(queue) = generation.follower_frames.remove(stream_id) {
                 queued.extend(queue.into_iter().map(|frame| frame.value));
             }
-            (input, queued)
+            (
+                input,
+                queued,
+                generation.session_id.clone(),
+                generation.terminal_id.clone(),
+                generation.raw_projection,
+                generation.observed_raw,
+                generation.observed_bytes,
+            )
         };
         let mut frames: Vec<Value> = queued;
-        let session_id = {
-            let streams = self
-                .streams
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            streams
-                .get(stream_id)
-                .map(|generation| generation.session_id.clone())
-        };
-        let Some(session_id) = session_id else {
-            return Ok((frames, cursor, true));
-        };
-        let identity = {
-            let streams = self
-                .streams
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            streams
-                .get(stream_id)
-                .map(|generation| generation.terminal_id.clone())
-        };
-        let Some(identity) = identity else {
-            return Ok((frames, cursor, true));
-        };
         let owner_word = Self::owner_of(&session_id);
         let mut finished = false;
+        let mut next_observed_raw = observed_raw;
+        let mut next_observed_bytes = observed_bytes;
         // The exclusive-control and liveness facts (the dsh
         // `requireController` arms) run under owners.
         {
@@ -1153,21 +1154,22 @@ impl BrowserTerminals {
                     }
                 }
             }
-            // The output diff rides the live byte watermark (the dsh
-            // sequence counter): everything appended after the observed
-            // end is new output. Raw projection replays the real PTY stream
-            // (ANSI, CR, backspace) so an attach client can keep a true screen.
-            if terminal.raw_projection {
+            // The output diff rides this stream's byte watermark (each
+            // attach generation tracks its own projection and cursor): raw
+            // projection replays the real PTY stream (ANSI, CR, backspace)
+            // so a screen-aware client can keep a true screen without
+            // changing what a plain-projection reader receives.
+            if raw_projection {
                 if let Some((fresh, total, truncated)) = self
                     .registry
-                    .raw_since(&owner_word, &terminal.session_id, terminal.observed_raw)
+                    .raw_since(&owner_word, &terminal.session_id, observed_raw)
                     .map_err(|failure| failure.message)?
-                    && total != terminal.observed_raw
+                    && total != observed_raw
                 {
-                    terminal.observed_raw = total;
+                    next_observed_raw = total;
                     if !fresh.is_empty() {
                         let data = if truncated {
-                            format!("\u{1b}[0m\u{1b}[2J\u{1b}[H{fresh}")
+                            format!("{}{fresh}", raw_reset_prefix())
                         } else {
                             fresh
                         };
@@ -1185,9 +1187,9 @@ impl BrowserTerminals {
                     .read(&owner_word, &terminal.session_id, None, None)
                     .map_err(|failure| failure.message)?;
                 let total_bytes = page.text.len();
-                if total_bytes > terminal.observed_bytes {
-                    let fresh = page.text[terminal.observed_bytes..].to_owned();
-                    terminal.observed_bytes = total_bytes;
+                if total_bytes > observed_bytes {
+                    let fresh = page.text[observed_bytes..].to_owned();
+                    next_observed_bytes = total_bytes;
                     terminal.sequence += 1;
                     frames.push(json!({
                         "type": "output",
@@ -1266,6 +1268,8 @@ impl BrowserTerminals {
             if let Some(generation) = streams.get_mut(stream_id) {
                 generation.input_sequence = committed_sequence;
                 generation.finished = committed_finished;
+                generation.observed_raw = next_observed_raw;
+                generation.observed_bytes = next_observed_bytes;
                 if committed_finished {
                     streams.remove(stream_id);
                 }

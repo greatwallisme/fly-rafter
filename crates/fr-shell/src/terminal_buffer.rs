@@ -153,9 +153,14 @@ impl BoundedTextBuffer {
 #[derive(Debug)]
 pub struct RawOutputBuffer {
     text: String,
+    /// Start of the retained window inside [`Self::text`] (evicted prefix).
+    start: usize,
     total_bytes: u64,
     max_bytes: usize,
 }
+
+/// Compact the evicted prefix once it reaches this many bytes (amortized).
+const COMPACT_THRESHOLD: usize = 64 * 1024;
 
 impl RawOutputBuffer {
     /// Builds one raw buffer retaining at most `max_bytes` bytes.
@@ -163,9 +168,15 @@ impl RawOutputBuffer {
     pub const fn new(max_bytes: usize) -> Self {
         Self {
             text: String::new(),
+            start: 0,
             total_bytes: 0,
             max_bytes,
         }
+    }
+
+    /// The retained window (evicted prefix excluded).
+    fn retained(&self) -> &str {
+        &self.text[self.start..]
     }
 
     /// Appends one decoded output chunk and evicts the oldest bytes.
@@ -179,21 +190,29 @@ impl RawOutputBuffer {
         self.text.push_str(text);
         if self.max_bytes == 0 {
             self.text.clear();
+            self.start = 0;
             return;
         }
-        if self.text.len() > self.max_bytes {
+        if self.text.len() - self.start > self.max_bytes {
             let mut cut = self.text.len() - self.max_bytes;
             while cut < self.text.len() && !self.text.is_char_boundary(cut) {
                 cut += 1;
             }
-            self.text.drain(..cut);
+            self.start = cut;
+        }
+        if self.start == self.text.len()
+            || self.start >= COMPACT_THRESHOLD
+            || self.start * 2 >= self.text.len()
+        {
+            self.text.drain(..self.start);
+            self.start = 0;
         }
     }
 
     /// Returns the retained tail and the monotonic total byte count.
     #[must_use]
     pub fn snapshot(&self) -> (String, u64) {
-        (self.text.clone(), self.total_bytes)
+        (self.retained().to_owned(), self.total_bytes)
     }
 
     /// Returns bytes after `offset`, the new total, and whether bytes before
@@ -204,18 +223,19 @@ impl RawOutputBuffer {
         if offset >= total {
             return (String::new(), total, false);
         }
-        let retained = u64::try_from(self.text.len()).unwrap_or(u64::MAX);
+        let retained_text = self.retained();
+        let retained = u64::try_from(retained_text.len()).unwrap_or(u64::MAX);
         let start = total.saturating_sub(retained);
         if offset < start {
-            return (self.text.clone(), total, true);
+            return (retained_text.to_owned(), total, true);
         }
         let skip = usize::try_from(offset - start).unwrap_or(usize::MAX);
-        let skip = skip.min(self.text.len());
+        let skip = skip.min(retained_text.len());
         let mut boundary = skip;
-        while boundary < self.text.len() && !self.text.is_char_boundary(boundary) {
+        while boundary < retained_text.len() && !retained_text.is_char_boundary(boundary) {
             boundary += 1;
         }
-        (self.text[boundary..].to_owned(), total, false)
+        (retained_text[boundary..].to_owned(), total, false)
     }
 }
 

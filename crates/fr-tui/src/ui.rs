@@ -5772,7 +5772,7 @@ fn draw_terminal(
         format!(" · {}", terminal_short_id(&view.id)),
         fg(palette.dim, mode),
     ));
-    let detach_hint = "ctrl+] detach";
+    let detach_hint = "esc detach · ctrl+]";
     let detach_width = u16::try_from(display_width(detach_hint)).unwrap_or(u16::MAX);
     let inner_width = inner.width;
     let show_detach = inner_width >= detach_width.saturating_add(12);
@@ -6012,12 +6012,17 @@ fn draw_subagent_preview(
     } else {
         inner.width
     };
+    let footer = if search.is_some() {
+        preview_footer_text(&status, search, match_rows.len())
+    } else {
+        status
+    };
     draw_inline_text(
         frame,
         overlay.x.saturating_add(1),
         bottom_y,
         status_max,
-        &truncate_to_width(&status, usize::from(status_max)),
+        &truncate_to_width(&footer, usize::from(status_max)),
         fg(palette.dim, mode),
     );
     if show_esc {
@@ -9999,7 +10004,7 @@ mod input_and_overlay_render_tests {
         );
         let live = frame_text(&draw_terminal(&mut model, 60, 10));
         assert!(live.contains("● LIVE"), "{live}");
-        assert!(live.contains("ctrl+] detach"), "{live}");
+        assert!(live.contains("esc detach"), "{live}");
         let up = crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::PageUp,
             crossterm::event::KeyModifiers::SHIFT,

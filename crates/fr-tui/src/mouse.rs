@@ -167,6 +167,8 @@ fn handle_terminal_mouse(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
     let writable = view.writable && !view.closed;
     let alt_screen = view.alt_screen();
     let mouse_mode = view.mouse_reporting();
+    let mouse_drag = view.mouse_drag();
+    let mouse_motion = view.mouse_motion();
     let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left)
@@ -186,7 +188,12 @@ fn handle_terminal_mouse(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
         }
         _ => {}
     }
-    if writable && mouse_mode && !shift {
+    let requested = match mouse.kind {
+        MouseEventKind::Moved => mouse_motion,
+        MouseEventKind::Drag(_) => mouse_drag,
+        _ => true,
+    };
+    if writable && mouse_mode && !shift && requested {
         return MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
             terminal_mouse_sequence(mouse),
         ));

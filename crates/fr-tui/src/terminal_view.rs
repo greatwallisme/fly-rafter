@@ -6,10 +6,14 @@
 //! performs every wire call; this module only folds replies and derives
 //! the next deposit document.
 
+use std::collections::VecDeque;
+
 use serde_json::{Value, json};
 
 /// The maximum scrollback lines kept by one TUI attach view.
 pub const MAX_VIEW_LINES: usize = 4000;
+/// The byte ceiling for interned OSC 8 hyperlink targets in one screen.
+const MAX_LINK_BYTES: usize = 1024 * 1024;
 
 /// One retained terminal row from `terminals LIST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,12 +162,16 @@ fn clear_cells(row: &mut [AnsiCell], start: usize, end: usize, style: TerminalSt
 /// wrapping and SGR colours/styles are interpreted so cursor-addressed
 /// applications render as a screen instead of a raw byte log.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "VT private modes (cursor visibility, alt screen, mouse click/drag/motion) are independent flags"
+)]
 struct AnsiScreen {
     cols: usize,
     rows: usize,
     cells: Vec<Vec<AnsiCell>>,
     /// Rows scrolled off the top of the full screen (bounded history).
-    history: Vec<Vec<AnsiCell>>,
+    history: VecDeque<Vec<AnsiCell>>,
     /// Total retained line ceiling (history plus the visible screen).
     line_limit: usize,
     row: usize,
@@ -188,6 +196,14 @@ struct AnsiScreen {
     cursor_visible: bool,
     /// Whether the application enabled mouse reporting.
     mouse_reporting: bool,
+    /// Whether the application enabled drag-event reporting (`?1002h`).
+    mouse_drag: bool,
+    /// Whether the application enabled any-motion mouse reporting (`?1003h`).
+    mouse_motion: bool,
+    /// Monotonic count of full-screen scroll-up lines (the scroll anchor).
+    scroll_epoch: u64,
+    /// Total interned OSC 8 URI bytes retained in [`Self::links`].
+    link_bytes: usize,
 }
 
 impl AnsiScreen {
@@ -198,7 +214,7 @@ impl AnsiScreen {
             cols,
             rows,
             cells: vec![vec![AnsiCell::default(); cols]; rows],
-            history: Vec::new(),
+            history: VecDeque::new(),
             line_limit: MAX_VIEW_LINES,
             row: 0,
             col: 0,
@@ -215,6 +231,10 @@ impl AnsiScreen {
             saved_normal: None,
             cursor_visible: true,
             mouse_reporting: false,
+            mouse_drag: false,
+            mouse_motion: false,
+            scroll_epoch: 0,
+            link_bytes: 0,
         }
     }
 
@@ -235,16 +255,27 @@ impl AnsiScreen {
         self.mouse_reporting
     }
 
+    const fn mouse_drag(&self) -> bool {
+        self.mouse_drag
+    }
+
+    const fn mouse_motion(&self) -> bool {
+        self.mouse_motion
+    }
+
+    const fn scroll_epoch(&self) -> u64 {
+        self.scroll_epoch
+    }
+
     fn trim_history(&mut self) {
         let cap = self.line_limit.saturating_sub(self.rows);
-        if self.history.len() > cap {
-            let excess = self.history.len() - cap;
-            self.history.drain(..excess);
+        while self.history.len() > cap {
+            self.history.pop_front();
         }
     }
 
     /// Returns the cursor row including active scrollback history plus column.
-    const fn cursor(&self) -> (usize, usize) {
+    fn cursor(&self) -> (usize, usize) {
         let history = if self.alt_active {
             0
         } else {
@@ -444,9 +475,14 @@ impl AnsiScreen {
                     self.current_link = None;
                 } else if let Some(index) = self.links.iter().position(|link| link == uri) {
                     self.current_link = Some(index);
-                } else if self.links.len() < usize::from(u16::MAX) {
+                } else if self.links.len() < usize::from(u16::MAX)
+                    && self.link_bytes.saturating_add(uri.len()) <= MAX_LINK_BYTES
+                {
+                    self.link_bytes = self.link_bytes.saturating_add(uri.len());
                     self.links.push(uri.to_owned());
                     self.current_link = Some(self.links.len() - 1);
+                } else {
+                    self.current_link = None;
                 }
             }
             _ => {}
@@ -520,7 +556,8 @@ impl AnsiScreen {
         for _ in 0..count {
             let removed = self.cells.remove(top);
             if top == 0 && bottom == self.rows - 1 && !self.alt_active {
-                self.history.push(removed);
+                self.history.push_back(removed);
+                self.scroll_epoch = self.scroll_epoch.saturating_add(1);
                 self.trim_history();
             }
             self.cells
@@ -653,7 +690,16 @@ impl AnsiScreen {
                     match mode {
                         25 => self.cursor_visible = enable,
                         47 | 1047 | 1049 => self.set_alt(enable),
-                        1000 | 1002 | 1003 | 1006 | 1015 => self.mouse_reporting = enable,
+                        1000 | 1006 | 1015 => self.mouse_reporting = enable,
+                        1002 => {
+                            self.mouse_reporting = enable;
+                            self.mouse_drag = enable;
+                        }
+                        1003 => {
+                            self.mouse_reporting = enable;
+                            self.mouse_drag = enable;
+                            self.mouse_motion = enable;
+                        }
                         _ => {}
                     }
                 }
@@ -790,15 +836,7 @@ impl AnsiScreen {
             .map(String::as_str)
     }
 
-    fn screen_end(&self) -> usize {
-        let mut end = self.cells.len();
-        while end > 0 && row_is_blank(&self.cells[end - 1]) {
-            end -= 1;
-        }
-        end
-    }
-
-    const fn active_history_len(&self) -> usize {
+    fn active_history_len(&self) -> usize {
         if self.alt_active {
             0
         } else {
@@ -807,7 +845,7 @@ impl AnsiScreen {
     }
 
     fn line_count(&self) -> usize {
-        self.active_history_len() + self.screen_end()
+        self.active_history_len() + self.rows
     }
 
     fn row_ref(&self, line: usize) -> Option<&[AnsiCell]> {
@@ -841,15 +879,6 @@ impl AnsiScreen {
             .filter_map(|line| self.row_ref(line).map(row_styled))
             .collect()
     }
-}
-
-fn row_is_blank(row: &[AnsiCell]) -> bool {
-    row.iter().all(|cell| {
-        cell.ch == ' '
-            && cell.width != 2
-            && cell.link == 0
-            && cell.style == TerminalStyle::default()
-    })
 }
 
 fn row_text(row: &[AnsiCell]) -> String {
@@ -1064,7 +1093,7 @@ impl TerminalView {
             .get("frames")
             .and_then(Value::as_array)
             .ok_or_else(|| "terminal poll reply carries no frames".to_owned())?;
-        let before_lines = self.line_count();
+        let before_epoch = self.line_epoch();
         let was_closed = self.closed;
         let was_writable = self.writable;
         let mut changed = false;
@@ -1132,12 +1161,16 @@ impl TerminalView {
             self.writable = false;
         }
         if had_output && self.scroll > 0 {
-            let after_lines = self.line_count();
-            let delta = after_lines.saturating_sub(before_lines);
+            let delta = self.line_epoch().saturating_sub(before_epoch);
             if delta > 0 {
+                let added = u16::try_from(delta).unwrap_or(u16::MAX);
+                let cursor_line = self.cursor().map_or(0, |(line, _)| line.saturating_add(1));
+                let total = self.line_count().max(cursor_line);
+                let max_scroll = total.saturating_sub(usize::from(self.rows.max(1)));
                 self.scroll = self
                     .scroll
-                    .saturating_add(u16::try_from(delta).unwrap_or(u16::MAX));
+                    .saturating_add(added)
+                    .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
                 self.new_lines = self
                     .new_lines
                     .saturating_add(u32::try_from(delta).unwrap_or(u32::MAX));
@@ -1232,12 +1265,38 @@ impl TerminalView {
             .map(|(text, _)| text.as_str())
     }
 
+    /// Drops an expired transient border message; returns whether it expired.
+    pub fn expire_flash(&mut self, now_ms: i64) -> bool {
+        if self
+            .flash
+            .as_ref()
+            .is_some_and(|(_, expires)| now_ms >= *expires)
+        {
+            self.flash = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Whether the application enabled mouse reporting.
     #[must_use]
     pub fn mouse_reporting(&self) -> bool {
         self.screen
             .as_ref()
             .is_some_and(AnsiScreen::mouse_reporting)
+    }
+
+    /// Whether the application enabled drag-event mouse reporting (`?1002h`).
+    #[must_use]
+    pub fn mouse_drag(&self) -> bool {
+        self.screen.as_ref().is_some_and(AnsiScreen::mouse_drag)
+    }
+
+    /// Whether the application enabled any-motion mouse reporting (`?1003h`).
+    #[must_use]
+    pub fn mouse_motion(&self) -> bool {
+        self.screen.as_ref().is_some_and(AnsiScreen::mouse_motion)
     }
 
     /// Whether the alternate screen is active.
@@ -1265,6 +1324,14 @@ impl TerminalView {
             return screen.line_count();
         }
         self.text.lines().count()
+    }
+
+    /// Monotonic count of lines that scrolled off the top (the scroll anchor).
+    fn line_epoch(&self) -> u64 {
+        if let Some(screen) = &self.screen {
+            return screen.scroll_epoch();
+        }
+        u64::try_from(self.text.lines().count()).unwrap_or(u64::MAX)
     }
 
     /// The top line index visible in a viewport of `height` rows.
@@ -1343,6 +1410,16 @@ impl TerminalView {
         self.recompute_search();
     }
 
+    /// Appends pasted text to the search query (control characters dropped).
+    pub fn search_insert(&mut self, text: &str) {
+        if let Some(search) = self.search.as_mut() {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                search.query.push(ch);
+            }
+        }
+        self.recompute_search();
+    }
+
     /// Removes the last character from the search query.
     pub fn search_backspace(&mut self) {
         if let Some(search) = self.search.as_mut() {
@@ -1394,29 +1471,28 @@ impl TerminalView {
         for (line_index, line) in lines.iter().enumerate() {
             let lower = line.to_lowercase();
             let mut offset = 0_usize;
-            while let Some(found) = lower[offset..].find(&query) {
-                let start_byte = offset + found;
-                let end_byte = (start_byte + query.len()).min(line.len());
-                if line.is_char_boundary(start_byte) && line.is_char_boundary(end_byte) {
-                    let start_col: usize = line[..start_byte]
-                        .chars()
-                        .map(|ch| char_width(ch).max(1))
-                        .sum();
-                    let end_col = line[..end_byte]
-                        .chars()
-                        .map(|ch| char_width(ch).max(1))
-                        .sum::<usize>()
-                        .saturating_sub(1);
-                    matches.push(TerminalMatch {
-                        line: line_index,
-                        start_col,
-                        end_col,
-                    });
-                }
-                offset = start_byte + 1;
-                if offset >= lower.len() {
+            while offset < lower.len() {
+                let Some(found) = lower[offset..].find(&query) else {
                     break;
-                }
+                };
+                let start_byte = offset + found;
+                let end_byte = start_byte + query.len();
+                let start_col: usize = lower[..start_byte]
+                    .chars()
+                    .map(|ch| char_width(ch).max(1))
+                    .sum();
+                let end_col = lower[..end_byte]
+                    .chars()
+                    .map(|ch| char_width(ch).max(1))
+                    .sum::<usize>()
+                    .saturating_sub(1);
+                matches.push(TerminalMatch {
+                    line: line_index,
+                    start_col,
+                    end_col,
+                });
+                let advance = lower[start_byte..].chars().next().map_or(1, char::len_utf8);
+                offset = start_byte + advance;
             }
         }
         let selected = matches.len().saturating_sub(1);
@@ -2004,5 +2080,48 @@ mod tests {
         assert!(view.closed);
         assert!(!view.writable, "a closed stream is no longer writable");
         assert!(view.resize_command(40, 10).is_none());
+    }
+    #[test]
+    fn terminal_search_handles_multibyte_matches_without_panicking() {
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"中文鱼鱼\r\nplain","writable":true,
+                "info":{"cols":20,"rows":4}
+            }}}),
+        )
+        .expect("open");
+        view.open_search();
+        for ch in "鱼".chars() {
+            view.search_push(ch);
+        }
+        let search = view.search().expect("search");
+        assert_eq!(search.matches.len(), 2);
+        assert_eq!(search.matches[0].line, 0);
+        assert_eq!(
+            (search.matches[0].start_col, search.matches[0].end_col),
+            (4, 5)
+        );
+        view.close_search();
+    }
+
+    #[test]
+    fn live_viewport_keeps_blank_screen_rows_above_history() {
+        let mut view = TerminalView::from_open(
+            "term-1",
+            &json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"one\r\ntwo\r\nthree\r\nfour\r\nfive",
+                "writable":true,"info":{"cols":10,"rows":3}
+            }}}),
+        )
+        .expect("open");
+        view.apply_poll(&json!({
+            "frames":[{"type":"output","sequence":2,"data":"\u{1b}[H\u{1b}[2Jx"}],
+            "cursor":2,"closed":false
+        }))
+        .expect("poll");
+        assert_eq!(view.cursor(), Some((2, 1)));
+        assert_eq!(view.scroll_top(3), 2);
+        assert_eq!(view.lines(), vec!["one", "two", "x"]);
     }
 }

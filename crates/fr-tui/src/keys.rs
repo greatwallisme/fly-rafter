@@ -847,6 +847,12 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         crate::search::reveal_selected(model);
         return KeyAction::None;
     }
+    if let Some(view) = model.terminal.as_mut()
+        && view.search().is_some()
+    {
+        view.search_insert(&text.replace('\n', " "));
+        return KeyAction::None;
+    }
     if let Some(view) = model.terminal.as_ref() {
         if view.writable && !view.closed && !text.is_empty() {
             return KeyAction::TerminalSend(text);
@@ -1830,11 +1836,25 @@ fn handle_secret_prompt_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 /// Routes one key inside the terminal attach overlay.
 ///
 /// Plain keys and arrows are forwarded to the PTY (vi/less/full-screen
-/// programs stay usable); `Ctrl+]` detaches, `Esc` goes to the child, and
-/// `Ctrl+Shift+C` copies the local selection. Shift+arrows/PageUp/PageDown
-/// scroll the local view on the main screen.
+/// programs stay usable); `Esc` detaches (closing an open search first) and
+/// `Ctrl+]` also detaches per the PRD contract, while `Ctrl+Shift+C` copies
+/// the local selection. Shift+arrows/PageUp/PageDown scroll the local view on
+/// the main screen.
+#[expect(
+    clippy::too_many_lines,
+    reason = "terminal key routing owns detach, selection copy, search, scrolling and forwarding in precedence order"
+)]
 fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     if matches!(key.code, KeyCode::Char(']' | '5')) && key.modifiers.contains(KeyModifiers::CONTROL)
+    {
+        model.terminal = None;
+        return KeyAction::None;
+    }
+    if key.code == KeyCode::Esc
+        && model
+            .terminal
+            .as_ref()
+            .is_some_and(|view| view.search().is_none())
     {
         model.terminal = None;
         return KeyAction::None;
@@ -1892,7 +1912,6 @@ fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         return KeyAction::None;
     }
     let bytes = match key.code {
-        KeyCode::Esc => Some("\u{1b}".to_owned()),
         KeyCode::Enter => Some("\r".to_owned()),
         KeyCode::Backspace => Some("\u{7f}".to_owned()),
         KeyCode::Tab => Some("\t".to_owned()),
@@ -2036,7 +2055,9 @@ fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 && !model.clear_finished_subagent(&id)
             {
                 model.notice(
-                    format!("Subagent {id} is still running; interrupt it first."),
+                    format!(
+                        "Subagent {id} or one of its descendants is still running; interrupt it first."
+                    ),
                     crate::model::Level::Info,
                 );
             }

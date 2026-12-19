@@ -6240,6 +6240,7 @@ async fn ui_loop(
     let mut last_subagent_refresh = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(1))
         .unwrap_or_else(std::time::Instant::now);
+    let mut last_subagent_refresh_error: Option<String> = None;
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
@@ -7670,6 +7671,14 @@ async fn ui_loop(
                         }
                     });
                 }
+                if core
+                    .model
+                    .terminal
+                    .as_mut()
+                    .is_some_and(|view| view.expire_flash(now))
+                {
+                    dirty = true;
+                }
                 // A tick that mutates settled blocks (the Queued->Running
                 // tool-card flip) must repaint immediately; it is a discrete
                 // lifecycle change, not a periodic clock advance, so it must
@@ -7697,8 +7706,22 @@ async fn ui_loop(
                     && last_subagent_refresh.elapsed() >= std::time::Duration::from_millis(500)
                 {
                     last_subagent_refresh = std::time::Instant::now();
-                    if matches!(refresh_subagent_tree(&link, &mut core.model), Ok(true)) {
-                        dirty = true;
+                    match refresh_subagent_tree(&link, &mut core.model) {
+                        Ok(true) => {
+                            dirty = true;
+                            last_subagent_refresh_error = None;
+                        }
+                        Ok(false) => last_subagent_refresh_error = None,
+                        Err(message) => {
+                            if last_subagent_refresh_error.as_deref() != Some(message.as_str()) {
+                                core.model.notice(
+                                    format!("Subagent refresh failed: {message}"),
+                                    Level::Error,
+                                );
+                                last_subagent_refresh_error = Some(message);
+                                dirty = true;
+                            }
+                        }
                     }
                 }
                 if last_preview_refresh.elapsed() >= std::time::Duration::from_millis(500)
@@ -13766,7 +13789,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_overlay_owns_keys_and_ctrl_bracket_detaches() {
+    fn terminal_overlay_owns_keys_and_esc_detaches() {
         let mut model = Model::new("s1", "/work");
         model.terminal = Some(
             crate::terminal_view::TerminalView::from_open(
@@ -13781,17 +13804,27 @@ mod tests {
         );
         assert_eq!(
             crate::keys::handle_key(&mut model, key(KeyCode::Esc), 0),
-            KeyAction::TerminalSend("\u{1b}".to_owned())
+            KeyAction::None
+        );
+        assert!(model.terminal.is_none());
+
+        let mut ctrl_model = Model::new("s1", "/work");
+        ctrl_model.terminal = Some(
+            crate::terminal_view::TerminalView::from_open(
+                "term-1",
+                &json!({"stream":{"streamId":"s-1","open":{"sequence":1,"screen":"","writable":true}}}),
+            )
+            .expect("view"),
         );
         let detach = crossterm::event::KeyEvent::new(
             KeyCode::Char(']'),
             crossterm::event::KeyModifiers::CONTROL,
         );
         assert_eq!(
-            crate::keys::handle_key(&mut model, detach, 0),
+            crate::keys::handle_key(&mut ctrl_model, detach, 0),
             KeyAction::None
         );
-        assert!(model.terminal.is_none());
+        assert!(ctrl_model.terminal.is_none());
 
         let mut search_model = Model::new("s1", "/work");
         search_model.terminal = Some(

@@ -261,12 +261,22 @@ pub fn child_environment(spec: &BackendSpawnSpec, dialect: ShellDialect) -> Vec<
             .ok()
             .filter(|value| !value.is_empty() && value != "dumb")
             .unwrap_or_else(|| "xterm-256color".to_owned());
-        vec![
+        let mut env = vec![
             ("TERM".to_owned(), term),
             ("FR_SHELL".to_owned(), "1".to_owned()),
             ("FR_SESSION_ID".to_owned(), spec.owner.clone()),
             ("FR_PTY_SESSION_ID".to_owned(), spec.session_id.clone()),
-        ]
+        ];
+        // The PTY child is spawned with a cleared environment, so the
+        // caller's pager preferences must be forwarded explicitly.
+        for key in ["PAGER", "GIT_PAGER"] {
+            if let Ok(value) = std::env::var(key)
+                && !value.is_empty()
+            {
+                env.push((key.to_owned(), value));
+            }
+        }
+        env
     } else {
         vec![
             ("TERM".to_owned(), "dumb".to_owned()),
@@ -727,8 +737,10 @@ mod tests {
                 .map(|(_, value)| value.clone())
         };
         assert_ne!(interactive_find("TERM").as_deref(), Some("dumb"));
-        assert_eq!(interactive_find("PAGER"), None);
-        assert_eq!(interactive_find("GIT_PAGER"), None);
+        for key in ["PAGER", "GIT_PAGER"] {
+            let expected = std::env::var(key).ok().filter(|value| !value.is_empty());
+            assert_eq!(interactive_find(key), expected);
+        }
         let find = |key: &str| {
             bash.iter()
                 .find(|(name, _)| name == key)
