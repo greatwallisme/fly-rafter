@@ -14,10 +14,21 @@ Fly Rafter (飞椽, command `fr`) is a Rust AI agent harness built on the [dougo
 ## Status
 
 - **Milestones:** M1–M5 delivered — headless, TUI, ACP, SDK, and Web entries.
-- **Workspace:** 73 crates — the `fr` host binary, 64 cdylib plugin crates, and 8 rlib support crates (Rust edition 2024, version 0.1.0).
+- **Workspace:** 83 crates — the `fr` host binary, 70 cdylib plugin crates, and 12 rlib support crates (Rust edition 2024, version 0.1.0).
 - **Requirements:** `doc/prd.md` is the single source of truth (v1.3, 2026-12-17). Current scope includes SSH remote access, Claude Code/Codex hooks bridges, workflow, `create_worktree`, webhooks, and the terminal / persistent-shell / LSP tool families.
 - **Catalog:** the generated catalog lists 46 model-facing tools in the headless composition across the five shipped profiles (`headless`, `tui`, `acp`, `sdk`, `web`).
 - **Contracts:** requirements and task contracts follow the seven-step `agent-spec` workflow (`doc/requirements-intake.md` → `knowledge/requirements/` → `specs/generated/`).
+
+## Development
+
+**All development happens on the `develop` branch.** `master` is the verified release/milestone snapshot and must not receive daily development commits directly. The full development discipline (branching, quality gates, baseline rules, review checklist, CI) is defined in [`doc/develop.md`](doc/develop.md), with structural ratchets in [`doc/quality-gates.md`](doc/quality-gates.md) and the commit checklist in [`doc/commit-template.txt`](doc/commit-template.txt).
+
+```sh
+git switch develop
+git pull --ff-only github develop
+# implement, verify, commit, then:
+git push github develop
+```
 
 ## Entry points
 
@@ -102,7 +113,7 @@ npm run test         # vitest run
 
 ## Quality gates
 
-No CI is configured; quality gates are run locally and their receipts are recorded in commit messages.
+Every change must start from `develop` and pass the local quality gate; `.github/workflows/quality.yml` mirrors the same `scripts/check.sh` + `scripts/check-web.sh` in CI on every push and pull request. Receipts are recorded in commit messages. See [`doc/develop.md`](doc/develop.md) for the mandatory development rules.
 
 ```sh
 # Full gate: workspace build + fmt + clippy + tests + docs + agent-spec knowledge gates
@@ -118,6 +129,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 # Web gates
 ./scripts/check-web.sh       # npm ci -> tsc -> vitest -> vite build (single-instance flock)
 ./scripts/check-web-e2e.sh   # Playwright end-to-end against a real fr --profile web host
+
+# Structural/debt gates (already invoked by check.sh; run individually for details)
+python3 scripts/check-size.py
+python3 scripts/check-deps.py
+python3 scripts/audit-unwraps.py
+python3 scripts/debt-report.py
 ```
 
 Knowledge and contract gates:
@@ -133,7 +150,7 @@ Notes:
 
 - Always build the workspace before running tests; e2e suites load real cdylib plugin artifacts.
 - Some parallel workspace tests have known load-sensitive flakes; rerun failures in isolation and investigate your own changes first. Do not mask failures with `--test-threads=1` or relaxed assertions.
-- `agent-spec guard` is run manually and triaged against the known queue; pre-commit hooks are intentionally not installed.
+- `agent-spec guard` is run manually and triaged against the known queue; pre-commit hooks are intentionally not installed. Structural ratchets and baseline rules are mandatory — see [`doc/quality-gates.md`](doc/quality-gates.md).
 - Long-running test suites should run as a single instance with full output saved under `/tmp`.
 
 ## Documentation
@@ -152,7 +169,7 @@ Notes:
 
 ## Scope and limitations
 
-- No CI: workspace gates, web gates, and contract locks are local receipts.
+- CI (`.github/workflows/quality.yml`) mirrors the local `scripts/check.sh` and `scripts/check-web.sh` gates; local receipts remain mandatory before every push.
 - Explicitly out of scope (PRD 19.1): voice input, Agent Teams, browser/computer-use automation tools, ralph, telemetry, HMR/plugin marketplace, Electron desktop, the experimental PTC Python backend, the Python SDK, session format migration from v0–v3, the claude-code/codex subagent delegation bridges, and auto-review dynamic hooks.
 - Outside the TUI's `tui-presets` layer, several plugin rows remain dormant in the default profiles and are enabled through deployment patches: the LSP stdio provider, worktree tool, Claude Code/Codex hooks bridges, and webhooks. The MCP client row (and external ACP subagent providers) are user-inserted rather than composed by default.
 - Version 0.1.0 is pre-1.0; protocol and configuration details are governed by `doc/prd.md`.

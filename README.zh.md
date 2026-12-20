@@ -14,10 +14,21 @@ Fly Rafter（飞椽，命令 `fr`）是以 [dougong](https://crates.io/crates/do
 ## 当前状态
 
 - **里程碑：** M1–M5 已交付，入口包括 headless、TUI、ACP、SDK 与 Web。
-- **工作区：** 73 个 crate，包括宿主 `fr`、64 个 cdylib 插件 crate 与 8 个 rlib 支撑 crate（Rust edition 2024，版本 0.1.0）。
+- **工作区：** 83 个 crate，包括宿主 `fr`、70 个 cdylib 插件 crate 与 12 个 rlib 支撑 crate（Rust edition 2024，版本 0.1.0）。
 - **需求：** `doc/prd.md` 是唯一需求真源（v1.3，2026-12-17）。当前范围包含 SSH 远程访问、Claude Code / Codex hooks 桥、workflow、`create_worktree`、webhook，以及 terminal / persistent-shell / LSP 工具族。
 - **目录：** 生成式目录显示 headless 组合下共有 46 个面向模型的工具，覆盖五个随仓 profile（`headless`、`tui`、`acp`、`sdk`、`web`）。
 - **合约：** 需求与任务合约遵循 `agent-spec` 七步合约流（`doc/requirements-intake.md` → `knowledge/requirements/` → `specs/generated/`）。
+
+## 开发纪律
+
+**所有后续开发均在 `develop` 分支上进行。** `master` 仅作为已验收的发布/里程碑快照，禁止直接提交日常开发改动。完整开发纪律（分支、门禁、基线、评审、CI）见 [`doc/develop.md`](doc/develop.md)，结构红线见 [`doc/quality-gates.md`](doc/quality-gates.md)，提交模板见 [`doc/commit-template.txt`](doc/commit-template.txt)。
+
+```sh
+git switch develop
+git pull --ff-only github develop
+# 开发、验证、提交后：
+git push github develop
+```
 
 ## 入口
 
@@ -102,7 +113,7 @@ npm run test         # vitest run
 
 ## 质量门
 
-仓库未配置 CI；质量门在本地执行，回执写入提交说明。
+每次改动都必须基于 `develop` 并通过本地质量门；`.github/workflows/quality.yml` 在每次 push/pull_request 时复用同一 `scripts/check.sh` + `scripts/check-web.sh`。回执写入提交说明，强制规则见 [`doc/develop.md`](doc/develop.md)。
 
 ```sh
 # 全量门：workspace 构建 + fmt + clippy + tests + docs + agent-spec 知识门禁
@@ -152,7 +163,7 @@ agent-spec lifecycle <spec> --code . --format json
 
 ## 范围与已知限制
 
-- 无 CI：workspace 门禁、Web 门禁与合约锁定均以本地执行回执为准。
+- CI（`.github/workflows/quality.yml`）复用本地 `scripts/check.sh` 与 `scripts/check-web.sh` 门禁；每次 push 前本地回执仍为强制要求。
 - 明确不实现（PRD 19.1）：语音输入、Agent Teams、浏览器/计算机使用自动化工具、ralph、遥测、HMR/插件市场、Electron 桌面端、实验性 PTC Python 后端、Python SDK、会话 v0–v3 格式迁移、claude-code/codex 子代理委派桥，以及 auto-review 动态钩子。
 - 除 TUI 的 `tui-presets` 层外，若干随仓插件行在默认 profile 中处于休眠状态，经部署 patch 启用：LSP stdio provider、worktree 工具、Claude Code/Codex hooks 桥与 webhooks。MCP 客户端行（以及外部 ACP 子代理 provider）由用户插入，默认不随随仓 profile 组合。
 - 0.1.0 版本仍处于 pre-1.0 阶段；协议与配置细节以 `doc/prd.md` 为准。

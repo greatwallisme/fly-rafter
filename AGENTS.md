@@ -16,7 +16,17 @@ M1-M5 已交付（headless / TUI / ACP / SDK / web 五入口，`fr --profile web
 
 SSH 远程域已按 19.2 条 141 落地：`fr-ssh`（连接/协议/流认证/ssh 服务）、`fr-ssh-helper-runtime`（`fr-ssh-helper` 可执行体）、`fr-fs-ssh`/`fr-sandbox-ssh`/`fr-subprocess-ssh`（provider 面）以及既有 `fr-tools-builtin`（`fs-backend`）/`fr-shell`（`execution-backend`）/`fr-sandbox`（`backend`）行的 ssh 委托模式；SSH 行不进入 shipped 默认 bundle，经部署 patch 插入。
 
+## 开发纪律与分支（强制，2026-12-21）
+
+- **所有后续开发必须在 `develop` 分支上进行**；`master` 只接受经 `develop` 验证的发布/里程碑合并，禁止直接向 `master` 提交日常改动。
+- 完整开发纪律见 [`doc/develop.md`](doc/develop.md)；结构红线/阈值/基线更新纪律见 [`doc/quality-gates.md`](doc/quality-gates.md)；提交回执模板见 [`doc/commit-template.txt`](doc/commit-template.txt)。
+- 标准流程：`git switch develop` → `git pull --ff-only github develop` → 开发 → 运行 `FR_DSH_SOURCE=... ./scripts/check.sh`（Web 改动加 `./scripts/check-web.sh`）与 `python3 scripts/debt-report.py` → 按提交模板提交 → `git push github develop` → CI（`.github/workflows/quality.yml`）全绿后才可合并到 `master`。
+- 禁止 `--no-verify`、放宽 lint、删测试/断言、`--test-threads=1` 掩盖失败；禁止用 `--write-baseline` 无理由增加基线；基线增长必须 `--allow-growth "<reason>"` 并写入提交/评审。
+- 仓库不安装 pre-commit 钩子；本地门禁回执和 CI 结果共同构成验收证据。
+
 ## 文档地图（真源优先级）
+
+0. `doc/develop.md` —— 开发纪律与 `develop` 分支强制规则（分支、门禁、基线、提交/推送、CI；所有开发先读）
 
 1. `doc/prd.md` —— 唯一需求真源（含决策记录、偏差治理规则）
 2. `doc/coverage-audit.md` —— PRD 与合约的覆盖度审计（16 处缺口即 6 大 10 小，及后续八节审计记录）
