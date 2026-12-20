@@ -12,7 +12,7 @@ DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻�
 
 ## 关键文件
 
-- `src/adapter.rs` — `DeepSeekAdapter`：协议执行壳 + host 首次出现告警协调。
+- `src/adapter.rs` — `DeepSeekAdapter` 入口/公共 re-export：协议执行壳 + host 首次出现告警协调。子模块：`adapter/options.rs`（路由定价/图片访问选项）、`adapter/translate.rs`（消息/工具/流翻译与扩展准备）、`adapter/transport.rs`（HTTP/SSE、attempt 循环与失败分类）、`adapter/tests.rs`。
 - `src/serialize.rs` — system 快照/工具变更/对话轮次 → Messages。
 - `src/sse.rs` — WHATWG SSE 帧解析；心跳注释作为活动脉冲。
 - `src/translate.rs` — Messages 事件 → harness 流（保持块序与累计 usage）。
