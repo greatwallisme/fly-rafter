@@ -556,7 +556,6 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         {
             KeyAction::Exit(0)
         }
-        KeyCode::BackTab if model.running => KeyAction::None,
         KeyCode::BackTab => KeyAction::CyclePreset,
         KeyCode::PageUp => {
             scroll_page(model, -1);

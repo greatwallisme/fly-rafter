@@ -950,12 +950,12 @@ fn ctrl_c_interrupts_while_running_and_double_tap_exits_idle() {
 }
 
 #[test]
-fn shift_tab_cycles_only_when_idle() {
+fn shift_tab_cycles_while_running_and_idle() {
     let mut model = Model::new("s1", "/work");
     model.running = true;
     assert_eq!(
         handle_key(&mut model, key(KeyCode::BackTab), 0),
-        KeyAction::None
+        KeyAction::CyclePreset
     );
     model.running = false;
     assert_eq!(
@@ -1191,6 +1191,12 @@ fn pageup_pagedown_page_by_viewport() {
 #[test]
 fn shift_tab_signals_the_preset_cycle() {
     let mut model = Model::new("s1", "/work");
+    model.running = true;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::BackTab), 0),
+        KeyAction::CyclePreset
+    );
+    model.running = false;
     assert_eq!(
         handle_key(&mut model, key(KeyCode::BackTab), 0),
         KeyAction::CyclePreset

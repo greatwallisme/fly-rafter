@@ -8249,6 +8249,7 @@ async fn ui_loop(
                                 // display face; a transcript notice would
                                 // fake a conversation event.
                                 cycle_preset(&link, &mut core.model, &session_id);
+                                dirty = true;
                             }
                             KeyAction::SubagentOpen(target) => {
                                 match open_subagent_preview(&link, &mut core.model, &target) {
