@@ -6401,6 +6401,7 @@ struct CompletionHints {
     show_reasoning: Option<bool>,
     agent_preset: Option<String>,
     permission: Option<String>,
+    disabled_modules: Option<Arc<std::collections::BTreeSet<String>>>,
 }
 
 /// Captures the current route/display values for command completions.
@@ -6420,6 +6421,7 @@ fn completion_hints(model: &Model) -> CompletionHints {
         show_reasoning: Some(model.show_reasoning),
         agent_preset: model.agent_preset.clone(),
         permission: Some(model.preset.clone()),
+        disabled_modules: None,
     }
 }
 
@@ -6670,14 +6672,18 @@ fn command_completion_items_with_hints(
     (items, diagnostic)
 }
 
-/// Resolves the active preset rows and patch-disabled modules for one
+/// Resolves the active preset rows and loaded-patch-disabled modules for one
 /// completion pass. A missing face degrades to permissive checks.
 fn command_availability(link: &HostLink, hints: &CompletionHints) -> CommandAvailability {
     let preset_rows = hints
         .agent_preset
         .as_deref()
         .and_then(|preset| fetch_preset_rows(link, preset));
-    let disabled_modules = fetch_disabled_modules(link);
+    let disabled_modules = hints
+        .disabled_modules
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| fetch_disabled_modules(link));
     CommandAvailability::new(preset_rows, disabled_modules)
 }
 
@@ -7260,6 +7266,10 @@ async fn ui_loop(
     // names it rather than waiting for the first session event. An adopted
     // session re-reads its own projection through the backfill below.
     core.model.agent_preset = boot_agent_preset;
+    // The patch view is snapshotted once for this process: there is no HMR,
+    // so later profile edits apply only after restart and must not make the
+    // running TUI advertise or hide commands ahead of the loaded assembly.
+    let disabled_modules = Arc::new(fetch_disabled_modules(&link));
     // The adopted-session boot backfill runs before the task submission and
     // the first live consumption, so the timeline carries the persisted
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
@@ -8766,7 +8776,8 @@ async fn ui_loop(
                     let session = session_id.clone();
                     let query_cwd = core.model.cwd.clone();
                     let in_flight = Arc::clone(&completion_in_flight);
-                    let hints = completion_hints(&core.model);
+                    let mut hints = completion_hints(&core.model);
+                    hints.disabled_modules = Some(Arc::clone(&disabled_modules));
                     tokio::task::spawn_blocking(move || {
                         let _clear = CompletionGuard(move || {
                             in_flight.store(false, Ordering::SeqCst);
@@ -12357,6 +12368,39 @@ mod tests {
         ] {
             assert!(labels.contains(&shown), "{shown} must show: {labels:?}");
         }
+    }
+
+    /// A boot-snapshotted disabled-module set filters the menu without
+    /// re-reading the on-disk patch view on every completion.
+    #[test]
+    fn supplied_disabled_modules_hide_commands_without_relisting_inventory() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_COMPOSITIONS,
+            json!({"agentPresets": [{"id": "standard", "rows": [
+                {"entryId": "workflow-ptc", "moduleName": "fr-workflow-ptc", "enabled": true},
+                {"entryId": "tool-workflow", "moduleName": "fr-tool-workflow", "enabled": true},
+            ]}]}),
+        );
+        let hints = CompletionHints {
+            agent_preset: Some("standard".to_owned()),
+            disabled_modules: Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+                "fr-workflow-ptc".to_owned(),
+            ]))),
+            ..CompletionHints::default()
+        };
+        let (items, _) = command_completion_items_with_hints(&host, "s1", "workflows", &hints);
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(!labels.contains(&"/workflows"), "{labels:?}");
+        let calls = link.calls();
+        assert!(
+            !calls.iter().any(|(service, _, _)| {
+                service == fr_wire::services::plugin_inventory::SERVICE_NAME
+            }),
+            "the snapshotted module set must bypass pluginInventory: {calls:?}"
+        );
     }
 
     /// A refusing skills selector is reported instead of silently shrinking

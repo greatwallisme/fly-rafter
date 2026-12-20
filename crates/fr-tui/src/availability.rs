@@ -91,7 +91,7 @@ impl CommandAvailability {
     /// dsh's `tool-skill` row is what gives a preset's agent the skill
     /// catalog and loader.
     pub fn allows_skills(&self) -> bool {
-        self.preset_has_row("tool-skill")
+        self.preset_has_row("tool-skill") && self.module_enabled("fr-tools-builtin")
     }
 
     /// Whether the active preset enabled a row with this declaration id.
@@ -217,6 +217,13 @@ mod tests {
         let availability = CommandAvailability::new(Some(standard_rows()), disabled);
         assert!(!availability.allows_command("workflows"));
         assert!(availability.allows_command("schedule"));
+    }
+
+    #[test]
+    fn a_disabled_skills_module_hides_skills() {
+        let disabled = BTreeSet::from(["fr-tools-builtin".to_owned()]);
+        let availability = CommandAvailability::new(Some(standard_rows()), disabled);
+        assert!(!availability.allows_skills());
     }
 
     #[test]

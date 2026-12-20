@@ -171,8 +171,8 @@ fn winner_rows(rows: Vec<serde_yaml_ng::Value>) -> Vec<(String, serde_yaml_ng::V
 /// fields minus the invisible ones — `fiberPhase` null, no display
 /// metadata, and no `readOnlyReason` arm; PRD 19.2 item 29). The
 /// literal-only enablement mirrors the composition winner.
-fn plugin_row(id: &str, row: &serde_yaml_ng::Value) -> Option<Value> {
-    let name = row_string(row, "name")?;
+fn plugin_row(id: &str, row: &serde_yaml_ng::Value, fallback_name: Option<&str>) -> Option<Value> {
+    let name = row_string(row, "name").or(fallback_name)?;
     let disabled = row.get("disabled").and_then(serde_yaml_ng::Value::as_bool) == Some(true);
     Some(json!({
         "entryId": id,
@@ -183,13 +183,91 @@ fn plugin_row(id: &str, row: &serde_yaml_ng::Value) -> Option<Value> {
     }))
 }
 
-/// The list rows for the patch view: the winner rows that carry a
-/// module name, in composition order.
+/// Collects row id → module names from a built-in bundle document.
+fn collect_row_names(
+    value: &serde_yaml_ng::Value,
+    names: &mut std::collections::HashMap<String, String>,
+) {
+    match value {
+        serde_yaml_ng::Value::Sequence(items) => {
+            for item in items {
+                collect_row_names(item, names);
+            }
+        }
+        serde_yaml_ng::Value::Mapping(_) => {
+            if let (Some(id), Some(name)) = (
+                value.get("id").and_then(serde_yaml_ng::Value::as_str),
+                value.get("name").and_then(serde_yaml_ng::Value::as_str),
+            ) {
+                names.insert(id.to_owned(), name.to_owned());
+            }
+            if let Some(insert) = value.get("insert") {
+                collect_row_names(insert, names);
+            }
+            if value.get("group").and_then(serde_yaml_ng::Value::as_bool) == Some(true)
+                && let Some(config) = value.get("config")
+            {
+                collect_row_names(config, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolves module names for patch rows that only override enablement.
+///
+/// The profile/home patch view may carry a switch-only row (`id` +
+/// `disabled`) with no `name`; the boot composition still knows the
+/// module from the entry and manifest bundle layers.
+fn bundle_module_names(profile: &Profile) -> std::collections::HashMap<String, String> {
+    use fr_config::{EntryKind, builtin_bundle_extras, builtin_bundle_yaml, read_profile_manifest};
+
+    fn collect_bundle(bundle: &str, names: &mut std::collections::HashMap<String, String>) {
+        if let Some(yaml) = builtin_bundle_yaml(bundle)
+            && let Ok(document) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml)
+        {
+            collect_row_names(&document, names);
+        }
+    }
+
+    let mut names = std::collections::HashMap::new();
+    let profile_name = profile
+        .dir
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default();
+    let entry = EntryKind::for_profile(profile_name);
+    let entry_name = entry.bundle_name();
+    collect_bundle(entry_name, &mut names);
+    for extra in builtin_bundle_extras(entry_name) {
+        collect_bundle(extra, &mut names);
+    }
+    for bundle in read_profile_manifest("fr", &profile.dir).unwrap_or_default() {
+        collect_bundle(&bundle, &mut names);
+    }
+    names
+}
+
+/// The list rows for the patch view, in composition order.
+///
+/// A switch-only patch row borrows its module name from the earlier patch
+/// rows or the boot bundle layers so the inventory does not silently drop
+/// the disablement.
 fn plugin_rows(profile: &Profile) -> Result<Vec<Value>, String> {
-    let rows = winner_rows(composed_rows(profile)?);
-    Ok(rows
+    let rows = composed_rows(profile)?;
+    let mut names = bundle_module_names(profile);
+    for row in &rows {
+        if let (Some(id), Some(name)) = (row_string(row, "id"), row_string(row, "name")) {
+            names.insert(id.to_owned(), name.to_owned());
+        }
+    }
+    let winners = winner_rows(rows);
+    Ok(winners
         .into_iter()
-        .filter_map(|(id, row)| plugin_row(&id, &row))
+        .filter_map(|(id, row)| {
+            let fallback = names.get(&id).map(String::as_str);
+            plugin_row(&id, &row, fallback)
+        })
         .collect())
 }
 
@@ -536,4 +614,48 @@ pub const fn manager_owns(method: u32) -> bool {
 #[must_use]
 pub const fn inventory_owns(method: u32) -> bool {
     method == inventory::METHOD_LIST
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Profile, inventory_list};
+    use std::path::PathBuf;
+
+    fn profile_with_patch(patch: &str) -> (PathBuf, Profile) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fr-plugin-inventory-{}-{unique}",
+            std::process::id()
+        ));
+        let dir = root.join("profiles").join("tui");
+        std::fs::create_dir_all(&dir).expect("profile directory");
+        let manifest = dir.join("profile.yml");
+        std::fs::write(&manifest, "bundles: []\n").expect("profile manifest");
+        let patch_path = dir.join("fr.patch.yml");
+        std::fs::write(&patch_path, patch).expect("profile patch");
+        let profile = Profile {
+            dir,
+            patch: patch_path,
+            home_patch: root.join("fr.patch.yml"),
+            manifest,
+        };
+        (root, profile)
+    }
+
+    #[test]
+    fn switch_only_patch_row_keeps_its_bundle_module_name() {
+        let (root, profile) = profile_with_patch("- id: workflow-ptc\n  disabled: true\n");
+        let value = inventory_list(Some(&profile)).expect("inventory list");
+        let entries = value["entries"].as_array().expect("entries");
+        let row = entries
+            .iter()
+            .find(|row| row["entryId"] == "workflow-ptc")
+            .expect("switch-only row is listed");
+        assert_eq!(row["moduleName"], "fr-workflow-ptc");
+        assert_eq!(row["enabled"], false);
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
 }
