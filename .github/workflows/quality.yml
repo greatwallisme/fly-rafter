@@ -7,6 +7,12 @@ on:
 jobs:
   full-gate:
     runs-on: ubuntu-latest
+    env:
+      # 70 cdylib plugins with full debuginfo can exhaust the runner's disk
+      # and make rust-lld die with SIGBUS; keep the gate artifact-light.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
       - name: Checkout deepseek-harness reference
