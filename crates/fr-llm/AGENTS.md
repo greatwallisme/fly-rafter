@@ -12,7 +12,7 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 
 ## 关键文件
 
-- `src/generation.rs` — B2 generation hub：每次模型调用的 FIFO 缓冲，`prepare_call`/`begin`/`drain`/`abort`（`begin`/`drain`/`abort` 为 generation 三件套，无 `stream` 服务方法）。
+- `src/generation.rs` — B2 generation hub 入口/方法号常量：每次模型调用的 FIFO 缓冲，`prepare_call`/`begin`/`drain`/`abort`（`begin`/`drain`/`abort` 为 generation 三件套，无 `stream` 服务方法）。子模块：`generation/wire.rs`（wire DTO 与转换）、`generation/generation_types.rs`（源 trait/类型/通知与 emit vtable）、`generation/hub.rs`（GenerationHub/FIFO/worker）、`generation/service.rs`（GenerationService 方法面与 serve）、`generation/tests.rs`。
 - `src/assembler.rs` — chunk → block 的增量组装结算（唯一 canonical 算法）。
 - `src/assistant_stream.rs` — 单次 attempt 无损紧凑表示与记录级读取器。
 - `src/adapter.rs` — `LlmAdapter` seam（provider trait，一必需方法 + 七个默认臂）。
