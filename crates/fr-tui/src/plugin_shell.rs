@@ -10036,4 +10036,25 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+mod test_support;
+
+#[cfg(test)]
+mod tests_lifecycle;
+
+#[cfg(test)]
+mod tests_interactions;
+
+#[cfg(test)]
+mod tests_presets;
+
+#[cfg(test)]
+mod tests_completion;
+
+#[cfg(test)]
+mod tests_queue;
+
+#[cfg(test)]
+mod tests_panels;
+
+#[cfg(test)]
+mod tests_rendering;

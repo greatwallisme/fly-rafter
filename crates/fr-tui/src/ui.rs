@@ -8302,4 +8302,10 @@ fn draw_question(
 mod notice_render_tests;
 
 #[cfg(test)]
-mod input_and_overlay_render_tests;
+mod test_support;
+
+#[cfg(test)]
+mod render_input_tests;
+
+#[cfg(test)]
+mod render_overlay_tests;
