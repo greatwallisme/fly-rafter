@@ -3496,4 +3496,13 @@ impl LoopDriver {
 }
 
 #[cfg(test)]
-mod tests;
+mod test_support;
+
+#[cfg(test)]
+mod tests_loop;
+
+#[cfg(test)]
+mod tests_instructions;
+
+#[cfg(test)]
+mod tests_dispatch_retry;
