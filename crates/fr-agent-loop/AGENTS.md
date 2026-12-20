@@ -11,7 +11,7 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — C-ABI 壳：持 ABI v3 outbound vtable；agent 服务入口 quick-enqueue-then-wake；on_event 快路径只置位唤醒。
+- `src/plugin_shell.rs` — C-ABI 壳入口/公共 re-export：持 ABI v3 outbound vtable；agent 服务入口 quick-enqueue-then-wake；on_event 快路径只置位唤醒。子模块：`plugin_shell/mailbox.rs`（SessionMailbox/SessionMap/命令与路由事实）、`plugin_shell/state.rs`（请求 DTO 与 ShellState/Shared）、`plugin_shell/dispatch.rs`（方法表与 inbox 变更）、`plugin_shell/lifecycle.rs`（session create/resume/attach/dispose 与 realm 生命周期）、`plugin_shell/activation.rs`（descriptor/setup/call/on_event/teardown/shutdown）、`plugin_shell/export.rs`、`plugin_shell/tests.rs`。
 - `src/driver.rs` — 入口/公共 re-export；`LoopDriver` 单会话 turn/step 控制流（dsh `ReactLoopAgent` 移植）。子模块：`driver/types.rs`（配置、seam 接口与结果类型）、`driver/loop_engine.rs`（主循环与 step/attempt 引擎）、`driver/tool_dispatch.rs`（工具组规划/并行/结算）、`driver/retry.rs`（重试裁决）、`driver/instruction_flow.rs`（指令折叠/角色判定）、`driver/turn_boundary.rs`（turn/step 边界与提交）、`driver/test_support.rs` + `driver/tests_{loop,instructions,dispatch_retry}.rs`（测试）。
 - `src/inbox.rs` / `src/loop_inbox.rs` — durable inbox fold 与 JS-splice 归一化 planner；每次变更经 `agent/inbox/spliced` 落日志。
 - `src/phase.rs` — 三相位：`idle` / `maintenance`（结构化任务占用循环，新 step 拒绝）/ `running`。
