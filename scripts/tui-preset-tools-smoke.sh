@@ -122,12 +122,12 @@ fresh_session_with_preset() {
     tmux send-keys -t "$SESSION" C-u; sleep 0.2
     tmux send-keys -t "$SESSION" "/clear"; sleep 0.3
     tmux send-keys -t "$SESSION" Enter
-    wait_for "agent standard"   # /clear starts the default (standard) session
+    wait_for "preset standard"   # /clear starts the default (standard) session
     wait_for "idle"
     tmux send-keys -t "$SESSION" C-u; sleep 0.2
     tmux send-keys -t "$SESSION" "/preset $preset"; sleep 0.3
     tmux send-keys -t "$SESSION" Enter
-    wait_for "agent $preset"
+    wait_for "preset $preset"
     wait_for "idle"
 }
 
@@ -141,7 +141,7 @@ tmux send-keys -t "$SESSION" \
 
 # 1. Boot under the resolved default (standard) and prove its real tool set.
 wait_for "idle"
-wait_for "agent standard"
+wait_for "preset standard"
 send_turn "standard turn"
 EXCLUDE="cordis_inspect_list cordis_inspect_query run_code" \
     assert_tool_set standard bash read write glob subagent todo_write read_image web_search web_fetch

@@ -551,7 +551,7 @@ mode standard · agent full · schedule 2 · next 3m · ctx 42% · ↑1.2k ↓34
 - Footer 示例：
 
 ```text
-mode standard · sandbox workspace-write · approval ask · agent full · ctx 42% ...
+perm workspace write · approval ask · preset full · ctx 42% ...
 ```
 
 **验收断言**：
@@ -1044,7 +1044,7 @@ mode standard · sandbox workspace-write · approval ask · agent full · ctx 42
 - **Compaction / Retry**：在 composer 上边框显示（`ui.rs:514-570`）。
 - **审批 / 提问**：modal overlay（`ui.rs:6164` / `6888` 附近）。
 - **Plan preview**：`/plan show` 与 plan-review `Ctrl+P` 只读 overlay（`ui/model` 已有）。
-- **Footer 统计**：mode/agent/plan/goal/ctx/↑↓/cache/cost/tokens/s/hit + route（`ui.rs:4315-4440`）。
+- **Footer 统计**：perm/(偏离或未知预设时)sandbox/approval/preset/plan/goal/ctx/↑↓/cache/cost/t/s/hit + route（`ui.rs:4493-4643`）。
 - **Header**：品牌 + 工作空间（分支）+ 标题/首条 prompt 身份（`ui.rs:839-860`）。
 - **Subagent panel 空态**：有 `No subagents — use the subagent tool to delegate.` 空态（`ui.rs:4791-4795`）。
 - **Session title / model selection / agent preset**：均有 live fold 并进入 header/footer。

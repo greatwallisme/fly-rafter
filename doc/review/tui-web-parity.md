@@ -192,7 +192,7 @@ P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均�
 **现状**
 
 - Web：`StatsPills` + `ContextMeter` + 设置页诊断；dsh 历史 TUI 的 `/status` 还展示系统提示词与已注册工具。
-- TUI：footer 只有 `↑ ↓ / tokens/s / ctx % / hit %`；`agent STATUS`(6) 未被 `/status` 使用。
+- TUI：footer 只有 `↑ ↓ / t/s / ctx % / hit %`；`agent STATUS`(6) 未被 `/status` 使用。
 - TUI model 已有：session id、cwd、provider、model、title、preset、agent preset、running、turn、usage in/out/cache、ctx used/window、queue、todos、subagents。
 
 **建议**
@@ -642,5 +642,5 @@ P1 余项已清零（子代理 Enter/i/p、plan 文档 overlay、ctx split 均�
 - 输入：多行、readline 编辑、历史、bracketed paste、kitty 探测、`@` 文件补全、`/` 命令/skill 补全。
 - 会话：boot 创建/`--session-id` 采纳、日志回填、route 预检、标题副标题、goal 恢复、子代理实时面板。
 - 命令：`/goal` `/compact` `/feedback` `/permission` `/plan` `/clear` `/details` `/exit` `/export` `/preset`。
-- 统计：footer 的 usage、tokens/s、ctx %、cache hit。
+- 统计：footer 的 usage、t/s、ctx %、cache hit。
 - 生命周期：TerminalGuard、信号、退出码、stderr 重定向。

@@ -134,7 +134,7 @@ fn tmux_smoke_covers_the_slash_skill_face() {
 }
 
 /// The TUI Agent-preset real chain (Phase 9i): the fresh session boots under
-/// the resolved default preset (footer `agent standard`), a bare `/preset`
+/// the resolved default preset (footer `preset standard`), a bare `/preset`
 /// lists the roster and marks the current preset, `/preset minimal` switches
 /// the footer, and `/preset standard` restores it — the full boot → resolve →
 /// mount → footer → select → re-render chain over the real binary.

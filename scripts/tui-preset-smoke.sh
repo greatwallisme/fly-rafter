@@ -4,11 +4,11 @@
 #
 # What it proves, end to end (no unit-test shortcuts):
 #   1. A fresh session boots with the resolved default preset: the footer
-#      carries `agent standard`.
+#      carries `preset standard`.
 #   2. A bare `/preset` lists the registry roster (all four presets) and marks
 #      the current one with `*`.
 #   3. `/preset minimal` rides the registry select write chain and the footer
-#      switches to `agent minimal` (the session-level selection is observable).
+#      switches to `preset minimal` (the session-level selection is observable).
 #   4. `/preset standard` restores the default and the footer follows.
 #
 # Requires: target/debug/fr (cargo build --workspace), tmux, python3.
@@ -95,7 +95,7 @@ tmux send-keys -t "$SESSION" \
 
 # 1. The fresh session boots under the resolved default preset.
 wait_for "idle"
-wait_for "agent standard"
+wait_for "preset standard"
 
 # 2. A bare `/preset` lists the roster and marks the current preset.
 tmux send-keys -t "$SESSION" C-u
@@ -119,7 +119,7 @@ tmux send-keys -t "$SESSION" "/preset minimal"
 sleep 0.3
 tmux send-keys -t "$SESSION" Enter
 wait_for "Agent preset: minimal"
-wait_for "agent minimal"
+wait_for "preset minimal"
 
 # 4. `/preset standard` restores the default.
 wait_for "idle"
@@ -129,7 +129,7 @@ tmux send-keys -t "$SESSION" "/preset standard"
 sleep 0.3
 tmux send-keys -t "$SESSION" Enter
 wait_for "Agent preset: standard"
-wait_for "agent standard"
+wait_for "preset standard"
 
 # 5. Clean double-Ctrl+C exit and terminal restoration; stdout stays empty.
 wait_for "idle"

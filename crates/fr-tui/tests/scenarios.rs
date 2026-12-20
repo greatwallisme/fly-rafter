@@ -354,7 +354,7 @@ fn footer_packs_segments_greedily_into_rows() {
         .find(|line| line.contains("ctx 42%"))
         .expect("the ctx row");
     assert!(
-        !ctx_row.contains("mode workspace-write"),
+        !ctx_row.contains("perm workspace write"),
         "the footer wrapped to another row"
     );
 }
@@ -543,7 +543,7 @@ fn footer_shows_the_settled_token_rate_and_cache_hit() {
         }),
     ));
     let frame = screen(&mut model, 40, 30, ColorMode::None, 10_000);
-    assert!(frame.contains("10 tokens/s"));
+    assert!(frame.contains("10 t/s"));
     assert!(frame.contains("hit 90.0%"));
 }
 
@@ -576,7 +576,7 @@ fn footer_shows_the_live_token_rate_while_running() {
     ));
     // 100 output tokens over the turn's 2.5 elapsed seconds while it runs.
     let frame = screen(&mut model, 40, 30, ColorMode::None, 2_500);
-    assert!(frame.contains("40 tokens/s"));
+    assert!(frame.contains("40 t/s"));
 }
 
 #[test]

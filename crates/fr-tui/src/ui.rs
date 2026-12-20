@@ -90,15 +90,15 @@ pub fn help_lines(model: &Model) -> Vec<String> {
             },
         );
     lines.push(format!(
-        "Session: {} · cwd {} · mode {} · theme {} · tui {}",
+        "Session: {} · cwd {} · perm {} · theme {} · tui {}",
         model.session_id,
         model.cwd,
-        model.preset,
+        permission_preset_label(&model.preset),
         model.theme.spelling(),
         model.tui_mode
     ));
     lines.push(format!(
-        "Route: {route} · agent {} · ctx {}/{}",
+        "Route: {route} · preset {} · ctx {}/{}",
         model.agent_preset.as_deref().unwrap_or("native"),
         format_token_count(model.context_used_tokens().unwrap_or(0)),
         format_token_count(model.ctx_window)
@@ -4486,6 +4486,67 @@ fn format_relative_ms(delta_ms: i64) -> String {
     }
 }
 
+/// Lowercase display label for one durable permission preset.
+fn permission_preset_label(preset: &str) -> String {
+    match preset {
+        "read-only" => "read only".to_owned(),
+        "workspace-write" => "workspace write".to_owned(),
+        "danger-full-access" => "full access".to_owned(),
+        "custom" => "custom".to_owned(),
+        other => lowercase_words(other),
+    }
+}
+
+/// Lowercase display label for one durable sandbox mode.
+fn sandbox_mode_label(mode: &str) -> String {
+    match mode {
+        "read-only" => "read only".to_owned(),
+        "workspace-write" => "workspace write".to_owned(),
+        "danger-full-access" => "full access".to_owned(),
+        other => lowercase_words(other),
+    }
+}
+
+/// Kebab/snake identifier emitted as lowercase words for footer display.
+fn lowercase_words(raw: &str) -> String {
+    let label = raw.replace(['-', '_'], " ").trim().to_ascii_lowercase();
+    if label.is_empty() {
+        "custom".to_owned()
+    } else {
+        label
+    }
+}
+
+/// The sandbox mode a built-in permission preset bundles.
+fn preset_sandbox_mode(preset: &str) -> Option<&'static str> {
+    match preset {
+        "read-only" => Some("read-only"),
+        "workspace-write" => Some("workspace-write"),
+        "danger-full-access" => Some("danger-full-access"),
+        _ => None,
+    }
+}
+
+/// The `perm` value and an optional diverging `sandbox` value for the footer.
+///
+/// A built-in preset that matches its bundled sandbox needs only the
+/// permission segment; a diverging sandbox or an unknown/custom preset
+/// also names the actual sandbox mode.
+fn permission_footer_state(preset: &str, sandbox: Option<&str>) -> (String, Option<String>) {
+    let expected = preset_sandbox_mode(preset);
+    match (expected, sandbox) {
+        (Some(expected), Some(actual)) if expected == actual => {
+            (permission_preset_label(preset), None)
+        }
+        (Some(_), Some(actual)) => ("custom".to_owned(), Some(sandbox_mode_label(actual))),
+        (None, Some(actual)) => (
+            permission_preset_label(preset),
+            Some(sandbox_mode_label(actual)),
+        ),
+        (_, None) => (permission_preset_label(preset), None),
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the footer segments and greedy wrapping are one ordered layout pass"
@@ -4498,8 +4559,10 @@ fn footer_lines(
     now_ms: i64,
 ) -> Vec<Line<'static>> {
     let footer_style = fg(palette.footer, mode);
-    let mut left: Vec<(String, Style)> = vec![(format!("mode {}", model.preset), footer_style)];
-    if let Some(sandbox) = &model.sandbox_mode {
+    let (permission, sandbox) =
+        permission_footer_state(&model.preset, model.sandbox_mode.as_deref());
+    let mut left: Vec<(String, Style)> = vec![(format!("perm {permission}"), footer_style)];
+    if let Some(sandbox) = sandbox {
         left.push((format!("sandbox {sandbox}"), footer_style));
     }
     if let Some(policy) = &model.approval_policy {
@@ -4511,7 +4574,7 @@ fn footer_lines(
         left.push((format!("approval {policy}"), style));
     }
     if let Some(agent_preset) = &model.agent_preset {
-        left.push((format!("agent {agent_preset}"), footer_style));
+        left.push((format!("preset {agent_preset}"), footer_style));
     }
     if model.plan_active {
         left.push(("plan on".to_owned(), footer_style));
@@ -4646,9 +4709,9 @@ fn footer_lines(
 /// tokens suffice once the stream is moving.
 fn format_rate_segment(rate: f64) -> String {
     if rate >= 10.0 {
-        format!("{rate:.0} tokens/s")
+        format!("{rate:.0} t/s")
     } else {
-        format!("{rate:.1} tokens/s")
+        format!("{rate:.1} t/s")
     }
 }
 
@@ -10057,6 +10120,55 @@ mod input_and_overlay_render_tests {
                 .any(|span| span.content.contains("@src/main.rs")
                     && span.style.fg == Some(palette.ok)),
             "mentions get the ok colour"
+        );
+    }
+
+    #[test]
+    fn permission_footer_merges_matching_sandbox_and_names_divergence() {
+        assert_eq!(
+            permission_footer_state("workspace-write", Some("workspace-write")),
+            ("workspace write".to_owned(), None)
+        );
+        assert_eq!(
+            permission_footer_state("workspace-write", Some("read-only")),
+            ("custom".to_owned(), Some("read only".to_owned()))
+        );
+        assert_eq!(
+            permission_footer_state("read-only", None),
+            ("read only".to_owned(), None)
+        );
+        assert_eq!(
+            permission_footer_state("custom", Some("danger-full-access")),
+            ("custom".to_owned(), Some("full access".to_owned()))
+        );
+        assert_eq!(
+            permission_footer_state("strict-mode", Some("read-only")),
+            ("strict mode".to_owned(), Some("read only".to_owned()))
+        );
+    }
+
+    #[test]
+    fn footer_uses_lowercase_short_labels_and_preset_segment() {
+        let mut model = Model::new("s", "/work");
+        model.preset = "workspace-write".to_owned();
+        model.sandbox_mode = Some("workspace-write".to_owned());
+        model.approval_policy = Some("ask".to_owned());
+        model.agent_preset = Some("standard".to_owned());
+        model.model = Some("deepseek-flash".to_owned());
+        model.provider = Some("deepseek-official".to_owned());
+        let footer: String = footer_lines(&model, 120, &Palette::default(), ColorMode::None, 0)
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect();
+        assert!(footer.contains("perm workspace write"), "{footer}");
+        assert!(footer.contains("preset standard"), "{footer}");
+        assert!(footer.contains("approval ask"), "{footer}");
+        assert!(!footer.contains("sandbox "), "{footer}");
+        assert!(!footer.contains("mode "), "{footer}");
+        assert!(!footer.contains("agent "), "{footer}");
+        assert!(
+            footer.contains("deepseek-official·deepseek-flash"),
+            "{footer}"
         );
     }
 

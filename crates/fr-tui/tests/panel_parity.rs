@@ -667,16 +667,27 @@ fn schedule_terminal_changes_and_sandbox_footer_segments() {
     model.terminal_count = 2;
     model.changes_total = Some(3);
     let frame = screen(&mut model, 140, 24, ColorMode::None, 0);
-    assert!(frame.contains("mode workspace-write"), "{frame}");
-    assert!(frame.contains("sandbox workspace-write"), "{frame}");
+    assert!(frame.contains("perm workspace write"), "{frame}");
+    assert!(
+        !frame.contains("sandbox workspace write"),
+        "a matching sandbox is folded into the permission segment: {frame}"
+    );
     assert!(frame.contains("approval ask"), "{frame}");
     assert!(frame.contains("schedule 2 · next 3m"), "{frame}");
     assert!(frame.contains("terminals 2"), "{frame}");
     assert!(frame.contains("changes 3"), "{frame}");
-    let mode_at = frame.find("mode workspace-write").expect("mode");
-    let sandbox_at = frame.find("sandbox workspace-write").expect("sandbox");
+    let perm_at = frame.find("perm workspace write").expect("perm");
     let approval_at = frame.find("approval ask").expect("approval");
-    assert!(mode_at < sandbox_at && sandbox_at < approval_at);
+    assert!(perm_at < approval_at);
+
+    model.sandbox_mode = Some("read-only".to_owned());
+    let frame = screen(&mut model, 140, 24, ColorMode::None, 0);
+    assert!(frame.contains("perm custom"), "{frame}");
+    assert!(frame.contains("sandbox read only"), "{frame}");
+    let perm_at = frame.find("perm custom").expect("perm");
+    let sandbox_at = frame.find("sandbox read only").expect("sandbox");
+    let approval_at = frame.find("approval ask").expect("approval");
+    assert!(perm_at < sandbox_at && sandbox_at < approval_at);
 
     model.schedule_next_ms = Some(600_000);
     let frame = screen(&mut model, 140, 24, ColorMode::None, 0);
@@ -718,7 +729,8 @@ fn sandbox_and_approval_events_fold_live_and_resync_last_wins() {
     assert_eq!(model.sandbox_mode.as_deref(), Some("workspace-write"));
     assert_eq!(model.approval_policy.as_deref(), Some("ask"));
     let frame = screen(&mut model, 100, 24, ColorMode::None, 0);
-    assert!(frame.contains("sandbox workspace-write"), "{frame}");
+    assert!(frame.contains("perm standard"), "{frame}");
+    assert!(frame.contains("sandbox workspace write"), "{frame}");
     assert!(frame.contains("approval ask"), "{frame}");
 
     let replay = [
@@ -730,6 +742,9 @@ fn sandbox_and_approval_events_fold_live_and_resync_last_wins() {
     model.resync(&replay).expect("resync");
     assert_eq!(model.sandbox_mode.as_deref(), Some("danger-full-access"));
     assert_eq!(model.approval_policy.as_deref(), Some("ask"));
+    let frame = screen(&mut model, 100, 24, ColorMode::None, 0);
+    assert!(frame.contains("perm standard"), "{frame}");
+    assert!(frame.contains("sandbox full access"), "{frame}");
 }
 
 #[test]
