@@ -1,3 +1,4 @@
+import { unavailableError } from '../api/errors.ts'
 import { useState } from 'react'
 import {
   IconChecklistOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, StateDot,
@@ -18,7 +19,7 @@ export interface TodoPanelProps {
 }
 
 function assertNever(value: never): never {
-  throw new Error(`unreachable todo status: ${String(value)}`)
+  throw unavailableError(`unreachable todo status: ${String(value)}`)
 }
 
 function statusDotState(status: TodoItem['status']): StateDotState {

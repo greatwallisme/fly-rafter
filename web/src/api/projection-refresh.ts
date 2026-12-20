@@ -1,4 +1,5 @@
 /** Session projections refresh with dsh snapshot/cached/change-feed semantics. */
+import { unavailableError } from './errors.ts'
 import { callApi } from './rpc.ts'
 import { projectionStores } from '../state/projections.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
@@ -12,7 +13,7 @@ export async function refreshSessionProjections(rpc: RpcCaller, sessionId: strin
   if (running !== undefined) return running
   const task = (async () => {
     const value = await callApi<ProjectionSnapshot | null>(rpc, 'session/projections', { sessionId }, signal)
-    if (value === null || value.values === undefined) throw new Error('会话投影不可用')
+    if (value === null || value.values === undefined) throw unavailableError('会话投影不可用')
     projectionStores.store(sessionId).applyCached(value.values)
   })().finally(() => { if (tasks.get(sessionId) === task) tasks.delete(sessionId) })
   tasks.set(sessionId, task)

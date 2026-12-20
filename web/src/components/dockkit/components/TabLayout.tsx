@@ -1,4 +1,5 @@
 /** Stable tab siblings in one horizontal Grid, including viewport-positioned floats. */
+import { validationError } from '../../../api/errors.ts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MutableRefObject, ReactNode } from 'react'
 import clsx from 'clsx'
@@ -129,7 +130,7 @@ export function TabLayout(props: LayoutProps): ReactNode {
   }
   const root = getNode(state, state.rootId)
   if (root.kind === 'split' && (root.axis !== 'row' || root.children.length !== 2)) {
-    throw new Error('DockLayout requires one pane or two horizontally split panes')
+    throw validationError('DockLayout requires one pane or two horizontally split panes')
   }
   const panes = root.kind === 'pane' ? [root] : root.children.map(id => getPane(state, id))
   const sizes = root.kind === 'split' ? preview?.splitId === root.id ? preview.sizes : root.sizes : [1]

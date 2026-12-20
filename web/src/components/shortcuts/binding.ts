@@ -1,4 +1,5 @@
 /** Physical-key protocol shared by browser commands and desktop adapters; no DOM or runtime state. */
+import { validationError } from '../../api/errors.ts'
 import type { Branded } from './local-deps.ts'
 
 /** Stable command identity owned by the registering feature. */
@@ -43,9 +44,9 @@ export function normalizeBinding(binding: ShortcutBinding, platform: ShortcutPla
   codes.sort()
   for (const code of codes) {
     if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-9]|2[0-4]))$/u.test(code)
-      && !Object.hasOwn(keyNames, code)) throw new Error(`Unsupported shortcut code: ${code}`)
+      && !Object.hasOwn(keyNames, code)) throw validationError(`Unsupported shortcut code: ${code}`)
   }
-  if (codes.length === 2 && codes[0] === codes[1]) throw new Error('Shortcut keys must be distinct')
+  if (codes.length === 2 && codes[0] === codes[1]) throw validationError('Shortcut keys must be distinct')
   const modifiers = new Set(binding.modifiers.map(value => value === 'primary'
     ? platform === 'macos' ? 'meta' : 'control' : value))
   return { code: codes[0], ...(codes[1] === undefined ? {} : { secondCode: codes[1] }),

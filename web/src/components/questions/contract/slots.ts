@@ -1,4 +1,5 @@
 /** Question composer props and one pending Remote waterfall response. */
+import { domainError } from '../../../api/errors.ts'
 import type { ReactNode } from 'react'
 import type {
   AskUserQuestionAnswer, AskUserQuestionAnswerItem, AskUserQuestionItem, UserQuestionState,
@@ -568,7 +569,7 @@ export class PendingQuestion {
     const rpc = this.#rpc
     if (this.#state === 'continued' && rpc !== undefined) {
       return rpc.answer(answer).then((accepted) => {
-        if (!accepted) throw new Error('this question is no longer answerable')
+        if (!accepted) throw domainError('question/not-answerable', 'this question is no longer answerable')
       })
     }
     return Promise.reject(new Error('no channel accepts an answer yet'))

@@ -4,6 +4,7 @@
  * instead of restated locally; the zod schema default validation collapses to
  * the bounded range checks of `resolveRecoveryConfig`). */
 
+import { transportError } from '../api/errors.ts'
 import { loadRecoveryLadder } from './fixtures.ts'
 
 /** Stable host facts delivered by one established remote event generation. */
@@ -297,7 +298,7 @@ export class ConnectionController {
           waitForReady(ready, this.config, ac.signal),
           sourceLost,
         ])
-        if (ac.signal.aborted) throw new Error('generation aborted during readiness handshake')
+        if (ac.signal.aborted) throw transportError('generation aborted during readiness handshake')
         this.attempt = 0
         this.emitState('connected')
         // A state sink may synchronously stop this controller.

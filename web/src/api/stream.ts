@@ -11,6 +11,7 @@
  * end never reconnects the page.
  */
 
+import { validationError } from './errors.ts'
 import {
   type RemoteStreamMuxClient,
 } from '../transport/index.ts'
@@ -91,7 +92,7 @@ export type ControlFrame = ControlBaseline | ControlProjectionFrame
 /** Extract the snapshot from the opening mux value (the exact-key gate). */
 export function parseFollowSnapshot(value: unknown): FollowSnapshot {
   if (typeof value !== 'object' || value === null) {
-    throw new Error('session follow: the opening frame is not an object')
+    throw validationError('session follow: the opening frame is not an object')
   }
   const frame = value as Record<string, unknown>
   if (frame.type !== 'snapshot'
@@ -102,11 +103,11 @@ export function parseFollowSnapshot(value: unknown): FollowSnapshot {
     || frame.projections === null
     || typeof frame.header !== 'object'
     || frame.header === null) {
-    throw new Error('session follow: invalid snapshot frame')
+    throw validationError('session follow: invalid snapshot frame')
   }
   const projections = frame.projections as Record<string, unknown>
   if (typeof projections.asOfSeq !== 'number' || typeof projections.values !== 'object' || projections.values === null) {
-    throw new Error('session follow: invalid snapshot projections block')
+    throw validationError('session follow: invalid snapshot projections block')
   }
   return frame as unknown as FollowSnapshot
 }
@@ -114,7 +115,7 @@ export function parseFollowSnapshot(value: unknown): FollowSnapshot {
 /** Classify one live mux value as an event or assistant-stream frame. */
 export function parseFollowFrame(value: unknown): FollowEventFrame | FollowAssistantFrame {
   if (typeof value !== 'object' || value === null) {
-    throw new Error('session follow: invalid frame')
+    throw validationError('session follow: invalid frame')
   }
   const frame = value as Record<string, unknown>
   if (frame.type === 'event'
@@ -128,27 +129,27 @@ export function parseFollowFrame(value: unknown): FollowEventFrame | FollowAssis
     const assistant = frame as unknown as FollowAssistantFrame
     const kind = assistant.frame.type
     if (kind !== 'start' && kind !== 'chunk' && kind !== 'end') {
-      throw new Error('session follow: invalid assistant-stream frame kind')
+      throw validationError('session follow: invalid assistant-stream frame kind')
     }
     return assistant
   }
-  throw new Error('session follow: unknown frame type')
+  throw validationError('session follow: unknown frame type')
 }
 
 /** Extract the control baseline from the opening mux value. */
 export function parseControlBaseline(value: unknown): ControlBaseline {
   if (typeof value !== 'object' || value === null) {
-    throw new Error('session control: the opening frame is not an object')
+    throw validationError('session control: the opening frame is not an object')
   }
   const frame = value as Record<string, unknown>
   if (frame.type !== 'baseline'
     || typeof frame.value !== 'object'
     || frame.value === null) {
-    throw new Error('session control: invalid baseline frame')
+    throw validationError('session control: invalid baseline frame')
   }
   const value_ = frame.value as Record<string, unknown>
   if (typeof value_.projections !== 'object' || value_.projections === null) {
-    throw new Error('session control: invalid baseline projections block')
+    throw validationError('session control: invalid baseline projections block')
   }
   return frame as unknown as ControlBaseline
 }
@@ -156,14 +157,14 @@ export function parseControlBaseline(value: unknown): ControlBaseline {
 /** Extract one projection replacement frame. */
 export function parseControlFrame(value: unknown): ControlProjectionFrame {
   if (typeof value !== 'object' || value === null) {
-    throw new Error('session control: invalid frame')
+    throw validationError('session control: invalid frame')
   }
   const frame = value as Record<string, unknown>
   if (frame.type !== 'projection'
     || typeof frame.sessionId !== 'string'
     || typeof frame.key !== 'string'
     || typeof frame.seq !== 'number') {
-    throw new Error('session control: invalid projection frame')
+    throw validationError('session control: invalid projection frame')
   }
   return frame as unknown as ControlProjectionFrame
 }

@@ -1,3 +1,4 @@
+import { unavailableError } from '../api/errors.ts'
 /** Physical socket selection for browser connections (a line-level
  * transcription of dsh 687f282e `client/connection/src/client/socket.ts`,
  * browser-only: fr has no desktop or authenticated Node carrier). */
@@ -55,7 +56,7 @@ export function openConnectionWebSocket(
 ): ConnectionWebSocket {
   const globals = globalThis as FrTransportBootstrap
   const base = baseUrl ?? globals.__FR_TRANSPORT__?.streamBaseUrl ?? (typeof document === 'undefined' ? undefined : document.baseURI)
-  if (base === undefined) throw new Error('connection: WebSocket carrier requires streamBaseUrl outside a document')
+  if (base === undefined) throw unavailableError('connection: WebSocket carrier requires streamBaseUrl outside a document')
   const url = new URL(path.slice(1), base)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return factory(url.href)

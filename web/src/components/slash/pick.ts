@@ -9,6 +9,7 @@
  * `commands/execute`.
  */
 
+import { validationError } from '../../api/errors.ts'
 import { BUILTIN_FACES, type HostDescriptor } from './catalogue.ts'
 
 /** One pick outcome. */
@@ -124,7 +125,7 @@ export function matchEnter(
   if (descriptor === undefined) return undefined
   if (descriptor.hint !== undefined) {
     if (request.attachments > 0 && !request.acceptsAttachments(descriptor.name)) {
-      throw new Error(attachmentsUnsupported(typedName))
+      throw validationError(attachmentsUnsupported(typedName))
     }
     // The claim's token keeps the spelling the draft carries (the typed name,
     // localized alias included); the submitted line always uses the catalogue
@@ -132,7 +133,7 @@ export function matchEnter(
     return leadingClaim(descriptor, typedName)
   }
   if (!bare) return undefined
-  if (request.attachments > 0) throw new Error(attachmentsUnsupported(typedName))
+  if (request.attachments > 0) throw validationError(attachmentsUnsupported(typedName))
   return { kind: 'execute', line: `/${descriptor.name}` }
 }
 

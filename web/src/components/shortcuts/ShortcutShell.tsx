@@ -1,3 +1,4 @@
+import { unavailableError } from '../../api/errors.ts'
 import { useSyncExternalStore, type JSX } from 'react'
 import { createShortcutsStore } from './store.ts'
 import { ShortcutReference, ShortcutsRow } from './Reference.tsx'
@@ -56,7 +57,7 @@ export class WebShortcuts implements Shortcuts {
     return result
   }
   async recording(_active: boolean): Promise<void> {}
-  async closeWindow(): Promise<void> { throw new Error('Desktop keyboard bridge unavailable') }
+  async closeWindow(): Promise<void> { throw unavailableError('Desktop keyboard bridge unavailable') }
   install(): () => void { return installKeyboard(window, this.registry) }
   dispose(): void { this.storage.dispose() }
 }

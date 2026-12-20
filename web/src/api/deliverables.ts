@@ -18,6 +18,7 @@
  * fabricating a success or a preview the build cannot draw.
  */
 
+import { transportError, validationError } from './errors.ts'
 import type { SessionEventLike } from './stream.ts'
 
 /** One declared file (the dsh `PresentedFile`). */
@@ -109,9 +110,9 @@ export async function fetchChangesDiff(
 ): Promise<ChangesDiff | 'missing'> {
   const response = await fetchImpl(changesDiffUrl(sessionId, seq, index), { credentials: 'include' })
   if (response.status === 404) return 'missing'
-  if (!response.ok) throw new Error(`changes.diff ${String(response.status)}`)
+  if (!response.ok) throw transportError(`changes.diff ${String(response.status)}`)
   const diff = decodeChangesDiff(await response.json())
-  if (diff === undefined) throw new Error('changes.diff: malformed body')
+  if (diff === undefined) throw validationError('changes.diff: malformed body')
   return diff
 }
 
@@ -267,9 +268,9 @@ export async function fetchChangesSummary(
 ): Promise<ChangesSummary | 'missing'> {
   const response = await fetchImpl(changesSummaryUrl(sessionId, seq), { credentials: 'include' })
   if (response.status === 404) return 'missing'
-  if (!response.ok) throw new Error(`changes.summary ${String(response.status)}`)
+  if (!response.ok) throw transportError(`changes.summary ${String(response.status)}`)
   const summary = decodeChangesSummary(await response.json())
-  if (summary === undefined) throw new Error('changes.summary: malformed body')
+  if (summary === undefined) throw validationError('changes.summary: malformed body')
   return summary
 }
 

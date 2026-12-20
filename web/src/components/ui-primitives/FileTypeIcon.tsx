@@ -1,3 +1,4 @@
+import { unavailableError } from '../../api/errors.ts'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import { CodeFileIcon } from './CodeFileIcon.tsx'
@@ -263,7 +264,7 @@ function glyph(type: TraditionalFileType, size: number, className: string | unde
 /** Closed-union exhaustiveness guard for traditional file artwork. */
 /* v8 ignore next 3 -- only reachable when an untyped caller forges a traditional file type */
 function assertNever(value: never): never {
-  throw new Error(`unreachable traditional file type: ${String(value)}`)
+  throw unavailableError(`unreachable traditional file type: ${String(value)}`)
 }
 
 /**

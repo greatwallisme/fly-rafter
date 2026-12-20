@@ -8,6 +8,7 @@
  * reaches the next fetch without rebuilding the hook.
  */
 
+import { validationError } from '../../api/errors.ts'
 import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import { createWebConnectionRpc } from '../../api/index.ts'
 import { appStore } from '../../state/app-store.ts'
@@ -161,9 +162,9 @@ export function useSlashSurfaces(options: UseSlashSurfacesOptions): SlashSurface
       options: async () => directoryFor()?.pickerOptions() ?? [],
       onSelect: async (option) => {
         const directory = directoryFor()
-        if (directory === undefined) throw new Error('当前会话不可选择模型')
+        if (directory === undefined) throw validationError('当前会话不可选择模型')
         const selection = directory.resolveRow(option.id)
-        if (selection === undefined) throw new Error('该模型不在已加载的目录中')
+        if (selection === undefined) throw validationError('该模型不在已加载的目录中')
         await directory.select(selection)
       },
       consume: () => {},

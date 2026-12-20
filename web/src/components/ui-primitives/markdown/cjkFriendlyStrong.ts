@@ -1,5 +1,6 @@
 /** Let asterisk strong emphasis close after punctuation when CJK prose continues without whitespace. */
 
+import { unavailableError } from '../../../api/errors.ts'
 import { attention } from 'micromark-core-commonmark'
 import { unicodePunctuation } from 'micromark-util-character'
 import { classifyCharacter } from 'micromark-util-classify-character'
@@ -21,7 +22,7 @@ function isCjkCharacter(code: number | null): boolean {
 const tokenizeCjkFriendlyAttention: Tokenizer = function (effects, ok, nok) {
   const configuredAttentionMarkers = this.parser.constructs.attentionMarkers.null
   if (configuredAttentionMarkers === undefined) {
-    throw new Error('micromark CommonMark attention markers are unavailable')
+    throw unavailableError('micromark CommonMark attention markers are unavailable')
   }
   const attentionMarkers = configuredAttentionMarkers
   const previous = this.previous

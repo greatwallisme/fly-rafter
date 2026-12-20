@@ -1,4 +1,5 @@
 /** Validated preference documents and deterministic conflict resolution, without browser dependencies. */
+import { validationError } from '../../api/errors.ts'
 import { assertNever } from './local-deps.ts'
 import { bindingKey, isWebBindingAllowed, normalizeBinding } from './binding.ts'
 import type { NormalizedBinding, ShortcutBinding, ShortcutCommandId, ShortcutModifier, ShortcutPlatform, ShortcutProfile, ShortcutRuntime } from './binding.ts'
@@ -44,7 +45,7 @@ export function parseBinding(value: unknown): ShortcutBinding | null {
     || (Object.hasOwn(value, 'secondCode') && typeof value.secondCode !== 'string')
     || !value.modifiers.every((modifier: unknown): modifier is ShortcutModifier =>
       typeof modifier === 'string' && ['primary', 'control', 'alt', 'shift', 'meta'].includes(modifier))) {
-    throw new Error('Invalid shortcut binding')
+    throw validationError('Invalid shortcut binding')
   }
   const binding: ShortcutBinding = {
     code: value.code, modifiers: value.modifiers,
@@ -196,12 +197,12 @@ export function editShortcutDocument(document: ShortcutDocument, edit: ShortcutE
  * @returns the constrained operation; malformed requests throw.
  */
 export function parseShortcutEdit(value: unknown): ShortcutEdit {
-  if (!record(value)) throw new Error('Invalid shortcut edit')
+  if (!record(value)) throw validationError('Invalid shortcut edit')
   if (value.type === 'reset-all' && Object.keys(value).length === 1) return { type: value.type }
-  if (typeof value.id !== 'string' || !commandPattern.test(value.id)) throw new Error('Invalid shortcut command')
+  if (typeof value.id !== 'string' || !commandPattern.test(value.id)) throw validationError('Invalid shortcut command')
   if (value.type === 'reset' && Object.keys(value).length === 2) return { type: 'reset', id: value.id as ShortcutCommandId }
   if (value.type === 'set' && Object.keys(value).length === 3) return { type: 'set', id: value.id as ShortcutCommandId, binding: parseBinding(value.binding) }
-  throw new Error('Invalid shortcut edit')
+  throw validationError('Invalid shortcut edit')
 }
 
 /**
@@ -210,20 +211,20 @@ export function parseShortcutEdit(value: unknown): ShortcutEdit {
  * @returns validated definitions; duplicate IDs, overlapping defaults, and unsupported combinations throw.
  */
 export function parseShortcutDefinitions(value: unknown): readonly ShortcutDefinition[] {
-  if (!Array.isArray(value)) throw new Error('Invalid shortcut catalog')
+  if (!Array.isArray(value)) throw validationError('Invalid shortcut catalog')
   const ids = new Set<string>()
   for (const entry of value) {
     if (!record(entry) || typeof entry.id !== 'string' || !commandPattern.test(entry.id) || ids.has(entry.id)
-      || !record(entry.defaults) || Object.keys(entry).some(key => key !== 'id' && key !== 'defaults' && key !== 'fixed')) throw new Error('Invalid shortcut definition')
+      || !record(entry.defaults) || Object.keys(entry).some(key => key !== 'id' && key !== 'defaults' && key !== 'fixed')) throw validationError('Invalid shortcut definition')
     ids.add(entry.id)
     if (Object.hasOwn(entry, 'fixed')) {
-      if (!Array.isArray(entry.fixed) || entry.fixed.length === 0 || Object.keys(entry.defaults).length > 0) throw new Error('Invalid fixed shortcut definition')
-      for (const binding of entry.fixed) if (parseBinding(binding) === null) throw new Error('Invalid fixed shortcut binding')
+      if (!Array.isArray(entry.fixed) || entry.fixed.length === 0 || Object.keys(entry.defaults).length > 0) throw validationError('Invalid fixed shortcut definition')
+      for (const binding of entry.fixed) if (parseBinding(binding) === null) throw validationError('Invalid fixed shortcut binding')
     }
     for (const [profile, candidate] of Object.entries(entry.defaults)) {
-      if (!/^(desktop|web):(macos|windows|linux)$/u.test(profile)) throw new Error('Invalid shortcut profile')
+      if (!/^(desktop|web):(macos|windows|linux)$/u.test(profile)) throw validationError('Invalid shortcut profile')
       const binding = parseBinding(candidate)
-      if (binding === null) throw new Error('Invalid shortcut default')
+      if (binding === null) throw validationError('Invalid shortcut default')
     }
   }
   const definitions = value as ShortcutDefinition[]
@@ -235,7 +236,7 @@ export function parseShortcutDefinitions(value: unknown): readonly ShortcutDefin
         if (binding === undefined) continue
         const normalized = normalizeBinding(binding, platform)
         if (bindings.some(other => overlappingBindings(other, normalized))
-          || bindingIssue(normalized, runtime, platform) !== null) throw new Error('Conflicting or reserved shortcut default')
+          || bindingIssue(normalized, runtime, platform) !== null) throw validationError('Conflicting or reserved shortcut default')
         bindings.push(normalized)
       }
     }

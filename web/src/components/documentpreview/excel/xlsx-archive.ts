@@ -1,4 +1,5 @@
 /** XLSX preview copies without DrawingML parts; worksheet XML and source bytes remain untouched. */
+import { validationError } from '../../../api/errors.ts'
 import { unzipSync, zipSync, type Unzipped } from 'fflate'
 import { XMLParser } from 'fast-xml-parser'
 import type { ExcelUnsupportedFeature } from './model.ts'
@@ -20,7 +21,7 @@ export class XlsxPreviewArchive {
     for (const [path, bytes] of Object.entries(this.files)) {
       if (path.endsWith('/')) continue
       const key = partKey(path)
-      if (this.parts.has(key)) throw new Error(`Ambiguous XLSX part: ${path}`)
+      if (this.parts.has(key)) throw validationError(`Ambiguous XLSX part: ${path}`)
       this.parts.set(key, bytes)
     }
   }
@@ -46,10 +47,10 @@ export class XlsxPreviewArchive {
           if (tag !== 'Relationship' || attributes.TargetMode === 'External') return tag
           const drawing = type === 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing'
           if (!drawing && type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet') return tag
-          if (typeof attributes.Target !== 'string') throw new Error('Missing XLSX relationship target')
+          if (typeof attributes.Target !== 'string') throw validationError('Missing XLSX relationship target')
           const target = resolvePart(owner, attributes.Target)
           const content = this.parts.get(partKey(target))
-          if (content === undefined) throw new Error(`Missing XLSX part: ${target}`)
+          if (content === undefined) throw validationError(`Missing XLSX part: ${target}`)
           this.inspectContent(content)
           if (drawing) {
             omitted.add(partKey(target))
@@ -102,7 +103,7 @@ function resolvePart(owner: string, target: string): string {
   for (const segment of target.split('/')) {
     if (segment === '' || segment === '.') continue
     if (segment === '..') {
-      if (parts.length === 0) throw new Error('XLSX relationship escapes package')
+      if (parts.length === 0) throw validationError('XLSX relationship escapes package')
       parts.pop()
     } else parts.push(segment)
   }

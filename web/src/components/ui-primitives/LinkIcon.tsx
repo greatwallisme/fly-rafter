@@ -2,6 +2,7 @@
  * Leading current-color category glyphs for clickable artifact links. The
  * public component keeps individual artwork private to the link vocabulary.
  */
+import { unavailableError } from '../../api/errors.ts'
 import type { ReactNode } from 'react'
 import { classifyFileType, fileExtension } from './FileTypeIcon.tsx'
 import { isCodeFileType, isLinkCodeExtension } from './code-file-types.ts'
@@ -78,7 +79,7 @@ const PaperGlyph = ({ size, className, strokeWidth }: IconProps & { strokeWidth:
 /** Local exhaustiveness helper — this package does not depend on `dsh-llm`. */
 /* v8 ignore next 3 -- closed-union backstop; only reached if a kind is forged */
 function assertNever(value: never): never {
-  throw new Error(`unreachable link icon kind: ${String(value)}`)
+  throw unavailableError(`unreachable link icon kind: ${String(value)}`)
 }
 
 /**

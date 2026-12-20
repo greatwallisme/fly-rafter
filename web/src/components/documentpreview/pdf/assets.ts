@@ -1,4 +1,5 @@
 /** Build-owned, same-version PDF.js resources; all binary assets are decoded locally. */
+import { unavailableError } from '../../../api/errors.ts'
 import workerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw'
 
 export { workerSource }
@@ -31,7 +32,7 @@ export function createPdfBinaryDataFactory(assets: PdfAssetMap = __DSH_PDFJS_ASS
       return Promise.resolve().then(() => {
         const files = assets[kind]
         const data = Object.hasOwn(files, filename) ? files[filename] : undefined
-        if (data === undefined) throw new Error(`PDF.js asset is not bundled: ${kind}/${filename}`)
+        if (data === undefined) throw unavailableError(`PDF.js asset is not bundled: ${kind}/${filename}`)
         return Uint8Array.from(atob(data), character => character.charCodeAt(0))
       })
     }

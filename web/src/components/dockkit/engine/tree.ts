@@ -3,6 +3,7 @@
  * (the operation vocabulary is closed, so a miss is a caller defect), and every
  * writer returns a new state that keeps untouched nodes at their old identity.
  */
+import { validationError } from '../../../api/errors.ts'
 import type {
   FloatRect, LayoutNode, LayoutState, NodeId, PaneId, PaneNode, SplitNode, TabId, TabRecord,
 } from '../contract/types.ts'
@@ -14,7 +15,7 @@ import type {
  * @returns never; it throws.
  */
 export function assertNever(value: never, what: string): never {
-  throw new Error(`${what}: unhandled ${JSON.stringify(value)}`)
+  throw validationError(`${what}: unhandled ${JSON.stringify(value)}`)
 }
 
 /**
@@ -26,7 +27,7 @@ export function assertNever(value: never, what: string): never {
  */
 export function getNode(state: LayoutState, id: NodeId): LayoutNode {
   const node = state.nodes[id]
-  if (node === undefined) throw new Error(`layout: unknown node ${id}`)
+  if (node === undefined) throw validationError(`layout: unknown node ${id}`)
   return node
 }
 
@@ -39,7 +40,7 @@ export function getNode(state: LayoutState, id: NodeId): LayoutNode {
  */
 export function getPane(state: LayoutState, id: NodeId): PaneNode {
   const node = getNode(state, id)
-  if (node.kind !== 'pane') throw new Error(`layout: ${id} is not a pane`)
+  if (node.kind !== 'pane') throw validationError(`layout: ${id} is not a pane`)
   return node
 }
 
@@ -52,7 +53,7 @@ export function getPane(state: LayoutState, id: NodeId): PaneNode {
  */
 export function getSplit(state: LayoutState, id: NodeId): SplitNode {
   const node = getNode(state, id)
-  if (node.kind !== 'split') throw new Error(`layout: ${id} is not a split`)
+  if (node.kind !== 'split') throw validationError(`layout: ${id} is not a split`)
   return node
 }
 
@@ -65,7 +66,7 @@ export function getSplit(state: LayoutState, id: NodeId): SplitNode {
  */
 export function getTab(state: LayoutState, id: TabId): TabRecord {
   const tab = state.tabs[id]
-  if (tab === undefined) throw new Error(`layout: unknown tab ${id}`)
+  if (tab === undefined) throw validationError(`layout: unknown tab ${id}`)
   return tab
 }
 
@@ -76,7 +77,7 @@ export function getTab(state: LayoutState, id: TabId): TabRecord {
  * @throws when `pane` is docked.
  */
 export function floatRect(pane: PaneNode): FloatRect {
-  if (pane.host !== 'float' || pane.rect === undefined) throw new Error(`layout: ${pane.id} is not floating`)
+  if (pane.host !== 'float' || pane.rect === undefined) throw validationError(`layout: ${pane.id} is not floating`)
   return pane.rect
 }
 
@@ -89,7 +90,7 @@ export function floatRect(pane: PaneNode): FloatRect {
  */
 export function floatIndex(state: LayoutState, id: PaneId): number {
   const index = state.floats.indexOf(id)
-  if (index < 0) throw new Error(`layout: floating pane ${id} is not in the z order`)
+  if (index < 0) throw validationError(`layout: floating pane ${id} is not in the z order`)
   return index
 }
 
@@ -101,7 +102,7 @@ export function floatIndex(state: LayoutState, id: PaneId): number {
  */
 export function onlyTabId(pane: PaneNode): TabId {
   const tabId = pane.tabs[0]
-  if (tabId === undefined || pane.tabs.length !== 1) throw new Error(`layout: ${pane.id} does not hold exactly one tab`)
+  if (tabId === undefined || pane.tabs.length !== 1) throw validationError(`layout: ${pane.id} does not hold exactly one tab`)
   return tabId
 }
 
@@ -129,7 +130,7 @@ export function findTabPane(state: LayoutState, tabId: TabId): PaneNode {
   for (const node of Object.values(state.nodes)) {
     if (node.kind === 'pane' && node.tabs.includes(tabId)) return node
   }
-  throw new Error(`layout: tab ${tabId} has no pane`)
+  throw validationError(`layout: tab ${tabId} has no pane`)
 }
 
 /**
@@ -160,7 +161,7 @@ export function dockPaneIds(state: LayoutState): PaneId[] {
  */
 export function normalizeSizes(sizes: readonly number[]): number[] {
   const total = sizes.reduce((sum, size) => sum + size, 0)
-  if (!(total > 0)) throw new Error('layout: sizes must sum above zero')
+  if (!(total > 0)) throw validationError('layout: sizes must sum above zero')
   if (Math.abs(total - 1) < 1e-12) return [...sizes]
   return sizes.map(size => size / total)
 }
@@ -280,7 +281,7 @@ export function paneWithTabs(pane: PaneNode, tabs: readonly TabId[], activeTabId
 export function replaceInParent(state: LayoutState, targetId: NodeId, replacementId: NodeId): LayoutState {
   const parent = findParent(state, targetId)
   if (parent === undefined) {
-    if (state.rootId !== targetId) throw new Error(`layout: ${targetId} is neither rooted nor parented`)
+    if (state.rootId !== targetId) throw validationError(`layout: ${targetId} is neither rooted nor parented`)
     return { ...state, rootId: replacementId }
   }
   const children = parent.children.map(child => child === targetId ? replacementId : child)
@@ -293,7 +294,7 @@ function descend(state: LayoutState, choose: (split: SplitNode) => NodeId | unde
   while (node.kind === 'split') {
     const next = choose(node)
     /* v8 ignore next -- a split holds at least two children, so every choice names one. */
-    if (next === undefined) throw new Error(`layout: split ${node.id} has no children`)
+    if (next === undefined) throw validationError(`layout: split ${node.id} has no children`)
     node = getNode(state, next)
   }
   return node.id

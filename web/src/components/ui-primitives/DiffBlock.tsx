@@ -1,3 +1,4 @@
+import { unavailableError } from '../../api/errors.ts'
 import { useCallback, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import { structuredPatch } from 'diff'
@@ -54,7 +55,7 @@ interface DiffRow {
 /** Local exhaustiveness helper — this package does not depend on `dsh-llm`. */
 /* v8 ignore next 3 -- closed-union backstop; only reached if a row kind is forged */
 function assertNever(value: never): never {
-  throw new Error(`unreachable diff row kind: ${String(value)}`)
+  throw unavailableError(`unreachable diff row kind: ${String(value)}`)
 }
 
 /** The dim class per row kind (path/gap chrome vs the diff's own +/- colors). */

@@ -6,6 +6,7 @@
  * multi-agent Context tree, so a waterfall frame is delivered to the registered
  * answerer for its event name). */
 
+import { domainError, transportError } from '../api/errors.ts'
 import {
   isRemoteJsonValue,
 } from './json-value.ts'
@@ -239,7 +240,7 @@ export class ClientRemoteEvents {
     }
     if (signal.aborted) return
     if (streamFailed) throw streamError
-    throw new Error('client api: forwarded Remote event stream ended unexpectedly')
+    throw transportError('client api: forwarded Remote event stream ended unexpectedly')
   }
 
   private async answer(
@@ -290,7 +291,7 @@ export class ClientRemoteEvents {
       ok: boolean
       error?: { message: string }
     }
-    if (!response.ok) throw new Error(response.error?.message ?? 'client api: Remote event result call failed')
+    if (!response.ok) throw domainError('client/remote-event', response.error?.message ?? 'client api: Remote event result call failed')
   }
 
   private reportError(event: string, error: unknown): void {

@@ -3,6 +3,7 @@
  * client-side parse faces plus the fr carrier close-code constants from
  * `crates/fr-web-gateway/src/frames.rs`). */
 
+import { validationError } from '../api/errors.ts'
 import { isRemoteJsonValue } from './json-value.ts'
 
 /** Exact WebSocket route carrying every remote stream. */
@@ -81,7 +82,7 @@ export function parseRemoteStreamClientMessage(text: string): RemoteStreamClient
       && value.endpoint.length > 0) {
       return value as unknown as RemoteStreamClientMessage
     }
-    throw new Error('api gateway: invalid Remote stream client message')
+    throw validationError('api gateway: invalid Remote stream client message')
   })
 }
 
@@ -129,7 +130,7 @@ export function parseRemoteStreamServerMessage(text: string): RemoteStreamServer
     if (value.type === 'retained' && validId(value.streamId)) {
       return value as unknown as RemoteStreamServerMessage
     }
-    throw new Error('api gateway: invalid Remote stream server message')
+    throw validationError('api gateway: invalid Remote stream server message')
   })
 }
 
@@ -138,9 +139,9 @@ function parseMessage<T>(text: string, validate: (value: Record<string, unknown>
   try {
     decoded = JSON.parse(text) as unknown
   } catch (cause) {
-    throw new Error('api gateway: Remote stream message is not JSON', { cause })
+    throw validationError('api gateway: Remote stream message is not JSON', cause)
   }
-  if (!isRecord(decoded)) throw new Error('api gateway: Remote stream message must be an object')
+  if (!isRecord(decoded)) throw validationError('api gateway: Remote stream message must be an object')
   return validate(decoded)
 }
 

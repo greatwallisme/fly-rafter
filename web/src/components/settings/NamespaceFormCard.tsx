@@ -10,6 +10,7 @@
  * renders its own unavailable/loading line.
  */
 
+import { unavailableError } from '../../api/errors.ts'
 import {
   useEffect,
   useMemo,
@@ -37,7 +38,7 @@ export function makeMutate(
   rpc: Parameters<typeof settingsMutate>[0] | undefined,
 ): MutateWrite {
   return async (ns, ops, expectedRevision) => {
-    if (rpc === undefined) throw new Error('settings card has no rpc face')
+    if (rpc === undefined) throw unavailableError('settings card has no rpc face')
     return settingsMutate(rpc, ns, ops, expectedRevision)
   }
 }

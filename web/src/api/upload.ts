@@ -25,6 +25,7 @@
  * unchanged, only the carrier's threading story differs.
  */
 
+import { transportError } from './errors.ts'
 import type { RpcCaller } from '../transport/index.ts'
 import { ApiError, callApi } from './rpc.ts'
 
@@ -223,7 +224,7 @@ export function createFileUploadApi(rpc: RpcCaller, transport?: FileUploadTransp
         ...(onProgress === undefined ? {} : { onProgress }),
       })
       if (response.status !== 200) {
-        throw new Error(`file upload transport failed with HTTP ${String(response.status)}`)
+        throw transportError(`file upload transport failed with HTTP ${String(response.status)}`)
       }
       return parseFileUploadResult(response.body)
     },

@@ -7,6 +7,7 @@
  * (`plan-goal`/`schedule`/`terminal-jobs`/`subagent`) come last so their
  * rules win deterministically.
  */
+import { validationError } from './api/errors.ts'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles/tokens.css'
@@ -45,7 +46,7 @@ import { bootAppearance } from './components/theme.ts'
 bootAppearance()
 
 const el = document.getElementById('root')
-if (el === null) throw new Error('web app: missing #root')
+if (el === null) throw validationError('web app: missing #root')
 createRoot(el).render(
   <StrictMode>
     <App />

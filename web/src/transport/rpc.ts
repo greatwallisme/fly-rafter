@@ -3,6 +3,7 @@
  * cordis `ClientConnectionRpc` handle type collapses to the local `RpcCaller`
  * interface because fr is a single-project build, not a cordis workspace). */
 
+import { transportError } from '../api/errors.ts'
 import { randomUuid } from './uuid.ts'
 
 /** `POST api/<channel>/<endpoint>` route slices (the fixture `routeExamples`). */
@@ -85,7 +86,7 @@ export function createWebConnectionRpc(doFetch?: RpcFetch): RpcCaller {
         },
       )
       if (!response.ok) {
-        throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${String(response.status)}`)
+        throw transportError(`transport failure for ${channel}/${endpoint}: HTTP ${String(response.status)}`)
       }
       const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
       const full = mediaType === 'multipart/form-data'
@@ -93,7 +94,7 @@ export function createWebConnectionRpc(doFetch?: RpcFetch): RpcCaller {
         : parseConnectionResponse(await response.json())
       signal?.throwIfAborted()
       if (full.rpcId !== rpcId) {
-        throw new Error(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
+        throw transportError(`rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
       }
       return full.result
     },
@@ -195,6 +196,6 @@ function assertTarget(channel: string, endpoint: string): void {
   if (!CHANNEL_PATTERN.test(channel)
     || segments.some(segment =>
       segment === '' || segment === '.' || segment === '..' || !ENDPOINT_SEGMENT_PATTERN.test(segment))) {
-    throw new Error(`connection: invalid RPC target ${JSON.stringify(`${channel}/${endpoint}`)}`)
+    throw transportError(`connection: invalid RPC target ${JSON.stringify(`${channel}/${endpoint}`)}`)
   }
 }

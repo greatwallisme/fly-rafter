@@ -24,6 +24,30 @@ fn repo_root() -> &'static Path {
 }
 
 fn read_web(path: &str) -> String {
+    // M4 split App.tsx into a composition root + app/* hooks + session/
+    // timeline-view-model; source probes still address the former monolithic
+    // surface, so present the same logical file in effect order.
+    if path == "src/App.tsx" {
+        let mut text = String::new();
+        for part in [
+            "src/App.tsx",
+            "src/app/use-session-stream.ts",
+            "src/app/use-workspace-shell.ts",
+            "src/app/use-session-actions.ts",
+            "src/app/use-approval-question-bridge.ts",
+            "src/app/use-session-surface.tsx",
+            "src/app/AppView.tsx",
+            "src/session/timeline-view-model.ts",
+        ] {
+            let full = repo_root().join("web").join(part);
+            text.push_str(
+                &std::fs::read_to_string(&full)
+                    .unwrap_or_else(|error| panic!("source read {}: {error}", full.display())),
+            );
+            text.push('\n');
+        }
+        return text;
+    }
     let full = repo_root().join("web").join(path);
     std::fs::read_to_string(&full)
         .unwrap_or_else(|error| panic!("source read {}: {error}", full.display()))

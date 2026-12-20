@@ -13,6 +13,7 @@
  * composition default is still an override.
  */
 
+import { validationError } from '../../api/errors.ts'
 import type { SettingsPathOp } from '../../api/settings.ts'
 import type { ConfigFormController, ConfigFormSnapshot } from '../../state/config-form.ts'
 
@@ -315,7 +316,7 @@ export class SettingsFormModel {
     const spec = this.specs.get(field)
     // Every call site names a field this card declared; a missing one is a
     // wiring mistake that must not degrade into a silently inert control.
-    if (spec === undefined) throw new Error(`settings card has no field ${field}`)
+    if (spec === undefined) throw validationError(`settings card has no field ${field}`)
     return spec
   }
 

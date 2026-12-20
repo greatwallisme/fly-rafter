@@ -1,4 +1,5 @@
 /** PDF page presentation; binary content and tab information come from the document owner. */
+import { unavailableError } from '../../../api/errors.ts'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefCallback } from 'react'
 import { Button } from '../../ui-primitives/index.ts'
 import type { TabId } from '../../dockkit/contract/types.ts'
@@ -204,7 +205,7 @@ function PdfPage({ document, page, requested: initiallyRequested, onVisible, sig
           } : undefined)
         renderSignal.throwIfAborted()
         const context = node.getContext('2d')
-        if (context === null) throw new Error('PDF canvas has no 2D context')
+        if (context === null) throw unavailableError('PDF canvas has no 2D context')
         node.width = buffer.width
         node.height = buffer.height
         node.style.setProperty('--pdf-page-width', `${size.width}px`)

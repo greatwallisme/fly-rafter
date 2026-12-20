@@ -1,5 +1,6 @@
 /** Models page join: live routes, declared settings addresses and redacted
  * credential facts. Every row resolves from the next describe answer. */
+import { unavailableError } from '../../../api/errors.ts'
 import type {
   CredentialInfo, LlmConfigurableProvider, LlmProviderInfo, SettingsNamespaceView,
 } from '../../../api/settings.ts'
@@ -134,7 +135,7 @@ export class ModelsSettingsStore {
       await this.describeFace.ensure()
       const [registered, declared] = await Promise.all([llmListProviders(this.rpc), llmListConfigurableProviders(this.rpc)])
       const mirrored = this.describeFace.getSnapshot()
-      if (mirrored.view === undefined) throw new Error(mirrored.error ?? 'settings describe returned no view')
+      if (mirrored.view === undefined) throw unavailableError(mirrored.error ?? 'settings describe returned no view')
       if (generation !== this.generation) return
       const namespaces = new Map(mirrored.view.namespaces.map(view => [view.ns, view]))
       const rows: ProviderRow[] = joinProviderDirectory(registered, declared).map(entry => {

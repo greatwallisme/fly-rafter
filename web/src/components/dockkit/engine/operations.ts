@@ -7,6 +7,7 @@
  * Interaction limits (pane count, drag preview coalescing) are not enforced
  * here; they belong to the interaction layer (`constraints.ts` and the UI).
  */
+import { validationError } from '../../../api/errors.ts'
 import type {
   ApplyResult, FloatRect, LayoutOp, LayoutState, NodeId, PaneId, PaneNode, TabId,
 } from '../contract/types.ts'
@@ -45,18 +46,18 @@ function emptyDockPane(id: PaneId): PaneNode {
 
 /** Reject an id that a creating operation expects to be free. */
 function assertFreeNode(state: LayoutState, id: NodeId): void {
-  if (state.nodes[id] !== undefined) throw new Error(`layout: node ${id} already exists`)
+  if (state.nodes[id] !== undefined) throw validationError(`layout: node ${id} already exists`)
 }
 
 /** Reject a tab id that an opening operation expects to be free. */
 function assertFreeTab(state: LayoutState, id: TabId): void {
-  if (state.tabs[id] !== undefined) throw new Error(`layout: tab ${id} already exists`)
+  if (state.tabs[id] !== undefined) throw validationError(`layout: tab ${id} already exists`)
 }
 
 /** Give `paneId` an empty sibling along `axis`. */
 function applySplit(state: LayoutState, op: Extract<LayoutOp, { type: 'split' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
-  if (pane.host !== 'dock') throw new Error('layout: split requires a docked pane')
+  if (pane.host !== 'dock') throw validationError('layout: split requires a docked pane')
   assertFreeNode(state, op.newPaneId)
   const newPane = emptyDockPane(op.newPaneId)
   const parent = findParent(state, op.paneId)
@@ -94,7 +95,7 @@ function applySplit(state: LayoutState, op: Extract<LayoutOp, { type: 'split' }>
 /** Drop an empty pane; a two-child split collapses into its surviving child. */
 function applyMerge(state: LayoutState, op: Extract<LayoutOp, { type: 'merge' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
-  if (pane.tabs.length > 0) throw new Error('layout: merge requires an empty pane')
+  if (pane.tabs.length > 0) throw validationError('layout: merge requires an empty pane')
   const focus = focusSnapshot(state, [])
 
   if (pane.host === 'float') {
@@ -107,7 +108,7 @@ function applyMerge(state: LayoutState, op: Extract<LayoutOp, { type: 'merge' }>
   }
 
   const parent = findParent(state, op.paneId)
-  if (parent === undefined) throw new Error('layout: the docked root pane cannot be merged')
+  if (parent === undefined) throw validationError('layout: the docked root pane cannot be merged')
   const index = parent.children.indexOf(op.paneId)
 
   if (parent.children.length > 2) {
@@ -130,7 +131,7 @@ function applyMerge(state: LayoutState, op: Extract<LayoutOp, { type: 'merge' }>
 
   const siblingId = parent.children[1 - index]
   /* v8 ignore next -- a split holds at least two children, so one survives the merged pane. */
-  if (siblingId === undefined) throw new Error('layout: merge found a split without a sibling')
+  if (siblingId === undefined) throw validationError('layout: merge found a split without a sibling')
   const collapsed = withNodes(replaceInParent(state, parent.id, siblingId), {
     [op.paneId]: null,
     [parent.id]: null,
@@ -147,7 +148,7 @@ function applyMerge(state: LayoutState, op: Extract<LayoutOp, { type: 'merge' }>
 /** Add a new tab to a docked pane and focus it. */
 function applyOpenTab(state: LayoutState, op: Extract<LayoutOp, { type: 'openTab' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
-  if (pane.host !== 'dock') throw new Error('layout: openTab requires a docked pane')
+  if (pane.host !== 'dock') throw validationError('layout: openTab requires a docked pane')
   assertFreeTab(state, op.tab.id)
   const focus = focusSnapshot(state, [pane.id])
   const seated = withNodes(withTabs(state, { [op.tab.id]: op.tab }), {
@@ -162,7 +163,7 @@ function applyOpenTab(state: LayoutState, op: Extract<LayoutOp, { type: 'openTab
 /** Put one tab record back where it was, without stealing focus. */
 function applyInsertTab(state: LayoutState, op: Extract<LayoutOp, { type: 'insertTab' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
-  if (pane.host !== 'dock') throw new Error('layout: insertTab requires a docked pane')
+  if (pane.host !== 'dock') throw validationError('layout: insertTab requires a docked pane')
   assertFreeTab(state, op.tab.id)
   const focus = focusSnapshot(state, [pane.id])
   const tabs = insertAt(pane.tabs, op.index, op.tab.id)
@@ -213,8 +214,8 @@ function applyCloseTab(state: LayoutState, op: Extract<LayoutOp, { type: 'closeT
  */
 function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'insertPane' }>): ApplyResult {
   assertFreeNode(state, op.pane.id)
-  if (op.pane.tabs.length !== op.tabs.length) throw new Error('layout: insertPane tab records do not match the pane')
-  if (op.pane.host === 'dock' && op.tabs.length > 0) throw new Error('layout: insertPane returns a docked pane empty')
+  if (op.pane.tabs.length !== op.tabs.length) throw validationError('layout: insertPane tab records do not match the pane')
+  if (op.pane.host === 'dock' && op.tabs.length > 0) throw validationError('layout: insertPane returns a docked pane empty')
   const tabUpdates: Record<TabId, typeof op.tabs[number]> = {}
   for (const tab of op.tabs) {
     assertFreeTab(state, tab.id)
@@ -230,7 +231,7 @@ function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'inse
     case 'child': {
       const parent = getSplit(state, attach.parentId)
       const children = insertAt(parent.children, attach.index, op.pane.id)
-      if (attach.sizes.length !== children.length) throw new Error('layout: insertPane sizes do not match the split')
+      if (attach.sizes.length !== children.length) throw validationError('layout: insertPane sizes do not match the split')
       inverse.push({ type: 'resize', splitId: parent.id, sizes: parent.sizes })
       return {
         state: withNodes(withTabs(state, tabUpdates), {
@@ -242,7 +243,7 @@ function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'inse
     }
     case 'wrap': {
       if (!attach.split.children.includes(op.pane.id)) {
-        throw new Error('layout: insertPane wrap split does not list the pane')
+        throw validationError('layout: insertPane wrap split does not list the pane')
       }
       const rehomed = replaceInParent(state, attach.targetId, attach.split.id)
       return {
@@ -254,7 +255,7 @@ function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'inse
       }
     }
     case 'float': {
-      if (op.pane.host !== 'float') throw new Error('layout: float attachment requires a floating pane')
+      if (op.pane.host !== 'float') throw validationError('layout: float attachment requires a floating pane')
       const floats = insertAt(state.floats, attach.index, op.pane.id)
       return {
         state: withNodes(withTabs({ ...state, floats }, tabUpdates), { [op.pane.id]: op.pane }),
@@ -270,10 +271,10 @@ function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'inse
 /** Move a tab to a different docked pane and focus it there. */
 function applyMoveTab(state: LayoutState, op: Extract<LayoutOp, { type: 'moveTab' }>): ApplyResult {
   const from = findTabPane(state, op.tabId)
-  if (from.host !== 'dock') throw new Error('layout: moveTab source must be docked; use unfloat')
+  if (from.host !== 'dock') throw validationError('layout: moveTab source must be docked; use unfloat')
   const to = getPane(state, op.toPaneId)
-  if (to.host !== 'dock') throw new Error('layout: moveTab target must be docked')
-  if (to.id === from.id) throw new Error('layout: moveTab across one pane; use reorderTab')
+  if (to.host !== 'dock') throw validationError('layout: moveTab target must be docked')
+  if (to.id === from.id) throw validationError('layout: moveTab across one pane; use reorderTab')
   const index = from.tabs.indexOf(op.tabId)
   const focus = focusSnapshot(state, [from.id, to.id])
   const activeTabId = from.activeTabId === op.tabId ? neighbourTabId(from.tabs, index) : from.activeTabId
@@ -318,8 +319,8 @@ function applyFocusPane(state: LayoutState, op: Extract<LayoutOp, { type: 'focus
 /** Record the net result of a divider drag. */
 function applyResize(state: LayoutState, op: Extract<LayoutOp, { type: 'resize' }>): ApplyResult {
   const split = getSplit(state, op.splitId)
-  if (op.sizes.length !== split.children.length) throw new Error('layout: resize sizes do not match the split')
-  if (op.sizes.some(size => !(size > 0))) throw new Error('layout: resize sizes must all be above zero')
+  if (op.sizes.length !== split.children.length) throw validationError('layout: resize sizes do not match the split')
+  if (op.sizes.some(size => !(size > 0))) throw validationError('layout: resize sizes must all be above zero')
   return {
     state: withNodes(state, { [split.id]: { ...split, sizes: normalizeSizes(op.sizes) } }),
     inverse: [{ type: 'resize', splitId: split.id, sizes: split.sizes }],
@@ -330,7 +331,7 @@ function applyResize(state: LayoutState, op: Extract<LayoutOp, { type: 'resize' 
 function applyFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'float' }>): ApplyResult {
   getTab(state, op.tabId)
   const from = findTabPane(state, op.tabId)
-  if (from.host !== 'dock') throw new Error('layout: float requires a docked tab')
+  if (from.host !== 'dock') throw validationError('layout: float requires a docked tab')
   assertFreeNode(state, op.newPaneId)
   const index = from.tabs.indexOf(op.tabId)
   const focus = focusSnapshot(state, [from.id])
@@ -358,7 +359,7 @@ function applyUnfloat(state: LayoutState, op: Extract<LayoutOp, { type: 'unfloat
   const rect = floatRect(pane)
   const tabId = onlyTabId(pane)
   const to = getPane(state, op.toPaneId)
-  if (to.host !== 'dock') throw new Error('layout: unfloat target must be docked')
+  if (to.host !== 'dock') throw validationError('layout: unfloat target must be docked')
   const focus = focusSnapshot(state, [to.id])
   const docked = withNodes({ ...state, floats: removeAt(state.floats, floatIndex(state, op.paneId)) }, {
     [op.paneId]: null,
@@ -390,7 +391,7 @@ function applyMoveFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'moveF
 function applyResizeFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'resizeFloat' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   const rect = floatRect(pane)
-  if (!(op.rect.width > 0) || !(op.rect.height > 0)) throw new Error('layout: float size must be above zero')
+  if (!(op.rect.width > 0) || !(op.rect.height > 0)) throw validationError('layout: float size must be above zero')
   return {
     state: reshapeFloat(state, pane, op.rect),
     inverse: [{ type: 'resizeFloat', paneId: op.paneId, rect }, focusSnapshot(state, [])],
@@ -402,7 +403,7 @@ function applyRestoreFocus(state: LayoutState, op: Extract<LayoutOp, { type: 're
   const inverse = focusSnapshot(state, keysOf(op.paneActiveTabs))
   for (const paneId of op.floats) {
     const pane = getPane(state, paneId)
-    if (pane.host !== 'float') throw new Error(`layout: restoreFocus lists docked pane ${paneId} as floating`)
+    if (pane.host !== 'float') throw validationError(`layout: restoreFocus lists docked pane ${paneId} as floating`)
   }
   let next = state
   for (const [paneId, activeTabId] of entriesOf(op.paneActiveTabs)) {

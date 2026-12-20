@@ -5,6 +5,7 @@
  * carrier-error shape, the two single-project adaptations the appendix
  * authorizes). */
 
+import { transportError } from '../api/errors.ts'
 import {
   parseRemoteStreamServerMessage,
   REMOTE_STREAM_MUX_PATH,
@@ -339,7 +340,7 @@ export class RemoteStreamMuxClient {
   private receive(socket: ConnectionWebSocket, data: unknown): void {
     if (socket !== this.socket) return
     try {
-      if (typeof data !== 'string') throw new Error('api gateway: Remote stream WebSocket requires text messages')
+      if (typeof data !== 'string') throw transportError('api gateway: Remote stream WebSocket requires text messages')
       const frame = parseRemoteStreamServerMessage(data)
       const stream = this.streams.get(frame.streamId)
       if (stream === undefined) return
@@ -489,8 +490,8 @@ export class ClientUplinkQueue implements AsyncIterable<unknown>, AsyncIterator<
    * @param item - item the host validates against the method's uplink codec.
    */
   push(item: unknown): void {
-    if (this.closed) throw new Error(`client api: ${this.endpoint} stream has terminated`)
-    if (this.ended) throw new Error(`client api: ${this.endpoint} uplink was ended`)
+    if (this.closed) throw transportError(`client api: ${this.endpoint} stream has terminated`)
+    if (this.ended) throw transportError(`client api: ${this.endpoint} uplink was ended`)
     this.items.pushBack(item)
     this.signal()
   }
@@ -523,7 +524,7 @@ export class ClientUplinkQueue implements AsyncIterable<unknown>, AsyncIterator<
       if (this.closed) return UPLINK_DONE
       if (this.items.size > 0) return { value: this.items.popFront(), done: false }
       if (this.ended) return UPLINK_DONE
-      if (this.wake !== undefined) throw new Error(`client api: ${this.endpoint} uplink has one pending read`)
+      if (this.wake !== undefined) throw transportError(`client api: ${this.endpoint} uplink has one pending read`)
       await new Promise<void>((resolve) => { this.wake = resolve })
     }
   }

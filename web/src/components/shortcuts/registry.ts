@@ -1,4 +1,5 @@
 /** Command registration, normalized default bindings, and synchronous dispatch. */
+import { validationError } from '../../api/errors.ts'
 import { createSnapshotStore } from '../questions/store/index.ts'
 import { bindingIssue, bindingKey, effectiveShortcuts, initialShortcutConfig, isWebBindingAllowed, normalizeBinding, overlappingBindings, presentBinding, resolveShortcutDefault } from './protocol.ts'
 import type { ShortcutCommandId, ShortcutConfigSnapshot, ShortcutDefinition, ShortcutPlatform, ShortcutRuntime } from './protocol.ts'
@@ -50,7 +51,7 @@ export class ShortcutRegistry {
    * @returns idempotent disposer removing its reference row.
    */
   registerFixed(command: ShortcutFixedCommand): () => void {
-    if (this.fixedCommands.has(command.id) || this.commands.has(command.id)) throw new Error(`Duplicate shortcut command: ${command.id}`)
+    if (this.fixedCommands.has(command.id) || this.commands.has(command.id)) throw validationError(`Duplicate shortcut command: ${command.id}`)
     for (const binding of command.bindings) normalizeBinding(binding, this.platform)
     this.fixedCommands.set(command.id, command)
     this.refreshLabels()
@@ -84,20 +85,20 @@ export class ShortcutRegistry {
    * @returns idempotent disposer removing both matching and catalog entries.
    */
   register(command: ShortcutCommand): () => void {
-    if (this.commands.has(command.id) || this.fixedCommands.has(command.id)) throw new Error(`Duplicate shortcut command: ${command.id}`)
+    if (this.commands.has(command.id) || this.fixedCommands.has(command.id)) throw validationError(`Duplicate shortcut command: ${command.id}`)
     for (const runtime of ['desktop', 'web'] as const) {
       for (const platform of ['macos', 'windows', 'linux'] as const) {
         const candidate = resolveShortcutDefault(command, runtime, platform)
         if (candidate === undefined) continue
         const binding = normalizeBinding(candidate, platform)
         if (runtime === 'web' && !isWebBindingAllowed(binding, platform)) {
-          throw new Error(`Unsupported Web shortcut: ${command.id}`)
+          throw validationError(`Unsupported Web shortcut: ${command.id}`)
         }
-        if (bindingIssue(binding, runtime, platform) !== null) throw new Error(`Reserved shortcut default: ${command.id}`)
+        if (bindingIssue(binding, runtime, platform) !== null) throw validationError(`Reserved shortcut default: ${command.id}`)
         for (const existing of this.commands.values()) {
           const other = resolveShortcutDefault(existing, runtime, platform)
           if (other !== undefined && overlappingBindings(binding, normalizeBinding(other, platform))) {
-            throw new Error(`Conflicting shortcut defaults: ${command.id} and ${existing.id} (${runtime}:${platform})`)
+            throw validationError(`Conflicting shortcut defaults: ${command.id} and ${existing.id} (${runtime}:${platform})`)
           }
         }
       }
