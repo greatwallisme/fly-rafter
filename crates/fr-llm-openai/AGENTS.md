@@ -12,7 +12,7 @@ OpenAI 兼容 provider：`openai-completions` 与 `openai-responses` 两种 wire
 
 ## 关键文件
 
-- `src/adapter.rs` — 双协议执行壳：一次捕获 route profiles，拒绝路由不具备的能力。
+- `src/adapter.rs` — 双协议执行壳入口（`LlmAdapter` 实现）：一次捕获 route profiles，拒绝路由不具备的能力。子模块：`adapter/options.rs`（模型目录/路由与配置解析）、`adapter/translate.rs`（消息/工具/流翻译）、`adapter/transport.rs`（HTTP/SSE、流读取与终态）、`adapter/tests.rs`。
 - `src/compat.rs` — 每 route/model 的 `CompatProfile` 开关解析。
 - `src/params.rs` / `src/responses.rs` — Completions / Responses 请求参数装配（key 顺序按 dsh 插入序）。
 - `src/sse.rs` — OpenAI SDK 风格 SSE 解码（不是 deepseek 的 WHATWG 解析器）。
