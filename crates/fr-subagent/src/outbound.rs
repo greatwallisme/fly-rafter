@@ -244,6 +244,7 @@ impl WireSeams {
             header: log.header.unwrap_or(Value::Null),
             inherited_event_count: log.inherited_event_count,
             total: log.total,
+            revision: log.revision,
             events: log.events,
         })
     }
@@ -269,6 +270,7 @@ impl Seams for WireSeams {
             header: log.header.unwrap_or(Value::Null),
             inherited_event_count: log.inherited_event_count,
             total: log.total,
+            revision: log.revision,
             events: log.events,
         })
     }

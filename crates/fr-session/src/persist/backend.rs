@@ -625,6 +625,26 @@ impl JsonlBackend {
         &self,
         id: &SessionId,
     ) -> Result<Option<Arc<super::read::ReadOutcome>>, PersistError> {
+        Ok(self
+            .cold_read_with_revision(id)?
+            .map(|(outcome, _)| outcome))
+    }
+
+    /// Reads one stored session's balanced log together with the artifact's
+    /// current revision token (the `FileIdentity` text the persistence face
+    /// uses to detect rewrites and generation swaps).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same refusals as [`Self::cold_read`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the vocabulary lock is poisoned.
+    pub fn cold_read_with_revision(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<(Arc<super::read::ReadOutcome>, String)>, PersistError> {
         // Resolve the generation and stat the artifact, then serve the cached
         // decode if the file identity is unchanged. The decode+validate is the
         // expensive part (bug.md §4.4: ~109ms for a 2.2MB log, dominated by
@@ -636,13 +656,14 @@ impl JsonlBackend {
         };
         Self::generation_version_gate(id, &selected)?;
         let identity = super::io::file_identity(&selected.source_path)?;
+        let revision = identity.revision();
         {
             let cache = super::tracker::lock(&self.cold_cache);
             if let Some(cached) = cache.entries.get(id)
                 && cached.identity == identity
                 && cached.path == selected.source_path
             {
-                return Ok(Some(Arc::clone(&cached.outcome)));
+                return Ok(Some((Arc::clone(&cached.outcome), revision)));
             }
         }
         let known = self.known.lock().expect("vocabulary lock").clone();
@@ -660,7 +681,7 @@ impl JsonlBackend {
                 outcome: Arc::clone(&outcome),
             },
         );
-        Ok(Some(outcome))
+        Ok(Some((outcome, revision)))
     }
 
     /// Declares plugin-owned durable event types into the read-path

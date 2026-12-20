@@ -26,6 +26,9 @@ pub struct Observation {
     pub inherited_event_count: u64,
     /// The full event count of the observed log.
     pub total: u64,
+    /// The stored artifact revision when the observation came from a
+    /// paged cold read; live reads carry `None`.
+    pub revision: Option<String>,
     /// The contiguous events at the cut (from the requested start index
     /// through `total`).
     pub events: Vec<Value>,
@@ -474,6 +477,10 @@ impl Drop for DeliveryInFlight<'_> {
     }
 }
 
+/// The per-session catalog cache cap: bounded so a long-lived host that
+/// lists many sessions cannot retain every catalog state forever.
+pub(crate) const CATALOG_CACHE_CAP: usize = 256;
+
 /// One cached catalog fold cut for a session: the number of events
 /// already folded, the inherited boundary, and the folded projection
 /// state. The cache advances from `total` on every listing instead of
@@ -484,8 +491,51 @@ struct CatalogCacheEntry {
     inherited_event_count: u64,
     /// The number of events already folded into `state`.
     total: u64,
+    /// The immutable session header paired with the fold.
+    header: Value,
+    /// The stored artifact revision paired with the fold, when the source
+    /// reported one.
+    revision: Option<String>,
     /// The folded catalog projection state.
     state: Value,
+    /// The last tail-probe failure already reported for this cached cut, so
+    /// a persistent fallback logs once rather than on every poll.
+    last_tail_error: Option<String>,
+}
+
+/// The bounded per-session catalog fold cache: entries by session id plus
+/// insertion order for FIFO eviction (a refreshed entry moves to the back).
+#[derive(Default)]
+struct CatalogCache {
+    entries: std::collections::BTreeMap<String, CatalogCacheEntry>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl CatalogCache {
+    /// Returns one cached fold cut.
+    fn get(&self, id: &str) -> Option<&CatalogCacheEntry> {
+        self.entries.get(id)
+    }
+
+    /// Inserts or refreshes one cached fold cut, evicting the oldest entry
+    /// when the cap is exceeded.
+    fn insert(&mut self, id: String, entry: CatalogCacheEntry) {
+        self.order.retain(|existing| existing != &id);
+        self.order.push_back(id.clone());
+        self.entries.insert(id, entry);
+        while self.entries.len() > CATALOG_CACHE_CAP {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// Drops one session's cached fold cut.
+    fn remove(&mut self, id: &str) {
+        self.entries.remove(id);
+        self.order.retain(|existing| existing != id);
+    }
 }
 
 /// The continuation manager.
@@ -520,8 +570,9 @@ pub struct Manager {
     /// Per-session incremental catalog folds: a listing refreshes only
     /// the events appended since the last refresh instead of re-reading
     /// the whole transcript (the TUI polls `listDescendants` while any
-    /// delegation runs).
-    catalog_cache: Mutex<std::collections::BTreeMap<String, CatalogCacheEntry>>,
+    /// delegation runs). Bounded so many listed sessions cannot grow the
+    /// map without limit.
+    catalog_cache: Mutex<CatalogCache>,
 }
 
 impl Manager {
@@ -538,7 +589,7 @@ impl Manager {
             roots: Mutex::new(std::collections::BTreeMap::new()),
             in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
             caller_results: Mutex::new(std::collections::BTreeMap::new()),
-            catalog_cache: Mutex::new(std::collections::BTreeMap::new()),
+            catalog_cache: Mutex::new(CatalogCache::default()),
         }
     }
 
@@ -1348,8 +1399,8 @@ impl Manager {
     ///
     /// # Panics
     ///
-    /// Panics when the resident, caller-result, pool, or per-child operation
-    /// lock is poisoned.
+    /// Panics when the resident, caller-result, catalog-cache, pool, or
+    /// per-child operation lock is poisoned.
     pub fn dispose_activation(&self, child_id: &str) -> Result<(), SubagentError> {
         let child_mutex = self.child_lock(child_id);
         let _guard = child_mutex.lock().expect("child lock");
@@ -1410,6 +1461,10 @@ impl Manager {
             .lock()
             .expect("caller results lock")
             .remove(child_id);
+        self.catalog_cache
+            .lock()
+            .expect("catalog cache lock")
+            .remove(child_id);
         if failures.is_empty() {
             Ok(())
         } else {
@@ -1459,6 +1514,10 @@ impl Manager {
         self.caller_results
             .lock()
             .expect("caller results lock")
+            .remove(&activation.child_id);
+        self.catalog_cache
+            .lock()
+            .expect("catalog cache lock")
             .remove(&activation.child_id);
     }
 
@@ -1645,6 +1704,7 @@ impl Manager {
                 header: serde_json::Value::Null,
                 inherited_event_count: 0,
                 total: 0,
+                revision: None,
                 events: Vec::new(),
             });
         let suffix_start = usize::try_from(*output_start).unwrap_or(0);
@@ -1767,9 +1827,10 @@ impl Manager {
     ///
     /// The fold is cached per session and advanced from the previously
     /// observed tail, so repeated polling reads only newly appended
-    /// events. A truncated or rewritten log (lower total, changed
-    /// inherited boundary, or a non-contiguous tail) falls back to a
-    /// fresh read from zero.
+    /// events. A truncated log (lower total), a changed session header or
+    /// stored revision, a changed inherited boundary, or a non-contiguous
+    /// tail falls back to a fresh read from zero; cold reads without a
+    /// revision token (legacy peers) always refresh from zero.
     ///
     /// # Errors
     ///
@@ -1789,13 +1850,20 @@ impl Manager {
             .expect("catalog cache lock")
             .get(parent_session_id)
             .cloned();
+        let previous_tail_error = cached
+            .as_ref()
+            .and_then(|entry| entry.last_tail_error.clone());
         let mut tail_start = cached.as_ref().map_or(0, |entry| entry.total);
+        let mut tail_error: Option<String> = None;
         let (observation, state, inherited) = match cached {
-            Some(entry) => {
-                if let Ok(observation) = self.seams.observe_from(parent_session_id, entry.total) {
+            Some(entry) => match self.seams.observe_from(parent_session_id, entry.total) {
+                Ok(observation) => {
                     let appended = u64::try_from(observation.events.len()).unwrap_or(u64::MAX);
                     if observation.total >= entry.total
                         && observation.inherited_event_count == entry.inherited_event_count
+                        && observation.header == entry.header
+                        && observation.revision == entry.revision
+                        && (observation.source == "live" || observation.revision.is_some())
                         && observation.total - entry.total == appended
                     {
                         let mut state = entry.state;
@@ -1811,17 +1879,35 @@ impl Manager {
                         tail_start = 0;
                         self.catalog_snapshot(parent_session_id)?
                     }
-                } else {
-                    tail_start = 0;
-                    self.catalog_snapshot(parent_session_id)?
                 }
-            }
+                Err(error) => {
+                    tail_error = Some(error.clone());
+                    tail_start = 0;
+                    self.catalog_snapshot(parent_session_id)
+                        .map_err(|snapshot_error| {
+                            SubagentError::new(
+                                snapshot_error.code,
+                                format!(
+                                    "{} (tail observation failed: {error})",
+                                    snapshot_error.message
+                                ),
+                            )
+                        })?
+                }
+            },
             None => self.catalog_snapshot(parent_session_id)?,
         };
         let entries = crate::catalog::entries(Some(&state)).map_err(|detail| {
             SubagentError::new("SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE", detail)
         })?;
         let total = observation.total;
+        if let Some(error) = tail_error.as_deref()
+            && previous_tail_error.as_deref() != Some(error)
+        {
+            eprintln!(
+                "fr: subagent: catalog tail observation for \"{parent_session_id}\" failed: {error}; refreshing from zero"
+            );
+        }
         {
             let mut cache = self.catalog_cache.lock().expect("catalog cache lock");
             let replace = cache
@@ -1833,7 +1919,10 @@ impl Manager {
                     CatalogCacheEntry {
                         inherited_event_count: inherited,
                         total,
+                        header: observation.header,
+                        revision: observation.revision,
                         state,
+                        last_tail_error: tail_error,
                     },
                 );
             }

@@ -205,7 +205,7 @@ pub mod session_persistence {
     /// dylib shell stays declare/describe/projections only.
     pub const METHOD_PERSISTED_LIST: u32 = 1002;
     /// `{"id", "from"?, "to"?, "includeEvents"?}` →
-    /// `{"log": {"header", "inheritedEventCount", "events", "total"}}`
+    /// `{"log": {"header", "inheritedEventCount", "events", "total", "revision"}}`
     /// or `{}` — the balanced cold log (dsh `readColdSessionLog`).
     ///
     /// The log carries the stored events plus the interrupted-turn
@@ -214,6 +214,9 @@ pub mod session_persistence {
     /// error-name check's wire form). The optional `from`/`to` slice and
     /// `includeEvents: false` probe keep long cold logs under the dsh ABI
     /// reply ceiling; the default (no range) remains the full balanced log.
+    /// Paged replies also carry the stored artifact's `revision` token so
+    /// read caches can invalidate on an out-of-band rewrite or generation
+    /// swap; the legacy `{id}` reply keeps its exact shape.
     pub const METHOD_PERSISTED_COLD_READ: u32 = 1003;
     /// `{"types": ["...", ...]}` → `{"declared": n}` — the idempotent
     /// activation-time declare (the Q34A twin for re-activations).

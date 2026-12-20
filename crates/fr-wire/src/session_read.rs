@@ -22,6 +22,8 @@ pub struct SessionLog {
     pub events: Vec<Value>,
     /// The number of balanced events in the complete log.
     pub total: u64,
+    /// The stored artifact revision when the peer reports paged cold reads.
+    pub revision: Option<String>,
 }
 
 /// The initial page width in events for each paged read.
@@ -38,6 +40,8 @@ struct LogFields {
     inherited_event_count: u64,
     /// The balanced event count when the peer reports it.
     total: Option<u64>,
+    /// The stored artifact revision when the reply carries it.
+    revision: Option<String>,
     /// The verbatim event array when the reply carries it.
     events: Option<Vec<Value>>,
 }
@@ -58,6 +62,19 @@ fn decode_reply(prefix: &str, reply: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(reply).map_err(|error| format!("{prefix} decode failed: {error}"))
 }
 
+/// Slices a legacy full reply's event array to the requested tail and
+/// returns the full log length.
+fn legacy_tail(prefix: &str, events: Vec<Value>, start: u64) -> Result<(Vec<Value>, u64), String> {
+    let total = u64::try_from(events.len()).map_err(|error| error.to_string())?;
+    if start > total {
+        return Err(format!(
+            "{prefix} range {start}..{total} is outside the log (0..{total})"
+        ));
+    }
+    let skip = usize::try_from(start).map_err(|error| error.to_string())?;
+    Ok((events.into_iter().skip(skip).collect(), total))
+}
+
 /// Extracts the shared log fields from one owned log object, moving
 /// the event array out instead of cloning every event value.
 fn log_fields(mut log: Value) -> Result<LogFields, String> {
@@ -67,6 +84,10 @@ fn log_fields(mut log: Value) -> Result<LogFields, String> {
         .and_then(Value::as_u64)
         .unwrap_or_default();
     let total = log.get("total").and_then(Value::as_u64);
+    let revision = log
+        .get("revision")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let events = match log.get_mut("events").map(Value::take) {
         Some(Value::Array(items)) => Some(items),
         Some(_) => return Err("session read reply events must be an array".to_owned()),
@@ -76,6 +97,7 @@ fn log_fields(mut log: Value) -> Result<LogFields, String> {
         header,
         inherited_event_count,
         total,
+        revision,
         events,
     })
 }
@@ -181,16 +203,18 @@ pub fn read_live_log_from(
         header,
         inherited_event_count,
         total,
+        revision,
         events: legacy_events,
     } = fields;
     let Some(total) = total else {
         let events = legacy_events.unwrap_or_default();
-        let total = u64::try_from(events.len()).map_err(|error| error.to_string())?;
+        let (events, total) = legacy_tail("session read", events, start)?;
         return Ok(Some(SessionLog {
             header,
             inherited_event_count,
             events,
             total,
+            revision,
         }));
     };
     let events = fetch_live_pages(id, PAGE_EVENTS, start, total, require)?;
@@ -199,6 +223,7 @@ pub fn read_live_log_from(
         inherited_event_count,
         events,
         total,
+        revision,
     }))
 }
 
@@ -210,7 +235,11 @@ fn fetch_cold_pages(
     total: u64,
     require: &mut RequireFn<'_>,
 ) -> Result<Vec<Value>, String> {
-    let start = start.min(total);
+    if start > total {
+        return Err(format!(
+            "session cold read range {start}..{total} is outside the log (0..{total})"
+        ));
+    }
     let mut events = Vec::new();
     let mut from = start;
     let mut page = initial_page.min((total - start).max(1));
@@ -274,7 +303,11 @@ pub fn read_cold_log_from(
     start: u64,
     require: &mut RequireFn<'_>,
 ) -> Result<Option<SessionLog>, String> {
-    let probe = encode_request("cold probe", &json!({ "id": id, "includeEvents": false }))?;
+    let mut probe_request = json!({ "id": id, "includeEvents": false });
+    if start > 0 {
+        probe_request["from"] = json!(start);
+    }
+    let probe = encode_request("cold probe", &probe_request)?;
     let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &probe)?;
     let mut parsed = decode_reply("session cold read", &reply)?;
     let Some(log) = parsed.get_mut("log").map(Value::take) else {
@@ -285,16 +318,18 @@ pub fn read_cold_log_from(
         header,
         inherited_event_count,
         total,
+        revision,
         events: legacy_events,
     } = fields;
     let Some(total) = total else {
         let events = legacy_events.unwrap_or_default();
-        let total = u64::try_from(events.len()).map_err(|error| error.to_string())?;
+        let (events, total) = legacy_tail("session cold read", events, start)?;
         return Ok(Some(SessionLog {
             header,
             inherited_event_count,
             events,
             total,
+            revision,
         }));
     };
     let events = fetch_cold_pages(id, PAGE_EVENTS, start, total, require)?;
@@ -303,12 +338,13 @@ pub fn read_cold_log_from(
         inherited_event_count,
         events,
         total,
+        revision,
     }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{read_cold_log, read_live_log, read_live_log_from};
+    use super::{read_cold_log, read_cold_log_from, read_live_log, read_live_log_from};
     use crate::services::session_persistence as fr_wire_services;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
@@ -389,6 +425,90 @@ mod tests {
         assert_eq!(payloads[0]["from"], json!(128));
         assert_eq!(payloads[1]["from"], json!(128));
         assert_eq!(payloads[1]["to"], json!(140));
+    }
+
+    #[test]
+    fn cold_read_from_start_fetches_only_the_requested_tail() {
+        let all: Vec<Value> = (0..140).map(event).collect();
+        let mut queue: VecDeque<Value> = VecDeque::new();
+        queue.push_back(json!({"log": {
+            "header": {"id": "s1"},
+            "inheritedEventCount": 0,
+            "total": 140,
+            "revision": "rev-1",
+            "events": []
+        }}));
+        queue.push_back(json!({"log": {"events": all[128..]}}));
+        let mut payloads = Vec::new();
+        let mut require = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_PERSISTED_COLD_READ);
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            payloads.push(parsed);
+            Ok(
+                serde_json::to_vec(&queue.pop_front().expect("scripted reply"))
+                    .expect("reply json"),
+            )
+        };
+        let log = read_cold_log_from("s1", 128, &mut require)
+            .expect("cold tail read")
+            .expect("stored session");
+        assert_eq!(log.events.len(), 12);
+        assert_eq!(log.total, 140);
+        assert_eq!(log.revision.as_deref(), Some("rev-1"));
+        assert_eq!(payloads[0]["from"], json!(128));
+        assert_eq!(payloads[1]["from"], json!(128));
+        assert_eq!(payloads[1]["to"], json!(140));
+    }
+
+    #[test]
+    fn tail_reads_slice_legacy_replies_and_refuse_starts_beyond_the_log() {
+        let mut legacy_live = |_method: u32, _payload: &[u8]| {
+            Ok(
+                serde_json::to_vec(&json!({"events": [event(0), event(1), event(2)]}))
+                    .expect("legacy reply"),
+            )
+        };
+        let log = read_live_log_from("s1", 1, &mut legacy_live)
+            .expect("legacy live tail")
+            .expect("live");
+        assert_eq!(log.total, 3);
+        assert_eq!(log.events.len(), 2);
+        assert_eq!(log.events[0]["seq"], json!(1));
+
+        let mut legacy_cold = |_method: u32, _payload: &[u8]| {
+            Ok(
+                serde_json::to_vec(&json!({"log": {"events": [event(0), event(1), event(2)]}}))
+                    .expect("legacy reply"),
+            )
+        };
+        let log = read_cold_log_from("s1", 1, &mut legacy_cold)
+            .expect("legacy cold tail")
+            .expect("stored");
+        assert_eq!(log.total, 3);
+        assert_eq!(log.events.len(), 2);
+        assert_eq!(log.events[0]["seq"], json!(1));
+
+        let mut legacy_beyond = |_method: u32, _payload: &[u8]| {
+            Ok(serde_json::to_vec(&json!({"events": [event(0)]})).expect("legacy reply"))
+        };
+        let error = read_live_log_from("s1", 2, &mut legacy_beyond)
+            .expect_err("a legacy start beyond the log refuses");
+        assert!(error.contains("session read range 2..1"), "{error}");
+
+        let mut cold_beyond = |_method: u32, payload: &[u8]| {
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            assert_eq!(parsed["from"], json!(5));
+            Ok(serde_json::to_vec(&json!({"log": {
+                "header": {"id": "s1"},
+                "inheritedEventCount": 0,
+                "total": 3,
+                "events": []
+            }}))
+            .expect("probe reply"))
+        };
+        let error = read_cold_log_from("s1", 5, &mut cold_beyond)
+            .expect_err("a cold start beyond the log refuses");
+        assert!(error.contains("session cold read range 5..3"), "{error}");
     }
 
     #[test]

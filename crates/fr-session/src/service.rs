@@ -1577,29 +1577,29 @@ fn service_persisted_cold_read(
     let id = require_id(request, "id")?;
     let loaded = service
         .backend
-        .cold_read(&id)
+        .cold_read_with_revision(&id)
         .map_err(persisted_cold_read_text)?;
-    let Some(loaded) = loaded else {
+    let Some((loaded, revision)) = loaded else {
         return reply_bytes(&serde_json::json!({}), "cold-read absence");
     };
     // Synthesize the interrupted-turn closers first; the common settled log
-    // has none, so serialize the borrowed events directly and clone only when
-    // there is something to append (bug.md R2: no per-call full-log copy).
+    // has none. A probe or a tail page that does not intersect the stored
+    // prefix avoids copying the full log (bug.md R2: no per-call full-log
+    // copy): only a page spanning the stored/closer boundary materializes
+    // the requested slice.
     let closers = crate::repair::open_turn_closers(
         &loaded.events,
         crate::repair::OpenTurnCloseCause::Interrupted,
     )
     .map_err(|error| format!("cold read closer synthesis failed: {error}"))?;
-    let mut balanced;
-    let events: &[SessionEvent] = if closers.is_empty() {
-        &loaded.events
-    } else {
-        balanced = loaded.events.clone();
-        balanced.extend(closers);
-        &balanced
-    };
-    let total = u64::try_from(events.len())
-        .map_err(|error| format!("cold read event count overflow: {error}"))?;
+    let total = u64::try_from(
+        loaded
+            .events
+            .len()
+            .checked_add(closers.len())
+            .ok_or_else(|| "cold read event count overflow".to_owned())?,
+    )
+    .map_err(|error| format!("cold read event count overflow: {error}"))?;
     let from = optional_u64(request, "from")?.unwrap_or(0);
     let to = optional_u64(request, "to")?.unwrap_or(total);
     if from > to || to > total {
@@ -1613,19 +1613,31 @@ fn service_persisted_cold_read(
         || request.get("includeEvents").is_some();
     let from_index = usize::try_from(from).map_err(|error| error.to_string())?;
     let to_index = usize::try_from(to).map_err(|error| error.to_string())?;
-    let slice: &[SessionEvent] = if include_events {
-        &events[from_index..to_index]
-    } else {
+    let stored_len = loaded.events.len();
+    let mut balanced = Vec::new();
+    let slice: &[SessionEvent] = if !include_events {
         &[]
+    } else if closers.is_empty() {
+        &loaded.events[from_index..to_index]
+    } else if from_index >= stored_len {
+        &closers[from_index - stored_len..to_index - stored_len]
+    } else if to_index <= stored_len {
+        &loaded.events[from_index..to_index]
+    } else {
+        balanced.extend_from_slice(&loaded.events[from_index..]);
+        balanced.extend_from_slice(&closers[..to_index - stored_len]);
+        &balanced
     };
     // Serialize the balanced log slice in one pass (borrowed typed events).
-    // The legacy `{id}` request keeps its exact reply shape (no `total`).
+    // The legacy `{id}` request keeps its exact reply shape (no `total` or
+    // revision).
     let reply = ColdReadReply {
         log: ColdReadLog {
             header: &loaded.meta,
             inherited_event_count: loaded.inherited_event_count,
             events: slice,
             total: paged.then_some(total),
+            revision: paged.then_some(revision),
         },
     };
     serde_json::to_vec(&reply).map_err(|error| format!("cold read reply encode failed: {error}"))
@@ -1646,6 +1658,8 @@ struct ColdReadLog<'a> {
     events: &'a [SessionEvent],
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
 }
 
 /// Serves one stored session's latest `request/header` snapshot (the M3
@@ -3592,6 +3606,10 @@ mod tests {
             log.get("total").is_none(),
             "the legacy {{id}} reply keeps its exact shape"
         );
+        assert!(
+            log.get("revision").is_none(),
+            "the legacy {{id}} reply keeps its exact shape"
+        );
 
         let probe = call(
             &mut service,
@@ -3605,6 +3623,10 @@ mod tests {
         );
         assert_eq!(probe["log"]["events"], serde_json::json!([]));
         assert_eq!(probe["log"]["header"]["id"], "s1");
+        let revision = probe["log"]["revision"]
+            .as_str()
+            .expect("paged cold read reports its artifact revision");
+        assert_ne!(revision, "");
 
         let page = call(
             &mut service,
@@ -3616,6 +3638,19 @@ mod tests {
         assert_eq!(page_events.len(), 1);
         assert_eq!(page_events[0]["seq"], events[1]["seq"]);
         assert_eq!(page["log"]["total"], serde_json::json!(events.len() as u64));
+        assert_eq!(page["log"]["revision"].as_str(), Some(revision));
+
+        let tail_start = events.len() - 1;
+        let tail = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_READ,
+            &serde_json::json!({ "id": "s1", "from": tail_start, "to": events.len() }),
+        )
+        .expect("closer-only cold tail");
+        let tail_events = tail["log"]["events"].as_array().expect("tail events");
+        assert_eq!(tail_events.len(), 1);
+        assert_eq!(tail_events[0]["seq"], events[tail_start]["seq"]);
+        assert_eq!(tail["log"]["revision"].as_str(), Some(revision));
 
         let outside = call(
             &mut service,

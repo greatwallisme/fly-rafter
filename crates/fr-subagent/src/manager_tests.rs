@@ -53,6 +53,8 @@ struct FakeSeams {
     /// The `observe_from` call starts per session (the incremental-read
     /// pins read it).
     observe_starts: Mutex<Vec<(String, u64)>>,
+    /// The scripted stored-artifact revisions per session.
+    revisions: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeSeams {
@@ -94,11 +96,18 @@ impl FakeSeams {
             );
         }
         let total = u64::try_from(all.len()).expect("fixture event count fits u64");
+        let revision = self
+            .revisions
+            .lock()
+            .expect("revisions lock")
+            .get(id)
+            .cloned();
         Some(Observation {
             source: "live".to_owned(),
             header,
             inherited_event_count: inherited,
             total,
+            revision,
             events: all,
         })
     }
@@ -284,6 +293,12 @@ impl Seams for FakeSeams {
         let full = self
             .observe_merged(id)
             .ok_or_else(|| format!("no session {id}"))?;
+        if start > full.total {
+            return Err(format!(
+                "session \"{id}\" range {start}..{} is outside the log (0..{})",
+                full.total, full.total
+            ));
+        }
         let skip = usize::try_from(start).unwrap_or(usize::MAX);
         Ok(Observation {
             events: full.events.into_iter().skip(skip).collect(),
@@ -2275,4 +2290,192 @@ fn list_children_resets_when_the_observed_log_is_rewritten() {
         vec![0, 2, 0],
         "the stale tail probe is followed by a fresh read from zero"
     );
+}
+
+#[test]
+fn observe_from_refuses_a_start_beyond_the_log() {
+    let (seams, _manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let error = seams
+        .observe_from("parent-1", 1)
+        .expect_err("a start beyond the log refuses");
+    assert!(error.contains("is outside the log"), "{error}");
+}
+
+#[test]
+fn list_children_bounds_the_catalog_cache() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    for index in 0..=crate::manager::CATALOG_CACHE_CAP {
+        let id = format!("parent-{index}");
+        seams.script(
+            &id,
+            json!({ "delegationDepth": 0 }),
+            0,
+            vec![json!({
+                "type": wire::CATALOG_EVENT,
+                "seq": 0,
+                "data": crate::catalog::local_row(
+                    &format!("child-{index}"),
+                    u64::try_from(index).expect("fixture index fits u64"),
+                    "row",
+                ),
+            })],
+        );
+        manager
+            .list_children(&id)
+            .expect("the catalog read succeeds");
+    }
+    seams
+        .observe_starts
+        .lock()
+        .expect("observe starts lock")
+        .clear();
+    let oldest = "parent-0".to_owned();
+    let newest = format!("parent-{}", crate::manager::CATALOG_CACHE_CAP);
+    manager
+        .list_children(&oldest)
+        .expect("the evicted catalog re-reads");
+    manager
+        .list_children(&newest)
+        .expect("the cached catalog reads");
+    let starts: Vec<(String, u64)> = seams
+        .observe_starts
+        .lock()
+        .expect("observe starts lock")
+        .clone();
+    assert_eq!(
+        starts,
+        vec![(oldest, 0), (newest, 1)],
+        "the oldest entry is evicted and the newest still advances from its tail"
+    );
+}
+
+#[test]
+fn list_children_resets_when_the_header_changes_at_the_same_total() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 1 }),
+        0,
+        vec![json!({
+            "type": wire::CATALOG_EVENT,
+            "seq": 0,
+            "data": crate::catalog::local_row("child-a", 1, "child"),
+        })],
+    );
+    manager
+        .list_children("parent-1")
+        .expect("the first catalog read succeeds");
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 2 }),
+        0,
+        vec![json!({
+            "type": wire::CATALOG_EVENT,
+            "seq": 0,
+            "data": crate::catalog::local_row("child-a", 1, "child"),
+        })],
+    );
+    manager
+        .list_children("parent-1")
+        .expect("the header-changed catalog resets");
+
+    let starts: Vec<u64> = seams
+        .observe_starts
+        .lock()
+        .expect("observe starts lock")
+        .iter()
+        .filter(|(id, _)| id == "parent-1")
+        .map(|(_, start)| *start)
+        .collect();
+    assert_eq!(starts, vec![0, 1, 0]);
+}
+
+#[test]
+fn list_children_resets_when_the_stored_revision_changes() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![json!({
+            "type": wire::CATALOG_EVENT,
+            "seq": 0,
+            "data": crate::catalog::local_row("child-a", 1, "child"),
+        })],
+    );
+    seams
+        .revisions
+        .lock()
+        .expect("revisions lock")
+        .insert("parent-1".to_owned(), "rev-1".to_owned());
+    manager
+        .list_children("parent-1")
+        .expect("the first catalog read succeeds");
+    seams
+        .revisions
+        .lock()
+        .expect("revisions lock")
+        .insert("parent-1".to_owned(), "rev-2".to_owned());
+    manager
+        .list_children("parent-1")
+        .expect("the revision-changed catalog resets");
+
+    let starts: Vec<u64> = seams
+        .observe_starts
+        .lock()
+        .expect("observe starts lock")
+        .iter()
+        .filter(|(id, _)| id == "parent-1")
+        .map(|(_, start)| *start)
+        .collect();
+    assert_eq!(starts, vec![0, 1, 0]);
+}
+
+#[test]
+fn list_children_preserves_the_tail_error_when_the_snapshot_fails() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![json!({
+            "type": wire::CATALOG_EVENT,
+            "seq": 0,
+            "data": crate::catalog::local_row("child-a", 1, "child"),
+        })],
+    );
+    manager
+        .list_children("parent-1")
+        .expect("the initial catalog read succeeds");
+    seams
+        .scripted
+        .lock()
+        .expect("scripted lock")
+        .remove("parent-1");
+
+    let error = manager
+        .list_children("parent-1")
+        .expect_err("both the tail and snapshot reads fail");
+    assert_eq!(error.code, "SUBAGENT_CONTROL_QUERY_UNAVAILABLE");
+    assert!(
+        error.message.contains("tail observation failed"),
+        "{error:?}"
+    );
+    assert!(error.message.contains("no session parent-1"), "{error:?}");
 }
