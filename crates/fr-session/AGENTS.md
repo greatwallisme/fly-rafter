@@ -21,7 +21,7 @@
 - `src/message_projection.rs` — 插件自有事件的纯解释器，在 surface fold 内改写既有消息内容。
 - `src/tool_history.rs` — 与能力无关的工具历史投影。
 - `src/vocabulary.rs` — 核心类型 + 激活期插件声明聚合；读取路径拒绝未知必需事件。
-- `src/service.rs` — 动态通道方法面 + Q43-A outbound drain lane。
+- `src/service.rs` — 动态通道方法面入口与 `SessionService` 状态/公共 API；`src/service/dispatch.rs` 方法表与 reply 编码、`service/lifecycle.rs` create/resume/fork/dispose、`service/sync.rs` unstored suffix/checkpoint/outbound mirror、`service/listeners.rs` 事件类型声明与解码；测试在 `src/service/tests.rs`。Q43-A outbound drain lane 在 sync/dispatch 间协作。
 - `src/persist/` — v4 JSONL（可选 zstd）持久化后端；`persist/export.rs` 出 canonical JSONL 导出文本（写侧 `to_header_line` + `event_lines`，供 `PERSISTED_EXPORT_TEXT` 选择子）。
 
 ## 数据流与状态机
