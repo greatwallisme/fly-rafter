@@ -11,7 +11,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 
 ## 关键文件
 
-- `src/manager.rs` — 激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。
+- `src/manager.rs` — 入口/公共 re-export：激活驻留、输入准入、冷恢复与结算投递；跨插件依赖集中为可测 trait。子模块：`manager/types.rs`（seam/配置/Provider/Delivery/请求与配额类型）、`manager/manager_impl.rs`（Manager 状态机与 catalog 缓存）、`manager/provider.rs`（外部 provider 运行/终态与激活回收）。
 - `src/runtime.rs` — `subagents` 服务面（start/interrupt/send/join probe/两个 listing 面；workflow 载体扩展：caller delivery、provider-exists、activation-result、activation-dispose，见 PRD 19.2 条 140）。
 - `src/tools.rs` — 六个模型工具（`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`, `list_agents`, `list_subagent_models`）。
 - `src/structured.rs` — 每子代理作用域的 structured-output 运行时（D1-B）。

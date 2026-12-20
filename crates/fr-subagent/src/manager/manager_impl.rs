@@ -1,0 +1,948 @@
+use super::{
+    Activation, ActivationPool, ChildRoute, Config, Delivery, Provider, Resource, Seams,
+    current_provider, is_terminal,
+};
+use crate::domain::SubagentError;
+use serde_json::Value;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+/// Marks one settlement delivery as in flight for its parent session for
+/// the guard's whole lifetime (RAII; a panicking delivery also clears the
+/// mark on unwind).
+pub(super) struct DeliveryInFlight<'a>(&'a Manager, String);
+
+impl<'a> DeliveryInFlight<'a> {
+    pub(super) fn new(manager: &'a Manager, parent_id: String) -> Self {
+        manager
+            .in_flight_deliveries
+            .lock()
+            .expect("in-flight delivery lock")
+            .insert(parent_id.clone());
+        Self(manager, parent_id)
+    }
+}
+
+impl Drop for DeliveryInFlight<'_> {
+    fn drop(&mut self) {
+        self.0
+            .in_flight_deliveries
+            .lock()
+            .expect("in-flight delivery lock")
+            .remove(&self.1);
+    }
+}
+
+/// The per-session catalog cache cap: bounded so a long-lived host that
+/// lists many sessions cannot retain every catalog state forever.
+pub const CATALOG_CACHE_CAP: usize = 256;
+
+/// One cached catalog fold cut for a session: the number of events
+/// already folded, the inherited boundary, and the folded projection
+/// state. The cache advances from `total` on every listing instead of
+/// re-reading and re-folding the whole transcript.
+#[derive(Debug, Clone)]
+pub(super) struct CatalogCacheEntry {
+    /// The fork-inherited event count paired with the header.
+    pub(super) inherited_event_count: u64,
+    /// The number of events already folded into `state`.
+    pub(super) total: u64,
+    /// The immutable session header paired with the fold.
+    pub(super) header: Value,
+    /// The stored artifact revision paired with the fold, when the source
+    /// reported one.
+    pub(super) revision: Option<String>,
+    /// The folded catalog projection state.
+    pub(super) state: Value,
+    /// The last tail-probe failure already reported for this cached cut, so
+    /// a persistent fallback logs once rather than on every poll.
+    pub(super) last_tail_error: Option<String>,
+}
+
+/// The bounded per-session catalog fold cache: entries by session id plus
+/// insertion order for FIFO eviction (a refreshed entry moves to the back).
+#[derive(Default)]
+pub(super) struct CatalogCache {
+    pub(super) entries: std::collections::BTreeMap<String, CatalogCacheEntry>,
+    pub(super) order: std::collections::VecDeque<String>,
+}
+
+impl CatalogCache {
+    /// Returns one cached fold cut.
+    pub(super) fn get(&self, id: &str) -> Option<&CatalogCacheEntry> {
+        self.entries.get(id)
+    }
+
+    /// Inserts or refreshes one cached fold cut, evicting the oldest entry
+    /// when the cap is exceeded.
+    pub(super) fn insert(&mut self, id: String, entry: CatalogCacheEntry) {
+        self.order.retain(|existing| existing != &id);
+        self.order.push_back(id.clone());
+        self.entries.insert(id, entry);
+        while self.entries.len() > CATALOG_CACHE_CAP {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// Drops one session's cached fold cut.
+    pub(super) fn remove(&mut self, id: &str) {
+        self.entries.remove(id);
+        self.order.retain(|existing| existing != id);
+    }
+}
+
+/// The continuation manager.
+pub struct Manager {
+    pub(super) seams: Arc<dyn Seams>,
+    pub(super) config: Config,
+    /// The registered providers by name (insertion order kept for
+    /// deterministic listing).
+    pub(super) providers: Mutex<Vec<Provider>>,
+    /// The resident activations by durable child id.
+    pub(super) resident: Mutex<std::collections::BTreeMap<String, Activation>>,
+    /// Settlements that arrived before their run registered (drained by
+    /// `start_external` under the same lock handshake).
+    pub(super) pending_external:
+        Mutex<std::collections::BTreeMap<String, crate::domain::SubagentResult>>,
+    /// The per-child operation serializer (dsh `ChildLock`).
+    pub(super) locks: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
+    /// The managed session ids by their root, for the join probe.
+    pub(super) roots: Mutex<std::collections::BTreeMap<String, Arc<ActivationPool>>>,
+    /// Parent session ids with a settlement delivery still in flight: the
+    /// result cell turns the descendant probe terminal before the
+    /// delivery's inbox splice lands, and a `waitForChildren` probe inside
+    /// that window must keep reporting progressing — otherwise the runner
+    /// exits mid-delivery and the teardown wave reclaims live grants under
+    /// the followup turn (the 2026-11-11 delegate exit race).
+    pub(super) in_flight_deliveries: Mutex<std::collections::BTreeSet<String>>,
+    /// Caller-owned activation result cells by child id (the dsh
+    /// `SubagentActivation.result` promise face; retained until the
+    /// caller disposes the activation).
+    pub(super) caller_results: Mutex<
+        std::collections::BTreeMap<String, Arc<Mutex<Option<crate::domain::SubagentResult>>>>,
+    >,
+    /// Per-session incremental catalog folds: a listing refreshes only
+    /// the events appended since the last refresh instead of re-reading
+    /// the whole transcript (the TUI polls `listDescendants` while any
+    /// delegation runs). Bounded so many listed sessions cannot grow the
+    /// map without limit.
+    pub(super) catalog_cache: Mutex<CatalogCache>,
+}
+
+impl std::fmt::Debug for Manager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Manager")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Manager {
+    /// One manager over the consumed seams and the host configuration.
+    #[must_use]
+    pub fn new(seams: Arc<dyn Seams>, config: Config) -> Self {
+        Self {
+            seams,
+            config,
+            providers: Mutex::new(Vec::new()),
+            resident: Mutex::new(std::collections::BTreeMap::new()),
+            pending_external: Mutex::new(std::collections::BTreeMap::new()),
+            locks: Mutex::new(std::collections::BTreeMap::new()),
+            roots: Mutex::new(std::collections::BTreeMap::new()),
+            in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
+            caller_results: Mutex::new(std::collections::BTreeMap::new()),
+            catalog_cache: Mutex::new(CatalogCache::default()),
+        }
+    }
+    /// The per-child operation mutex (dsh `ChildLock.run`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the child-lock registry's lock is poisoned; a prior
+    /// holder panicked mid-operation.
+    pub(super) fn child_lock(&self, child_id: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.locks
+                .lock()
+                .expect("locks lock")
+                .entry(child_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+    /// The host configuration snapshot (the runtime face's resolver).
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+    /// The persisted delegation depth of one session (the depth-context
+    /// provider's read).
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal.
+    pub fn header_depth(&self, session_id: &str) -> Result<u64, String> {
+        let observation = self.seams.observe(session_id)?;
+        crate::depth::delegation_depth_of(
+            observation
+                .header
+                .get("delegationDepth")
+                .and_then(serde_json::Value::as_u64),
+            None,
+        )
+    }
+    /// Whether one session is a delegated child (the delegation-context
+    /// provider's filter).
+    ///
+    /// dsh registers `subagent:delegation` on the child realm's own
+    /// creation context, so the statement belongs to every session the
+    /// persisted header marks `origin: "subagent"` — not to the subset
+    /// currently resident. Reading residency alone lost the statement on
+    /// every cold resume (`session/resume`, `--session-id`): the child is
+    /// still a delegated child, but the resident map no longer holds it,
+    /// so the model ran as a top-level agent without the fixed-scope
+    /// instruction. The observation read is the authoritative source; a
+    /// refused read knows nothing and answers false.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    #[must_use]
+    pub fn is_delegated_child(&self, session_id: &str) -> bool {
+        if let Ok(observation) = self.seams.observe(session_id)
+            && observation.header.get("origin").and_then(Value::as_str) == Some("subagent")
+        {
+            return true;
+        }
+        let resident = self.resident.lock().expect("resident lock");
+        resident
+            .values()
+            .any(|activation| activation.child_id == session_id)
+    }
+    /// The live structured runtime of one session (the scoped provider
+    /// and section endpoints' read).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    #[must_use]
+    pub fn structured_runtime(
+        &self,
+        session_id: &str,
+    ) -> Option<Arc<Mutex<crate::structured::StructuredRuntime>>> {
+        self.resident
+            .lock()
+            .expect("resident lock")
+            .values()
+            .find_map(|activation| {
+                if activation.child_id == session_id
+                    && let Resource::Local { structured, .. } = &activation.resource
+                {
+                    return structured.clone();
+                }
+                None
+            })
+    }
+    /// Whether one session's loop is currently running (the listing
+    /// status projection).
+    #[must_use]
+    pub fn is_running(&self, session_id: &str) -> bool {
+        self.seams.agent_status(session_id).unwrap_or("idle") == "running"
+    }
+    /// Steers one model-authored message to the sender's direct parent
+    /// or direct continuable child (dsh `sendMessage`).
+    ///
+    /// # Errors
+    ///
+    /// The adjacency, authorization, or admission refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    pub fn send_message(
+        &self,
+        sender: &str,
+        target_id: &str,
+        content: &[serde_json::Value],
+    ) -> Result<String, SubagentError> {
+        if !self.seams.agent_live(sender).unwrap_or(false) {
+            return Err(SubagentError::unauthorized(
+                "message delivery requires the exact live sender agent",
+            ));
+        }
+        let sender_activation = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident.get(sender).cloned()
+        };
+        if let Some(activation) = sender_activation
+            && activation.parent_id == target_id
+        {
+            return self.send_to_parent(&activation, sender, content);
+        }
+        let parent_of_sender = self
+            .parent_of(sender)
+            .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+        if parent_of_sender.as_deref() == Some(target_id) {
+            return Err(SubagentError::unauthorized(format!(
+                "agent \"{sender}\" is not a resident continuable child and cannot send to parent \"{target_id}\""
+            )));
+        }
+        self.deliver_to_child(sender, target_id, content, Delivery::Steer)
+    }
+    /// The headless runner's non-blocking descendant probe (dsh
+    /// `waitForChildren` reduced to the decision-46 carrier): reports
+    /// whether any descendant of the session is still progressing.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    #[must_use]
+    pub fn descendants_progressing(&self, session_id: &str) -> bool {
+        let resident = self.resident.lock().expect("resident lock");
+        let resident_progressing = resident.values().any(|activation| {
+            activation.child_id != session_id
+                && activation.ancestry.iter().any(|id| id == session_id)
+                && match &activation.resource {
+                    Resource::Local { .. } => {
+                        self.seams
+                            .agent_status(&activation.child_id)
+                            .unwrap_or("idle")
+                            == "running"
+                    }
+                    Resource::External { run, stopped } => !*stopped && !is_terminal(run),
+                }
+        });
+        drop(resident);
+        resident_progressing
+            || self
+                .in_flight_deliveries
+                .lock()
+                .expect("in-flight delivery lock")
+                .contains(session_id)
+    }
+    /// Disposes every descendant of the given roots child-first (the M3
+    /// ACP `session/close` drain): local children cancel and dispose their
+    /// session scope, external children are stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the aggregate dispose failure text after every victim was
+    /// attempted.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    pub fn drain_descendants(&self, roots: &[String]) -> Result<(), SubagentError> {
+        let victims: Vec<String> = {
+            let resident = self.resident.lock().expect("resident lock");
+            let mut victims: Vec<(usize, String)> = resident
+                .iter()
+                .filter(|(_, activation)| {
+                    roots
+                        .iter()
+                        .any(|root| activation.ancestry.iter().any(|id| id == root))
+                })
+                .map(|(child_id, activation)| (activation.ancestry.len(), child_id.clone()))
+                .collect();
+            drop(resident);
+            victims.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+            victims.into_iter().map(|(_, child_id)| child_id).collect()
+        };
+        let mut failures = Vec::new();
+        for child_id in victims {
+            let activation = {
+                let resident = self.resident.lock().expect("resident lock");
+                resident.get(&child_id).cloned()
+            };
+            let Some(activation) = activation else {
+                continue;
+            };
+            match &activation.resource {
+                Resource::Local { .. } => {
+                    let cause = serde_json::json!({ "kind": "parent" });
+                    let _ = self.seams.agent_cancel(&child_id, &cause, true);
+                    if let Err(error) = self.seams.agent_dispose(&child_id) {
+                        failures.push(error);
+                    }
+                }
+                Resource::External { run, .. } => {
+                    (run.stop)(&serde_json::json!({ "kind": "parent" }));
+                }
+            }
+            let mut resident = self.resident.lock().expect("resident lock");
+            resident.remove(&child_id);
+            drop(resident);
+            if matches!(
+                &activation.resource,
+                Resource::Local {
+                    structured: Some(_),
+                    ..
+                }
+            ) && let Err(error) = self.seams.unregister_structured_tool(&child_id)
+            {
+                failures.push(format!(
+                    "structured tool unregister for {child_id}: {error}"
+                ));
+            }
+        }
+        self.release_unused_root_pools();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(SubagentError::new("DRAIN_FAILED", failures.join("; ")))
+        }
+    }
+    /// Reads the direct-child catalog rows from the parent's durable
+    /// log (dsh `listChildren`): the projection fold over the observed
+    /// events, excluding fork-inherited facts.
+    ///
+    /// The fold is cached per session and advanced from the previously
+    /// observed tail, so repeated polling reads only newly appended
+    /// events. A truncated log (lower total), a changed session header or
+    /// stored revision, a changed inherited boundary, or a non-contiguous
+    /// tail falls back to a fresh read from zero; cold reads without a
+    /// revision token (legacy peers) always refresh from zero.
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal or the catalog row shape refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the catalog cache lock is poisoned; a prior holder
+    /// panicked mid-listing.
+    pub fn list_children(
+        &self,
+        parent_session_id: &str,
+    ) -> Result<Vec<crate::catalog::CatalogEntry>, SubagentError> {
+        let cached = self
+            .catalog_cache
+            .lock()
+            .expect("catalog cache lock")
+            .get(parent_session_id)
+            .cloned();
+        let previous_tail_error = cached
+            .as_ref()
+            .and_then(|entry| entry.last_tail_error.clone());
+        let mut tail_start = cached.as_ref().map_or(0, |entry| entry.total);
+        let mut tail_error: Option<String> = None;
+        let (observation, state, inherited) = match cached {
+            Some(entry) => match self.seams.observe_from(parent_session_id, entry.total) {
+                Ok(observation) => {
+                    let appended = u64::try_from(observation.events.len()).unwrap_or(u64::MAX);
+                    if observation.total >= entry.total
+                        && observation.inherited_event_count == entry.inherited_event_count
+                        && observation.header == entry.header
+                        && observation.revision == entry.revision
+                        && (observation.source == "live" || observation.revision.is_some())
+                        && observation.total - entry.total == appended
+                    {
+                        let mut state = entry.state;
+                        for event in &observation.events {
+                            state = crate::catalog::fold(
+                                Some(state),
+                                event,
+                                entry.inherited_event_count,
+                            );
+                        }
+                        (observation, state, entry.inherited_event_count)
+                    } else {
+                        tail_start = 0;
+                        self.catalog_snapshot(parent_session_id)?
+                    }
+                }
+                Err(error) => {
+                    tail_error = Some(error.clone());
+                    tail_start = 0;
+                    self.catalog_snapshot(parent_session_id)
+                        .map_err(|snapshot_error| {
+                            SubagentError::new(
+                                snapshot_error.code,
+                                format!(
+                                    "{} (tail observation failed: {error})",
+                                    snapshot_error.message
+                                ),
+                            )
+                        })?
+                }
+            },
+            None => self.catalog_snapshot(parent_session_id)?,
+        };
+        let entries = crate::catalog::entries(Some(&state)).map_err(|detail| {
+            SubagentError::new("SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE", detail)
+        })?;
+        let total = observation.total;
+        if let Some(error) = tail_error.as_deref()
+            && previous_tail_error.as_deref() != Some(error)
+        {
+            eprintln!(
+                "fr: subagent: catalog tail observation for \"{parent_session_id}\" failed: {error}; refreshing from zero"
+            );
+        }
+        {
+            let mut cache = self.catalog_cache.lock().expect("catalog cache lock");
+            let replace = cache
+                .get(parent_session_id)
+                .is_none_or(|existing| tail_start == 0 || total >= existing.total);
+            if replace {
+                cache.insert(
+                    parent_session_id.to_owned(),
+                    CatalogCacheEntry {
+                        inherited_event_count: inherited,
+                        total,
+                        header: observation.header,
+                        revision: observation.revision,
+                        state,
+                        last_tail_error: tail_error,
+                    },
+                );
+            }
+        }
+        Ok(entries)
+    }
+    /// Recursively lists reachable catalogs in stable pre-order (dsh
+    /// `listDescendants`): external entries are leaves, unknown modes
+    /// produce unsupported diagnostics, and unreadable catalogs stop
+    /// only their branch.
+    ///
+    /// # Errors
+    ///
+    /// The root catalog observation refusal.
+    pub fn list_descendants(
+        &self,
+        root_session_id: &str,
+    ) -> Result<Vec<crate::control::Row>, SubagentError> {
+        let mut rows = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut stack: Vec<(crate::catalog::CatalogEntry, String, u64)> = self
+            .list_children(root_session_id)?
+            .into_iter()
+            .rev()
+            .map(|entry| (entry, root_session_id.to_owned(), 1))
+            .collect();
+        visited.insert(root_session_id.to_owned());
+        while let Some((entry, parent_id, depth)) = stack.pop() {
+            if visited.contains(&entry.id) {
+                continue;
+            }
+            visited.insert(entry.id.clone());
+            let children: Vec<crate::catalog::CatalogEntry> = if entry.mode == "external" {
+                Vec::new()
+            } else {
+                match self.list_children(&entry.id) {
+                    Ok(children) => children,
+                    Err(error) => {
+                        let reason: &'static str =
+                            if error.code == "SUBAGENT_CONTROL_QUERY_UNAVAILABLE" {
+                                "unavailable"
+                            } else {
+                                "corrupt"
+                            };
+                        rows.push(crate::control::Row::Diagnostic(
+                            crate::control::DiagnosticRow {
+                                id: entry.id.clone(),
+                                reason,
+                                parent: Some(parent_id),
+                                depth: Some(depth),
+                            },
+                        ));
+                        continue;
+                    }
+                }
+            };
+            if entry.mode == "unknown" {
+                rows.push(crate::control::Row::Diagnostic(
+                    crate::control::DiagnosticRow {
+                        id: entry.id.clone(),
+                        reason: "unsupported",
+                        parent: Some(parent_id),
+                        depth: Some(depth),
+                    },
+                ));
+            } else {
+                let status = if self.seams.agent_live(&entry.id).unwrap_or(false)
+                    && self.seams.agent_status(&entry.id).unwrap_or("idle") == "running"
+                {
+                    "running"
+                } else {
+                    "inactive"
+                };
+                rows.extend(crate::control::project_child(
+                    &entry,
+                    status,
+                    Some((&parent_id, depth)),
+                ));
+            }
+            for child in children.into_iter().rev() {
+                stack.push((child, entry.id.clone(), depth + 1));
+            }
+        }
+        Ok(rows)
+    }
+    /// Delivers one message to a resident child or cold-resumes the
+    /// persisted direct child (dsh `deliverFollowup` + `coldResume`).
+    pub(super) fn deliver_to_child(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        content: &[serde_json::Value],
+        delivery: Delivery,
+    ) -> Result<String, SubagentError> {
+        let activation = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident.get(child_id).cloned()
+        };
+        match activation {
+            Some(activation) => {
+                if activation.parent_id != parent_id {
+                    return Err(SubagentError::unauthorized(format!(
+                        "subagent \"{child_id}\" belongs to another parent session"
+                    )));
+                }
+                self.admit(&activation, parent_id, child_id, content, delivery, None)
+            }
+            None => self.cold_resume(parent_id, child_id, content, delivery),
+        }
+    }
+    /// Delivers one resident continuable child's message to its live
+    /// direct parent (dsh `sendToParent`).
+    pub(super) fn send_to_parent(
+        &self,
+        activation: &Activation,
+        sender: &str,
+        content: &[serde_json::Value],
+    ) -> Result<String, SubagentError> {
+        if !self
+            .seams
+            .agent_live(&activation.parent_id)
+            .unwrap_or(false)
+        {
+            return Err(SubagentError::new(
+                "PARENT_UNAVAILABLE",
+                "direct parent is not live; the message was not delivered",
+            ));
+        }
+        let (blocks, source) = crate::domain::agent_message_blocks(sender, content);
+        let message = serde_json::json!({
+            "role": "user",
+            "id": uuid::Uuid::new_v4().to_string(),
+            "content": blocks,
+            "source": source,
+        });
+        self.seams
+            .agent_steer(&activation.parent_id, &message)
+            .map_err(|_delivery| {
+                SubagentError::new(
+                    "PARENT_UNAVAILABLE",
+                    "direct parent is not live; the message was not delivered",
+                )
+            })?;
+        Ok(message
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned())
+    }
+    /// Applies the cancel signal (dsh `interrupt`'s tail: local children
+    /// keep their inbox; external executions stop permanently).
+    pub(super) fn interrupt_activation(&self, activation: &Activation, kind: &serde_json::Value) {
+        match &activation.resource {
+            Resource::Local { .. } => {
+                let _ = self.seams.agent_cancel(&activation.child_id, kind, true);
+            }
+            Resource::External { run, stopped } => {
+                (run.stop)(kind);
+                let _ = stopped;
+            }
+        }
+    }
+    /// The initial prompt delivery (dsh `submitMaterialized`): a fresh
+    /// child always queues its first turn as a user message; a
+    /// continuable child with the adjacent messaging tool receives the
+    /// return guidance appended.
+    pub(super) fn submit_initial(
+        &self,
+        child_id: &str,
+        parent_id: &str,
+        prompt: &[serde_json::Value],
+        inherits_parent_context: bool,
+        caller_delivery: bool,
+    ) -> Result<String, SubagentError> {
+        let guided = if caller_delivery || inherits_parent_context {
+            prompt.to_vec()
+        } else {
+            crate::domain::continuable_return_guidance(parent_id, prompt)
+        };
+        let message = serde_json::json!({
+            "role": "user",
+            "id": uuid::Uuid::new_v4().to_string(),
+            "content": guided,
+            "source": { "kind": "user" },
+        });
+        // The creation edge precedes the initial input enqueue (the dsh
+        // announce-then-submit order): the SDK entry derives
+        // `subagent.started` from this edge, so a child's first session
+        // event must never outrun it. A failed followup leaves the edge
+        // emitted (the dsh created-then-failed-activation shape).
+        self.seams.emit_lifecycle(
+            crate::wire::EVENT_START,
+            &serde_json::json!({
+                "runId": uuid::Uuid::new_v4().to_string(),
+                "provider": current_provider(self, child_id),
+                "id": child_id,
+                "local": true,
+                "parent": parent_id,
+            }),
+        );
+        self.seams
+            .agent_followup(child_id, &message)
+            .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+        if let Some(current) = self
+            .resident
+            .lock()
+            .expect("resident lock")
+            .get_mut(child_id)
+        {
+            current.announced = true;
+        }
+        Ok(message
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned())
+    }
+    /// Rejects one child identity already owned by a live activation,
+    /// agent, or session (dsh `assertChildIdAvailable`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    pub(super) fn assert_child_id_available(&self, child_id: &str) -> Result<(), SubagentError> {
+        let resident_duplicate = self
+            .resident
+            .lock()
+            .expect("resident lock")
+            .contains_key(child_id);
+        if resident_duplicate
+            || self.seams.agent_live(child_id).unwrap_or(false)
+            || self.seams.observe(child_id).is_ok()
+        {
+            return Err(SubagentError::duplicate_child(child_id));
+        }
+        Ok(())
+    }
+    /// Resolves the explicit or inherited directory (dsh
+    /// `resolveDirectory`).
+    pub(super) fn resolve_directory(
+        &self,
+        parent_id: &str,
+        requested: Option<&str>,
+    ) -> Result<String, SubagentError> {
+        match requested {
+            Some(path) if std::path::Path::new(path).is_absolute() => Ok(path.to_owned()),
+            Some(path) => {
+                let base = self
+                    .seams
+                    .working_directory_ensure(parent_id)
+                    .map_err(|detail| {
+                        SubagentError::new("WORKING_DIRECTORY_UNAVAILABLE", detail)
+                    })?;
+                Ok(std::path::Path::new(&base)
+                    .join(path)
+                    .to_string_lossy()
+                    .into_owned())
+            }
+            None => self
+                .seams
+                .working_directory_ensure(parent_id)
+                .map_err(|detail| SubagentError::new("WORKING_DIRECTORY_UNAVAILABLE", detail)),
+        }
+    }
+    /// Captures the delegation policy synchronously before the first
+    /// await (dsh `captureDelegatedPolicyOverrides`).
+    pub(super) fn capture_delegated_policies(
+        &self,
+        parent_id: &str,
+    ) -> crate::domain::DelegatedPolicyOverrides {
+        // The dsh capture reads the parent's CURRENT preset identity and
+        // its EXPLICIT sandbox override — never deployment defaults. The
+        // parent's own log folds both exactly (the permission/preset and
+        // sandbox/mode vocabulary the owners declare), so the capture
+        // observes the durable facts without a projection-state coupling.
+        let mut preset: Option<String> = None;
+        let mut sandbox_mode: Option<String> = None;
+        if let Ok(observation) = self.seams.observe(parent_id) {
+            for event in &observation.events {
+                let event_type = event.get("type").and_then(serde_json::Value::as_str);
+                let data = event
+                    .get("data")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                if event_type == Some("permission/preset") {
+                    preset = data
+                        .get("preset")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                } else if event_type == Some("sandbox/mode") {
+                    sandbox_mode = data
+                        .get("mode")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                }
+            }
+        }
+        crate::domain::DelegatedPolicyOverrides {
+            permission_preset: preset.filter(|name| name == "auto" || name == "danger-full-access"),
+            sandbox_mode,
+            approval_policy: self
+                .seams
+                .approval_available()
+                .unwrap_or(false)
+                .then_some("never"),
+        }
+    }
+    /// The exact ancestry from one agent upward (dsh `liveLineage`):
+    /// the durable parent chain, nearest first, each link live.
+    pub(super) fn lineage_of(&self, session_id: &str) -> Vec<String> {
+        let mut lineage = vec![session_id.to_owned()];
+        let mut current = session_id.to_owned();
+        for _ in 0..64 {
+            let Some(parent) = self.parent_of(&current).ok().flatten() else {
+                break;
+            };
+            if lineage.contains(&parent) {
+                break;
+            }
+            lineage.push(parent.clone());
+            current = parent;
+        }
+        lineage
+    }
+    /// The durable direct parent of one live or stored session.
+    pub(super) fn parent_of(&self, session_id: &str) -> Result<Option<String>, String> {
+        let observation = self.seams.observe(session_id)?;
+        Ok(observation
+            .header
+            .get("parentSession")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned))
+    }
+    /// The parent's persisted delegation depth (dsh
+    /// `delegationDepthOf` over the live header).
+    pub(super) fn parent_depth(&self, parent_id: &str) -> Result<u64, SubagentError> {
+        let observation = self
+            .seams
+            .observe(parent_id)
+            .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+        crate::depth::delegation_depth_of(
+            observation
+                .header
+                .get("delegationDepth")
+                .and_then(serde_json::Value::as_u64),
+            None,
+        )
+        .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))
+    }
+    /// The parent's route as recorded by its latest request header
+    /// (dsh `parentAgentOptionsForDelegation`).
+    pub(super) fn parent_route(&self, parent_id: &str) -> Result<ChildRoute, SubagentError> {
+        let header = self
+            .seams
+            .request_header(parent_id)
+            .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+        let Some(header) = header else {
+            return Ok(ChildRoute::default());
+        };
+        let config = header
+            .get("config")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        Ok(ChildRoute {
+            provider: config
+                .get("provider")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            model: config
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            reasoning_effort: config.get("reasoningEffort").cloned(),
+            max_tokens: None,
+        })
+    }
+    /// The capacity pool one child shares, with one slot reserved (dsh
+    /// `rootPool` + `reserve`).
+    ///
+    /// The lookup and the reservation are one critical section: a root
+    /// entry is reclaimed once its reservations drop to zero, so a slot
+    /// reserved outside the map's lock could be swept between the lookup
+    /// and the reservation.
+    ///
+    /// # Errors
+    ///
+    /// The verbatim activation-limit refusal at capacity.
+    pub(super) fn reserve_slot(
+        &self,
+        parent_id: &str,
+    ) -> Result<Arc<ActivationPool>, SubagentError> {
+        let resident_pool = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident
+                .values()
+                .find(|activation| activation.child_id == parent_id)
+                .map(|activation| Arc::clone(&activation.pool))
+        };
+        if let Some(pool) = resident_pool {
+            pool.reserve(self.config.max_active)?;
+            return Ok(pool);
+        }
+        // Children of a non-resident root share the root's pool while any
+        // of them holds a reservation; the last settlement releases the
+        // entry (the dsh `WeakMap` — a dead root retains nothing).
+        let (pool, refusal) = {
+            let mut roots = self.roots.lock().expect("roots lock");
+            let pool = Arc::clone(roots.entry(parent_id.to_owned()).or_default());
+            let refusal = pool.reserve(self.config.max_active);
+            drop(roots);
+            (pool, refusal)
+        };
+        refusal?;
+        Ok(pool)
+    }
+    /// The number of retained root pools (the reclamation probe).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the roots lock is poisoned (a prior holder panicked).
+    #[must_use]
+    pub fn retained_root_count(&self) -> usize {
+        self.roots.lock().expect("roots lock").len()
+    }
+    /// Drops every retained root pool that no live activation shares.
+    ///
+    /// A pool is retained exactly while it carries reservations or a
+    /// resident child points at it, which is the fr carrier for the dsh
+    /// `rootPools` `WeakMap`: the entry dies with the last root child
+    /// instead of accumulating one pool per top-level session id.
+    pub(super) fn release_unused_root_pools(&self) {
+        let shared: Vec<Arc<ActivationPool>> = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident
+                .values()
+                .map(|activation| Arc::clone(&activation.pool))
+                .collect()
+        };
+        let mut roots = self.roots.lock().expect("roots lock");
+        roots.retain(|_, pool| {
+            pool.live_slots() > 0 || shared.iter().any(|candidate| Arc::ptr_eq(candidate, pool))
+        });
+    }
+}
