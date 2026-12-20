@@ -207,6 +207,48 @@ impl WireSeams {
     }
 }
 
+impl WireSeams {
+    /// Observes one live or stored session starting at event index
+    /// `start`, reading the persistence face directly (the lock-cycle
+    /// break documented on `Seams::observe`).
+    fn observe_at(&self, id: &str, start: u64) -> Result<Observation, String> {
+        // Read the persistence face directly instead of calling the
+        // `session-query` service in `fr-tools-builtin`. The latter would
+        // close a lock cycle whenever the projection relay folds a subagent
+        // projection while builtin tools concurrently call that projection:
+        // tools-builtin -> session-projections -> subagent -> tools-builtin.
+        let mut require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| {
+                    format!(
+                        "require {}.{method} failed: {}",
+                        session_persistence::SERVICE_NAME,
+                        Outbound::message_of(&detail)
+                    )
+                })
+        };
+        let (source, log) = if let Some(log) =
+            fr_wire::session_read::read_live_log_from(id, start, &mut require)?
+        {
+            ("live", log)
+        } else {
+            let Some(log) = fr_wire::session_read::read_cold_log_from(id, start, &mut require)?
+            else {
+                return Err(format!("session \"{id}\" not found"));
+            };
+            ("prepared", log)
+        };
+        Ok(Observation {
+            source: source.to_owned(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            total: log.total,
+            events: log.events,
+        })
+    }
+}
+
 impl Seams for WireSeams {
     fn session_read(&self, id: &str) -> Result<Observation, String> {
         let mut require = |method: u32, payload: &[u8]| {
@@ -226,6 +268,7 @@ impl Seams for WireSeams {
             source: "live".to_owned(),
             header: log.header.unwrap_or(Value::Null),
             inherited_event_count: log.inherited_event_count,
+            total: log.total,
             events: log.events,
         })
     }
@@ -383,37 +426,11 @@ impl Seams for WireSeams {
     }
 
     fn observe(&self, id: &str) -> Result<Observation, String> {
-        // Read the persistence face directly instead of calling the
-        // `session-query` service in `fr-tools-builtin`. The latter would
-        // close a lock cycle whenever the projection relay folds a subagent
-        // projection while builtin tools concurrently call that projection:
-        // tools-builtin -> session-projections -> subagent -> tools-builtin.
-        let mut require = |method: u32, payload: &[u8]| {
-            self.outbound
-                .require(session_persistence::SERVICE_NAME, method, payload)
-                .map_err(|(_, detail)| {
-                    format!(
-                        "require {}.{method} failed: {}",
-                        session_persistence::SERVICE_NAME,
-                        Outbound::message_of(&detail)
-                    )
-                })
-        };
-        let (source, log) =
-            if let Some(log) = fr_wire::session_read::read_live_log(id, &mut require)? {
-                ("live", log)
-            } else {
-                let Some(log) = fr_wire::session_read::read_cold_log(id, &mut require)? else {
-                    return Err(format!("session \"{id}\" not found"));
-                };
-                ("prepared", log)
-            };
-        Ok(Observation {
-            source: source.to_owned(),
-            header: log.header.unwrap_or(Value::Null),
-            inherited_event_count: log.inherited_event_count,
-            events: log.events,
-        })
+        self.observe_at(id, 0)
+    }
+
+    fn observe_from(&self, id: &str, start: u64) -> Result<Observation, String> {
+        self.observe_at(id, start)
     }
 
     fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String> {

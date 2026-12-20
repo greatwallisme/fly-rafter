@@ -50,6 +50,9 @@ struct FakeSeams {
     fail_catalog: Mutex<bool>,
     /// The cross-seam call timeline (the ordering pins read it).
     timeline: Mutex<Vec<String>>,
+    /// The `observe_from` call starts per session (the incremental-read
+    /// pins read it).
+    observe_starts: Mutex<Vec<(String, u64)>>,
 }
 
 impl FakeSeams {
@@ -90,10 +93,12 @@ impl FakeSeams {
                     .map(|(kind, data)| json!({ "type": kind, "data": data })),
             );
         }
+        let total = u64::try_from(all.len()).expect("fixture event count fits u64");
         Some(Observation {
             source: "live".to_owned(),
             header,
             inherited_event_count: inherited,
+            total,
             events: all,
         })
     }
@@ -268,8 +273,22 @@ impl Seams for FakeSeams {
     }
 
     fn observe(&self, id: &str) -> Result<Observation, String> {
-        self.observe_merged(id)
-            .ok_or_else(|| format!("no session {id}"))
+        self.observe_from(id, 0)
+    }
+
+    fn observe_from(&self, id: &str, start: u64) -> Result<Observation, String> {
+        self.observe_starts
+            .lock()
+            .expect("observe starts lock")
+            .push((id.to_owned(), start));
+        let full = self
+            .observe_merged(id)
+            .ok_or_else(|| format!("no session {id}"))?;
+        let skip = usize::try_from(start).unwrap_or(usize::MAX);
+        Ok(Observation {
+            events: full.events.into_iter().skip(skip).collect(),
+            ..full
+        })
     }
 
     fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String> {
@@ -2136,5 +2155,124 @@ fn dispose_activation_reports_a_structured_tool_unregister_failure() {
             && error.message.contains("structured tool unregister"),
         "the failure names the child and the failed cleanup: {}",
         error.message
+    );
+}
+
+#[test]
+fn list_children_advances_the_catalog_fold_from_the_cached_tail() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    seams
+        .appends
+        .lock()
+        .expect("appends lock")
+        .entry("parent-1".to_owned())
+        .or_default()
+        .push((
+            wire::CATALOG_EVENT.to_owned(),
+            crate::catalog::local_row("child-a", 1, "first"),
+        ));
+    let rows = manager
+        .list_children("parent-1")
+        .expect("the first catalog read succeeds");
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec!["child-a"]
+    );
+
+    seams
+        .appends
+        .lock()
+        .expect("appends lock")
+        .entry("parent-1".to_owned())
+        .or_default()
+        .push((
+            wire::CATALOG_EVENT.to_owned(),
+            crate::catalog::local_row("child-b", 2, "second"),
+        ));
+    let rows = manager
+        .list_children("parent-1")
+        .expect("the incremental catalog read succeeds");
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec!["child-a", "child-b"]
+    );
+    let starts: Vec<(String, u64)> = seams
+        .observe_starts
+        .lock()
+        .expect("observe starts lock")
+        .iter()
+        .filter(|(id, _)| id == "parent-1")
+        .cloned()
+        .collect();
+    assert_eq!(
+        starts,
+        vec![("parent-1".to_owned(), 0), ("parent-1".to_owned(), 1)],
+        "the second listing observes only the appended tail"
+    );
+}
+
+#[test]
+fn list_children_resets_when_the_observed_log_is_rewritten() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_live_and_dir(&seams);
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![
+            json!({
+                "type": wire::CATALOG_EVENT,
+                "seq": 0,
+                "data": crate::catalog::local_row("old-a", 1, "old a"),
+            }),
+            json!({
+                "type": wire::CATALOG_EVENT,
+                "seq": 1,
+                "data": crate::catalog::local_row("old-b", 2, "old b"),
+            }),
+        ],
+    );
+    let rows = manager
+        .list_children("parent-1")
+        .expect("the first catalog read succeeds");
+    assert_eq!(rows.len(), 2);
+
+    // A rewritten log with a lower total replaces the cached fold.
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![json!({
+            "type": wire::CATALOG_EVENT,
+            "seq": 0,
+            "data": crate::catalog::local_row("fresh", 3, "fresh"),
+        })],
+    );
+    let rows = manager
+        .list_children("parent-1")
+        .expect("the reset catalog read succeeds");
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec!["fresh"]
+    );
+    let starts: Vec<u64> = seams
+        .observe_starts
+        .lock()
+        .expect("observe starts lock")
+        .iter()
+        .filter(|(id, _)| id == "parent-1")
+        .map(|(_, start)| *start)
+        .collect();
+    assert_eq!(
+        starts,
+        vec![0, 2, 0],
+        "the stale tail probe is followed by a fresh read from zero"
     );
 }

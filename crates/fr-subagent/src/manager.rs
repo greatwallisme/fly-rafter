@@ -24,7 +24,10 @@ pub struct Observation {
     pub header: Value,
     /// The fork-inherited event count paired with the header.
     pub inherited_event_count: u64,
-    /// The contiguous events at the cut.
+    /// The full event count of the observed log.
+    pub total: u64,
+    /// The contiguous events at the cut (from the requested start index
+    /// through `total`).
     pub events: Vec<Value>,
 }
 
@@ -181,6 +184,16 @@ pub trait Seams: Send + Sync {
     ///
     /// The observation refusal.
     fn observe(&self, id: &str) -> Result<Observation, String>;
+
+    /// Observes one live or stored session starting at event index
+    /// `start`: the returned `events` cover exactly `start..total` and
+    /// `total` is the full log length (the tail-read face the catalog
+    /// cache advances through).
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal, including a start beyond the log.
+    fn observe_from(&self, id: &str, start: u64) -> Result<Observation, String>;
 
     /// Reads one projection's state (dsh `sessionProjections` state-of).
     ///
@@ -461,6 +474,20 @@ impl Drop for DeliveryInFlight<'_> {
     }
 }
 
+/// One cached catalog fold cut for a session: the number of events
+/// already folded, the inherited boundary, and the folded projection
+/// state. The cache advances from `total` on every listing instead of
+/// re-reading and re-folding the whole transcript.
+#[derive(Debug, Clone)]
+struct CatalogCacheEntry {
+    /// The fork-inherited event count paired with the header.
+    inherited_event_count: u64,
+    /// The number of events already folded into `state`.
+    total: u64,
+    /// The folded catalog projection state.
+    state: Value,
+}
+
 /// The continuation manager.
 pub struct Manager {
     seams: Arc<dyn Seams>,
@@ -490,6 +517,11 @@ pub struct Manager {
     caller_results: Mutex<
         std::collections::BTreeMap<String, Arc<Mutex<Option<crate::domain::SubagentResult>>>>,
     >,
+    /// Per-session incremental catalog folds: a listing refreshes only
+    /// the events appended since the last refresh instead of re-reading
+    /// the whole transcript (the TUI polls `listDescendants` while any
+    /// delegation runs).
+    catalog_cache: Mutex<std::collections::BTreeMap<String, CatalogCacheEntry>>,
 }
 
 impl Manager {
@@ -506,6 +538,7 @@ impl Manager {
             roots: Mutex::new(std::collections::BTreeMap::new()),
             in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
             caller_results: Mutex::new(std::collections::BTreeMap::new()),
+            catalog_cache: Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -1611,6 +1644,7 @@ impl Manager {
                 source: "empty".to_owned(),
                 header: serde_json::Value::Null,
                 inherited_event_count: 0,
+                total: 0,
                 events: Vec::new(),
             });
         let suffix_start = usize::try_from(*output_start).unwrap_or(0);
@@ -1731,30 +1765,98 @@ impl Manager {
     /// log (dsh `listChildren`): the projection fold over the observed
     /// events, excluding fork-inherited facts.
     ///
+    /// The fold is cached per session and advanced from the previously
+    /// observed tail, so repeated polling reads only newly appended
+    /// events. A truncated or rewritten log (lower total, changed
+    /// inherited boundary, or a non-contiguous tail) falls back to a
+    /// fresh read from zero.
+    ///
     /// # Errors
     ///
-    /// The observation refusal.
+    /// The observation refusal or the catalog row shape refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the catalog cache lock is poisoned; a prior holder
+    /// panicked mid-listing.
     pub fn list_children(
         &self,
         parent_session_id: &str,
     ) -> Result<Vec<crate::catalog::CatalogEntry>, SubagentError> {
+        let cached = self
+            .catalog_cache
+            .lock()
+            .expect("catalog cache lock")
+            .get(parent_session_id)
+            .cloned();
+        let mut tail_start = cached.as_ref().map_or(0, |entry| entry.total);
+        let (observation, state, inherited) = match cached {
+            Some(entry) => {
+                if let Ok(observation) = self.seams.observe_from(parent_session_id, entry.total) {
+                    let appended = u64::try_from(observation.events.len()).unwrap_or(u64::MAX);
+                    if observation.total >= entry.total
+                        && observation.inherited_event_count == entry.inherited_event_count
+                        && observation.total - entry.total == appended
+                    {
+                        let mut state = entry.state;
+                        for event in &observation.events {
+                            state = crate::catalog::fold(
+                                Some(state),
+                                event,
+                                entry.inherited_event_count,
+                            );
+                        }
+                        (observation, state, entry.inherited_event_count)
+                    } else {
+                        tail_start = 0;
+                        self.catalog_snapshot(parent_session_id)?
+                    }
+                } else {
+                    tail_start = 0;
+                    self.catalog_snapshot(parent_session_id)?
+                }
+            }
+            None => self.catalog_snapshot(parent_session_id)?,
+        };
+        let entries = crate::catalog::entries(Some(&state)).map_err(|detail| {
+            SubagentError::new("SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE", detail)
+        })?;
+        let total = observation.total;
+        {
+            let mut cache = self.catalog_cache.lock().expect("catalog cache lock");
+            let replace = cache
+                .get(parent_session_id)
+                .is_none_or(|existing| tail_start == 0 || total >= existing.total);
+            if replace {
+                cache.insert(
+                    parent_session_id.to_owned(),
+                    CatalogCacheEntry {
+                        inherited_event_count: inherited,
+                        total,
+                        state,
+                    },
+                );
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Reads one session's full catalog projection from the event log
+    /// start (the cache-miss and reset path).
+    fn catalog_snapshot(
+        &self,
+        session_id: &str,
+    ) -> Result<(Observation, Value, u64), SubagentError> {
         let observation = self
             .seams
-            .observe(parent_session_id)
+            .observe_from(session_id, 0)
             .map_err(|detail| SubagentError::new("SUBAGENT_CONTROL_QUERY_UNAVAILABLE", detail))?;
-        let mut state: Option<serde_json::Value> = Some(serde_json::json!({
-            "inheritedEventCount": observation.inherited_event_count,
-        }));
+        let inherited = observation.inherited_event_count;
+        let mut state = serde_json::json!({ "inheritedEventCount": inherited });
         for event in &observation.events {
-            state = Some(crate::catalog::fold(
-                state,
-                event,
-                observation.inherited_event_count,
-            ));
+            state = crate::catalog::fold(Some(state), event, inherited);
         }
-        crate::catalog::entries(state.as_ref()).map_err(|detail| {
-            SubagentError::new("SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE", detail)
-        })
+        Ok((observation, state, inherited))
     }
 
     /// Recursively lists reachable catalogs in stable pre-order (dsh

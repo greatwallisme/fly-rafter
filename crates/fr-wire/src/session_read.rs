@@ -58,16 +58,17 @@ fn decode_reply(prefix: &str, reply: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(reply).map_err(|error| format!("{prefix} decode failed: {error}"))
 }
 
-/// Extracts the shared log fields from one log object.
-fn log_fields(log: &Value) -> Result<LogFields, String> {
+/// Extracts the shared log fields from one owned log object, moving
+/// the event array out instead of cloning every event value.
+fn log_fields(mut log: Value) -> Result<LogFields, String> {
     let header = log.get("header").cloned();
     let inherited_event_count = log
         .get("inheritedEventCount")
         .and_then(Value::as_u64)
         .unwrap_or_default();
     let total = log.get("total").and_then(Value::as_u64);
-    let events = match log.get("events") {
-        Some(Value::Array(items)) => Some(items.clone()),
+    let events = match log.get_mut("events").map(Value::take) {
+        Some(Value::Array(items)) => Some(items),
         Some(_) => return Err("session read reply events must be an array".to_owned()),
         None => None,
     };
@@ -114,18 +115,17 @@ fn fetch_live_pages(
             }
             Err(error) => return Err(error),
         };
-        let parsed = decode_reply("session read", &reply)?;
-        let raw = parsed
-            .get("events")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "session read reply requires an events array".to_owned())?;
+        let mut parsed = decode_reply("session read", &reply)?;
+        let Some(Value::Array(raw)) = parsed.get_mut("events").map(Value::take) else {
+            return Err("session read reply requires an events array".to_owned());
+        };
         if raw.is_empty() {
             return Err(format!(
                 "session read page {from}..{to} returned no events (total {total})"
             ));
         }
         let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
-        events.extend(raw.iter().cloned());
+        events.extend(raw);
         from = from.saturating_add(page_len);
     }
     if u64::try_from(events.len()).ok() != Some(total.saturating_sub(start)) {
@@ -176,7 +176,7 @@ pub fn read_live_log_from(
         Err(error) => return Err(error),
     };
     let parsed = decode_reply("session read", &reply)?;
-    let fields = log_fields(&parsed)?;
+    let fields = log_fields(parsed)?;
     let LogFields {
         header,
         inherited_event_count,
@@ -225,21 +225,21 @@ fn fetch_cold_pages(
             }
             Err(error) => return Err(error),
         };
-        let parsed = decode_reply("session cold read", &reply)?;
-        let log = parsed
-            .get("log")
+        let mut parsed = decode_reply("session cold read", &reply)?;
+        let mut log = parsed
+            .get_mut("log")
+            .map(Value::take)
             .ok_or_else(|| "session cold read page reply requires a log object".to_owned())?;
-        let raw = log
-            .get("events")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "session cold read page reply requires an events array".to_owned())?;
+        let Some(Value::Array(raw)) = log.get_mut("events").map(Value::take) else {
+            return Err("session cold read page reply requires an events array".to_owned());
+        };
         if raw.is_empty() {
             return Err(format!(
                 "session cold read page {from}..{to} returned no events (total {total})"
             ));
         }
         let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
-        events.extend(raw.iter().cloned());
+        events.extend(raw);
         from = from.saturating_add(page_len);
     }
     if u64::try_from(events.len()).ok() != Some(total.saturating_sub(start)) {
@@ -276,8 +276,8 @@ pub fn read_cold_log_from(
 ) -> Result<Option<SessionLog>, String> {
     let probe = encode_request("cold probe", &json!({ "id": id, "includeEvents": false }))?;
     let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &probe)?;
-    let parsed = decode_reply("session cold read", &reply)?;
-    let Some(log) = parsed.get("log") else {
+    let mut parsed = decode_reply("session cold read", &reply)?;
+    let Some(log) = parsed.get_mut("log").map(Value::take) else {
         return Ok(None);
     };
     let fields = log_fields(log)?;
@@ -308,7 +308,7 @@ pub fn read_cold_log_from(
 
 #[cfg(test)]
 mod tests {
-    use super::{read_cold_log, read_live_log};
+    use super::{read_cold_log, read_live_log, read_live_log_from};
     use crate::services::session_persistence as fr_wire_services;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
@@ -361,6 +361,34 @@ mod tests {
             .expect("live");
         assert_eq!(log.events.len(), 1);
         assert_eq!(log.total, 1);
+    }
+
+    #[test]
+    fn live_read_from_start_fetches_only_the_requested_tail() {
+        let all: Vec<Value> = (0..140).map(event).collect();
+        let mut queue: VecDeque<Value> = VecDeque::new();
+        queue.push_back(
+            json!({"header": {"id": "s1"}, "inheritedEventCount": 0, "total": 140, "events": []}),
+        );
+        queue.push_back(json!({"events": all[128..], "total": 140}));
+        let mut payloads = Vec::new();
+        let mut require = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_SESSION_READ);
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            payloads.push(parsed);
+            Ok(
+                serde_json::to_vec(&queue.pop_front().expect("scripted reply"))
+                    .expect("reply json"),
+            )
+        };
+        let log = read_live_log_from("s1", 128, &mut require)
+            .expect("tail read")
+            .expect("live session");
+        assert_eq!(log.events.len(), 12);
+        assert_eq!(log.total, 140);
+        assert_eq!(payloads[0]["from"], json!(128));
+        assert_eq!(payloads[1]["from"], json!(128));
+        assert_eq!(payloads[1]["to"], json!(140));
     }
 
     #[test]
