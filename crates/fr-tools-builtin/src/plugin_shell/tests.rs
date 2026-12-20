@@ -1,4 +1,5 @@
-use super::{HostLink, ShellEnvRegistry, WireSeams, watch_release_targets};
+use super::{HostLink, WireSeams, watch_release_targets};
+use crate::shell_env::ShellEnvRegistry;
 use crate::tools::Seams;
 use fr_wire::services::{attachments, session_persistence, storage_domain};
 use serde_json::Value;
