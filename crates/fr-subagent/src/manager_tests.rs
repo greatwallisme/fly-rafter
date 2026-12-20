@@ -44,6 +44,7 @@ struct FakeSeams {
     registered_structured: Mutex<Vec<(String, Value)>>,
     unregistered_structured: Mutex<Vec<String>>,
     fail_structured_register: Mutex<bool>,
+    fail_structured_unregister: Mutex<bool>,
     /// Scripted failure switches (rollback tests).
     fail_followup: Mutex<bool>,
     fail_catalog: Mutex<bool>,
@@ -316,11 +317,19 @@ impl Seams for FakeSeams {
         Ok(())
     }
 
-    fn unregister_structured_tool(&self, child_id: &str) {
+    fn unregister_structured_tool(&self, child_id: &str) -> Result<(), String> {
+        if *self
+            .fail_structured_unregister
+            .lock()
+            .expect("fail structured unregister lock")
+        {
+            return Err("scripted structured tool unregistration failure".to_owned());
+        }
         self.unregistered_structured
             .lock()
             .expect("unregistered structured lock")
             .push(child_id.to_owned());
+        Ok(())
     }
 
     fn emit_lifecycle(&self, event: &str, payload: &Value) {
@@ -2074,5 +2083,58 @@ fn failed_structured_tool_registration_rolls_back_the_child() {
             .expect_err("the caller result cell is dropped")
             .code,
         "UNKNOWN_ACTIVATION"
+    );
+}
+
+#[test]
+fn drain_descendants_unregisters_structured_children() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let mut request = spawn_request("structured-drain");
+    request.output_schema = Some(json!({ "type": "object" }));
+    let receipt = manager
+        .start_local(&request)
+        .expect("the structured child starts");
+    manager
+        .drain_descendants(&["parent-1".to_owned()])
+        .expect("the drain completes");
+    assert!(
+        seams
+            .unregistered_structured
+            .lock()
+            .expect("unregistered structured lock")
+            .contains(&receipt.child_id),
+        "the close drain withdraws the structured child's scoped tool"
+    );
+}
+
+#[test]
+fn dispose_activation_reports_a_structured_tool_unregister_failure() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let mut request = spawn_request("structured-unregister-failure");
+    request.output_schema = Some(json!({ "type": "object" }));
+    let receipt = manager
+        .start_local(&request)
+        .expect("the structured child starts");
+    *seams
+        .fail_structured_unregister
+        .lock()
+        .expect("fail structured unregister lock") = true;
+    let error = manager
+        .dispose_activation(&receipt.child_id)
+        .expect_err("the cleanup refusal surfaces");
+    assert_eq!(error.code, "DRAIN_FAILED");
+    assert!(
+        error.message.contains(&receipt.child_id)
+            && error.message.contains("structured tool unregister"),
+        "the failure names the child and the failed cleanup: {}",
+        error.message
     );
 }

@@ -175,12 +175,15 @@ impl StructuredRuntime {
         let Some((parent, _)) = &self.pending else {
             return;
         };
-        if parent != execution || is_error {
+        if parent != execution {
             return;
         }
         let Some((_, value)) = self.pending.take() else {
             return;
         };
+        if is_error {
+            return;
+        }
         if self.captured.is_none() {
             self.captured = Some(value);
         }
@@ -255,12 +258,25 @@ mod tests {
         // The enclosing run_code result commits it.
         runtime.observe_result("run_code", "outer", None, false);
         assert_eq!(runtime.captured(), Some(&json!({ "answer": 1 })));
-        // A failed enclosing transport drops the pending capture.
+        // A failed enclosing transport drops the pending capture and
+        // reopens the runtime for a later capture attempt.
         let mut runtime = StructuredRuntime::new(schema());
         runtime.stage("inner", json!({ "answer": 2 }));
         runtime.observe_result("structured_output", "inner", Some("outer"), false);
         runtime.observe_result("run_code", "outer", None, true);
         assert!(runtime.captured().is_none());
+        assert!(
+            runtime.accepts_input(),
+            "the failed pending capture is cleared"
+        );
+        assert!(
+            runtime.guard().is_none(),
+            "the runtime is not terminal after failure"
+        );
+        runtime.stage("inner-2", json!({ "answer": 3 }));
+        runtime.observe_result("structured_output", "inner-2", Some("outer-2"), false);
+        runtime.observe_result("run_code", "outer-2", None, false);
+        assert_eq!(runtime.captured(), Some(&json!({ "answer": 3 })));
     }
 
     #[test]

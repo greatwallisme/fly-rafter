@@ -17,9 +17,20 @@ use fr_config::EvalContext;
 /// Serializes the tests that publish `FR_HOME` to the process environment.
 static FR_HOME_GATE: Mutex<()> = Mutex::new(());
 
-/// Holds the `FR_HOME` gate for the test's lifetime.
+/// Holds the `FR_HOME` gate for the test's lifetime and pins the web
+/// profile the in-process boots run under.
 fn home_gate() -> MutexGuard<'static, ()> {
-    FR_HOME_GATE.lock().unwrap_or_else(PoisonError::into_inner)
+    let guard = FR_HOME_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+    // The in-process boot skips `fr`'s launcher env publication, so an
+    // ambient `FR_PROFILE` (for example `tui` when the tests run inside a
+    // Fly Rafter shell) would fold the TUI preset layer into every web
+    // boot and make the roster depend on the caller's environment.
+    // SAFETY: every web boot test in this binary holds this gate; the
+    // tests that bypass it only inspect files and never read the env.
+    unsafe {
+        std::env::set_var("FR_PROFILE", "web");
+    }
+    guard
 }
 
 /// A throwaway `FR_HOME` (removed on drop) published to the process
@@ -853,7 +864,7 @@ async fn probe_until_registered(
     }
 }
 
-/// The per-namespace payload pins (the empty masked batch, the five
+/// The per-namespace payload pins (the empty masked batch, the four
 /// declared presets, the single deepseek directory entry).
 fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
     match endpoint {
@@ -868,12 +879,12 @@ fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
             let presets = document["result"]["value"]["presets"]
                 .as_array()
                 .expect("the roster array");
-            assert_eq!(presets.len(), 5, "the five declared presets: {document}");
+            assert_eq!(presets.len(), 4, "the four declared presets: {document}");
             let ids: Vec<&str> = presets
                 .iter()
                 .map(|row| row["id"].as_str().expect("preset id"))
                 .collect();
-            assert_eq!(ids, ["standard", "ptc", "minimal", "cordis", "full"]);
+            assert_eq!(ids, ["standard", "ptc", "minimal", "cordis"]);
             for row in presets {
                 assert_eq!(
                     row["isDefault"],

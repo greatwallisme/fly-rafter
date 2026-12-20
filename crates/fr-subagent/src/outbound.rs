@@ -484,18 +484,17 @@ impl Seams for WireSeams {
         Ok(())
     }
 
-    fn unregister_structured_tool(&self, child_id: &str) {
+    fn unregister_structured_tool(&self, child_id: &str) -> Result<(), String> {
         let id = format!(
             "{child_id}\u{0}{}",
             crate::structured::STRUCTURED_OUTPUT_TOOL
         );
-        if let Err(error) = self.require_json(
+        self.require_json(
             tools::SERVICE_NAME,
             tools::METHOD_UNREGISTER,
             &json!({ "id": id }),
-        ) {
-            eprintln!("fr: subagent: structured tool unregister failed: {error}");
-        }
+        )?;
+        Ok(())
     }
 }
 

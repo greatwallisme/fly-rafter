@@ -224,7 +224,11 @@ pub trait Seams: Send + Sync {
 
     /// Withdraws one child's scoped `structured_output` tool (the dsh
     /// child-scope disposal arm; unknown ids are an idempotent no-op).
-    fn unregister_structured_tool(&self, child_id: &str);
+    ///
+    /// # Errors
+    ///
+    /// The tools unregistration refusal.
+    fn unregister_structured_tool(&self, child_id: &str) -> Result<(), String>;
 
     /// Publishes one lifecycle edge (the dsh `subagent/start`/`end`
     /// scoped emit).
@@ -1232,6 +1236,19 @@ impl Manager {
             }
             let mut resident = self.resident.lock().expect("resident lock");
             resident.remove(&child_id);
+            drop(resident);
+            if matches!(
+                &activation.resource,
+                Resource::Local {
+                    structured: Some(_),
+                    ..
+                }
+            ) && let Err(error) = self.seams.unregister_structured_tool(&child_id)
+            {
+                failures.push(format!(
+                    "structured tool unregister for {child_id}: {error}"
+                ));
+            }
         }
         self.release_unused_root_pools();
         if failures.is_empty() {
@@ -1346,8 +1363,11 @@ impl Manager {
                     structured: Some(_),
                     ..
                 }
-            ) {
-                self.seams.unregister_structured_tool(child_id);
+            ) && let Err(error) = self.seams.unregister_structured_tool(child_id)
+            {
+                failures.push(format!(
+                    "structured tool unregister for {child_id}: {error}"
+                ));
             }
             if let Some(result) = &end_result {
                 self.emit_end(&activation, result);
@@ -1375,8 +1395,12 @@ impl Manager {
                 structured: Some(_),
                 ..
             }
-        ) {
-            self.seams.unregister_structured_tool(&activation.child_id);
+        ) && let Err(error) = self.seams.unregister_structured_tool(&activation.child_id)
+        {
+            eprintln!(
+                "fr: subagent: structured tool unregister for {} failed: {error}",
+                activation.child_id
+            );
         }
         match &activation.resource {
             Resource::Local { .. } => {
@@ -1490,8 +1514,12 @@ impl Manager {
                     structured: Some(_),
                     ..
                 }
-            ) {
-                self.seams.unregister_structured_tool(&activation.child_id);
+            ) && let Err(error) = self.seams.unregister_structured_tool(&activation.child_id)
+            {
+                eprintln!(
+                    "fr: subagent: structured tool unregister for {} failed: {error}",
+                    activation.child_id
+                );
             }
             self.release_unused_root_pools();
         }
