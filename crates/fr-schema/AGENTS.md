@@ -11,7 +11,7 @@
 ## 关键文件
 
 - `src/schema.rs` — 声明式描述树：`validate` 与 `to_json_schema` 同源。
-- `src/registry.rs` — 第一方插件 config-schema 注册表（含 llm/tui/provider 等 rail 声明）。
+- `src/registry.rs` — 第一方插件 config-schema 注册表入口（`lookup`/`table`/`build_table`、共享 property helper 与按域 `rows_*` 子模块）；`src/registry/rows_{agent,tools,runtime,web,misc}.rs` 按域定义行声明，`src/registry/tests*.rs` 为测试。
 - `src/dump.rs` — `dump-config-schema`：对组合后的入口列表做 shape-only 校验与投影。
 - `src/json_stream.rs` — `fr headless --json` 的八帧 schema 文档与校验器。
 
