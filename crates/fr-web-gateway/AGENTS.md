@@ -17,7 +17,7 @@ Web 网关：`/api/remote.mux` 协议面 + `$events` + schema gate + access 决�
 - `src/schema_gate.rs` — wire 描述符 → `fr-schema::Schema` 总体转换（九种 kind，未知 kind 构造错误）、exact named args 剔除未声明字段 + 逐字段校验、`gateway/input-invalid` 带 field。
 - `src/access.rs` — access 决策点（decode 后、lookup 前）、`Decider` trait（走 `remoteAccess` 服务，网关不持有策略注册表）、`decide_call`/`decide_event`、`remote-access/denied {action,reason}`、`resource-invalid` 不经 decide、服务失败 fail-closed 为 `policy-failed`。
 - `src/resource_reader.rs` — `ReaderRef` + 共享资源词汇（re-export `fr_wire::access`）。
-- `src/plugin_shell.rs` — dylib 壳：descriptor + `mux-frame`/`register-endpoint`/`register-events`/`broadcast-event`/`event-result`/`has-live-client`。
+- `src/plugin_shell.rs` — dylib 壳入口/公共 re-export：descriptor + `mux-frame`/`register-endpoint`/`register-events`/`broadcast-event`/`event-result`/`has-live-client`。子模块：`plugin_shell/activation.rs`（setup/teardown/call/on_event/接线）、`plugin_shell/gateway_state.rs`（Gateway/ShellState 与准入辅助）、`plugin_shell/events.rs`（事件广播/流投影/端点注册）、`plugin_shell/transport.rs`（mux 帧/open/poll/close/downlink）、`plugin_shell/streams.rs`（事件流与 waterfall 结算）、`plugin_shell/tests.rs`。
 
 ## 数据流与状态机
 
