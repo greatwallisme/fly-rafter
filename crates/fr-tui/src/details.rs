@@ -181,7 +181,7 @@ where
     match disposition {
         CommandDisposition::Consumed => {
             model.clear_input();
-            model.history.push(line.to_owned());
+            model.push_history(line.to_owned());
         }
         CommandDisposition::Rejected => {}
         CommandDisposition::Forward => {

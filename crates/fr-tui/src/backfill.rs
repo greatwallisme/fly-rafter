@@ -387,6 +387,7 @@ pub(crate) fn boot_backfill(
         }
     }
     replay(model, &events)?;
+    crate::history::import_session(model, session_id, &events);
     if let Some(title) = fetch_title(link, session_id)? {
         model.title = Some(title);
     }

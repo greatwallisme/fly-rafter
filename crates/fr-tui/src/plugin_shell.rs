@@ -2556,6 +2556,8 @@ fn switch_session(
     next.model.clone_from(&model.model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
     crate::backfill::replay(&mut next, &events)?;
+    crate::history::attach(&mut next);
+    crate::history::import_session(&mut next, target, &events);
     next.title = title;
     next.git_branch = read_git_branch(&next.cwd);
     crate::backfill::resolve_route_info(link, &mut next);
@@ -2788,6 +2790,8 @@ fn fork_session(
         dispose_abandoned_session(link, &child);
         return Err(error);
     }
+    crate::history::attach(&mut next);
+    crate::history::import_session(&mut next, &child, &events);
     next.git_branch = read_git_branch(&next.cwd);
     crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
@@ -5384,6 +5388,61 @@ impl Drop for AuxWorkerGuard {
     }
 }
 
+/// One workspace-history batch imported off-thread.
+struct HistoryImport {
+    /// The workspace whose history file this batch belongs to.
+    cwd: String,
+    /// The imported session id.
+    session: String,
+    /// The session's direct human prompts with event times.
+    prompts: Vec<(i64, String)>,
+}
+
+/// Spawns the one-shot startup importer that walks earlier workspace sessions
+/// newest-first and hands their prompts to the UI thread. Older prompts past
+/// the composer history cap would be trimmed anyway, so the walk stops once
+/// that many prompts were handed over.
+fn spawn_history_import(
+    link: HostLink,
+    cwd: String,
+    current: String,
+    stop: Arc<AtomicBool>,
+    reply_tx: Sender<HistoryImport>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("fr-tui:history-import".to_owned())
+        .spawn(move || {
+            let imported = crate::history::imported_sessions(&cwd);
+            let mut budget = crate::history::MAX_HISTORY_ENTRIES;
+            for session in crate::history::workspace_session_ids(&link, &cwd) {
+                if stop.load(Ordering::SeqCst) || budget == 0 {
+                    break;
+                }
+                if session == current || imported.contains(&session) {
+                    continue;
+                }
+                let Ok(events) = crate::backfill::read_session_log(&link, &session) else {
+                    continue;
+                };
+                let prompts = crate::history::session_prompts(&events);
+                budget = budget.saturating_sub(prompts.len());
+                let batch = HistoryImport {
+                    cwd: cwd.clone(),
+                    session,
+                    prompts,
+                };
+                if reply_tx.blocking_send(batch).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        let _ = writeln_stderr(&format!(
+            "fr: tui: history import thread spawn failed: {error}"
+        ));
+    }
+}
+
 /// One polled follow frame batch.
 struct FollowBatch {
     text: String,
@@ -6306,7 +6365,7 @@ impl UiCore {
         match reply.reply {
             Ok(value) if value.get("matched").and_then(Value::as_bool) == Some(true) => {
                 self.model.clear_input();
-                self.model.history.push(reply.line);
+                self.model.push_history(reply.line);
                 None
             }
             Ok(_) => Some(reply.line),
@@ -7273,6 +7332,7 @@ async fn ui_loop(
     // The adopted-session boot backfill runs before the task submission and
     // the first live consumption, so the timeline carries the persisted
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
+    crate::history::attach(&mut core.model);
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     crate::backfill::resolve_route_info(&link, &mut core.model);
     crate::backfill::resolve_context_pressure(&link, &mut core.model);
@@ -7289,6 +7349,14 @@ async fn ui_loop(
         stop: worker_stop,
         handle: Some(worker_thread),
     };
+    let (history_tx, mut history_rx) = channel::<HistoryImport>(64);
+    spawn_history_import(
+        link,
+        core.model.cwd.clone(),
+        session_id.clone(),
+        Arc::clone(&worker_guard.stop),
+        history_tx,
+    );
     let mut worker_session = session_id.clone();
     let mut last_changes_seq: Option<u64> = None;
     let mut active_follow: Option<String> = None;
@@ -8746,6 +8814,16 @@ async fn ui_loop(
                 core.apply_completion_reply(reply, now_ms());
                 dirty = true;
             }
+            Some(batch) = history_rx.recv() => {
+                if core.model.cwd == batch.cwd {
+                    crate::history::import_prompts(
+                        &mut core.model,
+                        &batch.session,
+                        &batch.prompts,
+                    );
+                    dirty = true;
+                }
+            }
             Some(report) = worker_rx.recv() => {
                 if report.session == session_id {
                     apply_worker_reply(&mut core.model, report.reply);
@@ -9387,6 +9465,7 @@ fn clear_session(
     model.provider = provider.map(str::to_owned);
     model.model = model_name.map(str::to_owned);
     model.reasoning_effort = effort.map(str::to_owned);
+    crate::history::attach(model);
     crate::backfill::resolve_route_info(link, model);
     model.agent_preset = agent_preset;
     *session_id = fresh;
@@ -9640,7 +9719,7 @@ fn submit_prompt_mode(
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     link.require(fr_wire::services::agent::SERVICE_NAME, method, &bytes)?;
     model.enqueue_with_mode(&id, text, mode);
-    model.history.push(text.to_owned());
+    model.push_history(text.to_owned());
     model.history_cursor = None;
     if clear {
         model.clear_input();

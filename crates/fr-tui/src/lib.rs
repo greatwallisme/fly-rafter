@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod env;
 pub mod error;
 pub mod export;
+pub(crate) mod history;
 pub(crate) mod input_layout;
 pub mod keymap;
 pub mod keys;

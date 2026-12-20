@@ -1471,6 +1471,9 @@ pub struct Model {
     pub history: Vec<String>,
     /// The history cursor (`None` while editing the draft).
     pub history_cursor: Option<usize>,
+    /// The workspace-scoped history backing store (attached by the TUI
+    /// entry; `None` in pure tests that only exercise the in-memory vector).
+    pub(crate) history_store: Option<crate::history::Store>,
     /// The saved draft while browsing history.
     pub draft: String,
     /// Caret byte offset saved with the draft.
@@ -1712,6 +1715,7 @@ impl Model {
             pending_jump: None,
             history: Vec::new(),
             history_cursor: None,
+            history_store: None,
             draft: String::new(),
             draft_caret: 0,
             draft_pastes: BTreeMap::new(),
@@ -2230,6 +2234,7 @@ impl Model {
                     .filter(|cwd| !cwd.trim().is_empty())
                 {
                     cwd.clone_into(&mut self.cwd);
+                    crate::history::sync_workspace(self);
                 }
             }
             "job/registered" => self.apply_job_registered(data),
@@ -2833,6 +2838,13 @@ impl Model {
         self.caret = query.start + replacement.len();
         self.close_completion();
         Some(selected)
+    }
+
+    /// Records one submitted prompt or command line in the prompt history
+    /// (and in the attached workspace history store, when there is one).
+    pub fn push_history(&mut self, line: String) {
+        crate::history::record(self, line.clone());
+        self.history.push(line);
     }
 
     /// The INVALIDATION arm for a buffer EDIT inside the token the menu is
@@ -4543,6 +4555,16 @@ fn split_user_message(message: &Message) -> UserSplit {
             label: "context".to_owned(),
             text,
         },
+    }
+}
+
+/// The text of one direct human prompt message (`source.kind === 'user'`),
+/// the only `user/message` shape that belongs in prompt history.
+#[must_use]
+pub(crate) fn direct_user_prompt(message: &Message) -> Option<String> {
+    match split_user_message(message) {
+        UserSplit::Prompt(text) if !text.trim().is_empty() => Some(text),
+        _ => None,
     }
 }
 
