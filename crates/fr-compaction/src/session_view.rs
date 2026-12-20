@@ -184,10 +184,11 @@ impl RemoteSessionView {
     }
 
     /// Refolds the surface after a mutation.
-    fn refold(&mut self) {
-        self.state.surface = fold_surface(&self.state.events).unwrap_or_else(|error| {
-            panic!("compaction session surface fold failed after append: {error}")
-        });
+    fn refold(&mut self) -> Result<(), String> {
+        self.state.surface = fold_surface(&self.state.events).map_err(|error| {
+            format!("compaction session surface fold failed after append: {error}")
+        })?;
+        Ok(())
     }
 }
 
@@ -247,7 +248,7 @@ impl SessionView for RemoteSessionView {
         let event: fr_wire::SessionEvent = serde_json::from_value(stored)
             .map_err(|error| format!("stored event decode: {error}"))?;
         self.state.events.push(event.clone());
-        self.refold();
+        self.refold()?;
         Ok(event)
     }
 }

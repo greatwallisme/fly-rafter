@@ -839,6 +839,8 @@ pub mod workflow_tool {
     pub const METHOD_PRESENT_CALL: u32 = 2;
 }
 
+// Rust guideline compliant 2026-11-07
+
 /// The `'ssh'` service face (owner crate `fr-ssh`).
 ///
 /// The connection owns one OpenSSH master, the versioned helper RPC and the

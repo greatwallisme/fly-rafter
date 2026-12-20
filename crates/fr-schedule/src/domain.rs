@@ -1327,12 +1327,14 @@ pub fn create_daily_schedule_record(
     let zone = jiff::tz::db()
         .get(&time_zone)
         .map_err(fixed(creation_zone_refusal()))?;
-    let scheduled_at = next_daily_target(&time, &zone, now, None).ok_or_else(|| {
-        ScheduleInputError::new(
-            "time_out_of_range",
-            "No future daily occurrence is representable as a four-digit-year UTC instant.",
-        )
-    })?;
+    let scheduled_at = next_daily_target(&time, &zone, now, None)
+        .map_err(fixed(creation_zone_refusal()))?
+        .ok_or_else(|| {
+            ScheduleInputError::new(
+                "time_out_of_range",
+                "No future daily occurrence is representable as a four-digit-year UTC instant.",
+            )
+        })?;
     let title = schedule_title(&json!(title))?;
     Ok(ScheduleRecord::Daily {
         id: id.to_owned(),
@@ -1381,12 +1383,17 @@ pub fn create_weekly_schedule_record(
             "time_out_of_range",
             "Weekly creation time must be a representable four-digit-year UTC instant.",
         )))?;
-    let scheduled_at = next_weekly_target(&time, &zone, &weekdays, now, None).ok_or_else(|| {
-        ScheduleInputError::new(
+    let scheduled_at = next_weekly_target(&time, &zone, &weekdays, now, None)
+        .map_err(fixed(ScheduleInputError::new(
             "time_out_of_range",
-            "No future weekly occurrence is representable as a four-digit-year UTC instant.",
-        )
-    })?;
+            "Weekly creation time must be a representable four-digit-year UTC instant.",
+        )))?
+        .ok_or_else(|| {
+            ScheduleInputError::new(
+                "time_out_of_range",
+                "No future weekly occurrence is representable as a four-digit-year UTC instant.",
+            )
+        })?;
     let title = schedule_title(&json!(title))?;
     Ok(ScheduleRecord::Weekly {
         id: id.to_owned(),

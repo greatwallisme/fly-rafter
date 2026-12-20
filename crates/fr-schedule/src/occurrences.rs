@@ -514,7 +514,7 @@ fn next_matching_target(
     now: i64,
     matches: impl Fn(&Date) -> bool,
     after_date: Option<Date>,
-) -> Option<String> {
+) -> Result<Option<String>, ScheduleLogError> {
     let mut date = local_date(now, zone);
     // The dsh bound walks one day past the ceiling date; that extra day
     // can only yield instants past the four-digit maximum, so the
@@ -529,14 +529,14 @@ fn next_matching_target(
     }
     while date <= last_date {
         if matches(&date) {
-            let (hour, minute, second, millis) = time_parts(time);
+            let (hour, minute, second, millis) = time_parts(time)?;
             let local = date.at(hour, minute, second, millis);
             if let Some(target) = local_instant(&local, zone) {
                 if target > MS_OF_MAX_FOUR_DIGIT_YEAR {
-                    return None;
+                    return Ok(None);
                 }
                 if target >= MIN_FOUR_DIGIT_YEAR_MS && target > now {
-                    return Some(canonical_instant(target));
+                    return Ok(Some(canonical_instant(target)));
                 }
             }
         }
@@ -544,7 +544,7 @@ fn next_matching_target(
             .tomorrow()
             .expect("the walk stays inside the four-digit-year range");
     }
-    None
+    Ok(None)
 }
 
 /// Splits one normalized `HH:mm:ss.SSS` wall-clock string into its
@@ -552,37 +552,47 @@ fn next_matching_target(
 ///
 /// The `local_clock_time` grammar (`^([01]\d|2[0-3]):[0-5]\d:[0-5]\d`
 /// with an optional 1-3 digit fraction) is the only producer of a stored
-/// `time`, so every field after the split is a two-digit value in range
-/// and a missing field means the caller bypassed the decode. The old
-/// `unwrap_or(0)` shape read as a silent midnight fallback; the expects
-/// make the same unreachability explicit so a bypass fails loudly rather
-/// than resolving an occurrence at 00:00:00.000 (P3-5).
+/// `time`, so every field after the split is a two-digit value in range.
+/// A decoded record normally satisfies the grammar, but a corrupted or
+/// cross-version durable record can reach this walk after validation was
+/// bypassed, so a malformed time is returned as [`ScheduleLogError`]
+/// instead of panicking (P3-5; M3-1).
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics when `time` does not carry the stored grammar (an internal
-/// contract break: the decode validates before any occurrence walk).
-fn time_parts(time: &str) -> (i8, i8, i8, i32) {
+/// Returns [`ScheduleLogError`] when `time` does not carry the stored
+/// grammar (a missing or non-numeric field, or an out-of-range value).
+fn time_parts(time: &str) -> Result<(i8, i8, i8, i32), ScheduleLogError> {
     let digits: Vec<&str> = time.split([':', '.']).collect();
-    let field = |index: usize, label: &str| -> i8 {
-        let part = digits
-            .get(index)
-            .unwrap_or_else(|| panic!("stored time {time:?} is missing its {label} field"));
-        let value: u8 = part
-            .parse()
-            .unwrap_or_else(|_| panic!("stored time {time:?} has a non-numeric {label} field"));
-        i8::try_from(value).expect("the local clock grammar bounds every field to two digits")
+    let field = |index: usize, label: &str| -> Result<i8, ScheduleLogError> {
+        let part = digits.get(index).ok_or_else(|| {
+            ScheduleLogError(format!("stored time {time:?} is missing its {label} field"))
+        })?;
+        let value: u8 = part.parse().map_err(|_error| {
+            ScheduleLogError(format!(
+                "stored time {time:?} has a non-numeric {label} field"
+            ))
+        })?;
+        i8::try_from(value).map_err(|_error| {
+            ScheduleLogError(format!(
+                "stored time {time:?} has an out-of-range {label} field"
+            ))
+        })
     };
-    let millis = digits.get(3).map_or(0, |part| {
-        part.parse::<i32>()
-            .expect("the local clock grammar bounds the fraction to three digits")
-    });
-    (
-        field(0, "hour"),
-        field(1, "minute"),
-        field(2, "second"),
+    let millis = match digits.get(3) {
+        None => 0,
+        Some(part) => part.parse::<i32>().map_err(|_error| {
+            ScheduleLogError(format!(
+                "stored time {time:?} has a non-numeric millisecond field"
+            ))
+        })?,
+    };
+    Ok((
+        field(0, "hour")?,
+        field(1, "minute")?,
+        field(2, "second")?,
         millis,
-    )
+    ))
 }
 
 /// Finds the latest actual occurrence at or before a decision without
@@ -593,20 +603,20 @@ fn latest_due_occurrence(
     time: &str,
     accepted_at: i64,
     saved_target: i64,
-) -> i64 {
+) -> Result<i64, ScheduleLogError> {
     let mut date = local_date(accepted_at, &TimeZone::UTC)
         .tomorrow()
         .expect("the walk start stays inside the four-digit-year range");
     loop {
         if matches(&date) {
-            let (hour, minute, second, millis) = time_parts(time);
+            let (hour, minute, second, millis) = time_parts(time)?;
             let local = date.at(hour, minute, second, millis);
             if let Some(candidate) = local_instant(&local, zone)
                 && candidate <= accepted_at
             {
                 // A committed target remains due even if current tzdata
                 // places the rule before it.
-                return candidate.max(saved_target);
+                return Ok(candidate.max(saved_target));
             }
         }
         date = date
@@ -632,13 +642,16 @@ fn accepted_decision(selector: &str, accepted_at: i64) -> Result<i64, ScheduleLo
 
 /// Finds the first actual daily occurrence after now (dsh
 /// `nextDailyTarget`).
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`ScheduleLogError`] when the stored `time` grammar is invalid.
 pub fn next_daily_target(
     time: &str,
     zone: &TimeZone,
     now: i64,
     after_date: Option<Date>,
-) -> Option<String> {
+) -> Result<Option<String>, ScheduleLogError> {
     next_matching_target(time, zone, now, |_| true, after_date)
 }
 
@@ -664,10 +677,10 @@ pub fn resolve_daily_occurrence(
     let zone = jiff::tz::db()
         .get(time_zone)
         .map_err(|error| ScheduleLogError(format!("daily zone resolution failed: {error}")))?;
-    let occurrence = latest_due_occurrence(&zone, |_| true, time, decision, saved_target);
+    let occurrence = latest_due_occurrence(&zone, |_| true, time, decision, saved_target)?;
     let occurrence_at = canonical_instant(occurrence);
     let after = local_date(occurrence, &zone);
-    let next_scheduled_at = next_daily_target(time, &zone, decision, Some(after));
+    let next_scheduled_at = next_daily_target(time, &zone, decision, Some(after))?;
     Ok(RecurringOccurrence {
         occurrence_at,
         next_scheduled_at,
@@ -676,14 +689,17 @@ pub fn resolve_daily_occurrence(
 
 /// Finds the first actual weekly occurrence after now (dsh
 /// `nextWeeklyTarget`).
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`ScheduleLogError`] when the stored `time` grammar is invalid.
 pub fn next_weekly_target(
     time: &str,
     zone: &TimeZone,
     weekdays: &[u8],
     now: i64,
     after_date: Option<Date>,
-) -> Option<String> {
+) -> Result<Option<String>, ScheduleLogError> {
     next_matching_target(time, zone, now, weekday_match(weekdays), after_date)
 }
 
@@ -711,10 +727,10 @@ pub fn resolve_weekly_occurrence(
         .get(time_zone)
         .map_err(|error| ScheduleLogError(format!("weekly zone resolution failed: {error}")))?;
     let occurrence =
-        latest_due_occurrence(&zone, weekday_match(weekdays), time, decision, saved_target);
+        latest_due_occurrence(&zone, weekday_match(weekdays), time, decision, saved_target)?;
     let occurrence_at = canonical_instant(occurrence);
     let after = local_date(occurrence, &zone);
-    let next_scheduled_at = next_weekly_target(time, &zone, weekdays, decision, Some(after));
+    let next_scheduled_at = next_weekly_target(time, &zone, weekdays, decision, Some(after))?;
     Ok(RecurringOccurrence {
         occurrence_at,
         next_scheduled_at,
@@ -1827,7 +1843,10 @@ mod tests {
             decode_schedule_record(&ok).is_ok(),
             "the normalized form decodes"
         );
-        assert_eq!(time_parts("09:00:00.500"), (9, 0, 0, 500));
+        assert_eq!(
+            time_parts("09:00:00.500").expect("normalized time"),
+            (9, 0, 0, 500)
+        );
     }
 
     /// The stored grammar's own shapes split exactly, and a time that
@@ -1835,13 +1854,30 @@ mod tests {
     /// (P3-5: the removed `unwrap_or(0)` default).
     #[test]
     fn time_parts_reads_the_stored_grammar_and_refuses_its_absence() {
-        assert_eq!(time_parts("09:00:00.000"), (9, 0, 0, 0));
-        assert_eq!(time_parts("23:59:59.999"), (23, 59, 59, 999));
-        assert_eq!(time_parts("00:00:00"), (0, 0, 0, 0));
+        assert_eq!(
+            time_parts("09:00:00.000").expect("normalized time"),
+            (9, 0, 0, 0)
+        );
+        assert_eq!(
+            time_parts("23:59:59.999").expect("normalized time"),
+            (23, 59, 59, 999)
+        );
+        assert_eq!(
+            time_parts("00:00:00").expect("normalized time"),
+            (0, 0, 0, 0)
+        );
         // A value that skipped the grammar would otherwise resolve at
-        // 00:00:00.000; the expect turns that into a loud internal break.
-        let missing = std::panic::catch_unwind(|| time_parts("09:00"));
-        assert!(missing.is_err(), "a truncated time must not default to 0");
+        // 00:00:00.000; the error keeps the daemon alive instead of panicking.
+        let missing = time_parts("09:00").expect_err("a truncated time is refused");
+        assert_eq!(
+            missing.0,
+            "stored time \"09:00\" is missing its second field"
+        );
+        let non_numeric = time_parts("09:xx:00").expect_err("a non-numeric time is refused");
+        assert_eq!(
+            non_numeric.0,
+            "stored time \"09:xx:00\" has a non-numeric minute field"
+        );
     }
 
     /// The daily resolver finds the latest due local occurrence near the
@@ -1893,5 +1929,18 @@ mod tests {
             occurrence.next_scheduled_at.expect("next tick"),
             "2030-06-03T09:30:00.000Z"
         );
+    }
+    /// A corrupted stored `time` reaching the occurrence resolvers returns
+    /// a log error instead of killing the schedule service thread (M3-1).
+    #[test]
+    fn corrupted_stored_time_returns_errors_without_panicking() {
+        let anchor = "2030-06-01T13:00:00.000Z";
+        let decision = decode_instant(anchor).expect("the anchor decodes");
+        let daily = resolve_daily_occurrence("09:00", "UTC", anchor, decision)
+            .expect_err("a truncated daily time is refused");
+        assert!(daily.0.contains("missing its second field"), "{daily}");
+        let weekly = resolve_weekly_occurrence("09:xx:00", "UTC", &[1], anchor, decision)
+            .expect_err("a non-numeric weekly time is refused");
+        assert!(weekly.0.contains("non-numeric minute field"), "{weekly}");
     }
 }
