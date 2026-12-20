@@ -57,6 +57,12 @@
   补新 crate `AGENTS.md` 与 crates/fr-config、fr-timeout、fr-session 契约卡说明；新增
   `doc/env-inventory.md`、`doc/review-remediation-2026-12-20.md`。
 
+## 提交与回执
+
+- M4 Web 提交：`edac156`；M3 质量修复 + M5 环境收口提交：`e5d2176`。
+- `FR_DSH_SOURCE=... ./scripts/check.sh` 最终回执 exit 0（`all gates passed`，日志 `/tmp/review_m5_check_sh3.log`），含 build/fmt/ratchets/clippy/test/doc/知识三门。
+- `scripts/check-web.sh` exit 0（typecheck + vitest 36 files / 501 tests + vite build）。
+
 ## 验收命令
 
 ```bash
