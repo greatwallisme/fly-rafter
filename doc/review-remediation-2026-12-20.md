@@ -63,6 +63,14 @@
 - `FR_DSH_SOURCE=... ./scripts/check.sh` 最终回执 exit 0（`all gates passed`，日志 `/tmp/review_m5_check_sh3.log`），含 build/fmt/ratchets/clippy/test/doc/知识三门。
 - `scripts/check-web.sh` exit 0（typecheck + vitest 36 files / 501 tests + vite build）。
 
+## 结构债务预防补全（2026-12-21）
+
+- `scripts/check-size.py`：新增软阈值预警（Rust 生产 800/测试 1500、TSX 500、TS 600）；结构 ratchet（`parts/`、编号文件、深层 tests 目录、逐文件内联测试模块 526 初始基线）；生产直接访问 ratchet（插件直接 `env::var*`、裸 `fs::read*`、`from_raw_parts`、`.lock().expect(` 均清零）；基线 stale 失败；`--write-baseline` 仅允许下降，增长必须 `--allow-growth "<reason>"` 并写入 `growth_approvals`。
+- `scripts/audit-unwraps.py`：A 级边界路径增长即使带 `--allow-growth` 也拒绝（当前 48 站点/28 文件）；逐文件精确基线，下降后不更新基线也会 stale 失败；增长写入 `growth_approvals`。
+- `scripts/check-deps.py`：新增/版本变化/清洁 stale 均失败；增长必须 `--allow-growth "<reason>"` 并记录批准账本；支持 `--json`。
+- `scripts/debt-report.py` + `doc/debt-trend.jsonl`：周期债务报告与趋势 delta；`scripts/check.sh` 已接入只读报告。
+- 文档/流程：`doc/quality-gates.md`、`doc/commit-template.txt`、根 `AGENTS.md` 增补结构与 6 问评审规则；新增 `.github/workflows/quality.yml` 在 CI 复用固定 dsh commit + `scripts/check.sh` + `scripts/check-web.sh`。
+
 ## 验收命令
 
 ```bash

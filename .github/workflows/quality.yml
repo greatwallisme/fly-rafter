@@ -1,0 +1,34 @@
+name: quality
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  full-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout deepseek-harness reference
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: 687f282e8625c6b8d11ff58211a90524be2e4317
+          path: .ci/deepseek-harness
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install agent-spec
+        run: cargo install agent-spec --version 1.4.0 --locked
+      - name: Rust + structural quality gate
+        env:
+          FR_DSH_SOURCE: ${{ github.workspace }}/.ci/deepseek-harness
+        run: ./scripts/check.sh
+      - name: Web gate
+        run: ./scripts/check-web.sh

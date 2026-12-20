@@ -6,6 +6,7 @@
 
 - 形态：纯 rlib 支撑件（非插件），无依赖。
 - 先 `metadata().len()` 预检，再以 `take(max_bytes + 1)` 读取；超限返回 `TooLarge`（不整读大文件）。
+- 常量：`CONFIG_LIMIT`/`SETTINGS_LIMIT` 8 MiB；`TOOL_READ_LIMIT`/`COMPACTION_SNAPSHOT_LIMIT`/`SESSION_SNAPSHOT_LIMIT`/`SESSION_LINE_LIMIT` 64 MiB；`ARTIFACT_READ_LIMIT` 512 MiB（SSH helper 工件哈希）。
 - 缺失/权限/目录等保留 `io::Error` 与调用方上下文；非 UTF-8 返回 `NotUtf8`；`into_io`/`From<BoundedReadError> for io::Error` 保留 Io 源错误类型。
 - `From<BoundedReadError> for String` 便于既有 `Result<_, String>` 调用点迁移。
 

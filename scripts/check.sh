@@ -35,6 +35,7 @@ step "structural ratchets (size / duplicate deps / unwrap audit)"
 python3 scripts/check-size.py
 python3 scripts/check-deps.py
 python3 scripts/audit-unwraps.py
+python3 scripts/debt-report.py
 
 step "cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings

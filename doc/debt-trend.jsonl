@@ -1,0 +1,1 @@
+{"metrics": {"duplicate_families": 49, "inline_test_modules": 526, "oversized_files": 66, "production_sleeps": 0, "ratchet_events": 727, "soft_warnings": 188, "unsafe_send_sync": 62, "unwrap_a_grade_sites": 48, "unwrap_sites": 398}, "recorded": "2026-12-20"}

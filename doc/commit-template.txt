@@ -1,0 +1,20 @@
+<type>(<scope>): <summary>
+
+# 结构/债务检查（提交前打勾）
+# [ ] python3 scripts/check-size.py
+# [ ] python3 scripts/check-deps.py
+# [ ] python3 scripts/audit-unwraps.py
+# [ ] python3 scripts/debt-report.py
+# [ ] FR_DSH_SOURCE=... ./scripts/check.sh  -> exit 0（回执：all gates passed）
+# [ ] cd web && ./scripts/check-web.sh  -> exit 0（如改 Web）
+#
+# 基线/结构变更理由（若使用 --allow-growth 或拆分了超限文件/契约路径）：
+# - 
+#
+# 评审 6 问：
+# 1. 是否复制既有跨 crate 机制？
+# 2. 是否新增直接 env/sleep/裸 fs::read/A 级 unwrap？
+# 3. 是否新增/增长超限文件或内联测试？
+# 4. 是否引入重复依赖版本？
+# 5. 是否改变公共 API/入口路径并保留 re-export？
+# 6. 是否同步错误路径测试、AGENTS.md、crate map、基线？

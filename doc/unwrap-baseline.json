@@ -1,4 +1,37 @@
 {
+  "a_grade": {
+    "files": [
+      "crates/fr-agent-loop/src/plugin_shell/lifecycle.rs",
+      "crates/fr-agent-loop/src/plugin_shell/mailbox.rs",
+      "crates/fr-compaction/src/plugin_shell/maintenance.rs",
+      "crates/fr-compaction/src/plugin_shell/state.rs",
+      "crates/fr-guard-repeat-reminder/src/plugin_shell.rs",
+      "crates/fr-guard-timeout/src/plugin_shell.rs",
+      "crates/fr-headless/src/runner/startup_flow.rs",
+      "crates/fr-llm-anthropic/src/adapter.rs",
+      "crates/fr-llm-deepseek/src/adapter/translate.rs",
+      "crates/fr-llm-deepseek/src/adapter/transport.rs",
+      "crates/fr-llm-deepseek/src/transport.rs",
+      "crates/fr-llm-openai/src/adapter/translate.rs",
+      "crates/fr-llm-openai/src/adapter/transport.rs",
+      "crates/fr-llm-retry/src/plugin_shell.rs",
+      "crates/fr-llm/src/generation/service.rs",
+      "crates/fr-llm/src/plugin_shell/channel.rs",
+      "crates/fr-llm/src/plugin_shell/directory.rs",
+      "crates/fr-session-title/src/service.rs",
+      "crates/fr-session/src/persist/framing.rs",
+      "crates/fr-session/src/persist/read.rs",
+      "crates/fr-session/src/persist/v4_checks.rs",
+      "crates/fr-session/src/persist/zstd.rs",
+      "crates/fr-shell/src/service.rs",
+      "crates/fr-system-prompt/src/service.rs",
+      "crates/fr-tools-builtin/src/service.rs",
+      "crates/fr-web-gateway/src/plugin_shell/events.rs",
+      "crates/fr-webhook/src/plugin_shell.rs",
+      "crates/fr/src/main.rs"
+    ],
+    "sites": 48
+  },
   "files": {
     "crates/fr-agent-loop/src/configured_agents.rs": 1,
     "crates/fr-agent-loop/src/driver/instruction_flow.rs": 1,
@@ -137,5 +170,6 @@
     "crates/fr/src/diagnostics.rs": 1,
     "crates/fr/src/main.rs": 3,
     "crates/fr/src/pump.rs": 1
-  }
+  },
+  "growth_approvals": []
 }

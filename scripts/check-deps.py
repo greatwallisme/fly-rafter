@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Duplicate-dependency gate for Fly Rafter (M3-5).
+"""Duplicate-dependency gate for Fly Rafter (M3-5/M5).
 
 Runs `cargo tree -d --workspace --locked` and compares the duplicate
 name -> versions map with doc/dependency-baseline.json. Any new duplicate
-family or changed version set fails until the baseline is updated with a
-reason (no forced upgrades or `[patch]` are performed here).
+family, changed version set, or stale baseline entry fails until the
+baseline is updated (no forced upgrades or `[patch]` are performed here).
+
+Baseline updates:
+  python3 scripts/check-deps.py --write-baseline
+      Cleanup/removal only.
+  python3 scripts/check-deps.py --write-baseline --allow-growth "<reason>"
+      Required for new/changed duplicate families; the reason is stored
+      with the baseline entry and in growth_approvals.
 
 Usage:
-    python3 scripts/check-deps.py [--write-baseline]
+    python3 scripts/check-deps.py [--write-baseline] [--allow-growth REASON] [--json]
 """
 
 from __future__ import annotations
@@ -51,53 +58,101 @@ def scan() -> dict[str, list[str]]:
     return {name: sorted(vals) for name, vals in sorted(versions.items())}
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--write-baseline", action="store_true")
-    args = parser.parse_args()
-    current = scan()
-    if args.write_baseline:
-        existing = {}
-        if BASELINE.exists():
-            existing = json.loads(BASELINE.read_text()).get("duplicates", {})
-        out = {}
-        for name, versions in current.items():
-            reason = known_reasons_for(name, existing)
-            out[name] = {"versions": versions, "reason": reason}
-        BASELINE.parent.mkdir(parents=True, exist_ok=True)
-        BASELINE.write_text(
-            json.dumps({"duplicates": out}, indent=2, sort_keys=True) + "\n"
-        )
-        print(f"wrote {BASELINE} ({len(out)} duplicate families)")
-        return 0
-    baseline = json.loads(BASELINE.read_text()).get("duplicates", {}) if BASELINE.exists() else {}
-    violations = []
-    for name, versions in current.items():
-        entry = baseline.get(name)
+def growth_items(old_dups: dict, current: dict[str, list[str]]) -> list[str]:
+    growth: list[str] = []
+    for name, versions in sorted(current.items()):
+        entry = old_dups.get(name)
         if entry is None:
-            violations.append(f"new duplicate family {name}: {versions}")
+            growth.append(f"new duplicate family {name}: {versions}")
         elif entry.get("versions") != versions:
-            violations.append(
+            growth.append(
                 f"duplicate versions changed for {name}: {entry.get('versions')} -> {versions}"
             )
-    for name in baseline:
-        if name not in current:
-            print(f"note: baseline duplicate {name} no longer present (update baseline)")
-    if violations:
-        for violation in violations:
-            print(f"RATCHET: {violation}")
-        return 1
-    print(f"duplicate dependency check: {len(current)} families match the baseline")
-    return 0
+    return growth
 
 
-def known_reasons_for(name: str, existing: dict) -> str:
+def known_reason_for(name: str, existing: dict, override: str | None) -> str:
+    if override is not None:
+        return override
     if name in existing and existing[name].get("reason"):
         return existing[name]["reason"]
     return KNOWN_REASONS.get(
         name,
         "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
     )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--write-baseline", action="store_true")
+    parser.add_argument("--allow-growth", metavar="REASON", default=None)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if args.allow_growth is not None and args.allow_growth.strip() == "":
+        parser.error("--allow-growth requires a non-empty reason")
+
+    current = scan()
+    old_baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
+    old_dups = old_baseline.get("duplicates", {})
+    growth = growth_items(old_dups, current)
+
+    if args.write_baseline:
+        if growth and args.allow_growth is None:
+            print("refusing baseline growth without --allow-growth \"<reason>\":")
+            for item in growth:
+                print(f"  GROWTH: {item}")
+            return 1
+        approvals = list(old_baseline.get("growth_approvals", []))
+        if growth and args.allow_growth:
+            approvals.append({
+                "scope": "dependency-duplicates",
+                "reason": args.allow_growth,
+                "items": growth,
+            })
+        out = {}
+        grown_names = {item.split()[3].rstrip(":") for item in growth if item.startswith("new duplicate")}
+        changed_names = {item.split()[4].rstrip(":") for item in growth if item.startswith("duplicate versions changed")}
+        for name, versions in current.items():
+            override = args.allow_growth if name in grown_names or name in changed_names else None
+            out[name] = {
+                "versions": versions,
+                "reason": known_reason_for(name, old_dups, override),
+            }
+        payload = {
+            "duplicates": out,
+            "growth_approvals": approvals,
+        }
+        BASELINE.parent.mkdir(parents=True, exist_ok=True)
+        BASELINE.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        print(f"wrote {BASELINE} ({len(out)} duplicate families, {len(growth)} growth item(s))")
+        return 0
+
+    violations: list[str] = []
+    for item in growth:
+        violations.append(item)
+    for name in old_dups:
+        if name not in current:
+            violations.append(
+                f"stale baseline duplicate family {name} no longer present (remove it from baseline)"
+            )
+
+    payload = {
+        "families": len(current),
+        "duplicates": current,
+        "growth": growth,
+        "violations": violations,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        for violation in violations:
+            tag = "BASELINE" if violation.startswith("stale") else "RATCHET"
+            print(f"{tag}: {violation}")
+        if violations:
+            print("update the baseline only for reviewed changes: python3 scripts/check-deps.py --write-baseline [--allow-growth REASON]")
+        else:
+            print(f"duplicate dependency check: {len(current)} families match the baseline")
+    return 1 if violations else 0
 
 
 if __name__ == "__main__":
