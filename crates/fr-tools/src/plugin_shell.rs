@@ -177,7 +177,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the setup contract keeps `config` readable for the
         // duration of the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -233,7 +233,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`, which the host never overlaps with a call; the

@@ -325,7 +325,7 @@ fn require_id(params: &Value) -> Result<String, RpcError> {
 }
 
 fn sha256_file(path: &str) -> Result<String, RpcError> {
-    let bytes = std::fs::read(path)
+    let bytes = fr_fs_util::read_bounded(path, fr_fs_util::ARTIFACT_READ_LIMIT, "helper file read")
         .map_err(|error| RpcError::new(format!("artifact read failed for {path}: {error}")))?;
     let digest = Sha256::digest(&bytes);
     let mut out = String::with_capacity(64);
@@ -403,7 +403,7 @@ pub fn run_helper(entry: HelperEntry) -> Result<(), String> {
                         peer.close(&RpcError::new("SSH helper client lease expired"));
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(25));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(25));
                 }
             });
     }
@@ -421,7 +421,7 @@ pub fn run_helper(entry: HelperEntry) -> Result<(), String> {
                         peer.close(&RpcError::new("SSH helper transport was terminated"));
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(25));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(25));
                 }
             });
     }

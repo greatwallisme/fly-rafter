@@ -20,7 +20,7 @@ unsafe extern "C" fn recording_watch(
     // SAFETY: the handle is the leaked WatchHost the test owns.
     let host = unsafe { &*host.cast::<WatchHost>() };
     // SAFETY: service_len bytes readable per the host contract.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = std::str::from_utf8(service)
         .expect("service utf8")
         .to_owned();
@@ -105,7 +105,7 @@ unsafe extern "C" fn setup_require(
     // SAFETY: the handle is the leaked SetupHost the test owns.
     let host = unsafe { &*host.cast::<SetupHost>() };
     // SAFETY: service_len bytes readable per the host contract.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = std::str::from_utf8(service).expect("service utf8");
     host.requires
         .lock()
@@ -193,7 +193,7 @@ unsafe extern "C" fn setup_watch(
     // SAFETY: the handle is the leaked SetupHost the test owns.
     let host = unsafe { &*host.cast::<SetupHost>() };
     // SAFETY: service_len bytes readable per the host contract.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = std::str::from_utf8(service)
         .expect("service utf8")
         .to_owned();
@@ -789,7 +789,7 @@ unsafe extern "C" fn scripted_require(
     // vtable contract serializes the calls.
     let far = unsafe { &*host.cast::<FarSide>() };
     // SAFETY: service_len bytes readable per the host contract.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = std::str::from_utf8(service)
         .expect("service utf8")
         .to_owned();
@@ -798,7 +798,7 @@ unsafe extern "C" fn scripted_require(
     } else {
         // SAFETY: in_len nonzero bytes readable per the host
         // contract.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
             .expect("payload JSON")
     };
     far.calls
@@ -2439,13 +2439,13 @@ unsafe extern "C" fn cache_require(
     // SAFETY: the handle is the leaked CacheFar the test owns.
     let far = unsafe { &*host.cast::<CacheFar>() };
     // SAFETY: service_len bytes readable per the host contract.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = std::str::from_utf8(service).expect("service utf8");
     let payload: Value = if in_len == 0 || in_data.is_null() {
         Value::Null
     } else {
         // SAFETY: in_len nonzero bytes readable per the host contract.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
             .expect("payload JSON")
     };
     let reply = match (service, method) {

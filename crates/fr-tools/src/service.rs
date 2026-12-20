@@ -320,13 +320,19 @@ impl ToolEvents {
     /// panic (the single-attach discipline keeps the uncontended path
     /// lock-clean).
     pub fn attach(&self, seam: HostSeam) {
-        *self.seam.lock().expect("tool events lock") = Some(seam);
+        *self
+            .seam
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(seam);
     }
 
     /// Best-effort mirror publish; listener-facing events never fail a
     /// pipeline path.
     fn publish(&self, event: &str, payload: &Value) {
-        let guard = self.seam.lock().expect("tool events lock");
+        let guard = self
+            .seam
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(seam) = *guard {
             let bytes = serde_json::to_vec(payload).unwrap_or_default();
             // A failed mirror is logged by the kernel, never propagated.
@@ -799,7 +805,9 @@ const MAX_CODE_BYTES: usize = 128;
 /// Interns one wire code, or `None` when it is too long to trust.
 fn intern_code(interner: &CodeInterner, code: &str) -> Option<&'static str> {
     let cached = {
-        let map = interner.lock().expect("code interner lock");
+        let map = interner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(code).copied()
     };
     if let Some(static_code) = cached {
@@ -811,7 +819,7 @@ fn intern_code(interner: &CodeInterner, code: &str) -> Option<&'static str> {
     let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
     interner
         .lock()
-        .expect("code interner lock")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(code.to_owned(), leaked);
     Some(leaked)
 }
@@ -1295,7 +1303,7 @@ fn spawn_checker(deadline: fr_timeout::Deadline, ms: f64) {
     )]
     let millis = ms.max(0.0) as u64;
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(millis));
+        let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(millis));
         let _expired = deadline.check();
     });
 }
@@ -1555,8 +1563,12 @@ impl ToolsService {
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
-        let private =
-            std::mem::take(&mut *self.dispatch_workers.lock().expect("dispatch-worker lock"));
+        let private = std::mem::take(
+            &mut *self
+                .dispatch_workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         for worker in private {
             let _ = worker.join();
         }
@@ -1568,7 +1580,10 @@ impl ToolsService {
     fn track_dispatch_worker(&self, worker: JoinHandle<()>) {
         let mut finished = Vec::new();
         {
-            let mut workers = self.dispatch_workers.lock().expect("dispatch-worker lock");
+            let mut workers = self
+                .dispatch_workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut live = Vec::with_capacity(workers.len() + 1);
             for handle in workers.drain(..) {
                 if handle.is_finished() {
@@ -1624,7 +1639,7 @@ impl ToolsService {
         let exec = self
             .in_flight
             .lock()
-            .expect("in-flight lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&request.token)
             .cloned();
         let Some(exec) = exec else {
@@ -1634,7 +1649,10 @@ impl ToolsService {
             )));
         };
         let entry = {
-            let mut waits = self.dispatch_waits.lock().expect("dispatch-wait lock");
+            let mut waits = self
+                .dispatch_waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = waits.get(&request.token) {
                 Arc::clone(entry)
             } else {
@@ -1709,7 +1727,7 @@ impl ToolsService {
         };
         self.dispatch_waits
             .lock()
-            .expect("dispatch-wait lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&request.token);
         encode(&settle)
     }
@@ -1794,7 +1812,7 @@ impl ToolsService {
                 let exec = self
                     .in_flight
                     .lock()
-                    .expect("in-flight lock")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get(&request.token)
                     .cloned();
                 let Some(exec) = exec else {
@@ -2103,7 +2121,7 @@ impl ToolsService {
         };
         self.in_flight
             .lock()
-            .expect("in-flight lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(token, exec);
         encode(&wired)
     }
@@ -2218,7 +2236,10 @@ impl ToolsService {
                         result: *result,
                     },
                 };
-                settles.lock().expect("settle lock").push_back(settle);
+                settles
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push_back(settle);
                 if let Some(seam) = seam {
                     let bytes = serde_json::to_vec(&serde_json::json!({ "token": token }))
                         .unwrap_or_default();
@@ -2241,14 +2262,17 @@ impl ToolsService {
     /// in-flight map never matches a filter (fail closed: its settle
     /// stays for the unfiltered drain).
     fn drain_settles(&self, agent: Option<&str>) -> Vec<WireSettle> {
-        let mut settles = self.settles.lock().expect("settle lock");
+        let mut settles = self
+            .settles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(agent) = agent else {
             return settles.drain(..).collect();
         };
         let owners: std::collections::HashSet<u64> = self
             .in_flight
             .lock()
-            .expect("in-flight lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, exec)| exec.agent.as_deref() == Some(agent))
             .map(|(token, _)| *token)
@@ -2266,11 +2290,11 @@ impl ToolsService {
     ) -> Result<ToolExecution, ServiceError> {
         self.dispatch_waits
             .lock()
-            .expect("dispatch-wait lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&token);
         self.in_flight
             .lock()
-            .expect("in-flight lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&token)
             .ok_or_else(|| ServiceError(format!("tools {entry}: unknown token {token}")))
     }
@@ -2703,7 +2727,7 @@ impl AbortWatcher {
                         }
                         break;
                     }
-                    std::thread::sleep(WATCHER_POLL);
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(WATCHER_POLL);
                 }
             })
             .ok();

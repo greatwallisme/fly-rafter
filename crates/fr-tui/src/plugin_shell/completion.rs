@@ -408,12 +408,12 @@ pub(super) fn path_completion_items(root: &Path, query: &str) -> Vec<CompletionI
         format!("{directory}/")
     };
     let base = if directory == "~" {
-        let Some(home) = std::env::var_os("HOME") else {
+        let Some(home) = fr_config::process::var_os("HOME") else {
             return Vec::new();
         };
         PathBuf::from(home)
     } else if let Some(rest) = directory.strip_prefix("~/") {
-        let Some(home) = std::env::var_os("HOME") else {
+        let Some(home) = fr_config::process::var_os("HOME") else {
             return Vec::new();
         };
         PathBuf::from(home).join(rest)

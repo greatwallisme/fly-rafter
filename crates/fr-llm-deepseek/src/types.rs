@@ -189,7 +189,7 @@ impl Default for FilesSeam {
     /// fr-config home resolution is not a dependency of this crate, so the
     /// same `FR_HOME`, else `~/.fly-rafter`, order is applied here).
     fn default() -> Self {
-        let home = match std::env::var("FR_HOME") {
+        let home = match fr_config::process::var("FR_HOME") {
             Ok(home) if !home.trim().is_empty() => std::path::PathBuf::from(home),
             _ => std::env::home_dir()
                 .unwrap_or_else(std::env::temp_dir)

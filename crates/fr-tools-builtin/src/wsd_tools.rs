@@ -39,7 +39,9 @@ fn is_version(value: &str) -> bool {
             if parts.next().is_some() || suffix.is_empty() {
                 return false;
             }
-            let head = suffix.chars().next().expect("non-empty checked");
+            let Some(head) = suffix.chars().next() else {
+                return false;
+            };
             if head != '-' && head != '+' {
                 return false;
             }
@@ -214,8 +216,12 @@ fn runtime_arch() -> &'static str {
 ///
 /// The read or decode refusal, then the validation refusal.
 pub fn read_primary_runtime(root: &Path) -> Result<PrimaryRuntime, String> {
-    let text =
-        std::fs::read_to_string(root.join("runtime.json")).map_err(|error| error.to_string())?;
+    let text = fr_fs_util::read_to_string_bounded(
+        root.join("runtime.json"),
+        fr_fs_util::TOOL_READ_LIMIT,
+        "tool file read",
+    )
+    .map_err(|error| error.into_io().to_string())?;
     let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     parse_primary_runtime(&value)
 }
@@ -301,11 +307,14 @@ fn copy_tree_dereferencing(
     for entry in std::fs::read_dir(source).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
-        let relative = path
-            .strip_prefix(root)
-            .expect("walk entries stay under the root")
-            .to_string_lossy()
-            .into_owned();
+        let Ok(relative_path) = path.strip_prefix(root) else {
+            return Err(format!(
+                "{} is not under {}",
+                path.display(),
+                root.display()
+            ));
+        };
+        let relative = relative_path.to_string_lossy().into_owned();
         if excluded.contains_key(&relative) {
             continue;
         }
@@ -627,14 +636,21 @@ impl WorkspaceDependenciesTool {
             return Err(BodyError::plain("arguments must be an object"));
         }
         let outcome = {
-            let mut memo = self.preparation.lock().expect("preparation memo");
+            let mut memo = self
+                .preparation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if memo.is_none() {
                 *memo = Some(self.root.as_ref().map_or_else(
                     || resolve_primary_runtime(&self.source),
                     |root| install_primary_runtime(&self.source, root),
                 ));
             }
-            let outcome = memo.as_ref().expect("memo populated above").clone();
+            let Some(outcome) = memo.as_ref().cloned() else {
+                return Err(BodyError::plain(
+                    "workspace runtime preparation did not resolve".to_owned(),
+                ));
+            };
             // The failed memo clears for the next call (the dsh
             // `preparation = undefined` arm).
             if outcome.is_err() {

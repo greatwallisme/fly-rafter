@@ -13,6 +13,7 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-host-link.workspace = true
 # The production backend (Q69-B carrier): the workspace's single ureq site,
 # housed in this plugin per the 2026-10-27 Q77-A ruling.
 ureq.workspace = true

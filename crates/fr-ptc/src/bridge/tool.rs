@@ -613,7 +613,8 @@ impl AbortWatch {
                         fused.cancel(reason);
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(DISPATCH_WAIT_SLICE_MS));
+                    let _outcome = fr_timeout::WaitToken::new()
+                        .wait_for(std::time::Duration::from_millis(DISPATCH_WAIT_SLICE_MS));
                 }
             })
             .map_err(|error| format!("run_code abort watcher refused to start: {error}"))?;

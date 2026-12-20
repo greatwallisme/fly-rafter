@@ -144,7 +144,7 @@ impl ShellState {
             Ok(handle) => *main = Some(handle),
             Err(error) => {
                 warn(&format!("server thread spawn failed: {error}"));
-                self.link.emit(EVENT_EXIT, &json!({ "code": 1 }));
+                Link::emit(&self.link, EVENT_EXIT, &json!({ "code": 1 }));
             }
         }
     }
@@ -176,7 +176,7 @@ fn run_main(
             warn(&message);
             let mut err = std::io::stderr().lock();
             let _ = writeln!(err, "{USAGE}");
-            link.emit(EVENT_EXIT, &json!({ "code": 1 }));
+            Link::emit(&link, EVENT_EXIT, &json!({ "code": 1 }));
             return;
         }
     };
@@ -184,7 +184,7 @@ fn run_main(
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(USAGE.as_bytes());
         let _ = out.flush();
-        link.emit(EVENT_EXIT, &json!({ "code": 0 }));
+        Link::emit(&link, EVENT_EXIT, &json!({ "code": 0 }));
         return;
     }
     let connection = Arc::new(Connection::new(Arc::new(StdioWriter)));
@@ -197,7 +197,7 @@ fn run_main(
     }
     let engine = Engine::new(connection, server, Box::new(StdioInbound::default()), stop);
     let code = engine.run();
-    link.emit(EVENT_EXIT, &json!({ "code": code }));
+    Link::emit(&link, EVENT_EXIT, &json!({ "code": code }));
 }
 
 // ---- The C-ABI export implementations ----
@@ -246,7 +246,7 @@ pub(crate) unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the setup contract keeps `config` readable.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(value) = serde_json::from_slice::<Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -270,7 +270,8 @@ pub(crate) unsafe extern "C" fn setup(
     let registration = json!({
         "endpoint": { "service": PROVIDED_STARTUP, "method": INTERACTION_METHOD_APPROVAL }
     });
-    let Ok(reply) = link.require(
+    let Ok(reply) = Link::require(
+        &link,
         fr_wire::services::approval::SERVICE_NAME,
         fr_wire::services::approval::METHOD_REGISTER_ANSWERER,
         &registration,
@@ -317,7 +318,7 @@ pub(crate) unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: the caller contract keeps the payload readable.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     let reply = match state.serve(method, bytes) {
         Ok(reply) => reply,
@@ -362,7 +363,7 @@ pub(crate) unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: the caller contract keeps the payload readable.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     let server = state.server.lock().ok().and_then(|slot| slot.clone());
     if let Some(server) = server
@@ -426,7 +427,8 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
     if let Ok(token) = state.answerer_token.lock()
         && let Some(token) = *token
     {
-        let _ = state.link.require(
+        let _ = Link::require(
+            &state.link,
             fr_wire::services::approval::SERVICE_NAME,
             fr_wire::services::approval::METHOD_UNREGISTER_ANSWERER,
             &json!({ "token": token }),

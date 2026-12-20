@@ -53,7 +53,7 @@ impl ObservedStateGate {
     pub fn clear(&self) {
         self.observed
             .lock()
-            .expect("the observed-state map cannot be poisoned by a panicking recorder")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
     }
 
@@ -116,7 +116,7 @@ impl ObservedStateGate {
         };
         self.observed
             .lock()
-            .expect("the observed-state map cannot be poisoned by a panicking recorder")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(owner.to_owned())
             .or_default()
             .insert(target.target_key.clone(), observation);
@@ -125,7 +125,7 @@ impl ObservedStateGate {
     fn get(&self, owner: &str, target_key: &str) -> Option<FsObservation> {
         self.observed
             .lock()
-            .expect("the observed-state map cannot be poisoned by a panicking recorder")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(owner)
             .and_then(|by_target| by_target.get(target_key))
             .cloned()

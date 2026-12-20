@@ -278,7 +278,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table
@@ -420,13 +420,13 @@ mod tests {
         use fr_wire::services::typert_gateway as gw;
         // SAFETY: the host passes valid buffers for their lengths.
         let service = unsafe {
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+            std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
         };
         let request: serde_json::Value = if in_len == 0 || in_data.is_null() {
             serde_json::Value::Null
         } else {
             // SAFETY: nonzero length with a valid pointer.
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .unwrap_or(serde_json::Value::Null)
         };
         let reply = if service != gw::SERVICE_NAME {

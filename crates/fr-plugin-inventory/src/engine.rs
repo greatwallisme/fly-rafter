@@ -66,7 +66,7 @@ pub struct Profile {
 /// The home resolution failure.
 pub fn resolve_profile() -> Result<Option<Profile>, String> {
     let home = resolve_home(None).map_err(|error| error.to_string())?;
-    let Ok(profile) = std::env::var("FR_PROFILE") else {
+    let Ok(profile) = fr_config::process::var("FR_PROFILE") else {
         return Ok(None);
     };
     if profile.is_empty() {
@@ -85,9 +85,13 @@ pub fn resolve_profile() -> Result<Option<Profile>, String> {
 /// `loadOptionalPatches` shape: a missing file composes nothing, any
 /// other read or parse failure refuses).
 fn read_patch_rows(path: &std::path::Path) -> Result<Vec<serde_yaml_ng::Value>, String> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match fr_fs_util::read_to_string_bounded(
+        path,
+        fr_fs_util::CONFIG_LIMIT,
+        "plugin inventory read",
+    ) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.is_not_found() => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
     };
     let document: serde_yaml_ng::Value =
@@ -329,9 +333,13 @@ fn write_plugin_enabled(
     name: &str,
     enabled: bool,
 ) -> Result<bool, String> {
-    let text = match std::fs::read_to_string(patch) {
+    let text = match fr_fs_util::read_to_string_bounded(
+        patch,
+        fr_fs_util::CONFIG_LIMIT,
+        "plugin inventory read",
+    ) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "[]\n".to_owned(),
+        Err(error) if error.is_not_found() => "[]\n".to_owned(),
         Err(error) => return Err(error.to_string()),
     };
     let mut document: serde_yaml_ng::Value =
@@ -526,7 +534,12 @@ pub fn manager_set_bundle_enabled(
     enabled: bool,
 ) -> Result<Value, String> {
     let selected = profile.map_or_else(Vec::new, |profile| {
-        let text = std::fs::read_to_string(&profile.manifest).unwrap_or_default();
+        let text = fr_fs_util::read_to_string_bounded(
+            &profile.manifest,
+            fr_fs_util::CONFIG_LIMIT,
+            "plugin inventory read",
+        )
+        .unwrap_or_default();
         let document: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(&text).unwrap_or(serde_yaml_ng::Value::Null);
         document

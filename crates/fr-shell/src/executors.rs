@@ -429,9 +429,9 @@ pub fn resolve_pwsh_path(
 #[must_use]
 fn live_windows_probe() -> WindowsEnvProbe {
     WindowsEnvProbe {
-        program_files: std::env::var("ProgramFiles").ok(),
-        system_root: std::env::var("SystemRoot").ok(),
-        path: std::env::var("PATH").ok(),
+        program_files: fr_config::process::var("ProgramFiles").ok(),
+        system_root: fr_config::process::var("SystemRoot").ok(),
+        path: fr_config::process::var("PATH").ok(),
     }
 }
 

@@ -718,7 +718,7 @@ impl Connection {
                         ));
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                 }
                 if handle.is_finished() {
                     let _ = handle.join();
@@ -779,7 +779,7 @@ impl Connection {
                     ));
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
             }
             let _ = reader.join();
         }
@@ -1202,7 +1202,7 @@ impl Provider {
                             "the workspace queue did not free within the budget",
                         ));
                     }
-                    std::thread::sleep(QUEUE_POLL_SLICE_MS);
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(QUEUE_POLL_SLICE_MS);
                 }
             }
         }

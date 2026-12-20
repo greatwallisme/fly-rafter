@@ -559,7 +559,12 @@ pub fn execute_delegation(
 pub fn structured_guard_text(
     structured: Option<&std::sync::Mutex<crate::structured::StructuredRuntime>>,
 ) -> Option<String> {
-    structured.and_then(|runtime| runtime.lock().expect("structured lock").guard())
+    structured.and_then(|runtime| {
+        runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .guard()
+    })
 }
 
 /// The tool name constant for the adjacent-messaging check.

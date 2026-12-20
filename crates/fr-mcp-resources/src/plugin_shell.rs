@@ -247,7 +247,7 @@ pub(crate) unsafe extern "C" fn call(
     } else {
         // SAFETY: the caller contract keeps `payload_len` bytes readable
         // at `payload` for the duration of the call.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     match serve(state, method, payload) {
         // SAFETY: the host buffer contract provides `cap` writable bytes

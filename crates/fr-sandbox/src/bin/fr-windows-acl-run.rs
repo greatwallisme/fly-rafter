@@ -249,22 +249,23 @@ mod runner {
             set_environment_variable("TEMP", &private);
         }
 
-        let control: Option<HANDLE> = if std::env::var(CONTROL_ENV).as_deref() == Ok("pipe") {
-            match fr_sandbox::win::spawn::control_handle_from_fd() {
-                Ok(handle) => Some(handle),
-                Err(error) => {
-                    if let Err(cleanup) = sandbox.dispose() {
-                        eprintln!("{RUNNER_SIGNATURE}: cleanup: {cleanup}");
+        let control: Option<HANDLE> =
+            if fr_config::process::var(CONTROL_ENV).as_deref() == Ok("pipe") {
+                match fr_sandbox::win::spawn::control_handle_from_fd() {
+                    Ok(handle) => Some(handle),
+                    Err(error) => {
+                        if let Err(cleanup) = sandbox.dispose() {
+                            eprintln!("{RUNNER_SIGNATURE}: cleanup: {cleanup}");
+                        }
+                        if let Some(dir) = &owned_temp_dir {
+                            let _ignored = std::fs::remove_dir_all(dir);
+                        }
+                        fail(&error.to_string());
                     }
-                    if let Some(dir) = &owned_temp_dir {
-                        let _ignored = std::fs::remove_dir_all(dir);
-                    }
-                    fail(&error.to_string());
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         let spawn_options = fr_sandbox::win::sandbox::SpawnOptions {
             command: &parsed.command,

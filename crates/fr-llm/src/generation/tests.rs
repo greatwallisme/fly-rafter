@@ -712,10 +712,10 @@ fn emit_vtable_publishes_chunk_ready() {
         // SAFETY: the vtable contract passes valid readable slices for
         // this call.
         let event = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(event, event_len)).into_owned()
         };
         // SAFETY: same per-call validity.
-        let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+        let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
         log.lock().expect("emit log").push((event, payload));
         STATUS_OK
     }

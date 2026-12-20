@@ -563,13 +563,13 @@ unsafe extern "C" fn shell_require(
     out_len: *mut usize,
 ) -> i32 {
     // SAFETY: the host passes readable service name and payload buffers.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = String::from_utf8_lossy(service).into_owned();
     let payload: Value = if in_len == 0 || in_data.is_null() {
         Value::Null
     } else {
         // SAFETY: the host passes a readable input buffer of in_len bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        let bytes = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         serde_json::from_slice(bytes).unwrap_or(Value::Null)
     };
     SHELL_CALLS
@@ -588,9 +588,9 @@ unsafe extern "C" fn shell_grant(
     granted_len: usize,
 ) -> i32 {
     // SAFETY: the host passes readable name buffers.
-    let target = unsafe { std::slice::from_raw_parts(target, target_len) };
+    let target = unsafe { fr_host_link::read_host_slice(target, target_len) };
     // SAFETY: the host passes readable granted-name bytes.
-    let granted = unsafe { std::slice::from_raw_parts(granted, granted_len) };
+    let granted = unsafe { fr_host_link::read_host_slice(granted, granted_len) };
     SHELL_GRANTS.lock().expect("grants").push((
         String::from_utf8_lossy(target).into_owned(),
         String::from_utf8_lossy(granted).into_owned(),

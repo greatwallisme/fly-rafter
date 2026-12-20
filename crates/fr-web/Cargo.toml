@@ -13,6 +13,10 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-config.workspace = true
+fr-fs-util.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 base64.workspace = true
 chunked_transfer.workspace = true
 dougong-abi.workspace = true
@@ -25,6 +29,7 @@ serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
 uuid.workspace = true
+
 
 [lints]
 workspace = true

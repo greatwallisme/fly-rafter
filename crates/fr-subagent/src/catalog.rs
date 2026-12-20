@@ -67,11 +67,10 @@ pub fn append_chunked(head: Option<Value>, value: &Value) -> Value {
                 let mut next = values;
                 next.push(value.clone());
                 let mut chunk = json!({ "values": next });
-                if let Some(previous) = head.get("previous") {
-                    chunk
-                        .as_object_mut()
-                        .expect("object")
-                        .insert("previous".to_owned(), previous.clone());
+                if let (Some(previous), Some(object)) =
+                    (head.get("previous"), chunk.as_object_mut())
+                {
+                    object.insert("previous".to_owned(), previous.clone());
                 }
                 chunk
             }

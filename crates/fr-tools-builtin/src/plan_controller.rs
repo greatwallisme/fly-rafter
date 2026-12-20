@@ -120,7 +120,7 @@ impl PlanController {
         let pending = self
             .pending
             .lock()
-            .expect("plan pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map(|pending| pending.active);
         Ok(pending.map_or_else(
@@ -143,7 +143,7 @@ impl PlanController {
         let target = self
             .pending
             .lock()
-            .expect("plan pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map_or(logged, |pending| pending.active);
         if active == target {
@@ -152,7 +152,7 @@ impl PlanController {
         if self.has_open_turn(session)? {
             self.pending
                 .lock()
-                .expect("plan pending lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(
                     session.to_owned(),
                     Pending {
@@ -169,14 +169,14 @@ impl PlanController {
         if active == logged {
             self.pending
                 .lock()
-                .expect("plan pending lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(session);
             return Ok(SetOutcome::Cancelled);
         }
         self.seams.append_plan_mode(session, active)?;
         self.pending
             .lock()
-            .expect("plan pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session);
         if let Some(narration) = self.narration(session, active)? {
             self.seams.inject(session, narration)?;
@@ -200,7 +200,7 @@ impl PlanController {
         let pending = self
             .pending
             .lock()
-            .expect("plan pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .copied();
         let Some(pending) = pending else {
@@ -212,7 +212,7 @@ impl PlanController {
         }
         self.pending
             .lock()
-            .expect("plan pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session);
         if !pending.narrate {
             return Ok(None);

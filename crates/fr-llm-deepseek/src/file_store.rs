@@ -364,12 +364,18 @@ impl<'a> DeepSeekFileStore<'a> {
         let scope = connection.scope();
         let key = format!("{}\0{}", scope.as_str(), version.variant_id);
         let shared = {
-            let mut inflight = self.inflight.lock().expect("file store inflight lock");
+            let mut inflight = self
+                .inflight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(active) = inflight.get(&key).cloned() {
                 if active.abandoned() {
                     inflight.remove(&key);
                 } else {
-                    let mut state = active.state.lock().expect("shared upload state");
+                    let mut state = active
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     state.waiters += 1;
                     drop(inflight);
                     return wait_for_shared(&active, state, signal);
@@ -380,7 +386,10 @@ impl<'a> DeepSeekFileStore<'a> {
                 // The initiating caller registers itself as the first
                 // waiter of its own transport run (dsh: the initiator also
                 // waits through waitForUpload).
-                let mut state = shared.state.lock().expect("shared upload state");
+                let mut state = shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.waiters = 1;
             }
             inflight.insert(key.clone(), Arc::clone(&shared));
@@ -389,13 +398,19 @@ impl<'a> DeepSeekFileStore<'a> {
         let result =
             self.ensure_uploaded_once(version, connection, &scope, policy, signal, &shared);
         {
-            let mut state = shared.state.lock().expect("shared upload state");
+            let mut state = shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.settled = true;
             state.result = Some(result.clone());
             state.waiters -= 1;
         }
         shared.progress.notify_all();
-        let mut inflight = self.inflight.lock().expect("file store inflight lock");
+        let mut inflight = self
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(registered) = inflight.get(&key)
             && Arc::ptr_eq(registered, &shared)
         {

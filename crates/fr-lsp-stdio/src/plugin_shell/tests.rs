@@ -89,9 +89,9 @@ unsafe extern "C" fn fake_require(
     // contract keeps every input slice readable.
     let fake = unsafe { host_of(host) };
     // SAFETY: vtable input contract (null pairs with length 0).
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     // SAFETY: same input contract for the payload.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
     let payload: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
     let service = String::from_utf8_lossy(service).into_owned();
     let prior_registrations = {
@@ -171,9 +171,9 @@ unsafe extern "C" fn fake_grant(
     // SAFETY: the test-owned host lives for the whole test.
     let fake = unsafe { host_of(host) };
     // SAFETY: vtable input contract (null pairs with length 0).
-    let target = unsafe { std::slice::from_raw_parts(target, target_len) };
+    let target = unsafe { fr_host_link::read_host_slice(target, target_len) };
     // SAFETY: same input contract.
-    let granted = unsafe { std::slice::from_raw_parts(granted, granted_len) };
+    let granted = unsafe { fr_host_link::read_host_slice(granted, granted_len) };
     fake.calls.lock().expect("calls lock").push(Call::Grant {
         target: String::from_utf8_lossy(target).into_owned(),
         granted: String::from_utf8_lossy(granted).into_owned(),
@@ -190,7 +190,7 @@ unsafe extern "C" fn fake_watch(
     // SAFETY: the test-owned host lives for the whole test.
     let fake = unsafe { host_of(host) };
     // SAFETY: vtable input contract (null pairs with length 0).
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     fake.calls.lock().expect("calls lock").push(Call::Watch {
         service: String::from_utf8_lossy(service).into_owned(),
         method,

@@ -92,7 +92,7 @@ impl SshTransport {
                         let _ignored = terminate_child(&mut child, Duration::from_secs(1));
                         return Err(RpcError::new("SSH control command timed out"));
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                 }
                 Err(error) => {
                     let _ignored = terminate_child(&mut child, Duration::from_secs(1));
@@ -200,7 +200,7 @@ fn terminate_child(child: &mut Child, timeout: Duration) -> Result<(), String> {
         match child.try_wait() {
             Ok(Some(_)) => return Ok(()),
             Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
+                let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
             }
             Ok(None) => {
                 let _ignored = child.kill();

@@ -427,7 +427,9 @@ fn frontmatter_boolean(data: &serde_yaml_ng::Mapping, key: &str) -> Result<Optio
     if !data.contains_key(&key_value) {
         return Ok(None);
     }
-    let value = data.get(&key_value).expect("present");
+    let Some(value) = data.get(&key_value) else {
+        return Ok(None);
+    };
     if let Some(flag) = value.as_bool() {
         return Ok(Some(flag));
     }
@@ -572,13 +574,13 @@ fn read_skill_text(
             return Err(error.to_string());
         }
     };
-    match std::fs::read(&resolved) {
+    match fr_fs_util::read_bounded(&resolved, fr_fs_util::TOOL_READ_LIMIT, "tool file read") {
         Ok(bytes) => Ok(Some(SkillText {
             path: resolved.display().to_string(),
             content: String::from_utf8_lossy(&bytes).into_owned(),
         })),
         Err(error) => {
-            if is_absent_error(&error) {
+            if error.is_not_found() {
                 return Ok(None);
             }
             Err(error.to_string())
@@ -914,7 +916,7 @@ impl WatchManager {
                         break;
                     }
                     thread_shared.tick(Instant::now());
-                    std::thread::sleep(interval);
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(interval);
                 }
             });
         Self {
@@ -937,7 +939,10 @@ impl WatchShared {
     /// and the oldest project's roots drop with their signatures; an
     /// eviction invalidates.
     fn observe_roots(&self, roots: &[SkillRoot]) {
-        let mut state = self.state.lock().expect("watch state");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for root in roots.iter().filter(|root| root.project_root.is_none()) {
             if !state.roots.iter().any(|kept| kept.path == root.path) {
                 state.roots.push(root.clone());
@@ -996,7 +1001,10 @@ impl WatchShared {
             return false;
         }
         let mut invalidated = false;
-        let mut state = self.state.lock().expect("watch state");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let roots = state.roots.clone();
         for root in roots {
             let key = root.path.display().to_string();
@@ -1055,7 +1063,10 @@ impl WatchShared {
     /// path (the mutation gate; the invalidation is its one-line
     /// consumer).
     fn is_watched_mutation(&self, path: &Path) -> bool {
-        let state = self.state.lock().expect("watch state");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state
             .roots
             .iter()

@@ -839,7 +839,9 @@ fn has_js_tag(raw: &str) -> bool {
 /// Refuses a document carrying `!!js` rows before any write can re-encode it.
 fn ensure_writable_document(home: &Path) -> Result<(), String> {
     let path = home.join(fr_config::PATCH_FILENAME);
-    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    let raw =
+        fr_fs_util::read_to_string_bounded(&path, fr_fs_util::SETTINGS_LIMIT, "settings read")
+            .unwrap_or_default();
     // Only YAML content is an expression; the stock template's comment also
     // mentions `!!js` and must not make a new profile permanently unwritable.
     if has_js_tag(&raw) {

@@ -131,9 +131,9 @@ unsafe extern "C" fn fake_require(
     let fake = unsafe { &*host.cast::<FakeHost>() };
     // SAFETY: vtable input contract (null pairs with length 0).
     // SAFETY: vtable input contract (null pairs with length 0).
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     // SAFETY: same input contract for the payload.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
     fake.calls.lock().expect("calls lock").push((
         String::from_utf8_lossy(service).into_owned(),
         method,

@@ -1,0 +1,329 @@
+{
+  "duplicates": {
+    "base64": {
+      "reason": "alacritty_terminal 0.26 and yaml-edit pin older base64 than fr's direct users",
+      "versions": [
+        "0.22.1",
+        "0.23.1"
+      ]
+    },
+    "bitflags": {
+      "reason": "wasmtime/wasmparser pins an older bitflags alongside the newer tree",
+      "versions": [
+        "2.13.2"
+      ]
+    },
+    "block-buffer": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.10.4",
+        "0.12.1"
+      ]
+    },
+    "cpufeatures": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.2.17",
+        "0.3.1"
+      ]
+    },
+    "crypto-common": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.1.7",
+        "0.2.2"
+      ]
+    },
+    "digest": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.10.7",
+        "0.11.3"
+      ]
+    },
+    "fastrand": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "2.5.0"
+      ]
+    },
+    "foldhash": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.1.5",
+        "0.2.0"
+      ]
+    },
+    "getrandom": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.2.17",
+        "0.3.4",
+        "0.4.3"
+      ]
+    },
+    "gimli": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.33.0"
+      ]
+    },
+    "hashbrown": {
+      "reason": "yaml-edit/rowan/indexmap/wasmtime independently pin hashbrown generations",
+      "versions": [
+        "0.14.5",
+        "0.15.5",
+        "0.16.1",
+        "0.17.1"
+      ]
+    },
+    "indexmap": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "2.14.2"
+      ]
+    },
+    "io-lifetimes": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "2.0.4",
+        "3.0.1"
+      ]
+    },
+    "itertools": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.13.0",
+        "0.14.0"
+      ]
+    },
+    "jiff-core": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.1.1"
+      ]
+    },
+    "libc": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.2.191"
+      ]
+    },
+    "linux-raw-sys": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.12.1",
+        "0.4.15"
+      ]
+    },
+    "memchr": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "2.8.3"
+      ]
+    },
+    "miniz_oxide": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.8.9",
+        "0.9.1"
+      ]
+    },
+    "object": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.39.1"
+      ]
+    },
+    "once_cell": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.21.4"
+      ]
+    },
+    "postcard": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.1.3"
+      ]
+    },
+    "pulley-interpreter": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "48.0.7"
+      ]
+    },
+    "rand_core": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.10.1",
+        "0.6.4"
+      ]
+    },
+    "rustc-hash": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.1.0",
+        "2.1.3"
+      ]
+    },
+    "rustix": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.38.44",
+        "1.1.5"
+      ]
+    },
+    "semver": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.0.28"
+      ]
+    },
+    "serde": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.0.229"
+      ]
+    },
+    "serde_core": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.0.229"
+      ]
+    },
+    "serde_json": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.0.154"
+      ]
+    },
+    "sha1": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.10.7",
+        "0.11.0"
+      ]
+    },
+    "sha2": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.10.9"
+      ]
+    },
+    "signal-hook": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.3.18",
+        "0.4.5"
+      ]
+    },
+    "smallvec": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.16.3"
+      ]
+    },
+    "strum": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.26.3",
+        "0.28.0"
+      ]
+    },
+    "strum_macros": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.26.4",
+        "0.28.0"
+      ]
+    },
+    "syn": {
+      "reason": "wasmtime 48.x ecosystem pulls syn 3.x alongside the older syn 2.x tree",
+      "versions": [
+        "2.0.119",
+        "3.0.9"
+      ]
+    },
+    "thiserror": {
+      "reason": "filedescriptor 0.8.3 (portable-pty 0.9 pin) and wasmtime-wasi -> witx/wiggle still pull thiserror 1.x",
+      "versions": [
+        "1.0.69",
+        "2.0.21"
+      ]
+    },
+    "thiserror-impl": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.0.69",
+        "2.0.21"
+      ]
+    },
+    "typenum": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "1.20.1"
+      ]
+    },
+    "unicode-width": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.1.14",
+        "0.2.0"
+      ]
+    },
+    "wasm-encoder": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.254.2",
+        "0.262.0"
+      ]
+    },
+    "wasmparser": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.254.2"
+      ]
+    },
+    "wasmtime-environ": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "48.0.7"
+      ]
+    },
+    "wasmtime-internal-core": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "48.0.7"
+      ]
+    },
+    "wast": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "262.0.0",
+        "35.0.2"
+      ]
+    },
+    "winnow": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.7.15",
+        "1.0.4"
+      ]
+    },
+    "zstd": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "0.13.3",
+        "0.14.3"
+      ]
+    },
+    "zstd-safe": {
+      "reason": "transitive duplicate pinned by locked upstream dependencies; tracked in baseline",
+      "versions": [
+        "7.3.0",
+        "8.2.0"
+      ]
+    }
+  }
+}

@@ -558,7 +558,10 @@ impl SkillRegistry {
             ));
         }
         let undo = {
-            let mut inner = self.inner.lock().expect("registry lock");
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let order = inner.next_provider_order;
             inner.next_provider_order += 1;
             let mut guard = RegistrationGuard {
@@ -610,7 +613,10 @@ impl SkillRegistry {
     ) -> Result<Box<dyn FnOnce() + Send + '_>, String> {
         validate_runtime_skill(&skill)?;
         let undo = {
-            let mut inner = self.inner.lock().expect("registry lock");
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if inner
                 .runtime
                 .iter()
@@ -652,7 +658,10 @@ impl SkillRegistry {
     ///
     /// A poisoned registry lock.
     pub fn invalidate(&self) {
-        self.inner.lock().expect("registry lock").invalidate();
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .invalidate();
     }
 
     /// Lists invocation-neutral skill summaries for a workspace (dsh
@@ -801,11 +810,17 @@ impl SkillRegistry {
         let mut attempt = 1;
         loop {
             let (revision, key) = {
-                let inner = self.inner.lock().expect("registry lock");
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 (inner.revision, inner.cache_key(options.cwd.as_deref()))
             };
             let cached = {
-                let inner = self.inner.lock().expect("registry lock");
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 inner
                     .cache
                     .iter()
@@ -820,7 +835,10 @@ impl SkillRegistry {
             }
             let result = self.collect_fresh(options)?;
             let stale = {
-                let inner = self.inner.lock().expect("registry lock");
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 inner.revision != revision
             };
             if stale {
@@ -834,7 +852,10 @@ impl SkillRegistry {
                 });
             }
             if result.cacheable {
-                let mut inner = self.inner.lock().expect("registry lock");
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 // The revision re-check closes the dsh-impossible race
                 // where an invalidation lands between the fresh
                 // discovery and the cache insert.
@@ -860,7 +881,10 @@ impl SkillRegistry {
     /// The provider data validation refusals.
     fn collect_fresh(&self, options: &SkillLookupOptions) -> Result<CollectResult, String> {
         let (providers, runtime) = {
-            let inner = self.inner.lock().expect("registry lock");
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             (
                 inner
                     .providers
@@ -929,7 +953,10 @@ impl SkillRegistry {
     /// provider registration that produced the entry is still live
     /// (dsh `invalidateEntry`).
     fn invalidate_entry(&self, entry: &IndexedCandidate) {
-        let mut inner = self.inner.lock().expect("registry lock");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner
             .providers
             .iter()

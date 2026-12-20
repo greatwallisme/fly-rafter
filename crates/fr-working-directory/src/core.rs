@@ -493,7 +493,7 @@ impl WorkingDirectories {
         Arc::clone(
             self.sessions
                 .lock()
-                .expect("session table")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(agent.to_owned())
                 .or_default(),
         )
@@ -502,7 +502,10 @@ impl WorkingDirectories {
     /// The number of live session entries (the table-bound pin).
     #[cfg(test)]
     pub(crate) fn session_count(&self) -> usize {
-        self.sessions.lock().expect("session table").len()
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Forgets one session (the `session/disposed` edge): its gate and
@@ -517,7 +520,10 @@ impl WorkingDirectories {
     ///
     /// Panics when the session table lock is poisoned.
     pub fn forget_session(&self, session: &str) {
-        self.sessions.lock().expect("session table").remove(session);
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session);
     }
 
     /// Reads the committed directory without filesystem I/O (dsh
@@ -532,7 +538,9 @@ impl WorkingDirectories {
     /// Panics when the session table or session-entry lock is poisoned.
     pub fn get(&self, agent: &str) -> Result<String, String> {
         let slot = self.slot(agent);
-        let mut entry = slot.lock().expect("session entry");
+        let mut entry = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.refresh(agent, &mut entry)?;
         let state = entry.state.clone().unwrap_or(ProjectionState::Null);
         drop(entry);
@@ -572,7 +580,9 @@ impl WorkingDirectories {
     pub fn ensure_with_token(&self, agent: &str, token: Option<u64>) -> Result<String, String> {
         self.check_abort(token)?;
         let slot = self.slot(agent);
-        let mut entry = slot.lock().expect("session entry");
+        let mut entry = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.refresh(agent, &mut entry)?;
         let state = entry.state.clone().unwrap_or(ProjectionState::Null);
         let original = entry
@@ -637,7 +647,9 @@ impl WorkingDirectories {
     ) -> Result<String, String> {
         self.check_abort(token)?;
         let slot = self.slot(agent);
-        let mut entry = slot.lock().expect("session entry");
+        let mut entry = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if path.is_empty() {
             return Err("working-directory: cd must not be empty".to_owned());
         }

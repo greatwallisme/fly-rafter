@@ -39,7 +39,7 @@ pub struct HostCapture {
 /// so the shell falls back to the late capture path.
 #[must_use]
 pub fn adopt_host_capture() -> Option<HostCapture> {
-    let raw = std::env::var(HOST_RENDER_FD_ENV).ok()?;
+    let raw = fr_config::process::var(HOST_RENDER_FD_ENV).ok()?;
     let fd = raw.trim().parse::<i32>().ok()?;
     #[cfg(not(unix))]
     {
@@ -57,7 +57,7 @@ pub fn adopt_host_capture() -> Option<HostCapture> {
         }
         // SAFETY: `dup` returned a fresh owned descriptor.
         let handle = unsafe { std::fs::File::from_raw_fd(cloned) };
-        let diagnostics = std::env::var(HOST_DIAGNOSTICS_LOG_ENV)
+        let diagnostics = fr_config::process::var(HOST_DIAGNOSTICS_LOG_ENV)
             .ok()
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from);

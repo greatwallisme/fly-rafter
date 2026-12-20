@@ -13,11 +13,13 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 fr-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
 
 [lints]
 workspace = true

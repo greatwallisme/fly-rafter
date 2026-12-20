@@ -296,7 +296,7 @@ mod tests {
         let served = unsafe { &mut *(host.cast::<PromptService>()) };
         // SAFETY: the name slice is valid for this call.
         let called =
-            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(service, service_len) })
+            String::from_utf8_lossy(unsafe { fr_host_link::read_host_slice(service, service_len) })
                 .into_owned();
         if called != fr_system_prompt::service::SERVICE_NAME {
             let body = serde_json::json!({ "error": "wrong service" }).to_string();
@@ -305,7 +305,7 @@ mod tests {
             return STATUS_FAILED;
         }
         // SAFETY: the payload slice is valid for this call.
-        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         match fr_system_prompt::service::serve(served, method, payload) {
             Ok(reply) => {
                 // SAFETY: same caller-owned buffer contract.

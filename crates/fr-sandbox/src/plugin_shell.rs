@@ -10,6 +10,8 @@
 //! The dylib artifact shell: descriptor, activation wiring, and the
 //! export table (the fr-approval judgment shape).
 
+pub use fr_host_link::HostLink;
+
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -58,129 +60,6 @@ const SANDBOX_POLICY_ORDER: f64 = 110.0;
 /// preset static-inject precedent), no listeners.
 const DESCRIPTOR: &str = "{\"name\":\"fr-sandbox\",\"provide\":[\"sandbox-policy\",\"sandbox\"\
 ],\"inject\":[\"system-prompt\",\"session-persistence\",\"session-projections\"],\"listen\":{}}";
-
-/// One copied host vtable (the approval `HostLink` judgment shape).
-#[derive(Clone, Copy)]
-pub struct HostLink {
-    host: HostExports,
-}
-
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostLink").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: the copied vtable's raw host handle is opaque to this plugin
-// and the export-table contract serializes host calls per activation;
-// the approval/session shell judgments carry the same declaration.
-unsafe impl Send for HostLink {}
-// SAFETY: see `Send` — every require goes through the same serialized
-// host entry point.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Copies one vtable.
-    #[must_use]
-    pub(crate) const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Grants one target activation runtime access to one of this
-    /// plugin's provided services (D31).
-    pub(crate) fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
-        let target_utf8 = target.as_bytes();
-        let granted_utf8 = granted.as_bytes();
-        // SAFETY: the vtable contract guarantees validity for this call.
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target_utf8.as_ptr(),
-                target_utf8.len(),
-                granted_utf8.as_ptr(),
-                granted_utf8.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted} to {target} failed with host status {status}"
-            ))
-        }
-    }
-
-    /// Registers one kernel teardown delivery: when this activation is
-    /// disposed (including the failed-setup effect rollback), the kernel
-    /// calls `method` on `service` with `{"owner": <this activation>}`.
-    pub(crate) fn watch(&self, service: &str, method: u32) -> Result<(), String> {
-        // SAFETY: the copied vtable is live for the activation; the
-        // name is a read-only byte string for the call's duration.
-        let status = unsafe {
-            (self.host.watch)(
-                self.host.host_handle,
-                service.as_ptr(),
-                service.len(),
-                method,
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "watch {service}#{method} failed with host status {status}"
-            ))
-        }
-    }
-
-    /// Performs one synchronous cross-plugin call (growable buffer
-    /// protocol).
-    pub(crate) fn require(
-        &self,
-        service: &str,
-        method: u32,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table
-            // contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
-        }
-    }
-}
 
 /// The session-facts seam over the `'session-persistence'` read face.
 struct WireSessionFacts {
@@ -452,7 +331,11 @@ impl ShellState {
 /// activation (the dsh assembly's schema union would fail the whole
 /// load).
 fn baked_default_mode() -> Option<SandboxMode> {
-    baked_default_mode_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
+    baked_default_mode_from(
+        fr_config::process::var("FR_PERMISSION_MODE")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// The pure form of the baked default (the bundle expression: unset
@@ -534,7 +417,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable
         // for this call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
         Ok(value) => value,
@@ -582,7 +465,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the
@@ -741,7 +624,8 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         host.watches.lock().expect("lock").push((service, method));
         dougong_abi::STATUS_OK
@@ -806,14 +690,15 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         let payload: Value = if in_len == 0 || in_data.is_null() {
             Value::Null
         } else {
             // SAFETY: nonzero length with a non-null pointer, valid for
             // `in_len` bytes.
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .unwrap_or(Value::Null)
         };
         host.requires.lock().expect("lock").push(Outbound {
@@ -852,11 +737,12 @@ mod tests {
         // SAFETY: the name buffers are valid for their lengths per the
         // vtable contract.
         let target = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(target, target_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(target, target_len)).into_owned()
         };
         // SAFETY: same buffer contract.
         let granted = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(granted, granted_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(granted, granted_len))
+                .into_owned()
         };
         host.grants.lock().expect("lock").push((target, granted));
         dougong_abi::STATUS_OK
@@ -1068,8 +954,12 @@ mod tests {
     #[test]
     fn an_absent_row_key_keeps_the_environment_bake() {
         let row = super::RowConfig::parse(b"{}").expect("empty row");
-        let expected = baked_default_mode_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
-            .expect("a vocabulary word or unset");
+        let expected = baked_default_mode_from(
+            fr_config::process::var("FR_PERMISSION_MODE")
+                .ok()
+                .as_deref(),
+        )
+        .expect("a vocabulary word or unset");
         assert_eq!(row.mode, expected);
         assert_eq!(row.workspace_root, None);
         assert!(
@@ -1096,8 +986,12 @@ mod tests {
         // The baked default over the fake host is the assembly-layer
         // value (the live environment decides; the wiring above does not
         // set FR_PERMISSION_MODE).
-        let expected = baked_default_mode_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
-            .map_or("workspace-write", super::super::seam::SandboxMode::as_str);
+        let expected = baked_default_mode_from(
+            fr_config::process::var("FR_PERMISSION_MODE")
+                .ok()
+                .as_deref(),
+        )
+        .map_or("workspace-write", super::super::seam::SandboxMode::as_str);
         assert_eq!(mode["mode"], expected);
     }
 

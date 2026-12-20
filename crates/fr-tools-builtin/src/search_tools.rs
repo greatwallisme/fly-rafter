@@ -1670,7 +1670,7 @@ mod tests {
             if std::path::Path::new(command).is_absolute() {
                 return Ok(command.to_owned());
             }
-            let search_path = std::env::var_os("PATH").ok_or("no PATH")?;
+            let search_path = fr_config::process::var_os("PATH").ok_or("no PATH")?;
             for directory in std::env::split_paths(&search_path) {
                 let candidate = directory.join(command);
                 if candidate.is_file() {

@@ -203,7 +203,10 @@ impl StartupGate {
     ///
     /// Panics if the gate lock is poisoned (a holder panicked).
     pub fn wait_until(&self, mut released: impl FnMut() -> bool) -> bool {
-        let mut guard = self.lock.lock().expect("startup gate lock poisoned");
+        let mut guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if self.is_stopped() {
                 return false;

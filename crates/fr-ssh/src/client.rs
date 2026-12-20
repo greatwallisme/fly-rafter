@@ -143,7 +143,7 @@ pub fn ssh_request(
                         "SSH operation cancelled; a completed remote mutation is not rolled back",
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
             }
             Some("done") => return Ok(reply.get("value").cloned().unwrap_or(Value::Null)),
             Some("error") => {

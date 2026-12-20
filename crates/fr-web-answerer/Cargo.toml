@@ -13,6 +13,8 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 serde.workspace = true

@@ -19,7 +19,7 @@ use crate::schema::{
 };
 
 fn dsh_source() -> String {
-    std::env::var("FR_DSH_SOURCE")
+    fr_config::process::var("FR_DSH_SOURCE")
         .expect("set FR_DSH_SOURCE to the deepseek-harness checkout (catalog constants verify against the sources)")
 }
 

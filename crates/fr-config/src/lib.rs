@@ -12,6 +12,7 @@ pub mod dump;
 pub mod env;
 pub mod error;
 pub mod patch;
+pub mod process;
 pub mod source;
 pub mod stack;
 
@@ -29,6 +30,10 @@ pub use fr_schema::lookup as schema_lookup;
 pub use patch::{
     CompileFailure, CompileOutcome, ComposeOutcome, FlatRow, PatchLine, compile_to_loader_doc,
     compose, merge_layers, merge_user_patch_configs, parse_patch_lines,
+};
+pub use process::{
+    install_process_snapshot, snapshot_installed, var as process_var, var_os as process_var_os,
+    vars as process_vars,
 };
 pub use source::{PathResolver, SourceKind, SourceSpec, check_trust_boundary};
 pub use stack::{

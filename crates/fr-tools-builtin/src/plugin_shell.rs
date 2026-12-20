@@ -58,13 +58,15 @@ pub use tool_registrations::{
     web_search_registration, working_directory_registration,
 };
 mod activation;
+#[cfg(feature = "plugin")]
+pub use activation::DOUGONG_PLUGIN_EXPORTS;
 pub(crate) use activation::WebSection;
 #[cfg(test)]
 pub(crate) use activation::prompt_sections;
 pub use activation::{
-    DOUGONG_PLUGIN_EXPORTS, EV_INBOX_CLAIMED, EV_JOB_SETTLED, EV_SESSION_CREATED,
-    EV_SESSION_DISPOSED, EV_SESSION_EVENT, EVENT_INBOX_CLAIMED, EVENT_JOB_SETTLED,
-    EVENT_SESSION_CREATED, EVENT_SESSION_DISPOSED, EVENT_SESSION_EVENT, PLUGIN_NAME,
+    EV_INBOX_CLAIMED, EV_JOB_SETTLED, EV_SESSION_CREATED, EV_SESSION_DISPOSED, EV_SESSION_EVENT,
+    EVENT_INBOX_CLAIMED, EVENT_JOB_SETTLED, EVENT_SESSION_CREATED, EVENT_SESSION_DISPOSED,
+    EVENT_SESSION_EVENT, PLUGIN_NAME,
 };
 use activation::{
     RegistrationRow, build_web_runtime, declare_change_event, read_default_mode,

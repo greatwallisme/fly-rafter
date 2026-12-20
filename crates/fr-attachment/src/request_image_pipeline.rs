@@ -382,7 +382,7 @@ fn encode_webp(
     }
     // SAFETY: a successful encode leaves `writer.mem` pointing at
     // `writer.size` initialized bytes owned by the writer.
-    let data = unsafe { std::slice::from_raw_parts(writer.mem, writer.size) }.to_vec();
+    let data = unsafe { fr_host_link::read_host_slice(writer.mem, writer.size) }.to_vec();
     // SAFETY: the writer was initialized once above and is cleared exactly
     // once here, after its buffer bytes were copied out.
     unsafe { libwebp_sys::WebPMemoryWriterClear(std::ptr::from_mut(&mut writer)) };
@@ -677,7 +677,8 @@ fn read_cached(
     expected_alpha: bool,
     signal: Option<&AbortSignal>,
 ) -> Result<Option<VerifiedRequestImage>, AttachmentError> {
-    let read = std::fs::read(path);
+    let read =
+        fr_fs_util::read_bounded(path, fr_fs_util::TOOL_READ_LIMIT, "attachment object read");
     // Any read failure is a cache miss; an abort mid-read rethrows
     // (dsh: ENOENT -> undefined, `signal?.throwIfAborted()` first).
     let Ok(data) = read else {

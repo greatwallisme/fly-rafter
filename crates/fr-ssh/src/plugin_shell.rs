@@ -284,7 +284,7 @@ pub(crate) unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the activation contract keeps config readable for this call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let config_value: Value = if let Ok(value) = serde_json::from_slice(config_bytes) {
         value
@@ -340,7 +340,7 @@ pub(crate) unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: in_len is nonzero and in_data is valid for in_len bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let request: Value = if payload.is_empty() {
         json!({})

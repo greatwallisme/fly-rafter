@@ -258,7 +258,7 @@ pub(super) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null per the host
         // contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = if matches!(
         method,

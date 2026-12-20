@@ -37,6 +37,11 @@
 - 未知 profile、坏 YAML、非法行名在组合期报错；工件缺失由 loader 的 failures 面暴露，不静默跳过。
 - `.env` 解析方言与大小写规则逐字对齐 dsh（PRD 6.4）。
 
+## 环境快照（M5）
+
+- `src/process.rs`：`install_process_snapshot()` 由入口 `fr` 在 `main` 首行调用；`var`/`var_os`/`vars` 读取快照（未安装时回退实时进程环境，供单元测试与库消费者）。
+- 插件/rlib 不得直接调用 `std::env::var*`；`FR_*` 清单见 `doc/env-inventory.md`。
+
 ## 测试与合约
 
 - `cargo test -p fr-config`（模块单测覆盖 stack/patch/source/env/dump）。

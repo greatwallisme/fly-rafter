@@ -157,7 +157,7 @@ pub(super) fn read_gateway_config(config: *const u8, config_len: usize) -> (usiz
         return defaults;
     }
     // SAFETY: the loader-owned config buffer is valid for `setup`.
-    let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
+    let bytes = unsafe { fr_host_link::read_host_slice(config, config_len) };
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return defaults;
     };
@@ -191,7 +191,7 @@ pub(super) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and stays valid until
     // `teardown`; the host serializes calls per the export-table contract.
@@ -262,7 +262,7 @@ pub(super) unsafe extern "C" fn on_event(
                 Value::Null
             } else {
                 // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
-                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                     .unwrap_or(Value::Null)
             };
             let reply = stream_event(state, event, &payload);
@@ -292,7 +292,7 @@ pub(super) unsafe extern "C" fn on_event(
                 Value::Null
             } else {
                 // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
-                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                     .unwrap_or(Value::Null)
             };
             broadcast_listened_event(state, event_name, &payload);
@@ -307,7 +307,7 @@ pub(super) unsafe extern "C" fn on_event(
                 Value::Null
             } else {
                 // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
-                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                     .unwrap_or(Value::Null)
             };
             match projection_changed(state, &payload) {

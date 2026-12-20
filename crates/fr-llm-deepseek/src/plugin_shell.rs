@@ -502,7 +502,7 @@ impl ShellState {
         *self
             .discovery_settings_ns
             .lock()
-            .expect("discovery namespace lock poisoned") = Some(settings_ns.to_owned());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(settings_ns.to_owned());
     }
 
     /// The hosted service (tests register the crate's adapter and drive
@@ -579,7 +579,7 @@ fn production_dependencies(
 ) -> Result<crate::types::Dependencies, String> {
     // The row's `base-url` outranks the ambient `$DEEPSEEK_BASE_URL`,
     // which outranks the public endpoint (the resolver's own ladder).
-    let ambient_base_url = std::env::var(crate::config::BASE_URL_ENV).ok();
+    let ambient_base_url = fr_config::process::var(crate::config::BASE_URL_ENV).ok();
     let options = crate::config::ConfigOptions {
         base_url: row.base_url.clone(),
         ..crate::config::ConfigOptions::default()
@@ -601,7 +601,7 @@ fn production_dependencies(
                 |service, method, payload| auth_link.require(service, method, payload),
                 &api_key_env,
             )
-            .or_else(|| std::env::var(&api_key_env).ok());
+            .or_else(|| fr_config::process::var(&api_key_env).ok());
             crate::auth::resolve_api_key(resolved.as_deref(), &api_key_env).map(|key| {
                 crate::types::RequestAuth {
                     headers: vec![(crate::auth::API_KEY_HEADER.to_owned(), key)],
@@ -752,7 +752,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable
         // for this call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
         Ok(value) => value,
@@ -855,7 +855,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`, which the host never overlaps with a call.
@@ -1076,7 +1076,8 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         let reply = host
             .replies

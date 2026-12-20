@@ -159,13 +159,15 @@ impl Endpoint {
                             }
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(5));
+                            let _outcome =
+                                fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                         }
                         Err(_error) => {
                             if thread_stop.load(Ordering::SeqCst) {
                                 break;
                             }
-                            std::thread::sleep(Duration::from_millis(5));
+                            let _outcome =
+                                fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                         }
                     }
                 }
@@ -796,7 +798,7 @@ impl RemoteProcesses {
                     {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(10));
                 }
                 // Keep the peer alive until the thread exits.
                 drop(stop);
@@ -831,7 +833,8 @@ impl RemoteProcesses {
                         for (_, capture) in &captures {
                             while !capture.done.load(Ordering::SeqCst) && Instant::now() < deadline
                             {
-                                std::thread::sleep(Duration::from_millis(5));
+                                let _outcome =
+                                    fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                             }
                             capture.stop.store(true, Ordering::SeqCst);
                         }
@@ -1214,7 +1217,7 @@ impl RemoteProcesses {
     ///
     /// Never for the default POSIX helper.
     pub fn terminal_environment(&self) -> Result<Value, RpcError> {
-        let default_shell = std::env::var("SHELL")
+        let default_shell = fr_config::process::var("SHELL")
             .ok()
             .filter(|value| !value.is_empty())
             .or_else(|| Some("/bin/bash".to_owned()));
@@ -1269,7 +1272,7 @@ impl RemoteProcesses {
                         .flatten()
                 })
             })
-            .or_else(|| std::env::var("PATH").ok());
+            .or_else(|| fr_config::process::var("PATH").ok());
         if let Some(search_path) = search_path {
             for directory in std::env::split_paths(&search_path) {
                 let candidate = directory.join(command);

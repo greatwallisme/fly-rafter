@@ -783,7 +783,7 @@ pub(super) unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let outcome: Result<Option<Vec<u8>>, String> = match event {
         EV_PRE_STEP => handle_pre_step(state, payload).map(|()| None),
@@ -847,7 +847,7 @@ pub(super) unsafe extern "C" fn on_next(
     } else {
         // SAFETY: the host passes one readable continuation payload per
         // the export-table contract.
-        unsafe { std::slice::from_raw_parts(data, len) }
+        unsafe { fr_host_link::read_host_slice(data, len) }
     };
     let _ = handle;
     // SAFETY: host buffer contract; the echo is the pass-through.

@@ -7,6 +7,7 @@
 //! worker thread owns the write-behind state: mandatory edges flush
 //! immediately, other committed events arm the count/interval throttles.
 
+use fr_host_link::HostLink;
 use std::io::Write as _;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -52,75 +53,6 @@ const DESCRIPTOR: &str = concat!(
     "\"session-projections\",\"session-persistence\"],",
     "\"listen\":{\"session/created\":1,\"session/event-count\":2,\"session/disposed\":3}}"
 );
-
-/// One copied host vtable with the outbound arms this shell uses.
-#[derive(Debug, Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/emit/grant from any
-// plugin thread, concurrently; the copy stays valid until this
-// activation's `teardown` returns.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut capacity = 4096usize;
-        loop {
-            let mut buffer = vec![0u8; capacity];
-            let mut len = 0usize;
-            // SAFETY: the copied vtable is live until teardown; the
-            // buffer and length slots are valid for the call.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buffer.as_mut_ptr(),
-                    capacity,
-                    &raw mut len,
-                )
-            };
-            match status {
-                STATUS_OK => {
-                    if len > capacity {
-                        return Err(format!("{service} reply length {len} exceeds its buffer"));
-                    }
-                    buffer.truncate(len);
-                    return Ok(buffer);
-                }
-                STATUS_CAPACITY if capacity < fr_wire::outbound::MAX_REPLY_CAPACITY => {
-                    capacity = (capacity * 2).min(fr_wire::outbound::MAX_REPLY_CAPACITY);
-                }
-                STATUS_CAPACITY => {
-                    return Err(format!("{service} reply exceeds the 16 MiB ceiling"));
-                }
-                STATUS_FAILED => {
-                    let message =
-                        String::from_utf8_lossy(&buffer[..len.min(capacity)]).into_owned();
-                    return Err(if message.is_empty() {
-                        format!("{service} require failed")
-                    } else {
-                        message
-                    });
-                }
-                other => return Err(format!("{service} require returned status {other}")),
-            }
-        }
-    }
-}
 
 /// The storage-domain record face.
 struct StorageWire {
@@ -586,7 +518,7 @@ unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the setup contract keeps `config` readable for the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -618,7 +550,7 @@ unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: valid for `in_len` readable bytes per the call contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match state.serve(method, payload) {
         Ok(reply) => {
@@ -657,7 +589,7 @@ unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: valid for `in_len` readable bytes per the call contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match state.on_event(event, payload) {
         Ok(()) => {

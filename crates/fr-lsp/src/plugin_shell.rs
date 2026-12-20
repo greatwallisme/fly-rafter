@@ -402,7 +402,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: the host contract delivers `in_data` valid for `in_len`
         // readable bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match dispatch(&state.shared, method, payload) {
         Ok(reply) => {

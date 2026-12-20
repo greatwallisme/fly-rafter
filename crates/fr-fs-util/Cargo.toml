@@ -1,0 +1,15 @@
+[package]
+name = "fr-fs-util"
+description = "Fly Rafter shared bounded filesystem read helpers with tiered size limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

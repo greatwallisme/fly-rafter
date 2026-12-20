@@ -1,0 +1,349 @@
+{
+  "files": {
+    "crates/fr-acp/src/server.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1531
+    },
+    "crates/fr-agent-preset/src/plugin_shell.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1667
+    },
+    "crates/fr-compaction/src/plugin_shell/tests.rs": {
+      "kind": "rust-test",
+      "limit": 2500,
+      "lines": 2582
+    },
+    "crates/fr-compaction/src/region.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1859
+    },
+    "crates/fr-config/src/dump.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2037
+    },
+    "crates/fr-config/src/stack.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1840
+    },
+    "crates/fr-llm-anthropic/src/adapter.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2634
+    },
+    "crates/fr-lsp-stdio/src/provider.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2447
+    },
+    "crates/fr-mcp-core/src/connection.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1730
+    },
+    "crates/fr-permission-presets/src/lib.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2040
+    },
+    "crates/fr-ptc/src/bridge/tool.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1536
+    },
+    "crates/fr-ptc/src/kernels.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2505
+    },
+    "crates/fr-ptc/src/runtime.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2208
+    },
+    "crates/fr-schedule/src/domain.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1633
+    },
+    "crates/fr-schedule/src/occurrences.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1946
+    },
+    "crates/fr-schema/src/dump.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1515
+    },
+    "crates/fr-session-title/src/service.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2266
+    },
+    "crates/fr-session/src/persist/backend.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2398
+    },
+    "crates/fr-session/src/persist/v4_checks.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2865
+    },
+    "crates/fr-shell/src/executors.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2183
+    },
+    "crates/fr-shell/src/jobs_local.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2246
+    },
+    "crates/fr-shell/src/terminal_registry.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2399
+    },
+    "crates/fr-shell/src/terminal_session.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1841
+    },
+    "crates/fr-subagent/src/manager/provider.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1514
+    },
+    "crates/fr-subagent/src/plugin_shell.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2197
+    },
+    "crates/fr-system-prompt/src/registry.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1842
+    },
+    "crates/fr-system-prompt/src/service.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1658
+    },
+    "crates/fr-tools-builtin/src/catalog_gen.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1812
+    },
+    "crates/fr-tools-builtin/src/fs_domain.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1545
+    },
+    "crates/fr-tools-builtin/src/fs_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1655
+    },
+    "crates/fr-tools-builtin/src/job_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1683
+    },
+    "crates/fr-tools-builtin/src/persistent.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1910
+    },
+    "crates/fr-tools-builtin/src/plugin_manager_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1658
+    },
+    "crates/fr-tools-builtin/src/plugin_shell/tests.rs": {
+      "kind": "rust-test",
+      "limit": 2500,
+      "lines": 2826
+    },
+    "crates/fr-tools-builtin/src/schema.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2109
+    },
+    "crates/fr-tools-builtin/src/search_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2502
+    },
+    "crates/fr-tools-builtin/src/service.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2520
+    },
+    "crates/fr-tools-builtin/src/session_query.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2641
+    },
+    "crates/fr-tools-builtin/src/session_query_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1727
+    },
+    "crates/fr-tools-builtin/src/skill_filesystem.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1866
+    },
+    "crates/fr-tools-builtin/src/skill_runtime.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1507
+    },
+    "crates/fr-tools-builtin/src/skill_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1806
+    },
+    "crates/fr-tools-builtin/src/sre_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1547
+    },
+    "crates/fr-tools-builtin/src/terminal_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1565
+    },
+    "crates/fr-tools-builtin/src/tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1977
+    },
+    "crates/fr-tools-builtin/src/user_questions.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1724
+    },
+    "crates/fr-tools-builtin/src/web_tools.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2116
+    },
+    "crates/fr-tools/src/registry.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1965
+    },
+    "crates/fr-tools/src/service.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2745
+    },
+    "crates/fr-tui/src/backfill.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1643
+    },
+    "crates/fr-tui/src/plugin_shell/ui_loop.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2352
+    },
+    "crates/fr-tui/src/render/markdown.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1926
+    },
+    "crates/fr-tui/src/terminal_view.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2135
+    },
+    "crates/fr-web-api/src/aux_rpc.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1742
+    },
+    "crates/fr-web-api/src/plugin_shell.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2211
+    },
+    "crates/fr-web-api/src/session.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 2617
+    },
+    "crates/fr-web-api/src/session/tests.rs": {
+      "kind": "rust-test",
+      "limit": 2500,
+      "lines": 2858
+    },
+    "crates/fr-web/src/plugin_shell.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1526
+    },
+    "crates/fr-wire/src/event.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1538
+    },
+    "crates/fr-workflow-ptc/src/engine.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1865
+    },
+    "crates/fr-working-directory/src/core.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1666
+    },
+    "crates/fr/tests/web_components_contract.rs": {
+      "kind": "rust-test",
+      "limit": 2500,
+      "lines": 2894
+    },
+    "web/src/components/timeline.ts": {
+      "kind": "web-ts-controller",
+      "limit": 1000,
+      "lines": 1032
+    },
+    "web/src/components/trajectory/layout.ts": {
+      "kind": "web-ts-controller",
+      "limit": 1000,
+      "lines": 1181
+    },
+    "web/src/components/ui-primitives/JsonTree.tsx": {
+      "kind": "web-tsx",
+      "limit": 800,
+      "lines": 850
+    },
+    "web/src/components/ui-primitives/icons/index.tsx": {
+      "kind": "web-tsx",
+      "limit": 800,
+      "lines": 1658
+    }
+  },
+  "ratchets": {
+    "include_macro": 0,
+    "internal_test_feature": 0,
+    "mount_calls": 4,
+    "thread_sleep_production": 0,
+    "thread_sleep_total": 135,
+    "unsafe_send_sync": 62,
+    "unsafe_send_sync_host_link": 0
+  },
+  "thresholds": {
+    "rust_production": 1500,
+    "rust_test": 2500,
+    "web_ts_controller": 1000,
+    "web_tsx": 800
+  }
+}

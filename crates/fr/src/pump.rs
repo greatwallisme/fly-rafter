@@ -77,7 +77,7 @@ pub fn spawn(rt: tokio::runtime::Handle, ctx: Context) -> (std::thread::JoinHand
         .spawn(move || {
             let _lane = dougong_dylib::enter_kernel_lane();
             while !lane_stop.stopped() {
-                std::thread::sleep(PUMP_TICK);
+                let _outcome = fr_timeout::WaitToken::new().wait_for(PUMP_TICK);
                 relay(&rt, &ctx, drain_records(&rt, &ctx));
             }
         })

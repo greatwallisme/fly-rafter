@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-host-link.workspace = true
 serde_json.workspace = true
 
 # The shared wire vocabulary (service faces, content blocks); the dylib

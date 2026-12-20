@@ -31,6 +31,9 @@ name = "fr-windows-acl-run"
 path = "src/bin/fr-windows-acl-run.rs"
 
 [dependencies]
+fr-config.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 dougong-abi.workspace = true
@@ -57,6 +60,7 @@ windows-sys = { version = "0.60", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+
 
 [lints]
 workspace = true

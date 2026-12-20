@@ -773,7 +773,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for this
         // call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     // The loader can only report "setup returned null", which carries no
     // reason (the ABI has no refusal-text channel), so the refusal text is
@@ -839,7 +839,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: the host contract delivers `in_data` valid for `in_len`
         // readable bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match dispatch(&state.shared, method, payload) {
         Ok(reply) => {

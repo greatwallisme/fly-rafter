@@ -399,13 +399,15 @@ fn spawn_accept_loop(
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(3));
+                        let _outcome =
+                            fr_timeout::WaitToken::new().wait_for(Duration::from_millis(3));
                     }
                     Err(error) => {
                         // A transient accept failure (a stack hiccup, EMFILE) is
                         // not fatal: warn and keep serving until the stop flag.
                         shared.warn(&format!("webserver: accept failed: {error}"));
-                        std::thread::sleep(Duration::from_millis(20));
+                        let _outcome =
+                            fr_timeout::WaitToken::new().wait_for(Duration::from_millis(20));
                     }
                 }
             }
@@ -1182,7 +1184,12 @@ fn render_index(
     dist: &DistConfig,
     fallback: &crate::routes::Endpoint,
 ) -> Result<String, StaticFailure> {
-    let raw = std::fs::read_to_string(&dist.index).map_err(|error| StaticFailure {
+    let raw = fr_fs_util::read_to_string_bounded(
+        &dist.index,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "web asset read",
+    )
+    .map_err(|error| StaticFailure {
         message: format!("index read: {error}"),
     })?;
     let snapshot = shared.tables.snapshot();

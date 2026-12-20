@@ -797,7 +797,8 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // same vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         recorded
             .requires
@@ -824,7 +825,8 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // same vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         recorded
             .watches

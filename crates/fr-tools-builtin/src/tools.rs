@@ -757,9 +757,14 @@ executor to escalate)",
             .unwrap_or_default(),
     )
     .ok_or_else(|| BodyError::plain("the standing policy mode is not a sandbox mode"))?;
+    let (Some(requested_mode), Some(justification)) =
+        (args.sandbox_permissions.clone(), args.justification.clone())
+    else {
+        return Ok(None);
+    };
     let request = fr_sandbox::escalation::EscalationRequest {
-        requested_mode: args.sandbox_permissions.clone().expect("checked above"),
-        justification: args.justification.clone().expect("checked above"),
+        requested_mode,
+        justification,
         effective_mode: effective,
         subject: "command",
     };

@@ -89,7 +89,7 @@ impl ExecSeams for LocalExecSeams {
 /// `resolveExecutable` semantics: first executable file wins;
 /// `ENOENT`/`EACCES` arms report the resolution refusal).
 fn resolve_on_path(name: &str) -> Result<PathBuf, ResolveExecutableError> {
-    let Some(path_value) = std::env::var_os("PATH") else {
+    let Some(path_value) = fr_config::process::var_os("PATH") else {
         return Err(ResolveExecutableError::NotFound(name.to_owned()));
     };
     let mut denied = None;

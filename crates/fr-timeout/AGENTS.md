@@ -9,7 +9,7 @@
 
 ## 关键文件
 
-- `src/lib.rs` — `TimeoutReason`、deadline 信号融合、`timeout_of` 分类与 watchdog。
+- `src/lib.rs` — `TimeoutReason`、deadline 信号融合、`timeout_of` 分类与 watchdog；M3-3 新增 `WaitToken`/`WaitOutcome`/`wait_until`/`wait_for`（Condvar 可取消等待，信号/取消即时唤醒，超时 TimedOut）。
 
 ## 数据流与状态机
 

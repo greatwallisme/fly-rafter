@@ -63,19 +63,19 @@ pub fn fold_identity(state: Option<Value>, event: &Value) -> Value {
 ///
 /// # Panics
 ///
-/// Panics when the incoming timing state is not a JSON object; the
-/// projection service only feeds back states this fold produced.
 #[must_use]
 pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
     let event_type = event
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut state = state.unwrap_or_else(|| json!({ "descriptorSeen": false, "settledMs": 0 }));
+    let state = state.unwrap_or_else(|| json!({ "descriptorSeen": false, "settledMs": 0 }));
     let time = event.get("time").and_then(Value::as_u64).unwrap_or(0);
     match event_type {
         "turn/start" => {
-            let mut next = state.as_object_mut().expect("object").clone();
+            let Some(mut next) = state.as_object().cloned() else {
+                return state;
+            };
             next.remove("lastTurnCompleted");
             if next.get("descriptorSeen").and_then(Value::as_bool) == Some(true) {
                 next.insert(
@@ -106,7 +106,9 @@ pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
         }
         "turn/end" => {
             if state.get("descriptorSeen").and_then(Value::as_bool) != Some(true) {
-                let mut next = state.as_object_mut().expect("object").clone();
+                let Some(mut next) = state.as_object().cloned() else {
+                    return state;
+                };
                 next.remove("pendingTurnStart");
                 return Value::Object(next);
             }
@@ -121,7 +123,9 @@ pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
                 .and_then(|reason| reason.get("kind"))
                 .and_then(Value::as_str)
                 == Some("completed");
-            let mut next = state.as_object_mut().expect("object").clone();
+            let Some(mut next) = state.as_object().cloned() else {
+                return state;
+            };
             next.remove("active");
             next.insert(
                 "settledMs".to_owned(),
@@ -134,7 +138,9 @@ pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
             if state.get("active").is_none() {
                 return state;
             }
-            let mut next = state.as_object_mut().expect("object").clone();
+            let Some(mut next) = state.as_object().cloned() else {
+                return state;
+            };
             if let Some(active) = next.get("active").and_then(Value::as_object).cloned() {
                 let since = active.get("since").cloned().unwrap_or_else(|| json!(0));
                 next.insert(

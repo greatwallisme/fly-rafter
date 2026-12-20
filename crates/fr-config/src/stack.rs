@@ -249,12 +249,14 @@ pub struct LoadedProfile {
 /// unknown key.
 pub fn read_profile_manifest(bin: &str, dir: &Path) -> Result<Vec<String>> {
     let path = dir.join(MANIFEST_FILENAME);
-    let content = fs::read_to_string(&path).map_err(|e| {
-        Error::Io(format!(
-            "{bin}: failed to read profile manifest {}: {e}",
-            path.display()
-        ))
-    })?;
+    let content =
+        fr_fs_util::read_to_string_bounded(&path, fr_fs_util::CONFIG_LIMIT, "config read")
+            .map_err(|e| {
+                Error::Io(format!(
+                    "{bin}: failed to read profile manifest {}: {e}",
+                    path.display()
+                ))
+            })?;
     // The parse-error text stays the fr-side wrapper: dsh's manifest is JSON
     // bare-throwing V8 SyntaxErrors, fr's is YAML through serde — engine and
     // format both differ, so this line is engine-specific by design
@@ -416,16 +418,17 @@ pub fn load_optional_patches(
     path: &Path,
     ctx: &EvalContext,
 ) -> Result<Option<Vec<PatchLine>>> {
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(Error::Io(format!(
-                "{bin}: failed to read patches {}: {e}",
-                path.display()
-            )));
-        }
-    };
+    let content =
+        match fr_fs_util::read_to_string_bounded(path, fr_fs_util::CONFIG_LIMIT, "config read") {
+            Ok(content) => content,
+            Err(e) if e.is_not_found() => return Ok(None),
+            Err(e) => {
+                return Err(Error::Io(format!(
+                    "{bin}: failed to read patches {}: {e}",
+                    path.display()
+                )));
+            }
+        };
     let mut lines = parse_patch_lines(&content, ctx, path, "patches", bin)?;
     anchor_insert_names(&mut lines, &anchor_base(path));
     Ok(Some(lines))
@@ -442,12 +445,13 @@ pub fn load_optional_patches(
 /// be read (including absence); parse errors propagate from
 /// [`parse_patch_lines`].
 pub fn load_required_overlay(bin: &str, path: &Path, ctx: &EvalContext) -> Result<Vec<PatchLine>> {
-    let content = fs::read_to_string(path).map_err(|e| {
-        Error::Io(format!(
-            "{bin}: failed to read overlay {}: {e}",
-            path.display()
-        ))
-    })?;
+    let content = fr_fs_util::read_to_string_bounded(path, fr_fs_util::CONFIG_LIMIT, "config read")
+        .map_err(|e| {
+            Error::Io(format!(
+                "{bin}: failed to read overlay {}: {e}",
+                path.display()
+            ))
+        })?;
     let mut lines = parse_patch_lines(&content, ctx, path, "overlay", bin)?;
     anchor_insert_names(&mut lines, &anchor_base(path));
     Ok(lines)

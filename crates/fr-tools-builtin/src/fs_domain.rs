@@ -294,12 +294,12 @@ impl FsDomain {
             let mut table = self
                 .locks
                 .lock()
-                .expect("the per-target lock table cannot be poisoned by a panicking op");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Arc::clone(table.entry(target_key.to_owned()).or_default())
         };
         let _guard = key_lock
             .lock()
-            .expect("a panicking mutation must not poison the per-target lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         op()
     }
 

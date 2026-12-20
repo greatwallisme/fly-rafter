@@ -10,6 +10,7 @@
 //! fr-token-meter precedent).
 
 use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
+pub use fr_host_link::HostLink;
 use fr_wire::event::SessionEvent;
 use serde_json::{Value, json};
 
@@ -36,94 +37,6 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"session-stats\"],\"inject\":[\"session-projections\"],\"listen\":{}}"
 )
 .as_bytes();
-
-/// One copied host vtable with the outbound arms this shell uses: require (the
-/// registration round trip) and grant (the relay's fold-call right).
-#[derive(Debug, Clone, Copy)]
-pub struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/grant from any plugin thread,
-// concurrently; the copy stays valid until this activation's `teardown`
-// returns, and this shell never outlives its activation.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the same
-// contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Wraps a vtable copied at `setup`.
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Grants `target`'s provider the right to require `granted` (D31;
-    /// fail-closed statuses surface to the caller).
-    fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until this activation's `teardown`
-        // returns; both name buffers live for the call.
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target.as_ptr(),
-                target.len(),
-                granted.as_ptr(),
-                granted.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted} to {target} failed with host status {status}"
-            ))
-        }
-    }
-
-    /// Performs one synchronous cross-plugin call (growable buffer protocol).
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: same vtable lifetime contract as `grant`; buffers are
-            // caller-owned per the export-table contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
-        }
-    }
-}
 
 /// The shell state.
 ///
@@ -315,7 +228,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`, which the host never overlaps with a call.
@@ -439,11 +352,12 @@ mod tests {
         let host = unsafe { &*host.cast::<FakeHost>() };
         // SAFETY: same buffer contract as the vtable.
         let target = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(target, target_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(target, target_len)).into_owned()
         };
         // SAFETY: same buffer contract as `target`.
         let granted = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(granted, granted_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(granted, granted_len))
+                .into_owned()
         };
         host.grants.lock().expect("lock").push((target, granted));
         STATUS_OK
@@ -465,14 +379,15 @@ mod tests {
         let host = unsafe { &*host.cast::<FakeHost>() };
         // SAFETY: the name buffer is valid for `service_len`.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         let payload: Value = if in_len == 0 || in_data.is_null() {
             Value::Null
         } else {
             // SAFETY: nonzero length with a non-null pointer, valid for
             // `in_len` bytes.
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .unwrap_or(Value::Null)
         };
         host.requires.lock().expect("lock").push(Outbound {

@@ -159,11 +159,23 @@ impl SessionLogScanner {
             }
             buffer.extend_from_slice(&chunk[line_start..index]);
             line_start = index + 1;
+            if buffer.len() > fr_fs_util::SESSION_LINE_LIMIT {
+                return Err(PersistError::Corruption(format!(
+                    "session log line exceeds the {}-byte limit",
+                    fr_fs_util::SESSION_LINE_LIMIT
+                )));
+            }
             let end_byte = chunk_start + index as u64 + 1;
             self.consume_event_line(&buffer, end_byte)?;
             buffer.clear();
         }
         buffer.extend_from_slice(&chunk[line_start..]);
+        if buffer.len() > fr_fs_util::SESSION_LINE_LIMIT {
+            return Err(PersistError::Corruption(format!(
+                "session log line exceeds the {}-byte limit",
+                fr_fs_util::SESSION_LINE_LIMIT
+            )));
+        }
         self.pending_line = buffer;
         Ok(())
     }
@@ -687,7 +699,9 @@ pub fn read_stored_log(
     compression: JsonlCompression,
     known: EventVocabulary,
 ) -> Result<ReadOutcome, PersistError> {
-    let raw = std::fs::read(path).map_err(PersistError::Io)?;
+    let raw =
+        fr_fs_util::read_bounded(path, fr_fs_util::SESSION_SNAPSHOT_LIMIT, "session log read")
+            .map_err(|error| PersistError::Io(error.into_io()))?;
     decode_stored_log(root, path, &raw, expected_id, compression, known)
 }
 

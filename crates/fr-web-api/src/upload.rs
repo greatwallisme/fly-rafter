@@ -54,7 +54,7 @@ impl Receipts {
         let receipt_id = mint_receipt_id();
         self.rows
             .lock()
-            .expect("receipt rows lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((session_id.to_owned(), receipt_id.clone()), reference);
         receipt_id
     }
@@ -70,7 +70,7 @@ impl Receipts {
     pub fn resolve(&self, session_id: &str, receipt_id: &str) -> Option<Value> {
         self.rows
             .lock()
-            .expect("receipt rows lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(session_id.to_owned(), receipt_id.to_owned()))
             .cloned()
     }
@@ -84,7 +84,7 @@ impl Receipts {
     pub fn drop_session(&self, session_id: &str) {
         self.rows
             .lock()
-            .expect("receipt rows lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|(session, _), _| session != session_id);
     }
 
@@ -94,7 +94,10 @@ impl Receipts {
     ///
     /// Panics when the receipt rows mutex is poisoned.
     pub fn clear(&self) {
-        self.rows.lock().expect("receipt rows lock").clear();
+        self.rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 

@@ -1241,8 +1241,10 @@ dependencies = [
  "dougong-dylib",
  "dougong-loader",
  "fr-config",
+ "fr-fs-util",
  "fr-schema",
  "fr-subagent-acp",
+ "fr-timeout",
  "fr-web-gateway",
  "fr-wire",
  "jsonschema",
@@ -1260,6 +1262,7 @@ name = "fr-acp"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "libc",
@@ -1275,6 +1278,7 @@ name = "fr-agent-default-model"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -1287,6 +1291,8 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-llm",
  "fr-llm-retry",
  "fr-schema",
@@ -1306,6 +1312,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-config",
+ "fr-host-link",
  "fr-wire",
  "serde_json",
  "serde_yaml_ng",
@@ -1316,6 +1323,8 @@ name = "fr-approval"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -1328,6 +1337,9 @@ name = "fr-attachment"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-llm",
  "fr-schema",
  "fr-wire",
@@ -1342,7 +1354,11 @@ name = "fr-changes"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-shell",
+ "fr-timeout",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1355,6 +1371,7 @@ name = "fr-commands"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1366,9 +1383,12 @@ name = "fr-compaction"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-llm",
  "fr-schema",
  "fr-session",
+ "fr-timeout",
  "fr-wire",
  "libc",
  "serde",
@@ -1382,6 +1402,7 @@ name = "fr-config"
 version = "0.1.0"
 dependencies = [
  "dougong-loader",
+ "fr-fs-util",
  "fr-schema",
  "indexmap",
  "regex",
@@ -1405,8 +1426,12 @@ name = "fr-credentials-local"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
  "fr-credentials",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "libc",
  "notify",
@@ -1421,6 +1446,7 @@ name = "fr-feedback"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "serde_json",
  "uuid",
@@ -1431,6 +1457,7 @@ name = "fr-fs-ssh"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-ssh",
  "fr-wire",
@@ -1439,10 +1466,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-fs-util"
+version = "0.1.0"
+
+[[package]]
 name = "fr-guard-repeat-reminder"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-timeout",
  "fr-tools",
@@ -1456,6 +1488,7 @@ name = "fr-guard-timeout"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-timeout",
  "fr-tools",
  "fr-wire",
@@ -1468,7 +1501,9 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-agent-loop",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1481,6 +1516,8 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fancy-regex",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1493,6 +1530,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-hook-protocol",
+ "fr-host-link",
  "fr-schema",
  "serde_json",
 ]
@@ -1503,8 +1541,17 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-hook-protocol",
+ "fr-host-link",
  "fr-schema",
  "serde_json",
+]
+
+[[package]]
+name = "fr-host-link"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
 ]
 
 [[package]]
@@ -1512,6 +1559,7 @@ name = "fr-llm"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-net",
  "fr-wire",
  "futures-core",
@@ -1526,7 +1574,9 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-attachment",
+ "fr-config",
  "fr-credentials",
+ "fr-host-link",
  "fr-llm",
  "fr-net",
  "fr-schema",
@@ -1543,7 +1593,10 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-attachment",
+ "fr-config",
  "fr-credentials",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-llm",
  "fr-net",
  "fr-schema",
@@ -1562,7 +1615,9 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-attachment",
+ "fr-config",
  "fr-credentials",
+ "fr-host-link",
  "fr-llm",
  "fr-net",
  "fr-schema",
@@ -1578,6 +1633,7 @@ name = "fr-llm-retry"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-llm",
  "fr-schema",
  "fr-wire",
@@ -1591,6 +1647,7 @@ name = "fr-lsp"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1601,6 +1658,7 @@ name = "fr-lsp-stdio"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-timeout",
  "fr-wire",
@@ -1613,6 +1671,7 @@ name = "fr-mcp"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-mcp-core",
  "fr-net",
  "fr-wire",
@@ -1624,6 +1683,7 @@ name = "fr-mcp-core"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-net",
  "fr-shell",
  "fr-timeout",
@@ -1638,6 +1698,7 @@ name = "fr-mcp-mount"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-mcp-core",
  "fr-wire",
  "serde_json",
@@ -1648,6 +1709,7 @@ name = "fr-mcp-resources"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1658,6 +1720,7 @@ name = "fr-net"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "serde_json",
  "ureq",
 ]
@@ -1667,6 +1730,7 @@ name = "fr-office-to-pdf"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "serde_json",
 ]
@@ -1676,7 +1740,10 @@ name = "fr-permission-presets"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1688,6 +1755,8 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-wire",
  "serde_json",
  "serde_yaml_ng",
@@ -1698,6 +1767,8 @@ name = "fr-ptc"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-schema",
  "fr-shell",
  "fr-timeout",
@@ -1714,6 +1785,7 @@ name = "fr-remote-access"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1724,7 +1796,10 @@ name = "fr-sandbox"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "libc",
  "serde",
@@ -1738,6 +1813,7 @@ name = "fr-sandbox-ssh"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-ssh",
  "fr-wire",
@@ -1750,6 +1826,7 @@ name = "fr-schedule"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-wire",
  "jiff",
  "regex",
@@ -1771,6 +1848,7 @@ name = "fr-sdk"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "libc",
@@ -1788,6 +1866,8 @@ dependencies = [
  "dougong-abi",
  "dougong-dylib",
  "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "indexmap",
@@ -1805,6 +1885,7 @@ name = "fr-session-projection-cache"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -1816,6 +1897,7 @@ name = "fr-session-projections"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -1827,6 +1909,7 @@ name = "fr-session-stats"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-llm",
  "fr-wire",
  "serde",
@@ -1838,6 +1921,7 @@ name = "fr-session-title"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -1849,6 +1933,7 @@ name = "fr-session-title-first-prompt-llm"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-llm",
  "fr-schema",
  "fr-session-title",
@@ -1876,6 +1961,8 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde_json",
@@ -1889,6 +1976,8 @@ dependencies = [
  "alacritty_terminal",
  "dougong-abi",
  "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-sandbox",
  "fr-schema",
  "fr-timeout",
@@ -1907,7 +1996,9 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "getrandom 0.3.4",
  "hkdf",
@@ -1925,12 +2016,15 @@ name = "fr-ssh-helper-runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "fr-config",
  "fr-fs-ssh",
+ "fr-fs-util",
  "fr-sandbox",
  "fr-sandbox-ssh",
  "fr-shell",
  "fr-ssh",
  "fr-subprocess-ssh",
+ "fr-timeout",
  "fr-tools-builtin",
  "fr-wire",
  "getrandom 0.3.4",
@@ -1946,6 +2040,9 @@ name = "fr-storage"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-schema",
  "serde",
  "serde_json",
@@ -1957,6 +2054,8 @@ name = "fr-subagent"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -1969,6 +2068,7 @@ name = "fr-subagent-acp"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-timeout",
  "fr-wire",
@@ -1981,6 +2081,7 @@ name = "fr-subprocess-ssh"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-shell",
  "fr-ssh",
@@ -1996,6 +2097,9 @@ name = "fr-system-prompt"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "indexmap",
@@ -2009,6 +2113,7 @@ name = "fr-time-context"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "jiff",
@@ -2025,6 +2130,7 @@ name = "fr-token-meter"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-llm",
  "fr-session",
  "fr-wire",
@@ -2037,6 +2143,7 @@ name = "fr-tool-lsp"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-timeout",
  "fr-wire",
@@ -2051,7 +2158,9 @@ name = "fr-tool-workflow"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "fr-workflow",
  "serde",
@@ -2063,6 +2172,7 @@ name = "fr-tool-worktree"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -2074,6 +2184,7 @@ name = "fr-tools"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-timeout",
  "fr-wire",
@@ -2088,11 +2199,15 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "encoding_rs",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-net",
  "fr-sandbox",
  "fr-schema",
  "fr-session",
  "fr-session-projection-cache",
+ "fr-timeout",
  "fr-tools",
  "fr-wire",
  "html-to-markdown-rs",
@@ -2118,6 +2233,9 @@ dependencies = [
  "dougong-abi",
  "fr-agent-loop",
  "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
+ "fr-timeout",
  "fr-wire",
  "libc",
  "pulldown-cmark",
@@ -2141,6 +2259,10 @@ dependencies = [
  "chunked_transfer",
  "dougong-abi",
  "flate2",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
+ "fr-timeout",
  "fr-wire",
  "httparse",
  "rustls",
@@ -2156,6 +2278,8 @@ name = "fr-web-answerer"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
+ "fr-timeout",
  "fr-wire",
  "serde",
  "serde_json",
@@ -2167,6 +2291,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -2181,6 +2308,7 @@ dependencies = [
  "base64 0.23.1",
  "dougong-abi",
  "fr-credentials",
+ "fr-host-link",
  "fr-wire",
  "getrandom 0.3.4",
  "hmac",
@@ -2196,6 +2324,7 @@ name = "fr-web-gateway"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -2207,6 +2336,7 @@ name = "fr-webhook"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -2221,6 +2351,7 @@ dependencies = [
  "base64 0.23.1",
  "dougong-abi",
  "fr-credentials",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "hmac",
@@ -2254,7 +2385,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
+ "fr-timeout",
  "fr-tools",
  "fr-wire",
  "fr-workflow",
@@ -2268,6 +2401,7 @@ name = "fr-working-directory"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-wire",
  "serde",
@@ -2280,6 +2414,8 @@ name = "fr-workspace"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-host-link",
  "fr-wire",
  "serde",
  "serde_json",
@@ -2291,6 +2427,7 @@ name = "fr-worktree"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-host-link",
  "fr-schema",
  "fr-timeout",
  "fr-wire",

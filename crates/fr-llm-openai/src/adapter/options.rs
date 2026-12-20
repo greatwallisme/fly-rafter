@@ -59,7 +59,7 @@ pub type FileReadPathCallback =
 /// The adapter's wall clock (request-deadline arithmetic).
 pub type NowMsCallback = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// Constructor options for [`OpenAiAdapter`] (dsh `PiAiAdapterOptions`
+/// Constructor options for [`super::OpenAiAdapter`] (dsh `PiAiAdapterOptions`
 /// restricted to the fr M1 face: the credential store and auth context
 /// are the env-only seam, D10).
 #[derive(Clone)]

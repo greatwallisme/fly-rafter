@@ -4,7 +4,7 @@
 //! notify worker, the main thread) — never inside the `on_event`
 //! foreign entry, which only enqueues.
 
-use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK, write_out};
+use dougong_abi::{STATUS_CAPACITY, STATUS_OK, write_out};
 use serde_json::Value;
 
 use crate::wire::PLUGIN_NAME;
@@ -23,82 +23,20 @@ pub trait Link: Send + Sync + std::fmt::Debug {
     fn emit(&self, event: &str, payload: &Value);
 }
 
-/// The copied host vtable (the v3 contract keeps it callable from any
-/// plugin-owned thread until this activation's teardown returns).
-#[derive(Clone, Copy)]
-pub struct Vtable(pub HostExports);
-
-impl std::fmt::Debug for Vtable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Vtable").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: the copied vtable targets host code in the mapped host binary;
-// the v3 contract keeps it callable from any plugin-owned thread until
-// this activation's teardown returns.
-unsafe impl Send for Vtable {}
-// SAFETY: same reasoning as `Send`; entries synchronize per activation.
-unsafe impl Sync for Vtable {}
-
-/// The production link over one copied vtable.
-#[derive(Debug, Clone, Copy)]
-pub struct HostLink {
-    /// The copied vtable.
-    pub vtable: Vtable,
-}
+pub use fr_host_link::{HostLink, Vtable};
 
 impl Link for HostLink {
     fn require(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
         let bytes = serde_json::to_vec(payload)
             .map_err(|error| format!("payload encode failed: {error}"))?;
-        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
-        loop {
-            let mut written: usize = 0;
-            let vtable = self.vtable.0;
-            // SAFETY: the copied vtable is live for the activation; the
-            // call runs with an empty foreign stack on this thread.
-            let status = unsafe {
-                (vtable.require)(
-                    vtable.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    &raw mut written,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!("{service} reply exceeded the out-buffer ceiling"));
-                }
-                buffer.resize(buffer.len() * 2, 0);
-                continue;
-            }
-            let reply = buffer[..written.min(buffer.len())].to_vec();
-            return match status {
-                STATUS_OK => serde_json::from_slice(&reply)
-                    .map_err(|error| format!("{service} reply undecodable: {error}")),
-                _ => Err(String::from_utf8_lossy(&reply).into_owned()),
-            };
-        }
+        let reply = Self::require(self, service, method, &bytes)?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("{service} reply undecodable: {error}"))
     }
 
     fn emit(&self, event: &str, payload: &Value) {
         let bytes = serde_json::to_vec(payload).unwrap_or_default();
-        // SAFETY: the copied vtable is live for the activation.
-        unsafe {
-            let _ = (self.vtable.0.emit)(
-                self.vtable.0.host_handle,
-                event.as_ptr(),
-                event.len(),
-                bytes.as_ptr(),
-                bytes.len(),
-            );
-        }
+        let _ = Self::emit(self, event, &bytes);
     }
 }
 

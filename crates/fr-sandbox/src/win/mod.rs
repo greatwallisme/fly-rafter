@@ -75,7 +75,9 @@ pub fn materialize_grant(
         &std::env::temp_dir().to_string_lossy(),
     )?;
     let write_sid = workspace_write_sid(workspace_root);
-    let mut grants = workspace_grants.lock().expect("workspace grants lock");
+    let mut grants = workspace_grants
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !grants.contains_key(workspace_root) {
         let mut grant = AclWriteGrant::create(&write_sid).map_err(|error| error.to_string())?;
         // A failed standing grant carries no revocable edits; a standing
@@ -89,7 +91,9 @@ pub fn materialize_grant(
     drop(grants);
     let key =
         serde_json::to_string(&(session_id, workspace_root)).map_err(|error| error.to_string())?;
-    let mut capabilities = temp_capabilities.lock().expect("temp capabilities lock");
+    let mut capabilities = temp_capabilities
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = capabilities.get(&key) {
         return Ok((existing.dir.clone(), existing.write_sid.clone()));
     }
@@ -166,11 +170,15 @@ pub fn revoke_grants(
     };
     let mut failures: Vec<String> = Vec::new();
     let mut grants: Vec<AclWriteGrant> = {
-        let mut guards = workspace_grants.lock().expect("workspace grants lock");
+        let mut guards = workspace_grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guards.drain().map(|(_, grant)| grant).collect()
     };
     let mut capabilities: Vec<TempCapability> = {
-        let mut guards = temp_capabilities.lock().expect("temp capabilities lock");
+        let mut guards = temp_capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guards.drain().map(|(_, capability)| capability).collect()
     };
     for grant in grants.iter_mut().chain(

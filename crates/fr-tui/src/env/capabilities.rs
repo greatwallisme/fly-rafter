@@ -286,7 +286,8 @@ pub fn probe_terminal_colors(render: &mut std::fs::File) -> TerminalColors {
             if n < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::WouldBlock {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let _outcome =
+                        fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
                     continue;
                 }
                 break;

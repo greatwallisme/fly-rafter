@@ -214,7 +214,14 @@ pub fn materialize(
     // a republish of the same content is a no-op — and refuses otherwise.
     if let Some(existing) = super::read::resolve_generation_in_directory(&dir, compression)? {
         if existing.source_path == final_path
-            && std::fs::read(&existing.source_path)?.as_slice() == content.as_slice()
+            && fr_fs_util::read_bounded(
+                &existing.source_path,
+                fr_fs_util::SESSION_SNAPSHOT_LIMIT,
+                "session log read",
+            )
+            .map_err(|error| PersistError::Io(error.into_io()))?
+            .as_slice()
+                == content.as_slice()
         {
             return Ok(());
         }
@@ -236,7 +243,13 @@ pub fn materialize(
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             // The race backstop applies the same 19.2 条 16 rule: a
             // concurrent publisher of byte-identical content is adopted.
-            if std::fs::read(&final_path).is_ok_and(|bytes| bytes == content) {
+            if fr_fs_util::read_bounded(
+                &final_path,
+                fr_fs_util::SESSION_SNAPSHOT_LIMIT,
+                "session log read",
+            )
+            .is_ok_and(|bytes| bytes == content)
+            {
                 return Ok(());
             }
             return Err(PersistError::AlreadyExists(format!(

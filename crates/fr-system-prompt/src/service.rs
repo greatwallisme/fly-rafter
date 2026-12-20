@@ -456,7 +456,7 @@ impl PromptService {
 }
 
 fn default_home() -> String {
-    std::env::var("HOME").unwrap_or_default()
+    fr_config::process::var("HOME").unwrap_or_default()
 }
 
 /// Serves one method invocation: a pure (JSON-in, JSON-out) function.

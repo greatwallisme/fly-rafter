@@ -281,7 +281,7 @@ pub fn read_env_layer(
     warn: &dyn Fn(&str),
 ) -> Result<Option<EnvLayer>, Error> {
     let path = dir.join(ENV_FILENAME);
-    let content = match std::fs::read(&path) {
+    let content = match fr_fs_util::read_bounded(&path, fr_fs_util::CONFIG_LIMIT, "config read") {
         Ok(bytes) => {
             // dsh reads with node's `readFileSync(path, 'utf8')`, which
             // replaces invalid byte sequences with U+FFFD and parses on. A
@@ -291,7 +291,7 @@ pub fn read_env_layer(
             // equivalent.
             String::from_utf8_lossy(&bytes).into_owned()
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.is_not_found() => return Ok(None),
         Err(err) => {
             warn(&format!(
                 "{bin}: failed to load .env: {}: {err}",

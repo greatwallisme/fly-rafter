@@ -339,11 +339,17 @@ pub fn goal_ref(
             "goal_id must be non-empty and revision must be a positive safe integer",
         ));
     }
+    let Some(revision_number) = revision_number else {
+        return Err(harness_error(
+            "GOAL_TOOL_INVALID_UPDATE",
+            "goal_id must be non-empty and revision must be a positive safe integer",
+        ));
+    };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the gate proved the revision integral and in range, so the cast keeps every digit"
     )]
-    let revision = revision_number.expect("checked") as i64;
+    let revision = revision_number as i64;
     Ok((id.to_owned(), revision))
 }
 
@@ -515,7 +521,9 @@ pub fn execute_update(
     // The dsh replacements object: only meaningful (non-filler) fields
     // enter.
     let replacements = EditGoalRequest {
-        objective: has_text(objective).then(|| objective.expect("checked").to_owned()),
+        objective: objective
+            .filter(|text| has_text(Some(text)))
+            .map(str::to_owned),
         max_goal_rounds: if has_round_cap(args.get("max_goal_rounds")) {
             max_goal_rounds
         } else {
@@ -625,12 +633,13 @@ pub fn execute_update(
     let view = if action == "complete" {
         goals.complete(execution.session, &reference)
     } else {
-        goals.block(
-            execution.session,
-            &reference,
-            "model-reported",
-            blocked_reason.expect("checked above"),
-        )
+        let Some(reason) = blocked_reason else {
+            return Err(harness_error(
+                "GOAL_TOOL_INVALID_UPDATE",
+                "blocked_reason is required with action blocked",
+            ));
+        };
+        goals.block(execution.session, &reference, "model-reported", reason)
     }
     .map_err(goal_error)?;
     // The goal-round wrap-up arm: structurally unreachable in M1 (the

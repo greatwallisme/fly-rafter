@@ -24,6 +24,7 @@
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
+use fr_host_link::HostLink;
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::sync::Arc;
@@ -51,90 +52,6 @@ pub const PROVIDED_SERVICES: &[&str] = &[schedule_wire::SERVICE_NAME];
 /// delegation-depth read has no fr wire face yet, so the depth stays
 /// the constant zero (the M1 wiring judgment; the W4-b PRD 19.2 entry).
 pub const INJECTED_SERVICES: &[&str] = &["storage-domain", "agent", "session-persistence"];
-
-/// The copied host vtable the storage and delivery reads drive.
-#[derive(Debug, Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/emit/grant from any
-// plugin thread, concurrently; the copy stays valid until this
-// activation's `teardown` returns.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which
-// the same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut capacity = 4096usize;
-        loop {
-            let mut buffer = vec![0u8; capacity];
-            let mut len = 0usize;
-            // SAFETY: the copied vtable is live until teardown; the
-            // buffer and length slots are valid for the call.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buffer.as_mut_ptr(),
-                    capacity,
-                    &raw mut len,
-                )
-            };
-            match status {
-                STATUS_OK => {
-                    if len > capacity {
-                        return Err(format!("{service} reply length {len} exceeds its buffer"));
-                    }
-                    buffer.truncate(len);
-                    return Ok(buffer);
-                }
-                STATUS_CAPACITY if capacity < fr_wire::outbound::MAX_REPLY_CAPACITY => {
-                    capacity = (capacity * 2).min(fr_wire::outbound::MAX_REPLY_CAPACITY);
-                }
-                STATUS_CAPACITY => {
-                    return Err(format!("{service} reply exceeds the 16 MiB ceiling"));
-                }
-                STATUS_FAILED => {
-                    let message =
-                        String::from_utf8_lossy(&buffer[..len.min(capacity)]).into_owned();
-                    return Err(if message.is_empty() {
-                        format!("{service} require failed")
-                    } else {
-                        message
-                    });
-                }
-                other => return Err(format!("{service} require returned status {other}")),
-            }
-        }
-    }
-
-    fn emit(&self, event: &str, payload: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until teardown; the payload
-        // bytes are valid for the call.
-        let status = unsafe {
-            (self.host.emit)(
-                self.host.host_handle,
-                event.as_ptr(),
-                event.len(),
-                payload.as_ptr(),
-                payload.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!("{event} emit returned status {status}"))
-        }
-    }
-}
 
 /// The schedule domain's wire seams (the `fr-tools-builtin`
 /// `WireScheduleSeams` carried verbatim: the storage-domain task rows,
@@ -215,7 +132,7 @@ impl ScheduleSeams for WireScheduleSeams {
         // dropped notification, never a caller failure (the dsh
         // emitChanged swallowing judgment). The kernel logger surface
         // carries the diagnostic when the emit fails.
-        if let Err(error) = self.link.emit("schedule/changed", "{}") {
+        if let Err(error) = self.link.emit_checked("schedule/changed", b"{}") {
             let _ = writeln!(
                 std::io::stderr(),
                 "schedule: schedule/changed emit failed: {error}"
@@ -503,7 +420,7 @@ unsafe extern "C" fn setup(
         );
         return std::ptr::null_mut();
     };
-    let link = HostLink { host: host_value };
+    let link = HostLink::new(host_value);
     let Some((schedules, signal)) = build_schedules(link) else {
         let _ = writeln!(
             std::io::stderr(),
@@ -544,7 +461,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the

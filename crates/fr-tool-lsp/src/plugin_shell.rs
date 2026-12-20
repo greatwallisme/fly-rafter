@@ -552,7 +552,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for this
         // call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     // The loader can only report "setup returned null", which carries no
     // reason, so every refusal writes its text to the diagnostic sink —
@@ -616,7 +616,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: the host contract delivers `in_data` valid for `in_len`
         // readable bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     if state.shared.closed.load(Ordering::Acquire) {
         // SAFETY: host buffer contract.

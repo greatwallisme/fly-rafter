@@ -260,8 +260,8 @@ pub(super) fn run_external_editor<W: std::io::Write>(
     alternate_screen: bool,
 ) -> Result<String, String> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
+    let editor = fr_config::process::var("VISUAL")
+        .or_else(|_| fr_config::process::var("EDITOR"))
         .unwrap_or_else(|_| "vi".to_owned());
     if editor.trim().is_empty() {
         return Err("$VISUAL/$EDITOR is empty".to_owned());
@@ -279,8 +279,10 @@ pub(super) fn run_external_editor<W: std::io::Write>(
     let _ = resume_terminal_after_editor(out, alternate_screen);
     let _ = enable_raw_mode();
     let result = match status {
-        Ok(status) if status.success() => std::fs::read_to_string(&path)
-            .map_err(|error| format!("external editor read failed: {error}")),
+        Ok(status) if status.success() => {
+            fr_fs_util::read_to_string_bounded(&path, fr_fs_util::TOOL_READ_LIMIT, "tui file read")
+                .map_err(|error| format!("external editor read failed: {error}"))
+        }
         Ok(status) => Err(format!("external editor exited with {status}")),
         Err(error) => Err(format!("external editor failed to start: {error}")),
     };

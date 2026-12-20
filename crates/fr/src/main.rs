@@ -23,6 +23,7 @@ use fr_config::{
 const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless, tui, acp, sdk or web)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
 
 fn main() -> ExitCode {
+    fr_config::process::install_process_snapshot();
     tune_glibc_malloc();
     spawn_plugin_code_evictor();
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -109,7 +110,7 @@ fn spawn_plugin_code_evictor() {
     let _ = std::thread::Builder::new()
         .name("fr-code-evict".to_owned())
         .spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _outcome = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_secs(2));
             evict_plugin_code();
         });
 }
@@ -126,7 +127,11 @@ const fn spawn_plugin_code_evictor() {}
               mapping range that came from /proc/self/maps"
 )]
 fn evict_plugin_code() {
-    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+    let Ok(maps) = fr_fs_util::read_to_string_bounded(
+        "/proc/self/maps",
+        fr_fs_util::CONFIG_LIMIT,
+        "runtime inspection read",
+    ) else {
         return;
     };
     for line in maps.lines() {

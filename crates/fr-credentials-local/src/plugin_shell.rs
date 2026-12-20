@@ -31,7 +31,7 @@ use fr_wire::services::events::{
 };
 
 use crate::document::{
-    CREDENTIALS_FILENAME, assert_owner_only, is_enoent, parse_document, render_record, render_ref,
+    CREDENTIALS_FILENAME, assert_owner_only, parse_document, render_record, render_ref,
 };
 
 /// The operator diagnostic on stderr (the shell has no logger face; a
@@ -141,12 +141,12 @@ fn home_dir(configured: Option<&str>) -> PathBuf {
     if let Some(home) = configured {
         return PathBuf::from(home);
     }
-    if let Ok(home) = std::env::var("FR_HOME")
+    if let Ok(home) = fr_config::process::var("FR_HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home);
     }
-    std::env::var_os("HOME")
+    fr_config::process::var_os("HOME")
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
         .join(".fly-rafter")
 }
@@ -235,10 +235,22 @@ impl Outbound {
 }
 
 impl Shared {
+    /// Locks the snapshot, recovering a poisoned mutex (the M3 poison policy).
+    fn snapshot_guard(&self) -> std::sync::MutexGuard<'_, Snapshot> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Shared {
     /// The current snapshot's resolved reference (dsh `resolve`): the
     /// managed store first, then the launch-environment fallback.
     fn resolve(&self, r#ref: &str) -> Option<ResolvedCredential> {
-        let snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+        let snapshot = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(value) = snapshot.refs.get(r#ref) {
             return Some(ResolvedCredential {
                 value: value.clone(),
@@ -259,7 +271,7 @@ impl Shared {
         let configured_file = self
             .snapshot
             .lock()
-            .expect("snapshot lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .refs
             .contains_key(r#ref);
         if configured_file {
@@ -311,9 +323,13 @@ impl Shared {
     /// boot read passes `false`).
     fn reload(&self, notify: bool) -> Result<(), String> {
         assert_owner_only(&self.spec.filename)?;
-        let text = match std::fs::read_to_string(&self.spec.filename) {
+        let text = match fr_fs_util::read_to_string_bounded(
+            &self.spec.filename,
+            fr_fs_util::CONFIG_LIMIT,
+            "credentials read",
+        ) {
             Ok(text) => Some(text),
-            Err(error) if is_enoent(&error) => None,
+            Err(error) if error.is_not_found() => None,
             Err(error) => {
                 return Err(format!(
                     "credentials-local: {}: {error}",
@@ -321,7 +337,10 @@ impl Shared {
                 ));
             }
         };
-        let mut snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+        let mut snapshot = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if text == snapshot.text || self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -443,7 +462,8 @@ impl DocumentLock {
                             filename.display()
                         ));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    let _outcome =
+                        fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(10));
                 }
                 Err(error) => {
                     return Err(format!(
@@ -538,7 +558,10 @@ impl Shared {
                 "credentials-local: an empty value cannot be stored for \"{reference}\"; use unset"
             ));
         }
-        let _operations = self.operations.lock().expect("operations lock poisoned");
+        let _operations = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.closed.load(Ordering::SeqCst) {
             return Err(format!(
                 "credentials-local was disposed before the queued \"{reference}\" {verb} ran"
@@ -555,7 +578,7 @@ impl Shared {
         let existing = self
             .snapshot
             .lock()
-            .expect("snapshot lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .refs
             .get(reference)
             .cloned();
@@ -563,12 +586,18 @@ impl Shared {
             return Ok(());
         }
         let text = {
-            let snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+            let snapshot = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             render_ref(snapshot.text.as_deref(), reference, value)?
         };
         atomic_write(&self.spec.filename, &text)?;
         {
-            let mut snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+            let mut snapshot = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             snapshot.text = Some(text);
             match value {
                 Some(value) => {
@@ -602,7 +631,10 @@ impl Shared {
                 "credentials-local is disposed: cannot modify \"{key}\""
             ));
         }
-        let _operations = self.operations.lock().expect("operations lock poisoned");
+        let _operations = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.closed.load(Ordering::SeqCst) {
             return Err(format!(
                 "credentials-local was disposed before the queued \"{key}\" modify ran"
@@ -617,7 +649,7 @@ impl Shared {
         let current = self
             .snapshot
             .lock()
-            .expect("snapshot lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .records
             .get(key)
             .cloned();
@@ -629,12 +661,18 @@ impl Shared {
         };
         validate_storable(key, next)?;
         let text = {
-            let snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+            let snapshot = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             render_record(snapshot.text.as_deref(), key, Some(next))?
         };
         atomic_write(&self.spec.filename, &text)?;
         {
-            let mut snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+            let mut snapshot = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             snapshot.text = Some(text);
             snapshot.records.insert(key.to_owned(), next.clone());
         }
@@ -655,7 +693,10 @@ impl Shared {
                 "credentials-local is disposed: cannot delete \"{key}\""
             ));
         }
-        let _operations = self.operations.lock().expect("operations lock poisoned");
+        let _operations = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.closed.load(Ordering::SeqCst) {
             return Err(format!(
                 "credentials-local was disposed before the queued \"{key}\" delete ran"
@@ -670,19 +711,25 @@ impl Shared {
         if !self
             .snapshot
             .lock()
-            .expect("snapshot lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .records
             .contains_key(key)
         {
             return Ok(());
         }
         let text = {
-            let snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+            let snapshot = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             render_record(snapshot.text.as_deref(), key, None)?
         };
         atomic_write(&self.spec.filename, &text)?;
         {
-            let mut snapshot = self.snapshot.lock().expect("snapshot lock poisoned");
+            let mut snapshot = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             snapshot.text = Some(text);
             snapshot.records.remove(key);
         }
@@ -886,7 +933,7 @@ fn dispatch(shared: &Shared, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
             let request: wire::KeyRequest = parse(payload, "readRecord")?;
             request.parse_key()?;
             let record = {
-                let snapshot = shared.snapshot.lock().expect("snapshot lock poisoned");
+                let snapshot = shared.snapshot_guard();
                 snapshot.records.get(&request.key).cloned()
             };
             encode(&record)
@@ -895,7 +942,7 @@ fn dispatch(shared: &Shared, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
             let request: wire::KeyRequest = parse(payload, "describeRecord")?;
             request.parse_key()?;
             let reply = {
-                let snapshot = shared.snapshot.lock().expect("snapshot lock poisoned");
+                let snapshot = shared.snapshot_guard();
                 snapshot.records.get(&request.key).map_or(
                     fr_credentials::CredentialRecordInfo {
                         configured: false,
@@ -913,7 +960,7 @@ fn dispatch(shared: &Shared, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
         }
         METHOD_LIST_RECORDS => {
             let reply: Vec<CredentialRecordEntry> = {
-                let snapshot = shared.snapshot.lock().expect("snapshot lock poisoned");
+                let snapshot = shared.snapshot_guard();
                 snapshot
                     .records
                     .iter()
@@ -1024,7 +1071,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for this
         // call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -1057,7 +1104,10 @@ unsafe extern "C" fn setup(
     if shared.spec.watch
         && let Ok((stop, handle)) = spawn_watch(&shared)
     {
-        *shared.watch.lock().expect("watch lock poisoned") = Some((stop, handle));
+        *shared
+            .watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((stop, handle));
     }
     Box::into_raw(Box::new(ShellState { shared })).cast::<std::os::raw::c_void>()
 }
@@ -1084,7 +1134,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: the host contract delivers `in_data` valid for `in_len`
         // readable bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = match dispatch(&state.shared, method, payload) {
         Ok(reply) => reply,
@@ -1116,7 +1166,7 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         .shared
         .watch
         .lock()
-        .expect("watch lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
     if let Some((stop, handle)) = watch {
         stop.store(true, Ordering::SeqCst);
@@ -1126,7 +1176,7 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         .shared
         .operations
         .lock()
-        .expect("operations lock poisoned");
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 }
 
 const unsafe extern "C" fn on_event(

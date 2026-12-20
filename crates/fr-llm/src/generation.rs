@@ -47,13 +47,13 @@ pub use wire::{
     from_wire_call_config, from_wire_retry_policy, to_wire_call_config,
 };
 mod generation_types;
-use generation_types::{transport_error, prepared_call_error};
 pub use generation_types::{
     AdapterSource, EmitVtable, FileReadPathResolver, GenerationSource, Notify, PreparedRecord,
     ServiceError, quiet_notify,
 };
+use generation_types::{prepared_call_error, transport_error};
 mod hub;
-use hub::{PreparedBinding, GenerationHub, map_len, lock};
+use hub::{GenerationHub, PreparedBinding, lock, map_len};
 mod service;
 pub use service::{GenerationService, serve};
 

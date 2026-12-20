@@ -833,7 +833,7 @@ pub(crate) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the setup contract keeps `config` readable for the
         // duration of the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -916,7 +916,7 @@ pub(crate) unsafe extern "C" fn call(
     } else {
         // SAFETY: the caller contract keeps the payload readable for
         // `payload_len` for the duration of the call.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     match state.serve(method, body) {
         Ok(bytes) => {
@@ -964,7 +964,7 @@ pub(crate) unsafe extern "C" fn on_event(
             &[]
         } else {
             // SAFETY: same payload contract as `call`.
-            unsafe { std::slice::from_raw_parts(payload, payload_len) }
+            unsafe { fr_host_link::read_host_slice(payload, payload_len) }
         };
         state.on_session_event(body);
     }

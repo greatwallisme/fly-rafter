@@ -1225,7 +1225,7 @@ pub(crate) fn child_environment(launch: &LaunchConfig, heap_flag: &str) -> Vec<(
     let mut env: Vec<(String, String)> = ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"]
         .iter()
         .filter_map(|name| {
-            std::env::var(name)
+            fr_config::process::var(name)
                 .ok()
                 .map(|value| ((*name).to_owned(), value))
         })

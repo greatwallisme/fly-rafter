@@ -49,9 +49,16 @@ use subagent_view::{
     draw_subagent_preview, draw_subagent_prompt, render_subagent_panel, subagent_panel_height,
 };
 mod overlay_view;
-use overlay_view::{draw_approval, draw_picker, draw_plan_preview, draw_question, draw_rename_prompt, draw_search_panel, draw_settings};
+use overlay_view::{
+    draw_approval, draw_picker, draw_plan_preview, draw_question, draw_rename_prompt,
+    draw_search_panel, draw_settings,
+};
 mod panel_view;
-use panel_view::{draw_file_preview, draw_info_panel, draw_job_output, draw_secret_prompt, draw_terminal, draw_workflow_overlay, sync_preview_search, truncate_line_spans, draw_inline_text, PreviewDrawInfo, apply_preview_search, draw_inline_spans, draw_preview_card, preview_footer_text};
+use panel_view::{
+    PreviewDrawInfo, apply_preview_search, draw_file_preview, draw_info_panel, draw_inline_spans,
+    draw_inline_text, draw_job_output, draw_preview_card, draw_secret_prompt, draw_terminal,
+    draw_workflow_overlay, preview_footer_text, sync_preview_search, truncate_line_spans,
+};
 
 #[cfg(test)]
 use frame::{InputFocus, footer_lines, input_focus, permission_footer_state};

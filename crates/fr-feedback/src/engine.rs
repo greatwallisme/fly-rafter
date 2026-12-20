@@ -99,10 +99,15 @@ impl Engine {
     /// compare-and-set reads.
     fn enqueue<T>(&self, session_id: &str, operation: impl FnOnce() -> T) -> T {
         let lock = {
-            let mut tails = self.tails.lock().expect("operation tails lock");
+            let mut tails = self
+                .tails
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::sync::Arc::clone(tails.entry(session_id.to_owned()).or_default())
         };
-        let guard = lock.lock().expect("session operation lock");
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let result = operation();
         // Drop the per-session entry when this call is the last holder
         // (the dsh tail cleanup arm) — under the tails lock so a racing
@@ -111,7 +116,10 @@ impl Engine {
         // probe: a queued waiter holds a strong clone, a bystander only
         // a weak one.
         drop(guard);
-        let mut tails = self.tails.lock().expect("operation tails lock");
+        let mut tails = self
+            .tails
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let waiters = std::sync::Arc::strong_count(&lock)
             + usize::from(std::sync::Weak::strong_count(&std::sync::Arc::downgrade(&lock)) > 0);
         if tails

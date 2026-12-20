@@ -64,7 +64,9 @@ impl DomainFacility {
     pub(crate) fn debug_poison_domains_lock(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, Domain>> {
-        self.domains.lock().expect("domains lock")
+        self.domains
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Mounts the backend root and the change emission face.

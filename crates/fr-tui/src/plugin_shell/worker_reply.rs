@@ -226,7 +226,7 @@ pub(super) fn send_worker_report(
                     return;
                 }
                 report = returned;
-                std::thread::sleep(REPLY_RETRY_DELAY);
+                let _outcome = fr_timeout::WaitToken::new().wait_for(REPLY_RETRY_DELAY);
             }
         }
     }
@@ -288,7 +288,7 @@ pub(super) fn send_history_batch(
                     return false;
                 }
                 batch = returned;
-                std::thread::sleep(REPLY_RETRY_DELAY);
+                let _outcome = fr_timeout::WaitToken::new().wait_for(REPLY_RETRY_DELAY);
             }
         }
     }
@@ -379,7 +379,7 @@ pub(super) fn spawn_aux_worker(
     session_id: String,
     stop: Arc<AtomicBool>,
     reply_tx: Sender<WorkerReport>,
-) -> (Sender<WorkerRequest>, std::thread::JoinHandle<()>) {
+) -> Result<(Sender<WorkerRequest>, std::thread::JoinHandle<()>), String> {
     let (request_tx, mut request_rx) = channel::<WorkerRequest>(64);
     let handle = std::thread::Builder::new()
         .name("fr-tui:aux-worker".to_owned())
@@ -619,9 +619,9 @@ pub(super) fn spawn_aux_worker(
                     let total = fetch_changes_total(&link, &session, seq).ok().flatten();
                     send_worker_reply(&reply_tx, &session, WorkerReply::Changes { seq, total });
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(25));
             }
         })
-        .expect("the aux worker thread starts");
-    (request_tx, handle)
+        .map_err(|error| format!("fr-tui: cannot spawn the aux worker: {error}"))?;
+    Ok((request_tx, handle))
 }

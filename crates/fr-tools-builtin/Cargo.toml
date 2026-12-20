@@ -20,6 +20,10 @@ default = ["plugin"]
 plugin = []
 
 [dependencies]
+fr-config.workspace = true
+fr-fs-util.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 # The author-schema compiler the inspect output row compiles through
@@ -50,6 +54,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
 ] }
+
 
 [lints]
 workspace = true

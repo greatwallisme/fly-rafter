@@ -57,7 +57,7 @@ pub(super) fn shutdown_and_join(
     let mailboxes: Vec<Arc<SessionMailbox>> = map
         .sessions
         .lock()
-        .expect("session map lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values()
         .cloned()
         .collect();
@@ -66,7 +66,7 @@ pub(super) fn shutdown_and_join(
     }
     let drained: Vec<(String, std::thread::JoinHandle<()>)> = drivers
         .lock()
-        .expect("driver registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain()
         .collect();
     let mut session_ids: Vec<String> = Vec::with_capacity(drained.len());
@@ -122,7 +122,7 @@ pub(super) unsafe extern "C" fn setup(
         } else {
             // SAFETY: the activation contract keeps `config` readable
             // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
+            unsafe { fr_host_link::read_host_slice(config, config_len) }
         };
         let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
             return std::ptr::null_mut();
@@ -237,7 +237,7 @@ pub(super) unsafe extern "C" fn setup(
         *state
             .startup_thread
             .lock()
-            .expect("startup thread lock poisoned") = Some(handle);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
     Box::into_raw(state).cast::<std::os::raw::c_void>()
 }
@@ -266,7 +266,7 @@ pub(super) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = match dispatch_lifecycle(method, payload, state)
         .unwrap_or_else(|| dispatch_routed(method, payload, state))
@@ -312,7 +312,7 @@ pub(super) unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let handled = match event {
         EV_CHUNK_READY => handle_chunk_ready(payload, &state.sessions),
@@ -365,7 +365,7 @@ pub(super) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     let startup = state
         .startup_thread
         .lock()
-        .expect("startup thread lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
     if let Some(handle) = startup {
         let _joined = handle.join();

@@ -169,7 +169,10 @@ pub(super) fn serve_user_questions_answer(
     // for the same call both pass and double-steer the reply message.
     retire_landed_reply(state, agent, call_id);
     {
-        let mut queued = state.queued_replies.lock().expect("queued replies lock");
+        let mut queued = state
+            .queued_replies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if queued.contains(&(agent.to_owned(), call_id.to_owned())) {
             let error = crate::user_questions::reply_queued();
             return Ok(user_question_error_reply(&error).to_string().into_bytes());
@@ -204,7 +207,7 @@ pub(super) fn serve_user_questions_answer(
         state
             .queued_replies
             .lock()
-            .expect("queued replies lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&(agent.to_owned(), call_id.to_owned()));
         let error = crate::user_questions::UserQuestionError {
             message: "the session refused the steered reply".to_owned(),
@@ -226,7 +229,7 @@ pub(super) fn retire_landed_reply(state: &BuiltinState, agent: &str, call_id: &s
         state
             .queued_replies
             .lock()
-            .expect("queued replies lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&(agent.to_owned(), call_id.to_owned()));
     }
 }

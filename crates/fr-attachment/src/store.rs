@@ -559,9 +559,13 @@ pub fn read_image_file(
     reference: &ImageAttachmentRef,
 ) -> Result<StoredImageAttachment, AttachmentError> {
     let sha256 = ensure_reference(reference)?;
-    let data = match std::fs::read(normalized_image_path(root, reference)?) {
+    let data = match fr_fs_util::read_bounded(
+        normalized_image_path(root, reference)?,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "attachment object read",
+    ) {
         Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.is_not_found() => {
             return Err(AttachmentError::new(
                 "Attachment object is missing.",
                 ATTACHMENT_NOT_FOUND_CODE,

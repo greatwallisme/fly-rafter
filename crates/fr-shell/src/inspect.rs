@@ -177,7 +177,14 @@ pub struct ProcFs;
 
 impl ProcIntrospection for ProcFs {
     fn stat(&self, pid: i64) -> Option<LinuxStat> {
-        parse_proc_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+        parse_proc_stat(
+            &fr_fs_util::read_to_string_bounded(
+                format!("/proc/{pid}/stat"),
+                fr_fs_util::CONFIG_LIMIT,
+                "process inspection read",
+            )
+            .ok()?,
+        )
     }
 
     fn proc_entries(&self, dir: &str) -> Option<Vec<i64>> {
@@ -210,7 +217,14 @@ impl ProcIntrospection for ProcFs {
     }
 
     fn read_syscall(&self, pid: i64, tid: i64) -> Option<SyscallInfo> {
-        parse_syscall(&fs::read_to_string(format!("/proc/{pid}/task/{tid}/syscall")).ok()?)
+        parse_syscall(
+            &fr_fs_util::read_to_string_bounded(
+                format!("/proc/{pid}/task/{tid}/syscall"),
+                fr_fs_util::CONFIG_LIMIT,
+                "process inspection read",
+            )
+            .ok()?,
+        )
     }
 
     fn read_mem(&self, pid: i64, address: u64, len: usize) -> Option<Vec<u8>> {
@@ -223,7 +237,12 @@ impl ProcIntrospection for ProcFs {
     }
 
     fn fdinfo(&self, pid: i64, tid: i64, fd: i64) -> Option<String> {
-        fs::read_to_string(format!("/proc/{pid}/task/{tid}/fdinfo/{fd}")).ok()
+        fr_fs_util::read_to_string_bounded(
+            format!("/proc/{pid}/task/{tid}/fdinfo/{fd}"),
+            fr_fs_util::CONFIG_LIMIT,
+            "process inspection read",
+        )
+        .ok()
     }
 
     fn signal_group(&self, pgid: i64, sig: i32) {

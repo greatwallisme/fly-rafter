@@ -34,11 +34,11 @@ unsafe extern "C" fn recording_emit(
     // valid for this call per the vtable contract.
     let log = unsafe { &*(host.cast::<EmitLog>()) };
     // SAFETY: same slice contract as above.
-    let event = unsafe { std::str::from_utf8(std::slice::from_raw_parts(event, event_len)) }
+    let event = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(event, event_len)) }
         .expect("utf-8 event")
         .to_owned();
     // SAFETY: same slice contract as above.
-    let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
     log.events
         .lock()
         .expect("events lock")

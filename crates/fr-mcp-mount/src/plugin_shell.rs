@@ -474,7 +474,7 @@ pub(crate) unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: the caller contract keeps the payload readable.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     let reply = match serve(state, method, bytes) {
         Ok(reply) => reply,
@@ -526,7 +526,7 @@ pub(crate) unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: the caller contract keeps the payload readable.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     if mode != dougong_abi::MODE_WATERFALL {
         return STATUS_OK;

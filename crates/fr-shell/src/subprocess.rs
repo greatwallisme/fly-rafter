@@ -511,7 +511,7 @@ fn hex6() -> String {
 #[must_use]
 pub fn scrubbed_parent_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
-    for (key, value) in std::env::vars() {
+    for (key, value) in fr_config::process::vars() {
         let upper = key.to_uppercase();
         let sensitive = SENSITIVE_KEY_WORDS.iter().any(|word| upper.contains(word));
         if !sensitive && !upper.starts_with(FR_ENV_PREFIX) {
@@ -660,7 +660,11 @@ pub fn linux_group_has_live_members(process_group_id: i32) -> Option<bool> {
         if !name.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+        let Ok(stat) = fr_fs_util::read_to_string_bounded(
+            entry.path().join("stat"),
+            fr_fs_util::CONFIG_LIMIT,
+            "process inspection read",
+        ) else {
             continue;
         };
         // pgrp is field 5; the comm field may contain spaces and parens,
@@ -924,7 +928,7 @@ impl SubprocessHandle {
             {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(15));
+            let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(15));
         }
     }
 
@@ -987,7 +991,7 @@ fn run_termination_ladder(state: &Arc<HandleState>) {
     let grace = Duration::from_millis(crate::jobs_local::ms_u64(state.grace_ms));
     let deadline = Instant::now() + grace;
     while Instant::now() < deadline && !state.range_gone.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(15));
+        let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(15));
     }
     if state.range_gone.load(Ordering::Acquire) {
         return;
@@ -1364,7 +1368,7 @@ fn spawn_waiter(
                     if stdout_done && stderr_done {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                 }
                 stdout.seal();
                 stderr.seal();
@@ -1405,7 +1409,7 @@ fn spawn_waiter(
 /// growing across a poll window).
 fn reader_idle(collector: &Arc<OutputCollector>) -> bool {
     let first = collector.read_from(0).next_offset;
-    std::thread::sleep(Duration::from_millis(5));
+    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
     collector.read_from(0).next_offset == first
 }
 
@@ -1435,7 +1439,7 @@ pub fn resolve_executable(command: &str) -> Result<String, String> {
             "subprocess-local: command \"{command}\" is not an executable file"
         ));
     }
-    if let Some(search_path) = std::env::var_os("PATH") {
+    if let Some(search_path) = fr_config::process::var_os("PATH") {
         for directory in std::env::split_paths(&search_path) {
             let candidate = directory.join(command);
             if is_executable_file(&candidate) {

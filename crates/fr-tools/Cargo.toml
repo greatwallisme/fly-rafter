@@ -13,6 +13,7 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-host-link.workspace = true
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 dougong-abi.workspace = true

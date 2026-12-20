@@ -832,7 +832,8 @@ fn execute_command(
                 config.max_output_chars,
             )));
         }
-        std::thread::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS));
+        let _outcome = fr_timeout::WaitToken::new()
+            .wait_for(std::time::Duration::from_millis(POLL_INTERVAL_MS));
     }
 }
 

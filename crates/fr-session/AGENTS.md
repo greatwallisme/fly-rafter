@@ -34,6 +34,7 @@
 ## 失败路径与不变量
 
 - 只实现 v4；世代命名永不改名；日志追加式，禁止原地改写历史。
+- JSONL 单行有界：扫描器行缓冲超过 `fr_fs_util::SESSION_LINE_LIMIT`（64 MiB）返回 `PersistError::Corruption`；整文件读取走 `fr_fs_util::read_bounded`（64 MiB）。
 - deriveMessages 每次从日志确定性重建并冻结（逐字节可比较）；`tool/ptc-dispatch*` 子调用不进模型历史。
 - surface 的 replace-op 受硬约束并保护 node-0；空渲染清空语义实现在 fr-agent-loop 的 runtime-context。
 - 未知必需事件在读取路径拒绝（fail-closed），不得猜测。

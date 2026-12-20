@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-host-link.workspace = true
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 serde.workspace = true

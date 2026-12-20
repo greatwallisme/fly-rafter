@@ -95,7 +95,7 @@ pub(super) fn set_options(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u
         sessions
             .sessions
             .lock()
-            .expect("session map lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&request.session_id)
             .cloned()
     };

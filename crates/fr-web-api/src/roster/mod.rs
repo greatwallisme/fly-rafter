@@ -490,7 +490,13 @@ fn read(services: &dyn Services, args: &Value) -> RpcResult {
     }
     let stat = stat_of(&info);
     let mut document = stat;
-    let value = document.as_object_mut().expect("stat is an object");
+    let Some(value) = document.as_object_mut() else {
+        return RpcResult::failure(RpcError::new(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            "roster stat is not an object",
+            json!({ "path": path }),
+        ));
+    };
     value.insert("offset".to_owned(), json!(offset));
     let page_text = if page.is_empty() {
         String::new()

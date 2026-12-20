@@ -103,7 +103,10 @@ pub(super) const fn session_method_entry(method: u32) -> Option<&'static str> {
 ///
 /// Panics if the role lock is poisoned (a holder panicked).
 pub(super) fn current_role(shared: &Shared) -> Role {
-    *shared.role.lock().expect("role lock poisoned")
+    *shared
+        .role
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Stores the adopted role after the arm's validation refused conflicts.
@@ -120,7 +123,10 @@ pub(super) fn adopt_role(shared: &Shared, current: Role, adopted: Role) -> Resul
     };
     match check {
         Ok(next) => {
-            *shared.role.lock().expect("role lock poisoned") = next;
+            *shared
+                .role
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
             Ok(())
         }
         Err(refusal) => Err(refusal),
@@ -266,7 +272,7 @@ pub(super) fn spawn_session_realm(
     shared
         .realms
         .lock()
-        .expect("realm registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(session_id.to_owned(), (spawned.realm, spawned.child));
     Ok(reply)
 }
@@ -318,7 +324,7 @@ impl crate::configured_agents::LifecycleDriver for ParentStartupDriver<'_> {
                 .shared
                 .realms
                 .lock()
-                .expect("realm registry lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(session_id)
         })
     }
@@ -453,7 +459,7 @@ pub(super) fn route_session_method(
             .shared
             .realms
             .lock()
-            .expect("realm registry lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         realms
             .get(&request.session_id)
             .map(|(realm, _child)| *realm)
@@ -675,7 +681,7 @@ pub(super) fn attach_session_driver(
     state
         .drivers
         .lock()
-        .expect("driver registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(session_id.to_owned(), handle);
     // The driver mount (the dsh `composeAgent` setup's `presets.mount`;
     // the 2026-11-29 preset-mode slice): every session-driver creation
@@ -780,7 +786,7 @@ pub(super) fn rollback_attached_session(state: &ShellState, session_id: &str) {
         .sessions
         .sessions
         .lock()
-        .expect("session map lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(session_id);
     if let Some(mailbox) = mailbox {
         mailbox.request_shutdown();
@@ -788,7 +794,7 @@ pub(super) fn rollback_attached_session(state: &ShellState, session_id: &str) {
     let driver = state
         .drivers
         .lock()
-        .expect("driver registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(session_id);
     if let Some(driver) = driver {
         let _joined = driver.join();
@@ -813,7 +819,7 @@ pub(super) fn guard_local_driver_registry(
     if state
         .drivers
         .lock()
-        .expect("driver registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains_key(session_id)
     {
         return Err(format!("agent \"{session_id}\" is already registered"));
@@ -834,7 +840,7 @@ pub(super) fn guard_realm_registry(shared: &Shared, session_id: &str) -> Result<
     if shared
         .realms
         .lock()
-        .expect("realm registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains_key(session_id)
     {
         return Err(format!("agent \"{session_id}\" is already registered"));
@@ -884,13 +890,13 @@ pub(super) fn session_is_live(state: &ShellState, session_id: &str) -> bool {
         Role::Child => state
             .drivers
             .lock()
-            .expect("driver registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(session_id),
         _ => state
             .shared
             .realms
             .lock()
-            .expect("realm registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(session_id),
     }
 }
@@ -932,7 +938,7 @@ pub(super) fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Resul
         .sessions
         .sessions
         .lock()
-        .expect("session map lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&request.session_id);
     let Some(mailbox) = mailbox else {
         return Err(format!(
@@ -944,7 +950,7 @@ pub(super) fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Resul
     let driver = state
         .drivers
         .lock()
-        .expect("driver registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&request.session_id);
     if let Some(driver) = driver {
         driver
@@ -965,7 +971,7 @@ pub(super) fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<V
         .shared
         .realms
         .lock()
-        .expect("realm registry lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&request.session_id);
     let Some((_realm, child)) = entry else {
         return Err(format!(

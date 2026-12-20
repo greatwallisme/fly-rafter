@@ -305,12 +305,12 @@ unsafe extern "C" fn host_require(
     let state = unsafe { &*host.cast::<TestHost>() };
     // SAFETY: slice-validity per the vtable contract.
     let service =
-        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)) };
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len)) };
     let payload: serde_json::Value = if in_len == 0 {
         serde_json::Value::Null
     } else {
         // SAFETY: same contract.
-        match serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) }) {
+        match serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) }) {
             Ok(value) => value,
             Err(error) => {
                 let bytes = serde_json::json!({ "error": error.to_string() })
@@ -416,9 +416,9 @@ unsafe extern "C" fn host_dispatch(
     // SAFETY: `host` is the `TestHost` the harness installed.
     let state = unsafe { &*host.cast::<TestHost>() };
     // SAFETY: slice-validity per the vtable contract.
-    let event = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)) };
+    let event = unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(event, event_len)) };
     // SAFETY: slice-validity per the vtable contract.
-    let payload_bytes = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+    let payload_bytes = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
     state
         .dispatch_log
         .lock()
@@ -442,10 +442,11 @@ unsafe extern "C" fn host_grant(
     // SAFETY: `host` is the `TestHost` the harness installed.
     let state = unsafe { &*host.cast::<TestHost>() };
     // SAFETY: name buffers valid for their lengths per the contract.
-    let target = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(target, target_len)) };
+    let target =
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(target, target_len)) };
     // SAFETY: name buffer valid for its length per the contract.
     let granted =
-        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(granted, granted_len)) };
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(granted, granted_len)) };
     state
         .grants
         .lock()

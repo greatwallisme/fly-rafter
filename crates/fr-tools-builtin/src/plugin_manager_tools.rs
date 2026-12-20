@@ -399,7 +399,7 @@ pub struct ProfilePaths {
 /// The home resolution failure.
 pub fn resolve_profile_paths(home_override: Option<&str>) -> Result<Option<ProfilePaths>, String> {
     let home = crate::shell_env::resolve_home(home_override)?;
-    let profile = match std::env::var("FR_PROFILE") {
+    let profile = match fr_config::process::var("FR_PROFILE") {
         Ok(profile) if !profile.is_empty() => profile,
         _ => return Ok(None),
     };
@@ -420,9 +420,13 @@ pub fn resolve_profile_paths(home_override: Option<&str>) -> Result<Option<Profi
 ///
 /// The read or parse refusal (the io or YAML diagnostic verbatim).
 fn read_patch_rows(path: &Path) -> Result<Vec<Yaml>, BodyError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match fr_fs_util::read_to_string_bounded(
+        path,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "tool file read",
+    ) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.is_not_found() => return Ok(Vec::new()),
         Err(error) => return Err(BodyError::plain(error.to_string())),
     };
     let document: Yaml =
@@ -579,9 +583,13 @@ fn write_plugin_enabled(
     name: &str,
     enabled: bool,
 ) -> Result<bool, BodyError> {
-    let text = match std::fs::read_to_string(patch) {
+    let text = match fr_fs_util::read_to_string_bounded(
+        patch,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "tool file read",
+    ) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "[]\n".to_owned(),
+        Err(error) if error.is_not_found() => "[]\n".to_owned(),
         Err(error) => return Err(BodyError::plain(error.to_string())),
     };
     let mut document: Yaml =
@@ -670,8 +678,12 @@ fn set_plugin(profile: &ProfilePaths, target: &str, enabled: bool) -> Result<Val
 /// the operation-error shape the dsh `change()` produces for a thrown
 /// read, not in a tool error.
 fn manifest_document(profile: &ProfilePaths) -> Result<(Yaml, Vec<String>), Value> {
-    let text = std::fs::read_to_string(&profile.manifest)
-        .map_err(|error| management_error("operation-error", Some(error.to_string())))?;
+    let text = fr_fs_util::read_to_string_bounded(
+        &profile.manifest,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "tool file read",
+    )
+    .map_err(|error| management_error("operation-error", Some(error.to_string())))?;
     let manifest: Yaml = serde_yaml_ng::from_str(&text)
         .map_err(|error| management_error("operation-error", Some(error.to_string())))?;
     let selection = manifest

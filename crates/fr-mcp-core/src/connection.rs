@@ -1015,7 +1015,7 @@ impl Connection {
                             flag.store(true, Ordering::SeqCst);
                             break;
                         }
-                        std::thread::sleep(ABORT_WATCH_INTERVAL);
+                        let _outcome = fr_timeout::WaitToken::new().wait_for(ABORT_WATCH_INTERVAL);
                     }
                 })
                 .ok()

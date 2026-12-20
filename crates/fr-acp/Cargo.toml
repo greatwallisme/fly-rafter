@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-host-link.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -23,6 +24,7 @@ libc.workspace = true
 fr-wire = { workspace = true }
 fr-schema = { workspace = true }
 dougong-abi = { workspace = true }
+
 
 [lints]
 workspace = true

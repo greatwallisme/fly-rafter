@@ -104,7 +104,7 @@ impl AbortSignal {
             .listeners
             .0
             .lock()
-            .expect("abort listener lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.0.aborted.load(Ordering::SeqCst) {
             drop(listeners);
             listener();
@@ -127,7 +127,7 @@ impl AbortSignal {
                 .listeners
                 .0
                 .lock()
-                .expect("abort listener lock poisoned");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.0.aborted.swap(true, Ordering::SeqCst) {
                 // Already aborted: the listeners fired at the first abort.
                 return;

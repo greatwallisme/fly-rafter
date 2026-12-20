@@ -1559,7 +1559,8 @@ fn credential_store_resolution_openai_wins_over_the_environment() {
     // before the test ends.
     unsafe { std::env::set_var("OPENAI_API_KEY", "sk-ambient") };
     let lookup = |name: &str| {
-        fr_credentials::resolve_credential(store, name).or_else(|| std::env::var(name).ok())
+        fr_credentials::resolve_credential(store, name)
+            .or_else(|| fr_config::process::var(name).ok())
     };
     let hit = super::resolve_env_api_key(&lookup, "openai", &profile).expect("resolves");
     assert_eq!(
@@ -1569,7 +1570,8 @@ fn credential_store_resolution_openai_wins_over_the_environment() {
     );
     let absent = |_service: &str, _method: u32, _payload: &[u8]| Err("undeclared".to_owned());
     let lookup = |name: &str| {
-        fr_credentials::resolve_credential(absent, name).or_else(|| std::env::var(name).ok())
+        fr_credentials::resolve_credential(absent, name)
+            .or_else(|| fr_config::process::var(name).ok())
     };
     let hit = super::resolve_env_api_key(&lookup, "openai", &profile).expect("resolves");
     assert_eq!(

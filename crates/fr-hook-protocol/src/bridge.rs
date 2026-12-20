@@ -24,7 +24,7 @@ use crate::events::{
     HOOK_INVOKED, HOOK_RESULT, HookInvocation, HookResultRecord, hook_invoked_payload,
     hook_result_payload,
 };
-use crate::host::HostLink;
+use crate::host::{HookHostExt, HostLink};
 use crate::matcher::select_hook_groups;
 use crate::merge::{MergedDecision, MergedHookOutcome, merge_hook_outputs};
 use crate::runner::{RunHookOptions, run_hook};

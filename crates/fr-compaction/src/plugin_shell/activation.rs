@@ -155,7 +155,7 @@ pub(super) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for
         // this call; absent config arrives as null (the fr-ptc judgment).
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -213,7 +213,7 @@ pub(super) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = match dispatch(method, payload, state) {
         Ok(reply) => reply,

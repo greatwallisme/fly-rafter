@@ -202,7 +202,11 @@ pub fn parse_settings(dialect: Dialect, raw: &Value) -> Result<BridgeSettings, S
 /// warning and no hooks registered, matching the dsh bridge behavior.
 #[must_use]
 pub fn load_hooks(dialect: Dialect, settings: &BridgeSettings) -> LoadedHooks {
-    let raw = match std::fs::read_to_string(&settings.config_path) {
+    let raw = match fr_fs_util::read_to_string_bounded(
+        &settings.config_path,
+        fr_fs_util::CONFIG_LIMIT,
+        "hook config read",
+    ) {
         Ok(text) => text,
         Err(error) => {
             return LoadedHooks {

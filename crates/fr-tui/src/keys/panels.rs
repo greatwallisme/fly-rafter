@@ -1,4 +1,4 @@
-use super::{KeyAction, previous_boundary, next_boundary, word_left, is_newline_enter};
+use super::{KeyAction, is_newline_enter, next_boundary, previous_boundary, word_left};
 use crate::model::Model;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;

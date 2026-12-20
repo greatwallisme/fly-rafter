@@ -468,7 +468,9 @@ pub(super) fn user_content_blocks(
         let Some(path) = resolve_mention_path(cwd, &mention.path) else {
             continue;
         };
-        let Ok(data) = std::fs::read(&path) else {
+        let Ok(data) =
+            fr_fs_util::read_bounded(&path, fr_fs_util::TOOL_READ_LIMIT, "tui file read")
+        else {
             continue;
         };
         let name = path

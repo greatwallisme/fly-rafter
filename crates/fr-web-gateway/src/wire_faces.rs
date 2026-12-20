@@ -10,7 +10,7 @@
 //! registry and the `webApi` aggregate both live in their own artifacts (a
 //! private copy would never see a registered policy).
 
-use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
+use dougong_abi::HostExports;
 use serde_json::{Value, json};
 
 use fr_wire::access::{DecideRequest, PolicyDecision, Principal, ResourceSource};
@@ -34,40 +34,7 @@ pub fn require(
     method: u32,
     payload: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-    loop {
-        let mut buffer = vec![0_u8; cap];
-        let mut len = 0_usize;
-        // SAFETY: caller-owned buffers per the export-table contract.
-        let status = unsafe {
-            (host.require)(
-                host.host_handle,
-                service.as_ptr(),
-                service.len(),
-                method,
-                payload.as_ptr(),
-                payload.len(),
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &raw mut len,
-            )
-        };
-        if status == STATUS_CAPACITY {
-            if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                return Err(format!(
-                    "{service}#{method} reply exceeds the {} byte ceiling",
-                    fr_wire::outbound::MAX_REPLY_CAPACITY
-                ));
-            }
-            cap = cap.saturating_mul(2);
-            continue;
-        }
-        buffer.truncate(len);
-        if status == STATUS_OK {
-            return Ok(buffer);
-        }
-        return Err(String::from_utf8_lossy(&buffer).into_owned());
-    }
+    fr_host_link::HostLink::new(*host).require(service, method, payload)
 }
 
 /// Publishes one bus event over the copied vtable (enqueue-and-return; a
@@ -78,40 +45,10 @@ pub fn require(
 /// Remote event (those flow up from the source, not down from the gateway).
 #[must_use]
 pub fn emit(host: &HostExports, event: &str, payload: &[u8]) -> i32 {
-    // SAFETY: the copied vtable is live until this activation's `teardown`
-    // returns; both byte ranges are caller-owned and readable for their stated
-    // lengths per the export-table contract.
-    unsafe {
-        (host.emit)(
-            host.host_handle,
-            event.as_ptr(),
-            event.len(),
-            payload.as_ptr(),
-            payload.len(),
-        )
-    }
+    fr_host_link::HostLink::new(*host).emit(event, payload)
 }
 
-/// One copied host vtable (the `require` call face).
-///
-/// The ABI vtable contract allows `require` from any plugin thread,
-/// concurrently, with host-side panic containment; the copy stays valid until
-/// this activation's `teardown` returns (the `fr-web-api` `WireLink`
-/// precedent).
-#[derive(Clone, Copy)]
-pub struct Vtable(pub HostExports);
-
-impl std::fmt::Debug for Vtable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Vtable").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: each face issues only vtable calls, which the same contract allows
-// from any plugin thread.
-unsafe impl Send for Vtable {}
-// SAFETY: same reasoning as `Send`; entries synchronize per activation.
-unsafe impl Sync for Vtable {}
+pub use fr_host_link::Vtable;
 
 /// The aggregate adapter caller (`webApi#rpc-call`).
 #[derive(Debug, Clone, Copy)]

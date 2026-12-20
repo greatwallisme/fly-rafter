@@ -144,13 +144,13 @@ unsafe extern "C" fn fake_require(
     let fake = unsafe { &*host.cast::<FakeHost>() };
     // SAFETY: slices follow the vtable contract.
     let service_name =
-        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)) }
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len)) }
             .into_owned();
     let payload: Value = if in_len == 0 || in_data.is_null() {
         json!({})
     } else {
         // SAFETY: in_len is nonzero and in_data is readable for in_len bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        let bytes = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         serde_json::from_slice(bytes).unwrap_or(Value::Null)
     };
     fake.calls
@@ -364,11 +364,12 @@ unsafe extern "C" fn fake_grant(
     // SAFETY: host aliases the leaked FakeHost.
     let fake = unsafe { &*host.cast::<FakeHost>() };
     // SAFETY: both names follow the vtable contract.
-    let target = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(target, target_len)) }
-        .into_owned();
+    let target =
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(target, target_len)) }
+            .into_owned();
     // SAFETY: granted is readable for granted_len bytes per the vtable contract.
     let granted =
-        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(granted, granted_len)) }
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(granted, granted_len)) }
             .into_owned();
     fake.grants
         .lock()

@@ -13,12 +13,16 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-config.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
 
 [lints]
 workspace = true

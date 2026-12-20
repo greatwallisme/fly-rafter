@@ -443,7 +443,7 @@ impl Drop for OperationReclaim<'_> {
         let mut operations = self
             .operations
             .lock()
-            .expect("permission operation table lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(current) = operations.get(self.session) else {
             return;
         };
@@ -601,7 +601,7 @@ configure defaultPreset explicitly"
         let mut operations = self
             .operations
             .lock()
-            .expect("permission operation table lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(
             operations
                 .entry(session.to_owned())
@@ -823,11 +823,14 @@ configure defaultPreset explicitly"
     ///
     /// Panics when the session table lock is poisoned.
     pub fn forget_session(&self, session: &str) {
-        self.sessions.lock().expect("session table").remove(session);
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session);
         let mut operations = self
             .operations
             .lock()
-            .expect("permission operation table lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if operations
             .get(session)
             .is_some_and(|operation| Arc::strong_count(operation) == 1)
@@ -845,7 +848,7 @@ configure defaultPreset explicitly"
         Arc::clone(
             self.sessions
                 .lock()
-                .expect("session table")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(session.to_owned())
                 .or_default(),
         )
@@ -854,7 +857,10 @@ configure defaultPreset explicitly"
     /// The number of live session entries (the table-bound pin).
     #[cfg(test)]
     pub(crate) fn session_count(&self) -> usize {
-        self.sessions.lock().expect("session table").len()
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// The number of idle or in-flight operation serials (the operation-table
@@ -863,7 +869,7 @@ configure defaultPreset explicitly"
     pub(crate) fn operation_count(&self) -> usize {
         self.operations
             .lock()
-            .expect("permission operation table lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
@@ -882,7 +888,9 @@ configure defaultPreset explicitly"
         log: &dyn SessionLog,
     ) -> Result<PermissionProjectionState, String> {
         let slot = self.slot(session);
-        let mut entry = slot.lock().expect("session entry");
+        let mut entry = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let window = match Self::read_window(session, &mut entry, log) {
             Ok(window) => window,
             Err(error) => return Err(self.abandon_cold_entry(session, &slot, entry, error)),
@@ -930,7 +938,10 @@ configure defaultPreset explicitly"
         let cold = entry.state.is_none() && entry.folded == 0;
         drop(entry);
         if cold {
-            let mut table = self.sessions.lock().expect("session table");
+            let mut table = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if table
                 .get(session)
                 .is_some_and(|current| Arc::ptr_eq(current, slot))
@@ -1108,7 +1119,11 @@ pub const fn baked_default_preset() -> Option<String> {
 /// baked-config judgment; fr-approval carries the same expression).
 #[must_use]
 pub fn baked_default_approval_policy() -> ApprovalPolicy {
-    baked_default_approval_policy_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
+    baked_default_approval_policy_from(
+        fr_config::process::var("FR_PERMISSION_MODE")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// The pure form of the baked approval default (the bundle expression:

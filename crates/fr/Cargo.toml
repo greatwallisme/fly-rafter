@@ -10,6 +10,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+fr-fs-util.workspace = true
+fr-timeout.workspace = true
 fr-config.workspace = true
 fr-schema.workspace = true
 serde.workspace = true

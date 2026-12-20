@@ -1,8 +1,8 @@
 use super::{PreviewDrawInfo, apply_preview_search, preview_footer_text};
 use super::{
-    adaptive_overlay_rect, approval_overlay_rect, borrow_line, display_width, fg, filter_window, md_colors, picker_overlay_rect, place_focused_cursor, preview_overlay_rect,
-    render_scrollbar, scroll_status, search_overlay_rect, search_snippet,
-    selected_style, truncate_to_width,
+    adaptive_overlay_rect, approval_overlay_rect, borrow_line, display_width, fg, filter_window,
+    md_colors, picker_overlay_rect, place_focused_cursor, preview_overlay_rect, render_scrollbar,
+    scroll_status, search_overlay_rect, search_snippet, selected_style, truncate_to_width,
 };
 use crate::env::ColorMode;
 use crate::input_layout;

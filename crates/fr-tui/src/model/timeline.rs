@@ -1,4 +1,7 @@
-use super::{TaskNotification, Model, ChangeMarker, Block, ContextCard, ToolCard, tool_call_id_of, Level, Notice, retry_delay_ms, RetryStatus, TodoRow, SubagentRow, StreamBuffer};
+use super::{
+    Block, ChangeMarker, ContextCard, Level, Model, Notice, RetryStatus, StreamBuffer, SubagentRow,
+    TaskNotification, TodoRow, ToolCard, retry_delay_ms, tool_call_id_of,
+};
 use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_wire::content::ContentBlock;
 use fr_wire::content::KnownContentBlock;

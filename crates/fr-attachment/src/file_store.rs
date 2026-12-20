@@ -224,9 +224,13 @@ pub fn read_file_verbatim(
     reference: &FileAttachmentRef,
 ) -> Result<Vec<u8>, AttachmentError> {
     let sha256 = ensure_file_reference(reference)?;
-    let data = match std::fs::read(stored_file_path(root, reference)?) {
+    let data = match fr_fs_util::read_bounded(
+        stored_file_path(root, reference)?,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "attachment object read",
+    ) {
         Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.is_not_found() => {
             return Err(AttachmentError::new(
                 "File attachment object is missing.",
                 ATTACHMENT_NOT_FOUND_CODE,

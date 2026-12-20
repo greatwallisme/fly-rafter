@@ -271,7 +271,10 @@ impl ShellEnvRegistry {
     /// published both (`FR_PROFILE` and `FR_PROFILE_DIR`).
     #[must_use]
     pub fn with_launch_profile(self) -> Self {
-        match (std::env::var(PROFILE_KEY), std::env::var(PROFILE_DIR_KEY)) {
+        match (
+            fr_config::process::var(PROFILE_KEY),
+            fr_config::process::var(PROFILE_DIR_KEY),
+        ) {
             (Ok(name), Ok(dir)) => self.with_profile(name, dir),
             _ => self,
         }
@@ -441,10 +444,10 @@ pub(crate) fn resolve_home(override_home: Option<&str>) -> Result<String, String
     if let Some(home) = override_home {
         return Ok(home.to_owned());
     }
-    if let Ok(home) = std::env::var("FR_HOME") {
+    if let Ok(home) = fr_config::process::var("FR_HOME") {
         return Ok(home);
     }
-    std::env::var("HOME")
+    fr_config::process::var("HOME")
         .map_err(|error| format!("shell env: no harness home available (set FR_HOME): {error}"))
         .map(|user_home| format!("{user_home}/.fly-rafter"))
 }

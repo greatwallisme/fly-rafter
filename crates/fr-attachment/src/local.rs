@@ -32,12 +32,12 @@ pub fn resolve_home(configured: Option<&str>) -> PathBuf {
     if let Some(home) = configured {
         return PathBuf::from(home);
     }
-    if let Ok(home) = std::env::var("FR_HOME")
+    if let Ok(home) = fr_config::process::var("FR_HOME")
         && !home.trim().is_empty()
     {
         return PathBuf::from(home);
     }
-    let mut home = std::env::var("HOME").map_or_else(|_| PathBuf::new(), PathBuf::from);
+    let mut home = fr_config::process::var("HOME").map_or_else(|_| PathBuf::new(), PathBuf::from);
     home.push(".fly-rafter");
     home
 }

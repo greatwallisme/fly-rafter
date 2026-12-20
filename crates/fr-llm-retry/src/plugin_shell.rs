@@ -171,7 +171,10 @@ impl ShellState {
         let client = PersistClient::new(self.outbound, view.session_id.clone());
         let key = core::policy_key(&policy);
         let decision = {
-            let mut core_state = self.state.lock().expect("retry state lock poisoned");
+            let mut core_state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = entry_for(&mut core_state, &client, &view, &key);
             // The entry is an owned clone; the fold lock releases before
             // the ruling (the drop-tightening discipline).
@@ -194,7 +197,10 @@ impl ShellState {
             Decision::Schedule(scheduled) => {
                 append_retry_event(&client, &view, &policy, &scheduled, &key)?;
                 {
-                    let mut core_state = self.state.lock().expect("retry state lock poisoned");
+                    let mut core_state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     record_scheduled(&mut core_state, &view, &key, &scheduled);
                 }
                 Ok(Ruling::Reply {
@@ -281,7 +287,10 @@ fn rule_into(state: &ShellState, payload: &[u8]) -> (i32, Option<Vec<u8>>) {
     };
     match state.rule(view) {
         Ok(Ruling::Defer(pending)) => {
-            *state.pending.lock().expect("pending lock poisoned") = Some(*pending);
+            *state
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*pending);
             (STATUS_DEFERRED, None)
         }
         Ok(Ruling::Reply {
@@ -303,7 +312,11 @@ fn rule_into(state: &ShellState, payload: &[u8]) -> (i32, Option<Vec<u8>>) {
 ///
 /// Pass the downstream result through, or rule the always arm over it.
 fn rule_next_into(state: &ShellState, chain_failed: bool, data: &[u8]) -> (i32, Option<Vec<u8>>) {
-    let pending = state.pending.lock().expect("pending lock poisoned").take();
+    let pending = state
+        .pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     let Some(pending) = pending else {
         return (STATUS_FAILED, None);
     };
@@ -328,7 +341,10 @@ fn rule_next_into(state: &ShellState, chain_failed: bool, data: &[u8]) -> (i32, 
             }
             let client = PersistClient::new(state.outbound, view.session_id.clone());
             let entry = {
-                let mut core_state = state.state.lock().expect("retry state lock poisoned");
+                let mut core_state = state
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 entry_for(&mut core_state, &client, &view, &key)
             };
             match core::rule_always(
@@ -342,8 +358,10 @@ fn rule_next_into(state: &ShellState, chain_failed: bool, data: &[u8]) -> (i32, 
                 Some(scheduled) => {
                     match append_retry_event(&client, &view, &policy, &scheduled, &key) {
                         Ok(()) => {
-                            let mut core_state =
-                                state.state.lock().expect("retry state lock poisoned");
+                            let mut core_state = state
+                                .state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             record_scheduled(&mut core_state, &view, &key, &scheduled);
                             (
                                 STATUS_OK,
@@ -410,7 +428,7 @@ pub(crate) unsafe extern "C" fn setup(
         } else {
             // SAFETY: the activation contract keeps `config` readable
             // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
+            unsafe { fr_host_link::read_host_slice(config, config_len) }
         };
         let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
             return std::ptr::null_mut();
@@ -486,7 +504,7 @@ pub(crate) unsafe extern "C" fn on_event(
     } else {
         // SAFETY: in_len is nonzero and in_data non-null here, valid
         // for in_len readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // Deferring outside a waterfall is a contract violation; fail the
     // listener (the driver contains it) instead of deferring blind.
@@ -525,7 +543,7 @@ pub(crate) unsafe extern "C" fn on_next(
     } else {
         // SAFETY: len is nonzero and data non-null here, valid for
         // len readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(data, len) }
+        unsafe { fr_host_link::read_host_slice(data, len) }
     };
     let chain_failed = chain_status != STATUS_OK;
     let (status, reply) = rule_next_into(state, chain_failed, data);

@@ -112,8 +112,9 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
     fn emit_activation_changed(&self, session: &str, payload: &Value) {
         let bytes = serde_json::to_string(payload)
             .unwrap_or_else(|_| json!({ "sessionId": session }).to_string());
-        self.link
-            .emit(crate::goal::ACTIVATION_CHANGED_EVENT, &bytes);
+        let _ = self
+            .link
+            .emit(crate::goal::ACTIVATION_CHANGED_EVENT, bytes.as_bytes());
     }
 }
 

@@ -298,13 +298,14 @@ mod tests {
         let served = unsafe { &*(host.cast::<GenerationService>()) };
         // SAFETY: the name slice is valid for this call.
         let called = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         if called != fr_llm::generation::SERVICE_NAME {
             return STATUS_FAILED;
         }
         // SAFETY: the payload slice is valid for this call.
-        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         match fr_llm::generation::serve(served, method, payload) {
             Ok(reply) => {
                 // SAFETY: the vtable contract guarantees the caller-owned

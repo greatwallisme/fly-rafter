@@ -1,6 +1,8 @@
 // Rust guideline compliant 2026-12-19
 //! The C-ABI dylib shell for the remote sandbox provider plugin.
 
+use fr_host_link::HostLink;
+
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -21,79 +23,6 @@ const DESCRIPTOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"sandbox-ssh\"],\"inject\":[\"ssh\"],\"listen\":{}}"
 );
-
-#[derive(Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostLink").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: the host vtable handle is opaque and serialized per activation.
-unsafe impl Send for HostLink {}
-// SAFETY: see `Send`.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(RpcError::new("endpoint reply exceeds the size ceiling"));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(error_from_failure(&buf, status));
-        }
-    }
-
-    fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live for this activation; both names
-        // are read-only byte strings for the call.
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target_service.as_ptr(),
-                target_service.len(),
-                granted_service.as_ptr(),
-                granted_service.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted_service} to {target_service} failed with host status {status}"
-            ))
-        }
-    }
-}
 
 fn error_from_failure(buf: &[u8], status: i32) -> RpcError {
     if let Ok(value) = serde_json::from_slice::<Value>(buf)
@@ -131,7 +60,9 @@ struct HostCaller {
 
 impl ServiceCaller for HostCaller {
     fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
-        self.link.require(service, method, payload)
+        self.link
+            .require_status(service, method, payload)
+            .map_err(|(status, buf)| error_from_failure(&buf, status))
     }
 }
 
@@ -191,7 +122,7 @@ pub(crate) unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the activation contract keeps config readable for this call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<Value>(config_bytes) else {
         eprintln!("fr: {PLUGIN_NAME}: activation refused: config is not JSON");
@@ -204,7 +135,7 @@ pub(crate) unsafe extern "C" fn setup(
     // SAFETY: the host exports pointer is valid for setup; the vtable is
     // copied by value.
     let host_copy = unsafe { *host };
-    let link = HostLink { host: host_copy };
+    let link = HostLink::new(host_copy);
     if let Err(error) = link.grant("sandbox-policy", face::SERVICE_NAME) {
         eprintln!("fr: {PLUGIN_NAME}: activation refused: {error}");
         return std::ptr::null_mut();
@@ -240,7 +171,7 @@ pub(crate) unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: in_len is nonzero and in_data is valid for in_len bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let request: Value = if payload.is_empty() {
         json!({})

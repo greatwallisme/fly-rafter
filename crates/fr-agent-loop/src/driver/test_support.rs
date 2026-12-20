@@ -166,7 +166,7 @@ pub(super) unsafe extern "C" fn serving_require(
     // SAFETY: `in_len` nonzero with `in_data` non-null, valid for
     // `in_len` readable bytes per the vtable contract.
     let payload: serde_json::Value = unsafe {
-        serde_json::from_slice(std::slice::from_raw_parts(in_data, in_len))
+        serde_json::from_slice(fr_host_link::read_host_slice(in_data, in_len))
             .expect("append request is JSON")
     };
     let reply = if method == fr_wire::services::session_projections::METHOD_UPDATE {
@@ -1416,10 +1416,10 @@ pub(super) unsafe extern "C" fn dispatch_host_dispatch(
     // SAFETY: `host` is the `DispatchHost` the helper installed.
     let state = unsafe { &*host.cast::<DispatchHost>() };
     // SAFETY: slice-validity per the vtable contract.
-    let payload_bytes = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+    let payload_bytes = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
     // SAFETY: same slice-validity contract for the event name.
     let event_name =
-        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)) }
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(event, event_len)) }
             .into_owned();
     state
         .calls
@@ -1466,7 +1466,7 @@ pub(super) unsafe extern "C" fn dispatch_host_require(
     // SAFETY: `in_len` nonzero with `in_data` non-null per the
     // vtable contract, valid for `in_len` readable bytes.
     let payload: serde_json::Value = unsafe {
-        serde_json::from_slice(std::slice::from_raw_parts(in_data, in_len))
+        serde_json::from_slice(fr_host_link::read_host_slice(in_data, in_len))
             .expect("append request is JSON")
     };
     let reply = if method == fr_wire::services::session_projections::METHOD_UPDATE {

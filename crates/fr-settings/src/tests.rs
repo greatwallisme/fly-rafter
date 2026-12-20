@@ -602,8 +602,8 @@ fn open_document_refuses_without_a_desktop_and_on_spawn_failure() {
     // env 修改 unsafe 块，test-statics 判例）。
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     let _guard = ENV_LOCK.lock().expect("env serial");
-    let saved_display = std::env::var("DISPLAY").ok();
-    let saved_wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    let saved_display = fr_config::process::var("DISPLAY").ok();
+    let saved_wayland = fr_config::process::var("WAYLAND_DISPLAY").ok();
     // SAFETY: the test harness holds the serial guard; no other thread
     // reads these variables while they are unset (the test-statics
     // judgment).

@@ -16,6 +16,8 @@
 //! and the `'sandbox-policy'` default read; any refusal declines the
 //! activation fail-closed (a half-wired shell seam must not exist).
 
+pub use fr_host_link::HostLink;
+
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -55,140 +57,6 @@ const DESCRIPTOR: &str = "{\"name\":\"fr-shell\",\"provide\":[\"shell\",\"subpro
 /// The descriptor listen id for `session/disposed` (the per-owner PTY
 /// cleanup edge).
 pub const EV_SESSION_DISPOSED: u32 = 1;
-
-/// One copied host vtable (the approval `HostLink` judgment shape).
-#[derive(Clone, Copy)]
-pub struct HostLink {
-    host: HostExports,
-}
-
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostLink").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: the copied vtable's raw host handle is opaque to this plugin
-// and the export-table contract serializes host calls per activation;
-// the approval/session shell judgments carry the same declaration.
-unsafe impl Send for HostLink {}
-// SAFETY: see `Send` — every require goes through the same serialized
-// host entry point.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Copies one vtable.
-    #[must_use]
-    pub(crate) const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Performs one synchronous cross-plugin call (growable buffer
-    /// protocol).
-    pub(crate) fn require(
-        &self,
-        service: &str,
-        method: u32,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        match self.require_status(service, method, payload) {
-            Ok(reply) => Ok(reply),
-            Err((status, buf)) => Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            )),
-        }
-    }
-
-    /// Raw status-preserving call (structured error bodies for the remote
-    /// subprocess bridge).
-    pub(crate) fn require_status(
-        &self,
-        service: &str,
-        method: u32,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, (i32, Vec<u8>)> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table
-            // contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err((STATUS_FAILED, b"reply exceeds the size ceiling".to_vec()));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err((status, buf));
-        }
-    }
-
-    /// Grants one committed target activation access to a provided
-    /// service (the D31 registration primitive; no call, no buffer).
-    pub(crate) fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until this activation's
-        // `teardown` returns; both names are read-only byte strings for
-        // the call.
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target_service.as_ptr(),
-                target_service.len(),
-                granted_service.as_ptr(),
-                granted_service.len(),
-            )
-        };
-        if status == dougong_abi::STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted_service} to {target_service} failed with host status {status}"
-            ))
-        }
-    }
-
-    /// Publishes one fire-and-forget kernel event (the fr-agent-loop
-    /// `Outbound::emit` judgment shape; the payload must be valid JSON
-    /// and the name must stay outside the `internal/*` prefix).
-    pub(crate) fn emit(&self, name: &str, payload: &[u8]) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until this activation's
-        // `teardown` returns; both byte strings are read-only for the
-        // call, and emit never takes the emitter's instance lock (C6).
-        let status = unsafe {
-            (self.host.emit)(
-                self.host.host_handle,
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-            )
-        };
-        if status == dougong_abi::STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!("emit {name} failed with host status {status}"))
-        }
-    }
-}
 
 /// The durable job lifecycle records over the `'session-persistence'`
 /// append face (a failure contains and never blocks the registry).
@@ -751,7 +619,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable
         // for this call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
         Ok(value) => value,
@@ -799,7 +667,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the
@@ -843,7 +711,7 @@ unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     if event != EV_SESSION_DISPOSED {
         return STATUS_FAILED;
@@ -938,7 +806,8 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         let reply: &[u8] = match service.as_str() {
             fr_wire::services::sandbox_policy::SERVICE_NAME => {

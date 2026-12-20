@@ -111,7 +111,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the vtable contract guarantees `config` is valid for
         // `config_len` readable bytes for this call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     match ShellState::from_config(bytes) {
         Ok(state) => Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>(),

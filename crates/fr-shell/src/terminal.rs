@@ -609,7 +609,7 @@ impl TerminalState {
             let step = remaining
                 .min(Duration::from_millis(25))
                 .max(Duration::from_millis(1));
-            std::thread::sleep(step);
+            let _outcome = fr_timeout::WaitToken::new().wait_for(step);
             survivors = self.survivors_of(members)?;
         }
         Ok(survivors)

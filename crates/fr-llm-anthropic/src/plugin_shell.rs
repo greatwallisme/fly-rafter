@@ -200,7 +200,7 @@ impl ShellState {
                                 },
                                 name,
                             )
-                            .or_else(|| std::env::var(name).ok())
+                            .or_else(|| fr_config::process::var(name).ok())
                         },
                         provider,
                         profile,
@@ -669,7 +669,7 @@ unsafe extern "C" fn setup(
         &[]
     } else {
         // SAFETY: the host contract delivers `config_len` readable bytes.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let config_value: serde_json::Value = if config.is_empty() {
         serde_json::Value::Null
@@ -720,7 +720,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`, which the host never overlaps with a call.
@@ -897,7 +897,7 @@ mod tests {
             // SAFETY: the test host passes its own `Host` pointer.
             let host = unsafe { &*(handle.cast::<Host>()) };
             // SAFETY: the host contract supplies the declared bytes.
-            let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+            let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
             let service = String::from_utf8_lossy(service);
             if service == fr_wire::services::llm::SERVICE_NAME
                 && method == fr_wire::services::llm::METHOD_REGISTER_DIRECTORY
@@ -911,9 +911,10 @@ mod tests {
             }
             if service == fr_wire::services::llm::SERVICE_NAME {
                 // SAFETY: the host contract supplies `in_len` readable bytes.
-                let payload: serde_json::Value =
-                    serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
-                        .unwrap_or_default();
+                let payload: serde_json::Value = serde_json::from_slice(unsafe {
+                    fr_host_link::read_host_slice(in_data, in_len)
+                })
+                .unwrap_or_default();
                 let provider = payload["provider"].as_str().unwrap_or_default();
                 let route_service = payload["service"].as_str().unwrap_or_default();
                 host.routes
@@ -944,9 +945,9 @@ mod tests {
             // SAFETY: the test host passes its own `Host` pointer.
             let host = unsafe { &*(handle.cast::<Host>()) };
             // SAFETY: the host contract supplies the declared bytes.
-            let target = unsafe { std::slice::from_raw_parts(target, target_len) };
+            let target = unsafe { fr_host_link::read_host_slice(target, target_len) };
             // SAFETY: same contract.
-            let granted = unsafe { std::slice::from_raw_parts(granted, granted_len) };
+            let granted = unsafe { fr_host_link::read_host_slice(granted, granted_len) };
             host.grants.lock().expect("grants").push((
                 String::from_utf8_lossy(target).into_owned(),
                 String::from_utf8_lossy(granted).into_owned(),

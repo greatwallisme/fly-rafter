@@ -257,16 +257,20 @@ impl DeepSeekUploadIndex {
     /// `InvalidUploadIndexError` both fall back to `{formatVersion: 3,
     /// records: []}`; every other read failure throws).
     fn load(&self) -> std::io::Result<StoredIndex> {
-        match std::fs::read_to_string(&self.path) {
+        match fr_fs_util::read_to_string_bounded(
+            &self.path,
+            fr_fs_util::SESSION_SNAPSHOT_LIMIT,
+            "upload index read",
+        ) {
             Ok(text) => Ok(parse_index(&text).unwrap_or(StoredIndex {
                 format_version: FORMAT_VERSION,
                 records: Vec::new(),
             })),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(StoredIndex {
+            Err(error) if error.is_not_found() => Ok(StoredIndex {
                 format_version: FORMAT_VERSION,
                 records: Vec::new(),
             }),
-            Err(error) => Err(error),
+            Err(error) => Err(error.into_io()),
         }
     }
 

@@ -13,7 +13,6 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -278,12 +277,14 @@ pub fn render_dump(
     layers: &[DumpLayer],
     warn: &dyn Fn(&str),
 ) -> Result<String> {
-    let content = fs::read_to_string(base_path).map_err(|e| {
-        Error::Io(format!(
-            "{bin}: failed to read config {}: {e}",
-            base_path.display()
-        ))
-    })?;
+    let content =
+        fr_fs_util::read_to_string_bounded(base_path, fr_fs_util::CONFIG_LIMIT, "config read")
+            .map_err(|e| {
+                Error::Io(format!(
+                    "{bin}: failed to read config {}: {e}",
+                    base_path.display()
+                ))
+            })?;
     // The same structure-aware `!!js` dialect parse as every fr parse: the
     // base parses with verbatim string content and fail-closed tag
     // positions (Q25B).
@@ -526,28 +527,30 @@ fn resolve_path(path: &Path) -> PathBuf {
 /// Loads an optional raw patch list: absent = `None`, any other read failure
 /// or a shape violation is fatal (dsh `loadOptionalPatches` diagnostics).
 fn load_raw_optional(path: &Path, bin: &str) -> Result<Option<Vec<Value>>> {
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(Error::Io(format!(
-                "{bin}: failed to read patches {}: {e}",
-                path.display()
-            )));
-        }
-    };
+    let content =
+        match fr_fs_util::read_to_string_bounded(path, fr_fs_util::CONFIG_LIMIT, "config read") {
+            Ok(content) => content,
+            Err(e) if e.is_not_found() => return Ok(None),
+            Err(e) => {
+                return Err(Error::Io(format!(
+                    "{bin}: failed to read patches {}: {e}",
+                    path.display()
+                )));
+            }
+        };
     parse_raw_patch_list(&content, path, "patches", bin, true).map(Some)
 }
 
 /// Loads a required `--patch` overlay raw: absence is fatal because the
 /// caller named this file (dsh `loadOverlayPatches` diagnostics).
 fn load_raw_overlay(path: &Path, bin: &str) -> Result<Vec<Value>> {
-    let content = fs::read_to_string(path).map_err(|e| {
-        Error::Io(format!(
-            "{bin}: failed to read overlay {}: {e}",
-            path.display()
-        ))
-    })?;
+    let content = fr_fs_util::read_to_string_bounded(path, fr_fs_util::CONFIG_LIMIT, "config read")
+        .map_err(|e| {
+            Error::Io(format!(
+                "{bin}: failed to read overlay {}: {e}",
+                path.display()
+            ))
+        })?;
     parse_raw_patch_list(&content, path, "overlay", bin, true)
 }
 
@@ -1076,6 +1079,7 @@ fn write_canonical(value: &Value, out: &mut String) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     const BIN: &str = "fr-test-bin";
 

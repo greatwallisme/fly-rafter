@@ -127,7 +127,7 @@ pub(crate) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for this
         // call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let config_value = match serde_json::from_slice::<Value>(config_bytes) {
         Ok(value) => value,
@@ -171,7 +171,7 @@ pub(crate) unsafe extern "C" fn call(
     } else {
         // SAFETY: the host contract delivers `in_data` valid for `in_len`
         // readable bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table

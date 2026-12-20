@@ -96,7 +96,10 @@ impl RunnerBus {
     /// Panics if the queue lock is poisoned (a holder panicked).
     pub fn push(&self, event: BusEvent) {
         {
-            let mut state = self.inner.lock().expect("runner bus lock poisoned");
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.queue.push_back(event);
         }
         self.signal.notify_all();
@@ -111,7 +114,10 @@ impl RunnerBus {
     /// Panics if the queue lock is poisoned (a holder panicked).
     pub fn close(&self) {
         {
-            let mut state = self.inner.lock().expect("runner bus lock poisoned");
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closed = true;
         }
         self.signal.notify_all();
@@ -131,7 +137,10 @@ impl RunnerBus {
     ///
     /// Panics if the queue lock is poisoned (a holder panicked).
     pub fn pop_wait(&self) -> Option<BusEvent> {
-        let mut state = self.inner.lock().expect("runner bus lock poisoned");
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if let Some(event) = state.queue.pop_front() {
                 return Some(event);
@@ -157,7 +166,10 @@ impl RunnerBus {
     /// Panics if the queue lock is poisoned (a holder panicked).
     pub fn pop_wait_timeout(&self, timeout: std::time::Duration) -> Option<BusEvent> {
         let deadline = std::time::Instant::now() + timeout;
-        let mut state = self.inner.lock().expect("runner bus lock poisoned");
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if let Some(event) = state.queue.pop_front() {
                 return Some(event);

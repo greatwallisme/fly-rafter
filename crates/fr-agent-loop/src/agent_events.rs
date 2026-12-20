@@ -751,12 +751,14 @@ mod tests {
             // SAFETY: the vtable contract passes one valid readable slice
             // per argument for this call.
             let name = unsafe {
-                String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)).into_owned()
+                String::from_utf8_lossy(fr_host_link::read_host_slice(event, event_len))
+                    .into_owned()
             };
             // SAFETY: same per-call validity.
-            let value =
-                serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
-                    .expect("mirrored payload is JSON");
+            let value = serde_json::from_slice(unsafe {
+                fr_host_link::read_host_slice(payload, payload_len)
+            })
+            .expect("mirrored payload is JSON");
             bus.lock().expect("test lock").push((name, value));
             STATUS_OK
         }
@@ -1062,10 +1064,10 @@ mod tests {
         let log = unsafe { &*(host.cast::<MirrorEntry>()) };
         // SAFETY: same contract for the slices.
         let event = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(event, event_len)).into_owned()
         };
         // SAFETY: same contract for the payload slice.
-        let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+        let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
         log.lock().expect("mirror log").push((event, payload));
         STATUS_OK
     }

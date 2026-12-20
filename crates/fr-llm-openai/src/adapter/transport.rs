@@ -551,7 +551,9 @@ pub(super) fn run_completions(
     let (messages, turns) = completions_wire_messages(plan, projected, versions, compat);
     let retention = resolve_cache_retention(
         plan.profile.cache_retention,
-        std::env::var(PI_CACHE_RETENTION_ENV).ok().as_deref(),
+        fr_config::process::var(PI_CACHE_RETENTION_ENV)
+            .ok()
+            .as_deref(),
     );
     let max_tokens = clamp_max_tokens_to_context(
         plan.model.context_window.cast_signed(),
@@ -670,7 +672,9 @@ pub(super) fn run_responses(
     };
     let retention = resolve_cache_retention(
         plan.profile.cache_retention,
-        std::env::var(PI_CACHE_RETENTION_ENV).ok().as_deref(),
+        fr_config::process::var(PI_CACHE_RETENTION_ENV)
+            .ok()
+            .as_deref(),
     );
     let max_tokens = clamp_max_tokens_to_context(
         plan.model.context_window.cast_signed(),

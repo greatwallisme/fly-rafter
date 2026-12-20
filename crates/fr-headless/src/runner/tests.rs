@@ -77,14 +77,14 @@ unsafe extern "C" fn scripted_require(
     // in the vtable; the raw pointer stays valid for the whole case.
     let host = unsafe { &*(host.cast::<ScriptedHost>()) };
     // SAFETY: the vtable contract passes valid slices for their lengths.
-    let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+    let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
     let service = String::from_utf8_lossy(service).to_string();
     let payload: &[u8] = if in_len == 0 {
         &[]
     } else {
         // SAFETY: the vtable contract passes `in_len` readable bytes
         // at `in_data` (null/0 pairs with the empty slice).
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let handlers = host.handlers.lock().expect("handlers lock");
     let Some(handler) = handlers
@@ -125,9 +125,9 @@ unsafe extern "C" fn scripted_emit(
     // in the vtable.
     let host = unsafe { &*(host.cast::<ScriptedHost>()) };
     // SAFETY: the vtable contract passes a valid event slice.
-    let event = unsafe { std::slice::from_raw_parts(event, event_len) }.to_vec();
+    let event = unsafe { fr_host_link::read_host_slice(event, event_len) }.to_vec();
     // SAFETY: the vtable contract passes a valid payload slice.
-    let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
     host.emits
         .lock()
         .expect("emits lock")

@@ -460,7 +460,7 @@ impl PtcRuntimeService {
                         let _ = child.wait();
                         break None;
                     }
-                    std::thread::sleep(WAIT_POLL_INTERVAL);
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(WAIT_POLL_INTERVAL);
                 }
                 Err(error) => {
                     let _ = child.kill();
@@ -567,7 +567,7 @@ fn endpoint_binding(
             }
             let reply = outbound.require_json(&service, method, &payload)?;
             if wait && reply.get("pending").and_then(Value::as_bool) == Some(true) {
-                std::thread::sleep(WAIT_POLL_INTERVAL);
+                let _outcome = fr_timeout::WaitToken::new().wait_for(WAIT_POLL_INTERVAL);
                 continue;
             }
             return Ok(reply);

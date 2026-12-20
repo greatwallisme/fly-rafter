@@ -7,6 +7,7 @@
 //! time (the Q34A vocabulary channel; the `/feedback` command's
 //! `feedback/record` is `fr-commands`' declaration, not this artifact's).
 
+use fr_host_link::HostLink;
 use std::sync::Mutex;
 
 use dougong_abi::{
@@ -35,65 +36,13 @@ pub const INJECTED_SERVICES: &[&str] = &["storage-domain", "session-persistence"
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
 
-/// The copied host link (the fr-commands judgment: one require/emit
-/// wrapper over the copied vtable).
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the vtable contract allows require calls from any plugin
-// thread; the copy stays valid until this activation's `teardown`.
-unsafe impl Send for HostLink {}
-// SAFETY: see `Send` — every call goes through the same serialized host
-// entry point.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Wraps one copied vtable.
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-}
-
 impl EngineHost for HostLink {
     fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
         let bytes = serde_json::to_vec(payload)
             .map_err(|error| format!("{service} request encode failed: {error}"))?;
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table
-            // contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap *= 2;
-                continue;
-            }
-            if status != dougong_abi::STATUS_OK {
-                return Err(String::from_utf8_lossy(&buf[..len]).into_owned());
-            }
-            return serde_json::from_slice(&buf[..len])
-                .map_err(|error| format!("{service} reply is not JSON: {error}"));
-        }
+        let buf = self.require(service, method, &bytes)?;
+        serde_json::from_slice(&buf)
+            .map_err(|error| format!("{service} reply is not JSON: {error}"))
     }
 }
 
@@ -146,7 +95,10 @@ fn dispatch_message_feedback(
     method: u32,
     payload: &Value,
 ) -> Result<Value, String> {
-    let engine = state.engine.lock().expect("engine lock");
+    let engine = state
+        .engine
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match method {
         message_feedback_wire::METHOD_LIST => {
             let session_id = require_str(payload, "sessionId")?;
@@ -184,7 +136,10 @@ fn dispatch_session_feedback(
     method: u32,
     payload: &Value,
 ) -> Result<Value, String> {
-    let engine = state.engine.lock().expect("engine lock");
+    let engine = state
+        .engine
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match method {
         session_feedback_wire::METHOD_RECORD => {
             let session_id = require_str(payload, "sessionId")?;
@@ -300,7 +255,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the host contract delivers `config` valid for
         // `config_len` readable bytes for the duration of the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(max_note_bytes) = note_cap_from(config_bytes) else {
         return std::ptr::null_mut();
@@ -350,7 +305,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table

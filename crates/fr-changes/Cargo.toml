@@ -17,6 +17,10 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-config.workspace = true
+fr-fs-util.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 fr-shell.workspace = true
@@ -26,6 +30,7 @@ sha1.workspace = true
 # The line comparison engine (the dsh `structuredPatch` jsdiff twin):
 # the mature Myers diff crate, no hand-rolled diff algorithm.
 similar = { version = "2", features = ["inline"] }
+
 
 [lints]
 workspace = true

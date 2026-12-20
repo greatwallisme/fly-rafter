@@ -20,6 +20,9 @@ default = ["plugin"]
 plugin = []
 
 [dependencies]
+fr-config.workspace = true
+fr-fs-util.workspace = true
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-sandbox = { workspace = true, default-features = false }
 # The activation-side config re-validation (PRD 6.3 dual-side check).
@@ -39,6 +42,7 @@ libc.workspace = true
 [dev-dependencies]
 # The composite PRD 6.4 default-table test loads the config tree.
 fr-config.workspace = true
+
 
 [lints]
 workspace = true

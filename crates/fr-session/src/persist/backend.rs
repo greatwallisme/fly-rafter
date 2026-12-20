@@ -666,7 +666,11 @@ impl JsonlBackend {
                 return Ok(Some((Arc::clone(&cached.outcome), revision)));
             }
         }
-        let known = self.known.lock().expect("vocabulary lock").clone();
+        let known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let outcome = cold_read_stored_log(&self.root, &selected, self.compression, known, id)?;
         let Some(outcome) = outcome else {
             return Ok(None);
@@ -699,7 +703,7 @@ impl JsonlBackend {
     pub(crate) fn declare_types(&self, types: &[String]) -> Result<(), SessionError> {
         self.known
             .lock()
-            .expect("vocabulary lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .declare(types)
             .map_err(|error| SessionError::Other(error.to_string()))
     }
@@ -714,7 +718,10 @@ impl JsonlBackend {
     /// (unreachable through the `ensure` filtering; the strict face
     /// remains [`Self::declare_types`]).
     pub(crate) fn ensure_event_types(&self, types: &[String]) -> Result<(), SessionError> {
-        let mut known = self.known.lock().expect("vocabulary lock");
+        let mut known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fresh: Vec<String> = types
             .iter()
             .filter(|name| !known.knows(name))
@@ -730,7 +737,10 @@ impl JsonlBackend {
     /// enter a log, because the read gate would refuse it back).
     #[must_use]
     pub(crate) fn knows_type(&self, name: &str) -> bool {
-        self.known.lock().expect("vocabulary lock").knows(name)
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .knows(name)
     }
 
     /// materialized artifacts plus this process's created-but-unmaterialized
@@ -1132,7 +1142,10 @@ impl JsonlBackend {
             &raw,
             id,
             self.compression,
-            self.known.lock().expect("vocabulary lock").clone(),
+            self.known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
         )
     }
 
@@ -1370,7 +1383,10 @@ impl JsonlBackend {
             &raw,
             id,
             self.compression,
-            self.known.lock().expect("vocabulary lock").clone(),
+            self.known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
         )
     }
 
@@ -1390,7 +1406,9 @@ fn read_stable_bytes(path: &Path) -> Result<(Vec<u8>, FileIdentity), PersistErro
     let mut before = super::io::file_identity(path)?;
     let mut attempt = 0u8;
     loop {
-        let mut bytes = std::fs::read(path).map_err(PersistError::Io)?;
+        let mut bytes =
+            fr_fs_util::read_bounded(path, fr_fs_util::SESSION_SNAPSHOT_LIMIT, "session log read")
+                .map_err(|error| PersistError::Io(error.into_io()))?;
         let after = super::io::file_identity(path)?;
         if before == after {
             return Ok((bytes, after));

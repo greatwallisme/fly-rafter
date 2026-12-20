@@ -326,7 +326,7 @@ pub(super) fn read_total_or_shutdown(
                 // A delivery is absorbed (never dropped): the wakeup that
                 // ends the backoff belongs to the observer, so this probe
                 // takes a plain sleep and re-reads.
-                std::thread::sleep(SETTLE_BACKOFF);
+                let _outcome = fr_timeout::WaitToken::new().wait_for(SETTLE_BACKOFF);
             }
         }
     }

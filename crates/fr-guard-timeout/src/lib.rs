@@ -111,7 +111,7 @@ fn arm_checker(deadline: fr_timeout::Deadline, timeout_ms: f64) {
     )]
     let millis = timeout_ms.max(0.0) as u64;
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(millis));
+        let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(millis));
         let _expired = deadline.check();
     });
 }

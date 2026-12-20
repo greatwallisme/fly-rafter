@@ -1,4 +1,4 @@
-use super::{Model, Block};
+use super::{Block, Model};
 use crate::picker::Picker;
 use serde_json::Value;
 

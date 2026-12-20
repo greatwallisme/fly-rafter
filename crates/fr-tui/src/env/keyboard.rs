@@ -139,7 +139,10 @@ pub async fn probe_keyboard_enhancement(render: &mut std::fs::File) -> bool {
                 }
             },
             std::time::Instant::now() + std::time::Duration::from_millis(100),
-            || std::thread::sleep(std::time::Duration::from_millis(5)),
+            || {
+                let _outcome =
+                    fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
+            },
         );
         // SAFETY: restoring the original blocking mode; the fd is still
         // open and owned by the process.

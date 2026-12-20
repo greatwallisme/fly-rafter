@@ -446,7 +446,7 @@ impl BuiltinState {
             std::sync::Arc::downgrade(&registry),
             std::sync::Arc::clone(&fs),
             &crate::skill_filesystem::FileSystemProviderConfig::default(),
-            &|key: &str| std::env::var(key).ok(),
+            &|key: &str| fr_config::process::var(key).ok(),
         )
         .ok()?;
         // The registration disposer never fires: the teardown drops the

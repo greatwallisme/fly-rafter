@@ -18,12 +18,14 @@ default = ["plugin"]
 plugin = []
 
 [dependencies]
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-schema.workspace = true
 fr-ssh = { workspace = true, default-features = false }
 fr-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
 
 [lints]
 workspace = true

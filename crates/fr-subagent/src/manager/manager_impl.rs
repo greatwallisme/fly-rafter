@@ -17,7 +17,7 @@ impl<'a> DeliveryInFlight<'a> {
         manager
             .in_flight_deliveries
             .lock()
-            .expect("in-flight delivery lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(parent_id.clone());
         Self(manager, parent_id)
     }
@@ -28,7 +28,7 @@ impl Drop for DeliveryInFlight<'_> {
         self.0
             .in_flight_deliveries
             .lock()
-            .expect("in-flight delivery lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.1);
     }
 }
@@ -167,7 +167,7 @@ impl Manager {
         Arc::clone(
             self.locks
                 .lock()
-                .expect("locks lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(child_id.to_owned())
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
@@ -217,7 +217,10 @@ impl Manager {
         {
             return true;
         }
-        let resident = self.resident.lock().expect("resident lock");
+        let resident = self
+            .resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         resident
             .values()
             .any(|activation| activation.child_id == session_id)
@@ -236,7 +239,7 @@ impl Manager {
     ) -> Option<Arc<Mutex<crate::structured::StructuredRuntime>>> {
         self.resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .find_map(|activation| {
                 if activation.child_id == session_id
@@ -276,7 +279,10 @@ impl Manager {
             ));
         }
         let sender_activation = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident.get(sender).cloned()
         };
         if let Some(activation) = sender_activation
@@ -304,7 +310,10 @@ impl Manager {
     /// panicked mid-operation.
     #[must_use]
     pub fn descendants_progressing(&self, session_id: &str) -> bool {
-        let resident = self.resident.lock().expect("resident lock");
+        let resident = self
+            .resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let resident_progressing = resident.values().any(|activation| {
             activation.child_id != session_id
                 && activation.ancestry.iter().any(|id| id == session_id)
@@ -323,7 +332,7 @@ impl Manager {
             || self
                 .in_flight_deliveries
                 .lock()
-                .expect("in-flight delivery lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains(session_id)
     }
     /// Disposes every descendant of the given roots child-first (the M3
@@ -341,7 +350,10 @@ impl Manager {
     /// panicked mid-operation.
     pub fn drain_descendants(&self, roots: &[String]) -> Result<(), SubagentError> {
         let victims: Vec<String> = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut victims: Vec<(usize, String)> = resident
                 .iter()
                 .filter(|(_, activation)| {
@@ -358,7 +370,10 @@ impl Manager {
         let mut failures = Vec::new();
         for child_id in victims {
             let activation = {
-                let resident = self.resident.lock().expect("resident lock");
+                let resident = self
+                    .resident
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 resident.get(&child_id).cloned()
             };
             let Some(activation) = activation else {
@@ -376,7 +391,10 @@ impl Manager {
                     (run.stop)(&serde_json::json!({ "kind": "parent" }));
                 }
             }
-            let mut resident = self.resident.lock().expect("resident lock");
+            let mut resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident.remove(&child_id);
             drop(resident);
             if matches!(
@@ -425,7 +443,7 @@ impl Manager {
         let cached = self
             .catalog_cache
             .lock()
-            .expect("catalog cache lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(parent_session_id)
             .cloned();
         let previous_tail_error = cached
@@ -487,7 +505,10 @@ impl Manager {
             );
         }
         {
-            let mut cache = self.catalog_cache.lock().expect("catalog cache lock");
+            let mut cache = self
+                .catalog_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let replace = cache
                 .get(parent_session_id)
                 .is_none_or(|existing| tail_start == 0 || total >= existing.total);
@@ -596,7 +617,10 @@ impl Manager {
         delivery: Delivery,
     ) -> Result<String, SubagentError> {
         let activation = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident.get(child_id).cloned()
         };
         match activation {
@@ -707,7 +731,7 @@ impl Manager {
         if let Some(current) = self
             .resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(child_id)
         {
             current.announced = true;
@@ -729,7 +753,7 @@ impl Manager {
         let resident_duplicate = self
             .resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(child_id);
         if resident_duplicate
             || self.seams.agent_live(child_id).unwrap_or(false)
@@ -894,7 +918,10 @@ impl Manager {
         parent_id: &str,
     ) -> Result<Arc<ActivationPool>, SubagentError> {
         let resident_pool = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident
                 .values()
                 .find(|activation| activation.child_id == parent_id)
@@ -908,7 +935,10 @@ impl Manager {
         // of them holds a reservation; the last settlement releases the
         // entry (the dsh `WeakMap` — a dead root retains nothing).
         let (pool, refusal) = {
-            let mut roots = self.roots.lock().expect("roots lock");
+            let mut roots = self
+                .roots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pool = Arc::clone(roots.entry(parent_id.to_owned()).or_default());
             let refusal = pool.reserve(self.config.max_active);
             drop(roots);
@@ -924,7 +954,10 @@ impl Manager {
     /// Panics when the roots lock is poisoned (a prior holder panicked).
     #[must_use]
     pub fn retained_root_count(&self) -> usize {
-        self.roots.lock().expect("roots lock").len()
+        self.roots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
     /// Drops every retained root pool that no live activation shares.
     ///
@@ -934,13 +967,19 @@ impl Manager {
     /// instead of accumulating one pool per top-level session id.
     pub(super) fn release_unused_root_pools(&self) {
         let shared: Vec<Arc<ActivationPool>> = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident
                 .values()
                 .map(|activation| Arc::clone(&activation.pool))
                 .collect()
         };
-        let mut roots = self.roots.lock().expect("roots lock");
+        let mut roots = self
+            .roots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         roots.retain(|_, pool| {
             pool.live_slots() > 0 || shared.iter().any(|candidate| Arc::ptr_eq(candidate, pool))
         });

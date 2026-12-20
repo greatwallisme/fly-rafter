@@ -298,7 +298,7 @@ impl Connection {
     fn register(&self, token: Arc<RequestToken>) {
         self.inflight
             .lock()
-            .expect("inflight lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key_of(&token.id), token);
     }
 
@@ -308,7 +308,7 @@ impl Connection {
     fn finish(&self, id: &Id, token: &RequestToken, outcome: Result<Value, RpcError>) {
         self.inflight
             .lock()
-            .expect("inflight lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&key_of(id));
         if token.responded.swap(true, Ordering::AcqRel) {
             return;

@@ -20,29 +20,11 @@ use crate::protocol::{HttpTransport, StdioTransport};
 /// The dsh `MCP_SERVERS` section order (`orders.ts` verbatim).
 const SECTION_ORDER: f64 = 3100.0;
 
-/// The copied vtable behind a Send/Sync wrapper (the
-/// fr-mcp-resources `Outbound` judgment: the host contract keeps the
-/// copied entries callable from any plugin thread until this
-/// activation's teardown returns).
-#[derive(Debug, Clone, Copy)]
-struct CopiedVtable(HostExports);
-
-// SAFETY: the copied vtable targets host code in the mapped host
-// binary; the host v3 contract keeps every entry callable from any
-// plugin-owned thread until this activation's teardown returns, which
-// is exactly the window the connection's supervisor thread uses it in.
-unsafe impl Send for CopiedVtable {}
-// SAFETY: same reasoning as `Send` — the entries are plain functions
-// over the opaque activation token, synchronized by the host-side
-// per-instance lock.
-unsafe impl Sync for CopiedVtable {}
-
-/// The production [`ConnSeams`] over the copied vtable (the
-/// fr-mcp-resources `Outbound` pattern: one growable require per call).
+/// The production [`ConnSeams`] over the shared host link (one growable
+/// require per call).
 #[derive(Debug, Clone, Copy)]
 pub struct WireSeams {
-    /// The vtable copied at setup.
-    vtable: CopiedVtable,
+    link: fr_host_link::HostLink,
 }
 
 impl WireSeams {
@@ -50,44 +32,23 @@ impl WireSeams {
     #[must_use]
     pub const fn new(host: HostExports) -> Self {
         Self {
-            vtable: CopiedVtable(host),
+            link: fr_host_link::HostLink::new(host),
         }
     }
-}
 
-impl WireSeams {
-    /// Performs one synchronous cross-plugin call with the shared
-    /// growable out-buffer protocol; the refusal text is the detail
-    /// document's `message` when present, else the raw best-effort bytes.
+    /// Performs one synchronous cross-plugin call with the shared growable
+    /// out-buffer protocol; the refusal text is the detail document's
+    /// `message` when present, else the raw best-effort bytes.
     fn require(&self, service: &str, method: u32, body: &[u8]) -> Result<Vec<u8>, String> {
-        let vtable = self.vtable.0;
-        fr_wire::outbound::call_growable(|buffer| {
-            let mut written: usize = 0;
-            // SAFETY: the copied vtable is live for the activation; the
-            // call runs with an empty foreign stack on this thread (no
-            // reentrancy into the caller instance).
-            let status = unsafe {
-                (vtable.require)(
-                    vtable.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    body.as_ptr(),
-                    body.len(),
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    &raw mut written,
-                )
-            };
-            (status, written)
-        })
-        .map_err(|(status, reply)| {
-            if status == dougong_abi::STATUS_CAPACITY {
-                format!("{service} reply exceeded the out-buffer ceiling")
-            } else {
-                message_of(&reply)
-            }
-        })
+        self.link
+            .require_status(service, method, body)
+            .map_err(|(status, reply)| {
+                if status == dougong_abi::STATUS_CAPACITY {
+                    format!("{service} reply exceeded the out-buffer ceiling")
+                } else {
+                    message_of(&reply)
+                }
+            })
     }
 }
 
@@ -332,9 +293,9 @@ mod tests {
         // SAFETY: the vtable was built with this log's address.
         let log = unsafe { &*(host.cast::<RequireLog>()) };
         // SAFETY: the host passes `service_len` live bytes at `service`.
-        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        let service = unsafe { fr_host_link::read_host_slice(service, service_len) };
         // SAFETY: the host passes `in_len` live bytes at `in_data`.
-        let body = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        let body = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         log.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((

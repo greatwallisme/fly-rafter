@@ -80,7 +80,7 @@ pub const ARTIFACT_FILE_NAME: &str = "libfr_agent_loop.so";
 #[must_use]
 pub fn own_artifact_path() -> Option<String> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(paths) = std::env::var_os("FR_PLUGIN_PATH") {
+    if let Some(paths) = fr_config::process::var_os("FR_PLUGIN_PATH") {
         dirs.extend(std::env::split_paths(&paths));
     }
     if let Ok(exe) = std::env::current_exe()

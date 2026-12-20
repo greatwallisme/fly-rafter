@@ -285,7 +285,7 @@ pub fn complete_stdout(
 /// The resolution failure (the dsh launch-failure classification
 /// applies at the caller).
 pub fn resolve_rg_path(seams: &dyn Seams) -> Result<String, String> {
-    let pointer = match std::env::var("FR_RIPGREP") {
+    let pointer = match fr_config::process::var("FR_RIPGREP") {
         Ok(pointer) if !pointer.trim().is_empty() => Some(pointer),
         _ => None,
     };

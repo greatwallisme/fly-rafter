@@ -450,7 +450,8 @@ pub fn drain_pipe(handle: HANDLE) -> Result<Vec<u8>, Win32Error> {
                 chunk.truncate(read as usize);
                 chunks.extend(chunk);
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            let _outcome =
+                fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(1));
         }
         Ok(())
     })();
@@ -658,7 +659,7 @@ pub const SUBPROCESS_CONTROL_ENV: &str = "FR_SUBPROCESS_CONTROL";
 /// Reads the caller's stdio control state for the spawn decision.
 #[must_use]
 pub fn control_pipe_requested() -> bool {
-    std::env::var(SUBPROCESS_CONTROL_ENV).as_deref() == Ok("pipe")
+    fr_config::process::var(SUBPROCESS_CONTROL_ENV).as_deref() == Ok("pipe")
 }
 
 /// Opens the inherited control pipe at the reserved descriptor (the

@@ -172,12 +172,13 @@ unsafe extern "C" fn recording_require(
     let recording = unsafe { &*(host.cast::<SetupRecording>()) };
     // SAFETY: both slices are readable for their lengths per the
     // vtable contract.
-    let service = unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
-        .unwrap_or_default()
-        .to_owned();
+    let service =
+        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(service, service_len)) }
+            .unwrap_or_default()
+            .to_owned();
     // SAFETY: the payload slice is readable for `in_len` bytes per
     // the vtable contract.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) }.to_vec();
     recording
         .requires
         .lock()
@@ -202,14 +203,15 @@ unsafe extern "C" fn recording_grant(
     let recording = unsafe { &*(host.cast::<SetupRecording>()) };
     // SAFETY: the target name slice is readable for `target_len`
     // bytes per the vtable contract.
-    let target = unsafe { std::str::from_utf8(std::slice::from_raw_parts(target, target_len)) }
+    let target = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(target, target_len)) }
         .unwrap_or_default()
         .to_owned();
     // SAFETY: the granted name slice is readable for `granted_len`
     // bytes per the vtable contract.
-    let granted = unsafe { std::str::from_utf8(std::slice::from_raw_parts(granted, granted_len)) }
-        .unwrap_or_default()
-        .to_owned();
+    let granted =
+        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(granted, granted_len)) }
+            .unwrap_or_default()
+            .to_owned();
     recording
         .grants
         .lock()
@@ -833,7 +835,7 @@ unsafe extern "C" fn real_persistence_require(
     let service = unsafe { &*(host.cast::<Mutex<fr_session::service::SessionService>>()) };
     // SAFETY: the payload slice is valid for this call per the vtable
     // contract.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
     let mut service = service.lock().expect("service lock");
     match fr_session::service::dispatch(method, payload, &mut service) {
         Ok(reply) => {
@@ -932,10 +934,10 @@ unsafe extern "C" fn recording_lifecycle_dispatch(
     // SAFETY: the vtable contract provides readable event and payload
     // slices and a caller-owned out-buffer.
     let event_name =
-        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(event, event_len)) }
+        unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(event, event_len)) }
             .into_owned();
     // SAFETY: payload is readable for payload_len bytes per the vtable contract.
-    let payload_bytes = unsafe { std::slice::from_raw_parts(payload, payload_len) };
+    let payload_bytes = unsafe { fr_host_link::read_host_slice(payload, payload_len) };
     let payload_value: serde_json::Value =
         serde_json::from_slice(payload_bytes).unwrap_or(serde_json::Value::Null);
     LIFECYCLE_DISPATCHED
@@ -1394,7 +1396,7 @@ unsafe extern "C" fn fake_realm_spawn(
     let fake = unsafe { &*(host.cast::<RealmFake>()) };
     // SAFETY: the path pointer is readable for `path_len` bytes per
     // the vtable contract.
-    let path = unsafe { std::str::from_utf8(std::slice::from_raw_parts(path, path_len)) }
+    let path = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(path, path_len)) }
         .expect("utf-8 path")
         .to_owned();
     fake.spawns.lock().expect("spawns lock").push((realm, path));
@@ -1429,12 +1431,13 @@ unsafe extern "C" fn fake_realm_require(
     let fake = unsafe { &*(host.cast::<RealmFake>()) };
     // SAFETY: the service pointer is readable for `service_len`
     // bytes per the vtable contract.
-    let service = unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
-        .expect("utf-8 service")
-        .to_owned();
+    let service =
+        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(service, service_len)) }
+            .expect("utf-8 service")
+            .to_owned();
     // SAFETY: the payload pointer is readable for `in_len` bytes per
     // the vtable contract.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) }.to_vec();
     fake.requires
         .lock()
         .expect("requires lock")
@@ -1820,11 +1823,12 @@ unsafe extern "C" fn startup_require(
     // valid for this call per the vtable contract.
     let fake = unsafe { &*(host.cast::<StartupHost>()) };
     // SAFETY: same slice contract as above.
-    let service = unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
-        .expect("utf-8 service")
-        .to_owned();
+    let service =
+        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(service, service_len)) }
+            .expect("utf-8 service")
+            .to_owned();
     // SAFETY: same slice contract as above.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) }.to_vec();
     fake.requires
         .lock()
         .expect("requires lock")
@@ -1849,13 +1853,14 @@ unsafe extern "C" fn startup_grant(
     // slices are readable for their lengths per the vtable contract.
     let fake = unsafe { &*(host.cast::<StartupHost>()) };
     // SAFETY: same slice contract as above.
-    let target = unsafe { std::str::from_utf8(std::slice::from_raw_parts(target, target_len)) }
+    let target = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(target, target_len)) }
         .unwrap_or_default()
         .to_owned();
     // SAFETY: same slice contract as above.
-    let granted = unsafe { std::str::from_utf8(std::slice::from_raw_parts(granted, granted_len)) }
-        .unwrap_or_default()
-        .to_owned();
+    let granted =
+        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(granted, granted_len)) }
+            .unwrap_or_default()
+            .to_owned();
     fake.grants
         .lock()
         .expect("grants lock")
@@ -1874,11 +1879,11 @@ unsafe extern "C" fn startup_emit(
     // are valid for this call per the vtable contract.
     let fake = unsafe { &*(host.cast::<StartupHost>()) };
     // SAFETY: same slice contract as above.
-    let event = unsafe { std::str::from_utf8(std::slice::from_raw_parts(event, event_len)) }
+    let event = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(event, event_len)) }
         .expect("utf-8 event")
         .to_owned();
     // SAFETY: same slice contract as above.
-    let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
     fake.emits
         .lock()
         .expect("emits lock")
@@ -1930,11 +1935,12 @@ unsafe extern "C" fn startup_realm_require(
     // valid for this call per the vtable contract.
     let fake = unsafe { &*(host.cast::<StartupHost>()) };
     // SAFETY: same slice contract as above.
-    let service = unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
-        .expect("utf-8 service")
-        .to_owned();
+    let service =
+        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(service, service_len)) }
+            .expect("utf-8 service")
+            .to_owned();
     // SAFETY: same slice contract as above.
-    let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) }.to_vec();
     fake.realm_requires
         .lock()
         .expect("realm requires lock")

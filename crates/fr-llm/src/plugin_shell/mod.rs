@@ -506,7 +506,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`, which the host never overlaps with a call.
@@ -557,7 +557,7 @@ unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     handle_provider_ready(state, payload);
     STATUS_OK
@@ -928,7 +928,7 @@ mod tests {
             // SAFETY: the name buffer is valid for `service_len` per the
             // vtable contract.
             let service = unsafe {
-                String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len))
+                String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
                     .into_owned()
             };
             let reply = host
@@ -1062,13 +1062,14 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         let payload: &[u8] = if in_len == 0 {
             &[]
         } else {
             // SAFETY: `in_len` is nonzero, the pointer valid for it.
-            unsafe { std::slice::from_raw_parts(in_data, in_len) }
+            unsafe { fr_host_link::read_host_slice(in_data, in_len) }
         };
         // Only the face service routes; every other name is undeclared
         // (the boundary the registration contract establishes).
@@ -1121,7 +1122,7 @@ mod tests {
             &[]
         } else {
             // SAFETY: `payload_len` is nonzero, the pointer valid for it.
-            unsafe { std::slice::from_raw_parts(payload, payload_len) }
+            unsafe { fr_host_link::read_host_slice(payload, payload_len) }
         };
         let Ok(document) = serde_json::from_slice::<serde_json::Value>(payload) else {
             return STATUS_FAILED;

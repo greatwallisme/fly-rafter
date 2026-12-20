@@ -1,4 +1,7 @@
-use super::{Notify, GENERATION_PREFIX, NOTIFY_COALESCE, transport_error, DrainReply, ServiceError, GenerationSource};
+use super::{
+    DrainReply, GENERATION_PREFIX, GenerationSource, NOTIFY_COALESCE, Notify, ServiceError,
+    transport_error,
+};
 use crate::adapter::AbortSignal;
 use crate::adapter::LlmCallConfig;
 use crate::error::LlmError;

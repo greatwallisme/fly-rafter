@@ -177,7 +177,7 @@ pub(crate) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the setup contract keeps `config` readable for the
         // duration of the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     // The activation failure reaches the operator only as the loader's
     // own "setup returned null" text, which carries no reason — so the
@@ -276,7 +276,7 @@ pub(crate) unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: the caller contract keeps the payload readable.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     if mode != dougong_abi::MODE_WATERFALL {
         // The routing contract is waterfall-only; other modes leave the

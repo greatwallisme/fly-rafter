@@ -18,6 +18,8 @@
 //! profile selection) ride the process environment like fr-storage's baked
 //! root (the `baked_storage_root` precedent).
 
+use fr_host_link::HostLink;
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -63,7 +65,7 @@ static ENGINE: OnceLock<crate::document::SettingsEngine> = OnceLock::new();
 /// profile directory, not the home root: `AssemblySnapshot::load` needs the
 /// root to find both the profile patch and the higher home patch.
 fn baked_home() -> PathBuf {
-    if let Ok(home) = std::env::var("FR_HOME")
+    if let Ok(home) = fr_config::process::var("FR_HOME")
         && !home.trim().is_empty()
     {
         return PathBuf::from(home);
@@ -72,7 +74,7 @@ fn baked_home() -> PathBuf {
 }
 
 fn default_home() -> PathBuf {
-    match std::env::var("HOME") {
+    match fr_config::process::var("HOME") {
         Ok(os_home) if !os_home.trim().is_empty() => PathBuf::from(os_home).join(".fly-rafter"),
         _ => PathBuf::from(".fly-rafter"),
     }
@@ -88,7 +90,7 @@ fn build_engine() -> crate::document::SettingsEngine {
     // fallback, and the settings page would display a permission posture the
     // live process is not running.
     let eval = fr_config::EvalContext::process(true);
-    let profile = std::env::var("FR_PROFILE")
+    let profile = fr_config::process::var("FR_PROFILE")
         .ok()
         .filter(|name| !name.trim().is_empty());
     let (snapshot, degraded) = match AssemblySnapshot::load(&home, profile.as_deref(), &eval) {
@@ -294,17 +296,7 @@ fn emit_document_updated(ns: &str, revision: u64) {
         return;
     };
     let payload = json!({ "ns": ns, "revision": revision }).to_string();
-    // SAFETY: the copied vtable is live until teardown; both byte ranges
-    // are read-only for the call.
-    let status = unsafe {
-        (host.host.emit)(
-            host.host.host_handle,
-            wire::EVENT_DOCUMENT_UPDATED.as_ptr(),
-            wire::EVENT_DOCUMENT_UPDATED.len(),
-            payload.as_ptr(),
-            payload.len(),
-        )
-    };
+    let status = host.emit(wire::EVENT_DOCUMENT_UPDATED, payload.as_bytes());
     if status != STATUS_OK {
         let _ = writeln!(
             std::io::stderr(),
@@ -312,22 +304,6 @@ fn emit_document_updated(ns: &str, revision: u64) {
         );
     }
 }
-
-/// The copied host vtable the emit arm reads (the link type the other
-/// shells wrap: the raw pointers are only dereferenced through the vtable
-/// contract, which allows concurrent calls from any plugin thread).
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/emit/grant from any plugin
-// thread, concurrently; the copy stays valid until this activation's
-// `teardown` returns (the fr-session-projection-cache HostLink precedent).
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
 
 /// The copied host vtable the emit arm reads.
 static HOST: OnceLock<HostLink> = OnceLock::new();
@@ -338,7 +314,7 @@ static HOST: OnceLock<HostLink> = OnceLock::new();
 fn open_document(path: &std::path::Path) -> Result<(), String> {
     let has_display = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
-        .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()));
+        .any(|name| fr_config::process::var(name).is_ok_and(|value| !value.trim().is_empty()));
     if !has_display {
         return Err("settings document open failed: no desktop environment".to_owned());
     }
@@ -415,7 +391,7 @@ unsafe extern "C" fn setup(
         // SAFETY: the vtable contract guarantees validity for this call;
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         let value = unsafe { *host };
-        let _ = HOST.set(HostLink { host: value });
+        let _ = HOST.set(HostLink::new(value));
         Some(value)
     };
     // The engine builds on first serve, not here: `setup` runs inside the
@@ -445,7 +421,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table

@@ -201,14 +201,15 @@ fn resolve_max_goal_rounds(value: i64) -> Result<i64, GoalError> {
 /// Validates and normalizes an objective at the domain boundary (dsh
 /// `resolveObjective`).
 fn resolve_objective(value: Option<&str>) -> Result<String, GoalError> {
-    let valid = value.is_some_and(|text| !text.trim().is_empty());
-    if !valid {
-        return Err(GoalError::new(
-            "GOAL_INVALID_OBJECTIVE",
-            "goal objective must be a non-empty string",
-        ));
-    }
-    Ok(value.expect("checked non-empty").trim().to_owned())
+    value
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.trim().to_owned())
+        .ok_or_else(|| {
+            GoalError::new(
+                "GOAL_INVALID_OBJECTIVE",
+                "goal objective must be a non-empty string",
+            )
+        })
 }
 
 /// Validates and detaches one policy-owned blocker explanation (dsh
@@ -360,12 +361,11 @@ impl Goals {
         )?;
         let objective = resolve_objective(Some(&request.objective))?;
         let state = self.projection(session).map_err(GoalError::plain)?;
-        if state
+        if let Some(current) = state
             .current
             .as_ref()
-            .is_some_and(|current| current.goal.phase != "complete")
+            .filter(|current| current.goal.phase != "complete")
         {
-            let current = state.current.as_ref().expect("checked present");
             return Err(GoalError::new(
                 "GOAL_ALREADY_EXISTS",
                 format!(
@@ -667,25 +667,37 @@ impl Goals {
         // one cold read under the mutation, before the lock.
         let offset = self.next_seq(session).map_err(GoalError::plain)?;
         {
-            let mut states = self.states.lock().expect("goal runtime states lock");
+            let mut states = self
+                .states
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             states.entry(session.to_owned()).or_default().pending = Some((offset, activation));
         }
         let landed = match self.seams.append_change(session, &encode_change(change)) {
             Ok(seq) => seq,
             Err(message) => {
-                self.states
+                if let Some(runtime) = self
+                    .states
                     .lock()
-                    .expect("goal runtime states lock")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get_mut(session)
-                    .expect("the pending entry")
-                    .pending = None;
+                {
+                    runtime.pending = None;
+                }
                 return Err(GoalError::plain(format!(
                     "goal commit append failed: {message}"
                 )));
             }
         };
-        let mut states = self.states.lock().expect("goal runtime states lock");
-        let runtime = states.get_mut(session).expect("the pending entry");
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(runtime) = states.get_mut(session) else {
+            return Err(GoalError::plain(
+                "goal runtime entry missing during commit".to_owned(),
+            ));
+        };
         let applied = runtime.pending == Some((landed, activation));
         runtime.pending = None;
         let previous = runtime.activation;
@@ -772,7 +784,7 @@ impl Goals {
     fn activation_of(&self, session: &str) -> GoalActivation {
         self.states
             .lock()
-            .expect("goal runtime states lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map_or(GoalActivation::Disarmed, |runtime| runtime.activation)
     }

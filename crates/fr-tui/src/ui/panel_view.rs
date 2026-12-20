@@ -1,4 +1,8 @@
-use super::{highlight_search_line, preview_overlay_rect, fg, scroll_status, borrow_line, render_scrollbar, language_for_path, md_colors, format_job_duration, truncate_to_width, format_bytes, format_relative_ms, secret_overlay_rect, place_focused_cursor, display_width};
+use super::{
+    borrow_line, display_width, fg, format_bytes, format_job_duration, format_relative_ms,
+    highlight_search_line, language_for_path, md_colors, place_focused_cursor,
+    preview_overlay_rect, render_scrollbar, scroll_status, secret_overlay_rect, truncate_to_width,
+};
 use crate::env::ColorMode;
 use crate::input_layout;
 use crate::model::InfoPanel;

@@ -13,6 +13,7 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_DEFERRED, STATUS_FAILED,
     STATUS_OK, write_out,
 };
+pub use fr_host_link::HostLink;
 use serde_json::{Value, json};
 
 /// The dylib artifact's plugin name.
@@ -114,81 +115,6 @@ fn descriptor_json() -> String {
     .to_string()
 }
 
-/// The copied host vtable with the require/emit the write chain needs.
-///
-/// `Debug` is manual: `HostExports` is a raw vtable (function pointers,
-/// no useful formatting), so the derive would print pointer noise.
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostLink").finish_non_exhaustive()
-    }
-}
-
-/// The copied vtable record (the executor's write chain seam type; the
-/// `ShellState` owns one per activation).
-pub struct HostLink {
-    pub(crate) host: HostExports,
-}
-
-impl HostLink {
-    /// Performs one synchronous cross-plugin call (growable buffer
-    /// protocol; the copied-vtable require contract).
-    pub(crate) fn require(
-        &self,
-        service: &str,
-        method: u32,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: the copied vtable is live until this activation's
-            // `teardown` returns; buffers are caller-owned per the
-            // export-table contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "require {service}.{method} still exceeds {cap} bytes"
-                    ));
-                }
-                cap *= 2;
-                continue;
-            }
-            buf.truncate(len);
-            if status == dougong_abi::STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
-        }
-    }
-}
-
-// SAFETY: the ABI vtable contract allows require/emit/grant from any
-// plugin thread, concurrently; the copy stays valid until this
-// activation's `teardown` returns (the fr-settings HostLink precedent).
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
 /// The shell state: the activation registry plus the copied vtable.
 #[derive(Debug)]
 pub struct ShellState {
@@ -228,7 +154,7 @@ impl ShellState {
         // to read) rather than aborting activation.
         let registry = match fr_config::resolve_home(None) {
             Ok(home) => {
-                let profile = std::env::var("FR_PROFILE").ok();
+                let profile = fr_config::process::var("FR_PROFILE").ok();
                 let eval = fr_config::EvalContext::process(true);
                 Registry::load(&home, profile.as_deref(), &eval)?
             }
@@ -245,13 +171,13 @@ impl ShellState {
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.registry
             .lock()
-            .expect("agent-preset registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The copied host link (the write chain's seams; `None` keeps the
     /// no-host test arm).
     fn link(&self) -> Option<HostLink> {
-        self.host.as_ref().map(|host| HostLink { host: *host })
+        self.host.as_ref().map(|host| HostLink::new(*host))
     }
 
     /// Flushes one session's pending plan-mode selection at an accepted
@@ -638,7 +564,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table
@@ -694,7 +620,7 @@ unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match event {
         EV_PRE_STEP => {
@@ -815,7 +741,7 @@ unsafe extern "C" fn on_next(
     } else {
         // SAFETY: the host passes one readable continuation payload per
         // the export-table contract.
-        unsafe { std::slice::from_raw_parts(data, len) }
+        unsafe { fr_host_link::read_host_slice(data, len) }
     };
     let Some(session) = pending else {
         // SAFETY: host buffer contract; the echo is the pass-through.
@@ -953,14 +879,14 @@ mod tests {
         // their lengths for this call (the export-table contract; the
         // empty-payload arm never dereferences).
         let service =
-            std::str::from_utf8(unsafe { std::slice::from_raw_parts(service, service_len) })
+            std::str::from_utf8(unsafe { fr_host_link::read_host_slice(service, service_len) })
                 .unwrap_or_default();
         let payload: Value = if payload_len == 0 {
             Value::Null
         } else {
             // SAFETY: the payload pointer is valid for `payload_len` bytes
             // when the length is nonzero (the host contract above).
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(payload, payload_len) })
                 .unwrap_or(Value::Null)
         };
         let reply = scripted_reply(service, &payload);
@@ -985,7 +911,7 @@ mod tests {
     ) -> i32 {
         // SAFETY: the host contract delivers `event`/`payload` valid for
         // their lengths for this call (the emit seam contract).
-        let event = std::str::from_utf8(unsafe { std::slice::from_raw_parts(event, event_len) })
+        let event = std::str::from_utf8(unsafe { fr_host_link::read_host_slice(event, event_len) })
             .unwrap_or_default()
             .to_owned();
         let payload: Value = if payload_len == 0 {
@@ -993,7 +919,7 @@ mod tests {
         } else {
             // SAFETY: the payload pointer is valid for `payload_len` bytes
             // when the length is nonzero (the emit seam contract).
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(payload, payload_len) })
                 .unwrap_or(Value::Null)
         };
         if let Some(host) = scripted_current() {
@@ -1357,8 +1283,8 @@ mod tests {
     #[test]
     fn shell_state_new_resolves_the_registry_without_fr_home() {
         let _serial = take_serial();
-        let saved_home = std::env::var("FR_HOME").ok();
-        let saved_profile = std::env::var("FR_PROFILE").ok();
+        let saved_home = fr_config::process::var("FR_HOME").ok();
+        let saved_profile = fr_config::process::var("FR_PROFILE").ok();
         // SAFETY: the serial lock makes this the only env-mutating test
         // running; values are restored before the lock drops.
         unsafe {

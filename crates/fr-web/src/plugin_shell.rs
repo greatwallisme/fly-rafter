@@ -518,7 +518,9 @@ impl ShellState {
     /// A missing vtable fails (the link needs the endpoint caller).
     fn install_connection_link(&self) -> Result<(), String> {
         let host = self.host.ok_or("fr-web attach: no host vtable copied")?;
-        let caller: std::sync::Arc<dyn Caller> = std::sync::Arc::new(VtableCaller { host });
+        let caller: std::sync::Arc<dyn Caller> = std::sync::Arc::new(VtableCaller {
+            host: fr_host_link::HostLink::new(host),
+        });
         let link = std::sync::Arc::new(crate::connection_link::ConnectionLink::new(
             caller,
             crate::connection_link::ConnectionEndpoints::wire(
@@ -540,61 +542,16 @@ impl ShellState {
     }
 }
 
-/// The endpoint caller over the copied host vtable: `require` into the
-/// registered endpoint, answering the reply bytes.
+/// The endpoint caller over one copied host vtable.
 #[derive(Debug, Clone, Copy)]
 pub struct VtableCaller {
-    host: HostExports,
+    host: fr_host_link::HostLink,
 }
-
-// SAFETY: the ABI vtable contract allows `require` from any plugin thread,
-// concurrently, with host-side panic containment; the copy stays valid until
-// this activation's `teardown` returns, and the shell joins every worker
-// (which holds a copy) before then.
-unsafe impl Send for VtableCaller {}
-// SAFETY: sharing one copy across threads only issues concurrent vtable calls,
-// which the same contract explicitly allows.
-unsafe impl Sync for VtableCaller {}
 
 impl Caller for VtableCaller {
     fn require(&self, endpoint: &Endpoint, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buffer = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table contract;
-            // the copied vtable is live until this activation's teardown.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    endpoint.service.as_ptr(),
-                    endpoint.service.len(),
-                    endpoint.method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    &raw mut len,
-                )
-            };
-            if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "endpoint {}#{} reply exceeds the {} byte ceiling",
-                        endpoint.service,
-                        endpoint.method,
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buffer.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buffer);
-            }
-            return Err(String::from_utf8_lossy(&buffer).into_owned());
-        }
+        self.host
+            .require(&endpoint.service, endpoint.method, payload)
     }
 }
 
@@ -793,14 +750,17 @@ fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String
     let dist_flag = crate::config::row_section(document)
         .and_then(|section| section.get("dist"))
         .and_then(Value::as_str);
-    let resolved = crate::static_files::resolve_dist(dist_flag, std::env::var("FR_WEB_DIST").ok());
+    let resolved =
+        crate::static_files::resolve_dist(dist_flag, fr_config::process::var("FR_WEB_DIST").ok());
     if let Some(warning) = crate::static_files::dist_warning(resolved.as_ref()) {
         let mut err = std::io::stderr().lock();
         let _ = writeln!(err, "{warning}");
     }
     let dist = resolved.map(|(config, _origin)| config);
     let host = state.host.ok_or("fr-web listen: no host vtable copied")?;
-    let caller = std::sync::Arc::new(VtableCaller { host });
+    let caller = std::sync::Arc::new(VtableCaller {
+        host: fr_host_link::HostLink::new(host),
+    });
     let tables = std::sync::Arc::new(RouteTables::new());
     {
         let slot = state.slot();
@@ -975,7 +935,9 @@ fn encode_ok(field: &str) -> Result<Vec<u8>, String> {
 fn render(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let mut rendered: String = decode(payload)?;
     let host = state.host.ok_or("fr-web render: no host vtable copied")?;
-    let caller = VtableCaller { host };
+    let caller = VtableCaller {
+        host: fr_host_link::HostLink::new(host),
+    };
     let snapshot = state.tables()?.snapshot();
     for contributor in snapshot.contributors() {
         let rows = crate::endpoints::call_rows(&caller, &contributor.rows)?;
@@ -1037,7 +999,7 @@ unsafe extern "C" fn setup(
         Value::Null
     } else {
         // SAFETY: the loader-owned config buffer is valid for `setup`.
-        let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
+        let bytes = unsafe { fr_host_link::read_host_slice(config, config_len) };
         serde_json::from_slice(bytes).unwrap_or(Value::Null)
     };
     Box::into_raw(Box::new(ShellState::with_config(host, setup_config))).cast::<std::ffi::c_void>()
@@ -1062,7 +1024,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table
@@ -1106,7 +1068,7 @@ unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null for the declared
         // length per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match event {
         EVENT_RUNTIME_READY => {
@@ -1212,11 +1174,11 @@ mod tests {
         ) -> i32 {
             // SAFETY: the host passes valid byte buffers for their lengths.
             let target = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(target, target_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(target, target_len))
             };
             // SAFETY: same contract as the target slice.
             let granted = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(granted, granted_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(granted, granted_len))
             };
             GRANTS
                 .lock()
@@ -1397,12 +1359,12 @@ mod tests {
     ) -> i32 {
         // SAFETY: the emit contract passes readable buffers for the declared
         // lengths.
-        let name = unsafe { std::slice::from_raw_parts(event, event_len) };
+        let name = unsafe { fr_host_link::read_host_slice(event, event_len) };
         let body = if data_len == 0 || data.is_null() {
             &[][..]
         } else {
             // SAFETY: same contract as the name buffer.
-            unsafe { std::slice::from_raw_parts(data, data_len) }
+            unsafe { fr_host_link::read_host_slice(data, data_len) }
         };
         EMITS.lock().expect("lock").push((
             String::from_utf8_lossy(name).into_owned(),

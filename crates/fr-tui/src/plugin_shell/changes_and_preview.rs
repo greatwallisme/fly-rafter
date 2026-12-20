@@ -1,6 +1,5 @@
 use super::{
-    HostLink, current_epoch_ms, listed_title,
-    observe_session_via_persistence, relative_age,
+    HostLink, current_epoch_ms, listed_title, observe_session_via_persistence, relative_age,
 };
 use crate::model::InfoPanel;
 use crate::model::Level;

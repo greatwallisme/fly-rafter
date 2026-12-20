@@ -61,96 +61,28 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
-/// The copied vtable behind a Send/Sync wrapper (the v3 contract keeps
-/// every entry callable from any plugin thread until teardown returns).
-#[derive(Debug, Clone, Copy)]
-struct CopiedVtable(HostExports);
-
-// SAFETY: the copied vtable targets host code in the mapped host binary;
-// the v3 contract keeps it callable from any plugin-owned thread until
-// this activation's teardown returns.
-unsafe impl Send for CopiedVtable {}
-// SAFETY: same reasoning as `Send`; entries synchronize per activation.
-unsafe impl Sync for CopiedVtable {}
-
-/// The bridge's require/emit face.
+/// The bridge's require/emit face over the shared host link.
 #[derive(Debug, Clone, Copy)]
 struct BridgeLink {
-    vtable: CopiedVtable,
+    link: fr_host_link::HostLink,
 }
 
 impl BridgeLink {
     fn require_raw(&self, service: &str, method: u32, body: &Value) -> Result<Value, String> {
         let bytes =
             serde_json::to_vec(body).map_err(|error| format!("payload encode failed: {error}"))?;
-        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
-        loop {
-            let mut written: usize = 0;
-            let vtable = self.vtable.0;
-            // SAFETY: the copied vtable is live for the activation; the
-            // call runs with an empty foreign stack on this thread.
-            let status = unsafe {
-                (vtable.require)(
-                    vtable.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    &raw mut written,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!("{service} reply exceeded the out-buffer ceiling"));
-                }
-                buffer.resize(buffer.len() * 2, 0);
-                continue;
-            }
-            let reply = buffer[..written.min(buffer.len())].to_vec();
-            return match status {
-                STATUS_OK => serde_json::from_slice(&reply)
-                    .map_err(|error| format!("{service} reply undecodable: {error}")),
-                _ => Err(message_of(&reply)),
-            };
-        }
+        let reply = self.link.require(service, method, &bytes)?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("{service} reply undecodable: {error}"))
     }
 
     fn emit(&self, event: &str, payload: &Value) {
         let bytes = serde_json::to_vec(payload).unwrap_or_default();
-        // SAFETY: the copied vtable is live for the activation.
-        unsafe {
-            let _ = (self.vtable.0.emit)(
-                self.vtable.0.host_handle,
-                event.as_ptr(),
-                event.len(),
-                bytes.as_ptr(),
-                bytes.len(),
-            );
-        }
+        let _ = self.link.emit(event, &bytes);
     }
 
     fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
-        let vtable = self.vtable.0;
-        // SAFETY: the copied vtable is live for the activation.
-        let status = unsafe {
-            (vtable.grant)(
-                vtable.host_handle,
-                target_service.as_ptr(),
-                target_service.len(),
-                granted_service.as_ptr(),
-                granted_service.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted_service} to {target_service} failed with host status {status}"
-            ))
-        }
+        self.link.grant(target_service, granted_service)
     }
 }
 
@@ -158,11 +90,6 @@ impl WireLink for BridgeLink {
     fn require(&self, service: &str, method: u32, body: &Value) -> Result<Value, String> {
         self.require_raw(service, method, body)
     }
-}
-
-/// Extracts the refusal text from one detail document.
-fn message_of(detail: &[u8]) -> String {
-    String::from_utf8_lossy(detail).into_owned()
 }
 
 /// One stderr diagnostic for an activation failure (the deployment
@@ -217,13 +144,17 @@ fn start(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
     )?);
     let run_id = uuid::Uuid::new_v4().to_string();
     let cancelled = Arc::new(AtomicBool::new(false));
-    state.runs.lock().expect("runs lock").insert(
-        run_id.clone(),
-        RunEntry {
-            cancelled: Arc::clone(&cancelled),
-            child: Arc::clone(&child),
-        },
-    );
+    state
+        .runs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            run_id.clone(),
+            RunEntry {
+                cancelled: Arc::clone(&cancelled),
+                child: Arc::clone(&child),
+            },
+        );
     let worker_link = Arc::clone(&state.link);
     let worker_runs = Arc::clone(&state.runs);
     let worker_config = config;
@@ -246,7 +177,11 @@ fn start(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
             );
         })
         .map_err(|error| format!("subagent-acp worker spawn failed: {error}"))?;
-    state.workers.lock().expect("workers lock").push(handle);
+    state
+        .workers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(handle);
     serde_json::to_vec(&json!({ "runId": run_id }))
         .map_err(|error| format!("reply encode failed: {error}"))
 }
@@ -294,7 +229,9 @@ fn run_worker(job: WorkerJob<'_>, emit: &dyn Fn(&str, &Value)) {
     if let Some(diagnostic) = outcome.diagnostic {
         result["diagnostic"] = json!(diagnostic);
     }
-    runs.lock().expect("runs lock").remove(run_id);
+    runs.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(run_id);
     emit(EVENT_SETTLED, &json!({ "runId": run_id, "result": result }));
     // The dsh dispose ladder: stdin EOF, the EOF grace window, then the
     // managed-range termination.
@@ -320,7 +257,11 @@ fn stop(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
         .get("runId")
         .and_then(Value::as_str)
         .ok_or_else(|| "subagent-acp stop requires runId".to_owned())?;
-    let entry = state.runs.lock().expect("runs lock").remove(run_id);
+    let entry = state
+        .runs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(run_id);
     let settled = entry.is_none();
     if let Some(entry) = entry {
         // Raise the flag first and leave stdin open: the engine answers a
@@ -337,7 +278,10 @@ fn stop(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
 /// Disposes every run (teardown): cancel, terminate, and join workers.
 fn dispose_all(state: &ShellState) {
     let runs = {
-        let mut runs = state.runs.lock().expect("runs lock");
+        let mut runs = state
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *runs)
     };
     for entry in runs.into_values() {
@@ -346,7 +290,10 @@ fn dispose_all(state: &ShellState) {
         entry.child.terminate();
     }
     let workers = {
-        let mut workers = state.workers.lock().expect("workers lock");
+        let mut workers = state
+            .workers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *workers)
     };
     for worker in workers {
@@ -404,7 +351,7 @@ pub(crate) unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the setup contract keeps `config` readable.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(value) = serde_json::from_slice::<Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -416,7 +363,7 @@ pub(crate) unsafe extern "C" fn setup(
         return std::ptr::null_mut();
     };
     let link = Arc::new(BridgeLink {
-        vtable: CopiedVtable(vtable),
+        link: fr_host_link::HostLink::new(vtable),
     });
     let registration = json!({
         "name": config.provider_name,
@@ -478,7 +425,7 @@ pub(crate) unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: the caller contract keeps the payload readable.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     let reply = match serve(state, method, bytes) {
         Ok(reply) => reply,
@@ -683,7 +630,7 @@ mod tests {
         let child = ScriptedChild::new();
         let state = super::ShellState {
             link: Arc::new(super::BridgeLink {
-                vtable: super::CopiedVtable(fr_wire::vtable::inert_host_exports()),
+                link: fr_host_link::HostLink::new(fr_wire::vtable::inert_host_exports()),
             }),
             config: config(),
             runs: Arc::new(Mutex::new(HashMap::new())),
@@ -719,7 +666,7 @@ mod tests {
         let child = ScriptedChild::new();
         let state = super::ShellState {
             link: Arc::new(super::BridgeLink {
-                vtable: super::CopiedVtable(fr_wire::vtable::inert_host_exports()),
+                link: fr_host_link::HostLink::new(fr_wire::vtable::inert_host_exports()),
             }),
             config: config(),
             runs: Arc::new(Mutex::new(HashMap::new())),

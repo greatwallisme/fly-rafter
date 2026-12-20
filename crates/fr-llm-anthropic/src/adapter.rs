@@ -1289,7 +1289,9 @@ fn run_anthropic(
     let is_oauth = matches!(key_face, KeyFace::Bearer(_));
     let retention = resolve_cache_retention(
         plan.profile.cache_retention,
-        std::env::var(PI_CACHE_RETENTION_ENV).ok().as_deref(),
+        fr_config::process::var(PI_CACHE_RETENTION_ENV)
+            .ok()
+            .as_deref(),
     );
     let wire = assemble_wire(plan, projected, versions, *compat, is_oauth, retention);
     let headers = build_headers(
@@ -2606,7 +2608,8 @@ mod tests {
         // before the test ends.
         unsafe { std::env::set_var("ANTHROPIC_API_KEY", "sk-ambient") };
         let lookup = |name: &str| {
-            fr_credentials::resolve_credential(store, name).or_else(|| std::env::var(name).ok())
+            fr_credentials::resolve_credential(store, name)
+                .or_else(|| fr_config::process::var(name).ok())
         };
         let hit = super::resolve_env_api_key(&lookup, "anthropic", &profile).expect("resolves");
         assert_eq!(
@@ -2616,7 +2619,8 @@ mod tests {
         );
         let absent = |_service: &str, _method: u32, _payload: &[u8]| Err("undeclared".to_owned());
         let lookup = |name: &str| {
-            fr_credentials::resolve_credential(absent, name).or_else(|| std::env::var(name).ok())
+            fr_credentials::resolve_credential(absent, name)
+                .or_else(|| fr_config::process::var(name).ok())
         };
         let hit = super::resolve_env_api_key(&lookup, "anthropic", &profile).expect("resolves");
         assert_eq!(

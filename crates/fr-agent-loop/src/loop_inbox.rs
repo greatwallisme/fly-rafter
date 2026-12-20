@@ -535,7 +535,7 @@ mod tests {
         // SAFETY: `in_data` is valid for `in_len` readable bytes for this
         // call.
         let payload: serde_json::Value =
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .expect("request is JSON");
         fake.requests.push((method, payload.clone()));
         if method == fr_wire::services::session_persistence::METHOD_SESSION_APPEND

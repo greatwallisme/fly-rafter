@@ -1,4 +1,7 @@
-use super::{KeyAction, previous_boundary, next_boundary, handle_preview_chrome_key, ApprovalChoice, word_left, word_right};
+use super::{
+    ApprovalChoice, KeyAction, handle_preview_chrome_key, next_boundary, previous_boundary,
+    word_left, word_right,
+};
 use crate::model::Model;
 use crate::model::QuestionDialog;
 use crate::model::QuestionOtherEdit;

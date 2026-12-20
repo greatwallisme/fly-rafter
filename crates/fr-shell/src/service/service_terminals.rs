@@ -139,7 +139,7 @@ impl ShellService {
                     if Instant::now() >= deadline {
                         return Ok(json!({ "settled": false }));
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(5));
                 }
                 let result = operation
                     .done()

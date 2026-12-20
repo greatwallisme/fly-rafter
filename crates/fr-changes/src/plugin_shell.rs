@@ -26,6 +26,7 @@
 //! loop (the serial in-process listener face), so the record fires on
 //! `turn/end` alone (the PRD 19.2 entry).
 
+use fr_host_link::HostLink;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
@@ -83,77 +84,6 @@ const EVENT_SESSION_DISPOSED: u32 = 2;
 /// The log-only event type the record arm appends (the dsh
 /// `SessionEventMap` extension).
 pub const EVENT_WORKSPACE_CHANGES: &str = "workspace/changes";
-
-/// The copied host vtable the persistence reads and the grants drive.
-#[derive(Debug, Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/emit/grant from any
-// plugin thread, concurrently; the copy stays valid until this
-// activation's `teardown` returns.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which
-// the same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// One growable-buffer require (the shared outbound loop).
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        fr_wire::outbound::call_growable(|out| {
-            let mut len = 0_usize;
-            // SAFETY: the copied vtable is live until teardown; the
-            // buffer and length slots are valid for the call.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    out.as_mut_ptr(),
-                    out.len(),
-                    &raw mut len,
-                )
-            };
-            (status, len.min(out.len()))
-        })
-        .map_err(|(status, body)| {
-            let message = String::from_utf8_lossy(&body).into_owned();
-            if message.is_empty() {
-                format!("{service} require returned status {status}")
-            } else {
-                message
-            }
-        })
-    }
-
-    /// One D31 grant (no call, no buffer).
-    fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until this activation's
-        // `teardown` returns; both names are read-only byte strings for
-        // the call.
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target_service.as_ptr(),
-                target_service.len(),
-                granted_service.as_ptr(),
-                granted_service.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted_service} to {target_service} failed with host status {status}"
-            ))
-        }
-    }
-}
 
 /// The wire seam the record arms append through (the dsh
 /// `session.append('workspace/changes', {turn})` call site).
@@ -345,7 +275,7 @@ fn web_api_is_active(link: &HostLink) -> bool {
         // No pause after the final refusal: the window is bounded by the
         // attempt count, not one extra interval past it.
         if attempt + 1 < WEB_API_PROBE_ATTEMPTS {
-            std::thread::sleep(WEB_API_PROBE_INTERVAL);
+            let _outcome = fr_timeout::WaitToken::new().wait_for(WEB_API_PROBE_INTERVAL);
         }
     }
     false
@@ -655,13 +585,13 @@ unsafe extern "C" fn setup(
         writeln_err("{PLUGIN_NAME}: activation declined (null host vtable)");
         return std::ptr::null_mut();
     };
-    let link = HostLink { host: host_value };
+    let link = HostLink::new(host_value);
     let config_bytes: &[u8] = if config.is_null() || config_len == 0 {
         &[]
     } else {
         // SAFETY: the host contract delivers `config` valid for
         // `config_len` readable bytes for the duration of the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config) = config_from(config_bytes) else {
         writeln_err("{PLUGIN_NAME}: activation declined (config decode)");
@@ -739,7 +669,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the
@@ -784,7 +714,7 @@ unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match event {
         EVENT_SESSION_EVENT => {
@@ -945,7 +875,7 @@ mod tests {
         // SAFETY: the vtable contract keeps the service name readable for
         // its declared length.
         let service =
-            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)) };
+            unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len)) };
         match (service.as_ref(), method) {
             (
                 session_persistence::SERVICE_NAME,
@@ -996,10 +926,10 @@ mod tests {
         let state = unsafe { &*host.cast::<TestHost>() };
         // SAFETY: the name buffers are readable for their declared lengths.
         let target =
-            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(target, target_len)) };
+            unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(target, target_len)) };
         // SAFETY: same contract as `target`.
         let granted =
-            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(granted, granted_len)) };
+            unsafe { String::from_utf8_lossy(fr_host_link::read_host_slice(granted, granted_len)) };
         state
             .grants
             .lock()

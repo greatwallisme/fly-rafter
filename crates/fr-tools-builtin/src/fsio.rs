@@ -569,8 +569,13 @@ fn stat_regular_file(
 /// The stat preflight, the binary sample, or the strict decode.
 pub fn read_whole_text(target: &LocalTarget, signal: &dyn Fn() -> bool) -> Result<String, FsError> {
     stat_regular_file(target, "read", signal)?;
-    let raw = std::fs::read(&target.target_key).map_err(|error| {
-        if is_missing(&error) {
+    let raw = fr_fs_util::read_bounded(
+        &target.target_key,
+        fr_fs_util::TOOL_READ_LIMIT,
+        "tool file read",
+    )
+    .map_err(|error| {
+        if error.is_not_found() {
             FsError::new(
                 FsErrorCode::NotFound,
                 format!("cannot read \"{}\": not found", target.display_path),
@@ -1111,16 +1116,18 @@ pub fn read_for_edit(
     if signal() {
         return Err(FsError::new(FsErrorCode::Aborted, "edit aborted"));
     }
-    let buffer = std::fs::read(absolute_path).map_err(|error| {
-        if is_missing(&error) {
-            FsError::new(
-                FsErrorCode::NotFound,
-                format!("cannot edit \"{display_path}\": not found"),
-            )
-        } else {
-            FsError::new(FsErrorCode::IoError, error.to_string())
-        }
-    })?;
+    let buffer =
+        fr_fs_util::read_bounded(absolute_path, fr_fs_util::TOOL_READ_LIMIT, "tool file read")
+            .map_err(|error| {
+                if error.is_not_found() {
+                    FsError::new(
+                        FsErrorCode::NotFound,
+                        format!("cannot edit \"{display_path}\": not found"),
+                    )
+                } else {
+                    FsError::new(FsErrorCode::IoError, error.to_string())
+                }
+            })?;
     if signal() {
         return Err(FsError::new(FsErrorCode::Aborted, "edit aborted"));
     }

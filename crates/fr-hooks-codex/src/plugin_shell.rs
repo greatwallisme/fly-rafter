@@ -72,7 +72,7 @@ unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the activation contract keeps config readable for this call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         eprintln!("{PLUGIN_NAME}: activation refused: config is not JSON");
@@ -106,7 +106,7 @@ unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: in_len is nonzero and in_data is valid for in_len bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: handle came from setup and is live until teardown.
     let state = unsafe { &*handle.cast::<BridgeState>() };
@@ -144,7 +144,7 @@ unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: in_len is nonzero and in_data is valid for in_len bytes.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: live handle per the export-table contract.
     let state = unsafe { &*handle.cast::<BridgeState>() };
@@ -190,7 +190,7 @@ unsafe extern "C" fn on_next(
         &[]
     } else {
         // SAFETY: the host passes one readable continuation payload.
-        unsafe { std::slice::from_raw_parts(data, len) }
+        unsafe { fr_host_link::read_host_slice(data, len) }
     };
     // SAFETY: live handle per the export-table contract.
     let state = unsafe { &*handle.cast::<BridgeState>() };

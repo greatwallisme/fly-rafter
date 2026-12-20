@@ -244,7 +244,10 @@ impl WriteQueue {
     /// mid-charge.
     #[must_use]
     pub fn max_bytes(&self) -> u64 {
-        self.inner.lock().expect("write queue lock").max_bytes
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .max_bytes
     }
 
     /// The bytes currently charged (the dsh `queuedBytes`).
@@ -255,7 +258,10 @@ impl WriteQueue {
     /// mid-charge.
     #[must_use]
     pub fn queued_bytes(&self) -> u64 {
-        self.inner.lock().expect("write queue lock").queued_bytes
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queued_bytes
     }
 
     /// Admits one frame body, rejecting when the body alone or the
@@ -278,7 +284,10 @@ impl WriteQueue {
             Limit(u64),
         }
         let verdict = {
-            let mut state = self.inner.lock().expect("write queue lock");
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if size > state.max_bytes || state.queued_bytes + size > state.max_bytes {
                 Verdict::Limit(state.max_bytes)
             } else {

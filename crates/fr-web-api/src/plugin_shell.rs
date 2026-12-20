@@ -1111,16 +1111,20 @@ fn coordinates(request: &RouteRequest) -> Coordinates {
 /// failure falls back to `localhost`.
 #[must_use]
 pub fn host_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|text| text.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            std::env::var("HOSTNAME")
-                .ok()
-                .filter(|name| !name.is_empty())
-        })
-        .unwrap_or_else(|| "localhost".to_owned())
+    fr_fs_util::read_to_string_bounded(
+        "/proc/sys/kernel/hostname",
+        fr_fs_util::CONFIG_LIMIT,
+        "hostname read",
+    )
+    .ok()
+    .map(|text| text.trim().to_owned())
+    .filter(|name| !name.is_empty())
+    .or_else(|| {
+        fr_config::process::var("HOSTNAME")
+            .ok()
+            .filter(|name| !name.is_empty())
+    })
+    .unwrap_or_else(|| "localhost".to_owned())
 }
 
 /// The `web/api/attach` handler: grant the API face to the committed
@@ -1195,7 +1199,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: `config_len` is nonzero and `config` non-null, valid for
         // `config_len` readable bytes per the host contract.
-        let slice = unsafe { std::slice::from_raw_parts(config, config_len) };
+        let slice = unsafe { fr_host_link::read_host_slice(config, config_len) };
         serde_json::from_slice(slice).unwrap_or(Value::Null)
     };
     Box::into_raw(Box::new(ShellState::new(host, config))).cast::<std::ffi::c_void>()
@@ -1220,7 +1224,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
         // `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table
@@ -1287,7 +1291,7 @@ unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` nonzero and `in_data` non-null, valid for `in_len`
         // readable bytes per the host contract.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
             .unwrap_or(Value::Null)
     };
     // A disposed session's staged receipts clear with it (the dsh
@@ -1458,11 +1462,11 @@ mod tests {
         ) -> i32 {
             // SAFETY: the host passes valid byte buffers for their lengths.
             let target = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(target, target_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(target, target_len))
             };
             // SAFETY: same contract as the target slice.
             let granted = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(granted, granted_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(granted, granted_len))
             };
             LOG.lock()
                 .expect("lock")
@@ -1483,7 +1487,7 @@ mod tests {
         ) -> i32 {
             // SAFETY: the host passes valid byte buffers for their lengths.
             let service = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
             };
             LOG.lock()
                 .expect("lock")
@@ -1582,7 +1586,7 @@ mod tests {
         ) -> i32 {
             // SAFETY: the host passes valid byte buffers for their lengths.
             let service = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
             };
             if service != fr_wire::services::web_server::SERVICE_NAME
                 || method != fr_wire::services::web_server::METHOD_REGISTER_ROUTE
@@ -1602,7 +1606,7 @@ mod tests {
                 Value::Null
             } else {
                 // SAFETY: `in_len` is nonzero and `in_data` is valid for it.
-                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                     .unwrap_or(Value::Null)
             };
             let path = payload
@@ -1701,7 +1705,7 @@ mod tests {
         ) -> i32 {
             // SAFETY: the host passes valid byte buffers for their lengths.
             let service = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
             };
             if service == fr_wire::services::web_server::SERVICE_NAME
                 && method == fr_wire::services::web_server::METHOD_REGISTER_ROUTE
@@ -2052,13 +2056,13 @@ mod w4c_stream_poll_tests {
         ) -> i32 {
             // SAFETY: the host passes valid buffers for their lengths.
             let service = unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+                std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
             };
             let request: Value = if in_len == 0 || in_data.is_null() {
                 Value::Null
             } else {
                 // SAFETY: nonzero length with a valid pointer.
-                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                     .unwrap_or(Value::Null)
             };
             let key = request

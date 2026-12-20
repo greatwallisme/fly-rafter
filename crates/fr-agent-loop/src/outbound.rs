@@ -707,9 +707,9 @@ mod tests {
         let bus = unsafe { &*host.cast::<BusFake>() };
         // SAFETY: the wrapper under test passes slices valid for their
         // lengths per the vtable contract.
-        let event = unsafe { std::slice::from_raw_parts(event, event_len) }.to_vec();
+        let event = unsafe { fr_host_link::read_host_slice(event, event_len) }.to_vec();
         // SAFETY: same slice-validity contract as `event` above.
-        let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+        let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
         bus.events
             .lock()
             .expect("test bus lock")
@@ -733,9 +733,9 @@ mod tests {
         // SAFETY: `host` is the `GrantFake` pointer installed by the test.
         let fake = unsafe { &*host.cast::<GrantFake>() };
         // SAFETY: slice-validity contract as in `recording_emit`.
-        let target = unsafe { std::slice::from_raw_parts(target, target_len) }.to_vec();
+        let target = unsafe { fr_host_link::read_host_slice(target, target_len) }.to_vec();
         // SAFETY: same contract as `target`.
-        let granted = unsafe { std::slice::from_raw_parts(granted, granted_len) }.to_vec();
+        let granted = unsafe { fr_host_link::read_host_slice(granted, granted_len) }.to_vec();
         fake.grants
             .lock()
             .expect("test grant lock")

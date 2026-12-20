@@ -6,6 +6,22 @@
 //! and output interpretation; the execution policy rides the shared
 //! library.
 
+use fr_host_link::HostLink;
+
+trait HostLinkJsonExt {
+    fn require_json(&self, service: &str, method: u32, request: &Value) -> Result<Value, String>;
+}
+
+impl HostLinkJsonExt for HostLink {
+    fn require_json(&self, service: &str, method: u32, request: &Value) -> Result<Value, String> {
+        let bytes = serde_json::to_vec(request)
+            .map_err(|error| format!("{} request encode failed: {error}", "title provider"))?;
+        let reply = self.require_raw(service, method, &bytes)?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("{} reply decode failed: {error}", "title provider"))
+    }
+}
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,107 +66,6 @@ const DESCRIPTOR: &str = concat!(
     "\"llm\",\"session-persistence\"]}"
 );
 
-/// One copied host vtable with the outbound arms this shell uses (the
-/// projection-cache judgment).
-#[derive(Debug, Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/emit/grant from any
-// plugin thread, concurrently; the copy stays valid until this
-// activation's `teardown` returns.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// One synchronous require round trip with raw bytes out (the
-    /// growable-buffer caller contract).
-    fn require_raw(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut capacity = 4096usize;
-        loop {
-            let mut buffer = vec![0u8; capacity];
-            let mut len = 0usize;
-            // SAFETY: the copied vtable is live until teardown; the
-            // buffer and length slots are valid for the call.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buffer.as_mut_ptr(),
-                    capacity,
-                    &raw mut len,
-                )
-            };
-            match status {
-                STATUS_OK => {
-                    if len > capacity {
-                        return Err(format!("{service} reply length {len} exceeds its buffer"));
-                    }
-                    buffer.truncate(len);
-                    return Ok(buffer);
-                }
-                STATUS_CAPACITY if capacity < fr_wire::outbound::MAX_REPLY_CAPACITY => {
-                    capacity = (capacity * 2).min(fr_wire::outbound::MAX_REPLY_CAPACITY);
-                }
-                STATUS_CAPACITY => {
-                    return Err(format!("{service} reply exceeds the 16 MiB ceiling"));
-                }
-                _ => {
-                    let written = len.min(buffer.len());
-                    return Err(String::from_utf8_lossy(&buffer[..written]).into_owned());
-                }
-            }
-        }
-    }
-
-    /// One synchronous require round trip with JSON in and out.
-    fn require(&self, service: &str, method: u32, request: &Value) -> Result<Value, String> {
-        let bytes = serde_json::to_vec(request)
-            .map_err(|error| format!("title provider request encode failed: {error}"))?;
-        let reply = self.require_raw(service, method, &bytes)?;
-        serde_json::from_slice(&reply)
-            .map_err(|error| format!("title provider reply decode failed: {error}"))
-    }
-
-    /// One capability grant: the committed provider of `target_service`
-    /// may require this activation's `granted_service` without a static
-    /// inject (the fr-ptc D31 judgment; the title service's generation
-    /// threads are the narrow participation this activation shares).
-    fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until this activation's
-        // teardown returns; both names are read-only byte strings for
-        // the call's duration (the same contract as `require`/`emit`).
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target_service.as_ptr(),
-                target_service.len(),
-                granted_service.as_ptr(),
-                granted_service.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted_service} to {target_service} failed with host status {status}"
-            ))
-        }
-    }
-}
-
 /// The LLM generation seam over the outbound vtable (the dsh
 /// `ctx.llm` faces collapsed to the pull trio plus the metadata read;
 /// the fr-compaction judgment).
@@ -170,12 +85,18 @@ struct WorkFlags {
 
 impl WorkFlags {
     fn flag(&self, work_id: u64) -> Arc<AtomicBool> {
-        let mut flags = self.flags.lock().expect("work flags lock");
+        let mut flags = self
+            .flags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(flags.entry(work_id).or_default())
     }
 
     fn retire(&self, work_id: u64) {
-        self.flags.lock().expect("work flags lock").remove(&work_id);
+        self.flags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&work_id);
     }
 }
 
@@ -185,7 +106,7 @@ impl TitleLlmStream for WireTitleStream {
         provider: &str,
         model: &str,
     ) -> Result<fr_llm::generation::WireModelInfo, String> {
-        let reply = self.link.require(
+        let reply = self.link.require_json(
             llm::SERVICE_NAME,
             llm::METHOD_RESOLVE_MODEL_INFO,
             &json!({ "provider": provider, "model": model }),
@@ -201,7 +122,7 @@ impl TitleLlmStream for WireTitleStream {
             request,
             prepared_id: None,
         };
-        let reply = self.link.require(
+        let reply = self.link.require_json(
             llm::SERVICE_NAME,
             llm::METHOD_BEGIN,
             &serde_json::to_value(request)
@@ -225,7 +146,7 @@ impl TitleLlmStream for WireTitleStream {
         let request = fr_llm::generation::DrainRequest {
             generation_id: generation.to_owned(),
         };
-        let reply = self.link.require(
+        let reply = self.link.require_json(
             llm::SERVICE_NAME,
             llm::METHOD_DRAIN,
             &serde_json::to_value(request)
@@ -238,7 +159,7 @@ impl TitleLlmStream for WireTitleStream {
         let request = fr_llm::generation::AbortRequest {
             generation_id: generation.to_owned(),
         };
-        self.link.require(
+        self.link.require_json(
             llm::SERVICE_NAME,
             llm::METHOD_ABORT,
             &serde_json::to_value(request)
@@ -256,7 +177,7 @@ struct WireTitleLog {
 
 impl fr_session_title_llm::TitleLog for WireTitleLog {
     fn append(&self, event_type: &str, data: Value) -> Result<(), String> {
-        self.link.require(
+        self.link.require_json(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_SESSION_APPEND,
             &json!({ "id": self.session, "type": event_type, "data": data }),
@@ -390,7 +311,7 @@ unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the setup contract keeps `config` readable for the call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -429,7 +350,7 @@ unsafe extern "C" fn setup(
         },
     });
     if link
-        .require(
+        .require_json(
             session_title::SERVICE_NAME,
             session_title::METHOD_REGISTER,
             &registration,
@@ -464,7 +385,7 @@ unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: valid for `in_len` readable bytes per the call contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match state.serve(method, payload) {
         Ok(reply) => {

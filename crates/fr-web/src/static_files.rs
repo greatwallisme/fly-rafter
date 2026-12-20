@@ -280,9 +280,9 @@ pub fn serve_static(
         let body = render_index()?;
         return Ok(StaticResponse::typed(200, HTML_MIME, body.into_bytes()));
     }
-    match std::fs::read(&target) {
+    match fr_fs_util::read_bounded(&target, fr_fs_util::TOOL_READ_LIMIT, "web asset read") {
         Ok(body) => Ok(StaticResponse::typed(200, content_type_for(&target), body)),
-        Err(error) => classify_read_error(&error),
+        Err(error) => classify_read_error(&error.into_io()),
     }
 }
 

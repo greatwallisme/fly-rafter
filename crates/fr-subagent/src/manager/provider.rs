@@ -38,7 +38,10 @@ impl Provider {
 /// Whether an external run result is already terminal (the join probe's
 /// external arm).
 pub(super) fn is_terminal(run: &ExternalRun) -> bool {
-    run.result.lock().expect("external result lock").is_some()
+    run.result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
 }
 
 /// The resident provider name for the lifecycle edge.
@@ -46,7 +49,7 @@ pub(super) fn current_provider(manager: &Manager, child_id: &str) -> String {
     manager
         .resident
         .lock()
-        .expect("resident lock")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(child_id)
         .map_or_else(
             || "spawn".to_owned(),
@@ -69,7 +72,10 @@ impl Manager {
     /// holder panicked mid-registration.
     pub fn register_provider(&self, provider: Provider) -> Result<(), SubagentError> {
         {
-            let mut providers = self.providers.lock().expect("providers lock");
+            let mut providers = self
+                .providers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if providers
                 .iter()
                 .any(|existing| existing.name == provider.name)
@@ -97,7 +103,7 @@ impl Manager {
     pub fn provider_names(&self) -> Vec<String> {
         self.providers
             .lock()
-            .expect("providers lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|provider| provider.name.clone())
             .collect()
@@ -133,7 +139,7 @@ impl Manager {
     pub(super) fn provider(&self, name: &str) -> Result<Provider, SubagentError> {
         self.providers
             .lock()
-            .expect("providers lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|provider| provider.name == name)
             .cloned()
@@ -194,7 +200,9 @@ impl Manager {
         });
 
         let child_mutex = self.child_lock(&child_id);
-        let _guard = child_mutex.lock().expect("child lock");
+        let _guard = child_mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Re-check under the per-child serialization (dsh re-checks
         // admission and availability inside `locks.run`).
         self.assert_child_id_available(&child_id)?;
@@ -239,12 +247,12 @@ impl Manager {
         )?;
         self.resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(child_id.clone(), activation.clone());
         if request.delivery == DeliveryMode::Caller {
             self.caller_results
                 .lock()
-                .expect("caller results lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(child_id.clone(), Arc::new(Mutex::new(None)));
         }
         if let Some(schema) = &request.output_schema
@@ -387,12 +395,12 @@ impl Manager {
         }
         self.resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(child_id.clone(), activation);
         if request.delivery == DeliveryMode::Caller {
             self.caller_results
                 .lock()
-                .expect("caller results lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(child_id.clone(), Arc::new(Mutex::new(None)));
         }
         // The external catalog row (dsh `establishExternalCatalogChild`).
@@ -416,7 +424,7 @@ impl Manager {
         if let Some(current) = self
             .resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(&child_id)
         {
             current.announced = true;
@@ -436,10 +444,12 @@ impl Manager {
         let early = self
             .pending_external
             .lock()
-            .expect("pending settlements lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&run_id);
         if let Some(result) = early {
-            *result_cell.lock().expect("external result lock") = Some(result);
+            *result_cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
             self.settle_child(&child_id);
         }
         Ok(StartReceipt {
@@ -477,7 +487,10 @@ impl Manager {
             }
         }
         let activation = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident.get(target_session_id).cloned()
         };
         let Some(activation) = activation else {
@@ -518,9 +531,12 @@ impl Manager {
         let mut pending = self
             .pending_external
             .lock()
-            .expect("pending settlements lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let found = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident
                 .iter()
                 .find_map(|(child_id, activation)| match &activation.resource {
@@ -540,7 +556,9 @@ impl Manager {
             return true;
         };
         drop(pending);
-        *cell.lock().expect("external result lock") = Some(result);
+        *cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
         self.settle_child(&child_id);
         true
     }
@@ -554,7 +572,7 @@ impl Manager {
     pub fn provider_exists(&self, name: &str) -> bool {
         self.providers
             .lock()
-            .expect("providers lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .any(|provider| provider.name == name)
     }
@@ -576,7 +594,7 @@ impl Manager {
         let cell = self
             .caller_results
             .lock()
-            .expect("caller results lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(child_id)
             .cloned();
         let Some(cell) = cell else {
@@ -585,7 +603,10 @@ impl Manager {
                 format!("subagent activation \"{child_id}\" is not active"),
             ));
         };
-        Ok(cell.lock().expect("caller result lock").clone())
+        Ok(cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
     }
     /// Disposes one activation exactly (the dsh `activation.dispose()`):
     /// cancels and disposes the child session (local) or stops the run
@@ -603,9 +624,14 @@ impl Manager {
     /// per-child operation lock is poisoned.
     pub fn dispose_activation(&self, child_id: &str) -> Result<(), SubagentError> {
         let child_mutex = self.child_lock(child_id);
-        let _guard = child_mutex.lock().expect("child lock");
+        let _guard = child_mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let activation = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident.get(child_id).cloned()
         };
         let mut failures = Vec::new();
@@ -637,7 +663,7 @@ impl Manager {
             }
             self.resident
                 .lock()
-                .expect("resident lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(child_id);
             activation.pool.release();
             self.release_unused_root_pools();
@@ -659,11 +685,11 @@ impl Manager {
         }
         self.caller_results
             .lock()
-            .expect("caller results lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(child_id);
         self.catalog_cache
             .lock()
-            .expect("catalog cache lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(child_id);
         if failures.is_empty() {
             Ok(())
@@ -706,17 +732,17 @@ impl Manager {
         }
         self.resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&activation.child_id);
         activation.pool.release();
         self.release_unused_root_pools();
         self.caller_results
             .lock()
-            .expect("caller results lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&activation.child_id);
         self.catalog_cache
             .lock()
-            .expect("catalog cache lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&activation.child_id);
     }
     /// The natural-settlement entry the status listener calls (dsh
@@ -730,7 +756,10 @@ impl Manager {
     /// is poisoned; a prior holder panicked mid-operation.
     pub fn settle_child(&self, child_id: &str) {
         let activation = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             resident.get(child_id).cloned()
         };
         let Some(activation) = activation else {
@@ -740,10 +769,15 @@ impl Manager {
             return;
         }
         let child_mutex = self.child_lock(child_id);
-        let _guard = child_mutex.lock().expect("child lock");
+        let _guard = child_mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Re-read under the lock: a delivery may have re-armed the child.
         let activation = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(current) = resident.get(child_id) else {
                 return;
             };
@@ -775,18 +809,23 @@ impl Manager {
             let cell = self
                 .caller_results
                 .lock()
-                .expect("caller results lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&activation.child_id)
                 .cloned();
             if let Some(cell) = cell {
-                *cell.lock().expect("caller result lock") = Some(result.clone());
+                *cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
             }
         } else if activation.announced {
             let _guard = DeliveryInFlight::new(self, activation.parent_id.clone());
             self.deliver_settlement(activation, &result);
         }
         {
-            let mut resident = self.resident.lock().expect("resident lock");
+            let mut resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(current) = resident.get_mut(&activation.child_id) {
                 current.settled = true;
             }
@@ -794,7 +833,10 @@ impl Manager {
         if activation.delivery != DeliveryMode::Caller {
             activation.pool.release();
             {
-                let mut resident = self.resident.lock().expect("resident lock");
+                let mut resident = self
+                    .resident
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 resident.remove(&activation.child_id);
             }
             if matches!(
@@ -884,7 +926,7 @@ impl Manager {
                 return run
                     .result
                     .lock()
-                    .expect("external result lock")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone()
                     .unwrap_or_else(|| crate::domain::SubagentResult {
                         output: Vec::new(),
@@ -918,9 +960,13 @@ impl Manager {
         } else {
             epoch_stop_reason(&suffix)
         };
-        let structured_value = structured
-            .as_ref()
-            .and_then(|runtime| runtime.lock().expect("structured lock").captured().cloned());
+        let structured_value = structured.as_ref().and_then(|runtime| {
+            runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .captured()
+                .cloned()
+        });
         match (structured.as_ref(), structured_value) {
             (Some(_), Some(value)) => crate::domain::SubagentResult {
                 output,
@@ -963,7 +1009,10 @@ impl Manager {
         is_error: bool,
     ) {
         let runtime = {
-            let resident = self.resident.lock().expect("resident lock");
+            let resident = self
+                .resident
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(activation) = resident.get(agent_id) else {
                 return;
             };
@@ -978,12 +1027,10 @@ impl Manager {
             drop(resident);
             runtime
         };
-        runtime.lock().expect("structured lock").observe_result(
-            tool_name,
-            execution,
-            parent_execution,
-            is_error,
-        );
+        runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .observe_result(tool_name, execution, parent_execution, is_error);
     }
     /// Marks one live failure at the driver's error boundary (dsh
     /// `observeLocalFailure`): a later committed turn ending clears it.
@@ -993,7 +1040,10 @@ impl Manager {
     /// Panics when the resident map's lock is poisoned; a prior holder
     /// panicked mid-operation.
     pub fn observe_error(&self, session_id: &str) {
-        let mut resident = self.resident.lock().expect("resident lock");
+        let mut resident = self
+            .resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(activation) = resident.get_mut(session_id)
             && let Resource::Local { failed, .. } = &mut activation.resource
         {
@@ -1008,7 +1058,10 @@ impl Manager {
     /// Panics when the resident map's lock is poisoned; a prior holder
     /// panicked mid-operation.
     pub fn observe_turn_end(&self, session_id: &str) {
-        let mut resident = self.resident.lock().expect("resident lock");
+        let mut resident = self
+            .resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(activation) = resident.get_mut(session_id)
             && let Resource::Local { failed, .. } = &mut activation.resource
         {
@@ -1049,7 +1102,9 @@ impl Manager {
         let (observation, descriptor, agent_preset, route) =
             self.cold_resume_inputs(parent_id, child_id)?;
         let child_mutex = self.child_lock(child_id);
-        let _guard = child_mutex.lock().expect("child lock");
+        let _guard = child_mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // No availability assertion here: cold resume ADOPTS the persisted
         // child, whose log is observable by construction (dsh `coldResume`
         // re-checks admission, not identity availability; a live-driver
@@ -1094,7 +1149,7 @@ impl Manager {
         let _ = (cwd, depth, agent_preset);
         self.resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(child_id.to_owned(), activation);
         // The admission rides the SAME per-child critical section (dsh
         // `deliverFollowup`'s single `locks.run` domain): the child lock
@@ -1229,7 +1284,9 @@ impl Manager {
     ) -> Result<String, SubagentError> {
         let _ = activation;
         let child_mutex = self.child_lock(child_id);
-        let _guard = child_mutex.lock().expect("child lock");
+        let _guard = child_mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.admit_under_lock(parent_id, child_id, content, delivery, source)
     }
     /// Admits one message across the final synchronous cutoff (dsh
@@ -1251,7 +1308,10 @@ impl Manager {
         delivery: Delivery,
         source: Option<&serde_json::Value>,
     ) -> Result<String, SubagentError> {
-        let resident = self.resident.lock().expect("resident lock");
+        let resident = self
+            .resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(current) = resident.get(child_id) else {
             return Err(SubagentError::new(
                 "ACTIVATION_CLOSING",
@@ -1267,7 +1327,10 @@ impl Manager {
             structured: Some(runtime),
             ..
         } = &current.resource
-            && !runtime.lock().expect("structured lock").accepts_input()
+            && !runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .accepts_input()
         {
             return Err(SubagentError::new(
                 "INPUT_CLOSED",
@@ -1312,7 +1375,7 @@ impl Manager {
         if let Some(current) = self
             .resident
             .lock()
-            .expect("resident lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(child_id)
         {
             current.announced = true;

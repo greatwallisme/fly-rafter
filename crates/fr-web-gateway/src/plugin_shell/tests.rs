@@ -35,13 +35,14 @@ unsafe extern "C" fn stream_require(
     out_len: *mut usize,
 ) -> i32 {
     // SAFETY: the host passes valid buffers for their lengths.
-    let service =
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len)) };
+    let service = unsafe {
+        std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
+    };
     let request: Value = if in_len == 0 || in_data.is_null() {
         Value::Null
     } else {
         // SAFETY: nonzero length with a valid pointer.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
             .unwrap_or(Value::Null)
     };
     let reply = match (service, method) {
@@ -946,12 +947,13 @@ unsafe extern "C" fn control_filter_require(
     // easy to misuse, so the raw pointer is captured first.
     let service_ptr = service;
     // SAFETY: the host passes valid buffers for their lengths.
-    let service =
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len)) };
+    let service = unsafe {
+        std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
+    };
     if service == fr_wire::services::remote_access::SERVICE_NAME {
         // SAFETY: `in_data` is valid for `in_len` bytes per the host contract.
         let request: Value =
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .unwrap_or(Value::Null);
         // `decide` gates the open (a global `session/control` action) and is
         // allowed; `allows` filters the per-session blocks/frames and admits
@@ -1238,8 +1240,9 @@ unsafe extern "C" fn bridge_require(
     out_len: *mut usize,
 ) -> i32 {
     // SAFETY: the host passes valid buffers for their lengths.
-    let service =
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len)) };
+    let service = unsafe {
+        std::str::from_utf8_unchecked(fr_host_link::read_host_slice(service, service_len))
+    };
     if service == "remoteAccess" && method == fr_wire::services::remote_access::METHOD_DECIDE {
         if *DECIDE_FAILS.lock().expect("decide-fails") {
             return 1; // STATUS_FAILED
@@ -1274,13 +1277,13 @@ unsafe extern "C" fn bridge_emit(
 ) -> i32 {
     // SAFETY: the host passes valid buffers for their lengths.
     let name =
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(event, event_len)) }
+        unsafe { std::str::from_utf8_unchecked(fr_host_link::read_host_slice(event, event_len)) }
             .to_owned();
     let value: Value = if payload_len == 0 || payload.is_null() {
         Value::Null
     } else {
         // SAFETY: nonzero length with a valid pointer.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(payload, payload_len) })
             .unwrap_or(Value::Null)
     };
     EMITTED.lock().expect("emitted").push((name, value));

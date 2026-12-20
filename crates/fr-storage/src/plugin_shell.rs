@@ -1,6 +1,7 @@
 //! The dylib shell: the descriptor, the baked storage root, the emit
 //! wiring, and the export table (the fr-shell export shape).
 
+pub use fr_host_link::HostLink;
 use std::io::Write as _;
 use std::os::raw::c_void;
 use std::path::PathBuf;
@@ -19,51 +20,6 @@ use crate::service::{PLUGIN_NAME, StorageDomainService};
 /// listeners (the storage root rides the baked environment chain).
 const DESCRIPTOR: &str =
     "{\"name\":\"fr-storage\",\"provide\":[\"storage-domain\"],\"inject\":[],\"listen\":{}}";
-
-/// One copied host vtable (the fr-shell `HostLink` shape).
-#[derive(Clone, Copy)]
-pub struct HostLink {
-    host: HostExports,
-}
-
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostLink").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: the copied vtable's raw host handle is opaque to this plugin
-// and the export-table contract serializes host calls per activation;
-// the fr-shell judgment carries the same declaration.
-unsafe impl Send for HostLink {}
-// SAFETY: see `Send` — every host call goes through the same serialized
-// entry point.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Copies one vtable.
-    #[must_use]
-    pub(crate) const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Publishes one kernel event with a JSON payload (the dsh
-    /// `domain/changed` carrier; observer failures are contained by the
-    /// host's status reply and surfaced as a log on the host side).
-    pub(crate) fn emit(&self, event: &str, payload: &str) {
-        // SAFETY: the vtable contract guarantees validity for this call;
-        // byte-string arguments are read-only for the call's duration.
-        let _status = unsafe {
-            (self.host.emit)(
-                self.host.host_handle,
-                event.as_ptr(),
-                event.len(),
-                payload.as_ptr(),
-                payload.len(),
-            )
-        };
-    }
-}
 
 /// The plugin state behind the export-table handle.
 #[derive(Debug)]
@@ -96,9 +52,9 @@ pub fn baked_storage_root_from(
 #[must_use]
 pub fn baked_storage_root() -> PathBuf {
     baked_storage_root_from(
-        std::env::var("FR_STORAGE_ROOT").ok().as_deref(),
-        std::env::var("FR_HOME").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
+        fr_config::process::var("FR_STORAGE_ROOT").ok().as_deref(),
+        fr_config::process::var("FR_HOME").ok().as_deref(),
+        fr_config::process::var("HOME").ok().as_deref(),
     )
 }
 
@@ -131,7 +87,7 @@ pub fn build_state(link: Option<HostLink>) -> Option<StorageState> {
             "operation": operation,
             "value": changed.value,
         });
-        link.emit("domain/changed", &payload.to_string());
+        let _ = link.emit("domain/changed", payload.to_string().as_bytes());
     });
     if let Err(error) = facility.mount(root, emit) {
         eprintln!("fr-storage: facility mount failed: {error}");
@@ -180,7 +136,7 @@ unsafe extern "C" fn setup(
         } else {
             // SAFETY: the activation contract keeps `config` readable
             // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
+            unsafe { fr_host_link::read_host_slice(config, config_len) }
         };
         let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
             return std::ptr::null_mut();
@@ -223,7 +179,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the

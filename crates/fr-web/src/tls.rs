@@ -24,12 +24,14 @@ use crate::config::TlsPaths;
 /// content, which would bind a listener that can never complete a handshake)
 /// reports the config field and the resolved path.
 fn read_material(field: &str, path: &Path) -> Result<String, String> {
-    let content = std::fs::read_to_string(path).map_err(|error| {
-        format!(
-            "webserver: cannot read tls.{field} {}: {error}",
-            path.display()
-        )
-    })?;
+    let content =
+        fr_fs_util::read_to_string_bounded(path, fr_fs_util::TOOL_READ_LIMIT, "web asset read")
+            .map_err(|error| {
+                format!(
+                    "webserver: cannot read tls.{field} {}: {error}",
+                    path.display()
+                )
+            })?;
     if content.trim().is_empty() {
         return Err(format!(
             "webserver: tls.{field} {} is empty",

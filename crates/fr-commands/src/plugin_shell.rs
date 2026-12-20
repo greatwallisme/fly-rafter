@@ -6,6 +6,7 @@
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
+use fr_host_link::HostLink;
 use serde_json::{Value, json};
 
 use crate::execute::Executor;
@@ -28,87 +29,6 @@ const DESCRIPTOR: &[u8] = concat!(
 )
 .as_bytes();
 
-/// One copied host vtable (the require + emit arms).
-#[derive(Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostLink").finish_non_exhaustive()
-    }
-}
-
-// SAFETY: the vtable contract allows require/emit from any plugin
-// thread; the copy stays valid until this activation's `teardown`.
-unsafe impl Send for HostLink {}
-// SAFETY: see `Send` — every call goes through the same serialized host
-// entry point.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Wraps one copied vtable.
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Performs one synchronous cross-plugin call; a failed status
-    /// returns the plugin's raw failure body.
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: buffers are caller-owned per the export-table
-            // contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(String::from_utf8_lossy(&buf).into_owned());
-        }
-    }
-
-    /// Publishes one kernel event.
-    fn emit(&self, event: &str, payload: &str) {
-        // SAFETY: the vtable contract guarantees validity for this call;
-        // byte-string arguments are read-only for the call's duration.
-        let _status = unsafe {
-            (self.host.emit)(
-                self.host.host_handle,
-                event.as_ptr(),
-                event.len(),
-                payload.as_ptr(),
-                payload.len(),
-            )
-        };
-    }
-}
-
 impl CommandHost for HostLink {
     fn append(&self, session: &str, event_type: &str, data: Value) -> Result<(), String> {
         let bytes = serde_json::to_vec(&json!({
@@ -130,7 +50,7 @@ impl CommandHost for HostLink {
     }
 
     fn emit(&self, event: &str, payload: &Value) {
-        Self::emit(self, event, &payload.to_string());
+        let _ = self.emit(event, payload.to_string().as_bytes());
     }
 }
 
@@ -209,7 +129,7 @@ unsafe extern "C" fn setup(
     // One registration-change notification per built-in (the dsh
     // `commands/change` broadcast; the payload is empty).
     let on_change = || {
-        link.emit(fr_wire::services::events::EVENT_COMMANDS_CHANGE, "{}");
+        let _ = link.emit(fr_wire::services::events::EVENT_COMMANDS_CHANGE, b"{}");
     };
     let registered = if web_commands {
         crate::builtins::register_builtins_with_web(executor.registry_mut(), on_change)
@@ -233,7 +153,7 @@ fn read_web_commands(config: *const u8, config_len: usize) -> Option<bool> {
     } else {
         // SAFETY: the activation contract keeps `config` readable for this
         // call; absent config arrives as null (the fr-ptc judgment).
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return None;
@@ -267,7 +187,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null per the host
         // contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = match crate::service::serve(&state.executor, &state.link, method, payload) {
         Ok(reply) => reply,

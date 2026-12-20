@@ -231,8 +231,8 @@ impl WebRuntime {
         Self {
             search_providers: Vec::new(),
             fetch_providers: Vec::new(),
-            search_provider_env: std::env::var("FR_WEB_SEARCH_PROVIDER").ok(),
-            fetch_provider_env: std::env::var("FR_WEB_FETCH_PROVIDER").ok(),
+            search_provider_env: fr_config::process::var("FR_WEB_SEARCH_PROVIDER").ok(),
+            fetch_provider_env: fr_config::process::var("FR_WEB_FETCH_PROVIDER").ok(),
         }
     }
 

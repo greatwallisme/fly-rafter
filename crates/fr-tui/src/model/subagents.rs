@@ -1,4 +1,7 @@
-use super::{truncate_activity, Model, ToolCard, message_text, assistant_visible_text, assistant_visible_reasoning, Block, ToolStatus};
+use super::{
+    Block, Model, ToolCard, ToolStatus, assistant_visible_reasoning, assistant_visible_text,
+    message_text, truncate_activity,
+};
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SessionEventData;
 use fr_wire::ids::ToolCallId;

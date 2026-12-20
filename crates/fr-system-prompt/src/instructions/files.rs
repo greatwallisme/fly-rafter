@@ -74,7 +74,9 @@ impl FileSeam for StdFs {
     }
 
     fn read_text_bounded(&mut self, path: &str, max_source_bytes: u64) -> Option<String> {
-        let bytes = std::fs::read(path).ok()?;
+        let bytes =
+            fr_fs_util::read_bounded(path, fr_fs_util::TOOL_READ_LIMIT, "instruction file read")
+                .ok()?;
         if u64::try_from(bytes.len()).ok()? > max_source_bytes {
             return None;
         }

@@ -562,7 +562,8 @@ impl RemoteTerminalHandle {
             if self.poll_done() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(TERMINAL_MONITOR_POLL_MS));
+            let _outcome = fr_timeout::WaitToken::new()
+                .wait_for(Duration::from_millis(TERMINAL_MONITOR_POLL_MS));
         }
     }
 

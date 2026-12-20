@@ -23,6 +23,9 @@ default = ["plugin-export"]
 plugin-export = []
 
 [dependencies]
+fr-fs-util.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 fr-agent-loop.workspace = true
@@ -40,6 +43,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 uuid.workspace = true
+
 
 [lints]
 workspace = true

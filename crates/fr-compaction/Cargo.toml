@@ -13,6 +13,9 @@ description = "Context compaction plugin (dsh compaction 1:1)"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-config.workspace = true
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
 dougong-abi.workspace = true
@@ -29,6 +32,7 @@ serde_json.workspace = true
 sha2.workspace = true
 # The sweep's POSIX trust checks (geteuid; the M1 platform gate pins Linux).
 libc.workspace = true
+
 
 [lints]
 workspace = true

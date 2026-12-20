@@ -109,14 +109,14 @@ pub(super) unsafe extern "C" fn fake_require(
         String::new()
     } else {
         // SAFETY: the caller passes a service-name byte slice.
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(service, service_len) })
+        String::from_utf8_lossy(unsafe { fr_host_link::read_host_slice(service, service_len) })
             .into_owned()
     };
     let payload: Value = if in_len == 0 || in_data.is_null() {
         Value::Null
     } else {
         // SAFETY: the caller passes a payload byte slice.
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
             .unwrap_or(Value::Null)
     };
     link.calls
@@ -169,11 +169,11 @@ pub(super) unsafe extern "C" fn fake_emit(
     // SAFETY: the host handle follows the export contract.
     let link = unsafe { &*host.cast::<FakeLink>() };
     // SAFETY: the event-name slice follows the export contract.
-    let name = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(event, event_len) })
+    let name = String::from_utf8_lossy(unsafe { fr_host_link::read_host_slice(event, event_len) })
         .into_owned();
     // SAFETY: the payload slice follows the export contract.
     let value: Value =
-        serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+        serde_json::from_slice(unsafe { fr_host_link::read_host_slice(payload, payload_len) })
             .unwrap_or(Value::Null);
     link.emits.lock().expect("emits").push((name, value));
     dougong_abi::STATUS_OK
@@ -189,11 +189,12 @@ pub(super) unsafe extern "C" fn fake_grant(
     // SAFETY: the host handle follows the export contract.
     let link = unsafe { &*host.cast::<FakeLink>() };
     // SAFETY: the target-name slice follows the export contract.
-    let target = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(target, target_len) })
-        .into_owned();
+    let target =
+        String::from_utf8_lossy(unsafe { fr_host_link::read_host_slice(target, target_len) })
+            .into_owned();
     // SAFETY: the granted-name slice follows the export contract.
     let granted =
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(granted, granted_len) })
+        String::from_utf8_lossy(unsafe { fr_host_link::read_host_slice(granted, granted_len) })
             .into_owned();
     link.grants.lock().expect("grants").push((target, granted));
     dougong_abi::STATUS_OK

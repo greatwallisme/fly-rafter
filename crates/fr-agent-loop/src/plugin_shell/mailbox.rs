@@ -259,7 +259,10 @@ impl SessionMailbox {
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     #[must_use]
     pub fn has_commands(&self) -> bool {
-        let inner = self.inner.lock().expect("mailbox lock poisoned");
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         !inner.commands.is_empty() || inner.applying > 0
     }
 
@@ -274,7 +277,10 @@ impl SessionMailbox {
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn pop_command(&self) -> Option<InboundCommand> {
         let command = {
-            let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let command = inner.commands.pop_front()?;
             inner.applying += 1;
             command
@@ -289,7 +295,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn command_applied(&self) {
-        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.applying = inner.applying.saturating_sub(1);
     }
 
@@ -301,7 +310,10 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn set_route(&self, provider: Option<String>, model: Option<String>) {
-        let mut route = self.route.lock().expect("route lock poisoned");
+        let mut route = self
+            .route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if route.is_none() {
             *route = Some(RouteFacts { provider, model });
         }
@@ -314,7 +326,10 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn route(&self) -> Option<RouteFacts> {
-        self.route.lock().expect("route lock poisoned").clone()
+        self.route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Replaces the declared options for future turns (the create/resume
@@ -327,7 +342,7 @@ impl SessionMailbox {
         *self
             .declared
             .lock()
-            .expect("declared options lock poisoned") = options;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = options;
     }
 
     /// Reads the declared options for future turns.
@@ -339,7 +354,7 @@ impl SessionMailbox {
     pub fn declared_options(&self) -> AgentOptions {
         self.declared
             .lock()
-            .expect("declared options lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -355,7 +370,7 @@ impl SessionMailbox {
         let mut options = self
             .declared
             .lock()
-            .expect("declared options lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(provider) = &selection.provider {
             options.provider = Some(provider.clone());
         }
@@ -365,7 +380,10 @@ impl SessionMailbox {
         if let Some(effort) = &selection.reasoning_effort {
             options.reasoning_effort = Some(effort.clone());
         }
-        let mut route = self.route.lock().expect("route lock poisoned");
+        let mut route = self
+            .route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *route = Some(RouteFacts {
             provider: options.provider.clone(),
             model: options.model.clone(),
@@ -381,7 +399,7 @@ impl SessionMailbox {
     pub fn queue_selection(&self, message_id: &str, selection: AgentOptions) {
         self.pending_selections
             .lock()
-            .expect("pending selections lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(message_id.to_owned(), selection);
     }
 
@@ -395,7 +413,7 @@ impl SessionMailbox {
         let mut pending = self
             .pending_selections
             .lock()
-            .expect("pending selections lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut pinned = None;
         for message in claimed {
             let Some(id) = crate::inbox::message_id(message) else {
@@ -411,7 +429,7 @@ impl SessionMailbox {
             *self
                 .turn_selection
                 .lock()
-                .expect("turn selection lock poisoned") = Some((turn, selection));
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((turn, selection));
         }
     }
 
@@ -424,7 +442,7 @@ impl SessionMailbox {
     pub fn pinned_selection(&self, turn: u64) -> Option<AgentOptions> {
         self.turn_selection
             .lock()
-            .expect("turn selection lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .filter(|(pinned_turn, _)| *pinned_turn == turn)
             .map(|(_, selection)| selection.clone())
@@ -439,7 +457,7 @@ impl SessionMailbox {
         let mut pinned = self
             .turn_selection
             .lock()
-            .expect("turn selection lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pinned
             .as_ref()
             .is_some_and(|(pinned_turn, _)| *pinned_turn == turn)
@@ -468,11 +486,17 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn maintenance_begin(&self, session_id: &str) -> Result<String, String> {
-        let _transition = self.transition.lock().expect("transition lock poisoned");
+        let _transition = self
+            .transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.status() == crate::phase::AgentStatus::Running {
             return Err(format!("agent \"{session_id}\" already has active work"));
         }
-        let mut window = self.window.lock().expect("window lock poisoned");
+        let mut window = self
+            .window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if window.is_some() {
             return Err(format!("agent \"{session_id}\" already has active work"));
         }
@@ -496,7 +520,10 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn maintenance_poll(&self, token: &str) -> Result<bool, String> {
-        let window = self.window.lock().expect("window lock poisoned");
+        let window = self
+            .window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match window.as_ref() {
             Some(state) if state.token == token => Ok(state.aborted),
             _ => Err("no matching maintenance window".to_owned()),
@@ -515,7 +542,10 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn maintenance_end(&self, token: &str) -> Result<(), String> {
-        let mut window = self.window.lock().expect("window lock poisoned");
+        let mut window = self
+            .window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match window.as_ref() {
             Some(state) if state.token == token => {
                 *window = None;
@@ -536,7 +566,10 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn window_active(&self) -> bool {
-        self.window.lock().expect("window lock poisoned").is_some()
+        self.window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// Arms the window's abort flag (the driver's cancel arm; the dsh
@@ -546,7 +579,12 @@ impl SessionMailbox {
     ///
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn mark_window_aborted(&self) {
-        if let Some(state) = self.window.lock().expect("window lock poisoned").as_mut() {
+        if let Some(state) = self
+            .window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
             state.aborted = true;
         }
     }
@@ -570,7 +608,10 @@ impl SessionMailbox {
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn enqueue(&self, command: InboundCommand) {
         {
-            let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             inner.commands.push_back(command);
         }
         self.wake.notify_all();
@@ -604,7 +645,10 @@ impl SessionMailbox {
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub(super) fn notify_wake(&self) {
         {
-            let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             inner.pending_wake = true;
         }
         self.wake.notify_all();
@@ -618,7 +662,10 @@ impl SessionMailbox {
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn request_shutdown(&self) {
         {
-            let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             inner.shutdown = true;
         }
         self.wake.notify_all();
@@ -630,7 +677,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn drain_commands(&self) -> Vec<InboundCommand> {
-        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.commands.drain(..).collect()
     }
 
@@ -642,7 +692,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn absorb_wake(&self) -> bool {
-        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::replace(&mut inner.pending_wake, false)
     }
 
@@ -656,7 +709,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn wait_idle(&self) {
-        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         while inner.commands.is_empty() && !inner.shutdown {
             inner = self.wake.wait(inner).expect("mailbox wait");
         }
@@ -674,7 +730,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn wait_step(&self) {
-        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         while !inner.pending_wake && inner.commands.is_empty() && !inner.shutdown {
             inner = self.wake.wait(inner).expect("mailbox wait");
         }
@@ -694,7 +753,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn wait_retry_backoff(&self, deadline: std::time::Instant) -> RetryWait {
-        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if inner
                 .commands
@@ -730,7 +792,10 @@ impl SessionMailbox {
     ///
     /// Panics if the transition lock is poisoned (a holder panicked).
     pub fn with_turn_transition<R>(&self, step: impl FnOnce() -> R) -> R {
-        let _transition = self.transition.lock().expect("transition lock poisoned");
+        let _transition = self
+            .transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         step()
     }
 
@@ -740,7 +805,10 @@ impl SessionMailbox {
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn is_shutdown(&self) -> bool {
-        self.inner.lock().expect("mailbox lock poisoned").shutdown
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .shutdown
     }
 }
 
@@ -779,7 +847,10 @@ impl SessionMap {
     ///
     /// Panics if the session map lock is poisoned (a holder panicked).
     pub fn notify_tool_settled(&self) {
-        let sessions = self.sessions.lock().expect("session map lock poisoned");
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for mailbox in sessions.values() {
             mailbox.notify_tool_settled();
         }
@@ -793,7 +864,10 @@ impl SessionMap {
 ///
 /// Panics if the session map lock is poisoned (a holder panicked).
 pub fn session_mailbox(map: &SessionMap, session_id: &str) -> Arc<SessionMailbox> {
-    let mut sessions = map.sessions.lock().expect("session map lock poisoned");
+    let mut sessions = map
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mailbox = Arc::clone(
         sessions
             .entry(session_id.to_owned())

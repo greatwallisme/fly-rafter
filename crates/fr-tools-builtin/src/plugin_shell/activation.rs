@@ -100,7 +100,7 @@ pub(super) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable
         // for this call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -180,7 +180,7 @@ pub(super) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the
@@ -314,7 +314,7 @@ pub(super) unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let outcome = match event {
         EV_JOB_SETTLED => handle_job_settled(state, payload),
@@ -520,9 +520,9 @@ pub(super) fn handle_session_event(
         } else {
             None
         };
-        let cells = guard
-            .cells_for(&header.session_id)
-            .expect("inserted or present above");
+        let Some(cells) = guard.cells_for(&header.session_id) else {
+            return Err("projection cells missing after insert".to_owned());
+        };
         let outcome = if let Some(rows) = seeded_rows {
             Some((cells.clone(), -1, Some(rows), None))
         } else if projection_relevant_event(kind) {
@@ -825,7 +825,7 @@ pub(super) fn read_default_mode(link: &HostLink) -> Option<Vec<&'static str>> {
 /// per-operation env re-read is the one seam-route deviation, recorded
 /// in the module notes).
 pub(super) fn web_env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    fr_config::process::var(name).ok()
 }
 
 /// The web runtime over the row config's provider sections: each

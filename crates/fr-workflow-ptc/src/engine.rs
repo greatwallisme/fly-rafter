@@ -1287,7 +1287,7 @@ fn execute_run(engine: &Engine, run: &Run) -> WorkflowResult {
             },
             Err(error) => return error_result(run, error),
         }
-        std::thread::sleep(ENGINE_POLL_INTERVAL);
+        let _outcome = fr_timeout::WaitToken::new().wait_for(ENGINE_POLL_INTERVAL);
     };
     if let Some(result) = cancelled_result_if_any(run) {
         return result;

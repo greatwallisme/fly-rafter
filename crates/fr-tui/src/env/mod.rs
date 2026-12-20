@@ -114,11 +114,11 @@ impl TermContext {
         Self {
             stdin_tty: io::stdin().is_terminal(),
             stdout_tty,
-            term: std::env::var("TERM").ok(),
-            colorterm: std::env::var("COLORTERM").ok(),
-            no_color: std::env::var_os("NO_COLOR").is_some(),
-            in_tmux: std::env::var_os("TMUX").is_some(),
-            in_screen: std::env::var_os("STY").is_some(),
+            term: fr_config::process::var("TERM").ok(),
+            colorterm: fr_config::process::var("COLORTERM").ok(),
+            no_color: fr_config::process::var_os("NO_COLOR").is_some(),
+            in_tmux: fr_config::process::var_os("TMUX").is_some(),
+            in_screen: fr_config::process::var_os("STY").is_some(),
         }
     }
 

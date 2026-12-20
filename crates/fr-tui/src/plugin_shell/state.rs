@@ -319,8 +319,9 @@ impl ShellState {
                 // A thread-spawn failure is exhaustion-level; surface it and
                 // request the process exit (the plugin's only console face).
                 let _ = writeln_stderr(&format!("fr: tui: UI thread spawn failed: {error}"));
-                self.link
-                    .emit("tui/exit", &json!({ "code": 1 }).to_string());
+                let _ = self
+                    .link
+                    .emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
             }
         }
     }

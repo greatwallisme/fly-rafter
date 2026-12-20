@@ -162,7 +162,7 @@ pub fn thinking_border_color(level: Option<&str>, palette: &Palette) -> Color {
 /// Whether the terminal's `COLORFGBG` advertises a light background
 /// (standard white index 7 or bright white 15).
 fn terminal_reports_light_background() -> bool {
-    std::env::var("COLORFGBG")
+    fr_config::process::var("COLORFGBG")
         .ok()
         .and_then(|value| {
             value

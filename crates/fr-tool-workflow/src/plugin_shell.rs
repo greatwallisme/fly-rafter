@@ -438,7 +438,7 @@ fn serve_execute(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, ShellFai
                 return Ok(body_error(&error));
             }
         }
-        std::thread::sleep(Duration::from_millis(10));
+        let _outcome = fr_timeout::WaitToken::new().wait_for(Duration::from_millis(10));
     };
     let _ = state.host.require_json(
         workflow_wire::SERVICE_NAME,
@@ -549,7 +549,7 @@ pub(crate) unsafe extern "C" fn setup(
         b"null"
     } else {
         // SAFETY: the activation contract keeps config readable for this call.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<Value>(config_bytes) else {
         eprintln!("fr: {PLUGIN_NAME}: activation refused: config is not JSON");
@@ -605,7 +605,7 @@ pub(crate) unsafe extern "C" fn call(
         &[]
     } else {
         // SAFETY: valid for in_len bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     if state.closed.load(Ordering::Acquire) {
         // SAFETY: host buffer contract.

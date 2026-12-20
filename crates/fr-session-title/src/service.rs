@@ -374,7 +374,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// thread cannot spawn (the other shells' same-activation contract).
     pub fn start_worker(self: &Arc<Self>) {
         let (tx, rx) = mpsc::channel::<EventJob>();
-        *self.jobs.lock().expect("jobs lock") = Some(tx);
+        *self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
         let service = Arc::clone(self);
         let handle = std::thread::Builder::new()
             .name("session-title-worker".to_owned())
@@ -391,7 +394,10 @@ impl<S: TitleSeams> TitleService<S> {
                 }
             })
             .expect("worker spawn");
-        *self.worker.lock().expect("worker lock") = Some(handle);
+        *self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
 
     /// Marshals one event job to the worker (the shell's `on_event`
@@ -407,7 +413,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// Panics when the jobs lock is poisoned.
     pub fn enqueue(&self, job: EventJob) -> Result<(), String> {
         let sender = {
-            let jobs = self.jobs.lock().expect("jobs lock");
+            let jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             jobs.as_ref().cloned()
         };
         sender
@@ -426,7 +435,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// Panics when a service-internal lock is poisoned.
     pub fn dispose(&self) {
         let cancel_targets: Vec<(String, u64, u64)> = {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.disposed = true;
             let registration_generation = state
                 .registration
@@ -449,15 +461,22 @@ impl<S: TitleSeams> TitleService<S> {
         for (session, work_id, registration_generation) in cancel_targets {
             self.cancel_generation(&session, work_id, registration_generation);
         }
-        *self.jobs.lock().expect("jobs lock") = None;
-        let worker = self.worker.lock().expect("worker lock").take();
+        *self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(worker) = worker {
             let _ = worker.join();
         }
         let handles: Vec<JoinHandle<()>> = self
             .generations
             .lock()
-            .expect("generations lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain(..)
             .map(|generation| generation.handle)
             .collect();
@@ -483,7 +502,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// subscription).
     fn on_session_disposed(self: &Arc<Self>, session: &str) {
         let cancelled = {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.live.remove(session);
             let cancelled = state
                 .work
@@ -502,7 +524,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// face of the matching registration generation.
     fn cancel_generation(&self, session: &str, work_id: u64, registration_generation: u64) {
         let endpoint = {
-            let state = self.state.lock().expect("state lock");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state
                 .registration
                 .as_ref()
@@ -524,7 +549,10 @@ impl<S: TitleSeams> TitleService<S> {
         };
         let seq = message.seq;
         let registration = {
-            let state = self.state.lock().expect("state lock");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.disposed {
                 return;
             }
@@ -553,7 +581,10 @@ impl<S: TitleSeams> TitleService<S> {
             let should_schedule = registration.automatic == Automatic::AllPrompts
                 || (!forked && input_count == 1 && no_current);
             if should_schedule {
-                let mut state = self.state.lock().expect("state lock");
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let work = state.work.entry(session.to_owned()).or_default();
                 work.pending = None;
                 work.active = None;
@@ -589,7 +620,10 @@ impl<S: TitleSeams> TitleService<S> {
                     .to_owned(),
             });
         let start = (|| -> Option<(Pending, ProviderEndpoint)> {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.disposed {
                 return None;
             }
@@ -629,7 +663,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// re-checks the fold so a raced acceptance never double-appends).
     fn ensure_fallback(&self, session: &str) -> Option<TitleSnapshot> {
         {
-            let state = self.state.lock().expect("state lock");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let early = state.disposed || !state.live.contains(session);
             drop(state);
             if early {
@@ -644,7 +681,10 @@ impl<S: TitleSeams> TitleService<S> {
             fold_title_input(&events).first?
         };
         {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let work = state.work.entry(session.to_owned()).or_default();
             let in_flight = work.fallback_in_flight;
             if !in_flight {
@@ -677,7 +717,10 @@ impl<S: TitleSeams> TitleService<S> {
                 .ok()?;
             self.fold_current(session)
         };
-        let mut state = self.state.lock().expect("state lock");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(work) = state.work.get_mut(session) {
             work.fallback_in_flight = false;
         }
@@ -697,7 +740,10 @@ impl<S: TitleSeams> TitleService<S> {
         reply: Option<Sender<Result<Option<TitleSnapshot>, String>>>,
     ) {
         let start = (|| -> Option<u64> {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let registration = state.registration.as_ref()?;
             if registration.generation != pending.registration_generation || registration.closing {
                 return None;
@@ -722,7 +768,10 @@ impl<S: TitleSeams> TitleService<S> {
             return;
         };
         {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.next_work_id = start;
         }
         let service = Arc::clone(self);
@@ -731,7 +780,10 @@ impl<S: TitleSeams> TitleService<S> {
         let pending = pending.clone();
         let route_owned = route.cloned();
         let provider_id = {
-            let state = self.state.lock().expect("state lock");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state
                 .registration
                 .as_ref()
@@ -766,7 +818,7 @@ impl<S: TitleSeams> TitleService<S> {
             .expect("generation spawn");
         self.generations
             .lock()
-            .expect("generations lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(GenerationHandle {
                 work_id: start,
                 handle,
@@ -777,7 +829,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// generation, active slot, revision and liveness must all still
     /// match.
     fn assert_current(&self, session: &str, pending: &Pending, work_id: u64) -> Result<(), String> {
-        let state = self.state.lock().expect("state lock");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = if state.disposed {
             Err("session-title service disposed".to_owned())
         } else {
@@ -805,7 +860,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// `finally` cleanup).
     fn settle_active(&self, session: &str, work_id: u64) {
         {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(work) = state.work.get_mut(session)
                 && work
                     .active
@@ -817,7 +875,7 @@ impl<S: TitleSeams> TitleService<S> {
         }
         self.generations
             .lock()
-            .expect("generations lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|handle| handle.work_id != work_id);
     }
 
@@ -876,7 +934,10 @@ impl<S: TitleSeams> TitleService<S> {
         // that watermark.
         let (_, events) = self.seams.read_events(session)?;
         let watermark = {
-            let state = self.state.lock().expect("state lock");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let watermark = state
                 .work
                 .get(session)
@@ -933,7 +994,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// Rejects work once the service has begun unloading or the session
     /// is not live (the dsh liveness gates of rename/refresh).
     fn assert_live(&self, session: &str) -> Result<(), TitleOpError> {
-        let state = self.state.lock().expect("state lock");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let outcome = if state.disposed {
             Err(TitleOpError::Failed(
                 "session-title service disposed".to_owned(),
@@ -998,7 +1062,10 @@ impl<S: TitleSeams> TitleService<S> {
     pub fn refresh(self: &Arc<Self>, session: &str) -> Result<Option<TitleSnapshot>, TitleOpError> {
         self.assert_live(session)?;
         let registration = {
-            let state = self.state.lock().expect("state lock");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state
                 .registration
                 .clone()
@@ -1025,7 +1092,10 @@ impl<S: TitleSeams> TitleService<S> {
         }
         let route = self.logged_route(session).map_err(TitleOpError::Failed)?;
         let pending = {
-            let mut state = self.state.lock().expect("state lock");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let revision = {
                 let work = state.work.entry(session.to_owned()).or_default();
                 work.revision
@@ -1103,7 +1173,10 @@ impl<S: TitleSeams> TitleService<S> {
     /// revision (the dsh `supersede` in-lock half); returns the cancel
     /// targets to fire after the lock drops.
     fn supersede(&self, session: &str) -> Vec<(u64, u64)> {
-        let mut state = self.state.lock().expect("state lock");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let work = state.work.entry(session.to_owned()).or_default();
         let mut targets = Vec::new();
         if let Some(active) = work.active.take() {
@@ -1140,7 +1213,10 @@ impl<S: TitleSeams> TitleService<S> {
         if id.is_empty() {
             return Err("session-title provider id must be a non-empty string".to_owned());
         }
-        let mut state = self.state.lock().expect("state lock");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.disposed {
             return Err("session-title service disposed".to_owned());
         }
@@ -1174,7 +1250,10 @@ impl<S: TitleSeams> TitleService<S> {
     ///
     /// Panics when the state lock is poisoned.
     pub fn note_session_created(&self, session: &str) {
-        let mut state = self.state.lock().expect("state lock");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.live.insert(session.to_owned());
     }
 
@@ -1186,7 +1265,11 @@ impl<S: TitleSeams> TitleService<S> {
     /// Panics when the state lock is poisoned.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        !self.state.lock().expect("state lock").disposed
+        !self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .disposed
     }
 }
 

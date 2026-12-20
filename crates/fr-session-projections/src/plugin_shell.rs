@@ -13,6 +13,8 @@
 //! registrants. A null host declines the activation fail-closed (the
 //! approval-shell judgment: the fold-call leg needs the copied vtable).
 
+pub use fr_host_link::HostLink;
+
 use std::sync::Arc;
 
 use dougong_abi::{
@@ -38,118 +40,6 @@ const DESCRIPTOR: &[u8] = concat!(
 )
 .as_bytes();
 
-/// One copied host vtable with the outbound arm this shell uses:
-/// `require` (the persistence cold-read leg and the fold-call leg).
-#[derive(Debug, Clone, Copy)]
-pub struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require from any plugin thread,
-// concurrently; the copy stays valid until this activation's `teardown`
-// returns, and this shell never outlives its activation.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Wraps a vtable copied at `setup`.
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Performs one synchronous cross-plugin call (growable buffer
-    /// protocol).
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: the copied vtable is live until this activation's
-            // `teardown` returns; buffers are caller-owned per the
-            // export-table contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
-        }
-    }
-
-    /// The inbound call's caller activation id, when one exists.
-    fn caller_activation(&self) -> Option<u64> {
-        let mut buf = [0_u8; 64];
-        let mut len = 0_usize;
-        // SAFETY: the copied vtable is live; the out buffer is
-        // caller-owned.
-        let status = unsafe {
-            (self.host.caller_activation)(
-                self.host.host_handle,
-                buf.as_mut_ptr(),
-                buf.len(),
-                &raw mut len,
-            )
-        };
-        if status != STATUS_OK {
-            return None;
-        }
-        let doc: Value = serde_json::from_slice(&buf[..len]).ok()?;
-        doc.get("activation").and_then(Value::as_u64)
-    }
-
-    /// Whether one activation id is live (the pruning probe).
-    fn activation_alive(&self, id: u64) -> bool {
-        // SAFETY: the copied vtable is live; the probe is read-only.
-        unsafe { (self.host.activation_alive)(self.host.host_handle, id) == STATUS_OK }
-    }
-
-    /// Publishes one bus event (enqueue-and-return; a non-OK status is the
-    /// kernel's refusal — a malformed payload or an over-budget emission —
-    /// never a delivery outcome).
-    fn emit(&self, event: &str, payload: &[u8]) -> i32 {
-        // SAFETY: the copied vtable is live until this activation's `teardown`
-        // returns; both byte ranges are caller-owned and readable for their
-        // stated lengths per the export-table contract.
-        unsafe {
-            (self.host.emit)(
-                self.host.host_handle,
-                event.as_ptr(),
-                event.len(),
-                payload.as_ptr(),
-                payload.len(),
-            )
-        }
-    }
-}
-
 impl crate::projections::ChangeSink for HostLink {
     fn publish(&self, change: &crate::projections::ProjectionChange) {
         let Ok(payload) = serde_json::to_vec(change) else {
@@ -169,11 +59,11 @@ impl crate::projections::ChangeSink for HostLink {
 
 impl crate::projections::OwnerProbe for HostLink {
     fn caller_activation(&self) -> Option<u64> {
-        self.caller_activation()
+        Self::caller_activation(self)
     }
 
     fn activation_alive(&self, id: u64) -> bool {
-        self.activation_alive(id)
+        Self::activation_alive(self, id).unwrap_or(false)
     }
 }
 
@@ -541,7 +431,7 @@ unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for
         // this call; absent config arrives as null (the fr-ptc judgment).
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -577,7 +467,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = match state.serve(method, payload) {
         Ok(reply) => reply,
@@ -725,14 +615,15 @@ mod tests {
         // SAFETY: the name buffer is valid for `service_len` per the
         // vtable contract.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         let payload: Value = if in_len == 0 || in_data.is_null() {
             Value::Null
         } else {
             // SAFETY: nonzero length with a non-null pointer, valid for
             // `in_len` bytes.
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .unwrap_or(Value::Null)
         };
         host.requires

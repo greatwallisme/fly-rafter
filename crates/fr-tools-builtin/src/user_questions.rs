@@ -350,7 +350,7 @@ impl Answerers {
         let token = self.next_token.fetch_add(1, Ordering::Relaxed) + 1;
         self.inner
             .lock()
-            .expect("answerer chain lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((token, endpoint));
         token
     }
@@ -361,7 +361,10 @@ impl Answerers {
     ///
     /// Panics if the chain lock is poisoned (a holder panicked).
     pub fn unregister(&self, token: u64) -> bool {
-        let mut chain = self.inner.lock().expect("answerer chain lock poisoned");
+        let mut chain = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = chain.len();
         chain.retain(|(id, _)| *id != token);
         chain.len() != before
@@ -378,7 +381,7 @@ impl Answerers {
     pub fn endpoints(&self) -> Vec<AnswererEndpoint> {
         self.inner
             .lock()
-            .expect("answerer chain lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|(_, endpoint)| endpoint.clone())
             .collect()
@@ -572,7 +575,10 @@ impl TimedQuestionWait {
     /// Panics when the wait state mutex is poisoned.
     #[must_use]
     pub fn aborted(&self) -> bool {
-        self.state.lock().expect("wait state locks").closed
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed
     }
 
     /// The close reason, when closed.
@@ -582,7 +588,11 @@ impl TimedQuestionWait {
     /// Panics when the wait state mutex is poisoned.
     #[must_use]
     pub fn reason(&self) -> Option<UserQuestionError> {
-        self.state.lock().expect("wait state locks").reason.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reason
+            .clone()
     }
 
     /// Closes the wait with `reason` and releases every waiter (the dsh
@@ -592,7 +602,10 @@ impl TimedQuestionWait {
     ///
     /// Panics when the wait state mutex is poisoned.
     pub fn close(&self, reason: UserQuestionError) {
-        let mut state = self.state.lock().expect("wait state locks");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.closed {
             return;
         }
@@ -619,9 +632,15 @@ impl TimedQuestionWait {
     /// Panics when the wait state mutex is poisoned.
     pub fn done(&self) -> Result<(), UserQuestionError> {
         loop {
-            let mut state = self.state.lock().expect("wait state locks");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.closed {
-                let reason = state.reason.clone().expect("closed carries a reason");
+                let reason = state
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| self.timeout_error.clone());
                 drop(state);
                 return Err(reason);
             }
@@ -636,13 +655,16 @@ impl TimedQuestionWait {
             if state.claims > 0 {
                 // A claim holds the wait: the timer is suspended (the
                 // dsh `schedule` rule) and the release arm re-arms it.
-                state = self.signal.wait(state).expect("wait state locks");
+                state = self
+                    .signal
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             } else {
                 let remaining = self.deadline_ms.saturating_sub(now);
                 let (guard, _timed_out) = self
                     .signal
                     .wait_timeout(state, std::time::Duration::from_millis(remaining))
-                    .expect("wait state locks");
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 // The loop head re-checks the deadline and the close
                 // state with a fresh lock.
                 state = guard;
@@ -657,7 +679,10 @@ impl TimedQuestionWait {
     ///
     /// Panics when the wait state mutex is poisoned.
     pub fn attach(&self) {
-        let mut state = self.state.lock().expect("wait state locks");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.claims += 1;
     }
 
@@ -667,7 +692,10 @@ impl TimedQuestionWait {
     ///
     /// Panics when the wait state mutex is poisoned.
     pub fn release(&self) {
-        let mut state = self.state.lock().expect("wait state locks");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.claims = state.claims.saturating_sub(1);
         drop(state);
         self.signal.notify_all();
@@ -691,7 +719,7 @@ impl TimedWaits {
     pub fn get(&self, agent: &str, call_id: &str) -> Option<Arc<TimedQuestionWait>> {
         self.waits
             .lock()
-            .expect("wait registry locks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(agent.to_owned(), call_id.to_owned()))
             .cloned()
     }
@@ -712,7 +740,10 @@ impl TimedWaits {
         call_id: &str,
         wait: Arc<TimedQuestionWait>,
     ) -> Result<(), UserQuestionError> {
-        let mut waits = self.waits.lock().expect("wait registry locks");
+        let mut waits = self
+            .waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if waits.contains_key(&(agent.to_owned(), call_id.to_owned())) {
             drop(waits);
             return Err(UserQuestionError::duplicate_wait());
@@ -730,7 +761,7 @@ impl TimedWaits {
     pub fn remove(&self, agent: &str, wait_id: &str) {
         self.waits
             .lock()
-            .expect("wait registry locks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&(agent.to_owned(), wait_id.to_owned()));
     }
 }
@@ -779,7 +810,9 @@ pub fn ask_timed(
         return Err(UserQuestionError::caller_not_live());
     }
     assert_live_root(seams)?;
-    let agent = request.agent.clone().expect("agent checked above");
+    let Some(agent) = request.agent.clone() else {
+        return Err(UserQuestionError::caller_not_live());
+    };
     let wait = TimedQuestionWait::new(epoch_ms() + timeout_ms, request.aborted, None);
     waits.register(&agent, call_id, Arc::clone(&wait))?;
     let parked = ask(

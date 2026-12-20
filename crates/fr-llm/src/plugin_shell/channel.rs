@@ -160,7 +160,10 @@ impl ProxyWake {
     /// Raises the ready bit and wakes the parked worker.
     fn mark_ready(&self) {
         {
-            let mut state = self.state.lock().expect("proxy wake lock poisoned");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.ready = true;
         }
         self.signal.notify_all();
@@ -169,7 +172,10 @@ impl ProxyWake {
     /// Raises the aborted bit and wakes the parked worker.
     fn mark_aborted(&self) {
         {
-            let mut state = self.state.lock().expect("proxy wake lock poisoned");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.aborted = true;
         }
         self.signal.notify_all();
@@ -183,7 +189,10 @@ impl ProxyWake {
     /// notification must not park the proxy forever. Every timeout returns
     /// to the drain loop, which observes the face FIFO's terminal state.
     fn wait(&self) -> bool {
-        let mut state = self.state.lock().expect("proxy wake lock poisoned");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         while !state.ready && !state.aborted {
             let (next, timeout) = self
                 .signal
@@ -204,7 +213,10 @@ impl ProxyWake {
     /// either was raised.
     #[cfg(test)]
     fn try_wait(&self) -> bool {
-        let mut state = self.state.lock().expect("proxy wake lock poisoned");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let raised = state.ready || state.aborted;
         state.ready = false;
         state.aborted = false;
@@ -241,14 +253,20 @@ impl ChannelRegistry {
 
     /// Installs the copied require link (the shell's `setup` vtable).
     pub(super) fn install_link(&self, host: HostExports) {
-        *self.link.lock().expect("channel registry lock poisoned") = Some(RequireLink::new(host));
+        *self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RequireLink::new(host));
     }
 
     /// Raises the ready bit of one face generation (the `on_event` fast
     /// path: payload parse and this map probe only — never a `require`).
     pub(super) fn mark_ready(&self, service: &str, generation_id: &str) {
         let wake = {
-            let wakes = self.wakes.lock().expect("channel registry lock poisoned");
+            let wakes = self
+                .wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             wakes
                 .get(&(service.to_owned(), generation_id.to_owned()))
                 .map(std::sync::Arc::clone)
@@ -263,7 +281,10 @@ impl ChannelRegistry {
     /// shells tag the service, so this arm is only a compatibility path.
     pub(super) fn mark_ready_any(&self, generation_id: &str) {
         let wakes: Vec<Arc<ProxyWake>> = {
-            let wakes = self.wakes.lock().expect("channel registry lock poisoned");
+            let wakes = self
+                .wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             wakes
                 .iter()
                 .filter(|((_, id), _)| id == generation_id)
@@ -283,21 +304,21 @@ impl ChannelRegistry {
     fn register_wake(&self, service: &str, generation_id: &str, wake: Arc<ProxyWake>) {
         self.wakes
             .lock()
-            .expect("channel registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((service.to_owned(), generation_id.to_owned()), wake);
     }
 
     fn remove_wake(&self, service: &str, generation_id: &str) {
         self.wakes
             .lock()
-            .expect("channel registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&(service.to_owned(), generation_id.to_owned()));
     }
 
     fn push_worker(&self, worker: std::thread::JoinHandle<()>) {
         self.workers
             .lock()
-            .expect("channel registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(worker);
     }
 
@@ -310,7 +331,7 @@ impl ChannelRegistry {
         let handles = self
             .workers
             .lock()
-            .expect("channel registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain(..)
             .collect::<Vec<_>>();
         for handle in handles {
@@ -321,7 +342,10 @@ impl ChannelRegistry {
     }
 
     fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, LlmError> {
-        let link = *self.link.lock().expect("channel registry lock poisoned");
+        let link = *self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(link) = link else {
             return Err(LlmError::try_new(
                 "the llm channel has no host link (the shell booted without a host)",
@@ -349,7 +373,10 @@ impl ChannelRegistry {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, (i32, String)> {
-        let link = *self.link.lock().expect("channel registry lock poisoned");
+        let link = *self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(link) = link else {
             return Err((
                 dougong_abi::STATUS_FAILED,
@@ -693,7 +720,7 @@ impl Forwarder {
         let waker = self
             .waker
             .lock()
-            .expect("proxy stream waker lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(waker) = waker {
             waker.wake();
@@ -713,7 +740,7 @@ impl Forwarder {
         drop(sender);
         let waker = waker
             .lock()
-            .expect("proxy stream waker lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(waker) = waker {
             waker.wake();
@@ -730,8 +757,10 @@ impl Stream for ProxyStream {
             Ok(chunk) => Poll::Ready(Some(chunk)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Poll::Ready(None),
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                *this.waker.lock().expect("proxy stream waker lock poisoned") =
-                    Some(cx.waker().clone());
+                *this
+                    .waker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cx.waker().clone());
                 // The sender may have delivered between the probe and the
                 // registration; re-check before parking.
                 match this.receiver.try_recv() {

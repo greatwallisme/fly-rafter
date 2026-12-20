@@ -216,7 +216,7 @@ pub fn start_and_wait(
             note_late_reply(link, &event_id);
             return Ok((None, WaitExit::Budget));
         }
-        std::thread::sleep(WAIT_SLICE);
+        let _outcome = fr_timeout::WaitToken::new().wait_for(WAIT_SLICE);
     }
 }
 

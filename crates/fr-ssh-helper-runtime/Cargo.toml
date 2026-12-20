@@ -19,6 +19,9 @@ name = "fr-ssh-helper"
 path = "src/bin/fr-ssh-helper.rs"
 
 [dependencies]
+fr-config.workspace = true
+fr-fs-util.workspace = true
+fr-timeout.workspace = true
 base64.workspace = true
 fr-sandbox = { workspace = true, default-features = false }
 fr-shell = { workspace = true, default-features = false }

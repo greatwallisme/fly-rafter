@@ -2536,7 +2536,9 @@ fn validate_address(
         }
         return Ok(());
     }
-    let address = address.expect("a subagent address is present");
+    let Some(address) = address else {
+        return Ok(());
+    };
     let parent = address
         .get("parentSessionId")
         .and_then(Value::as_str)

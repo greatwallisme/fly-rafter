@@ -12,7 +12,7 @@ Fly Rafter（飞椽，命令 `fr`）：以 Dougong 为基座的 Rust 版 agent h
 
 ## 当前阶段（2026-12-18）
 
-M1-M5 已交付（headless / TUI / ACP / SDK / web 五入口，`fr --profile web`）；PRD v1.3（2026-12-17）已纳入 SSH 远程、Hooks 桥、workflow、create-worktree、webhook 与 terminal/persistent-shell/LSP 工具族。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。绑定回放脚本：`scripts/bind-session-tests.py` / `bind-config-tests.py` / `bind-prompt-tests.py` / `bind-tui-tests.py`（draft-specs 全量重生成后必须重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 extract-prompts --check 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。无 CI：四关与合约门禁为本地执行回执，提交前必须本地跑通 `scripts/check.sh`，回执写入提交说明。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
+M1-M5 已交付（headless / TUI / ACP / SDK / web 五入口，`fr --profile web`）；2026-12-20 已按 `review.md` 完成 M2 生产拆分、M3 质量修复、M4 Web 拆分与 M5 环境收口（证据见 `doc/review-remediation-2026-12-20.md`）；PRD v1.3（2026-12-17）已纳入 SSH 远程、Hooks 桥、workflow、create-worktree、webhook 与 terminal/persistent-shell/LSP 工具族。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。绑定回放脚本：`scripts/bind-session-tests.py` / `bind-config-tests.py` / `bind-prompt-tests.py` / `bind-tui-tests.py`（draft-specs 全量重生成后必须重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 extract-prompts --check 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。无 CI：四关与合约门禁为本地执行回执，提交前必须本地跑通 `scripts/check.sh`，回执写入提交说明。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
 
 SSH 远程域已按 19.2 条 141 落地：`fr-ssh`（连接/协议/流认证/ssh 服务）、`fr-ssh-helper-runtime`（`fr-ssh-helper` 可执行体）、`fr-fs-ssh`/`fr-sandbox-ssh`/`fr-subprocess-ssh`（provider 面）以及既有 `fr-tools-builtin`（`fs-backend`）/`fr-shell`（`execution-backend`）/`fr-sandbox`（`backend`）行的 ssh 委托模式；SSH 行不进入 shipped 默认 bundle，经部署 patch 插入。
 
@@ -25,6 +25,8 @@ SSH 远程域已按 19.2 条 141 落地：`fr-ssh`（连接/协议/流认证/ssh
 5. `specs/generated/` —— 任务合约（`satisfies: [REQ-*]`；`pending_*` 测试选择器待对应里程碑绑定真实测试）
 6. `doc/m1-acceptance.md` —— M1 六条验收标准的证据索引与 criterion 基准数字（复现命令同文件）
 7. `doc/catalog/` —— 生成式目录文档（tool-catalog 真实装配快照 / config-catalog 四 profile 合并），`--check` 门随 quality 合约
+8. `doc/env-inventory.md` —— 生产 `FR_*`/OS 环境变量清单与入口快照边界（M5）
+9. `doc/review-remediation-2026-12-20.md` —— `review.md` M3–M5 修复实施记录、阻塞调用审计与验收命令
 
 ## 常用命令
 
@@ -130,7 +132,8 @@ readelf -d target/x86_64-unknown-linux-musl/release/libfr_headless.so | grep NEE
 ## 架构要点（需要跨文件理解的部分）
 
 - **1:1 口径 = 行为与协议对齐**：工具名、提示词文本、会话格式、SDK/ACP wire 逐字对齐 dsh；内部结构按 dougong 插件模型重造，不镜像 dsh 的 TypeScript 模块划分
-- **crate 地图**：81 个 workspace member = 宿主 `crates/fr`（`src/main.rs`：装配器+事件泵+入口分发）+ 70 个 cdylib 插件 crate（入口插件 `fr-headless` / `fr-tui` / `fr-acp` / `fr-sdk` / `fr-web`；主循环 `fr-agent-loop`；会话日志 `fr-session` 与投影 `fr-session-projections`；workflow 引擎 `fr-workflow-ptc` 与工具 `fr-tool-workflow`；SSH 连接 `fr-ssh` 与 `fr-fs-ssh`/`fr-subprocess-ssh`/`fr-sandbox-ssh` 提供者等）+ 10 个 rlib 支撑件（`fr-config`（分层/patch）/`fr-schema`（rail 声明）/`fr-timeout`/`fr-wire`（跨插件契约常量）/`fr-credentials`/`fr-mcp-core`/`fr-session-title-llm`/`fr-hook-protocol`/`fr-workflow`/`fr-ssh-helper-runtime`）。每个 crate 目录的 `AGENTS.md` 是该 crate 的局部契约卡（provide/inject/listen、关键文件、数据流、失败面、测试与合约；`CLAUDE.md` 仅为 `@AGENTS.md` 导入替身）。
+- **crate 地图**：83 个 workspace member = 宿主 `crates/fr`（`src/main.rs`：装配器+事件泵+入口分发）+ 70 个 cdylib 插件 crate（入口插件 `fr-headless` / `fr-tui` / `fr-acp` / `fr-sdk` / `fr-web`；主循环 `fr-agent-loop`；会话日志 `fr-session` 与投影 `fr-session-projections`；workflow 引擎 `fr-workflow-ptc` 与工具 `fr-tool-workflow`；SSH 连接 `fr-ssh` 与 `fr-fs-ssh`/`fr-subprocess-ssh`/`fr-sandbox-ssh` 提供者等）+ 12 个 rlib 支撑件（`fr-config`（分层/patch）/`fr-schema`（rail 声明）/`fr-timeout`/`fr-wire`（跨插件契约常量）/`fr-credentials`/`fr-mcp-core`/`fr-session-title-llm`/`fr-hook-protocol`/`fr-workflow`/`fr-ssh-helper-runtime`/`fr-host-link`（集中 HostLink/Vtable 与 send-sync 论证）/`fr-fs-util`（有界文件读取））。每个 crate 目录的 `AGENTS.md` 是该 crate 的局部契约卡（provide/inject/listen、关键文件、数据流、失败面、测试与合约；`CLAUDE.md` 仅为 `@AGENTS.md` 导入替身）。
+- **环境事实与门禁（2026-12-20）**：入口 `fr` 在 `main` 首行安装 `fr_config::process` 启动期环境快照；插件/rlib 不得直接 `std::env::var`，统一经 `fr_config::process::{var,var_os,vars}`（测试未装快照时回退实时环境）；`FR_*` 清单见 `doc/env-inventory.md`。`scripts/check.sh` 已接入 `scripts/check-size.py`、`scripts/check-deps.py`、`scripts/audit-unwraps.py`（`doc/*-baseline.json` 为 ratchet 基线，不得绕过基线放宽阈值）。
 - **装配完备性纪律**（2026-11-12 /plan 缺陷判例，全文见 `doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md`）：wire 架构下接线义务没有对象引用强制，装配错误表现为运行时 `None` 而非构造期崩溃——必须主动补载体：
   1. 勘察义务=读 dsh 对位包 `index.ts` 的**激活期 effect 全集**（register/grant/declare/listen/provide/setFactory），不是只读要移植的函数；
   2. 合同场景凡消费服务 X 的投影/状态，必须携带「提供方激活期注册 X」场景——消费方存在即注册义务存在；

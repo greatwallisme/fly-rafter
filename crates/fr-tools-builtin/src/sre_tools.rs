@@ -313,8 +313,11 @@ fn resolve_view_range(
             "Invalid `view_range`. It should be a list of two integers.".to_owned(),
         ));
     }
-    let requested_initial = first.expect("checked above");
-    let requested_final = second.expect("checked above");
+    let (Some(requested_initial), Some(requested_final)) = (first, second) else {
+        return Err(BodyError::plain(
+            "Invalid `view_range`. It should be a list of two integers.".to_owned(),
+        ));
+    };
     let first_text = crate::service::js_number(view_range[0].as_f64().unwrap_or_default());
     let second_text = crate::service::js_number(view_range[1].as_f64().unwrap_or_default());
     if requested_initial < 1.0 || requested_initial > total_f64 {

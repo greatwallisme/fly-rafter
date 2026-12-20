@@ -369,7 +369,7 @@ fn child_exit_status(program: &str, args: &[String], timeout_ms: u64) -> Option<
             let _ignored = child.wait();
             return None;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _outcome = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
     }
 }
 
@@ -396,7 +396,7 @@ fn child_exit_status_with_stdout(
             let _ignored = child.kill();
             break child.wait().ok()?;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _outcome = fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
     };
     // The probe prints exactly one short line; the pipe buffer holds it
     // and the writer closed at exit, so the drain cannot block.
@@ -603,7 +603,10 @@ impl LocalSandboxProvider {
     /// provider's lifetime; fail closed when the platform has no chain
     /// or no candidate passes.
     fn select_runner(&self, mode: ConfinedMode) -> Result<SelectedRunner, ConfineFailure> {
-        let mut cached = self.selected.lock().expect("selected runner lock");
+        let mut cached = self
+            .selected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*cached, ChainCache::Unresolved) {
             *cached = self
                 .chain_verdict()

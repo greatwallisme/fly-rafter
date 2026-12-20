@@ -96,9 +96,13 @@ impl SingleJsonUnit {
     /// rejection (`malformed-medium`/`version-mismatch`).
     pub fn open(descriptor: UnitDescriptor, root: &Path) -> Result<Self, FrStorageError> {
         let path = root.join(format!("{}.json", descriptor.name));
-        let text = match std::fs::read_to_string(&path) {
+        let text = match fr_fs_util::read_to_string_bounded(
+            &path,
+            fr_fs_util::CONFIG_LIMIT,
+            "storage unit read",
+        ) {
             Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) if error.is_not_found() => None,
             Err(error) => {
                 return Err(FrStorageError::malformed_medium(format!(
                     "unit '{}': read failed: {error}",
@@ -414,7 +418,11 @@ impl PerRecordJsonUnit {
                             continue;
                         }
                         let path = entry.path();
-                        let Ok(text) = std::fs::read_to_string(&path) else {
+                        let Ok(text) = fr_fs_util::read_to_string_bounded(
+                            &path,
+                            fr_fs_util::CONFIG_LIMIT,
+                            "storage unit read",
+                        ) else {
                             continue;
                         };
                         if let Some(value) = parse_record(&text, &versions) {
@@ -429,10 +437,14 @@ impl PerRecordJsonUnit {
         }
         let global = if self.descriptor.has_global {
             let path = self.dir.join("global.json");
-            match std::fs::read_to_string(&path) {
+            match fr_fs_util::read_to_string_bounded(
+                &path,
+                fr_fs_util::CONFIG_LIMIT,
+                "storage unit read",
+            ) {
                 Ok(text) => parse_record(&text, &versions),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(self.medium_error(&path, &error)),
+                Err(error) if error.is_not_found() => None,
+                Err(error) => return Err(self.medium_error(&path, &error.into_io())),
             }
         } else {
             None

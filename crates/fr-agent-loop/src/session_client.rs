@@ -192,11 +192,12 @@ mod tests {
         // SAFETY: the vtable contract passes one valid readable slice per
         // argument for this call.
         let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+            String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
+                .into_owned()
         };
         // SAFETY: same per-call validity.
         let payload: serde_json::Value =
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            serde_json::from_slice(unsafe { fr_host_link::read_host_slice(in_data, in_len) })
                 .expect("request is JSON");
         fake.requests
             .push((service.clone(), method, payload.clone()));
@@ -398,7 +399,7 @@ mod tests {
             unsafe { &*(host.cast::<std::sync::Mutex<fr_session::service::SessionService>>()) };
         // SAFETY: the payload slice is valid for this call per the vtable
         // contract.
-        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         let mut service = service.lock().expect("service lock");
         match fr_session::service::dispatch(method, payload, &mut service) {
             Ok(reply) => {

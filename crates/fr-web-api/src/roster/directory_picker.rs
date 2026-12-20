@@ -60,7 +60,7 @@ fn fully_qualified(path: &str) -> bool {
 /// The `list` arm: the bounded name-sorted window of enterable
 /// directory rows with the ancestry crumbs.
 fn list(services: &dyn Services, args: &Value) -> RpcResult {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = fr_config::process::var("HOME").unwrap_or_default();
     let requested = args.get("path").and_then(Value::as_str);
     // The seam contract takes fully qualified paths only; resolve()
     // would silently rebase a relative or empty wire value under the

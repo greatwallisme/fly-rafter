@@ -7,7 +7,7 @@
 //!
 //! This is the first fr plugin that retains the ABI v3 outbound vtable:
 //! `setup` copies `HostExports` by value into the shell state (callable
-//! until `teardown` returns) and loop threads receive [`Outbound`] copies
+//! until `teardown` returns) and loop threads receive [`crate::outbound::Outbound`] copies
 //! built from it. Inbound agent-service entries are
 //! quick-enqueue-then-wake (PRD decision 46, Q79-A): a host `call` never
 //! runs control flow; the session's loop thread drains its mailbox and

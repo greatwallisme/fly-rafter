@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-host-link.workspace = true
 dougong-abi = { workspace = true }
 fr-hook-protocol = { workspace = true }
 fr-schema = { workspace = true }

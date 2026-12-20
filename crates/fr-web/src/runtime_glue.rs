@@ -109,13 +109,13 @@ impl RuntimeHost for ProcessRuntimeHost {
     fn has_desktop(&self) -> bool {
         ["DISPLAY", "WAYLAND_DISPLAY"]
             .iter()
-            .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+            .any(|name| fr_config::process::var(name).is_ok_and(|value| !value.trim().is_empty()))
     }
 
     fn launched_through_ssh(&self) -> bool {
         ["SSH_CONNECTION", "SSH_TTY"]
             .iter()
-            .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+            .any(|name| fr_config::process::var(name).is_ok_and(|value| !value.trim().is_empty()))
     }
 
     fn register_web_url(&self, url: &str) -> Result<(), String> {

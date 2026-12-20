@@ -100,14 +100,17 @@ impl ShellState {
     /// The `ADOPT_FACTS` arm calls this after adopting, so the facts are
     /// the snapshot the host relayed in the boot window.
     fn spawn_runner_once(&self) {
-        let mut runner = self.runner.lock().expect("runner lock poisoned");
+        let mut runner = self
+            .runner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if runner.is_some() {
             return;
         }
         let facts = self
             .facts
             .lock()
-            .expect("facts lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .unwrap_or_else(|| serde_json::json!({ "app": { "argv": [] } }));
         let argv: Vec<String> = facts
@@ -274,7 +277,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let reply = match dispatch(state, method, payload) {
         Ok(reply) => reply,
@@ -324,7 +327,7 @@ unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     let decoded = match event {
         EV_STATUS => crate::runner::decode_status(payload),

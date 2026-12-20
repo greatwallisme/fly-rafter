@@ -13,12 +13,14 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fr-host-link.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 jiff = { version = "0.2", features = ["static"] }
 regex.workspace = true
+
 
 [lints]
 workspace = true

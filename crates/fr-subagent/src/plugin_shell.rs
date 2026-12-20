@@ -556,7 +556,9 @@ impl ShellState {
             .ok_or_else(|| "structured_output is not active for this session".to_owned())?;
         let args = call.get("arguments").cloned().unwrap_or(Value::Null);
         {
-            let mut structured = runtime.lock().expect("structured lock");
+            let mut structured = runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(denial) = structured.guard() {
                 return Ok(json!({
                     "error": {
@@ -585,7 +587,7 @@ impl ShellState {
         ) {
             runtime
                 .lock()
-                .expect("structured lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .discard(&token.to_string());
             return Err(format!("structured_output conclude failed: {error}"));
         }
@@ -1099,7 +1101,7 @@ pub(crate) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for
         // this call; absent config arrives as null (the fr-ptc judgment).
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
         return std::ptr::null_mut();
@@ -1263,7 +1265,7 @@ pub(crate) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the
@@ -1304,7 +1306,7 @@ pub(crate) unsafe extern "C" fn on_event(
         &[]
     } else {
         // SAFETY: same host contract as `call`.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: same handle contract as `call`.
     let state = unsafe { &*(handle.cast::<ShellState>()) };

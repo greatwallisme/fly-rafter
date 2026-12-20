@@ -16,8 +16,8 @@
 //! the cleanup.
 
 use std::fmt;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Largest delay Node schedules without clamping it to one millisecond.
@@ -411,6 +411,141 @@ pub fn timeout_of(kind: Option<AbortKind>, code: Option<&str>) -> Option<Timeout
     }
 }
 
+/// Outcome of one cancellable wait over a [`WaitToken`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// The wait target signalled completion (the data/condition arrived).
+    Ready,
+    /// The deadline elapsed before the target signalled.
+    TimedOut,
+    /// The token was cancelled before the deadline (teardown/cancel path).
+    Cancelled,
+}
+
+/// A reusable cancellation/ready token with a condition variable for
+/// blocking waits (the M3-3 cancellable-wait primitive).
+///
+/// Producers call [`cancel`](Self::cancel) on teardown/abort or
+/// [`signal`](Self::signal) when awaited data is ready; waiters park in
+/// [`wait_until`](Self::wait_until) / [`wait_for`](Self::wait_for) with
+/// `Condvar::wait_timeout`, so a cancel wakes them immediately instead of
+/// sleeping through the remaining delay. Notification is sticky: a
+/// signal/cancel issued before the waiter arrives is observed at once.
+#[derive(Debug)]
+pub struct WaitToken {
+    cancelled: AtomicBool,
+    ready: AtomicBool,
+    gate: Mutex<()>,
+    wake: Condvar,
+}
+
+impl Default for WaitToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WaitToken {
+    /// Creates an unsignalled, uncancelled token.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            gate: Mutex::new(()),
+            wake: Condvar::new(),
+        }
+    }
+
+    /// Marks the token cancelled and wakes every waiter.
+    pub fn cancel(&self) {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancelled.store(true, Ordering::Release);
+        self.wake.notify_all();
+    }
+
+    /// Marks awaited data ready and wakes every waiter.
+    pub fn signal(&self) {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ready.store(true, Ordering::Release);
+        self.wake.notify_all();
+    }
+
+    /// Resets the token for reuse (clears both flags).
+    pub fn reset(&self) {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancelled.store(false, Ordering::Release);
+        self.ready.store(false, Ordering::Release);
+    }
+
+    /// Whether cancellation was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Whether readiness was signalled.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// Waits until signalled, cancelled, or `deadline` elapses.
+    #[must_use]
+    pub fn wait_until(&self, deadline: Instant) -> WaitOutcome {
+        let mut guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if self.cancelled.load(Ordering::Acquire) {
+                return WaitOutcome::Cancelled;
+            }
+            if self.ready.load(Ordering::Acquire) {
+                return WaitOutcome::Ready;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return WaitOutcome::TimedOut;
+            };
+            if remaining.is_zero() {
+                return WaitOutcome::TimedOut;
+            }
+            let (next, _timeout) = self
+                .wake
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+        }
+    }
+
+    /// Waits for at most `timeout` from now; see [`wait_until`](Self::wait_until).
+    #[must_use]
+    pub fn wait_for(&self, timeout: Duration) -> WaitOutcome {
+        self.wait_until(Instant::now() + timeout)
+    }
+}
+
+/// Free-function form of [`WaitToken::wait_until`].
+#[must_use]
+pub fn wait_until(token: &WaitToken, deadline: Instant) -> WaitOutcome {
+    token.wait_until(deadline)
+}
+
+/// Free-function form of [`WaitToken::wait_for`].
+#[must_use]
+pub fn wait_for(token: &WaitToken, timeout: Duration) -> WaitOutcome {
+    token.wait_for(timeout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,5 +738,52 @@ mod abort_window_tests {
             timeout_ms: 1.0,
         });
         assert_eq!(signal.reason(), Some(AbortKind::Upstream));
+    }
+}
+
+#[cfg(test)]
+mod wait_token_tests {
+    use super::*;
+
+    #[test]
+    fn timeout_returns_timed_out_after_the_deadline() {
+        let token = WaitToken::new();
+        let started = Instant::now();
+        assert_eq!(
+            token.wait_for(Duration::from_millis(30)),
+            WaitOutcome::TimedOut
+        );
+        assert!(started.elapsed() >= Duration::from_millis(25));
+    }
+
+    #[test]
+    fn signal_returns_ready_without_waiting_the_full_timeout() {
+        let token = std::sync::Arc::new(WaitToken::new());
+        let signaler = std::sync::Arc::clone(&token);
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            signaler.signal();
+        });
+        let started = Instant::now();
+        assert_eq!(token.wait_for(Duration::from_secs(5)), WaitOutcome::Ready);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        worker.join().expect("signaler joins");
+    }
+
+    #[test]
+    fn cancel_wakes_a_waiter_immediately() {
+        let token = std::sync::Arc::new(WaitToken::new());
+        let canceller = std::sync::Arc::clone(&token);
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            canceller.cancel();
+        });
+        let started = Instant::now();
+        assert_eq!(
+            token.wait_for(Duration::from_secs(5)),
+            WaitOutcome::Cancelled
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        worker.join().expect("canceller joins");
     }
 }

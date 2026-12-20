@@ -67,7 +67,7 @@ pub(super) fn serve_spill_endpoint(
             state
                 .pending_spill
                 .lock()
-                .expect("pending spill lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert((arm, token), facts);
             serde_json::to_vec(&serde_json::json!({ "kind": "delegate" }))
                 .map_err(|error| format!("spill reply encode failed: {error}"))
@@ -94,7 +94,7 @@ pub(super) fn serve_spill_post_execute_exit(
     let facts = state
         .pending_spill
         .lock()
-        .expect("pending spill lock")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&(arm, exit.token));
     let Some(facts) = facts else {
         return Err(format!(
@@ -169,7 +169,7 @@ pub(super) fn serve_spill_dispatch_log_exit(
     let facts = state
         .pending_spill
         .lock()
-        .expect("pending spill lock")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&(arm, exit.token));
     let Some(facts) = facts else {
         return Err(format!(

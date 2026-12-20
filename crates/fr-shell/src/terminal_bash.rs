@@ -257,7 +257,7 @@ pub fn child_environment(spec: &BackendSpawnSpec, dialect: ShellDialect) -> Vec<
         // Browser/TUI terminals are real interactive screens: keep the
         // caller's TERM (falling back to xterm-256color) and leave pager
         // preferences to the user's environment so full-screen programs work.
-        let term = std::env::var("TERM")
+        let term = fr_config::process::var("TERM")
             .ok()
             .filter(|value| !value.is_empty() && value != "dumb")
             .unwrap_or_else(|| "xterm-256color".to_owned());
@@ -270,7 +270,7 @@ pub fn child_environment(spec: &BackendSpawnSpec, dialect: ShellDialect) -> Vec<
         // The PTY child is spawned with a cleared environment, so the
         // caller's pager preferences must be forwarded explicitly.
         for key in ["PAGER", "GIT_PAGER"] {
-            if let Ok(value) = std::env::var(key)
+            if let Ok(value) = fr_config::process::var(key)
                 && !value.is_empty()
             {
                 env.push((key.to_owned(), value));
@@ -738,7 +738,9 @@ mod tests {
         };
         assert_ne!(interactive_find("TERM").as_deref(), Some("dumb"));
         for key in ["PAGER", "GIT_PAGER"] {
-            let expected = std::env::var(key).ok().filter(|value| !value.is_empty());
+            let expected = fr_config::process::var(key)
+                .ok()
+                .filter(|value| !value.is_empty());
             assert_eq!(interactive_find(key), expected);
         }
         let find = |key: &str| {

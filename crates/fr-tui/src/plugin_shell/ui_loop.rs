@@ -167,7 +167,7 @@ pub(super) fn run_ui(
             Ok(handle) => (handle, false, None),
             Err(error) => {
                 let _ = writeln_stderr(&format!("fr: cannot capture the tty: {error}"));
-                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
                 return;
             }
         },
@@ -177,7 +177,7 @@ pub(super) fn run_ui(
             (Ok(control), Ok(probe), Ok(render)) => (control, probe, render),
             (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
                 writeln_console(&mut notice, &format!("fr: cannot capture the tty: {error}"));
-                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
                 return;
             }
         };
@@ -186,20 +186,20 @@ pub(super) fn run_ui(
         Err(message) => {
             writeln_console(&mut notice, &format!("fr: {message}"));
             writeln_console(&mut notice, USAGE);
-            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
             return;
         }
     };
     if args.help {
         let mut stdout = std::io::stdout().lock();
         let _ = writeln!(stdout, "{USAGE}");
-        link.emit("tui/exit", &json!({ "code": 0 }).to_string());
+        let _ = link.emit("tui/exit", json!({ "code": 0 }).to_string().as_bytes());
         return;
     }
     let context = TermContext::detect_with_target_tty(notice.is_terminal());
     if context.mode() != Mode::Tui {
         writeln_console(&mut notice, "fr: tui requires an interactive terminal");
-        link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+        let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
         return;
     }
     let diagnostics = if host_owned {
@@ -227,7 +227,7 @@ pub(super) fn run_ui(
                 Ok(preset) => (id.clone(), preset),
                 Err(message) => {
                     writeln_console(&mut notice, &format!("fr: {message}"));
-                    link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                    let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
                     return;
                 }
             }
@@ -253,7 +253,7 @@ pub(super) fn run_ui(
                 agent_preset.as_deref(),
             ) {
                 writeln_console(&mut notice, &format!("fr: {message}"));
-                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
                 return;
             }
             // The next frame's footer names the preset; the projection
@@ -274,7 +274,7 @@ pub(super) fn run_ui(
                 &mut notice,
                 &format!("fr: cannot build the tui runtime: {error}"),
             );
-            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
             return;
         }
     };
@@ -292,7 +292,7 @@ pub(super) fn run_ui(
                 &mut notice,
                 &format!("fr: cannot enter the terminal modes: {error}"),
             );
-            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
             return;
         }
     };
@@ -323,7 +323,7 @@ pub(super) fn run_ui(
                 &mut notice,
                 &format!("fr: cannot create the terminal: {error}"),
             );
-            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
             return;
         }
     };
@@ -339,7 +339,7 @@ pub(super) fn run_ui(
                 &mut notice,
                 &format!("fr: cannot spawn the key reader: {error}"),
             );
-            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            let _ = link.emit("tui/exit", json!({ "code": 1 }).to_string().as_bytes());
             return;
         }
     };
@@ -410,7 +410,7 @@ pub(super) fn run_ui(
             1
         }
     };
-    link.emit("tui/exit", &json!({ "code": code }).to_string());
+    let _ = link.emit("tui/exit", json!({ "code": code }).to_string().as_bytes());
 }
 
 /// Forces a full repaint after the screen buffer changed underneath ratatui
@@ -527,7 +527,7 @@ pub(super) async fn ui_loop(
         session_id.clone(),
         Arc::clone(&worker_stop),
         worker_reply_tx,
-    );
+    )?;
     let mut worker_guard = AuxWorkerGuard {
         stop: worker_stop,
         handles: vec![worker_thread],

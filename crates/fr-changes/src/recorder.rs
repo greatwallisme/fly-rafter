@@ -539,7 +539,12 @@ fn read_side(source: &ContentSource, max_bytes: usize) -> Result<SideText, Strin
         ContentSource::Capture(Capture::Absent) => Ok(SideText::Absent),
         ContentSource::Capture(Capture::Oversized) => Ok(SideText::Oversized),
         ContentSource::Capture(Capture::File { file, .. }) => Ok(SideText::Text(
-            std::fs::read_to_string(file).map_err(|error| error.to_string())?,
+            fr_fs_util::read_to_string_bounded(
+                file,
+                fr_fs_util::TOOL_READ_LIMIT,
+                "change capture read",
+            )
+            .map_err(|error| error.to_string())?,
         )),
         ContentSource::Snapshot {
             repository,
@@ -702,7 +707,7 @@ fn handle_start(
 
 /// The home directory (the dsh `homedir()`).
 fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_default()
+    fr_config::process::var("HOME").unwrap_or_default()
 }
 
 /// The session's temporary directory, created on first use (the dsh
@@ -973,7 +978,12 @@ fn classify_pair(before: &Capture, after: &Capture) -> (u64, u64, bool, bool, Fi
         return (0, 0, true, false, FileSources::Refusal("binary"));
     }
     let text = |capture: &Capture| match capture {
-        Capture::File { file, .. } => std::fs::read_to_string(file).ok(),
+        Capture::File { file, .. } => fr_fs_util::read_to_string_bounded(
+            file,
+            fr_fs_util::TOOL_READ_LIMIT,
+            "change capture read",
+        )
+        .ok(),
         _ => None,
     };
     let comparison = compare::compare_text(text(before).as_deref(), text(after).as_deref());

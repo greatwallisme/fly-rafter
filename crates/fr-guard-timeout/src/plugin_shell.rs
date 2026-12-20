@@ -11,6 +11,7 @@
 //! delegate-with-deadline for budgeted tools, the exit leg replaces the
 //! result only when this guard's own code won the first-abort race.
 
+use fr_host_link::HostLink;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -41,96 +42,6 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"guard-timeout\"],\"inject\":[\"tools\"],\"listen\":{}}"
 )
 .as_bytes();
-
-/// One copied host vtable with the two outbound arms this shell uses:
-/// require (the listener registration) and grant (the runtime capability
-/// that lets the `tools` provider call back).
-#[derive(Debug, Clone, Copy)]
-struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require/grant from any plugin
-// thread, concurrently; the copy stays valid until this activation's
-// `teardown` returns, and this shell never outlives its activation.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Wraps a vtable copied at `setup`.
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Grants `target`'s provider the right to require `granted` (D31;
-    /// fail-closed statuses surface to the caller).
-    fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
-        // SAFETY: the copied vtable is live until this activation's
-        // `teardown` returns; both name buffers live for the call.
-        let status = unsafe {
-            (self.host.grant)(
-                self.host.host_handle,
-                target.as_ptr(),
-                target.len(),
-                granted.as_ptr(),
-                granted.len(),
-            )
-        };
-        if status == STATUS_OK {
-            Ok(())
-        } else {
-            Err(format!(
-                "grant {granted} to {target} failed with host status {status}"
-            ))
-        }
-    }
-
-    /// Performs one synchronous cross-plugin call (growable buffer
-    /// protocol).
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: same vtable lifetime contract as `grant`; buffers
-            // are caller-owned per the export-table contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!(
-                        "reply still exceeds {} bytes",
-                        fr_wire::outbound::MAX_REPLY_CAPACITY
-                    ));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
-        }
-    }
-}
 
 /// The shell state: the enter-leg budgets awaiting their exit legs.
 pub struct ShellState {
@@ -180,7 +91,7 @@ impl ShellState {
                     Some(ms) => {
                         self.budgets
                             .lock()
-                            .expect("budget lock")
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .insert(enter.token, ms);
                         ExecReply::Delegate {
                             arm_deadline: Some(ArmDeadline {
@@ -199,7 +110,7 @@ impl ShellState {
                 let budget = self
                     .budgets
                     .lock()
-                    .expect("budget lock")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&exit.token);
                 let reply = match budget {
                     Some(ms) => {
@@ -316,7 +227,7 @@ unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the export-table

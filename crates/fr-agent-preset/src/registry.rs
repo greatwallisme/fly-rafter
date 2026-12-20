@@ -616,7 +616,7 @@ impl Registry {
         let mut switches = self
             .switches
             .lock()
-            .expect("selection switches lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::sync::Arc::clone(
             switches
                 .entry(session_id.to_owned())

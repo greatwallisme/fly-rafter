@@ -7,7 +7,7 @@
 use std::process::Command;
 
 fn dsh_source() -> String {
-    std::env::var("FR_DSH_SOURCE")
+    fr_config::process::var("FR_DSH_SOURCE")
         .expect("set FR_DSH_SOURCE to the deepseek-harness checkout (prompt constants verify against the sources)")
 }
 

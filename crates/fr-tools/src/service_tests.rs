@@ -151,7 +151,7 @@ unsafe extern "C" fn test_require(
         &[]
     } else {
         // SAFETY: non-null and valid for `in_len` per the contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     match (host.endpoint)(method, payload) {
         Ok(reply) => {
@@ -185,13 +185,13 @@ unsafe extern "C" fn test_emit(
         &[]
     } else {
         // SAFETY: valid for `event_len` per the contract.
-        unsafe { std::slice::from_raw_parts(event, event_len) }
+        unsafe { fr_host_link::read_host_slice(event, event_len) }
     };
     let payload: &[u8] = if payload_len == 0 || payload.is_null() {
         &[]
     } else {
         // SAFETY: valid for `payload_len` per the contract.
-        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
     };
     let name = String::from_utf8_lossy(event).into_owned();
     host.emits

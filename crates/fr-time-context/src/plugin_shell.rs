@@ -530,7 +530,7 @@ pub(crate) unsafe extern "C" fn setup(
     } else {
         // SAFETY: the activation contract keeps `config` readable for
         // this call; absent config arrives as null.
-        unsafe { std::slice::from_raw_parts(config, config_len) }
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
     };
     let Ok(config_value) = serde_json::from_slice::<Value>(config_bytes) else {
         eprintln!("fr: time-context: the row config is not valid JSON");
@@ -598,7 +598,7 @@ pub(crate) unsafe extern "C" fn call(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes calls per the
@@ -641,7 +641,7 @@ pub(crate) unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
         // for `in_len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
     // matching `teardown`; the host serializes events against calls.
@@ -696,7 +696,7 @@ pub(crate) unsafe extern "C" fn on_next(
     } else {
         // SAFETY: `len` is nonzero and `data` non-null here, valid for
         // `len` readable bytes per the host contract.
-        unsafe { std::slice::from_raw_parts(data, len) }
+        unsafe { fr_host_link::read_host_slice(data, len) }
     };
     let chain_failed = chain_status != STATUS_OK;
     let reply = match state.settle_pre_step(chain, chain_failed) {

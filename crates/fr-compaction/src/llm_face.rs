@@ -189,7 +189,8 @@ pub fn summarize_with_llm(
         if !aborted {
             // The notification-free cadence: batches land here anyway,
             // and an idle provider gap parks this thread, never the loop.
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _outcome =
+                fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(100));
         }
     }
     if let Some(error) = finish_error(&assembler.finish()) {

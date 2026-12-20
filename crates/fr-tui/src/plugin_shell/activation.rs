@@ -118,7 +118,7 @@ pub(super) unsafe extern "C" fn setup(
     // the `true` default (the dsh `resolveTuiConfig ?? true` twin).
     if !config.is_null() && config_len > 0 {
         // SAFETY: the loader-owned config buffer is valid for `setup`.
-        let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
+        let bytes = unsafe { fr_host_link::read_host_slice(config, config_len) };
         if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
             let section = if value.get("app").is_some() {
                 value
@@ -233,7 +233,7 @@ pub(super) unsafe extern "C" fn on_event(
     } else {
         // SAFETY: `in_len` is nonzero and `in_data` non-null per the host
         // contract.
-        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
     if let Some(event) = decode_event(event, payload) {
         state.bus.push(event, coalesce_bus);

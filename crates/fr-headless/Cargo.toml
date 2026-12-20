@@ -17,6 +17,8 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-timeout.workspace = true
+fr-host-link.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

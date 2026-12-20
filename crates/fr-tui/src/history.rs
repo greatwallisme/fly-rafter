@@ -93,7 +93,9 @@ impl Store {
         let Some(path) = store.path.as_deref() else {
             return store;
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) =
+            fr_fs_util::read_to_string_bounded(path, fr_fs_util::TOOL_READ_LIMIT, "tui file read")
+        else {
             return store;
         };
         for line in text.lines() {

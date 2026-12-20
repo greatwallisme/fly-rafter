@@ -1048,6 +1048,46 @@ fn no_crate_depends_on_the_entry_crates() {
     );
 }
 
+fn read_source_tree(entry: &Path, dir: &Path, exclude_tests: bool) -> String {
+    let mut text = std::fs::read_to_string(entry)
+        .unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut parts: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext == "rs")
+                    && (!exclude_tests || path.file_name().is_some_and(|name| name != "tests.rs"))
+            })
+            .collect();
+        parts.sort();
+        for part in parts {
+            text.push('\n');
+            text.push_str(
+                &std::fs::read_to_string(&part)
+                    .unwrap_or_else(|error| panic!("{}: {error}", part.display())),
+            );
+        }
+    }
+    text
+}
+
+fn read_wire_services_source(root: &Path) -> String {
+    read_source_tree(
+        &root.join("crates/fr-wire/src/services.rs"),
+        &root.join("crates/fr-wire/src/services"),
+        false,
+    )
+}
+
+fn read_builtin_shell_source(root: &Path) -> String {
+    read_source_tree(
+        &root.join("crates/fr-tools-builtin/src/plugin_shell.rs"),
+        &root.join("crates/fr-tools-builtin/src/plugin_shell"),
+        true,
+    )
+}
+
 /// 22c binding: the service-seam roster matches PRD 4.4 verbatim. The
 /// fr-wire const values are bidirectionally pinned against the frozen
 /// M1 extension set, the guard seams carry their own consts, the
@@ -1057,8 +1097,7 @@ fn no_crate_depends_on_the_entry_crates() {
 #[test]
 fn service_seams_and_events_match_the_prd_44_roster() {
     let root = workspace_root();
-    let wire_text = std::fs::read_to_string(root.join("crates/fr-wire/src/services.rs"))
-        .expect("fr-wire services readable");
+    let wire_text = read_wire_services_source(&root);
     let wire_values = service_name_consts(&wire_text);
     let mut frozen: Vec<String> = FR_WIRE_SERVICE_NAMES
         .iter()
@@ -1104,8 +1143,7 @@ fn service_seams_and_events_match_the_prd_44_roster() {
         missing.is_empty(),
         "4.4 seams missing from the tree: {missing:?}"
     );
-    let builtin = std::fs::read_to_string(root.join("crates/fr-tools-builtin/src/plugin_shell.rs"))
-        .expect("builtin shell readable");
+    let builtin = read_builtin_shell_source(&root);
     for carrier in [
         "\"web_search\"",
         "\"web_fetch\"",

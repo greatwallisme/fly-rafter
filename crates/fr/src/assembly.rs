@@ -968,7 +968,7 @@ pub async fn serve_until_shutdown(
     let _watchdog = std::thread::Builder::new()
         .name("fr-shutdown-watchdog".to_owned())
         .spawn(move || {
-            std::thread::sleep(SHUTDOWN_GRACE);
+            let _outcome = fr_timeout::WaitToken::new().wait_for(SHUTDOWN_GRACE);
             std::process::exit(code.cast_signed());
         })
         .expect("the shutdown watchdog spawns");

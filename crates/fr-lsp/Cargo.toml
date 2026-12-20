@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+fr-host-link.workspace = true
 # Kernel family edge for the C-ABI dylib artifact (PRD 4.5).
 dougong-abi = { workspace = true }
 # The wire vocabulary stays single-sourced in fr-wire.

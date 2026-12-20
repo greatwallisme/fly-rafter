@@ -7,7 +7,6 @@
 //! degrade into a notice instead of panicking.
 
 mod state;
-use state::{retry_delay_ms, event_epoch_ms};
 pub use state::{
     Block, ChangeMarker, ContextCard, InfoPanel, Level, Model, Notice, PlanPreview, QueueMode,
     QueuedPrompt, RetryStatus, SecretPrompt, StreamBuffer, TOAST_DURATION_MS, TaskNotification,
@@ -16,8 +15,9 @@ pub use state::{
 pub(crate) use state::{
     BlockHit, EditAction, FrameGeometry, InputSnapshot, JumpDirection, QuestionHit, QuestionHitRow,
 };
+use state::{event_epoch_ms, retry_delay_ms};
 mod timeline;
-use timeline::{truncate_activity, assistant_visible_text, assistant_visible_reasoning};
+use timeline::{assistant_visible_reasoning, assistant_visible_text, truncate_activity};
 mod jobs;
 pub use jobs::{JobOutputPreview, JobRow};
 pub(crate) use timeline::{
