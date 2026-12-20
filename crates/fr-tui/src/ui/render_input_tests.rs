@@ -1,13 +1,24 @@
 use super::test_support::{draw_terminal, frame_text, mouse, plain_key, row_text, test_tool_card};
 use super::*;
+use crate::env::ColorMode;
 use crate::keys::KeyAction;
 use crate::keys::handle_key;
+use crate::model::ApprovalDialog;
+use crate::model::Block as TimelineBlock;
+use crate::model::InfoPanel;
+use crate::model::Model;
+use crate::model::QuestionDialog;
+use crate::model::QuestionHit;
+use crate::model::SecretPrompt;
 use crate::picker::Picker;
 use crate::picker::PickerKind;
 use crate::picker::PickerRow;
+use crate::theme::Palette;
 use crossterm::event::MouseEventKind;
 use ratatui::backend::Backend as _;
 use ratatui::backend::TestBackend;
+use ratatui::layout::Position;
+use ratatui::style::Modifier;
 
 #[test]
 fn a_resized_frame_matches_a_fresh_draw() {

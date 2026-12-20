@@ -1,5 +1,13 @@
 use super::*;
+use crate::env::ColorMode;
+use crate::model::Block as TimelineBlock;
+use crate::model::Level;
+use crate::model::Model;
 use crate::model::Notice;
+use crate::render::markdown::render_markdown_with;
+use crate::theme::Palette;
+use ratatui::layout::Rect;
+use ratatui::text::Line;
 
 /// A multi-line notice (the `/preset` roster) renders one styled line
 /// per physical line, so the separators are not collapsed into a single

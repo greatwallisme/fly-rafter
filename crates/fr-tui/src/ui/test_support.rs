@@ -1,4 +1,7 @@
 use super::*;
+use crate::env::ColorMode;
+use crate::model::Model;
+use crate::theme::Palette;
 use crossterm::event::MouseEventKind;
 use ratatui::backend::TestBackend;
 

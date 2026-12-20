@@ -1,9 +1,15 @@
 use super::test_support::{draw_terminal, frame_text, mouse, plain_key, row_text};
 use super::*;
+use crate::env::ColorMode;
 use crate::keys::KeyAction;
 use crate::keys::handle_key;
+use crate::model::ApprovalDialog;
+use crate::model::Block as TimelineBlock;
+use crate::model::Model;
+use crate::theme::Palette;
 use crossterm::event::MouseEventKind;
 use ratatui::backend::TestBackend;
+use ratatui::style::Modifier;
 
 #[test]
 fn terminal_overlay_shows_osc_program_title() {
