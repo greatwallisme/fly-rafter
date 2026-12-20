@@ -64,6 +64,28 @@ pub(crate) fn read_session_log(
     link: &HostLink,
     session_id: &str,
 ) -> Result<Vec<SessionEvent>, String> {
+    read_session_log_data(link, session_id).map(|log| log.events)
+}
+
+/// One read session log plus the envelope metadata prompt import needs.
+pub(crate) struct SessionLogRead {
+    /// The complete durable event log in ascending order.
+    pub(crate) events: Vec<SessionEvent>,
+    /// Number of leading events inherited from a fork parent.
+    pub(crate) inherited_event_count: usize,
+    /// The header's recorded workspace cwd, when present.
+    pub(crate) header_cwd: Option<String>,
+}
+
+/// Reads one session's full log and its envelope metadata.
+///
+/// # Errors
+///
+/// Returns the `session cannot be loaded: ...` refusal text.
+pub(crate) fn read_session_log_data(
+    link: &HostLink,
+    session_id: &str,
+) -> Result<SessionLogRead, String> {
     let fail = |error: String| format!("session cannot be loaded: {error}");
     let mut require = |method: u32, payload: &[u8]| {
         link.require(session_persistence::SERVICE_NAME, method, payload)
@@ -74,10 +96,24 @@ pub(crate) fn read_session_log(
             .map_err(fail)?
             .ok_or_else(|| fail("the read reply carries no events".to_owned()))?,
     };
-    log.events
+    let inherited_event_count = usize::try_from(log.inherited_event_count).unwrap_or(usize::MAX);
+    let header_cwd = log
+        .header
+        .as_ref()
+        .and_then(|header| header.get("cwd"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|cwd| !cwd.trim().is_empty())
+        .map(str::to_owned);
+    let events = log
+        .events
         .into_iter()
         .map(|event| serde_json::from_value(event).map_err(|error| fail(error.to_string())))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SessionLogRead {
+        events,
+        inherited_event_count,
+        header_cwd,
+    })
 }
 
 /// The registered provider route ids (the dsh `llm.listProviders` reply).
@@ -372,8 +408,8 @@ pub(crate) fn boot_backfill(
     let Some(session_id) = session_id else {
         return Ok(());
     };
-    let events = read_session_log(link, session_id)?;
-    if let Some((provider, model_id)) = fold_route(&events) {
+    let log = read_session_log_data(link, session_id)?;
+    if let Some((provider, model_id)) = fold_route(&log.events) {
         let providers = registered_providers(link)?;
         if !providers.iter().any(|registered| registered == &provider) {
             return Err(format!(
@@ -386,8 +422,15 @@ pub(crate) fn boot_backfill(
             model.ctx_window = window;
         }
     }
-    replay(model, &events)?;
-    crate::history::import_session(model, session_id, &events);
+    replay(model, &log.events)?;
+    let initial_cwd = log.header_cwd.clone().unwrap_or_else(|| model.cwd.clone());
+    crate::history::import_session(
+        model,
+        session_id,
+        &log.events,
+        &initial_cwd,
+        log.inherited_event_count,
+    );
     if let Some(title) = fetch_title(link, session_id)? {
         model.title = Some(title);
     }

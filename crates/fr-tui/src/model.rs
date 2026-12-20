@@ -1474,6 +1474,9 @@ pub struct Model {
     /// The workspace-scoped history backing store (attached by the TUI
     /// entry; `None` in pure tests that only exercise the in-memory vector).
     pub(crate) history_store: Option<crate::history::Store>,
+    /// Whether a log resync is replaying events and defers the workspace
+    /// history sync until the final working directory is known.
+    history_resync: bool,
     /// The saved draft while browsing history.
     pub draft: String,
     /// Caret byte offset saved with the draft.
@@ -1716,6 +1719,7 @@ impl Model {
             history: Vec::new(),
             history_cursor: None,
             history_store: None,
+            history_resync: false,
             draft: String::new(),
             draft_caret: 0,
             draft_pastes: BTreeMap::new(),
@@ -1914,10 +1918,13 @@ impl Model {
     /// replay's strict goal-fold semantics); the caller keeps the stale view
     /// and reports a notice.
     pub fn resync(&mut self, events: &[SessionEvent]) -> Result<(), String> {
+        self.history_resync = true;
         self.reset_log_derived();
         for event in events {
             self.apply_event(event);
         }
+        self.history_resync = false;
+        crate::history::sync_workspace(self);
         Ok(())
     }
 
@@ -2234,7 +2241,9 @@ impl Model {
                     .filter(|cwd| !cwd.trim().is_empty())
                 {
                     cwd.clone_into(&mut self.cwd);
-                    crate::history::sync_workspace(self);
+                    if !self.history_resync {
+                        crate::history::sync_workspace(self);
+                    }
                 }
             }
             "job/registered" => self.apply_job_registered(data),
@@ -2843,8 +2852,7 @@ impl Model {
     /// Records one submitted prompt or command line in the prompt history
     /// (and in the attached workspace history store, when there is one).
     pub fn push_history(&mut self, line: String) {
-        crate::history::record(self, line.clone());
-        self.history.push(line);
+        crate::history::record(self, line);
     }
 
     /// The INVALIDATION arm for a buffer EDIT inside the token the menu is
@@ -4560,12 +4568,39 @@ fn split_user_message(message: &Message) -> UserSplit {
 
 /// The text of one direct human prompt message (`source.kind === 'user'`),
 /// the only `user/message` shape that belongs in prompt history.
+///
+/// Only operator-typed text blocks are returned: attachment annotations and
+/// additive `@session:` reference projections are display additions, not
+/// history lines, so importing them would duplicate and misquote a prompt.
 #[must_use]
 pub(crate) fn direct_user_prompt(message: &Message) -> Option<String> {
-    match split_user_message(message) {
-        UserSplit::Prompt(text) if !text.trim().is_empty() => Some(text),
-        _ => None,
+    if !matches!(split_user_message(message), UserSplit::Prompt(_)) {
+        return None;
     }
+    let Message::Known(known) = message else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    let mut saw_text = false;
+    for block in known.content() {
+        let ContentBlock::Known(KnownContentBlock::Text { text }) = block else {
+            continue;
+        };
+        if saw_text && is_session_reference_text(text) {
+            continue;
+        }
+        saw_text = true;
+        parts.push(text.clone());
+    }
+    let text = parts.join("\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Whether one additive text block is the `@session:` reference projection
+/// appended by the TUI's user-content builder.
+fn is_session_reference_text(text: &str) -> bool {
+    text.starts_with("<session_reference id=\"")
+        && text.trim_end().ends_with("</session_reference>")
 }
 
 /// Parses `[status: <word>[, <detail>]]` out of one tool-jobs notice text.

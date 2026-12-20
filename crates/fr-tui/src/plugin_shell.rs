@@ -506,7 +506,7 @@ impl ShellState {
 }
 
 /// Writes one line to stderr without the `print` macro lint family.
-fn writeln_stderr(message: &str) -> std::io::Result<()> {
+pub(crate) fn writeln_stderr(message: &str) -> std::io::Result<()> {
     let mut stderr = std::io::stderr().lock();
     writeln!(stderr, "{message}")
 }
@@ -2548,21 +2548,28 @@ fn switch_session(
     if model.running {
         return Err("cannot switch sessions while a turn is running; cancel it first".to_owned());
     }
-    let events = crate::backfill::read_session_log(link, target)?;
+    let log = crate::backfill::read_session_log_data(link, target)?;
     let title = crate::backfill::fetch_title(link, target)?;
     let mut next = Model::new(target, cwd);
     next.show_reasoning = model.show_reasoning;
     next.provider.clone_from(&model.provider);
     next.model.clone_from(&model.model);
     next.reasoning_effort.clone_from(&model.reasoning_effort);
-    crate::backfill::replay(&mut next, &events)?;
-    crate::history::attach(&mut next);
-    crate::history::import_session(&mut next, target, &events);
+    crate::backfill::replay(&mut next, &log.events)?;
     next.title = title;
     next.git_branch = read_git_branch(&next.cwd);
     crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
     let preset = adopt_session(link, target, cwd, provider, model_name, effort)?;
+    crate::history::attach(&mut next);
+    let initial_cwd = log.header_cwd.clone().unwrap_or_else(|| next.cwd.clone());
+    crate::history::import_session(
+        &mut next,
+        target,
+        &log.events,
+        &initial_cwd,
+        log.inherited_event_count,
+    );
     if next.agent_preset.is_none() {
         next.agent_preset = preset;
     }
@@ -2769,8 +2776,8 @@ fn fork_session(
     if let Err(error) = link.require(agent::SERVICE_NAME, agent::METHOD_CREATE, &bytes) {
         return Err(format!("fork creation failed: {error}"));
     }
-    let events = match crate::backfill::read_session_log(link, &child) {
-        Ok(events) => events,
+    let log = match crate::backfill::read_session_log_data(link, &child) {
+        Ok(log) => log,
         Err(error) => {
             dispose_abandoned_session(link, &child);
             return Err(format!("forked session cannot be loaded: {error}"));
@@ -2786,12 +2793,19 @@ fn fork_session(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .or_else(|| model.agent_preset.clone());
-    if let Err(error) = crate::backfill::replay(&mut next, &events) {
+    if let Err(error) = crate::backfill::replay(&mut next, &log.events) {
         dispose_abandoned_session(link, &child);
         return Err(error);
     }
     crate::history::attach(&mut next);
-    crate::history::import_session(&mut next, &child, &events);
+    let initial_cwd = log.header_cwd.clone().unwrap_or_else(|| next.cwd.clone());
+    crate::history::import_session(
+        &mut next,
+        &child,
+        &log.events,
+        &initial_cwd,
+        log.inherited_event_count,
+    );
     next.git_branch = read_git_branch(&next.cwd);
     crate::backfill::resolve_route_info(link, &mut next);
     let previous = model.session_id.clone();
@@ -5364,19 +5378,26 @@ fn send_worker_report(
     }
 }
 
-/// Stops and joins the background worker on every `ui_loop` exit path.
+/// Stops and joins the background workers on every `ui_loop` exit path.
 struct AuxWorkerGuard {
     /// Shared stop flag.
     stop: Arc<AtomicBool>,
-    /// The worker thread handle, taken on the first stop.
-    handle: Option<std::thread::JoinHandle<()>>,
+    /// The background thread handles, joined on the first stop.
+    handles: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl AuxWorkerGuard {
-    /// Signals the worker to stop and joins it once.
+    /// Adopts one spawned thread handle so teardown joins it.
+    fn push_handle(&mut self, handle: Option<std::thread::JoinHandle<()>>) {
+        if let Some(handle) = handle {
+            self.handles.push(handle);
+        }
+    }
+
+    /// Signals every worker to stop and joins them once.
     fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
+        for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
     }
@@ -5398,6 +5419,27 @@ struct HistoryImport {
     prompts: Vec<(i64, String)>,
 }
 
+/// Enqueues one history batch without letting teardown block on a full lane.
+fn send_history_batch(
+    tx: &Sender<HistoryImport>,
+    stop: &AtomicBool,
+    mut batch: HistoryImport,
+) -> bool {
+    loop {
+        match tx.try_send(batch) {
+            Ok(()) => return true,
+            Err(TrySendError::Closed(_)) => return false,
+            Err(TrySendError::Full(returned)) => {
+                if stop.load(Ordering::SeqCst) {
+                    return false;
+                }
+                batch = returned;
+                std::thread::sleep(REPLY_RETRY_DELAY);
+            }
+        }
+    }
+}
+
 /// Spawns the one-shot startup importer that walks earlier workspace sessions
 /// newest-first and hands their prompts to the UI thread. Older prompts past
 /// the composer history cap would be trimmed anyway, so the walk stops once
@@ -5408,10 +5450,13 @@ fn spawn_history_import(
     current: String,
     stop: Arc<AtomicBool>,
     reply_tx: Sender<HistoryImport>,
-) {
+) -> Option<std::thread::JoinHandle<()>> {
     let spawned = std::thread::Builder::new()
         .name("fr-tui:history-import".to_owned())
         .spawn(move || {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
             let imported = crate::history::imported_sessions(&cwd);
             let mut budget = crate::history::MAX_HISTORY_ENTRIES;
             for session in crate::history::workspace_session_ids(&link, &cwd) {
@@ -5421,25 +5466,41 @@ fn spawn_history_import(
                 if session == current || imported.contains(&session) {
                     continue;
                 }
-                let Ok(events) = crate::backfill::read_session_log(&link, &session) else {
+                let Ok(log) = crate::backfill::read_session_log_data(&link, &session) else {
                     continue;
                 };
-                let prompts = crate::history::session_prompts(&events);
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let initial_cwd = log.header_cwd.as_deref().unwrap_or(&cwd);
+                let prompts: Vec<(i64, String)> = crate::history::session_prompts(
+                    &log.events,
+                    initial_cwd,
+                    log.inherited_event_count,
+                )
+                .into_iter()
+                .filter(|prompt| prompt.cwd == cwd)
+                .map(|prompt| (prompt.time, prompt.text))
+                .collect();
                 budget = budget.saturating_sub(prompts.len());
                 let batch = HistoryImport {
                     cwd: cwd.clone(),
                     session,
                     prompts,
                 };
-                if reply_tx.blocking_send(batch).is_err() {
+                if !send_history_batch(&reply_tx, stop.as_ref(), batch) {
                     break;
                 }
             }
         });
-    if let Err(error) = spawned {
-        let _ = writeln_stderr(&format!(
-            "fr: tui: history import thread spawn failed: {error}"
-        ));
+    match spawned {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            let _ = writeln_stderr(&format!(
+                "fr: tui: history import thread spawn failed: {error}"
+            ));
+            None
+        }
     }
 }
 
@@ -7347,16 +7408,17 @@ async fn ui_loop(
     );
     let mut worker_guard = AuxWorkerGuard {
         stop: worker_stop,
-        handle: Some(worker_thread),
+        handles: vec![worker_thread],
     };
     let (history_tx, mut history_rx) = channel::<HistoryImport>(64);
-    spawn_history_import(
+    let history_handle = spawn_history_import(
         link,
         core.model.cwd.clone(),
         session_id.clone(),
         Arc::clone(&worker_guard.stop),
         history_tx,
     );
+    worker_guard.push_handle(history_handle);
     let mut worker_session = session_id.clone();
     let mut last_changes_seq: Option<u64> = None;
     let mut active_follow: Option<String> = None;

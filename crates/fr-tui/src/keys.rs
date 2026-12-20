@@ -1390,20 +1390,30 @@ fn history_next(model: &mut Model) {
             }
             model.caret = model.input.len();
         }
-        Some(_) => {
-            model.history_cursor = None;
-            let draft = std::mem::take(&mut model.draft);
-            if model.input != draft || model.pastes != model.draft_pastes {
-                push_undo(model);
-            }
-            model.input = draft;
-            model.caret = model.draft_caret.min(model.input.len());
-            model.pastes = std::mem::take(&mut model.draft_pastes);
-            model.paste_counter = model.draft_paste_counter;
-            model.invalidate_completion();
-            reset_edit_state(model);
-        }
+        Some(_) => restore_history_draft(model),
     }
+}
+
+/// Restores the draft saved when history browsing started and ends navigation.
+///
+/// History reload paths call this before replacing the entry list so a
+/// background import or workspace switch cannot leave the cursor pointing at
+/// an old list and overwrite the operator's draft on the next ↑.
+pub(crate) fn restore_history_draft(model: &mut Model) {
+    if model.history_cursor.is_none() {
+        return;
+    }
+    model.history_cursor = None;
+    let draft = std::mem::take(&mut model.draft);
+    if model.input != draft || model.pastes != model.draft_pastes {
+        push_undo(model);
+    }
+    model.input = draft;
+    model.caret = model.draft_caret.min(model.input.len());
+    model.pastes = std::mem::take(&mut model.draft_pastes);
+    model.paste_counter = model.draft_paste_counter;
+    model.invalidate_completion();
+    reset_edit_state(model);
 }
 
 /// Jumps the timeline viewport to the previous/next user prompt block.
