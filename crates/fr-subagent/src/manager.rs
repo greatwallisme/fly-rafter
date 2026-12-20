@@ -213,6 +213,19 @@ pub trait Seams: Send + Sync {
     /// as absent.
     fn approval_available(&self) -> Result<bool, String>;
 
+    /// Mounts one child's scoped `structured_output` capture tool (the
+    /// dsh `childCtx.tools.register` arm: the schema rides the child's
+    /// own tool layer for the lifetime of its activation).
+    ///
+    /// # Errors
+    ///
+    /// The tools registration refusal.
+    fn register_structured_tool(&self, child_id: &str, schema: &Value) -> Result<(), String>;
+
+    /// Withdraws one child's scoped `structured_output` tool (the dsh
+    /// child-scope disposal arm; unknown ids are an idempotent no-op).
+    fn unregister_structured_tool(&self, child_id: &str);
+
     /// Publishes one lifecycle edge (the dsh `subagent/start`/`end`
     /// scoped emit).
     fn emit_lifecycle(&self, event: &str, payload: &Value);
@@ -790,6 +803,15 @@ impl Manager {
                 .expect("caller results lock")
                 .insert(child_id.clone(), Arc::new(Mutex::new(None)));
         }
+        if let Some(schema) = &request.output_schema
+            && let Err(detail) = self.seams.register_structured_tool(&child_id, schema)
+        {
+            self.rollback_unpublished(&activation);
+            return Err(SubagentError::new(
+                "TOOLS_UNAVAILABLE",
+                format!("structured output tool registration failed: {detail}"),
+            ));
+        }
         let message_id = match self.submit_initial(
             &child_id,
             &request.parent_id,
@@ -1318,6 +1340,15 @@ impl Manager {
                 .remove(child_id);
             activation.pool.release();
             self.release_unused_root_pools();
+            if matches!(
+                &activation.resource,
+                Resource::Local {
+                    structured: Some(_),
+                    ..
+                }
+            ) {
+                self.seams.unregister_structured_tool(child_id);
+            }
             if let Some(result) = &end_result {
                 self.emit_end(&activation, result);
             }
@@ -1338,6 +1369,15 @@ impl Manager {
     /// residency and caller-result cell, and returns the pool slot. The
     /// caller already holds the per-child lock.
     fn rollback_unpublished(&self, activation: &Activation) {
+        if matches!(
+            &activation.resource,
+            Resource::Local {
+                structured: Some(_),
+                ..
+            }
+        ) {
+            self.seams.unregister_structured_tool(&activation.child_id);
+        }
         match &activation.resource {
             Resource::Local { .. } => {
                 let cause = serde_json::json!({ "kind": "parent" });
@@ -1443,6 +1483,15 @@ impl Manager {
             {
                 let mut resident = self.resident.lock().expect("resident lock");
                 resident.remove(&activation.child_id);
+            }
+            if matches!(
+                &activation.resource,
+                Resource::Local {
+                    structured: Some(_),
+                    ..
+                }
+            ) {
+                self.seams.unregister_structured_tool(&activation.child_id);
             }
             self.release_unused_root_pools();
         }

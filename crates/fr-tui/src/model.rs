@@ -6,7 +6,7 @@
 //! The fold is total by construction: malformed or out-of-order payloads
 //! degrade into a notice instead of panicking.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_wire::content::{ContentBlock, KnownContentBlock};
@@ -855,6 +855,11 @@ pub struct WorkflowRun {
     pub error: Option<String>,
     /// Recent log lines (newest 500 retained).
     pub log: Vec<String>,
+    /// Agent start sequence numbers already folded (the durable record and
+    /// kernel event both carry the same seq; dedup keeps them idempotent).
+    agent_start_seqs: HashSet<u64>,
+    /// Agent end sequence numbers already folded.
+    agent_end_seqs: HashSet<u64>,
 }
 
 /// One open workflow-list/detail overlay.
@@ -3164,6 +3169,9 @@ impl Model {
         let seq = data.get("seq").and_then(Value::as_u64).unwrap_or(0);
         let label = data.get("label").and_then(Value::as_str).unwrap_or("agent");
         let run = self.ensure_workflow_run(id, id, at_ms);
+        if !run.agent_start_seqs.insert(seq) {
+            return;
+        }
         run.agents_started = run.agents_started.saturating_add(1);
         run.agents_running = run.agents_running.saturating_add(1);
         push_workflow_log(&mut run.log, format!("agent #{seq} {label} started"));
@@ -3184,6 +3192,9 @@ impl Model {
             .and_then(Value::as_str)
             .unwrap_or("completed");
         let run = self.ensure_workflow_run(id, id, at_ms);
+        if !run.agent_end_seqs.insert(seq) {
+            return;
+        }
         run.agents_running = run.agents_running.saturating_sub(1);
         match outcome {
             "completed" => run.agents_done = run.agents_done.saturating_add(1),
@@ -3239,6 +3250,8 @@ impl Model {
                         agents_running: 0,
                         error: None,
                         log: Vec::new(),
+                        agent_start_seqs: HashSet::new(),
+                        agent_end_seqs: HashSet::new(),
                     });
                 }
             }
@@ -3284,6 +3297,9 @@ impl Model {
                         .and_then(Value::as_str)
                         .unwrap_or("agent");
                     let run = self.ensure_workflow_run(id, &name, now_ms);
+                    if !run.agent_start_seqs.insert(seq) {
+                        return;
+                    }
                     run.agents_started = run.agents_started.saturating_add(1);
                     run.agents_running = run.agents_running.saturating_add(1);
                     push_workflow_log(&mut run.log, format!("agent #{seq} {label} started"));
@@ -3301,6 +3317,9 @@ impl Model {
                         .and_then(Value::as_str)
                         .unwrap_or("completed");
                     let run = self.ensure_workflow_run(id, &name, now_ms);
+                    if !run.agent_end_seqs.insert(seq) {
+                        return;
+                    }
                     run.agents_running = run.agents_running.saturating_sub(1);
                     match outcome {
                         "completed" => run.agents_done = run.agents_done.saturating_add(1),
@@ -3361,6 +3380,8 @@ impl Model {
             agents_running: 0,
             error: None,
             log: Vec::new(),
+            agent_start_seqs: HashSet::new(),
+            agent_end_seqs: HashSet::new(),
         });
         self.workflows.last_mut().expect("the run was just pushed")
     }
@@ -5770,5 +5791,44 @@ mod tests {
             "id":"c2","parent":"s","stopReason":"max-tokens"
         }));
         assert_eq!(model.subagent_effective_status("c2"), "failed");
+    }
+
+    #[test]
+    fn workflow_records_and_kernel_events_do_not_double_count_agents() {
+        let mut model = Model::new("s", "/w");
+        let start = json!({"runId": "wf-1", "name": "audit"});
+        model.apply_workflow_record_start(start.as_object().expect("start map"), 1_000);
+        model.apply_workflow_event(
+            "workflow/start",
+            &json!({"id": "wf-1", "meta": {"name": "audit"}}),
+            1_000,
+        );
+        let record_start = json!({"runId": "wf-1", "seq": 1, "label": "one"});
+        model.apply_workflow_record_agent_start(record_start.as_object().expect("map"), 2_000);
+        model.apply_workflow_event(
+            "workflow/agent-start",
+            &json!({
+                "info": {"id": "wf-1", "meta": {"name": "audit"}},
+                "agent": {"seq": 1, "label": "one"},
+            }),
+            2_000,
+        );
+        let record_end = json!({"runId": "wf-1", "seq": 1, "outcome": "completed"});
+        model.apply_workflow_record_agent_end(record_end.as_object().expect("map"), 3_000);
+        model.apply_workflow_event(
+            "workflow/agent-end",
+            &json!({
+                "info": {"id": "wf-1", "meta": {"name": "audit"}},
+                "agent": {"seq": 1, "label": "one", "outcome": "completed"},
+            }),
+            3_000,
+        );
+        let run = &model.workflows[0];
+        assert_eq!(run.agents_started, 1);
+        assert_eq!(run.agents_done, 1);
+        assert_eq!(run.agents_running, 0);
+        assert_eq!(run.log.len(), 2, "each edge logs once: {:?}", run.log);
+        assert!(run.log[0].contains("agent #1") && run.log[0].contains("started"));
+        assert!(run.log[1].contains("agent #1") && run.log[1].contains("completed"));
     }
 }

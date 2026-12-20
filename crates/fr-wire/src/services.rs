@@ -2358,10 +2358,13 @@ pub mod subagents {
     /// The `tool:subagent` section text provider (the verbatim
     /// delegation guidance while the pair is visible).
     pub const METHOD_SECTION_DELEGATION_TEXT: u32 = 910;
-    /// The scoped structured-output tool-schema provider (answers the
-    /// requesting session's `structured_output` schema only while its
-    /// runtime is live).
-    pub const METHOD_STRUCTURED_TOOLS: u32 = 909;
+    /// The scoped `structured_output` tool body (the dsh
+    /// `attachStructuredRuntime` capture tool registered into the child's
+    /// own tool layer).
+    pub const METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE: u32 = 25;
+    /// The scoped `structured_output` tool render (the recorded-output
+    /// text block).
+    pub const METHOD_STRUCTURED_OUTPUT_TOOL_RENDER: u32 = 26;
     /// `{name, capabilities, inheritsParentContext, service}` → `{}` —
     /// register one out-of-process provider (the M3 ACP bridge); the
     /// service names the provider plugin's own face.

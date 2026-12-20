@@ -576,3 +576,116 @@ fn workflow_background_job_mirrors_progress_and_settles_with_result() {
         "workflow children deliver no settlement notices to the parent: {sources:?}"
     );
 }
+
+/// A workflow agent carrying `schema` receives the scoped
+/// `structured_output` tool, captures the model's tool call, concludes
+/// its turn without a second model round, and returns the structured
+/// value through the workflow result.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario owns the scripted mock, log assertions, and child checks"
+)]
+fn workflow_agent_schema_returns_the_structured_capture() {
+    require_workflow_artifacts();
+    let _gate = common::e2e_gate(&E2E_GATE);
+    let root = TempRoot::new("structured");
+    let parent_calls = Arc::new(Mutex::new(0_usize));
+    let calls = Arc::clone(&parent_calls);
+    let mock = MockMessages::spawn_with(move |_served, request| {
+        if request.contains("\"name\":\"structured_output\"") {
+            return tool_call_body(
+                "structured_output",
+                &serde_json::json!({ "answer": 7 }),
+                "toolu_structured_1",
+            );
+        }
+        let mut count = calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count += 1;
+        if *count == 1 {
+            tool_call_body(
+                "workflow",
+                &serde_json::json!({
+                    "meta": {
+                        "name": "structured audit",
+                        "description": "one structured child probe",
+                    },
+                    "script": "const out = await agent('report the structured answer', { label: 'structured', schema: { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false } })\nreturn { out }",
+                }),
+                "toolu_wf_schema",
+            )
+        } else {
+            final_body("structured workflow finished")
+        }
+    });
+    let output = run_headless(&root, &mock, "run the structured workflow");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the run exits zero; stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("structured workflow finished"),
+        "the final answer lands: {stdout}"
+    );
+    assert!(
+        !stderr.contains("activation refused") && !stderr.contains("undefined_dependency"),
+        "no wiring failure landed: {stderr}"
+    );
+    let parent = parent_log_for(&root);
+    assert_eq!(
+        workflow_record_types(&parent),
+        vec![
+            "tool-workflow/run-start",
+            "tool-workflow/agent-start",
+            "tool-workflow/agent-end",
+            "tool-workflow/run-end",
+        ],
+        "the schema child records its workflow lifecycle"
+    );
+    let result_text = parent
+        .iter()
+        .filter(|event| event["type"] == "tool/result")
+        .filter_map(|event| event["data"]["message"]["content"][0]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        result_text.contains("\"answer\": 7"),
+        "the workflow result carries the captured structured value: {result_text}"
+    );
+    let logs = session_logs(&root.home);
+    let mut child_header = false;
+    let mut child_tool_result = false;
+    for log in &logs {
+        let events = read_log(log);
+        if events
+            .iter()
+            .any(|event| event["type"] == "subagent/descriptor")
+        {
+            child_header = events.iter().any(|event| {
+                event["type"] == "request/header" && event.to_string().contains("structured_output")
+            });
+            child_tool_result = events.iter().any(|event| {
+                event["type"] == "tool/result"
+                    && event.to_string().contains("Structured output recorded.")
+            });
+        }
+    }
+    assert!(
+        child_header,
+        "the child request header carries the structured_output tool schema"
+    );
+    assert!(
+        child_tool_result,
+        "the structured_output tool call produced its recorded result"
+    );
+    assert_eq!(
+        mock.requests().len(),
+        3,
+        "parent workflow call, one child structured call, parent continuation"
+    );
+}

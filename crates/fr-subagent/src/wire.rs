@@ -89,8 +89,15 @@ pub const METHOD_CONTEXT_DELEGATION_TEXT: u32 = shared::METHOD_CONTEXT_DELEGATIO
 pub const METHOD_SECTION_STRUCTURED_TEXT: u32 = shared::METHOD_SECTION_STRUCTURED_TEXT;
 /// The `tool:subagent` section text provider.
 pub const METHOD_SECTION_DELEGATION_TEXT: u32 = shared::METHOD_SECTION_DELEGATION_TEXT;
-/// The scoped structured-output tool-schema provider.
-pub const METHOD_STRUCTURED_TOOLS: u32 = shared::METHOD_STRUCTURED_TOOLS;
+/// The scoped `structured_output` tool body.
+pub const METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE: u32 =
+    shared::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE;
+/// The scoped `structured_output` tool render.
+pub const METHOD_STRUCTURED_OUTPUT_TOOL_RENDER: u32 = shared::METHOD_STRUCTURED_OUTPUT_TOOL_RENDER;
+/// Tools service method 17 (the remote wire body's `concludeTurn` face).
+///
+/// fr-tools owns the local selector, so this caller mirrors the same 17.
+pub const METHOD_TOOLS_DEFER_CONTEXTS: u32 = 17;
 
 /// The parent's durable direct-child record (dsh `subagent/catalog`).
 pub const CATALOG_EVENT: &str = "subagent/catalog";

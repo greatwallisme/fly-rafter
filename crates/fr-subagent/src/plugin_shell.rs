@@ -345,13 +345,18 @@ impl ShellState {
                 Ok(fold_projection(request, crate::projection::fold_identity))
             }
             wire::METHOD_FOLD_AGENT_PRESET => Ok(fold_agent_preset_projection(request)),
-            wire::METHOD_CONTEXT_DEPTH_TEXT => Ok(self.depth_context_text(request)),
-            wire::METHOD_CONTEXT_DELEGATION_TEXT => Ok(self.delegation_context_text(request)),
-            wire::METHOD_SECTION_STRUCTURED_TEXT => Ok(self.structured_section_text(request)),
+            wire::METHOD_CONTEXT_DEPTH_TEXT => self.depth_context_text(request),
+            wire::METHOD_CONTEXT_DELEGATION_TEXT => self.delegation_context_text(request),
+            wire::METHOD_SECTION_STRUCTURED_TEXT => self.structured_section_text(request),
             wire::METHOD_SECTION_DELEGATION_TEXT => Ok(Value::String(
                 crate::tools::delegation_section_text().to_owned(),
             )),
-            wire::METHOD_STRUCTURED_TOOLS => Ok(self.structured_tool_schemas(request)),
+            wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE => {
+                self.structured_output_tool_execute(request)
+            }
+            wire::METHOD_STRUCTURED_OUTPUT_TOOL_RENDER => {
+                Ok(json!(crate::structured::render_recorded()))
+            }
             other => Err(format!("fr-subagent provides no service method {other}")),
         }
     }
@@ -445,15 +450,15 @@ impl ShellState {
 
     /// The `tool:subagent:depth` context provider arm: the calling
     /// session's persisted depth against the resolved cap.
-    fn depth_context_text(&self, request: &Value) -> Value {
-        let context = request.get("context").cloned().unwrap_or_else(|| json!({}));
-        // The assembling session id is the only carrier: the wire `agent`
-        // fact is `{provider, model}`, so a `agent.sessionId` fallback could
-        // never fire and would only mislead the next reader.
-        let session_id = context
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+    ///
+    /// # Errors
+    ///
+    /// The assemble-context shape refusal from the shared session reader.
+    fn depth_context_text(&self, request: &Value) -> Result<Value, String> {
+        // The assemble context carries the session id as top-level
+        // `sessionId`; the shared reader rejects unknown keys instead of
+        // silently degrading to an agentless assembly.
+        let session_id = fr_wire::context::context_session(request)?;
         let depth = match session_id
             .as_deref()
             .map(|id| self.runtime.manager.header_depth(id))
@@ -467,76 +472,124 @@ impl ShellState {
             // and leave the failure visible on the diagnostic sink.
             Some(Err(error)) => {
                 report_diagnostic(&format!("depth context read failed: {error}"));
-                return Value::String(String::new());
+                return Ok(Value::String(String::new()));
             }
             // No agent/session id at all is the dsh `context.agent ===
             // undefined` arm: quiet. Reporting depth zero here would let a
             // zero cap announce "current 0, maximum 0" to an unrelated
             // context.
-            None => return Value::String(String::new()),
+            None => return Ok(Value::String(String::new())),
         };
         let max_depth = self.runtime.resolve_max_depth();
-        Value::String(crate::tools::depth_context_text(
+        Ok(Value::String(crate::tools::depth_context_text(
             &self.default_tool_name,
             depth,
             max_depth,
-        ))
+        )))
     }
 
     /// The `subagent:delegation` context provider arm: the verbatim
     /// delegation statement for resident delegated children only.
-    fn delegation_context_text(&self, request: &Value) -> Value {
-        let session_id = request
-            .get("context")
-            .and_then(|context| context.get("sessionId"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+    ///
+    /// # Errors
+    ///
+    /// The assemble-context shape refusal from the shared session reader.
+    fn delegation_context_text(&self, request: &Value) -> Result<Value, String> {
+        let session_id = fr_wire::context::context_session(request)?;
         let delegated = session_id
             .as_deref()
             .is_some_and(|id| self.runtime.manager.is_delegated_child(id));
-        Value::String(if delegated {
+        Ok(Value::String(if delegated {
             crate::domain::SUBAGENT_DELEGATION_CONTEXT.to_owned()
         } else {
             String::new()
-        })
+        }))
     }
 
     /// The structured section provider arm: the verbatim instruction
     /// while the session owns a scoped structured runtime.
-    fn structured_section_text(&self, request: &Value) -> Value {
-        let session_id = request
-            .get("context")
-            .and_then(|context| context.get("sessionId"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+    ///
+    /// # Errors
+    ///
+    /// The assemble-context shape refusal from the shared session reader.
+    fn structured_section_text(&self, request: &Value) -> Result<Value, String> {
+        let session_id = fr_wire::context::context_session(request)?;
         let structured = session_id
             .as_deref()
             .and_then(|id| self.runtime.manager.structured_runtime(id));
-        Value::String(match structured {
+        Ok(Value::String(match structured {
             Some(_) => crate::structured::STRUCTURED_OUTPUT_INSTRUCTION.to_owned(),
             None => String::new(),
-        })
+        }))
     }
 
-    /// The scoped `structured_output` tool schema provider arm: the
-    /// system-prompt service's `ToolProviderResult` shape (`{schemas}`
-    /// of bare `{name, description, parameters}` entries).
+    /// The scoped `structured_output` tool body (dsh
+    /// `attachStructuredRuntime`'s capture arm): validates the model
+    /// arguments, stages them for the authoritative `tools/result`
+    /// commit, and concludes the child's turn.
+    ///
+    /// # Errors
+    ///
+    /// The malformed execute frame or the turn-conclusion transport
+    /// refusal.
     ///
     /// # Panics
     ///
-    /// Panics when the scoped runtime's lock is poisoned; see [`ShellState::serve`].
-    fn structured_tool_schemas(&self, request: &Value) -> Value {
-        let session_id = request
-            .get("context")
-            .and_then(|context| context.get("sessionId"))
+    /// Panics when the scoped runtime's lock is poisoned; see
+    /// [`ShellState::serve`].
+    fn structured_output_tool_execute(&self, request: &Value) -> Result<Value, String> {
+        let call = request
+            .get("call")
+            .ok_or_else(|| "structured_output tool execute frame requires call".to_owned())?;
+        let agent = call
+            .get("agent")
             .and_then(Value::as_str)
-            .map(str::to_owned);
-        let schemas = session_id
-            .as_deref()
-            .and_then(|id| self.runtime.manager.structured_runtime(id))
-            .map(|runtime| vec![runtime.lock().expect("structured lock").tool_schema()])
-            .unwrap_or_default();
-        json!({ "schemas": schemas })
+            .ok_or_else(|| "structured_output tool requires a calling agent".to_owned())?;
+        let token = call
+            .get("token")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "structured_output tool requires an execution token".to_owned())?;
+        let runtime = self
+            .runtime
+            .manager
+            .structured_runtime(agent)
+            .ok_or_else(|| "structured_output is not active for this session".to_owned())?;
+        let args = call.get("arguments").cloned().unwrap_or(Value::Null);
+        {
+            let mut structured = runtime.lock().expect("structured lock");
+            if let Some(denial) = structured.guard() {
+                return Ok(json!({
+                    "error": {
+                        "name": "Error",
+                        "message": denial,
+                    },
+                }));
+            }
+            let violations = structured.validate(&args);
+            if !violations.is_empty() {
+                return Ok(json!({
+                    "error": {
+                        "code": "INVALID_ARGS",
+                        "name": "ToolArgsError",
+                        "message": format!("invalid arguments: {}", violations.join("; ")),
+                    },
+                }));
+            }
+            structured.stage(&token.to_string(), args);
+        }
+        if let Err(error) = require_json(
+            self.outbound,
+            fr_wire::services::tools::SERVICE_NAME,
+            wire::METHOD_TOOLS_DEFER_CONTEXTS,
+            &json!({ "token": token, "contexts": [], "concludesTurn": true }),
+        ) {
+            runtime
+                .lock()
+                .expect("structured lock")
+                .discard(&token.to_string());
+            return Err(format!("structured_output conclude failed: {error}"));
+        }
+        Ok(json!({ "value": { "recorded": true } }))
     }
 
     /// The settlement watcher's event entries (the listen map's two
@@ -748,7 +801,9 @@ impl ShellState {
             .map(|token| token.to_string());
         let is_error = payload
             .get("result")
-            .is_some_and(|result| result.get("Failure").is_some());
+            .and_then(|result| result.get("kind"))
+            .and_then(Value::as_str)
+            == Some("failure");
         self.runtime.manager.observe_tool_result(
             agent_id,
             tool_name,
@@ -1531,12 +1586,9 @@ mod tests {
     #[test]
     fn the_depth_context_distinguishes_a_refused_read_from_depth_zero() {
         let at = |shell: &super::ShellState, context: serde_json::Value| {
-            let request = serde_json::json!({ "context": context });
+            let request = serde_json::to_vec(&context).expect("the request encodes");
             let reply = shell
-                .serve(
-                    wire::METHOD_CONTEXT_DEPTH_TEXT,
-                    &serde_json::to_vec(&request).expect("the request encodes"),
-                )
+                .serve(wire::METHOD_CONTEXT_DEPTH_TEXT, &request)
                 .expect("the context provider answers");
             serde_json::from_slice::<serde_json::Value>(&reply).expect("the reply is JSON")
         };
@@ -1677,7 +1729,10 @@ mod tests {
 
     /// A fake host whose session require answers `observation` with
     /// `status` and whose other entries are inert no-ops.
-    fn fake_host_answering(observation: &'static [u8], status: i32) -> dougong_abi::HostExports {
+    pub(super) fn fake_host_answering(
+        observation: &'static [u8],
+        status: i32,
+    ) -> dougong_abi::HostExports {
         // The extern "C" entry cannot capture; the answer rides a thread-local
         // slot the shell installs for the lifetime of this fixture.
         ANSWER.with(|slot| *slot.borrow_mut() = Some((observation, status)));
@@ -1766,7 +1821,8 @@ mod tests {
 #[cfg(test)]
 mod view_tests {
     use super::{
-        DESCRIPTOR, fold_agent_preset_projection, view_catalog, view_identity, view_timing,
+        DESCRIPTOR, fold_agent_preset_projection, tests::fake_host_answering, view_catalog,
+        view_identity, view_timing, wire,
     };
     use serde_json::{Value, json};
 
@@ -1975,5 +2031,165 @@ mod view_tests {
             }),
             "the host-only bookkeeping stays behind: {timing}"
         );
+    }
+
+    /// One shell over a manager holding a live structured-output child and
+    /// a fake host whose require replies `{}` (the defer-contexts call).
+    fn structured_shell(schema: Value) -> (super::ShellState, String) {
+        let (manager, child) = crate::manager_tests::structured_manager_fixture(schema);
+        let outbound = super::Outbound::new(fake_host_answering(b"{}", dougong_abi::STATUS_OK));
+        let runtime =
+            super::Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
+        (
+            super::ShellState {
+                runtime,
+                default_provider: "spawn".to_owned(),
+                tool_depth: crate::manager::ConfiguredDepth::HostDefault,
+                outbound,
+                default_tool_name: "subagent".to_owned(),
+            },
+            child,
+        )
+    }
+
+    #[test]
+    fn the_structured_section_reads_the_top_level_session_context() {
+        let (shell, child) = structured_shell(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+            "required": ["answer"],
+        }));
+        // The real assemble context is the bare `WireAssembleContext` with
+        // top-level `sessionId`; the old wrapped `{context}` read degraded
+        // to an empty section.
+        let request = serde_json::to_vec(&json!({ "sessionId": child })).expect("encode");
+        let reply = shell
+            .serve(wire::METHOD_SECTION_STRUCTURED_TEXT, &request)
+            .expect("the section provider answers");
+        let text: Value = serde_json::from_slice(&reply).expect("the reply is JSON");
+        assert_eq!(
+            text,
+            json!(crate::structured::STRUCTURED_OUTPUT_INSTRUCTION)
+        );
+    }
+
+    #[test]
+    fn the_structured_tool_stages_valid_arguments_and_rejects_invalid_ones() {
+        let (shell, child) = structured_shell(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+            "required": ["answer"],
+            "additionalProperties": false,
+        }));
+        let call = |args: Value, token: u64| {
+            json!({
+                "call": {
+                    "token": token,
+                    "callId": format!("call-{token}"),
+                    "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
+                    "arguments": args,
+                    "agent": child.clone(),
+                },
+            })
+        };
+        let invalid = shell
+            .serve(
+                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
+                &serde_json::to_vec(&call(json!({ "answer": "bad" }), 1)).expect("encode"),
+            )
+            .expect("a validation refusal is a tool result, not a transport error");
+        let invalid: Value = serde_json::from_slice(&invalid).expect("JSON");
+        assert_eq!(invalid["error"]["code"], json!("INVALID_ARGS"));
+
+        let valid = shell
+            .serve(
+                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
+                &serde_json::to_vec(&call(json!({ "answer": 42 }), 2)).expect("encode"),
+            )
+            .expect("the valid capture mounts");
+        let valid: Value = serde_json::from_slice(&valid).expect("JSON");
+        assert_eq!(valid, json!({ "value": { "recorded": true } }));
+        let runtime = shell
+            .runtime
+            .manager
+            .structured_runtime(&child)
+            .expect("the scoped runtime is live");
+        assert!(
+            runtime
+                .lock()
+                .expect("structured lock")
+                .captured()
+                .is_none(),
+            "the capture stays staged until the authoritative result"
+        );
+        shell.runtime.manager.observe_tool_result(
+            &child,
+            crate::structured::STRUCTURED_OUTPUT_TOOL,
+            "2",
+            None,
+            false,
+        );
+        assert_eq!(
+            runtime.lock().expect("structured lock").captured(),
+            Some(&json!({ "answer": 42 }))
+        );
+        let later = shell
+            .serve(
+                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
+                &serde_json::to_vec(&call(json!({ "answer": 43 }), 3)).expect("encode"),
+            )
+            .expect("a guarded call answers a tool error");
+        let later: Value = serde_json::from_slice(&later).expect("JSON");
+        assert!(
+            later["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("already recorded")),
+            "the monotonic guard denies later captures: {later}"
+        );
+    }
+
+    #[test]
+    fn a_failed_tool_result_discards_the_staged_structured_capture() {
+        let (shell, child) = structured_shell(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+            "required": ["answer"],
+        }));
+        let request = json!({
+            "call": {
+                "token": 9,
+                "callId": "call-9",
+                "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
+                "arguments": { "answer": 7 },
+                "agent": child,
+            },
+        });
+        shell
+            .serve(
+                wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
+                &serde_json::to_vec(&request).expect("encode"),
+            )
+            .expect("the capture stages");
+        let event = json!({
+            "call": {
+                "agent": child,
+                "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
+                "token": 9,
+            },
+            "result": { "kind": "failure" },
+        });
+        shell.on_tools_result(&serde_json::to_vec(&event).expect("encode"));
+        let runtime = shell
+            .runtime
+            .manager
+            .structured_runtime(&child)
+            .expect("the scoped runtime is live");
+        let guarded = runtime.lock().expect("structured lock");
+        assert!(
+            guarded.captured().is_none(),
+            "a failed result never commits"
+        );
+        assert!(guarded.guard().is_none(), "the failed stage is discarded");
+        drop(guarded);
     }
 }

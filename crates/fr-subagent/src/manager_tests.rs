@@ -41,6 +41,9 @@ struct FakeSeams {
     approval: Mutex<bool>,
     lifecycle: Mutex<Vec<(String, Value)>>,
     disposes: Mutex<Vec<String>>,
+    registered_structured: Mutex<Vec<(String, Value)>>,
+    unregistered_structured: Mutex<Vec<String>>,
+    fail_structured_register: Mutex<bool>,
     /// Scripted failure switches (rollback tests).
     fail_followup: Mutex<bool>,
     fail_catalog: Mutex<bool>,
@@ -298,6 +301,28 @@ impl Seams for FakeSeams {
         Ok(*self.approval.lock().expect("approval lock"))
     }
 
+    fn register_structured_tool(&self, child_id: &str, schema: &Value) -> Result<(), String> {
+        if *self
+            .fail_structured_register
+            .lock()
+            .expect("fail structured register lock")
+        {
+            return Err("scripted structured tool registration failure".to_owned());
+        }
+        self.registered_structured
+            .lock()
+            .expect("registered structured lock")
+            .push((child_id.to_owned(), schema.clone()));
+        Ok(())
+    }
+
+    fn unregister_structured_tool(&self, child_id: &str) {
+        self.unregistered_structured
+            .lock()
+            .expect("unregistered structured lock")
+            .push(child_id.to_owned());
+    }
+
     fn emit_lifecycle(&self, event: &str, payload: &Value) {
         self.timeline
             .lock()
@@ -408,6 +433,19 @@ fn spawn_request(label: &str) -> StartRequest {
 fn start(seams: &FakeSeams, manager: &Manager, request: &StartRequest) -> StartReceipt {
     parent_fixture(seams);
     manager.start_local(request).expect("the child starts")
+}
+
+/// One live structured-output child over the fake seams (the plugin-shell
+/// service tests reuse the manager fixture for an active scoped runtime).
+pub fn structured_manager_fixture(schema: Value) -> (Manager, String) {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let mut request = spawn_request("structured");
+    request.output_schema = Some(schema);
+    let receipt = start(&seams, &manager, &request);
+    (manager, receipt.child_id)
 }
 
 /// Scripts the child's own log (header included) and marks it idle so
@@ -1958,5 +1996,83 @@ fn failed_catalog_append_rolls_back_the_activation() {
     assert!(
         manager.start_local(&next).is_ok(),
         "the failed start returns its max_active=1 pool slot"
+    );
+}
+
+#[test]
+fn structured_child_mounts_and_disposes_the_scoped_tool() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let schema = json!({
+        "type": "object",
+        "properties": { "answer": { "type": "integer" } },
+        "required": ["answer"],
+        "additionalProperties": false,
+    });
+    let mut request = spawn_request("structured");
+    request.output_schema = Some(schema.clone());
+    request.delivery = crate::manager::DeliveryMode::Caller;
+    let receipt = start(&seams, &manager, &request);
+    assert_eq!(
+        seams
+            .registered_structured
+            .lock()
+            .expect("registered structured lock")
+            .as_slice(),
+        &[(receipt.child_id.clone(), schema)],
+        "the child starts with its own structured_output tool mounted"
+    );
+    manager
+        .dispose_activation(&receipt.child_id)
+        .expect("the caller activation disposes");
+    assert!(
+        seams
+            .unregistered_structured
+            .lock()
+            .expect("unregistered structured lock")
+            .contains(&receipt.child_id),
+        "disposing the activation withdraws the scoped tool"
+    );
+}
+
+#[test]
+fn failed_structured_tool_registration_rolls_back_the_child() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    *seams
+        .fail_structured_register
+        .lock()
+        .expect("fail structured register lock") = true;
+    let mut request = spawn_request("structured-failure");
+    request.child_id = Some("structured-failure".to_owned());
+    request.output_schema = Some(json!({ "type": "object" }));
+    request.delivery = crate::manager::DeliveryMode::Caller;
+    let error = manager
+        .start_local(&request)
+        .expect_err("the registration refusal fails the start");
+    assert_eq!(error.code, "TOOLS_UNAVAILABLE");
+    assert!(
+        seams
+            .disposes
+            .lock()
+            .expect("disposes lock")
+            .contains(&"structured-failure".to_owned()),
+        "the materialized child is disposed on rollback"
+    );
+    assert!(
+        manager.structured_runtime("structured-failure").is_none(),
+        "no structured runtime remains resident"
+    );
+    assert_eq!(
+        manager
+            .activation_result("structured-failure")
+            .expect_err("the caller result cell is dropped")
+            .code,
+        "UNKNOWN_ACTIVATION"
     );
 }

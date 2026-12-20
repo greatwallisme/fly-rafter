@@ -461,14 +461,49 @@ impl Seams for WireSeams {
     fn emit_lifecycle(&self, event: &str, payload: &Value) {
         self.outbound.emit(event, payload);
     }
+
+    fn register_structured_tool(&self, child_id: &str, schema: &Value) -> Result<(), String> {
+        let body = json!({
+            "name": crate::structured::STRUCTURED_OUTPUT_TOOL,
+            "agent": child_id,
+            "description": crate::structured::STRUCTURED_OUTPUT_DESCRIPTION,
+            "parameters": schema,
+            "output": {
+                "schema": crate::structured::output_schema(),
+                "render": {
+                    "service": wire::SERVICE_NAME,
+                    "method": wire::METHOD_STRUCTURED_OUTPUT_TOOL_RENDER,
+                },
+            },
+            "execute": {
+                "service": wire::SERVICE_NAME,
+                "method": wire::METHOD_STRUCTURED_OUTPUT_TOOL_EXECUTE,
+            },
+        });
+        self.require_json(tools::SERVICE_NAME, tools::METHOD_REGISTER, &body)?;
+        Ok(())
+    }
+
+    fn unregister_structured_tool(&self, child_id: &str) {
+        let id = format!(
+            "{child_id}\u{0}{}",
+            crate::structured::STRUCTURED_OUTPUT_TOOL
+        );
+        if let Err(error) = self.require_json(
+            tools::SERVICE_NAME,
+            tools::METHOD_UNREGISTER,
+            &json!({ "id": id }),
+        ) {
+            eprintln!("fr: subagent: structured tool unregister failed: {error}");
+        }
+    }
 }
 
 /// The activation-time registration set.
 ///
 /// Covers the durable vocabulary, the four projection folds, the two
-/// context providers, the structured section, the scoped structured
-/// tool provider, the six tool registrations, and the lifecycle
-/// listener.
+/// context providers, the structured section, the six global tool
+/// registrations, and the lifecycle listener.
 ///
 /// # Errors
 ///
@@ -485,14 +520,13 @@ pub fn register_all(
     register_tools(outbound, manager, model_selection, tool_name)?;
     // The D31 grants: the tools fabric consumes the six tools'
     // execute/render endpoints, and the prompt assembly consumes the
-    // registered context/section textProvider endpoints plus the scoped
-    // tool-schema provider — both over their own outbound vtables, so
-    // the capability rides grants instead of static inject
-    // declarations (the fr-tools-builtin grant judgment; a declared
-    // tools/system-prompt inject in those crates would close the
-    // registration cycle). The timing holds: the four registrations
-    // above park this setup until the tools and system-prompt
-    // activations commit, so both grant targets are committed here.
+    // registered context/section textProvider endpoints — both over their
+    // own outbound vtables, so the capability rides grants instead of
+    // static inject declarations (the fr-tools-builtin grant judgment; a
+    // declared tools/system-prompt inject in those crates would close the
+    // registration cycle). The timing holds: the four registrations above
+    // park this setup until the tools and system-prompt activations commit,
+    // so both grant targets are committed here.
     outbound
         .grant("tools", wire::SERVICE_NAME)
         .map_err(|detail| format!("grant tools: {detail}"))?;
@@ -684,8 +718,7 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
 }
 
 /// Registers the six global tool arms (the advisory model list included
-/// when `model_selection` is on) and the scoped structured tool provider
-/// with the tools service and the system-prompt tool provider.
+/// when `model_selection` is on) with the tools service.
 fn register_tools(
     outbound: &Outbound,
     _manager: &crate::manager::Manager,
@@ -704,19 +737,6 @@ fn register_tools(
             .require(tools::SERVICE_NAME, tools::METHOD_REGISTER, &bytes)
             .map_err(|(_, detail)| format!("tool register: {}", Outbound::message_of(&detail)))?;
     }
-    // The tool-schema provider the prompt assembly consults: the
-    // scoped structured_output schema rides this endpoint.
-    let provider = serde_json::to_vec(&json!({
-        "provider": { "service": wire::SERVICE_NAME, "method": wire::METHOD_STRUCTURED_TOOLS },
-    }))
-    .map_err(|error| format!("tool provider encode failed: {error}"))?;
-    outbound
-        .require(
-            system_prompt::SERVICE_NAME,
-            system_prompt::METHOD_REGISTER_TOOLS,
-            &provider,
-        )
-        .map_err(|(_, detail)| format!("tool provider: {}", Outbound::message_of(&detail)))?;
     Ok(())
 }
 

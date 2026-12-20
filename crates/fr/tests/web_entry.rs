@@ -853,7 +853,7 @@ async fn probe_until_registered(
     }
 }
 
-/// The per-namespace payload pins (the empty masked batch, the four
+/// The per-namespace payload pins (the empty masked batch, the five
 /// declared presets, the single deepseek directory entry).
 fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
     match endpoint {
@@ -868,12 +868,12 @@ fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
             let presets = document["result"]["value"]["presets"]
                 .as_array()
                 .expect("the roster array");
-            assert_eq!(presets.len(), 4, "the four declared presets: {document}");
+            assert_eq!(presets.len(), 5, "the five declared presets: {document}");
             let ids: Vec<&str> = presets
                 .iter()
                 .map(|row| row["id"].as_str().expect("preset id"))
                 .collect();
-            assert_eq!(ids, ["standard", "ptc", "minimal", "cordis"]);
+            assert_eq!(ids, ["standard", "ptc", "minimal", "cordis", "full"]);
             for row in presets {
                 assert_eq!(
                     row["isDefault"],
