@@ -14,6 +14,9 @@
 #   ptc      -> exactly {run_code}
 #   cordis   -> standard plus {cordis_inspect_list, cordis_inspect_query}
 #               (it mounts tool-web too, so web_search/web_fetch ride it)
+#   full     -> the built-in TUI development preset: the complete managed
+#               tool set (terminal_*, lsp, create_worktree, session query,
+#               workflow, cordis inspect, and the standard tools)
 #
 # Crucially it runs WITHOUT FR_HOME (the real user path: sessions under the
 # OS home ~/.fly-rafter), the lesson from the 2026-11-30 blank-mode defect —
@@ -206,6 +209,14 @@ fresh_session_with_preset cordis
 send_turn "cordis turn"
 EXCLUDE="run_code" \
     assert_tool_set cordis bash read web_search cordis_inspect_list cordis_inspect_query
+
+# 4b. full (the built-in TUI development preset): every managed tool is
+# exposed, including the optional worktree/LSP/terminal/session-query rows.
+fresh_session_with_preset full
+send_turn "full turn"
+EXCLUDE="run_code" \
+    assert_tool_set full bash read write glob subagent terminal_open lsp create_worktree \
+    session_search workflow cordis_inspect_list cordis_inspect_query working_directory
 
 # 5. Clean exit.
 wait_for "idle"

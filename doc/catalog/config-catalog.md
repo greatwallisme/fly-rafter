@@ -4,15 +4,15 @@
 >
 > The deployment-axis reference: every `config:` key a composed plugin row accepts. The model-facing parameter surface is the [tool catalog](tool-catalog.md).
 >
-> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`, `hooks-claude-code`, `hooks-codex`, `webhook`, `webhook-github`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134/138/139).
+> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`, `hooks-claude-code`, `hooks-codex`, `webhook`, `webhook-github`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55/134/138/139). The TUI entry's `tui-presets` development layer (PRD 19.2 entry 146) composes `lsp-stdio`, `worktree`, `tool-worktree`, and the env-gated hooks rows on TUI; the webhook rows stay dormant everywhere.
 >
 > The MCP client row (`fr-mcp`) is likewise user-inserted rather than composed (static single-instance today; multiple servers via ACP `mcpServers`); see 「MCP 客户端接入」 at the end of this document.
 >
 > The web tool groups (`web`, `tool-web`, `web-*`) under `fr-tools-builtin` carry a patch-configuration guide inside that section.
 >
-> The dormant hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the dormant webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
+> The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 48.
+Plugins: 57.
 
 ## `fr-acp`
 
@@ -52,7 +52,7 @@ Plugins: 48.
 
 ## `fr-agent-preset`
 
-- 配置行 id：`agent-preset-registry`, `preset-standard`, `preset-ptc`, `preset-minimal`, `preset-cordis`
+- 配置行 id：`agent-preset-registry`, `preset-full`, `preset-standard`, `preset-ptc`, `preset-minimal`, `preset-cordis`
 - 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
 - dump 状态：`schema`
 
@@ -151,6 +151,14 @@ Plugins: 48.
 |---|---|---|---|---|---|
 | `max-note-bytes` | integer 或 表达式（!!js） | 是 | — | — | Maximum UTF-8 byte length accepted for one message-feedback note. |
 
+## `fr-fs-ssh`
+
+- 配置行 id：`fs-ssh`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+该行的 schema 无顶层属性。
+
 ## `fr-headless`
 
 - 配置行 id：`headless-entry`
@@ -158,6 +166,33 @@ Plugins: 48.
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
+## `fr-hooks-claude-code`
+
+- 配置行 id：`hooks-claude`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `config-path` | string 或 表达式（!!js） | 是 | — | — | Path to a Claude Code hooks.json or a settings file whose hooks key holds the config. |
+| `plugin-root` | string 或 null 或 表达式（!!js） | 否 | — | — | Replaces ${CLAUDE_PLUGIN_ROOT} in command strings. |
+| `project-dir` | string 或 null 或 表达式（!!js） | 否 | — | — | Replaces ${CLAUDE_PROJECT_DIR} in command strings and is exported as CLAUDE_PROJECT_DIR. |
+| `default-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Default per-hook timeout in milliseconds when a hook sets none. |
+| `stderr-summary-max-chars` | number 或 null 或 表达式（!!js） | 否 | 500.0 | — | Character cap for the hook/result event's persisted stderr summary. |
+
+## `fr-hooks-codex`
+
+- 配置行 id：`hooks-codex`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `config-path` | string 或 表达式（!!js） | 是 | — | — | Path to a Codex hooks.json. |
+| `model` | string 或 null 或 表达式（!!js） | 否 |  | — | The model name stamped on every hook payload. |
+| `default-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Default per-hook timeout in milliseconds when a hook sets none. |
+| `stderr-summary-max-chars` | number 或 null 或 表达式（!!js） | 否 | 500.0 | — | Character cap for the hook/result event's persisted stderr summary. |
 
 ## `fr-llm-anthropic`
 
@@ -206,6 +241,16 @@ Plugins: 48.
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
+## `fr-lsp-stdio`
+
+- 配置行 id：`lsp-stdio`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `servers` | object 或 表达式（!!js） | 是 | — | — | Non-empty provider-id to local server table (an empty table fails at load). |
 
 ## `fr-mcp-mount`
 
@@ -290,6 +335,14 @@ Plugins: 48.
 | `mode` | string 或 null 或 表达式（!!js） | 否 | read-only | — | File-sandbox mode a session starts from (the fail-safe default). |
 | `workspace-root` | string 或 null 或 表达式（!!js） | 否 | — | — | Absolute fallback root for agentless calls and sessions without a cwd. |
 | `backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Confinement backend: the host-local platform runner chain or the remote SSH helper's sandbox provider. |
+
+## `fr-sandbox-ssh`
+
+- 配置行 id：`sandbox-ssh`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+该行的 schema 无顶层属性。
 
 ## `fr-schedule`
 
@@ -419,6 +472,28 @@ Plugins: 48.
 | `bash-local.max-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Upper bound for per-call timeout overrides, in milliseconds. |
 | `bash-local.max-output-bytes` | number 或 null 或 表达式（!!js） | 否 | 64000.0 | — | Per-stream in-memory output cap; overflow spills to a temp file. |
 
+## `fr-ssh`
+
+- 配置行 id：`ssh-runtime`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `host` | string 或 表达式（!!js） | 是 | — | — | OpenSSH host alias, including its existing user, key and known-host configuration. |
+| `launch` | object 或 表达式（!!js） | 是 | — | — | Explicit script or self-contained executable invocation. |
+| `launch.kind` | string | 是 | — | node-script | Run the installed helper script. |
+| `launch.node` | string | 是 | — | — | Absolute remote runtime executable. |
+| `launch.bootstrap-path` | string 或 null | 否 | — | — | Absolute remote PTC bootstrap path. |
+| `launch.bootstrap-hash` | string 或 null | 否 | — | — | Lowercase SHA-256 of the bootstrap path. |
+| `helper` | string 或 表达式（!!js） | 是 | — | — | Absolute path to the installed, bundled helper entry. |
+| `helper-hash` | string 或 表达式（!!js） | 是 | — | — | Lowercase SHA-256 of that bundled helper; mismatches refuse the connection. |
+| `workspace` | string 或 表达式（!!js） | 是 | — | — | Absolute remote default workspace. |
+| `request-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 30000 | — | Connection and administrative-request deadline in milliseconds. |
+| `max-frame-bytes` | integer 或 null 或 表达式（!!js） | 否 | 67108864 | — | Maximum JSON payload bytes per helper request or response. |
+| `max-pending` | integer 或 null 或 表达式（!!js） | 否 | 128 | — | Maximum ordinary requests; heartbeat and bounded cleanup reserve capacity. |
+| `lease-ms` | integer 或 null 或 表达式（!!js） | 否 | 30000 | — | Remote helper heartbeat lease; loss of heartbeats starts remote cleanup. |
+
 ## `fr-subagent`
 
 - 配置行 id：`subagent`
@@ -432,6 +507,14 @@ Plugins: 48.
 | `model-selection` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Expose the advisory list_subagent_models tool over the live LLM catalog; absent keeps it disabled. |
 | `max-depth` | integer 或 string 或 null 或 表达式（!!js） | 否 | — | — |  |
 | `max-active-subagents` | integer 或 null 或 表达式（!!js） | 否 | 8 | — | Maximum live children sharing uninterrupted continuable parent links. |
+
+## `fr-subprocess-ssh`
+
+- 配置行 id：`subprocess-ssh`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+该行的 schema 无顶层属性。
 
 ## `fr-system-prompt`
 
@@ -484,6 +567,14 @@ Plugins: 48.
 | `tool-name` | string 或 null 或 表达式（!!js） | 否 | workflow | — | The model-facing tool name to register. |
 | `max-result-chars` | integer 或 null 或 表达式（!!js） | 否 | 50000 | — | Rendered-result ceiling in characters; longer JSON is truncated with a notice. |
 | `enable-run-in-background` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Expose run_in_background; disabled calls are also rejected. |
+
+## `fr-tool-worktree`
+
+- 配置行 id：`worktree-tool`
+- 出现于 profile：`tui`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-tools`
 
@@ -793,6 +884,22 @@ section。
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
+## `fr-worktree`
+
+- 配置行 id：`worktree-service`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `directory` | string 或 null 或 表达式（!!js） | 否 | .agents/worktrees | — | Relative checkout pool inside the source repository. |
+| `name-prefix` | string 或 null 或 表达式（!!js） | 否 | worktree- | — | Prefix for automatically generated branch and checkout names. |
+| `git-command` | string 或 null 或 表达式（!!js） | 否 | git | — | Executable name or absolute execution-world path of a Git release that honors GIT_NO_LAZY_FETCH. |
+| `node-command` | string 或 null 或 表达式（!!js） | 否 | node | — | Node executable used for sandboxed directory allocation. |
+| `timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 60000.0 | — | Deadline in milliseconds for one command. |
+| `grace-ms` | number 或 null 或 表达式（!!js） | 否 | 3000.0 | — | Subprocess termination grace in milliseconds. |
+| `max-output-bytes` | number 或 null 或 表达式（!!js） | 否 | 65536.0 | — | Maximum captured bytes per subprocess output stream. |
 
 ## MCP 客户端接入（`fr-mcp`）
 

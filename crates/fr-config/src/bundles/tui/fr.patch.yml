@@ -91,9 +91,9 @@
     # The preset registry row (the 2026-11-29 preset-mode slice): the
     # driver mount injects agentPresets on every entry, so all five
     # bundles carry the registry (the dsh web-app row's face; the four
-    # declarations stay web-only — the dsh presets/*.patch.yml lists are
-    # web-app assets — while the executor's plan compilation reads the
-    # web bundle's extras on every entry through the boot layer stack).
+    # dsh declarations stay in the web-presets layer, while TUI composes
+    # its own tui-presets extra layer with the fr-own `full` preset and
+    # optional development rows — PRD 19.2 entry 146).
     - id: agent-preset-registry
       name: fr-agent-preset
       config:

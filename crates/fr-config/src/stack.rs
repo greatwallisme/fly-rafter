@@ -54,6 +54,11 @@ const HEADLESS_BUNDLE_YAML: &str = include_str!("bundles/headless/fr.patch.yml")
 /// framework row and the `tui-entry` row.
 const TUI_BUNDLE_YAML: &str = include_str!("bundles/tui/fr.patch.yml");
 
+/// TUI preset declarations and development surface (PRD 19.2 entry 146):
+/// the built-in `full` preset plus the optional TUI feature rows (worktree,
+/// LSP stdio provider, env-gated hooks and SSH providers).
+const TUI_PRESETS_YAML: &str = include_str!("bundles/tui/presets.yml");
+
 /// ACP entry default bundle (M3): the headless set plus the runtime MCP
 /// mount manager and the `acp-entry` row (no `fr-commands`).
 const ACP_BUNDLE_YAML: &str = include_str!("bundles/acp/fr.patch.yml");
@@ -148,17 +153,21 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
         // a named layer the web boot composes directly after the web
         // bundle (the dsh presets/*.patch.yml file ordering).
         "web-presets" => Some(WEB_PRESETS_YAML),
+        // The TUI preset/development layer (PRD 19.2 条 146): mounts the
+        // built-in `full` preset and the optional TUI feature rows.
+        "tui-presets" => Some(TUI_PRESETS_YAML),
         _ => None,
     }
 }
 
 /// The extra bundle layers one entry composes after its own bundle (the
-/// dsh `package.json dsh.bundle.patch` file list). Only the web profile
-/// carries extras today (the presets layer).
+/// dsh `package.json dsh.bundle.patch` file list): web carries its presets
+/// layer, TUI carries its own preset/development layer.
 #[must_use]
 pub fn builtin_bundle_extras(name: &str) -> &'static [&'static str] {
     match name {
         "web" => &["web-presets"],
+        "tui" => &["tui-presets"],
         _ => &[],
     }
 }
@@ -1614,6 +1623,73 @@ mod tests {
         // The registry row rides the web bundle itself (config.default
         // = standard); this layer only declares the presets.
         assert!(registry.is_none(), "the registry row is the bundle's");
+    }
+
+    #[test]
+    fn the_tui_presets_layer_declares_full_and_the_optional_feature_rows() {
+        // PRD 19.2 entry 146: the TUI entry composes its own preset layer
+        // after its bundle; it carries the built-in full preset plus the
+        // optional worktree/LSP/hooks/SSH rows. The optional hooks/SSH rows
+        // are env-gated (disabled under a neutral environment).
+        let extras = builtin_bundle_extras("tui");
+        assert_eq!(extras, &["tui-presets"]);
+        let yaml = builtin_bundle_yaml("tui-presets").expect("tui presets layer");
+        for needle in [
+            "id: preset-full",
+            "id: full",
+            "name: fr-agent-preset",
+            "name: fr-worktree",
+            "name: fr-tool-worktree",
+            "name: fr-lsp-stdio",
+            "name: fr-hooks-claude-code",
+            "name: fr-hooks-codex",
+            "name: fr-ssh",
+            "name: fr-fs-ssh",
+            "name: fr-subprocess-ssh",
+            "name: fr-sandbox-ssh",
+        ] {
+            assert!(yaml.contains(needle), "tui-presets carries {needle}");
+        }
+        let lines = parse_patch_lines(
+            yaml,
+            &EvalContext::neutral(),
+            Path::new("tui-presets"),
+            "patches",
+            "fr",
+        )
+        .expect("the tui presets layer parses");
+        let outcome = compose(&[lines]);
+        let preset = outcome
+            .rows
+            .iter()
+            .find(|row| row.id == "preset-full")
+            .expect("the full preset declaration composes");
+        assert_eq!(preset.name, "fr-agent-preset");
+        assert!(!preset.disabled);
+        for id in [
+            "worktree-service",
+            "worktree-tool",
+            "lsp-stdio",
+            "hooks-claude",
+            "hooks-codex",
+            "ssh-runtime",
+            "fs-ssh",
+            "subprocess-ssh",
+            "sandbox-ssh",
+        ] {
+            assert!(
+                outcome.rows.iter().any(|row| row.id == id),
+                "the tui layer composes row {id}"
+            );
+        }
+        for id in ["hooks-claude", "hooks-codex", "ssh-runtime", "fs-ssh"] {
+            let row = outcome
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .expect("gated row present");
+            assert!(row.disabled, "{id} stays disabled without its env gate");
+        }
     }
 
     #[test]

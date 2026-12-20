@@ -371,6 +371,7 @@ fn boot_layers(
     ];
     // The entry's extra bundle layers (the web presets layer, W3-b 条 52)
     // compose directly after the entry bundle (the load_stack order).
+    let mut loaded_extras: Vec<&str> = Vec::new();
     for extra in fr_config::builtin_bundle_extras("web") {
         let yaml = fr_config::builtin_bundle_yaml(extra)
             .ok_or_else(|| format!("built-in bundle {extra} is absent from this build"))?;
@@ -378,8 +379,35 @@ fn boot_layers(
             parse_patch_lines(yaml, eval, Path::new(extra), "patches", "fr")
                 .map_err(|error| error.to_string())?,
         );
+        loaded_extras.push(extra);
     }
     if let Some(name) = profile {
+        // The selected entry's own bundle and extra layers join the stack
+        // (the load_stack order). TUI composes its tui-presets layer here
+        // — the built-in `full` preset and optional development rows
+        // (PRD 19.2 entry 146); the web entry is already the base above.
+        let entry_kind = fr_config::EntryKind::for_profile(name);
+        let entry_name = entry_kind.bundle_name();
+        if entry_name != "web" {
+            let entry_yaml = fr_config::builtin_bundle_yaml(entry_name)
+                .ok_or_else(|| format!("the {entry_name} bundle is absent from this build"))?;
+            layers.push(
+                parse_patch_lines(entry_yaml, eval, Path::new(entry_name), "patches", "fr")
+                    .map_err(|error| error.to_string())?,
+            );
+            for extra in fr_config::builtin_bundle_extras(entry_name) {
+                if loaded_extras.contains(extra) {
+                    continue;
+                }
+                let yaml = fr_config::builtin_bundle_yaml(extra)
+                    .ok_or_else(|| format!("built-in bundle {extra} is absent from this build"))?;
+                layers.push(
+                    parse_patch_lines(yaml, eval, Path::new(extra), "patches", "fr")
+                        .map_err(|error| error.to_string())?,
+                );
+                loaded_extras.push(extra);
+            }
+        }
         let dir = home.join(fr_config::PROFILES_DIR).join(name);
         if dir.is_dir() {
             let manifest =
@@ -701,6 +729,49 @@ mod tests {
             plugins: json!([]),
             broken: None,
         }
+    }
+
+    /// The TUI profile's registry includes the built-in `full` preset from
+    /// the tui-presets layer alongside the four dsh presets; the web profile
+    /// keeps the four dsh declarations only (the TUI layer is entry-scoped).
+    #[test]
+    fn the_tui_profile_roster_carries_the_built_in_full_preset() {
+        let home = std::env::temp_dir().join(format!(
+            "fr-agent-preset-roster-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let eval = fr_config::EvalContext::neutral();
+        let tui = Registry::load(&home, Some("tui"), &eval).expect("tui registry loads");
+        let tui_ids = tui.definition_ids();
+        for id in ["standard", "ptc", "minimal", "cordis", "full"] {
+            assert!(
+                tui_ids.contains(&id),
+                "tui roster carries {id}: {tui_ids:?}"
+            );
+        }
+        let full = tui.resolve(Some("full")).expect("full resolves");
+        assert_eq!(full.name.as_deref(), Some("Full mode"));
+        assert_eq!(full.order, Some(5.0));
+        assert!(full.broken.is_none(), "full is structurally valid");
+
+        let web = Registry::load(&home, Some("web"), &eval).expect("web registry loads");
+        let web_ids = web.definition_ids();
+        for id in ["standard", "ptc", "minimal", "cordis"] {
+            assert!(
+                web_ids.contains(&id),
+                "web roster carries {id}: {web_ids:?}"
+            );
+        }
+        assert!(
+            !web_ids.contains(&"full"),
+            "the web roster keeps the four dsh declarations: {web_ids:?}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

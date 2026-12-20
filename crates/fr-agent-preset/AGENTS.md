@@ -16,7 +16,7 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 
 ## 数据流与状态机
 
-- 激活期读装配文档：`FR_HOME` 存在则经 `fr-config` 的 boot-same-source 求值装载 preset 行；缺席时为 `Registry::empty()`（roster 为空、无默认 id）。
+- 激活期读装配文档：`FR_HOME` 存在则经 `fr-config` 的 boot-same-source 求值装载 preset 行（web 四个 dsh preset + TUI `tui-presets` 层的 `full`，PRD 19.2 条 146）；缺席时为 `Registry::empty()`（roster 为空、无默认 id）。
 - `select` 守卫序与 dsh 逐字：串行 / 空会话判据（`turnBoundary` 的 `openTurnStartSeq` 或 `lastTurn > 0` → `agent-preset/locked`）/ 幂等（同值重选不重写）/ durable `agent-preset/selected` 追加 → bus emit。错误词表 `agent-preset/not-found` / `invalid` / `locked` / `conflict`。
 - `read-document` 把 `plugins` 子清单按 Loader 方言渲染为 YAML 返回，**只读**：该子清单不在运行期挂载（PRD 19.2 条 52(e)，复核结论见 `src/registry.rs` 模块文档）。
 - 工具可见面：`apply_plan` 发送 `restrict {allow:<preset 行映射>, managed:<PRESET_MANAGED_TOOLS 48 个 fr 全局工具名（含 workflow 与 create_worktree）>}`；`managed` 限定 allow 轴只作用于 fr 内置全局项，`mcp__*`、MCP 资源三工具及用户插入插件工具等外部/动态全局项自动放行，保持 dsh 根全局继承语义（含后续 MCP 重连/`tools/list_changed` 新增工具）。
@@ -31,6 +31,6 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 
 ## 测试与合约
 
-- `cargo test -p fr-agent-preset`（registry/executor/壳单测；`full_mode_rows_cover_every_managed_tool` 钉住全功能行映射）。
+- `cargo test -p fr-agent-preset`（registry/executor/壳单测；`full_mode_rows_cover_every_managed_tool` 与 `built_in_tui_full_preset_covers_every_managed_tool` 钉住全功能行映射；`the_tui_profile_roster_carries_the_built_in_full_preset` 钉住 TUI/web 名册差异）。
 - 合约：REQ-FR-WEB-AGENT-PRESETS（`specs/generated/task-req-fr-web-w3b-config-batch.spec.md`；装配常量见 `task-req-fr-web-w0-assembly.spec.md`）。
 - 落地面：`select` 写链、`resolve` 默认 identity、`agent/pre-step` plan-mode 边界桥与 scoped persistent-shell 挂载（PRD 19.2 条 52/86）；无注册表时该 namespace 为死源、不进 M5 验收。

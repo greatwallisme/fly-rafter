@@ -84,6 +84,10 @@ cargo run --bin fr --release -- --profile tui
 
 Building only `cargo run --bin fr --release` rebuilds the host while leaving plugin artifacts stale or missing, which fails at load time with an ABI mismatch or a missing artifact.
 
+### TUI full preset
+
+`fr tui` ships a built-in `full` Agent preset that covers every managed tool (terminals, LSP, worktree, session query, persistent shells, workflow, cordis inspect, and the standard tool set). Start the TUI and run `/preset full` (the default remains `standard`). The TUI's `tui-presets` layer also mounts the worktree service/tool and the stdio LSP provider (default `rust-analyzer`, override with `FR_LSP_COMMAND`); the Claude Code/Codex hooks bridges and SSH remote execution stay disabled until their environment variables are set (`FR_HOOKS_CLAUDE_CONFIG`, `FR_HOOKS_CODEX_CONFIG`, `FR_SSH_HOST` + helper variables). To make `full` the default, merge [`example/patch/fr.patch.tui-full.example.yml`](example/patch/fr.patch.tui-full.example.yml) into `<FR_HOME>/fr.patch.yml` (the preset registry does not read `--patch` overlays).
+
 ### Web frontend
 
 ```sh
@@ -150,7 +154,7 @@ Notes:
 
 - No CI: workspace gates, web gates, and contract locks are local receipts.
 - Explicitly out of scope (PRD 19.1): voice input, Agent Teams, browser/computer-use automation tools, ralph, telemetry, HMR/plugin marketplace, Electron desktop, the experimental PTC Python backend, the Python SDK, session format migration from v0–v3, the claude-code/codex subagent delegation bridges, and auto-review dynamic hooks.
-- Several shipped plugin rows are dormant in the default profiles and are enabled through deployment patches: the LSP stdio provider, worktree tool, Claude Code/Codex hooks bridges, and webhooks. The MCP client row is user-inserted rather than composed by default.
+- Outside the TUI's `tui-presets` layer, several plugin rows remain dormant in the default profiles and are enabled through deployment patches: the LSP stdio provider, worktree tool, Claude Code/Codex hooks bridges, and webhooks. The MCP client row (and external ACP subagent providers) are user-inserted rather than composed by default.
 - Version 0.1.0 is pre-1.0; protocol and configuration details are governed by `doc/prd.md`.
 
 ## License

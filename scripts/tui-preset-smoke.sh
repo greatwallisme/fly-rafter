@@ -5,11 +5,13 @@
 # What it proves, end to end (no unit-test shortcuts):
 #   1. A fresh session boots with the resolved default preset: the footer
 #      carries `preset standard`.
-#   2. A bare `/preset` lists the registry roster (all four presets) and marks
-#      the current one with `*`.
-#   3. `/preset minimal` rides the registry select write chain and the footer
+#   2. A bare `/preset` lists the registry roster (the four dsh presets plus
+#      the built-in TUI `full` preset) and marks the current one with `*`.
+#   3. `/preset full` rides the registry select write chain and the footer
+#      switches to `preset full`.
+#   4. `/preset minimal` rides the registry select write chain and the footer
 #      switches to `preset minimal` (the session-level selection is observable).
-#   4. `/preset standard` restores the default and the footer follows.
+#   5. `/preset standard` restores the default and the footer follows.
 #
 # Requires: target/debug/fr (cargo build --workspace), tmux, python3.
 # Opt-in only; cargo test drives it through crates/fr/tests/tui_smoke.rs.
@@ -105,13 +107,24 @@ sleep 0.3
 tmux send-keys -t "$SESSION" Enter
 wait_for "Agent presets"
 expect_visible "Standard mode"
+expect_visible "Full mode"
 expect_visible "Minimal mode"
 expect_visible "Creator mode"
 expect_visible "type to filter"
 tmux send-keys -t "$SESSION" Escape
 sleep 0.2
 
-# 3. `/preset minimal` selects through the registry write chain.
+# 3. `/preset full` selects the built-in full-development preset.
+wait_for "idle"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/preset full"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Agent preset: full"
+wait_for "preset full"
+
+# 4. `/preset minimal` selects through the registry write chain.
 wait_for "idle"
 tmux send-keys -t "$SESSION" C-u
 sleep 0.2
@@ -121,7 +134,7 @@ tmux send-keys -t "$SESSION" Enter
 wait_for "Agent preset: minimal"
 wait_for "preset minimal"
 
-# 4. `/preset standard` restores the default.
+# 5. `/preset standard` restores the default.
 wait_for "idle"
 tmux send-keys -t "$SESSION" C-u
 sleep 0.2
@@ -131,7 +144,7 @@ tmux send-keys -t "$SESSION" Enter
 wait_for "Agent preset: standard"
 wait_for "preset standard"
 
-# 5. Clean double-Ctrl+C exit and terminal restoration; stdout stays empty.
+# 6. Clean double-Ctrl+C exit and terminal restoration; stdout stays empty.
 wait_for "idle"
 tmux send-keys -t "$SESSION" C-c
 sleep 0.2

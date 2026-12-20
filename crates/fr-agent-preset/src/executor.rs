@@ -810,6 +810,10 @@ mod tests {
     /// rows the production registry serves).
     fn plugins_of(preset: &str) -> Value {
         let yaml = include_str!("../../fr-config/src/bundles/web/presets.yml");
+        plugins_of_yaml(yaml, preset)
+    }
+
+    fn plugins_of_yaml(yaml: &str, preset: &str) -> Value {
         let rows: Vec<Value> = serde_yaml_ng::from_str(yaml).expect("presets parse");
         for layer in &rows {
             let Some(entries) = layer.get("insert").and_then(Value::as_array) else {
@@ -1060,9 +1064,62 @@ mod tests {
         );
     }
 
+    /// The built-in TUI preset layer carries the `full` preset, and that
+    /// preset compiles to the complete managed tool surface on the host
+    /// platform (the row-driven allow set plus the persistent-shell mount).
+    #[test]
+    fn built_in_tui_full_preset_covers_every_managed_tool() {
+        let home = std::env::temp_dir().join(format!(
+            "fr-agent-preset-built-in-full-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let registry =
+            crate::registry::Registry::load(&home, Some("tui"), &fr_config::EvalContext::neutral())
+                .expect("the tui registry loads");
+        let full = registry.resolve(Some("full")).expect("full resolves");
+        assert!(full.broken.is_none(), "the built-in full preset is valid");
+        let plan = tool_plan(&full.plugins);
+        let mut expected: Vec<String> = super::PRESET_MANAGED_TOOLS
+            .iter()
+            .filter(|name| {
+                // The platform-gated shell rows are disabled at boot for the
+                // other OS, so the corresponding tool stays masked.
+                if cfg!(unix) {
+                    **name != "pwsh"
+                } else if cfg!(windows) {
+                    **name != "bash"
+                } else {
+                    true
+                }
+            })
+            .map(ToString::to_string)
+            .collect();
+        expected.sort();
+        assert_eq!(plan.allow, expected, "the built-in full allow set drifts");
+        assert_eq!(
+            plan.mounts,
+            if cfg!(unix) {
+                vec!["bash".to_owned()]
+            } else if cfg!(windows) {
+                vec!["pwsh".to_owned()]
+            } else {
+                vec!["bash".to_owned(), "pwsh".to_owned()]
+            },
+            "the persistent-shell overlay mounts the host shell twin"
+        );
+        assert_eq!(plan.mode, None, "full keeps native presentation");
+        assert_eq!(plan.sample_over_cap, Some(false));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The shipped example patch (`example/patch/fr.patch.tui-full.example.yml`)
-    /// must register the `full` preset as the default and compile to the entire
-    /// managed tool surface on the host platform.
+    /// must select the built-in `full` preset as the default and resolve to the
+    /// entire managed tool surface on the host platform.
     #[test]
     fn example_full_patch_registers_a_complete_default_preset() {
         let home = std::env::temp_dir().join(format!(
@@ -1186,21 +1243,26 @@ mod tests {
     /// static-consistency closure).
     #[test]
     fn every_preset_leaf_row_has_a_table_entry() {
-        let yaml = include_str!("../../fr-config/src/bundles/web/presets.yml");
-        let layers: Vec<Value> = serde_yaml_ng::from_str(yaml).expect("presets parse");
         let mut leaf_ids: Vec<String> = Vec::new();
-        for layer in &layers {
-            let Some(entries) = layer.get("insert").and_then(Value::as_array) else {
-                continue;
-            };
-            for entry in entries {
-                if let Some(plugins) = entry.get("config").and_then(|config| config.get("plugins"))
-                {
-                    collect_leaf_ids(plugins, &mut leaf_ids);
+        for yaml in [
+            include_str!("../../fr-config/src/bundles/web/presets.yml"),
+            include_str!("../../fr-config/src/bundles/tui/presets.yml"),
+        ] {
+            let layers: Vec<Value> = serde_yaml_ng::from_str(yaml).expect("presets parse");
+            for layer in &layers {
+                let Some(entries) = layer.get("insert").and_then(Value::as_array) else {
+                    continue;
+                };
+                for entry in entries {
+                    if let Some(plugins) =
+                        entry.get("config").and_then(|config| config.get("plugins"))
+                    {
+                        collect_leaf_ids(plugins, &mut leaf_ids);
+                    }
                 }
             }
         }
-        assert!(!leaf_ids.is_empty(), "the bundle carries preset rows");
+        assert!(!leaf_ids.is_empty(), "the bundles carry preset rows");
         let table: Vec<&str> = PRESET_TOOLS.iter().map(|(id, _)| *id).collect();
         let mut missing: Vec<&String> = leaf_ids
             .iter()

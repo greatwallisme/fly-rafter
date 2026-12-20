@@ -597,7 +597,10 @@ def render(entries: dict) -> str:
         "> Dormant plugin rows (`lsp-stdio`, `worktree`, `tool-worktree`, "
         "`hooks-claude-code`, `hooks-codex`, `webhook`, `webhook-github`) are not "
         "composed by the shipped bundles; a deployment patch enables them "
-        "(PRD 19.2 条 55/134/138/139).",
+        "(PRD 19.2 条 55/134/138/139). The TUI entry's `tui-presets` development "
+        "layer (PRD 19.2 entry 146) composes `lsp-stdio`, `worktree`, "
+        "`tool-worktree`, and the env-gated hooks rows on TUI; the webhook rows "
+        "stay dormant everywhere.",
         ">",
         "> The MCP client row (`fr-mcp`) is likewise user-inserted rather than composed "
         "(static single-instance today; multiple servers via ACP `mcpServers`); see "
@@ -606,8 +609,8 @@ def render(entries: dict) -> str:
         "> The web tool groups (`web`, `tool-web`, `web-*`) under `fr-tools-builtin` "
         "carry a patch-configuration guide inside that section.",
         ">",
-        "> The dormant hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry "
-        "a patch-configuration guide at the end of this document; the dormant webhook "
+        "> The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry "
+        "a patch-configuration guide at the end of this document; the webhook "
         "rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.",
         "",
         f"Plugins: {len(entries)}.",

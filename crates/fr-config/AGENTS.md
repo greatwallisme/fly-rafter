@@ -16,7 +16,7 @@
 - `src/env.rs` — `.env` 分层解析（dsh `loadLayeredEnv` 1:1）。
 - `src/cond.rs` — 声明式条件子集，替代 dsh 的 `!!js` 标签（PRD 5）。
 - `src/dump.rs` — 离线 dump：不启动插件，走同一条组合路径。
-- `src/bundles/` — 四个入口（headless/tui/acp/sdk）的内置 `fr.patch.yml` 模板；profile 模板常量在 `src/stack.rs`。
+- `src/bundles/` — 五个入口（headless/tui/acp/sdk/web）的内置 `fr.patch.yml` 模板、web/TUI 预设附加层（`web/presets.yml`、`tui/presets.yml`）；profile 模板常量在 `src/stack.rs`。
 
 ## 数据流与状态机
 

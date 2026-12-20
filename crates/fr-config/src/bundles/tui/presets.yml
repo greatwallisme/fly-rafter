@@ -1,0 +1,263 @@
+# TUI preset declarations and the TUI development/debug surface (PRD 19.2
+# entry 146).
+#
+# The four dsh web-app presets (standard/ptc/minimal/cordis) are declared by
+# the web-presets layer and are served on every entry by the agent-preset
+# registry. This TUI layer adds the fr-own `full` preset: a single preset
+# whose row list covers every fr-managed tool (the full allow set plus the
+# persistent-shell mounts), so a TUI session can exercise all implemented
+# features with `/preset full`.
+#
+# The layer also mounts the optional feature rows the full preset refers to:
+# worktree (create_worktree), the stdio LSP provider (default Rust server,
+# FR_LSP_COMMAND overrides the executable), the Claude Code / Codex hook
+# bridges (enabled only when their config-path env var is set), and SSH
+# remote execution (enabled only when FR_SSH_HOST is set; the three backend
+# switches below flip to ssh with it). Rows that need per-user configuration
+# (MCP servers, external ACP subagents, webhooks) stay user-inserted patches.
+#
+# The preset plugins list is declarative metadata (PRD 19.2 entry 52(e));
+# the executor compiles its rows into the per-session allow set and the
+# persistent-shell overlay.
+
+# ---- SSH backend switches (local unless FR_SSH_HOST is set) ----
+# `config` is a whole-value replacement, so the TUI bundle's config keys are
+# repeated verbatim with the backend switch added.
+- id: tools-builtin
+  config:
+    allow-parallel-in-progress: true
+    sample-over-cap-glob-results: false
+    fs-backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
+    web:
+      search-provider: deepseek-official
+      fetch-provider: http
+    tool-web:
+      fetch: true
+      search-timeout-ms: 60000
+
+- id: shell
+  config:
+    terminal-backend: true
+    execution-backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
+
+- id: sandbox
+  config:
+    mode: !!js "env.FR_PERMISSION_MODE ?? 'workspace-write'"
+    backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
+
+- insert:
+    # full: every fr-managed tool (terminal_*, lsp, create_worktree,
+    # working_directory, the session-query tools, the persistent shell
+    # twins, workflow, cordis inspect, and the standard tool set).
+    - id: preset-full
+      name: fr-agent-preset
+      config:
+        id: full
+        name: Full mode
+        description: All fr capabilities enabled, including terminal, LSP, worktree, session query, persistent shells, and workflow. For development and debugging.
+        order: 5
+        plugins:
+          - id: time-context
+            name: fr-time-context
+          - id: tool-working-directory
+            name: fr-tools-builtin
+          - id: tool-bash
+            name: fr-shell
+            disabled: !!js platform === 'windows'
+          - id: tool-pwsh
+            name: fr-shell
+            disabled: !!js "platform === 'windows' ? false : true"
+          - id: persistent-shell
+            name: cordis:group
+            group: true
+            isolate:
+              terminals: true
+            config:
+              - id: pty
+                name: fr-shell
+              - id: terminal-bash
+                name: fr-shell
+                disabled: !!js platform === 'windows'
+                config:
+                  timeoutMs: 300000
+              - id: persistent-bash
+                name: fr-shell
+                disabled: !!js platform === 'windows'
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a bash shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * Network access depends on the task environment. Prefer configured mirrors/proxies when they are available.
+                    * State is persistent across command calls and discussions with the user.
+                    * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.
+              - id: terminal-pwsh
+                name: fr-shell
+                disabled: !!js "platform === 'windows' ? false : true"
+                config:
+                  shellDialect: pwsh
+                  timeoutMs: 300000
+              - id: persistent-pwsh
+                name: fr-shell
+                disabled: !!js "platform === 'windows' ? false : true"
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a PowerShell shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * You don't have access to the internet via this tool.
+                    * State is persistent across command calls and discussions with the user.
+                    * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
+          - id: tool-fs
+            name: fr-tools
+          - id: tool-fs-search
+            name: fr-tools-builtin
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: fr-tools-builtin
+          - id: tool-schedule
+            name: fr-tools-builtin
+          - id: tool-session-query
+            name: fr-tools-builtin
+          - id: skill-filesystem
+            name: fr-tools-builtin
+          - id: tool-skill
+            name: fr-tools-builtin
+          - id: command-goal
+            name: fr-tools-builtin
+          - id: tool-goal
+            name: fr-tools-builtin
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: fr-ptc
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+              - id: command-compact
+                name: fr-commands
+              - id: tool-result-pruner
+                name: fr-compaction
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: fr-subagent
+              - id: tool-subagent-list-agents
+                name: fr-subagent
+              - id: tool-subagent
+                name: fr-subagent
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelectionSettings: true
+              - id: tool-subagent-fork
+                name: fr-subagent
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: fr-workflow-ptc
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: fr-tool-workflow
+          - id: tool-ask-user
+            name: fr-tools-builtin
+          - id: tool-todo
+            name: fr-tools-builtin
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: fr-tools-builtin
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: present
+            name: fr-tools-builtin
+          - id: tool-cordis
+            name: fr-tools-builtin/cordis
+          - id: tool-terminal
+            name: fr-tools-builtin
+          - id: tool-lsp
+            name: fr-tool-lsp
+          - id: tool-worktree
+            name: fr-tool-worktree
+
+    # worktree service and create_worktree tool: local-only, safe to mount by
+    # default on TUI (the standard/ptc/minimal/cordis presets still mask the
+    # tool through the executor's managed allow set).
+    - id: worktree-service
+      name: fr-worktree
+    - id: worktree-tool
+      name: fr-tool-worktree
+
+    # LSP stdio provider: the default server is rust-analyzer; set
+    # FR_LSP_COMMAND to override the executable. Without any provider the
+    # lsp tool stays visible but returns LSP_UNAVAILABLE.
+    - id: lsp-stdio
+      name: fr-lsp-stdio
+      config:
+        servers:
+          rust:
+            command: !!js "env.FR_LSP_COMMAND ?? 'rust-analyzer'"
+            extension-to-language:
+              .rs: rust
+            args: []
+
+    # Hooks bridges: disabled unless the matching config-path env var is set.
+    - id: hooks-claude
+      name: fr-hooks-claude-code
+      disabled: !!js "env.FR_HOOKS_CLAUDE_CONFIG === null"
+      config:
+        config-path: !!js "env.FR_HOOKS_CLAUDE_CONFIG ?? ''"
+    - id: hooks-codex
+      name: fr-hooks-codex
+      disabled: !!js "env.FR_HOOKS_CODEX_CONFIG === null"
+      config:
+        config-path: !!js "env.FR_HOOKS_CODEX_CONFIG ?? ''"
+
+    # SSH remote execution: disabled unless FR_SSH_HOST is set. The three
+    # provider rows ride the same gate; the backend switches above select
+    # ssh in the same condition.
+    - id: ssh-runtime
+      name: fr-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"
+      config:
+        host: !!js "env.FR_SSH_HOST ?? 'placeholder'"
+        launch:
+          kind: executable
+        helper: !!js "env.FR_SSH_HELPER ?? '/placeholder/fr-ssh-helper'"
+        helper-hash: !!js "env.FR_SSH_HELPER_HASH ?? '0000000000000000000000000000000000000000000000000000000000000000'"
+        workspace: !!js "env.FR_SSH_WORKSPACE ?? '/placeholder'"
+    - id: fs-ssh
+      name: fr-fs-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"
+    - id: subprocess-ssh
+      name: fr-subprocess-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"
+    - id: sandbox-ssh
+      name: fr-sandbox-ssh
+      disabled: !!js "env.FR_SSH_HOST === null"

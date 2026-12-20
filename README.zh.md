@@ -84,6 +84,10 @@ cargo run --bin fr --release -- --profile tui
 
 只运行 `cargo run --bin fr --release` 只会重建宿主，插件工件仍为旧版或缺失，装载时会报 ABI 不匹配或找不到工件。
 
+### TUI 全功能 preset
+
+`fr tui` 内置 `full` Agent preset，覆盖全部托管工具（terminal、LSP、worktree、session query、持久 shell、workflow、cordis inspect 及标准工具集）。启动 TUI 后执行 `/preset full` 即可（默认仍为 `standard`）。TUI 的 `tui-presets` 层同时挂载 worktree 服务/工具与 stdio LSP provider（默认 `rust-analyzer`，可用 `FR_LSP_COMMAND` 覆盖）；Claude Code/Codex hooks 桥与 SSH 远程执行在设置环境变量前保持禁用（`FR_HOOKS_CLAUDE_CONFIG`、`FR_HOOKS_CODEX_CONFIG`、`FR_SSH_HOST` 及 helper 变量）。若希望默认即 `full`，把 [`example/patch/fr.patch.tui-full.example.yml`](example/patch/fr.patch.tui-full.example.yml) 合并进 `<FR_HOME>/fr.patch.yml`（preset 注册表不读 `--patch` overlay）。
+
 ### Web 前端
 
 ```sh
@@ -150,7 +154,7 @@ agent-spec lifecycle <spec> --code . --format json
 
 - 无 CI：workspace 门禁、Web 门禁与合约锁定均以本地执行回执为准。
 - 明确不实现（PRD 19.1）：语音输入、Agent Teams、浏览器/计算机使用自动化工具、ralph、遥测、HMR/插件市场、Electron 桌面端、实验性 PTC Python 后端、Python SDK、会话 v0–v3 格式迁移、claude-code/codex 子代理委派桥，以及 auto-review 动态钩子。
-- 若干随仓插件行在默认 profile 中处于休眠状态，经部署 patch 启用：LSP stdio provider、worktree 工具、Claude Code/Codex hooks 桥与 webhooks。MCP 客户端行由用户插入，默认不随随仓 profile 组合。
+- 除 TUI 的 `tui-presets` 层外，若干随仓插件行在默认 profile 中处于休眠状态，经部署 patch 启用：LSP stdio provider、worktree 工具、Claude Code/Codex hooks 桥与 webhooks。MCP 客户端行（以及外部 ACP 子代理 provider）由用户插入，默认不随随仓 profile 组合。
 - 0.1.0 版本仍处于 pre-1.0 阶段；协议与配置细节以 `doc/prd.md` 为准。
 
 ## 许可
