@@ -14,7 +14,7 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 - `src/plugin_shell.rs` — C-ABI 面与 descriptor；本 crate 唯一的 `dougong-abi` 消费者。
 - `src/startup.rs` — CLI 解析（dsh `startup.ts` 语义：variadic task、`--session-id`、`--json`、`--help`）。
 - `src/adopt.rs` — `--session-id` 采纳检查（四拒：preset 不匹配、子代理/fork、无 cwd、cwd 不一致，另加 live Agent 拒绝与 resume 双重复查）。
-- `src/runner.rs` — 一次性 runner：读任务 → 解析/采纳 Agent → whenIdle（followup 前栅栏）→ followup → whenIdle/子代理收尾抑制 → summarize → exit 映射（只调 `followup`，无 `send`）。
+- `src/runner.rs` — 一次性 runner 入口/公共 re-export：读任务 → 解析/采纳 Agent → whenIdle（followup 前栅栏）→ followup → whenIdle/子代理收尾抑制 → summarize → exit 映射（只调 `followup`，无 `send`）。子模块：`runner/observer.rs`（Observer/whenIdle 探针）、`runner/sinks.rs`（JsonSink 输出面）、`runner/run_flow.rs`（run/run_values 主流程）、`runner/startup_flow.rs`（argv/行解析/任务解析与总线）、`runner/tests.rs`。
 - `src/json_stream.rs` — `--json` 有序事件投影：text/thinking 取自已提交 assistant message，按 step 提交点切分。
 - `src/reasoning.rs` — provider reasoning 实时写 stderr（`fr: reasoning:` 标题，burst 边界收行）。
 - `src/help_text.rs` — 生成的 `--help` 文本（禁止手改；由 `scripts/extract-headless-help.py` 从 dsh 抽取）。
