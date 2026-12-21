@@ -71,5 +71,5 @@ python3 scripts/debt-report.py --record   # 追加 doc/debt-trend.jsonl（随债
 
 ## 6. 门禁与限制
 
-- 正式门禁是本地 `FR_DSH_SOURCE=... ./scripts/check.sh` 与 `cd web && ./scripts/check-web.sh`，提交说明必须带验证回执（模板见 `doc/commit-template.txt`）。仓库同时提供 `.github/workflows/quality.yml`，在 CI 中拉取固定 commit 的 deepseek-harness/dougong 并原样复用 `scripts/check.sh` + `scripts/check-web.sh`，不另建阈值；既有规则仍禁止安装 pre-commit 钩子。CI 对 AGENTS 已登记的负载敏感 e2e flake 族（`host_boot`/`provider_wiring`/`headless_run`/`sdk_flow`）在测试失败时自动整门重试一次；永久失败重试后仍失败，lint/build 错误不重试。
+- 正式门禁是本地 `FR_DSH_SOURCE=... ./scripts/check.sh` 与 `cd web && ./scripts/check-web.sh`，提交说明必须带验证回执（模板见 `doc/commit-template.txt`）。仓库同时提供 `.github/workflows/quality.yml`，在 CI 中拉取固定 commit 的 deepseek-harness/dougong 并原样复用 `scripts/check.sh` + `scripts/check-web.sh`，不另建阈值；既有规则仍禁止安装 pre-commit 钩子。CI 对 AGENTS 已登记的负载敏感 e2e flake 族（`host_boot`/`provider_wiring`/`headless_run`/`sdk_flow`/`acp_delegate`）在测试失败时自动整门重试一次；永久失败重试后仍失败，lint/build 错误不重试。
 - 软阈值只是预警，不阻塞；硬阈值、结构和 ratchet 失败必须修复或按上面的 `--allow-growth` 评审流程更新基线。
