@@ -93,7 +93,7 @@ impl RuntimeSignal {
             }
             match deadline {
                 Some(deadline) => {
-                    let timeout = std::time::Instant::now().saturating_duration_since(deadline);
+                    let timeout = deadline.saturating_duration_since(std::time::Instant::now());
                     let (guard, result) = self
                         .wake
                         .wait_timeout_while(state, timeout, |state| {

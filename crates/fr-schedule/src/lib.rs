@@ -19,3 +19,6 @@ pub mod runtime;
 pub mod service;
 
 pub use service::{ScheduleSeams, ScheduleTask, Schedules};
+
+#[cfg(test)]
+mod tests;
