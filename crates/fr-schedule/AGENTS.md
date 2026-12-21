@@ -6,7 +6,7 @@ schedule 服务（附录 v3 §8.5/§9.1）。
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：schedule。
-- inject：`storage-domain`, `agent`, `session-persistence`。
+- inject：`storage-domain`, `agent`, `session-persistence`, `builtin-tools`（`builtin-tools` 仅作 D31 grant target：激活期 grant 给已提交的 `builtin-tools` 面调用 `schedule` 的权限，避免 `fr-tools-builtin` 反向静态 inject 导致无 schedule 行的 headless/acp/sdk 启动 Pending）。
 - listen：无。
 
 ## 关键文件
@@ -16,7 +16,7 @@ schedule 服务（附录 v3 §8.5/§9.1）。
 
 ## 数据流与状态机
 
-- 激活：打开 storage-domain 的 `schedule/tasks` 表（行 key 必须等于记录 id，校验失败 fail-closed）→ 全部可失败步骤完成后启动 runtime 线程；teardown 发停止信号、join 线程、关闭 storage 域。
+- 激活：打开 storage-domain 的 `schedule/tasks` 表（行 key 必须等于记录 id，校验失败 fail-closed）→ grant `builtin-tools` 面调用 `schedule` 的 D31 权限（失败回滚关闭域并拒绝激活）→ 全部可失败步骤完成后启动 runtime 线程；teardown 发停止信号、join 线程、关闭 storage 域。
 - 方法：describe(0)/list(1)/catalog(2)/history(3)/delete(4)/update(5)/create(6)（常量在 `fr-wire::services::schedule`）；写面更新 storage 行并发射 `schedule/changed`（发射失败仅 stderr 告警，不影响调用结果）。
 - 到期 occurrence 经 `agent` followup 投递回原会话、经 `session-persistence` flush 检查点；delegation depth 当前恒 0（M1 接线判例，W4-b 已登记）。
 

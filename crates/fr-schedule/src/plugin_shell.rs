@@ -48,10 +48,20 @@ pub const PROVIDED_SERVICES: &[&str] = &[schedule_wire::SERVICE_NAME];
 /// The dsh `ScheduleService.inject` five's fr counterparts:
 /// `storageDomain` → `storage-domain` (the durable task rows),
 /// `agents` → `agent` (the followup write), `sessions` →
-/// `session-persistence` (the flush checkpoint). The `agents.get`
-/// delegation-depth read has no fr wire face yet, so the depth stays
-/// the constant zero (the M1 wiring judgment; the W4-b PRD 19.2 entry).
-pub const INJECTED_SERVICES: &[&str] = &["storage-domain", "agent", "session-persistence"];
+/// `session-persistence` (the flush checkpoint). `builtin-tools` is the
+/// D31 grant target: tools-builtin mounts on every entry while this
+/// plugin only mounts where a schedule backend exists (web/TUI); the
+/// committed target receives the runtime grant for the four forwarded
+/// schedule tools without a reverse static inject that would park
+/// headless/acp/sdk at boot. The `agents.get` delegation-depth read has
+/// no fr wire face yet, so the depth stays the constant zero (the M1
+/// wiring judgment; the W4-b PRD 19.2 entry).
+pub const INJECTED_SERVICES: &[&str] = &[
+    "storage-domain",
+    "agent",
+    "session-persistence",
+    "builtin-tools",
+];
 
 /// The schedule domain's wire seams (the `fr-tools-builtin`
 /// `WireScheduleSeams` carried verbatim: the storage-domain task rows,
@@ -428,6 +438,23 @@ unsafe extern "C" fn setup(
         );
         return std::ptr::null_mut();
     };
+    // The D31 grant: `fr-tools-builtin` registers the four schedule_*
+    // tools on every entry, but this plugin mounts only where a schedule
+    // backend exists. The grant lets the committed `builtin-tools` face
+    // forward require calls without a reverse static inject (which would
+    // park headless/acp/sdk at boot because no fr-schedule row exists
+    // there); when this plugin is absent the tools stay fail-closed.
+    if let Err(error) = link.grant(
+        fr_wire::services::builtin::SERVICE_NAME,
+        schedule_wire::SERVICE_NAME,
+    ) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{PLUGIN_NAME}: activation declined (builtin-tools grant failed: {error})"
+        );
+        close_schedule_domain(&link);
+        return std::ptr::null_mut();
+    }
     // The plugin-owned worker spawns only after every fallible step: a
     // failed activation cannot leak a thread (the notice-worker pump
     // discipline).
@@ -532,16 +559,21 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // (the fr-workspace teardown judgment; a refused close is a warning —
     // the domain owner retires it with the tree anyway).
     if let (Some(link), Some(_)) = (&state.link, &state.schedules) {
-        let payload = serde_json::to_vec(&json!({ "domain": DOMAIN_NAME })).ok();
-        if let Some(payload) = payload {
-            let _ = link.require(
-                fr_wire::services::storage_domain::SERVICE_NAME,
-                fr_wire::services::storage_domain::METHOD_CLOSE,
-                &payload,
-            );
-        }
+        close_schedule_domain(link);
     }
     drop(state);
+}
+
+/// Closes the schedule storage domain (teardown and failed-grant rollback).
+fn close_schedule_domain(link: &HostLink) {
+    let Ok(payload) = serde_json::to_vec(&json!({ "domain": DOMAIN_NAME })) else {
+        return;
+    };
+    let _ = link.require(
+        fr_wire::services::storage_domain::SERVICE_NAME,
+        fr_wire::services::storage_domain::METHOD_CLOSE,
+        &payload,
+    );
 }
 
 /// Export table for the `fr-schedule` dylib artifact.
@@ -571,7 +603,12 @@ mod tests {
         assert_eq!(PROVIDED_SERVICES, &["schedule"]);
         assert_eq!(
             INJECTED_SERVICES,
-            &["storage-domain", "agent", "session-persistence"]
+            &[
+                "storage-domain",
+                "agent",
+                "session-persistence",
+                "builtin-tools"
+            ]
         );
     }
 }

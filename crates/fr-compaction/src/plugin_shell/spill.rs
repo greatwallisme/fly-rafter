@@ -388,6 +388,8 @@ impl SpillSeams for WireSpillSeams<'_> {
         let bytes = serde_json::to_vec(&payload).ok()?;
         // The attachments read stays soft: a refused require is the
         // absent provider (the dsh `ctx.get` undefined arm).
+        // plugin-wiring-waiver: soft-optional - image host path falls back
+        // to None when the optional attachments provider is absent.
         let reply = self
             .link
             .require(

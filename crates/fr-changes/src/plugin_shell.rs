@@ -266,6 +266,8 @@ fn declare_events(link: &HostLink) -> Result<(), String> {
 /// grant instead of declining the setup.
 fn web_api_is_active(link: &HostLink) -> bool {
     for attempt in 0..WEB_API_PROBE_ATTEMPTS {
+        // plugin-wiring-waiver: soft-optional - webApi is mounted only by
+        // the web bundle; a refused probe means skip the grant, not fail setup.
         if link
             .require(web_api::SERVICE_NAME, web_api::METHOD_DESCRIBE, b"{}")
             .is_ok()
