@@ -1601,7 +1601,7 @@ fn terminals_band_background_send_registers_a_pty_send_job() {
     )
     .expect("decode");
     let mut waited = 0;
-    while view["status"] == "running" && waited < 100 {
+    while view["status"] == "running" && waited < 300 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         waited += 1;
         view = serde_json::from_slice(

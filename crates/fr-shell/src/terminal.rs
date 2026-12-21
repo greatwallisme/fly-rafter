@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::inspect::{
-    ProcIntrospection, ProcessIdentity, foreground_pgid, is_stdin_waiting, scan_snapshot,
+    ProcIntrospection, ProcessIdentity, foreground_pgid, scan_snapshot, stdin_waiting_tid,
 };
 use crate::recover;
 use crate::subprocess::signal_name;
@@ -55,6 +55,8 @@ pub struct TerminalForeground {
     pub process_group_id: i64,
     /// Whether a group thread sits blocked reading the terminal device.
     pub input_waiting: bool,
+    /// The blocked thread id, when the transport can name it.
+    pub input_waiting_tid: Option<i64>,
 }
 
 /// The top-level exit facts (`exitCode` null under a signal, per the dsh
@@ -365,10 +367,12 @@ impl TerminalHandle {
         let Some(group_id) = foreground_pgid(self.state.inspector.as_ref(), shell_pid) else {
             return Ok(None);
         };
-        let input_waiting = is_stdin_waiting(self.state.inspector.as_ref(), group_id, shell_pid);
+        let input_waiting_tid =
+            stdin_waiting_tid(self.state.inspector.as_ref(), group_id, shell_pid);
         Ok(Some(TerminalForeground {
             process_group_id: group_id,
-            input_waiting,
+            input_waiting: input_waiting_tid.is_some(),
+            input_waiting_tid,
         }))
     }
 

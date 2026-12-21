@@ -180,7 +180,7 @@ pub struct SendOperation {
     /// The spawn-time instant the readiness arms measure from.
     started_at: Instant,
     /// The pre-write foreground observation.
-    initial_foreground: Mutex<Option<(i64, bool)>>,
+    initial_foreground: Mutex<Option<(i64, bool, Option<i64>)>>,
     /// Whether the initial foreground had left its stdin wait.
     initial_left_wait: AtomicBool,
     /// The input write completion fence (the dsh `activeWrite`).
@@ -327,32 +327,41 @@ impl SendOperation {
         recover(&self.settled).is_some()
     }
 
-    fn set_initial_foreground(&self, foreground: Option<(i64, bool)>) {
-        let Some((pgid, waiting)) = foreground else {
+    fn set_initial_foreground(&self, foreground: Option<(i64, bool, Option<i64>)>) {
+        let Some((pgid, waiting, waiting_tid)) = foreground else {
             return;
         };
         {
             let mut slot = recover(&self.initial_foreground);
-            *slot = Some((pgid, waiting));
+            *slot = Some((pgid, waiting, waiting_tid));
         }
         self.initial_left_wait.store(!waiting, Ordering::Release);
     }
 
     /// The dsh `acceptsStdinWait`: the same group may still expose the
     /// pre-write wait, so a departure before the exact threshold still
-    /// makes a later return to that wait post-write evidence.
-    fn accepts_stdin_wait(&self, pgid: i64, waiting: bool) -> bool {
-        let same_group = {
+    /// makes a later return to that wait post-write evidence. A same-group
+    /// wait in a different thread is also post-write evidence (a child
+    /// command without a new process group).
+    fn accepts_stdin_wait(&self, pgid: i64, waiting: bool, waiting_tid: Option<i64>) -> bool {
+        let initial = {
             let slot = recover(&self.initial_foreground);
-            slot.is_some_and(|(initial_pgid, _)| initial_pgid == pgid)
+            *slot
         };
-        if !same_group {
+        let Some((initial_pgid, _, initial_tid)) = initial else {
+            return waiting;
+        };
+        if initial_pgid != pgid {
             return waiting;
         }
         if !waiting {
             self.initial_left_wait.store(true, Ordering::Release);
+            return false;
         }
-        waiting && self.initial_left_wait.load(Ordering::Acquire)
+        if self.initial_left_wait.load(Ordering::Acquire) {
+            return true;
+        }
+        initial_tid.is_some_and(|initial| waiting_tid.is_some_and(|current| current != initial))
     }
 
     fn mark_input_write(&self, failed: bool) {
@@ -1229,7 +1238,9 @@ fn begin_send(session: &LocalPtySession, op: &Arc<SendOperation>, text: &str, su
         input.push('\r');
     }
     let foreground = session.handle.inspect_foreground().ok().flatten();
-    op.set_initial_foreground(foreground.map(|fg| (fg.process_group_id, fg.input_waiting)));
+    op.set_initial_foreground(
+        foreground.map(|fg| (fg.process_group_id, fg.input_waiting, fg.input_waiting_tid)),
+    );
     if op.cancel_requested() {
         op.mark_input_write(false);
         return;
@@ -1445,10 +1456,16 @@ fn probe_arm(
     foreground: TerminalForeground,
 ) -> Option<bool> {
     let startup_has_output = !core.initializing || !session.scrollback_is_empty();
+    let startup_wait = core.initializing && foreground.input_waiting;
     if !startup_has_output
         || !op.input_write_settled()
         || op.started_at.elapsed() < Duration::from_millis(session.config.exact_probe_after_ms)
-        || !op.accepts_stdin_wait(foreground.process_group_id, foreground.input_waiting)
+        || !(startup_wait
+            || op.accepts_stdin_wait(
+                foreground.process_group_id,
+                foreground.input_waiting,
+                foreground.input_waiting_tid,
+            ))
     {
         return None;
     }
@@ -1570,8 +1587,8 @@ fn run_close(session: &LocalPtySession, slot: &CloseSlot) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseSlot, LocalPtySession, SessionConfig, SessionStatus, ShellDialect, WaitReason,
-        wait_close,
+        CloseSlot, LocalPtySession, SendOperation, SessionConfig, SessionStatus, ShellDialect,
+        WaitReason, wait_close,
     };
     use crate::inspect::ProcFs;
     use crate::terminal::{TerminalSpawnSpec, spawn_terminal};
@@ -1847,6 +1864,21 @@ mod tests {
         session.set_motd("recovered after poison".to_owned());
         assert_eq!(session.motd(), "recovered after poison");
         close_quietly(&session);
+    }
+
+    #[test]
+    fn a_same_group_wait_in_another_thread_is_post_write_evidence() {
+        let op = SendOperation::new(1024, std::time::Instant::now());
+        op.set_initial_foreground(Some((10, true, Some(100))));
+        assert!(
+            !op.accepts_stdin_wait(10, true, Some(100)),
+            "the unchanged pre-write waiter is not evidence"
+        );
+        assert!(
+            op.accepts_stdin_wait(10, true, Some(200)),
+            "a child waiting on stdin in the same group is post-write evidence"
+        );
+        assert!(op.accepts_stdin_wait(20, true, Some(100)));
     }
 
     #[test]

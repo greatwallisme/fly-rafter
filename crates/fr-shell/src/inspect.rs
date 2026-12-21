@@ -445,23 +445,18 @@ pub fn foreground_pgid(source: &dyn ProcIntrospection, shell_pid: i64) -> Option
     (tpgid > 0).then_some(tpgid)
 }
 
-/// Whether any thread of the `pgid` group sits blocked reading the shell's
-/// terminal device (the dsh `isStdinWaiting`: the four syscall arms against
-/// the exact terminal device).
+/// The first thread of the `pgid` group blocked reading the shell's
+/// terminal device (the dsh `isStdinWaiting`: the four syscall arms
+/// against the exact terminal device).
 #[must_use]
-pub fn is_stdin_waiting(source: &dyn ProcIntrospection, pgid: i64, shell_pid: i64) -> bool {
+pub fn stdin_waiting_tid(source: &dyn ProcIntrospection, pgid: i64, shell_pid: i64) -> Option<i64> {
     let tables = syscall_tables();
     if tables.is_empty() {
-        return false;
+        return None;
     }
-    let shell = source.stat(shell_pid);
-    let Some(shell) = shell else { return false };
-    let Some(terminal_device) = source.terminal_device(shell_pid, shell.tty_device, None) else {
-        return false;
-    };
-    let Some(pids) = source.proc_entries("/proc") else {
-        return false;
-    };
+    let shell = source.stat(shell_pid)?;
+    let terminal_device = source.terminal_device(shell_pid, shell.tty_device, None)?;
+    let pids = source.proc_entries("/proc")?;
     for pid in pids {
         let Some(process) = source.stat(pid) else {
             continue;
@@ -480,11 +475,18 @@ pub fn is_stdin_waiting(source: &dyn ProcIntrospection, pgid: i64, shell_pid: i6
                 && source.terminal_device(pid, process.tty_device, Some(tid))
                     == Some(terminal_device)
             {
-                return true;
+                return Some(tid);
             }
         }
     }
-    false
+    None
+}
+
+/// Whether any thread of the `pgid` group sits blocked reading the shell's
+/// terminal device.
+#[must_use]
+pub fn is_stdin_waiting(source: &dyn ProcIntrospection, pgid: i64, shell_pid: i64) -> bool {
+    stdin_waiting_tid(source, pgid, shell_pid).is_some()
 }
 
 /// The four-arm stdin-wait classification (the dsh `syscallWaitsOnStdin`).

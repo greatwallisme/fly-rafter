@@ -113,7 +113,7 @@
     "crates/fr-shell/src/terminal_session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1861,
+      "lines": 1893,
       "reason": "fr-shell CI flake fix: input-write fence on idle arm plus deterministic stdin-read test deadlines"
     },
     "crates/fr-subagent/src/manager/provider.rs": {
@@ -372,6 +372,14 @@
       "reason": "fr-shell terminal startup readiness: preserve pre-start prompt evidence and full-scrollback MOTD (CI load flake root cause)",
       "sample": [
         "oversized file grew crates/fr-shell/src/terminal_session.rs: 1861 > baseline 1848"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "fr-shell exact-probe post-write evidence: track blocking waiter tid to accept a same-group child stdin wait and initialize startup wait",
+      "sample": [
+        "oversized file grew crates/fr-shell/src/terminal_session.rs: 1893 > baseline 1861"
       ],
       "scope": "size"
     }

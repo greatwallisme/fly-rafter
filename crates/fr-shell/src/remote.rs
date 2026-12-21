@@ -679,6 +679,7 @@ impl TerminalSessionHandle for RemoteTerminalHandle {
         Ok(Some(TerminalForeground {
             process_group_id: group,
             input_waiting: waiting,
+            input_waiting_tid: None,
         }))
     }
 
