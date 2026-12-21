@@ -164,6 +164,16 @@ impl Drop for Scratch {
     }
 }
 
+/// Retires the raw reconciler tree before its temp home drops: plugin
+/// worker threads write under `FR_HOME` asynchronously, so dropping the
+/// home without retiring races `remove_dir_all` and leaves residue.
+async fn retire_before_drop(reconciler: &mut dougong_loader::Reconciler, ctx: &dougong::Context) {
+    reconciler.replace(dougong_loader::Config {
+        plugins: Vec::new(),
+    });
+    let _ = reconciler.apply(ctx).await;
+}
+
 /// The artifact search dirs (the assembly resolver twin).
 fn artifact_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -879,6 +889,7 @@ fn repeated_convergence_reports_only_unchanged() {
             first.inserted.len(),
             "every live slot reports unchanged"
         );
+        retire_before_drop(&mut reconciler, &kernel_ctx).await;
     });
 }
 
@@ -997,6 +1008,7 @@ fn dylib_images_are_never_unloaded() {
             "the re-inserted slot still serves the resident v1 image; \
              the swapped bytes need a process restart"
         );
+        retire_before_drop(&mut reconciler, &kernel_ctx).await;
     });
 }
 
@@ -1064,5 +1076,6 @@ fn isolate_change_retires_and_reinserts() {
             Some("probe-scope"),
             "the re-inserted slot runs in its new scope"
         );
+        retire_before_drop(&mut reconciler, &kernel_ctx).await;
     });
 }
