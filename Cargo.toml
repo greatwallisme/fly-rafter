@@ -16,6 +16,7 @@ members = [
     "crates/fr-settings",
     "crates/fr-workspace",
     "crates/fr-schedule",
+    "crates/fr-ide",
     "crates/fr-agent-preset",
     "crates/fr-feedback",
     "crates/fr-office-to-pdf",

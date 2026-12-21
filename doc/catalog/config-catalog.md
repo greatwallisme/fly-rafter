@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 57.
+Plugins: 58.
 
 ## `fr-acp`
 
@@ -193,6 +193,14 @@ Plugins: 57.
 | `model` | string 或 null 或 表达式（!!js） | 否 |  | — | The model name stamped on every hook payload. |
 | `default-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Default per-hook timeout in milliseconds when a hook sets none. |
 | `stderr-summary-max-chars` | number 或 null 或 表达式（!!js） | 否 | 500.0 | — | Character cap for the hook/result event's persisted stderr summary. |
+
+## `fr-ide`
+
+- 配置行 id：`ide`
+- 出现于 profile：`tui`
+- dump 状态：`schema`
+
+该行的 schema 无顶层属性。
 
 ## `fr-llm-anthropic`
 

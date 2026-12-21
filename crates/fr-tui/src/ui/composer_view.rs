@@ -103,6 +103,50 @@ pub(super) fn input_row_spans(
     spans
 }
 
+/// One composer row's spans with the optional display-only IDE pill prefix.
+///
+/// The pill occupies the leading cells of the first row(s) in a dim style;
+/// the input text keeps the normal row highlighting and is never altered by
+/// the prefix.
+pub(super) fn composer_row_spans(
+    composer: &crate::input_layout::ComposerLayout,
+    row: crate::input_layout::VisualRow,
+    first_row: bool,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Span<'static>> {
+    let display = &composer.display;
+    if composer.prefix_len == 0 {
+        return input_row_spans(&display[row.start..row.end], first_row, palette, mode);
+    }
+    let pill_style = fg(palette.dim, mode);
+    if row.end <= composer.prefix_len {
+        return vec![Span::styled(
+            display[row.start..row.end].to_owned(),
+            pill_style,
+        )];
+    }
+    if row.start < composer.prefix_len {
+        let mut spans = vec![Span::styled(
+            display[row.start..composer.prefix_len].to_owned(),
+            pill_style,
+        )];
+        spans.extend(input_row_spans(
+            &display[composer.prefix_len..row.end],
+            first_row,
+            palette,
+            mode,
+        ));
+        return spans;
+    }
+    input_row_spans(
+        &display[row.start..row.end],
+        row.start == composer.prefix_len,
+        palette,
+        mode,
+    )
+}
+
 /// The pending-queue band's visible row count (up to four rows, an overflow
 /// summary row, and the restore hint row).
 pub(super) fn queue_band_rows(model: &Model) -> usize {

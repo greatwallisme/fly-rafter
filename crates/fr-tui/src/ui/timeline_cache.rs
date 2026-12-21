@@ -87,7 +87,8 @@ pub(super) fn refresh_timeline_cache(
                         // lines need no source clone or string comparison.
                         TimelineBlock::Assistant(_)
                         | TimelineBlock::Reasoning(_)
-                        | TimelineBlock::User(_) => entry.block_index == block_index,
+                        | TimelineBlock::User(_)
+                        | TimelineBlock::IdeSummary(_) => entry.block_index == block_index,
                         _ => {
                             entry.block_index == block_index && entry.source.as_ref() == Some(block)
                         }
@@ -140,7 +141,10 @@ pub(super) fn refresh_timeline_cache(
             // context burst would otherwise double in height with a blank row
             // between every header.
             let is_context = matches!(block, TimelineBlock::Context(_));
-            if !(first || previous_was_context && is_context) {
+            if !(first
+                || matches!(block, TimelineBlock::IdeSummary(_))
+                || previous_was_context && is_context)
+            {
                 lines.insert(0, Line::default());
             }
             let height = wrapped_height(&lines, area.width);
@@ -154,7 +158,8 @@ pub(super) fn refresh_timeline_cache(
                 | TimelineBlock::Steer(_) => Some(block.clone()),
                 TimelineBlock::Assistant(_)
                 | TimelineBlock::Reasoning(_)
-                | TimelineBlock::User(_) => None,
+                | TimelineBlock::User(_)
+                | TimelineBlock::IdeSummary(_) => None,
             };
             crate::model::TimelineCacheEntry {
                 block_index,

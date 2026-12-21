@@ -3,8 +3,9 @@ use super::{
     CONTEXT_PRESSURE_CAPACITY, CommandReply, CompletionReply, ContextPressureReply, ExitOutput,
     HistoryImport, HostLink, KEY_CAPACITY, UiCore, UiEvent, WorkerReport, WorkerRequest,
     adopt_session, create_session_with_preset, fetch_disabled_modules, host_preset_lister,
-    open_terminal, read_default_model, read_git_branch, resolve_default_agent_preset,
-    spawn_aux_worker, spawn_history_import, submit_prompt, writeln_console, writeln_stderr,
+    open_terminal, read_default_model, read_git_branch, refresh_ide_state,
+    resolve_default_agent_preset, spawn_aux_worker, spawn_history_import, submit_prompt,
+    writeln_console, writeln_stderr,
 };
 use crate::bus::BoundedQueue;
 use crate::env;
@@ -571,6 +572,11 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
         if stop.load(Ordering::SeqCst) {
             exit_code = 0;
             break;
+        }
+        if core.ide_refresh_pending {
+            core.ide_refresh_pending = false;
+            refresh_ide_state(&link, &mut core.model);
+            dirty = true;
         }
         handlers::request_context_pressure(&link, &mut core, &pressure_in_flight, &pressure_tx);
         tokio::select! {

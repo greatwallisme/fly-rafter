@@ -34,6 +34,10 @@ pub use session_family::{
 mod mcp_family;
 pub use mcp_family::{mcp, mcp_resources};
 
+#[path = "services/ide.rs"]
+mod ide_family;
+pub use ide_family::ide;
+
 #[path = "services/web.rs"]
 mod web_family;
 pub use web_family::{

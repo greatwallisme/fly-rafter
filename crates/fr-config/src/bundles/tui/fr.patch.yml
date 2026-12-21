@@ -194,5 +194,10 @@
         max-files: 500
         max-file-bytes: 2097152
         diff-timeout-ms: 100
+    # VSCode selection sensing: the standalone `ide` service plugin. It
+    # scans the machine-wide lock directory but only exposes selections
+    # whose file lies inside the session's current working directory.
+    - id: ide
+      name: fr-ide
     - id: tui-entry
       name: fr-tui

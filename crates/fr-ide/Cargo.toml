@@ -1,0 +1,30 @@
+[package]
+name = "fr-ide"
+description = "Fly Rafter IDE integration: VSCode selection sensing over loopback WebSocket (provide ide)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the `cdylib, rlib` dependency's unhashed rlib path.
+doctest = false
+
+[dependencies]
+dougong-abi.workspace = true
+fr-host-link.workspace = true
+fr-wire.workspace = true
+fr-config.workspace = true
+fr-fs-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

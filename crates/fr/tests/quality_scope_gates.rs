@@ -74,6 +74,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "goals",
     "hooks-claude-code",
     "hooks-codex",
+    // VSCode selection sensing (fr-tui bundle row, provide `ide`).
+    "ide",
     "jobs",
     "llm",
     "llm-anthropic",

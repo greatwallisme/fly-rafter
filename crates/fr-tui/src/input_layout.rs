@@ -32,6 +32,60 @@ pub struct InputLayout {
     pub caret_col: u16,
 }
 
+/// The virtual-prefixed composer layout: a display-only pill string is
+/// prepended to the input for wrapping and caret placement without ever
+/// entering the editable buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerLayout {
+    /// The rendered text: the optional pill followed by the input.
+    pub display: String,
+    /// The pill's byte length in `display` (0 when no pill).
+    pub prefix_len: usize,
+    /// The rows/caret layout over `display`.
+    pub layout: InputLayout,
+}
+
+/// Lays out the composer with an optional display-only prefix (the IDE
+/// selection pill). The prefix occupies the leading cells of the first
+/// visual row and shifts the caret by its display width.
+#[must_use]
+pub fn layout_composer(
+    input: &str,
+    caret: usize,
+    width: u16,
+    prefix: Option<&str>,
+) -> ComposerLayout {
+    let prefix = prefix.unwrap_or_default();
+    let prefix_len = prefix.len();
+    let mut display = String::with_capacity(prefix_len.saturating_add(input.len()));
+    display.push_str(prefix);
+    display.push_str(input);
+    let caret = caret.min(input.len());
+    let layout = layout(&display, prefix_len.saturating_add(caret), width);
+    ComposerLayout {
+        display,
+        prefix_len,
+        layout,
+    }
+}
+
+/// Maps a visual row click column back to an input byte offset, ignoring
+/// the display-only prefix.
+#[must_use]
+pub fn composer_caret_for_row(
+    composer: &ComposerLayout,
+    row: VisualRow,
+    target_col: usize,
+    input_len: usize,
+) -> usize {
+    let combined = caret_for_row(&composer.display, row, target_col);
+    let mut offset = combined.saturating_sub(composer.prefix_len).min(input_len);
+    while offset > 0 && !composer.display[composer.prefix_len..].is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
 /// Splits one logical line into atomic byte spans: paste markers stay
 /// whole, everything else is segmented by grapheme cluster.
 fn line_atoms(line: &str) -> Vec<(usize, usize)> {

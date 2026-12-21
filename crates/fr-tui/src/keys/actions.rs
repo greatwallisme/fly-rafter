@@ -64,6 +64,8 @@ pub enum KeyAction {
     AnswerQuestion(serde_json::Value),
     /// Decline the pending question (the `ASK_CANCELLED` arm).
     CancelQuestion,
+    /// Discard the display-only IDE selection pill without touching input.
+    DismissIdePill,
     /// Open the highlighted child session in the read-only preview.
     SubagentOpen(String),
     /// Interrupt the highlighted child session.
@@ -252,7 +254,13 @@ pub(super) fn input_caret_point(model: &Model) -> Option<crate::model::Selection
     if input.width == 0 || input.height == 0 {
         return None;
     }
-    let layout = crate::input_layout::layout(&model.input, model.caret, model.input_width);
+    let composer = crate::input_layout::layout_composer(
+        &model.input,
+        model.caret,
+        model.input_width,
+        model.ide_pill.as_deref(),
+    );
+    let layout = &composer.layout;
     let visible = usize::from(input.height);
     let caret_row = usize::from(layout.caret_row);
     let max_scroll = layout.rows.len().saturating_sub(visible);
@@ -697,6 +705,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
         {
             delete_word_backward(model, now_ms);
             KeyAction::None
+        }
+        KeyCode::Backspace if model.input.is_empty() && model.ide_pill.is_some() => {
+            KeyAction::DismissIdePill
         }
         KeyCode::Backspace => {
             delete_before(model, now_ms);

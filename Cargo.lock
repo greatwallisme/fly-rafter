@@ -1567,6 +1567,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-ide"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
+ "fr-host-link",
+ "fr-wire",
+ "libc",
+ "serde",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
 name = "fr-llm"
 version = "0.1.0"
 dependencies = [

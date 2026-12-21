@@ -86,6 +86,7 @@ fn descriptor_declares_the_entry_and_interaction_faces() {
         "credentials",
         "terminals",
         "workspaceChanges",
+        "ide",
     ] {
         assert!(
             parsed["inject"]
@@ -671,6 +672,11 @@ fn descriptor_listens_to_schedule_goal_and_workflow_events() {
     assert_eq!(parsed["listen"]["goal/activation-changed"], json!(12));
     assert_eq!(parsed["listen"]["workflow/start"], json!(13));
     assert_eq!(parsed["listen"]["workflow/end"], json!(18));
+    assert_eq!(parsed["listen"]["ide/selection-changed"], json!(19));
+    assert!(matches!(
+        decode_event(19, b"{}").expect("ide decoded"),
+        BusEvent::IdeChanged
+    ));
     assert!(matches!(
         decode_event(11, b"{}").expect("schedule decoded"),
         BusEvent::ScheduleChanged

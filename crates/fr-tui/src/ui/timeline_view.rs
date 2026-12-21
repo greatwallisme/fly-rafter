@@ -376,6 +376,10 @@ pub(super) fn block_lines(
             format!("Steer: {text}"),
             fg(palette.accent, mode),
         ))],
+        TimelineBlock::IdeSummary(text) => vec![Line::from(Span::styled(
+            format!("  {text}"),
+            fg(palette.dim, mode),
+        ))],
     }
 }
 

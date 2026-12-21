@@ -644,6 +644,74 @@ pub(super) fn submit_prompt(
     submit_prompt_mode(link, model, text, clear, mode)
 }
 
+/// Refreshes the display-only IDE pill from the `ide` service.
+pub(super) fn refresh_ide_state(link: &HostLink, model: &mut Model) {
+    let Ok(bytes) = serde_json::to_vec(&json!({ "sessionId": model.session_id })) else {
+        return;
+    };
+    let Ok(reply) = link.require(
+        fr_wire::services::ide::SERVICE_NAME,
+        fr_wire::services::ide::METHOD_STATE,
+        &bytes,
+    ) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return;
+    };
+    model.ide_pill = value
+        .get("pill")
+        .and_then(Value::as_str)
+        .filter(|pill| !pill.is_empty())
+        .map(str::to_owned);
+}
+
+/// Discards the current IDE selection pill through the `ide` service.
+pub(super) fn dismiss_ide_pill(link: &HostLink, model: &mut Model) -> Result<(), String> {
+    if model.ide_pill.is_none() {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&json!({ "sessionId": model.session_id }))
+        .map_err(|error| error.to_string())?;
+    link.require(
+        fr_wire::services::ide::SERVICE_NAME,
+        fr_wire::services::ide::METHOD_DISMISS,
+        &bytes,
+    )?;
+    model.ide_pill = None;
+    Ok(())
+}
+
+/// Reads the rendered `<ide-context>` block for one submission.
+fn ide_context_block(link: &HostLink, session: &str) -> Option<String> {
+    let bytes = serde_json::to_vec(&json!({ "sessionId": session })).ok()?;
+    let reply = link
+        .require(
+            fr_wire::services::ide::SERVICE_NAME,
+            fr_wire::services::ide::METHOD_CONTEXT,
+            &bytes,
+        )
+        .ok()?;
+    let value: Value = serde_json::from_slice(&reply).ok()?;
+    value
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// Retires the selection that rode one submitted prompt.
+fn consume_ide_selection(link: &HostLink, session: &str) {
+    let Ok(bytes) = serde_json::to_vec(&json!({ "sessionId": session })) else {
+        return;
+    };
+    let _ = link.require(
+        fr_wire::services::ide::SERVICE_NAME,
+        fr_wire::services::ide::METHOD_CONSUME,
+        &bytes,
+    );
+}
+
 /// Submits one prompt with an explicit queue mode (Alt+Enter while running
 /// sends a `FollowUp` even though the default Enter path uses `Steer`).
 pub(super) fn submit_prompt_mode(
@@ -664,7 +732,11 @@ pub(super) fn submit_prompt_mode(
     // preview row carries the same id so the durable splices and the
     // admission event can retire it.
     let id = uuid::Uuid::new_v4().to_string();
-    let content = user_content_blocks(link, &model.cwd, text);
+    let carried_ide = model.ide_pill.is_some();
+    let mut content = user_content_blocks(link, &model.cwd, text);
+    if carried_ide && let Some(context) = ide_context_block(link, &model.session_id) {
+        content.insert(0, json!({ "type": "text", "text": context }));
+    }
     let payload = json!({
         "sessionId": model.session_id,
         "message": {
@@ -676,6 +748,10 @@ pub(super) fn submit_prompt_mode(
     });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     link.require(fr_wire::services::agent::SERVICE_NAME, method, &bytes)?;
+    if carried_ide {
+        consume_ide_selection(link, &model.session_id);
+        model.ide_pill = None;
+    }
     model.enqueue_with_mode(&id, text, mode);
     model.push_history(text.to_owned());
     model.history_cursor = None;

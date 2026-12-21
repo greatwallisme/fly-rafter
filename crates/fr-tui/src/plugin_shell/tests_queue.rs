@@ -486,3 +486,47 @@ fn image_mentions_and_session_references_enter_the_user_content() {
         "the session reference rides an additive text block: {blocks:?}"
     );
 }
+
+#[test]
+fn ide_context_rides_the_submitted_prompt_and_is_consumed() {
+    use fr_wire::services::{agent, ide};
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        ide::SERVICE_NAME,
+        ide::METHOD_CONTEXT,
+        json!({"text": "<ide-context>\ncurrent file: /work/main.rs\nselected: lines 1-2\nbody\n</ide-context>\n"}),
+    );
+    link.script(
+        ide::SERVICE_NAME,
+        ide::METHOD_CONSUME,
+        json!({"consumed": true}),
+    );
+    let mut model = Model::new("s1", "/work");
+    model.ide_pill = Some("[\u{29C9} In main.rs] ".to_owned());
+    submit_prompt(&host, &mut model, "question", true).expect("submit");
+    let calls = link.calls();
+    let agent_call = calls
+        .iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_FOLLOWUP
+        })
+        .expect("agent followup call");
+    let content = agent_call.2["message"]["content"]
+        .as_array()
+        .expect("content blocks");
+    assert!(
+        content.iter().any(|block| block["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("<ide-context>"))),
+        "ide context block injected: {content:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(service, method, _)| service == ide::SERVICE_NAME
+                && *method == ide::METHOD_CONSUME),
+        "selection consumed after submit"
+    );
+    assert!(model.ide_pill.is_none(), "pill cleared after submit");
+}

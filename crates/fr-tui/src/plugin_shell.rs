@@ -50,9 +50,9 @@ use presets_and_models::{
 };
 mod prompt_and_queue;
 use prompt_and_queue::{
-    allowlist_hit, apply_tui_mode, attach_path, execute_command, interrupt_turn,
-    persist_tui_setting, queue_notice, queue_picker, resolve_command_card, restore_queue,
-    restore_queue_item, submit_prompt, submit_prompt_mode,
+    allowlist_hit, apply_tui_mode, attach_path, dismiss_ide_pill, execute_command, interrupt_turn,
+    persist_tui_setting, queue_notice, queue_picker, refresh_ide_state, resolve_command_card,
+    restore_queue, restore_queue_item, submit_prompt, submit_prompt_mode,
 };
 mod completion;
 pub use completion::file_completion_items_for_tests;

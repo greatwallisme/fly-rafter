@@ -234,29 +234,54 @@ pub(super) fn redo(model: &mut Model) {
 /// row; pressing End there advances to the end of the following continuation
 /// row so repeated End presses walk to the logical line's end.
 pub(super) fn move_to_line_edge(model: &mut Model, end: bool) {
-    let layout = input_layout::layout(&model.input, model.caret, model.input_width);
+    let composer = input_layout::layout_composer(
+        &model.input,
+        model.caret,
+        model.input_width,
+        model.ide_pill.as_deref(),
+    );
+    let layout = &composer.layout;
     let row_index = usize::from(layout.caret_row);
     let Some(row) = layout.rows.get(row_index).copied() else {
         return;
+    };
+    let map = |combined: usize| {
+        combined
+            .saturating_sub(composer.prefix_len)
+            .min(model.input.len())
     };
     let caret = if end {
         let continuation = layout
             .rows
             .get(row_index + 1)
             .filter(|next| row.end == next.start);
-        match continuation {
-            Some(next) if model.caret == row.end => next.end,
+        let combined_end = match continuation {
+            Some(next)
+                if composer
+                    .prefix_len
+                    .saturating_add(model.caret.min(model.input.len()))
+                    == row.end =>
+            {
+                next.end
+            }
             _ => row.end,
-        }
+        };
+        map(combined_end)
     } else {
-        row.start
+        map(row.start)
     };
     move_caret(model, caret);
 }
 
 /// Moves the caret one visual row up or down, keeping a sticky column.
 pub(super) fn move_vertical(model: &mut Model, delta: i8) -> bool {
-    let layout = input_layout::layout(&model.input, model.caret, model.input_width);
+    let composer = input_layout::layout_composer(
+        &model.input,
+        model.caret,
+        model.input_width,
+        model.ide_pill.as_deref(),
+    );
+    let layout = &composer.layout;
     let current = usize::from(layout.caret_row);
     let target_row = if delta < 0 {
         current.checked_sub(1)
@@ -277,7 +302,12 @@ pub(super) fn move_vertical(model: &mut Model, delta: i8) -> bool {
         model.preferred_visual_col = Some(col);
         col
     };
-    model.caret = input_layout::caret_for_row(&model.input, row, usize::from(target_col));
+    model.caret = input_layout::composer_caret_for_row(
+        &composer,
+        row,
+        usize::from(target_col),
+        model.input.len(),
+    );
     model.last_edit_action = EditAction::None;
     model.last_yank = None;
     true

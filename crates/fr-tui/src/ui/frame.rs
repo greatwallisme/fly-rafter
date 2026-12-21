@@ -3,8 +3,8 @@ use super::{
     completion_label_spans, display_width, draw_approval, draw_file_preview, draw_info_panel,
     draw_job_output, draw_picker, draw_plan_preview, draw_question, draw_rename_prompt,
     draw_search_panel, draw_secret_prompt, draw_settings, draw_subagent_preview,
-    draw_subagent_prompt, draw_terminal, draw_workflow_overlay, fg, help_lines, input_row_spans,
-    job_panel_height, picker_overlay_rect, place_focused_cursor, queue_band_lines, queue_band_rows,
+    draw_subagent_prompt, draw_terminal, draw_workflow_overlay, fg, help_lines, job_panel_height,
+    picker_overlay_rect, place_focused_cursor, queue_band_lines, queue_band_rows,
     render_delegation_card, render_goal_strip, render_job_panel, render_jobs_strip,
     render_subagent_panel, render_task_panel, render_task_strip, render_timeline, rule_with_hint,
     running_summary_rows, secret_overlay_rect, subagent_panel_height, subagent_prompt_rect,
@@ -115,7 +115,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         .saturating_sub(input_pad.saturating_mul(2))
         .max(1);
     model.input_width = input_width;
-    let input_layout = input_layout::layout(&model.input, model.caret, input_width);
+    let composer = input_layout::layout_composer(
+        &model.input,
+        model.caret,
+        input_width,
+        model.ide_pill.as_deref(),
+    );
+    let input_layout = &composer.layout;
     let input_height = if input_allowed {
         u16::try_from(input_layout.rows.len())
             .unwrap_or(u16::MAX)
@@ -473,31 +479,33 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         }
     }
     if input_height > 0 {
-        let lines: Vec<Line> = if model.input.is_empty() && focus == InputFocus::Main {
-            vec![Line::from(Span::styled(
-                truncate_to_width(
-                    "Type a message… (/ commands, @ files)",
-                    usize::from(input_area.width),
-                ),
-                fg(palette.dim, mode).add_modifier(Modifier::ITALIC),
-            ))]
-        } else {
-            input_layout
-                .rows
-                .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(visible)
-                .map(|(index, row)| {
-                    Line::from(input_row_spans(
-                        &model.input[row.start..row.end],
-                        index == 0,
-                        palette,
-                        mode,
-                    ))
-                })
-                .collect()
-        };
+        let lines: Vec<Line> =
+            if model.input.is_empty() && composer.prefix_len == 0 && focus == InputFocus::Main {
+                vec![Line::from(Span::styled(
+                    truncate_to_width(
+                        "Type a message… (/ commands, @ files)",
+                        usize::from(input_area.width),
+                    ),
+                    fg(palette.dim, mode).add_modifier(Modifier::ITALIC),
+                ))]
+            } else {
+                input_layout
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .skip(scroll)
+                    .take(visible)
+                    .map(|(index, row)| {
+                        Line::from(crate::ui::composer_view::composer_row_spans(
+                            &composer,
+                            *row,
+                            index == 0,
+                            palette,
+                            mode,
+                        ))
+                    })
+                    .collect()
+            };
         frame.render_widget(Paragraph::new(lines), input_area);
         if focus == InputFocus::Main {
             let row = input_layout

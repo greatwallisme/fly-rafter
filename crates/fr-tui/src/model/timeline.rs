@@ -237,7 +237,11 @@ pub fn message_text(message: &Message) -> String {
     let mut parts = Vec::new();
     for block in message.content() {
         match block {
-            ContentBlock::Known(KnownContentBlock::Text { text }) => parts.push(text.clone()),
+            ContentBlock::Known(KnownContentBlock::Text { text }) => {
+                if !is_ide_context_text(text) {
+                    parts.push(text.clone());
+                }
+            }
             ContentBlock::Known(KnownContentBlock::Reasoning { text }) => {
                 parts.push(text.clone());
             }
@@ -417,6 +421,9 @@ pub fn direct_user_prompt(message: &Message) -> Option<String> {
         let ContentBlock::Known(KnownContentBlock::Text { text }) = block else {
             continue;
         };
+        if is_ide_context_text(text) {
+            continue;
+        }
         if saw_text && is_session_reference_text(text) {
             continue;
         }
@@ -432,6 +439,63 @@ pub fn direct_user_prompt(message: &Message) -> Option<String> {
 pub(super) fn is_session_reference_text(text: &str) -> bool {
     text.starts_with("<session_reference id=\"")
         && text.trim_end().ends_with("</session_reference>")
+}
+
+/// Whether one additive text block is the IDE selection context projection
+/// injected at submit time (hidden from the visible prompt text).
+pub(super) fn is_ide_context_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("<ide-context>") && trimmed.ends_with("</ide-context>")
+}
+
+/// Derives the one-line IDE digest from the injected `<ide-context>` block
+/// so the timeline can show it under the user prompt (and on replay).
+pub(super) fn ide_context_summary(message: &Message) -> Option<String> {
+    let Message::Known(known) = message else {
+        return None;
+    };
+    for block in known.content() {
+        let ContentBlock::Known(KnownContentBlock::Text { text }) = block else {
+            continue;
+        };
+        if is_ide_context_text(text) {
+            return Some(summarize_ide_context(text));
+        }
+    }
+    None
+}
+
+/// Formats the summary line from the context block's own facts.
+fn summarize_ide_context(text: &str) -> String {
+    let mut file: Option<&str> = None;
+    let mut lines: Option<(u32, u32)> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(path) = line.strip_prefix("current file:") {
+            file = Some(path.trim());
+        } else if let Some(range) = line.strip_prefix("selected: lines ")
+            && let Some((start, end)) = range.split_once('-')
+            && let (Ok(start), Ok(end)) = (start.trim().parse::<u32>(), end.trim().parse::<u32>())
+        {
+            lines = Some((start, end));
+        }
+    }
+    let name = file
+        .map_or("selection", |path| {
+            std::path::Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path)
+        })
+        .replace(']', ")")
+        .replace(['\r', '\n'], " ");
+    match lines {
+        Some((start, end)) => {
+            let count = end.saturating_sub(start).saturating_add(1);
+            format!("\u{29C9} {name} \u{7b2c} {start}-{end} \u{884c} \u{b7} {count} \u{884c}")
+        }
+        None => format!("\u{29C9} {name}"),
+    }
 }
 
 /// Parses `[status: <word>[, <detail>]]` out of one tool-jobs notice text.
@@ -772,6 +836,9 @@ impl Model {
                             self.queue.retain(|queued| queued.id != id);
                         }
                         self.blocks.push(Block::User(text));
+                        if let Some(summary) = ide_context_summary(message) {
+                            self.blocks.push(Block::IdeSummary(summary));
+                        }
                     }
                 }
                 UserSplit::Context { label, text } => {

@@ -52,14 +52,14 @@ pub(super) const DESCRIPTOR: &[u8] = concat!(
      \"session-title\",\"llm\",\"skills\",\"agent-default-model\",\"agentPresets\",\
      \"schedule\",\"workspace\",\"session-projection-cache\",\"token-meter\",\"jobs\",\"fs\",\
      \"settings\",\"pluginInventory\",\"mcp-resources\",\"credentials\",\"terminals\",\
-     \"workspaceChanges\"],\
+     \"workspaceChanges\",\"ide\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
      \"subagent/start\":9,\"subagent/end\":10,\"schedule/changed\":11,\
      \"goal/activation-changed\":12,\"workflow/start\":13,\"workflow/phase\":14,\
      \"workflow/log\":15,\"workflow/agent-start\":16,\"workflow/agent-end\":17,\
-     \"workflow/end\":18}}"
+     \"workflow/end\":18,\"ide/selection-changed\":19}}"
 )
 .as_bytes();
 

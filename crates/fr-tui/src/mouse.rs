@@ -560,13 +560,20 @@ fn scrollbar_to_row(model: &mut Model, row: u16, height: u16) {
 
 fn click_input(model: &mut Model, column: u16, row: u16, frame: FrameGeometry) {
     let width = model.input_width;
-    let layout = input_layout::layout(&model.input, model.caret, width);
+    let composer =
+        input_layout::layout_composer(&model.input, model.caret, width, model.ide_pill.as_deref());
+    let layout = &composer.layout;
     let visible = usize::from(frame.input.height);
     let scroll = usize::from(model.input_scroll).min(layout.rows.len().saturating_sub(visible));
     let clicked_row = usize::from(row.saturating_sub(frame.input.y)) + scroll;
     if let Some(visible_row) = layout.rows.get(clicked_row) {
         let target_col = usize::from(column.saturating_sub(frame.input.x));
-        model.caret = input_layout::caret_for_row(&model.input, *visible_row, target_col);
+        model.caret = input_layout::composer_caret_for_row(
+            &composer,
+            *visible_row,
+            target_col,
+            model.input.len(),
+        );
         model.preferred_visual_col = None;
         model.last_edit_action = EditAction::None;
         model.last_yank = None;

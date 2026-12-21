@@ -789,6 +789,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
+        ("fr-ide", object(vec![])),
         ("fr-web", web_row()),
         ("fr-web-connection", web_connection_row()),
         ("fr-web-gateway", web_gateway_row()),

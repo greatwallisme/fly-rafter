@@ -114,6 +114,7 @@ fn raw_block_lines(block: &Block, show_reasoning: bool) -> Vec<String> {
             lines
         }
         Block::Steer(text) => vec![format!("Steer: {text}")],
+        Block::IdeSummary(_) => Vec::new(),
     }
 }
 

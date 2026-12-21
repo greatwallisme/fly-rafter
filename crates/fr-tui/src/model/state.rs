@@ -178,6 +178,8 @@ pub enum Block {
     Compaction(String),
     /// A switch notice (dsh `Steer:`).
     Steer(String),
+    /// A dim one-line digest of the IDE selection that rode the prompt.
+    IdeSummary(String),
 }
 
 /// The delivery mode of one queued prompt.
@@ -507,6 +509,9 @@ pub struct Model {
     pub max_scroll: usize,
     /// The input buffer.
     pub input: String,
+    /// The display-only IDE selection pill shown before the input (never
+    /// part of `input`).
+    pub ide_pill: Option<String>,
     /// The caret byte offset.
     pub caret: usize,
     /// Folded large pastes referenced by `[paste #N …]` markers in `input`.
@@ -796,6 +801,7 @@ impl Model {
             follow: true,
             max_scroll: 0,
             input: String::new(),
+            ide_pill: None,
             caret: 0,
             pastes: BTreeMap::new(),
             paste_counter: 0,
@@ -1007,6 +1013,11 @@ impl Model {
                 }
                 Block::Steer(text) => {
                     out.push_str("Steer: ");
+                    out.push_str(&sanitized(text, false));
+                    out.push('\n');
+                }
+                Block::IdeSummary(text) => {
+                    out.push_str("  ");
                     out.push_str(&sanitized(text, false));
                     out.push('\n');
                 }

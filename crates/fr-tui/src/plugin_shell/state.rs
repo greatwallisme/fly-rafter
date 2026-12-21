@@ -106,6 +106,8 @@ pub enum BusEvent {
         /// The event payload.
         payload: Value,
     },
+    /// The IDE selection cache changed.
+    IdeChanged,
 }
 
 /// Extracts the workflow run identity from one kernel workflow event payload.
@@ -450,7 +452,8 @@ pub(super) fn fold_bus_pop(
                 | BusEvent::SubagentEnd(_)
                 | BusEvent::ScheduleChanged
                 | BusEvent::GoalActivation { .. }
-                | BusEvent::Workflow { .. } => false,
+                | BusEvent::Workflow { .. }
+                | BusEvent::IdeChanged => false,
             };
             core.apply_bus(event);
             if refresh_pressure {
@@ -580,6 +583,7 @@ pub(super) fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
                     type_name: "workflow/end",
                     payload: value,
                 }),
+                19 => Some(BusEvent::IdeChanged),
                 _ => None,
             }
         }
@@ -648,6 +652,10 @@ impl<F: Fn()> Drop for InFlightGuard<F> {
 /// prompt without spawning git (the HEAD read is one bounded file read).
 const GIT_BRANCH_REFRESH_MS: i64 = 500;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the local UI core carries independent refresh/pending flags"
+)]
 pub(super) struct UiCore {
     pub(super) model: Model,
     pub(super) pending_approval: Option<std::sync::mpsc::Sender<Value>>,
@@ -658,6 +666,9 @@ pub(super) struct UiCore {
     /// A pressure-input event landed; the UI loop must hand a measurement
     /// to the background worker (never measure synchronously on this thread).
     pub(super) context_pressure_pending: bool,
+    /// The IDE selection may have changed (boot, editor event, `/cd`, or
+    /// session switch); the UI loop refreshes the display-only pill.
+    pub(super) ide_refresh_pending: bool,
     last_git_branch_refresh_ms: i64,
 }
 
@@ -679,6 +690,7 @@ impl UiCore {
             schedule_refresh_pending: false,
             changes_refresh_pending: false,
             context_pressure_pending: false,
+            ide_refresh_pending: true,
             last_git_branch_refresh_ms: 0,
         }
     }
@@ -750,6 +762,7 @@ impl UiCore {
                     self.model.apply_event(&event);
                     if cwd_changed {
                         self.model.git_branch = read_git_branch(&self.model.cwd);
+                        self.ide_refresh_pending = true;
                     }
                     if changes_changed {
                         self.changes_refresh_pending = true;
@@ -766,6 +779,9 @@ impl UiCore {
             BusEvent::SubagentEnd(payload) => self.model.apply_subagent_end(&payload),
             BusEvent::ScheduleChanged => {
                 self.schedule_refresh_pending = true;
+            }
+            BusEvent::IdeChanged => {
+                self.ide_refresh_pending = true;
             }
             BusEvent::GoalActivation {
                 session_id,

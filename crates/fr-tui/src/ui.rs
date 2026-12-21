@@ -24,9 +24,9 @@ pub(crate) use text_layout::{truncate_to_width, wrapped_height};
 mod timeline_cache;
 use timeline_cache::{refresh_stream_cache, refresh_timeline_cache};
 mod composer_view;
-use composer_view::{
-    activity_text, completion_label_spans, input_row_spans, queue_band_lines, queue_band_rows,
-};
+#[cfg(test)]
+use composer_view::input_row_spans;
+use composer_view::{activity_text, completion_label_spans, queue_band_lines, queue_band_rows};
 mod timeline_view;
 mod tool_view;
 use timeline_view::{
@@ -79,6 +79,9 @@ mod test_support;
 
 #[cfg(test)]
 mod render_input_tests;
+
+#[cfg(test)]
+mod ide_tests;
 
 #[cfg(test)]
 mod render_overlay_tests;

@@ -63,6 +63,7 @@ pub(super) fn handle_local_effect(
             ) {
                 Ok(()) => {
                     core.abandon_session_interactions(deferred);
+                    core.ide_refresh_pending = true;
                     *dirty = true;
                 }
                 Err(message) => {
@@ -153,6 +154,7 @@ pub(super) fn handle_local_effect(
                 Ok(()) => {
                     *session_id = target;
                     core.abandon_session_interactions(deferred);
+                    core.ide_refresh_pending = true;
                     core.model.notice(resumed_notice(&core.model), Level::Info);
                 }
                 Err(message) => {
@@ -203,6 +205,7 @@ pub(super) fn handle_local_effect(
                 Ok(child) => {
                     session_id.clone_from(&child);
                     core.abandon_session_interactions(deferred);
+                    core.ide_refresh_pending = true;
                     core.model
                         .notice(format!("Forked to session {child}."), Level::Info);
                 }
