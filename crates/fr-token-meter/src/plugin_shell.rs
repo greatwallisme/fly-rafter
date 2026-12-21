@@ -187,17 +187,29 @@ impl LruSessions {
     }
 }
 
-/// The shell state: the replay cache and the copied vtable every seam
-/// rides.
+/// The shell state: the replay cache, the per-reference request-text
+/// cache, and the copied vtable every seam rides.
 pub struct ShellState {
     link: HostLink,
     sessions: LruSessions,
+    /// Resolved `llm#METHOD_FILE_REQUEST_TEXT` answers keyed by the durable
+    /// file reference. File handle text is immutable for one reference, so
+    /// caching it keeps repeated meter measurements from re-entering the
+    /// LLM/fs path-resolution chain (whose `fr-tools-builtin` lock can be
+    /// held across a TUI approval wait).
+    file_text_cache: std::sync::Mutex<HashMap<fr_wire::content::FileAttachmentRef, String>>,
 }
 
 impl std::fmt::Debug for ShellState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cached = self
+            .file_text_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
         f.debug_struct("ShellState")
             .field("sessions", &self.sessions)
+            .field("file_text_cache", &cached)
             .finish_non_exhaustive()
     }
 }
@@ -337,6 +349,7 @@ impl ShellState {
         Some(Self {
             link,
             sessions: LruSessions::default(),
+            file_text_cache: std::sync::Mutex::new(HashMap::new()),
         })
     }
 }
@@ -433,7 +446,11 @@ impl ShellState {
         let id = request.id;
         let request_header = request.request_header;
         let include_nodes = request.include_nodes;
-        let Self { link, sessions } = self;
+        let Self {
+            link,
+            sessions,
+            file_text_cache,
+        } = self;
         let state = sessions.entry(&id);
         let from = state.consumed_events;
         let read = SessionReadRequest {
@@ -459,12 +476,16 @@ impl ShellState {
                 route_image_prices(link, provider, model, images)
             },
         );
-        let file_text = Some(Box::new(|reference: &fr_wire::content::FileAttachmentRef| {
-            route_file_text(link, reference)
-        })
-            as Box<
-                dyn Fn(&fr_wire::content::FileAttachmentRef) -> Result<String, String>,
-            >);
+        let link: &HostLink = link;
+        let file_text_cache: &std::sync::Mutex<
+            HashMap<fr_wire::content::FileAttachmentRef, String>,
+        > = file_text_cache;
+        let file_text = Some(
+            Box::new(move |reference: &fr_wire::content::FileAttachmentRef| {
+                cached_file_text(link, file_text_cache, reference)
+            })
+                as Box<dyn Fn(&fr_wire::content::FileAttachmentRef) -> Result<String, String>>,
+        );
         let resolvers = RouteResolvers {
             image_prices,
             file_text,
@@ -518,6 +539,33 @@ fn route_image_prices(
             })
         })
         .collect()
+}
+
+/// Resolves one file reference's handle text, reusing the cached answer
+/// for the same durable reference.
+///
+/// # Errors
+///
+/// The `llm` face refusal or reply decode failure; failures are not cached
+/// so a transient refusal can recover on the next measurement.
+fn cached_file_text(
+    link: &HostLink,
+    cache: &std::sync::Mutex<HashMap<fr_wire::content::FileAttachmentRef, String>>,
+    reference: &fr_wire::content::FileAttachmentRef,
+) -> Result<String, String> {
+    if let Some(text) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(reference)
+    {
+        return Ok(text.clone());
+    }
+    let text = route_file_text(link, reference)?;
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(reference.clone(), text.clone());
+    Ok(text)
 }
 
 /// Resolves the exact request-time file handle text over the `llm`
@@ -1113,6 +1161,76 @@ mod tests {
             surface_op: Some(fr_wire::event::SurfaceOp::Append(fr_wire::event::AppendOp)),
             source_event_seqs: None,
         }
+    }
+
+    /// Repeated file occurrences and repeated measurements reuse the exact
+    /// request-text answer instead of re-entering the LLM/fs resolution
+    /// chain.
+    #[test]
+    fn measure_caches_file_text_by_reference() {
+        let file = json!({
+            "attachmentId": "att-review",
+            "name": "review.md",
+            "bytes": 2048,
+        });
+        let event = json!({
+            "type": "user/message",
+            "seq": 1,
+            "time": 0,
+            "surfaceOp": "append",
+            "data": {
+                "id": "m1",
+                "role": "user",
+                "content": [
+                    {"type": "file", "attachment": file},
+                    {"type": "file", "attachment": file},
+                ],
+                "source": {"kind": "user"},
+            },
+        });
+        let read_reply = serde_json::to_vec(&json!({
+            "events": [event],
+            "total": 1,
+            "header": null,
+            "inheritedEventCount": 0,
+        }))
+        .expect("reply");
+        let file_reply = serde_json::to_vec(&json!({
+            "text": "[File \"review.md\" (2048 bytes, sha256:abc): cached handle]",
+        }))
+        .expect("file reply");
+        let (mut state, host) = linked_state(&[
+            (
+                fr_wire::services::session_persistence::METHOD_SESSION_READ,
+                read_reply,
+            ),
+            (fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT, file_reply),
+        ]);
+
+        let first = state
+            .serve(METHOD_MEASURE, json!({ "id": "s1" }).to_string().as_bytes())
+            .expect("first measure");
+        let first: Value = serde_json::from_slice(&first).expect("json");
+        let second = state
+            .serve(METHOD_MEASURE, json!({ "id": "s2" }).to_string().as_bytes())
+            .expect("second measure");
+        let second: Value = serde_json::from_slice(&second).expect("json");
+        assert_eq!(first["totalTokens"], second["totalTokens"]);
+
+        let file_calls = host
+            .requires
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|outbound| {
+                outbound.service == fr_wire::services::llm::SERVICE_NAME
+                    && outbound.method == fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT
+            })
+            .count();
+        assert_eq!(
+            file_calls, 1,
+            "the two occurrences and the second measurement must share one cached answer"
+        );
     }
 
     /// The measure face catches up through the read face incrementally

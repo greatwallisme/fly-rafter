@@ -72,6 +72,61 @@ pub(super) fn handle_worker_report(
     }
 }
 
+/// Applies one background context-pressure sample when it still belongs to
+/// the current session.
+pub(super) fn handle_context_pressure_reply(
+    core: &mut UiCore,
+    reply: &ContextPressureReply,
+    dirty: &mut bool,
+) {
+    if reply.session == core.model.session_id {
+        crate::context_pressure::apply_context_pressure(&mut core.model, reply.update);
+        *dirty = true;
+    }
+}
+
+/// Starts one background context-pressure measurement when an input event
+/// marked it pending and no earlier measurement is still in flight.
+///
+/// The token-meter measurement can traverse the LLM file path resolver into
+/// `fr-tools-builtin`'s `fs` face. That plugin's instance lock is held for
+/// the whole tool call while a tool waits on the TUI approval answerer, so
+/// measuring on the UI thread deadlocks the approval (the UI thread parks on
+/// the lock and never consumes `ask_rx`). The blocking read therefore runs
+/// on a `spawn_blocking` worker and only the reply is folded on the UI
+/// thread; changes that land while a measurement is in flight collapse into
+/// one follow-up run.
+pub(super) fn request_context_pressure(
+    link: &HostLink,
+    core: &mut UiCore,
+    pressure_in_flight: &Arc<AtomicBool>,
+    pressure_tx: &Sender<ContextPressureReply>,
+) {
+    if !core.context_pressure_pending || pressure_in_flight.load(Ordering::SeqCst) {
+        return;
+    }
+    let session = core.model.session_id.clone();
+    core.context_pressure_pending = false;
+    pressure_in_flight.store(true, Ordering::SeqCst);
+    let link = *link;
+    let tx = pressure_tx.clone();
+    let in_flight = Arc::clone(pressure_in_flight);
+    tokio::task::spawn_blocking(move || {
+        let update = {
+            let _clear = InFlightGuard(move || {
+                in_flight.store(false, Ordering::SeqCst);
+            });
+            crate::context_pressure::fetch_context_pressure_update(&link, &session)
+        };
+        let reply = ContextPressureReply { session, update };
+        if tx.try_send(reply).is_err() {
+            let _ = writeln_stderr(
+                "fr: tui: the context pressure reply lane is full; dropping one result",
+            );
+        }
+    });
+}
+
 /// Handles one ticker tick: completion, terminal, subagent, refresh, and
 /// allocator cadence.
 #[expect(
@@ -132,7 +187,7 @@ pub(super) fn handle_tick(
         let mut hints = completion_hints(&core.model);
         hints.disabled_modules = Some(Arc::clone(disabled_modules));
         tokio::task::spawn_blocking(move || {
-            let _clear = CompletionGuard(move || {
+            let _clear = InFlightGuard(move || {
                 in_flight.store(false, Ordering::SeqCst);
             });
             let (items, diagnostic) = completion_items(&link, &session, &query_cwd, &query, &hints);
@@ -330,6 +385,7 @@ pub(super) fn coalesce_after_select(
     ask_rx: &mut Receiver<Ask>,
     cmd_rx: &mut Receiver<CommandReply>,
     worker_rx: &mut Receiver<WorkerReport>,
+    pressure_rx: &mut Receiver<ContextPressureReply>,
     worker_tx: &Sender<WorkerRequest>,
     session_id: &str,
     deferred: &mut Vec<Ask>,
@@ -371,6 +427,9 @@ pub(super) fn coalesce_after_select(
             apply_worker_reply(&mut core.model, report.reply);
             *dirty = true;
         }
+    }
+    while let Ok(reply) = pressure_rx.try_recv() {
+        handle_context_pressure_reply(core, &reply, dirty);
     }
     if worker_session.as_str() != session_id
         && worker_tx

@@ -351,6 +351,10 @@ pub(super) const COMMAND_CAPACITY: usize = 64;
 /// burst without letting a parked universe accumulate.
 pub(super) const COMPLETION_CAPACITY: usize = 8;
 
+/// The context-pressure reply lane's bound: one measurement runs at a time
+/// and stale session replies are dropped, so a couple of slots suffice.
+pub(super) const CONTEXT_PRESSURE_CAPACITY: usize = 4;
+
 /// One bounded wait slice on the ask reply lane: short enough that a
 /// teardown still feels prompt, long enough not to spin.
 pub(super) const INTERACTION_WAIT_SLICE: Duration = Duration::from_millis(200);
@@ -450,7 +454,11 @@ pub(super) fn fold_bus_pop(
             };
             core.apply_bus(event);
             if refresh_pressure {
-                crate::backfill::resolve_context_pressure(link, &mut core.model);
+                // The measurement crosses the LLM/file resolver and can park
+                // on plugin instance locks held across a tool approval wait.
+                // Mark it pending here and let the UI loop run the blocking
+                // read on a background worker.
+                core.context_pressure_pending = true;
             }
             if cancel {
                 core.cancel_pending_interactions(deferred);
@@ -458,7 +466,7 @@ pub(super) fn fold_bus_pop(
         }
         Pop::Lagged => {
             core.resync_from_log(link);
-            crate::backfill::resolve_context_pressure(link, &mut core.model);
+            core.context_pressure_pending = true;
         }
         Pop::Closed => return false,
     }
@@ -609,11 +617,22 @@ pub(super) struct CompletionReply {
     pub(super) diagnostic: Option<String>,
 }
 
-/// Clears the single-in-flight completion flag on drop (including a worker
-/// panic), so a failed computation cannot wedge every later query.
-pub(super) struct CompletionGuard<F: Fn()>(pub(super) F);
+/// One context-pressure sample computed off the UI thread, tagged with the
+/// session it measured so a reply that lands after a session switch is
+/// dropped instead of splicing stale numbers into the footer.
+#[derive(Debug)]
+pub(super) struct ContextPressureReply {
+    /// The session the measurement belongs to.
+    pub(super) session: String,
+    /// The resolved sample.
+    pub(super) update: crate::context_pressure::ContextPressureUpdate,
+}
 
-impl<F: Fn()> Drop for CompletionGuard<F> {
+/// Clears a single-in-flight worker flag on drop (including a worker
+/// panic), so a failed computation cannot wedge every later query.
+pub(super) struct InFlightGuard<F: Fn()>(pub(super) F);
+
+impl<F: Fn()> Drop for InFlightGuard<F> {
     fn drop(&mut self) {
         (self.0)();
     }
@@ -636,6 +655,9 @@ pub(super) struct UiCore {
     pub(super) last_exit_arm: Option<i64>,
     pub(super) schedule_refresh_pending: bool,
     pub(super) changes_refresh_pending: bool,
+    /// A pressure-input event landed; the UI loop must hand a measurement
+    /// to the background worker (never measure synchronously on this thread).
+    pub(super) context_pressure_pending: bool,
     last_git_branch_refresh_ms: i64,
 }
 
@@ -656,6 +678,7 @@ impl UiCore {
             last_exit_arm: None,
             schedule_refresh_pending: false,
             changes_refresh_pending: false,
+            context_pressure_pending: false,
             last_git_branch_refresh_ms: 0,
         }
     }

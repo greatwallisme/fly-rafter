@@ -578,6 +578,47 @@ fn a_deferred_approval_resolves_once_the_tool_card_folds() {
 }
 
 #[test]
+fn pressure_input_folds_without_synchronous_measurement() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    let mut core = UiCore::new("s1", "/work", None, None);
+    let event: SessionEvent = serde_json::from_value(json!({
+        "type": "user/message",
+        "seq": 1,
+        "time": 1,
+        "surfaceOp": "append",
+        "data": {
+            "id": "m1",
+            "role": "user",
+            "content": [{"type": "text", "text": "hello"}],
+            "source": {"kind": "user"},
+        },
+    }))
+    .expect("user event");
+    let mut deferred = Vec::new();
+    let _ = fold_bus_pop(
+        &host,
+        &mut core,
+        Pop::Event(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event,
+        }),
+        &mut deferred,
+    );
+    assert!(
+        core.context_pressure_pending,
+        "the fold marks the pressure sample pending"
+    );
+    assert!(
+        !link.calls().iter().any(|(service, method, _)| {
+            service == fr_wire::services::token_meter::SERVICE_NAME
+                && *method == fr_wire::services::token_meter::METHOD_MEASURE
+        }),
+        "the UI fold must not run the blocking measurement synchronously"
+    );
+}
+
+#[test]
 fn turn_end_cancels_pending_approval() {
     let link = FakeLink::default();
     let host = HostLink::new(host_exports(&link));

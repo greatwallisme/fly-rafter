@@ -307,7 +307,7 @@ fn context_pressure_projection_drives_the_footer_numerator() {
     let mut model = Model::new("s1", "/work");
     model.ctx_window = 128_000;
     model.ctx_used = 400;
-    crate::backfill::resolve_context_pressure(&host, &mut model);
+    crate::context_pressure::resolve_context_pressure(&host, &mut model);
     assert_eq!(model.ctx_pressure, Some(32_000));
     assert_eq!(model.ctx_projected, Some(33_000));
     assert_eq!(model.context_used_tokens(), Some(33_000));
@@ -338,7 +338,7 @@ fn token_meter_measurement_drives_the_footer_numerator() {
     model.ctx_used = 400;
     model.ctx_pressure = Some(32_000);
     model.ctx_projected = Some(33_000);
-    crate::backfill::resolve_context_pressure(&host, &mut model);
+    crate::context_pressure::resolve_context_pressure(&host, &mut model);
     assert_eq!(model.ctx_measured, Some(550_000));
     assert_eq!(model.context_used_tokens(), Some(550_000));
     let percent = model.context_percent().expect("percent");

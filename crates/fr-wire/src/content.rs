@@ -84,7 +84,7 @@ pub struct OriginalDimensions {
 /// Durable, serializable reference to one verbatim stored file
 /// (`FileAttachmentRef` verbatim); `attachment_id` is the sha256 digest of
 /// exactly those bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileAttachmentRef {
     /// Opaque content-addressed storage identifier.

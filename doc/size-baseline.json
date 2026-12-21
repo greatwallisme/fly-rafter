@@ -243,7 +243,7 @@
     "crates/fr-tui/src/backfill.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1643
+      "lines": 1572
     },
     "crates/fr-tui/src/render/markdown.rs": {
       "kind": "rust-production",

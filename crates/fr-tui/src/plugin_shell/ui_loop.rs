@@ -1,11 +1,12 @@
 use super::{
-    Ask, AuxWorkerGuard, BusEvent, COMMAND_CAPACITY, COMPLETION_CAPACITY, CommandReply,
-    CompletionGuard, CompletionReply, ExitOutput, HistoryImport, HostLink, KEY_CAPACITY, UiCore,
-    UiEvent, WorkerReport, WorkerRequest, adopt_session, apply_tui_mode, apply_worker_reply,
-    attach_path, attach_terminal, begin_job_follow, clear_session, completion_hints,
-    completion_items, copy_text, create_session_with_preset, create_terminal, cycle_preset,
-    dispatch_terminal_send, effort_picker, execute_command, export_session, fetch_disabled_modules,
-    fold_bus_pop, fork_picker, fork_session, frame_spacing, host_preset_lister, interrupt_subagent,
+    Ask, AuxWorkerGuard, BusEvent, COMMAND_CAPACITY, COMPLETION_CAPACITY,
+    CONTEXT_PRESSURE_CAPACITY, CommandReply, CompletionReply, ContextPressureReply, ExitOutput,
+    HistoryImport, HostLink, InFlightGuard, KEY_CAPACITY, UiCore, UiEvent, WorkerReport,
+    WorkerRequest, adopt_session, apply_tui_mode, apply_worker_reply, attach_path, attach_terminal,
+    begin_job_follow, clear_session, completion_hints, completion_items, copy_text,
+    create_session_with_preset, create_terminal, cycle_preset, dispatch_terminal_send,
+    effort_picker, execute_command, export_session, fetch_disabled_modules, fold_bus_pop,
+    fork_picker, fork_session, frame_spacing, host_preset_lister, interrupt_subagent,
     interrupt_turn, model_picker, open_files_picker, open_session_preview, open_subagent_preview,
     open_terminal, paste_clipboard_image, persist_tui_setting, poll_terminal, queue_notice,
     queue_picker, read_default_model, read_file_preview, read_git_branch, refresh_subagent_tree,
@@ -520,7 +521,10 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
     crate::history::attach(&mut core.model);
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     crate::backfill::resolve_route_info(&link, &mut core.model);
-    crate::backfill::resolve_context_pressure(&link, &mut core.model);
+    // The boot pressure sample crosses the same cross-plugin measure chain
+    // the live refresh does; let the loop dispatch it to the blocking worker
+    // rather than parking the UI thread on an instance lock.
+    core.context_pressure_pending = true;
     core.model.git_branch = read_git_branch(&core.model.cwd);
     let worker_stop = Arc::new(AtomicBool::new(false));
     let (worker_reply_tx, mut worker_rx) = channel::<WorkerReport>(256);
@@ -549,6 +553,8 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
     let _ = worker_tx.try_send(WorkerRequest::SetSession(session_id.clone()));
     let (cmd_tx, mut cmd_rx) = channel::<CommandReply>(COMMAND_CAPACITY);
     let (completion_tx, mut completion_rx) = channel::<CompletionReply>(COMPLETION_CAPACITY);
+    let (pressure_tx, mut pressure_rx) = channel::<ContextPressureReply>(CONTEXT_PRESSURE_CAPACITY);
+    let pressure_in_flight = Arc::new(AtomicBool::new(false));
     // At most one completion universe computes at a time. A query needs a
     // synchronous `require` that can park on a busy instance lock, so
     // unbounded per-keystroke spawns would pile up blocked threads; the
@@ -589,6 +595,7 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
             exit_code = 0;
             break;
         }
+        handlers::request_context_pressure(&link, &mut core, &pressure_in_flight, &pressure_tx);
         tokio::select! {
             pop = bus.recv() => {
                 handlers::handle_bus_pop(&link, &mut core, pop, &mut deferred, &mut dirty);
@@ -635,6 +642,9 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
             Some(report) = worker_rx.recv() => {
                 handlers::handle_worker_report(&mut core, report, &session_id, &mut dirty);
             }
+            Some(reply) = pressure_rx.recv() => {
+                handlers::handle_context_pressure_reply(&mut core, &reply, &mut dirty);
+            }
             _ = ticker.tick() => {
                 handlers::handle_tick(
                     link,
@@ -662,6 +672,7 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
             ask_rx,
             &mut cmd_rx,
             &mut worker_rx,
+            &mut pressure_rx,
             &worker_tx,
             &session_id,
             &mut deferred,

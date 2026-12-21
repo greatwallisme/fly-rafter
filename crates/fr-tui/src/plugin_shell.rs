@@ -25,13 +25,13 @@ pub use activation::{
 mod state;
 pub use state::{Ask, AskKind, BusEvent, ShellState};
 use state::{
-    COMMAND_CAPACITY, COMPLETION_CAPACITY, CommandReply, CompletionGuard, CompletionReply,
-    ExitOutput, INTERACTION_WAIT_SLICE, KEY_CAPACITY, PROJECTION_CACHE_CACHED_SNAPSHOT,
-    PROJECTION_CACHE_SERVICE, UiCore, UiEvent, coalesce_bus, decode_event, fold_bus_pop,
-    frame_spacing, resolve_alternate_screen, resolve_autocomplete_max_visible,
-    resolve_editor_padding_x, resolve_exit_output, resolve_output_pad,
-    resolve_show_hardware_cursor, resolve_show_reasoning, resolve_terminal_scrollback,
-    resolve_theme,
+    COMMAND_CAPACITY, COMPLETION_CAPACITY, CONTEXT_PRESSURE_CAPACITY, CommandReply,
+    CompletionReply, ContextPressureReply, ExitOutput, INTERACTION_WAIT_SLICE, InFlightGuard,
+    KEY_CAPACITY, PROJECTION_CACHE_CACHED_SNAPSHOT, PROJECTION_CACHE_SERVICE, UiCore, UiEvent,
+    coalesce_bus, decode_event, fold_bus_pop, frame_spacing, resolve_alternate_screen,
+    resolve_autocomplete_max_visible, resolve_editor_padding_x, resolve_exit_output,
+    resolve_output_pad, resolve_show_hardware_cursor, resolve_show_reasoning,
+    resolve_terminal_scrollback, resolve_theme,
 };
 mod dispatch;
 use dispatch::call;
