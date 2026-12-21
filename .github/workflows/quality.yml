@@ -13,6 +13,11 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_BUILD_JOBS: "2"
+      # Match the verified local profile: CI=true otherwise disables
+      # incremental compilation, which merges the isolated export-table CGU
+      # into dependent rlib objects and surfaces duplicate
+      # DOUGONG_PLUGIN_EXPORTS symbols in rlib test links.
+      CARGO_INCREMENTAL: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Checkout deepseek-harness reference
