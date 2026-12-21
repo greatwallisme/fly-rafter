@@ -26,6 +26,12 @@ jobs:
           repository: deepseek-ai/deepseek-harness
           ref: 687f282e8625c6b8d11ff58211a90524be2e4317
           path: .ci/deepseek-harness
+      - name: Checkout dougong reference
+        uses: actions/checkout@v4
+        with:
+          repository: greatwallisme/dougong
+          ref: 335a87f7d438bc56d8cf550893612c6c555a4607
+          path: .ci/dougong
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -40,6 +46,7 @@ jobs:
       - name: Rust + structural quality gate
         env:
           FR_DSH_SOURCE: ${{ github.workspace }}/.ci/deepseek-harness
+          DOUGONG_SOURCE: ${{ github.workspace }}/.ci/dougong
         run: ./scripts/check.sh
       - name: Web gate
         run: ./scripts/check-web.sh
