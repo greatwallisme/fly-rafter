@@ -18,7 +18,7 @@ import { changesReviewTab } from '../components/deliverables/review-definition.t
 import { PlanCards } from '../components/plan/PlanCards.tsx'
 import { DOCUMENT_KIND, PLAN_KIND } from '../components/rightdock/RightDock.tsx'
 import { useSlashSurfaces } from '../components/slash/use-slash.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useProjection } from '../state/hooks.ts'
 import type { JSX } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -39,6 +39,7 @@ function usePlanProjection(sessionId: string | undefined): { active: boolean, pe
 }
 
 export interface useSessionSurfaceInput {
+  appStore: AppStore
   activateDockSession: (sessionId: string) => void
   addFiles: (files: readonly File[]) => void
   clientRef: import("react").MutableRefObject<WebClient | undefined>
@@ -57,7 +58,7 @@ export interface useSessionSurfaceInput {
 }
 
 export function useSessionSurface(input: useSessionSurfaceInput) {
-  const { activateDockSession, addFiles, clientRef, composerInputRef, conversationTab, created, executeCommandLine, imageResolver, panel, prompting, scheduleRpc, selectedId, selectedRow, setPendingDockTab, state } = input
+  const { appStore, activateDockSession, addFiles, clientRef, composerInputRef, conversationTab, created, executeCommandLine, imageResolver, panel, prompting, scheduleRpc, selectedId, selectedRow, setPendingDockTab, state } = input
 
   const selectedTimeline = state.timelines[selectedId ?? ''] ?? {
     events: [],
@@ -111,7 +112,7 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
       appStore.toast(`更早的历史加载失败：${reason}`)
       return false
     }
-  }, [selectedId, selectedTimeline.hasMore, selectedTimeline.cursor, selectedTimeline.events, state.sessions.rows])
+  }, [appStore, selectedId, selectedTimeline.hasMore, selectedTimeline.cursor, selectedTimeline.events, state.sessions.rows])
 
   const openPlan = useCallback((callId: string) => {
     if (selectedId !== undefined) activateDockSession(selectedId)
@@ -159,7 +160,7 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
             openDialog={feedback.openDialog}
           />
         ),
-  }), [feedbackController, feedback.openDialog])
+  }), [appStore, feedbackController, feedback.openDialog])
   // The live folded title (the `title` projection's view half, a string). It
   // outranks the list row's snapshot so an auto-titled session (the title
   // service folds `session/title` after the first turn) updates the header and
@@ -273,7 +274,7 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
       .catch((error: unknown) => {
         appStore.toast(error instanceof Error ? error.message : String(error))
       })
-  }, [scheduleRpc, selectedId])
+  }, [appStore, scheduleRpc, selectedId])
   const composerBaseActions = useComposerBaseActions({
     executeCommandLine: (line) => { void executeCommandLine(line) },
     selectModel: selectModelInSession,

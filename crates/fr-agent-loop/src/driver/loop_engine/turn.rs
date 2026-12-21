@@ -19,10 +19,10 @@ impl LoopDriver {
     /// `turn`): the early poll escapes before any durable write; every
     /// later exit assigns a turn ending and appends `turn/end`.
     pub(super) fn turn(&mut self) -> Result<bool, DriverError> {
-        if !matches!(self.state.machine.phase(), Phase::Running { .. }) {
+        if !matches!(self.state.machine().phase(), Phase::Running { .. }) {
             return Err(self.throw_error(DriverError::Text(format!(
                 "agent \"{}\": turn without driver reservation",
-                self.io.session_id
+                self.io.session_id()
             ))));
         }
         let (mut turn_number, _) = self.running_position("turn without driver reservation")?;
@@ -40,7 +40,7 @@ impl LoopDriver {
                 None,
             )
             .map_err(|error| self.throw_error(error))?;
-        if let Phase::Running { turn: current, .. } = self.state.machine.phase_mut() {
+        if let Phase::Running { turn: current, .. } = self.state.machine_mut().phase_mut() {
             *current = turn;
         }
 
@@ -77,18 +77,18 @@ impl LoopDriver {
             None,
             None,
         );
-        self.io.mailbox.release_turn_selection(turn);
+        self.io.mailbox().release_turn_selection(turn);
         match (result, end) {
             (_, Err(error)) => Err(self.throw_error(error)),
             (Err(error), Ok(_)) => Err(error),
             (Ok(TurnFlow::EarlyFalse), Ok(_)) => Ok(false),
             (Ok(TurnFlow::Epilogue), Ok(_)) => {
-                if !self.state.inbox.has_pending() {
+                if !self.state.inbox().has_pending() {
                     return Ok(false);
                 }
                 // A fresh latch makes a wake latched on the old one
                 // stale: the live driver claims the queue itself.
-                arm_fresh_running_latch(&mut self.state.machine, &self.io.mailbox);
+                arm_fresh_running_latch(self.state.machine_mut(), self.io.mailbox());
                 Ok(true)
             }
         }
@@ -102,7 +102,7 @@ impl LoopDriver {
         let mut target = InboxTarget::NextTurn;
         loop {
             self.poll()?;
-            let step = match self.state.machine.phase() {
+            let step = match self.state.machine().phase() {
                 Phase::Running { step, .. } => step + 1,
                 _ => unreachable!("the running phase holds across the turn"),
             };
@@ -120,7 +120,7 @@ impl LoopDriver {
                 // call: silently keep the recorded ending.
                 return Ok(TurnFlow::Epilogue);
             }
-            if matches!(self.state.machine.phase(), Phase::Running { step: 0, .. })
+            if matches!(self.state.machine().phase(), Phase::Running { step: 0, .. })
                 && enter.messages.is_empty()
             {
                 *turn_ends = Some(TurnEndReason::Known(TurnEndReasonKind::Completed));
@@ -137,7 +137,7 @@ impl LoopDriver {
                 None,
                 None,
             )?;
-            if let Phase::Running { step: current, .. } = self.state.machine.phase_mut() {
+            if let Phase::Running { step: current, .. } = self.state.machine_mut().phase_mut() {
                 *current = step;
             }
             self.journal
@@ -177,15 +177,15 @@ impl LoopDriver {
                 *turn_ends = step_end.map(TurnEndReason::Known);
             }
             self.poll()?;
-            if turn_ends.is_some() && self.state.inbox.next_step().is_empty() {
+            if turn_ends.is_some() && self.state.inbox().next_step().is_empty() {
                 self.io
-                    .events
+                    .events()
                     .serial_turn_stopping(TurnStoppingPayload { turn })
                     .map_err(DriverError::Listener)?;
-                dispatch_turn_stopping(&self.io.session_id, &self.io.events, turn)?;
+                dispatch_turn_stopping(self.io.session_id(), self.io.events(), turn)?;
                 self.poll()?;
             }
-            if turn_ends.is_some() && self.state.inbox.next_step().is_empty() {
+            if turn_ends.is_some() && self.state.inbox().next_step().is_empty() {
                 return Ok(TurnFlow::Epilogue);
             }
             target = InboxTarget::NextStep;

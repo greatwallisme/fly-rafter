@@ -1,6 +1,7 @@
 use super::{
-    Arc, Args, Ask, AtomicBool, BoundedQueue, BusEvent, ColorMode, ExitOutput, HostLink, Palette,
-    Receiver, TerminalGuard, Theme, UiEvent, env,
+    Arc, Args, Ask, AtomicBool, BoundedQueue, BusEvent, ColorMode, CommandReply, CompletionReply,
+    ContextPressureReply, ExitOutput, HostLink, Palette, Receiver, Sender, TerminalGuard, Theme,
+    UiCore, UiEvent, WorkerReport, WorkerRequest, env,
 };
 
 /// The complete input context for one TUI UI-loop run.
@@ -40,4 +41,79 @@ pub(super) struct LoopContext<'a> {
     pub(super) terminal_scrollback: usize,
     pub(super) startup_warning: Option<String>,
     pub(super) interaction_timeout_ms: u64,
+}
+
+/// The state and handles one key/paste/mouse/resize event handler owns.
+pub(super) struct KeyHandlerContext<'a> {
+    pub(super) link: HostLink,
+    pub(super) core: &'a mut UiCore,
+    pub(super) terminal:
+        &'a mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    pub(super) guard: &'a mut TerminalGuard<env::CrosstermControl>,
+    pub(super) alternate_screen: &'a mut bool,
+    pub(super) palette: &'a mut Palette,
+    pub(super) provider: &'a mut Option<String>,
+    pub(super) model_name: &'a mut Option<String>,
+    pub(super) effort: &'a mut Option<String>,
+    pub(super) session_id: &'a mut String,
+    pub(super) presets: &'a crate::details::PresetLister,
+    pub(super) cmd_tx: &'a Sender<CommandReply>,
+    pub(super) worker_tx: &'a Sender<WorkerRequest>,
+    pub(super) deferred: &'a mut Vec<Ask>,
+    pub(super) next_frame: &'a mut tokio::time::Instant,
+    pub(super) dirty: &'a mut bool,
+}
+
+/// The state and handles one loop-owned local command effect mutates.
+pub(super) struct LocalEffectContext<'a> {
+    pub(super) link: HostLink,
+    pub(super) core: &'a mut UiCore,
+    pub(super) terminal:
+        &'a mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    pub(super) guard: &'a mut TerminalGuard<env::CrosstermControl>,
+    pub(super) alternate_screen: &'a mut bool,
+    pub(super) palette: &'a mut Palette,
+    pub(super) provider: &'a mut Option<String>,
+    pub(super) model_name: &'a mut Option<String>,
+    pub(super) effort: &'a mut Option<String>,
+    pub(super) session_id: &'a mut String,
+    pub(super) worker_tx: &'a Sender<WorkerRequest>,
+    pub(super) deferred: &'a mut Vec<Ask>,
+    pub(super) dirty: &'a mut bool,
+}
+
+/// The lanes and cursors the post-select coalescing pass drains.
+pub(super) struct CoalesceContext<'a> {
+    pub(super) link: &'a HostLink,
+    pub(super) core: &'a mut UiCore,
+    pub(super) bus: &'a BoundedQueue<BusEvent>,
+    pub(super) ask_rx: &'a mut Receiver<Ask>,
+    pub(super) cmd_rx: &'a mut Receiver<CommandReply>,
+    pub(super) worker_rx: &'a mut Receiver<WorkerReport>,
+    pub(super) pressure_rx: &'a mut Receiver<ContextPressureReply>,
+    pub(super) worker_tx: &'a Sender<WorkerRequest>,
+    pub(super) session_id: &'a str,
+    pub(super) deferred: &'a mut Vec<Ask>,
+    pub(super) next_frame: &'a mut tokio::time::Instant,
+    pub(super) worker_session: &'a mut String,
+    pub(super) last_changes_seq: &'a mut Option<u64>,
+    pub(super) active_follow: &'a mut Option<String>,
+    pub(super) dirty: &'a mut bool,
+}
+
+/// The timers and channels one ticker tick maintains.
+pub(super) struct TickContext<'a> {
+    pub(super) link: HostLink,
+    pub(super) core: &'a mut UiCore,
+    pub(super) session_id: &'a str,
+    pub(super) disabled_modules: &'a Arc<std::collections::BTreeSet<String>>,
+    pub(super) completion_in_flight: &'a Arc<AtomicBool>,
+    pub(super) completion_tx: &'a Sender<CompletionReply>,
+    pub(super) last_subagent_refresh: &'a mut std::time::Instant,
+    pub(super) last_subagent_refresh_error: &'a mut Option<String>,
+    pub(super) last_preview_refresh: &'a mut std::time::Instant,
+    pub(super) was_running: &'a mut bool,
+    pub(super) last_trim: &'a mut std::time::Instant,
+    pub(super) last_clock_bucket: &'a mut Option<i64>,
+    pub(super) dirty: &'a mut bool,
 }

@@ -12,7 +12,10 @@ new oversized file, growing a baseline file, or leaving a stale baseline
 entry fails. Structural ratchets cover `include!`, `internal-test`,
 `unsafe impl Send/Sync`, production `thread::sleep`, `.mount(`, forbidden
 `parts/`/numbered/nested-tests layouts, inline `#[cfg(test)] mod` growth,
-and direct production env/fs/from_raw_parts/lock-expect access.
+and direct production env/fs/from_raw_parts/lock-expect access, plus the
+loop-engine state groups staying private-field-only at zero. Module
+directories under crates/<crate>/src are capped at two levels
+(`deep_module_files = 0`).
 
 Baseline updates:
   python3 scripts/check-size.py --write-baseline
@@ -48,6 +51,7 @@ SOFT_RUST_PROD_LIMIT = 800
 SOFT_RUST_TEST_LIMIT = 1500
 SOFT_TSX_LIMIT = 500
 SOFT_TS_LIMIT = 600
+MAX_RUST_MODULE_DEPTH = 2
 
 UNSAFE_SEND_SYNC = re.compile(r"unsafe\s+impl\s+(?:Send|Sync)\s+for\s+\w+")
 UNSAFE_HOST_LINK = re.compile(r"unsafe\s+impl\s+(?:Send|Sync)\s+for\s+HostLink\b")
@@ -224,10 +228,26 @@ def scan_sizes(all_files: list[dict[str, object]]):
     return oversized, soft_warnings
 
 
+def scan_module_depth() -> list[str]:
+    """Reject module directory nesting deeper than `MAX_RUST_MODULE_DEPTH` below src/."""
+    deep: list[str] = []
+    for crate_dir in sorted((ROOT / "crates").iterdir()):
+        src = crate_dir / "src"
+        if not src.is_dir():
+            continue
+        for path in sorted(src.rglob("*.rs")):
+            inner = path.relative_to(src)
+            depth = len(inner.parts) - 1
+            if depth > MAX_RUST_MODULE_DEPTH:
+                deep.append(str(path.relative_to(ROOT)))
+    return deep
+
+
 def scan_structure():
     parts_dirs: list[str] = []
     numbered_files: list[str] = []
     nested_tests_dirs: list[str] = []
+    deep_module_files = scan_module_depth()
     for base in (ROOT / "crates", ROOT / "web"):
         if not base.exists():
             continue
@@ -279,6 +299,7 @@ def scan_structure():
         "parts_dirs": sorted(parts_dirs),
         "numbered_files": sorted(numbered_files),
         "nested_tests_dirs": sorted(nested_tests_dirs),
+        "deep_module_files": sorted(deep_module_files),
         "inline_tests": dict(sorted(inline_tests.items())),
         "direct_env_reads": direct_env,
         "direct_fs_reads": direct_fs,
@@ -314,6 +335,13 @@ def scan_ratchets(structure) -> dict[str, int]:
             loop_driver_pub_fields = len(
                 LOOP_DRIVER_PUB_FIELD.findall(struct_match.group(1))
             )
+    loop_engine_state_pub_fields = 0
+    state_entry = engine_root / "state.rs"
+    if state_entry.exists():
+        state_text = strip_comments_and_strings(
+            state_entry.read_text(encoding="utf-8", errors="replace")
+        )
+        loop_engine_state_pub_fields = len(LOOP_DRIVER_PUB_FIELD.findall(state_text))
     loop_driver_impls_outside_engine = 0
     if driver_root.exists():
         for path in sorted(driver_root.rglob("*.rs")):
@@ -336,12 +364,14 @@ def scan_ratchets(structure) -> dict[str, int]:
         "parts_dirs": len(structure["parts_dirs"]),
         "numbered_files": len(structure["numbered_files"]),
         "nested_tests_dirs": len(structure["nested_tests_dirs"]),
+        "deep_module_files": len(structure["deep_module_files"]),
         "inline_test_modules": sum(structure["inline_tests"].values()),
         "direct_env_reads": structure["direct_env_reads"],
         "direct_fs_reads": structure["direct_fs_reads"],
         "direct_from_raw_parts": structure["direct_from_raw_parts"],
         "direct_lock_expect": structure["direct_lock_expect"],
         "loop_driver_pub_fields": loop_driver_pub_fields,
+        "loop_engine_state_pub_fields": loop_engine_state_pub_fields,
         "loop_driver_impls_outside_engine": loop_driver_impls_outside_engine,
     }
 

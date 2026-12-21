@@ -608,22 +608,24 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
             }
             Some(event) = key_rx.recv() => {
                 match key_handlers::handle_key_event(
-                    link,
-                    &mut core,
-                    &mut *terminal,
-                    &mut *guard,
-                    &mut alternate_screen,
-                    &mut palette,
-                    &mut provider,
-                    &mut model_name,
-                    &mut effort,
-                    &mut session_id,
-                    &presets,
-                    &cmd_tx,
-                    &worker_tx,
-                    &mut deferred,
-                    &mut next_frame,
-                    &mut dirty,
+                    context::KeyHandlerContext {
+                        link,
+                        core: &mut core,
+                        terminal: &mut *terminal,
+                        guard: &mut *guard,
+                        alternate_screen: &mut alternate_screen,
+                        palette: &mut palette,
+                        provider: &mut provider,
+                        model_name: &mut model_name,
+                        effort: &mut effort,
+                        session_id: &mut session_id,
+                        presets: &presets,
+                        cmd_tx: &cmd_tx,
+                        worker_tx: &worker_tx,
+                        deferred: &mut deferred,
+                        next_frame: &mut next_frame,
+                        dirty: &mut dirty,
+                    },
                     event,
                 )? {
                     key_handlers::KeyOutcome::Continue => {}
@@ -649,42 +651,42 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
                 handlers::handle_context_pressure_reply(&mut core, &reply, &mut dirty);
             }
             _ = ticker.tick() => {
-                handlers::handle_tick(
+                handlers::handle_tick(context::TickContext {
                     link,
-                    &mut core,
-                    &session_id,
-                    &disabled_modules,
-                    &completion_in_flight,
-                    &completion_tx,
-                    &mut last_subagent_refresh,
-                    &mut last_subagent_refresh_error,
-                    &mut last_preview_refresh,
-                    &mut was_running,
-                    &mut last_trim,
-                    &mut last_clock_bucket,
-                    &mut dirty,
-                );
+                    core: &mut core,
+                    session_id: &session_id,
+                    disabled_modules: &disabled_modules,
+                    completion_in_flight: &completion_in_flight,
+                    completion_tx: &completion_tx,
+                    last_subagent_refresh: &mut last_subagent_refresh,
+                    last_subagent_refresh_error: &mut last_subagent_refresh_error,
+                    last_preview_refresh: &mut last_preview_refresh,
+                    was_running: &mut was_running,
+                    last_trim: &mut last_trim,
+                    last_clock_bucket: &mut last_clock_bucket,
+                    dirty: &mut dirty,
+                });
             }
             () = tokio::time::sleep_until(next_frame), if dirty => {}
             else => break,
         }
-        handlers::coalesce_after_select(
-            &link,
-            &mut core,
+        handlers::coalesce_after_select(context::CoalesceContext {
+            link: &link,
+            core: &mut core,
             bus,
             ask_rx,
-            &mut cmd_rx,
-            &mut worker_rx,
-            &mut pressure_rx,
-            &worker_tx,
-            &session_id,
-            &mut deferred,
-            &mut next_frame,
-            &mut worker_session,
-            &mut last_changes_seq,
-            &mut active_follow,
-            &mut dirty,
-        );
+            cmd_rx: &mut cmd_rx,
+            worker_rx: &mut worker_rx,
+            pressure_rx: &mut pressure_rx,
+            worker_tx: &worker_tx,
+            session_id: &session_id,
+            deferred: &mut deferred,
+            next_frame: &mut next_frame,
+            worker_session: &mut worker_session,
+            last_changes_seq: &mut last_changes_seq,
+            active_follow: &mut active_follow,
+            dirty: &mut dirty,
+        });
         if !dirty {
             continue;
         }

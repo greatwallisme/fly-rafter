@@ -1,8 +1,9 @@
 import type { GoalViewValue, WebClient } from '../api/index.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useCallback, useEffect, useState } from 'react'
 
 export interface useGoalLiveInput {
+  appStore: AppStore
   clientRef: import('react').MutableRefObject<WebClient | undefined>
   connected: boolean
   created: boolean
@@ -11,7 +12,7 @@ export interface useGoalLiveInput {
 
 /** Live goal activation state and the `goal/activation-changed` subscription. */
 export function useGoalLive(input: useGoalLiveInput) {
-  const { clientRef, connected, created, selectedId } = input
+  const { appStore, clientRef, connected, created, selectedId } = input
 
   const [goalLive, setGoalLive] = useState<{
     goal: GoalViewValue | null | undefined
@@ -67,7 +68,7 @@ export function useGoalLive(input: useGoalLiveInput) {
       }
     })
     return () => { client.setTimelineSink(undefined) }
-  }, [clientRef, created, refreshGoalLive])
+  }, [appStore, clientRef, created, refreshGoalLive])
 
   return { goalLive, refreshGoalLive, setGoalLive }
 }

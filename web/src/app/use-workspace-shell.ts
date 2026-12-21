@@ -6,17 +6,18 @@ import { readSidebarLayout } from '../components/rightdock/persistence.ts'
 import { useSettingsShell } from '../components/settings/SettingsRoot.tsx'
 import { WebShortcuts } from '../components/shortcuts/ShortcutShell.tsx'
 import { useSidebarCollapse } from '../components/use-sidebar-collapse.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 
 
 export interface useWorkspaceShellInput {
+  appStore: AppStore
   state: import("../state/app-store.ts").AppState
 }
 
 export function useWorkspaceShell(input: useWorkspaceShellInput) {
-  const { state } = input
+  const { appStore, state } = input
 
   const shortcuts = useMemo(() => new WebShortcuts(), [])
   const shortcutCatalog = useSyncExternalStore(shortcuts.catalog.subscribe, shortcuts.catalog.getSnapshot, shortcuts.catalog.getSnapshot)

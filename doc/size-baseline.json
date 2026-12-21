@@ -867,6 +867,7 @@
     "crates/fr/src/signals.rs": 1
   },
   "ratchets": {
+    "deep_module_files": 0,
     "direct_env_reads": 0,
     "direct_from_raw_parts": 0,
     "direct_fs_reads": 0,
@@ -876,6 +877,7 @@
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,
+    "loop_engine_state_pub_fields": 0,
     "mount_calls": 4,
     "nested_tests_dirs": 0,
     "numbered_files": 0,

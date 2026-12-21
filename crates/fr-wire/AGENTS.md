@@ -5,8 +5,9 @@
 ## 形态与契约
 
 - 形态：纯 rlib 支撑件（非插件）；每个插件工件链接自己的一份副本。
-- 边界：dylib 动态通道只传 JSON 字节；跨边界的只有值，不携带指针或运行时状态。
+- 边界：dylib 动态通道只传 JSON 字节；跨边界的只有值，不携带指针或运行时状态。`fr-wire` 只承载形状/常量/纯编解码 helper，不得引入领域 crate 或业务逻辑；`scripts/check-deps.py` 强制其依赖表白名单仅为 `dougong-abi`/`serde`/`serde_json`。
 - 服务面真源：`src/services.rs` 声明插件间服务名与方法选择子；宿主→入口 startup 服务与 `session-projection-cache` 选择子由各自 crate 持有。`tools` 监听注册 DTO（`WireStage`/`WireEndpoint`/`RegisterListenerRequest` 等）在 fr-wire 的 `tools` 模块中；owner 侧本地选择子必须以等值钉测绑定 fr-wire 表。
+- 运行时契约边界：跨 cdylib 的 service/method 选择子与 JSON payload 在编译期无法校验双方；由本表常量 + 各 owner 等值钉测 + 调用方类型化 DTO 共同收口，新增跨插件方法必须同时更新契约表与钉测。
 
 ## 关键文件
 

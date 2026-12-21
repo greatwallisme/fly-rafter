@@ -4,17 +4,18 @@ import { useRenameRequest, useRowNotice, useSessionRowMenu } from '../api/sessio
 import { SessionForkError, copySessionId, forkSession as forkSessionCall, sessionArchive, sessionPin, sessionUnarchive, sessionUnpin } from '../api/session-actions.ts'
 import { displayTitleOf } from '../components/presentation.ts'
 import type { RowActions } from '../components/session-actions/rows.tsx'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useMemo } from 'react'
 
 export interface useSessionRowsInput {
+  appStore: AppStore
   refreshSessions: () => Promise<void>
   scheduleRpc: import('../transport/rpc.ts').RpcCaller
 }
 
 /** Session row actions, notices, rename request, and row menu. */
 export function useSessionRows(input: useSessionRowsInput) {
-  const { refreshSessions, scheduleRpc } = input
+  const { appStore, refreshSessions, scheduleRpc } = input
 
   const noticeActions = useMemo(() => ({
     undoArchive: (sessionId: string) => {
@@ -31,7 +32,7 @@ export function useSessionRows(input: useSessionRowsInput) {
       }
       appStore.selectSession(sessionId)
     },
-  }), [scheduleRpc, refreshSessions])
+  }), [appStore, scheduleRpc, refreshSessions])
   const rowNotice = useRowNotice(noticeActions, (presented) => {
     appStore.toast(presented.text, presented.holdMs)
   })
@@ -99,7 +100,7 @@ export function useSessionRows(input: useSessionRowsInput) {
     requestSessionRename: (sessionId: string, currentTitle: string) => {
       rename.open(sessionId, currentTitle)
     },
-  }), [scheduleRpc, refreshSessions, rowNotice, rename])
+  }), [appStore, scheduleRpc, refreshSessions, rowNotice, rename])
 
   const rowMenu = useSessionRowMenu(
     (_row: SessionSummaryRow, membership: RowMembership) => ({

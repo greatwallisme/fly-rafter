@@ -2,10 +2,11 @@ import { agentPresetSelect } from '../api/agent-presets.ts'
 import type { WebClient } from '../api/index.ts'
 import { ApiError } from '../api/index.ts'
 import { useChatPreferences } from '../components/chat-preferences.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 export interface useSessionPresetsInput {
+  appStore: AppStore
   clientRef: import('react').MutableRefObject<WebClient | undefined>
   presetOptions: readonly { readonly id: string; readonly name?: string; readonly description?: string; readonly isDefault?: boolean; }[] | undefined
   refreshSessions: () => Promise<void>
@@ -14,7 +15,7 @@ export interface useSessionPresetsInput {
 
 /** New-session preset staging, preference filtering, and session creation. */
 export function useSessionPresets(input: useSessionPresetsInput) {
-  const { clientRef, presetOptions, refreshSessions, scheduleRpc } = input
+  const { appStore, clientRef, presetOptions, refreshSessions, scheduleRpc } = input
 
   const [stagedPreset, setStagedPreset] = useState<string | undefined>(undefined)
   const preferences = useChatPreferences()
@@ -37,7 +38,7 @@ export function useSessionPresets(input: useSessionPresetsInput) {
     }
     setStagedPreset(presetId)
     appStore.toast(`新会话将使用 preset：${presetId}`)
-  }, [scheduleRpc])
+  }, [appStore, scheduleRpc])
 
   const newSession = useCallback(async (agentPreset?: string) => {
     const client = clientRef.current
@@ -63,7 +64,7 @@ export function useSessionPresets(input: useSessionPresetsInput) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(reason)
     }
-  }, [refreshSessions, stagedPreset])
+  }, [appStore, clientRef, refreshSessions, stagedPreset])
 
   return {
     newSession,

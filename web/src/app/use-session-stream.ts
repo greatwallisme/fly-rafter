@@ -8,7 +8,7 @@ import type { TerminalFrame, TerminalStreams } from '../api/terminal.ts'
 import type { TodoItem } from '../components/TodoPanel.tsx'
 import { useImageResolver } from '../components/image-resolver.ts'
 import type { SettingsInvalidations } from '../components/settings/SettingsPage.tsx'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useProjection } from '../state/hooks.ts'
 import { projectionStores } from '../state/projections.ts'
 import { usePendingSubmissions } from '../state/submissions.ts'
@@ -18,13 +18,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 
 export interface useSessionStreamInput {
+  appStore: AppStore
   state: import("../state/app-store.ts").AppState
   scheduleRpc: import("../transport/rpc.ts").RpcCaller
   dockSessions: readonly string[]
 }
 
 export function useSessionStream(input: useSessionStreamInput) {
-  const { state, scheduleRpc, dockSessions } = input
+  const { appStore, state, scheduleRpc, dockSessions } = input
 
   const clientRef = useRef<WebClient | undefined>(undefined)
 
@@ -90,7 +91,7 @@ export function useSessionStream(input: useSessionStreamInput) {
       // surface that owns it (a stale one would also bind the dead rpc face).
       messageFeedbackControllers.disposeAll()
     }
-  }, [])
+  }, [appStore])
 
   // Start the ladder once the client exists (not inside the mount effect:
   // the start must survive StrictMode's double-invoke of this second effect).
@@ -189,7 +190,7 @@ export function useSessionStream(input: useSessionStreamInput) {
       }
     })()
     return () => { controller.abort() }
-  }, [created, selectedId, connected, dockSessions])
+  }, [appStore, created, selectedId, connected, dockSessions])
 
   useEffect(() => {
     const client = clientRef.current
@@ -214,7 +215,7 @@ export function useSessionStream(input: useSessionStreamInput) {
       }
     })()
     return () => { controller.abort() }
-  }, [created, connected])
+  }, [appStore, created, connected])
 
   const refreshSessions = useCallback(async () => {
     const client = clientRef.current
@@ -227,11 +228,11 @@ export function useSessionStream(input: useSessionStreamInput) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.setSessionError(reason)
     }
-  }, [])
+  }, [appStore])
 
   const selectSession = useCallback(async (sessionId: string) => {
     appStore.selectSession(sessionId)
-  }, [])
+  }, [appStore])
 
   return {
     clientRef,

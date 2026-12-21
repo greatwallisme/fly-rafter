@@ -6,7 +6,7 @@ import { createWebConnectionRpc } from '../api/index.ts'
 import type { ImageLimits } from '../api/prompt-attachments.ts'
 import { callApi } from '../api/rpc.ts'
 import { createFileUploadApi } from '../api/upload.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 /** Parse one `imageLimits` projection value into the typed gate input.
@@ -45,6 +45,7 @@ export function parseImageLimits(value: unknown): ImageLimits | undefined {
 }
 
 export interface useSessionDraftsInput {
+  appStore: AppStore
   clientRef: import('react').MutableRefObject<WebClient | undefined>
   created: boolean
   selectedId: string | undefined
@@ -52,7 +53,7 @@ export interface useSessionDraftsInput {
 
 /** Draft attachments, image limits, and the attachment seat for the composer. */
 export function useSessionDrafts(input: useSessionDraftsInput) {
-  const { clientRef, created, selectedId } = input
+  const { appStore, clientRef, created, selectedId } = input
 
   const [drafts, setDrafts] = useState<readonly import('../api/drafts.ts').DraftAttachment[]>([])
   const registryRef = useRef<DraftRegistry | undefined>(undefined)
@@ -83,7 +84,7 @@ export function useSessionDrafts(input: useSessionDraftsInput) {
       setRegistry(undefined)
       setDrafts([])
     }
-  }, [created])
+  }, [appStore, created])
 
   const [imageLimits, setImageLimits] = useState<ImageLimits | undefined>(undefined)
   useEffect(() => {
@@ -109,7 +110,7 @@ export function useSessionDrafts(input: useSessionDraftsInput) {
     const added = registry.addFiles(sessionId, files)
     setDrafts(registry.drafts(sessionId))
     void added
-  }, [])
+  }, [appStore])
 
   const attachmentSeat = selectedId === undefined || registry === undefined
     ? undefined

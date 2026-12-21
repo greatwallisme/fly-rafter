@@ -1,12 +1,13 @@
 import { steerAll } from '../api/queue.ts'
 import { WebShortcuts, shortcutT } from '../components/shortcuts/ShortcutShell.tsx'
 import type { ShortcutCatalogEntry, ShortcutCommand } from '../components/shortcuts/types.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { projectionStores } from '../state/projections.ts'
 import { useEffect } from 'react'
 import { isNewSessionShortcut } from './shortcuts.ts'
 
 export interface useSessionShortcutsInput {
+  appStore: AppStore
   composerInputRef: import('react').MutableRefObject<HTMLDivElement | null>
   newSession: (agentPreset?: string) => Promise<void>
   newSessionShortcut: ShortcutCatalogEntry | undefined
@@ -18,7 +19,7 @@ export interface useSessionShortcutsInput {
 
 /** Shortcut catalog installation, command registration, and global key handling. */
 export function useSessionShortcuts(input: useSessionShortcutsInput) {
-  const { composerInputRef, newSession, newSessionShortcut, queueMutable, running, scheduleRpc, shortcuts } = input
+  const { appStore, composerInputRef, newSession, newSessionShortcut, queueMutable, running, scheduleRpc, shortcuts } = input
 
   useEffect(() => shortcuts.install(), [shortcuts])
 
@@ -76,5 +77,5 @@ export function useSessionShortcuts(input: useSessionShortcutsInput) {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [newSession, scheduleRpc, running, queueMutable, newSessionShortcut])
+  }, [appStore, newSession, scheduleRpc, running, queueMutable, newSessionShortcut])
 }

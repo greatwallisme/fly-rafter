@@ -61,7 +61,7 @@ impl LoopDriver {
         group: &[PlannedCall],
         mode: ToolExecutionMode,
     ) -> Result<GroupOutcome, DriverError> {
-        let max_parallel = (self.io.max_parallel_tool_calls)();
+        let max_parallel = self.io.max_parallel_tool_calls();
         // The config contract (`dsh maxParallelToolCalls` zod `min(1)`,
         // agent-loop/src/index.ts:346) is enforced loudly at every read:
         // a zero cap would start no call ever and the group would
@@ -86,8 +86,8 @@ impl LoopDriver {
         self.tool_group_with(max_parallel)
             .fill(turn, step, group, mode, &mut state, aborted)?;
         while !state.in_flight.is_empty() {
-            self.io.events.flush_stream_mirror();
-            self.io.mailbox.wait_step();
+            self.io.events().flush_stream_mirror();
+            self.io.mailbox().wait_step();
             self.apply_commands();
             let aborted = self.abort_cause().is_some();
             if aborted {
@@ -97,7 +97,12 @@ impl LoopDriver {
                 // must not keep running for their natural duration.
                 self.tool_group_with(max_parallel).cancel_calls(&mut state);
             }
-            for (call_id, settlement) in self.seams.tools.settled().map_err(DriverError::Tool)? {
+            for (call_id, settlement) in self
+                .seams
+                .tools_mut()
+                .settled()
+                .map_err(DriverError::Tool)?
+            {
                 let Some(position) = state
                     .in_flight
                     .iter()
@@ -151,18 +156,20 @@ impl LoopDriver {
     }
 
     fn tool_group(&mut self) -> ToolGroup<'_> {
-        let max_parallel = (self.io.max_parallel_tool_calls)();
+        let max_parallel = self.io.max_parallel_tool_calls();
         self.tool_group_with(max_parallel)
     }
 
     fn tool_group_with(&mut self, max_parallel: usize) -> ToolGroup<'_> {
+        let current_route = self.state.current_route();
+        let (inbox, touched_paths) = self.state.inbox_and_touched_mut();
         ToolGroup::new(
-            self.seams.tools.as_mut(),
+            self.seams.tools_mut(),
             &mut self.journal,
-            &mut self.state.inbox,
-            &mut self.state.touched_paths,
-            self.io.next_id.as_ref(),
-            self.state.current_route.clone(),
+            inbox,
+            touched_paths,
+            self.io.next_id_ref(),
+            current_route,
             max_parallel,
         )
     }

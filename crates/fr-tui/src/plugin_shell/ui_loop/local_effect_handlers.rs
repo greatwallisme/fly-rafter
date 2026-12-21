@@ -1,44 +1,39 @@
+use super::context::LocalEffectContext;
 use super::{
-    Ask, HostLink, InfoPanel, Level, LocalEffect, Palette, PickerKind, Sender, TerminalGuard,
-    UiCore, WorkerRequest, WorkflowOverlay, apply_tui_mode, attach_path, begin_job_follow,
-    clear_session, env, export_session, fork_picker, fork_session, json, model_picker,
-    open_files_picker, persist_tui_setting, queue_notice, queue_picker, refresh_after_mode_switch,
-    rename_session, request_kill_job, resume_picker, resumed_notice, run_changes, run_config,
-    run_files_command, run_key, run_terminal, schedule_notice, schedule_picker,
-    select_agent_preset, select_model, set_session_archive, set_session_pin, show_mcp,
-    show_plugins, status_notice, switch_session, tree_picker,
+    InfoPanel, Level, LocalEffect, PickerKind, WorkerRequest, WorkflowOverlay, apply_tui_mode,
+    attach_path, begin_job_follow, clear_session, export_session, fork_picker, fork_session, json,
+    model_picker, open_files_picker, persist_tui_setting, queue_notice, queue_picker,
+    refresh_after_mode_switch, rename_session, request_kill_job, resume_picker, resumed_notice,
+    run_changes, run_config, run_files_command, run_key, run_terminal, schedule_notice,
+    schedule_picker, select_agent_preset, select_model, set_session_archive, set_session_pin,
+    show_mcp, show_plugins, status_notice, switch_session, tree_picker,
 };
 
 /// Applies one loop-owned local command effect (the `/clear`, `/model`,
 /// `/resume`, `/preset`, picker, and panel actions).
 #[expect(
-    clippy::similar_names,
-    reason = "the exit code and core are the command result and UI state names"
-)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "local command effects mutate the loop's route, terminal, and UI state"
-)]
-#[expect(
     clippy::too_many_lines,
     reason = "the local-effect table is the loop-owned command settlement surface"
 )]
 pub(super) fn handle_local_effect(
-    link: HostLink,
-    core: &mut UiCore,
-    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
-    guard: &mut TerminalGuard<env::CrosstermControl>,
-    alternate_screen: &mut bool,
-    palette: &mut Palette,
-    provider: &mut Option<String>,
-    model_name: &mut Option<String>,
-    effort: &mut Option<String>,
-    session_id: &mut String,
-    worker_tx: &Sender<WorkerRequest>,
-    deferred: &mut Vec<Ask>,
-    dirty: &mut bool,
+    ctx: LocalEffectContext<'_>,
     effect: Option<LocalEffect>,
 ) -> Option<u32> {
+    let LocalEffectContext {
+        link,
+        core,
+        terminal,
+        guard,
+        alternate_screen,
+        palette,
+        provider,
+        model_name,
+        effort,
+        session_id,
+        worker_tx,
+        deferred,
+        dirty,
+    } = ctx;
     match effect {
         Some(LocalEffect::Exit(code)) => {
             return Some(code);

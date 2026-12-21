@@ -6,12 +6,13 @@ import type { ImageLimits } from '../api/prompt-attachments.ts'
 import { browserImageEncoder, submitDrafts } from '../api/prompt-attachments.ts'
 import { forkSession as forkSessionCall } from '../api/session-actions.ts'
 import { displayTitleOf } from '../components/presentation.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import type { PendingSubmission } from '../state/submissions.ts'
 import { replacePendingSubmission } from '../state/submissions.ts'
 import { useCallback, useRef, useState } from 'react'
 
 export interface useSessionCommandsInput {
+  appStore: AppStore
   clientRef: import('react').MutableRefObject<WebClient | undefined>
   imageLimits: ImageLimits | undefined
   refreshSessions: () => Promise<void>
@@ -23,7 +24,7 @@ export interface useSessionCommandsInput {
 
 /** Session command actions: prompt submission, cancel, export, command line, and branching. */
 export function useSessionCommands(input: useSessionCommandsInput) {
-  const { clientRef, imageLimits, refreshSessions, registryRef, running, scheduleRpc, setDrafts } = input
+  const { appStore, clientRef, imageLimits, refreshSessions, registryRef, running, scheduleRpc, setDrafts } = input
 
   const [busyError, setBusyError] = useState<string | undefined>(undefined)
   const [prompting, setPrompting] = useState(false)
@@ -86,7 +87,7 @@ export function useSessionCommands(input: useSessionCommandsInput) {
       setPrompting(promptingRef.current > 0)
       setDrafts(registry.drafts(appStore.getSnapshot().sessions.selectedId ?? ''))
     }
-  }, [clientRef, imageLimits, registryRef, running, setDrafts])
+  }, [appStore, clientRef, imageLimits, registryRef, running, setDrafts])
 
   const cancelRun = useCallback(async () => {
     const client = clientRef.current
@@ -98,7 +99,7 @@ export function useSessionCommands(input: useSessionCommandsInput) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(reason)
     }
-  }, [clientRef])
+  }, [appStore, clientRef])
 
   const exportSession = useCallback(async (sessionId: string) => {
     const outcome = await downloadSessionExport(sessionId)
@@ -107,7 +108,7 @@ export function useSessionCommands(input: useSessionCommandsInput) {
       return
     }
     saveExportBlob(outcome.filename, outcome.blob)
-  }, [])
+  }, [appStore])
 
   // One `commands.execute` line (the slash menu's submit path). The result
   // rides the unary reply: a matched line logs its lifecycle host-side, and
@@ -143,7 +144,7 @@ export function useSessionCommands(input: useSessionCommandsInput) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(reason)
     }
-  }, [clientRef, exportSession])
+  }, [appStore, clientRef, exportSession])
 
   const branchAt = useCallback((endSeq: number) => {
     const sourceId = appStore.getSnapshot().sessions.selectedId
@@ -156,7 +157,7 @@ export function useSessionCommands(input: useSessionCommandsInput) {
     ).then((childId) => {
       void refreshSessions().then(() => { appStore.selectSession(childId) })
     }).catch(() => {})
-  }, [refreshSessions, scheduleRpc])
+  }, [appStore, refreshSessions, scheduleRpc])
 
   return {
     branchAt,

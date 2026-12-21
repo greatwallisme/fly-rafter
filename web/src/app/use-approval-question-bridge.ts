@@ -1,6 +1,6 @@
 import type { WebClient } from '../api/index.ts'
 import { attachWaitRemainingMs } from '../api/user-questions.ts'
-import { appStore } from '../state/app-store.ts'
+import type { AppStore } from '../state/app-store.ts'
 import { domainError } from '../api/errors.ts'
 import { useProjection } from '../state/hooks.ts'
 import type { WaterfallDelivery } from '../transport/index.ts'
@@ -9,13 +9,14 @@ import { useCallback, useEffect } from 'react'
 
 
 export interface useApprovalQuestionBridgeInput {
+  appStore: AppStore
   clientRef: import("react").MutableRefObject<WebClient | undefined>
   created: boolean
   selectedId: string | undefined
 }
 
 export function useApprovalQuestionBridge(input: useApprovalQuestionBridgeInput) {
-  const { clientRef, created, selectedId } = input
+  const { appStore, clientRef, created, selectedId } = input
 
   useEffect(() => {
     const client = clientRef.current
@@ -50,7 +51,7 @@ export function useApprovalQuestionBridge(input: useApprovalQuestionBridgeInput)
       }
     })
     return () => { client.setWaterfallCards(undefined) }
-  }, [created])
+  }, [appStore, created])
 
   const answerApproval = useCallback(async (eventId: string, decision: 'allowed-once' | 'rejected'): Promise<void> => {
     const card = appStore.getSnapshot().approvals.find((row) => row.eventId === eventId)
@@ -63,7 +64,7 @@ export function useApprovalQuestionBridge(input: useApprovalQuestionBridgeInput)
       appStore.toast('approval: the answer could not be delivered')
       throw error
     }
-  }, [])
+  }, [appStore])
 
   const answerQuestion = useCallback(async (eventId: string, answers: readonly { id: string, selected: string[], custom?: string }[]): Promise<void> => {
     const card = appStore.getSnapshot().questions.find((row) => row.eventId === eventId)
@@ -76,7 +77,7 @@ export function useApprovalQuestionBridge(input: useApprovalQuestionBridgeInput)
       appStore.toast('question: the answer could not be delivered')
       throw error
     }
-  }, [])
+  }, [appStore])
 
   const questionProjection = useProjection(selectedId, 'userQuestions')
   const resolveQuestionCallId = useCallback((questions: readonly { id: string; question: string }[]): string | undefined => {

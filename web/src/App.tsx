@@ -8,6 +8,7 @@ import { useSessionActions } from './app/use-session-actions.ts'
 import { useApprovalQuestionBridge } from './app/use-approval-question-bridge.ts'
 import { useSessionSurface } from './app/use-session-surface.tsx'
 import { useAppState } from './state/hooks.ts'
+import { appStore } from './state/app-store.ts'
 import { createWebConnectionRpc } from './api/index.ts'
 
 export { isNewSessionShortcut } from './app/shortcuts.ts'
@@ -17,11 +18,11 @@ export { parseImageLimits } from './app/use-session-actions.ts'
 export function App(): JSX.Element {
   const state = useAppState()
   const scheduleRpc = useMemo(() => createWebConnectionRpc(), [])
-  const shell = useWorkspaceShell({ state })
-  const stream = useSessionStream({ state, scheduleRpc, ...shell })
-  const actions = useSessionActions({ scheduleRpc, ...shell, ...stream })
-  const bridge = useApprovalQuestionBridge({ ...stream })
-  const surface = useSessionSurface({ state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge })
-  const view = { state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge, ...surface }
+  const shell = useWorkspaceShell({ appStore, state })
+  const stream = useSessionStream({ appStore, state, scheduleRpc, ...shell })
+  const actions = useSessionActions({ appStore, scheduleRpc, ...shell, ...stream })
+  const bridge = useApprovalQuestionBridge({ appStore, ...stream })
+  const surface = useSessionSurface({ appStore, state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge })
+  const view = { appStore, state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge, ...surface }
   return <AppView view={view} />
 }

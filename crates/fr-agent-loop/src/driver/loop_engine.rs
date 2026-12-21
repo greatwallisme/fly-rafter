@@ -20,12 +20,13 @@ use fr_wire::ids::SessionId;
 use fr_wire::message::Message;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 use self::state::{Journal, Seams, SessionIo, TurnState};
 
+mod request;
 mod state;
 mod step;
+mod stream;
 mod tools;
 mod turn;
 
@@ -44,19 +45,19 @@ impl fmt::Debug for LoopDriver {
         // The injected seams are not debug-printable; the identity and
         // request faces carry the useful state.
         f.debug_struct("LoopDriver")
-            .field("session_id", &self.io.session_id)
-            .field("options", &self.io.options)
-            .field("machine", &self.state.machine)
-            .field("request_header_logged", &self.state.request_header_logged)
+            .field("session_id", self.io.session_id())
+            .field("options", self.io.options())
+            .field("machine", self.state.machine())
+            .field("request_header_logged", &self.state.request_header_logged())
             .field(
                 "request_surface_generation",
-                &self.state.request_surface_generation,
+                &self.state.request_surface_generation(),
             )
             .field(
                 "assistant_attempt_counter",
-                &self.state.assistant_attempt_counter,
+                &self.state.assistant_attempt_counter(),
             )
-            .field("kick_pending", &self.state.kick_pending)
+            .field("kick_pending", &self.state.kick_pending())
             .finish_non_exhaustive()
     }
 }
@@ -128,7 +129,7 @@ impl LoopDriver {
             ));
         }
         let journal = Journal::new(client, runtime_context, last_seq);
-        let io = SessionIo {
+        let io = SessionIo::new(
             session_id,
             options,
             mailbox,
@@ -137,26 +138,9 @@ impl LoopDriver {
             next_id,
             max_parallel_tool_calls,
             emit_user_admitted,
-        };
-        let state = TurnState {
-            machine,
-            inbox,
-            touched_paths: Vec::new(),
-            request_header_logged: false,
-            request_surface_generation,
-            assistant_attempt_counter: 0,
-            assistant_stream_revision: Arc::new(AtomicU64::new(0)),
-            kick_pending: false,
-            current_route: None,
-        };
-        let seams = Seams {
-            reads,
-            prompt,
-            llm,
-            tools,
-            instructions,
-            skills,
-        };
+        );
+        let state = TurnState::new(machine, inbox, request_surface_generation);
+        let seams = Seams::new(reads, prompt, llm, tools, instructions, skills);
         Ok(Self {
             io,
             journal,
@@ -174,21 +158,20 @@ impl LoopDriver {
     /// Panics if a mailbox lock is poisoned (a holder panicked).
     pub fn run(&mut self) {
         loop {
-            self.io.events.flush_stream_mirror();
-            self.io.mailbox.wait_idle();
-            if self.io.mailbox.is_shutdown() {
+            self.io.events().flush_stream_mirror();
+            self.io.mailbox().wait_idle();
+            if self.io.mailbox().is_shutdown() {
                 return;
             }
             // An idle driver consumes no notifications; absorbing the
             // wake here keeps the next step's first park honest (Q84-B2
             // loss is harmless).
-            self.io.mailbox.absorb_wake();
+            self.io.mailbox().absorb_wake();
             self.sync_window();
             self.apply_commands();
-            while self.state.kick_pending {
-                self.state.kick_pending = false;
+            while self.state.take_kick_pending() {
                 self.kick();
-                if self.io.mailbox.is_shutdown() {
+                if self.io.mailbox().is_shutdown() {
                     return;
                 }
             }
@@ -214,22 +197,22 @@ impl LoopDriver {
         &mut self,
         job: impl FnOnce(&AbortLatch) -> Result<T, DriverError>,
     ) -> Result<T, DriverError> {
-        if !matches!(self.state.machine.phase(), Phase::Idle { .. }) {
+        if !matches!(self.state.machine().phase(), Phase::Idle { .. }) {
             return Err(DriverError::Text(format!(
                 "agent \"{}\" already has active work",
-                self.io.session_id
+                self.io.session_id()
             )));
         }
         // The window marker is the single maintenance fact both forms
         // share: an open remote window means a remote job owns the loop,
         // and this in-process form must refuse just like the wire face.
-        if self.io.mailbox.window_active() {
+        if self.io.mailbox().window_active() {
             return Err(DriverError::Text(format!(
                 "agent \"{}\" already has active work",
-                self.io.session_id
+                self.io.session_id()
             )));
         }
-        let Phase::Idle { last_turn } = *self.state.machine.phase() else {
+        let Phase::Idle { last_turn } = *self.state.machine().phase() else {
             unreachable!("the idle check above holds");
         };
         // Register a local window so a concurrent wire `begin` (and the
@@ -237,10 +220,10 @@ impl LoopDriver {
         // token is never observed outside this call.
         let token = self
             .io
-            .mailbox
-            .maintenance_begin(self.io.session_id.as_str())
+            .mailbox()
+            .maintenance_begin(self.io.session_id().as_str())
             .expect("the idle checks above hold");
-        self.state.machine.commit(Phase::Maintenance {
+        self.state.machine_mut().commit(Phase::Maintenance {
             abort: AbortLatch::new(),
             last_turn,
             wake_requested: false,
@@ -250,12 +233,12 @@ impl LoopDriver {
         // dsh's synchronous send would.
         self.apply_commands();
         let result = {
-            let Phase::Maintenance { abort, .. } = self.state.machine.phase_mut() else {
+            let Phase::Maintenance { abort, .. } = self.state.machine_mut().phase_mut() else {
                 unreachable!("committed above");
             };
             job(abort)
         };
-        let (cause, wake_requested, last_turn) = match self.state.machine.phase() {
+        let (cause, wake_requested, last_turn) = match self.state.machine().phase() {
             Phase::Maintenance {
                 abort,
                 last_turn,
@@ -264,16 +247,18 @@ impl LoopDriver {
             _ => unreachable!("the job cannot leave the maintenance phase"),
         };
         let disposed = matches!(cause, Some(CancelCause::Disposed));
-        if !disposed && wake_requested && self.state.inbox.has_pending() {
-            self.state.machine.commit_handoff(Phase::Idle { last_turn });
-            let _ = self.io.mailbox.maintenance_end(&token);
+        if !disposed && wake_requested && self.state.inbox().has_pending() {
+            self.state
+                .machine_mut()
+                .commit_handoff(Phase::Idle { last_turn });
+            let _ = self.io.mailbox().maintenance_end(&token);
             self.wake_driver(false);
             return result;
         }
-        self.state.machine.commit(Phase::Idle { last_turn });
+        self.state.machine_mut().commit(Phase::Idle { last_turn });
         // Drop the local window; the phase is already converged, so the
         // convergence rider is not needed.
-        let _ = self.io.mailbox.maintenance_end(&token);
+        let _ = self.io.mailbox().maintenance_end(&token);
         result
     }
     /// Applies every queued inbound command in enqueue order, one at a
@@ -286,9 +271,9 @@ impl LoopDriver {
     /// the queued-application architecture structurally cannot (the
     /// entry already returned "queued").
     pub(super) fn apply_commands(&mut self) {
-        while let Some(command) = self.io.mailbox.pop_command() {
+        while let Some(command) = self.io.mailbox().pop_command() {
             self.apply_one_command(command);
-            self.io.mailbox.command_applied();
+            self.io.mailbox().command_applied();
         }
     }
     /// Applies one popped inbound command (the per-command body of
@@ -341,17 +326,17 @@ impl LoopDriver {
     ) -> Result<(), DriverError> {
         match action {
             InboxMutateAction::Edit { content } => {
-                let Some(existing) = self.pending_message(item_id) else {
+                let Some(existing) = self.pending_message(item_id).cloned() else {
                     return Ok(());
                 };
                 self.state
-                    .inbox
-                    .replace(item_id, rewrite_content(existing, &content))
+                    .inbox_mut()
+                    .replace(item_id, rewrite_content(&existing, &content))
                     .map_err(DriverError::Inbox)?;
             }
             InboxMutateAction::Remove => {
                 self.state
-                    .inbox
+                    .inbox_mut()
                     .remove(item_id)
                     .map_err(DriverError::Inbox)?;
             }
@@ -359,10 +344,10 @@ impl LoopDriver {
                 let Some(existing) = self.pending_message(item_id).cloned() else {
                     return Ok(());
                 };
-                if self.state.machine.status() != crate::phase::AgentStatus::Running
+                if self.state.machine().status() != crate::phase::AgentStatus::Running
                     || !self
                         .state
-                        .inbox
+                        .inbox()
                         .next_turn()
                         .iter()
                         .any(|message| crate::inbox::message_id(message) == Some(item_id))
@@ -371,10 +356,10 @@ impl LoopDriver {
                 }
                 let events = self
                     .state
-                    .inbox
+                    .inbox_mut()
                     .steer(item_id, &existing)
                     .map_err(DriverError::Inbox)?;
-                self.state.inbox.apply_committed(&events)?;
+                self.state.inbox_mut().apply_committed(&events)?;
             }
         }
         Ok(())
@@ -382,10 +367,10 @@ impl LoopDriver {
     /// The pending message the folded inbox holds for one id, if any.
     pub(super) fn pending_message(&self, item_id: &fr_wire::ids::MessageId) -> Option<&Message> {
         self.state
-            .inbox
+            .inbox()
             .next_turn()
             .iter()
-            .chain(self.state.inbox.next_step().iter())
+            .chain(self.state.inbox().next_step().iter())
             .find(|message| crate::inbox::message_id(message) == Some(item_id))
     }
     /// Mirrors an open remote maintenance window into the driver's phase
@@ -394,11 +379,11 @@ impl LoopDriver {
     /// the begin/running race still lands the maintenance phase before
     /// any queued command applies.
     pub(super) fn sync_window(&mut self) {
-        if !self.io.mailbox.window_active() {
+        if !self.io.mailbox().window_active() {
             return;
         }
-        if let Phase::Idle { last_turn } = *self.state.machine.phase() {
-            self.state.machine.commit(Phase::Maintenance {
+        if let Phase::Idle { last_turn } = *self.state.machine().phase() {
+            self.state.machine_mut().commit(Phase::Maintenance {
                 abort: AbortLatch::new(),
                 last_turn,
                 wake_requested: false,
@@ -413,18 +398,20 @@ impl LoopDriver {
             abort: ref latch,
             last_turn,
             wake_requested,
-        } = *self.state.machine.phase()
+        } = *self.state.machine().phase()
         else {
             return;
         };
         let cause = latch.aborted_cause().cloned();
         let disposed = matches!(cause, Some(CancelCause::Disposed));
-        if !disposed && wake_requested && self.state.inbox.has_pending() {
-            self.state.machine.commit_handoff(Phase::Idle { last_turn });
+        if !disposed && wake_requested && self.state.inbox().has_pending() {
+            self.state
+                .machine_mut()
+                .commit_handoff(Phase::Idle { last_turn });
             self.wake_driver(false);
             return;
         }
-        self.state.machine.commit(Phase::Idle { last_turn });
+        self.state.machine_mut().commit(Phase::Idle { last_turn });
     }
     /// Queues one input (dsh `send`): waking input that cannot join an
     /// aborted activity starts the next turn instead — classified
@@ -443,7 +430,7 @@ impl LoopDriver {
             target
         };
         self.state
-            .inbox
+            .inbox_mut()
             .splice(resolved, i64::MAX, 0, vec![message])
             .map_err(DriverError::Inbox)?;
         if wakeup {
@@ -462,9 +449,9 @@ impl LoopDriver {
         // The queued-cancel marker belongs to the command application, not
         // to the durable clear's outcome: a failed inbox clear must not leave
         // the automatic-compaction probe permanently cancelled.
-        self.io.mailbox.clear_cancel_pending();
+        self.io.mailbox().clear_cancel_pending();
         if !keep_inbox {
-            self.state.inbox.clear().map_err(DriverError::Inbox)?;
+            self.state.inbox_mut().clear().map_err(DriverError::Inbox)?;
             self.set_wake_requested(false);
         }
         self.arm_latch(cause);
@@ -473,8 +460,8 @@ impl LoopDriver {
         // poll observes it and aborts its in-flight summarization. The
         // flag arms whether or not the driver has mirrored the window
         // into the phase machine yet.
-        if self.io.mailbox.window_active() {
-            self.io.mailbox.mark_window_aborted();
+        if self.io.mailbox().window_active() {
+            self.io.mailbox().mark_window_aborted();
         }
         Ok(())
     }
@@ -490,25 +477,25 @@ impl LoopDriver {
     pub(super) fn wake_driver(&mut self, wake_after_abort: bool) {
         // An owned clone: the closure borrows `self` mutably, so the
         // mailbox must not be reached through `self` inside the call.
-        let mailbox = Arc::clone(&self.io.mailbox);
+        let mailbox = self.io.mailbox_handle();
         mailbox.with_turn_transition(|| {
             // Mirror a fresh remote window before the idle arm runs, so a
             // send racing the window latches behind maintenance instead of
             // opening a running phase beside it.
             self.sync_window();
-            if !matches!(self.state.machine.phase(), Phase::Idle { .. }) {
+            if !matches!(self.state.machine().phase(), Phase::Idle { .. }) {
                 let disposed = matches!(self.abort_cause(), Some(CancelCause::Disposed));
-                let latching = matches!(self.state.machine.phase(), Phase::Maintenance { .. });
+                let latching = matches!(self.state.machine().phase(), Phase::Maintenance { .. });
                 if !disposed && (latching || wake_after_abort) {
                     self.set_wake_requested(true);
                 }
                 return;
             }
-            self.state.kick_pending = true;
-            let Phase::Idle { last_turn } = *self.state.machine.phase() else {
+            self.state.request_kick();
+            let Phase::Idle { last_turn } = *self.state.machine().phase() else {
                 unreachable!("the idle check above holds");
             };
-            self.state.machine.commit(Phase::Running {
+            self.state.machine_mut().commit(Phase::Running {
                 abort: AbortLatch::new(),
                 turn: last_turn,
                 step: 0,
@@ -525,21 +512,23 @@ impl LoopDriver {
             turn,
             wake_requested,
             ..
-        } = self.state.machine.phase()
+        } = self.state.machine().phase()
         {
             let (turn, wake_requested) = (*turn, *wake_requested);
-            if wake_requested && self.state.inbox.has_pending() {
+            if wake_requested && self.state.inbox().has_pending() {
                 // The wake handoff: publish no transient Idle — the
                 // queued turn re-enters Running immediately, so the
                 // whenIdle mirror cannot settle between the turns (the
                 // settlement-notice turn must run to its end).
                 self.state
-                    .machine
+                    .machine_mut()
                     .commit_handoff(Phase::Idle { last_turn: turn });
                 self.wake_driver(false);
                 return;
             }
-            self.state.machine.commit(Phase::Idle { last_turn: turn });
+            self.state
+                .machine_mut()
+                .commit(Phase::Idle { last_turn: turn });
         }
     }
     /// One dsh `throwIfAborted` site: apply queued commands, fold an
@@ -547,7 +536,7 @@ impl LoopDriver {
     /// for dsh's factory-ownership abort), then surface a latched cause.
     pub(super) fn poll(&mut self) -> Result<(), DriverError> {
         self.apply_commands();
-        if self.io.mailbox.is_shutdown() {
+        if self.io.mailbox().is_shutdown() {
             self.arm_latch(CancelCause::Disposed);
         }
         if let Some(cause) = self.abort_cause() {
@@ -564,26 +553,26 @@ impl LoopDriver {
     /// The emit half of dsh `throwError` (the position comes from the
     /// live phase).
     pub(super) fn emit_error(&self, error: &DriverError) {
-        let (turn, step) = match self.state.machine.phase() {
+        let (turn, step) = match self.state.machine().phase() {
             Phase::Running { turn, step, .. } => (*turn, *step),
             Phase::Idle { last_turn } | Phase::Maintenance { last_turn, .. } => (*last_turn, 0),
         };
         // The emission-time log tail is the max of the two in-thread
         // writers (the driver's committed turns/steps and the inbox
         // splices) — the Q4B `seq` fact the consumer anchors atOffset on.
-        self.io.events.emit_error(&ErrorPayload {
-            session_id: self.io.session_id.as_str().to_owned(),
+        self.io.events().emit_error(&ErrorPayload {
+            session_id: self.io.session_id().as_str().to_owned(),
             turn,
             step,
             error: turn_failure(error),
-            seq: self.journal.last_seq().max(self.state.inbox.last_seq()),
+            seq: self.journal.last_seq().max(self.state.inbox().last_seq()),
         });
     }
     pub(super) fn non_idle_aborted(&self) -> bool {
         self.abort_cause().is_some()
     }
     pub(super) fn abort_cause(&self) -> Option<CancelCause> {
-        match self.state.machine.phase() {
+        match self.state.machine().phase() {
             Phase::Idle { .. } => None,
             Phase::Maintenance { abort, .. } | Phase::Running { abort, .. } => {
                 abort.aborted_cause().cloned()
@@ -591,22 +580,18 @@ impl LoopDriver {
         }
     }
     pub(super) fn arm_latch(&mut self, cause: CancelCause) {
-        match self.state.machine.phase_mut() {
+        match self.state.machine_mut().phase_mut() {
             Phase::Idle { .. } => {}
             Phase::Maintenance { abort, .. } | Phase::Running { abort, .. } => abort.abort(cause),
         }
     }
-    pub(super) fn set_wake_requested(&mut self, value: bool) {
+    pub(super) const fn set_wake_requested(&mut self, value: bool) {
         if let Some(wake_requested) = self.wake_requested_slot() {
             *wake_requested = value;
         }
     }
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "phase_mut is not const-callable; the compiler is the source of truth"
-    )]
-    pub(super) fn wake_requested_slot(&mut self) -> Option<&mut bool> {
-        match self.state.machine.phase_mut() {
+    pub(super) const fn wake_requested_slot(&mut self) -> Option<&mut bool> {
+        match self.state.machine_mut().phase_mut() {
             Phase::Idle { .. } => None,
             Phase::Maintenance { wake_requested, .. } | Phase::Running { wake_requested, .. } => {
                 Some(wake_requested)
@@ -616,17 +601,17 @@ impl LoopDriver {
     /// The running position, with dsh's verbatim refusal for the caller
     /// that supplied one.
     pub(super) fn running_position(&self, refusal: &str) -> Result<(u64, u64), DriverError> {
-        match self.state.machine.phase() {
+        match self.state.machine().phase() {
             Phase::Running { turn, step, .. } => Ok((*turn, *step)),
             _ => Err(DriverError::Text(format!(
                 "agent \"{}\": {refusal}",
-                self.io.session_id
+                self.io.session_id()
             ))),
         }
     }
 
     #[cfg(test)]
     pub(super) fn set_skills(&mut self, skills: Box<dyn SkillPreStep>) {
-        self.seams.skills = Some(skills);
+        self.seams.set_skills(skills);
     }
 }

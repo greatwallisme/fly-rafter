@@ -1,3 +1,4 @@
+use super::context::{CoalesceContext, TickContext};
 use super::*;
 use crate::bus::Pop;
 
@@ -127,28 +128,25 @@ pub fn request_context_pressure(
 /// Handles one ticker tick: completion, terminal, subagent, refresh, and
 /// allocator cadence.
 #[expect(
-    clippy::too_many_arguments,
-    reason = "the tick handler threads the loop's timers and channel handles"
-)]
-#[expect(
     clippy::too_many_lines,
     reason = "the tick arm owns the UI's periodic maintenance cadence"
 )]
-pub(super) fn handle_tick(
-    link: HostLink,
-    core: &mut UiCore,
-    session_id: &str,
-    disabled_modules: &Arc<std::collections::BTreeSet<String>>,
-    completion_in_flight: &Arc<AtomicBool>,
-    completion_tx: &Sender<CompletionReply>,
-    last_subagent_refresh: &mut std::time::Instant,
-    last_subagent_refresh_error: &mut Option<String>,
-    last_preview_refresh: &mut std::time::Instant,
-    was_running: &mut bool,
-    last_trim: &mut std::time::Instant,
-    last_clock_bucket: &mut Option<i64>,
-    dirty: &mut bool,
-) {
+pub(super) fn handle_tick(ctx: TickContext<'_>) {
+    let TickContext {
+        link,
+        core,
+        session_id,
+        disabled_modules,
+        completion_in_flight,
+        completion_tx,
+        last_subagent_refresh,
+        last_subagent_refresh_error,
+        last_preview_refresh,
+        was_running,
+        last_trim,
+        last_clock_bucket,
+        dirty,
+    } = ctx;
     let now_ms = || {
         i64::try_from(
             std::time::SystemTime::now()
@@ -371,27 +369,24 @@ pub(super) fn render_frame(
 
 /// Coalesces the burst a select wake-up left queued and syncs the aux-worker
 /// session/follow/changes state.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the coalesce pass drains every select lane and updates its cursors"
-)]
-pub(super) fn coalesce_after_select(
-    link: &HostLink,
-    core: &mut UiCore,
-    bus: &BoundedQueue<BusEvent>,
-    ask_rx: &mut Receiver<Ask>,
-    cmd_rx: &mut Receiver<CommandReply>,
-    worker_rx: &mut Receiver<WorkerReport>,
-    pressure_rx: &mut Receiver<ContextPressureReply>,
-    worker_tx: &Sender<WorkerRequest>,
-    session_id: &str,
-    deferred: &mut Vec<Ask>,
-    next_frame: &mut tokio::time::Instant,
-    worker_session: &mut String,
-    last_changes_seq: &mut Option<u64>,
-    active_follow: &mut Option<String>,
-    dirty: &mut bool,
-) {
+pub(super) fn coalesce_after_select(ctx: CoalesceContext<'_>) {
+    let CoalesceContext {
+        link,
+        core,
+        bus,
+        ask_rx,
+        cmd_rx,
+        worker_rx,
+        pressure_rx,
+        worker_tx,
+        session_id,
+        deferred,
+        next_frame,
+        worker_session,
+        last_changes_seq,
+        active_follow,
+        dirty,
+    } = ctx;
     // Coalesce the burst a select wake-up may have left queued: a
     // token stream costs one frame per budget, not one per chunk.
     while let Some(pop) = bus.try_pop() {

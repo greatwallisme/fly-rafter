@@ -3,10 +3,11 @@ import type { useSessionStream } from './use-session-stream.ts'
 import type { useSessionActions } from './use-session-actions.ts'
 import type { useApprovalQuestionBridge } from './use-approval-question-bridge.ts'
 import type { useSessionSurface } from './use-session-surface.tsx'
-import type { AppState } from '../state/app-store.ts'
+import type { AppState, AppStore } from '../state/app-store.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
 
 export type AppViewState = {
+  appStore: AppStore
   state: AppState
   scheduleRpc: RpcCaller
 } & ReturnType<typeof useWorkspaceShell>
@@ -52,7 +53,6 @@ import { ContextMeter } from '../components/stats/ContextMeter.tsx'
 import { SessionStatsPills } from '../components/stats/StatsPills.tsx'
 import { subagentChatAddress } from '../components/subagent-chat-address.ts'
 import { TrajectoryPane } from '../components/trajectory/TrajectoryPane.tsx'
-import { appStore } from '../state/app-store.ts'
 import type { JSX } from 'react'
 import { useMemo } from 'react'
 
@@ -87,7 +87,7 @@ function exitPlanModeFaceFactory(sessionId: string | undefined): (() => Promise<
 }
 
 export function AppView({ view }: { view: AppViewState }): JSX.Element {
-  const { activateDockSession, activeDockSessionId, answerApproval, answerQuestion, attachQuestionWait, attachmentSeat, branchAt, busyError, canAcceptDrop, cancelRun, clientRef, closeDock, composerBase, composerBaseActions, composerInputRef, convScrollRef, conversationTab, created, dockOpen, dockSessions, feedback, feedbackController, followingTail, getStartedDismissed, goalLive, headerMode, headerParentTitle, headerTitle, hero, imageLimits, imageResolver, inboxProjection, intakeState, jobStreams, loadOlderTrajectory, loadQueueImage, messageActions, newSession, newSessionShortcut, onInspectCall, openDock, openFile, openPlan, panel, pendingDockTab, pendingSubmissions, phase, pickStagedPreset, planProjection, preferences, previewImage, prompting, queueMutable, readOnlyReason, refreshSessions, rename, resolveQuestionCallId, returnToBottom, rowActions, rowMenu, running, scheduleRpc, selectSession, selectedId, selectedRow, selectedTimeline, sessionPreset, setActiveDockSessionId, setConversationTab, setDockOpen, setDockSessions, setGetStartedDismissed, setGoalLive, setPanel, setPendingDockTab, setPreviewImage, setTemporaryPlan, setTrajectoryFocus, setWelcomeOpen, settingsInvalidations, settingsShell, shortcuts, sidebarCollapse, slash, stagedPreset, state, statsFallback, submitPrompt, submittedPlans, temporaryPlan, terminalStreams, todosProjection, trajectoryFocus, turnFoot, turnProducedPaths, visiblePresetOptions, welcomeOpen } = view
+  const { appStore, activateDockSession, activeDockSessionId, answerApproval, answerQuestion, attachQuestionWait, attachmentSeat, branchAt, busyError, canAcceptDrop, cancelRun, clientRef, closeDock, composerBase, composerBaseActions, composerInputRef, convScrollRef, conversationTab, created, dockOpen, dockSessions, feedback, feedbackController, followingTail, getStartedDismissed, goalLive, headerMode, headerParentTitle, headerTitle, hero, imageLimits, imageResolver, inboxProjection, intakeState, jobStreams, loadOlderTrajectory, loadQueueImage, messageActions, newSession, newSessionShortcut, onInspectCall, openDock, openFile, openPlan, panel, pendingDockTab, pendingSubmissions, phase, pickStagedPreset, planProjection, preferences, previewImage, prompting, queueMutable, readOnlyReason, refreshSessions, rename, resolveQuestionCallId, returnToBottom, rowActions, rowMenu, running, scheduleRpc, selectSession, selectedId, selectedRow, selectedTimeline, sessionPreset, setActiveDockSessionId, setConversationTab, setDockOpen, setDockSessions, setGetStartedDismissed, setGoalLive, setPanel, setPendingDockTab, setPreviewImage, setTemporaryPlan, setTrajectoryFocus, setWelcomeOpen, settingsInvalidations, settingsShell, shortcuts, sidebarCollapse, slash, stagedPreset, state, statsFallback, submitPrompt, submittedPlans, temporaryPlan, terminalStreams, todosProjection, trajectoryFocus, turnFoot, turnProducedPaths, visiblePresetOptions, welcomeOpen } = view
   return (
     <div
       className="frame"

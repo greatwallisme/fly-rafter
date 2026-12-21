@@ -1,10 +1,10 @@
 // Rust guideline compliant 2026-12-21
 //! The loop driver's owned state groups.
 //!
-//! `LoopDriver` composes these four owners; sibling driver modules never
-//! receive the driver or these structs directly — they operate on narrow
-//! context structs defined in their own modules. Only the loop-engine
-//! implementation modules (children of `loop_engine`) reach the fields.
+//! `LoopDriver` composes these four owners. Their fields are private: the
+//! loop-engine implementation modules reach state only through the focused
+//! methods below, so ownership and mutation points stay explicit instead of
+//! relying on sibling-module field conventions.
 
 use super::super::types::EventSink;
 use super::super::{
@@ -33,14 +33,86 @@ use std::sync::atomic::AtomicU64;
 
 /// Session identity, transport faces, and the injected runtime closures.
 pub(super) struct SessionIo {
-    pub(super) session_id: SessionId,
-    pub(super) options: AgentOptions,
-    pub(super) mailbox: Arc<SessionMailbox>,
-    pub(super) events: Arc<AgentEvents>,
-    pub(super) clock: Box<dyn Fn() -> i64 + Send>,
-    pub(super) next_id: Box<dyn Fn() -> MessageId + Send>,
-    pub(super) max_parallel_tool_calls: Box<dyn Fn() -> usize + Send>,
-    pub(super) emit_user_admitted: Box<dyn Fn(&str) + Send>,
+    session_id: SessionId,
+    options: AgentOptions,
+    mailbox: Arc<SessionMailbox>,
+    events: Arc<AgentEvents>,
+    clock: Box<dyn Fn() -> i64 + Send>,
+    next_id: Box<dyn Fn() -> MessageId + Send>,
+    max_parallel_tool_calls: Box<dyn Fn() -> usize + Send>,
+    emit_user_admitted: Box<dyn Fn(&str) + Send>,
+}
+
+impl SessionIo {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the session IO group owns the injected closures and transport faces in one place"
+    )]
+    pub(super) fn new(
+        session_id: SessionId,
+        options: AgentOptions,
+        mailbox: Arc<SessionMailbox>,
+        events: Arc<AgentEvents>,
+        clock: Box<dyn Fn() -> i64 + Send>,
+        next_id: Box<dyn Fn() -> MessageId + Send>,
+        max_parallel_tool_calls: Box<dyn Fn() -> usize + Send>,
+        emit_user_admitted: Box<dyn Fn(&str) + Send>,
+    ) -> Self {
+        Self {
+            session_id,
+            options,
+            mailbox,
+            events,
+            clock,
+            next_id,
+            max_parallel_tool_calls,
+            emit_user_admitted,
+        }
+    }
+
+    pub(super) const fn session_id(&self) -> &SessionId {
+        &self.session_id
+    }
+
+    pub(super) const fn options(&self) -> &AgentOptions {
+        &self.options
+    }
+
+    pub(super) fn mailbox(&self) -> &SessionMailbox {
+        self.mailbox.as_ref()
+    }
+
+    pub(super) fn mailbox_handle(&self) -> Arc<SessionMailbox> {
+        Arc::clone(&self.mailbox)
+    }
+
+    pub(super) fn events(&self) -> &AgentEvents {
+        self.events.as_ref()
+    }
+
+    pub(super) fn events_handle(&self) -> Arc<AgentEvents> {
+        Arc::clone(&self.events)
+    }
+
+    pub(super) fn clock(&self) -> i64 {
+        (self.clock)()
+    }
+
+    pub(super) fn next_id(&self) -> MessageId {
+        (self.next_id)()
+    }
+
+    pub(super) fn next_id_ref(&self) -> &(dyn Fn() -> MessageId + Send) {
+        self.next_id.as_ref()
+    }
+
+    pub(super) fn max_parallel_tool_calls(&self) -> usize {
+        (self.max_parallel_tool_calls)()
+    }
+
+    pub(super) fn emit_user_admitted(&self, session_id: &str) {
+        (self.emit_user_admitted)(session_id);
+    }
 }
 
 /// The durable commit log and its two observation projections.
@@ -151,23 +223,171 @@ impl EventSink for Journal {
 
 /// The turn/step state machine, inbox, and per-attempt bookkeeping.
 pub(super) struct TurnState {
-    pub(super) machine: PhaseMachine,
-    pub(super) inbox: LoopInbox,
-    pub(super) touched_paths: Vec<String>,
-    pub(super) request_header_logged: bool,
-    pub(super) request_surface_generation: u64,
-    pub(super) assistant_attempt_counter: u64,
-    pub(super) assistant_stream_revision: Arc<AtomicU64>,
-    pub(super) kick_pending: bool,
-    pub(super) current_route: Option<ToolRoute>,
+    machine: PhaseMachine,
+    inbox: LoopInbox,
+    touched_paths: Vec<String>,
+    request_header_logged: bool,
+    request_surface_generation: u64,
+    assistant_attempt_counter: u64,
+    assistant_stream_revision: Arc<AtomicU64>,
+    kick_pending: bool,
+    current_route: Option<ToolRoute>,
+}
+
+impl TurnState {
+    pub(super) fn new(
+        machine: PhaseMachine,
+        inbox: LoopInbox,
+        request_surface_generation: u64,
+    ) -> Self {
+        Self {
+            machine,
+            inbox,
+            touched_paths: Vec::new(),
+            request_header_logged: false,
+            request_surface_generation,
+            assistant_attempt_counter: 0,
+            assistant_stream_revision: Arc::new(AtomicU64::new(0)),
+            kick_pending: false,
+            current_route: None,
+        }
+    }
+
+    pub(super) const fn machine(&self) -> &PhaseMachine {
+        &self.machine
+    }
+
+    pub(super) const fn machine_mut(&mut self) -> &mut PhaseMachine {
+        &mut self.machine
+    }
+
+    pub(super) const fn inbox(&self) -> &LoopInbox {
+        &self.inbox
+    }
+
+    pub(super) const fn inbox_mut(&mut self) -> &mut LoopInbox {
+        &mut self.inbox
+    }
+
+    pub(super) const fn inbox_and_touched_mut(&mut self) -> (&mut LoopInbox, &mut Vec<String>) {
+        (&mut self.inbox, &mut self.touched_paths)
+    }
+
+    pub(super) const fn request_header_logged(&self) -> bool {
+        self.request_header_logged
+    }
+
+    pub(super) const fn mark_request_header_logged(&mut self) {
+        self.request_header_logged = true;
+    }
+
+    pub(super) const fn request_surface_generation(&self) -> u64 {
+        self.request_surface_generation
+    }
+
+    pub(super) const fn set_request_surface_generation(&mut self, generation: u64) {
+        self.request_surface_generation = generation;
+    }
+
+    pub(super) const fn assistant_attempt_counter(&self) -> u64 {
+        self.assistant_attempt_counter
+    }
+
+    pub(super) const fn next_attempt(&mut self) -> u64 {
+        self.assistant_attempt_counter = self.assistant_attempt_counter + 1;
+        self.assistant_attempt_counter
+    }
+
+    pub(super) const fn assistant_stream_revision(&self) -> &Arc<AtomicU64> {
+        &self.assistant_stream_revision
+    }
+
+    pub(super) const fn kick_pending(&self) -> bool {
+        self.kick_pending
+    }
+
+    pub(super) const fn take_kick_pending(&mut self) -> bool {
+        let pending = self.kick_pending;
+        self.kick_pending = false;
+        pending
+    }
+
+    pub(super) const fn request_kick(&mut self) {
+        self.kick_pending = true;
+    }
+
+    pub(super) fn set_current_route(&mut self, route: ToolRoute) {
+        self.current_route = Some(route);
+    }
+
+    pub(super) fn current_route(&self) -> Option<ToolRoute> {
+        self.current_route.clone()
+    }
 }
 
 /// The external service faces injected into one driver.
 pub(super) struct Seams {
-    pub(super) reads: Box<dyn SessionReads>,
-    pub(super) prompt: Box<dyn SystemPromptFace>,
-    pub(super) llm: Box<dyn LlmFace>,
-    pub(super) tools: Box<dyn ToolsFace>,
-    pub(super) instructions: Option<Box<dyn InstructionsBridge>>,
-    pub(super) skills: Option<Box<dyn SkillPreStep>>,
+    reads: Box<dyn SessionReads>,
+    prompt: Box<dyn SystemPromptFace>,
+    llm: Box<dyn LlmFace>,
+    tools: Box<dyn ToolsFace>,
+    instructions: Option<Box<dyn InstructionsBridge>>,
+    skills: Option<Box<dyn SkillPreStep>>,
+}
+
+impl Seams {
+    pub(super) fn new(
+        reads: Box<dyn SessionReads>,
+        prompt: Box<dyn SystemPromptFace>,
+        llm: Box<dyn LlmFace>,
+        tools: Box<dyn ToolsFace>,
+        instructions: Option<Box<dyn InstructionsBridge>>,
+        skills: Option<Box<dyn SkillPreStep>>,
+    ) -> Self {
+        Self {
+            reads,
+            prompt,
+            llm,
+            tools,
+            instructions,
+            skills,
+        }
+    }
+
+    pub(super) fn reads_mut(&mut self) -> &mut dyn SessionReads {
+        self.reads.as_mut()
+    }
+
+    pub(super) fn prompt_mut(&mut self) -> &mut dyn SystemPromptFace {
+        self.prompt.as_mut()
+    }
+
+    pub(super) fn llm_mut(&mut self) -> &mut dyn LlmFace {
+        self.llm.as_mut()
+    }
+
+    pub(super) fn tools_mut(&mut self) -> &mut dyn ToolsFace {
+        self.tools.as_mut()
+    }
+
+    pub(super) const fn instructions_present(&self) -> bool {
+        self.instructions.is_some()
+    }
+
+    pub(super) fn take_instructions(&mut self) -> Option<Box<dyn InstructionsBridge>> {
+        self.instructions.take()
+    }
+
+    pub(super) fn restore_instructions(&mut self, bridge: Box<dyn InstructionsBridge>) {
+        self.instructions = Some(bridge);
+    }
+
+    pub(super) fn skills_mut(&mut self) -> Option<&mut (dyn SkillPreStep + 'static)> {
+        self.skills.as_deref_mut()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_skills(&mut self, skills: Box<dyn SkillPreStep>) {
+        self.skills = Some(skills);
+    }
 }

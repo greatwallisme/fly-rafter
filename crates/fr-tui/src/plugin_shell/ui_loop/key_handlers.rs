@@ -1,9 +1,9 @@
+use super::context::{KeyHandlerContext, LocalEffectContext};
 use super::{
-    Ask, CommandReply, HostLink, KeyAction, Level, ModelChoice, Palette, PickerKind, QueueMode,
-    Sender, TerminalGuard, UiCore, UiEvent, WorkerRequest, apply_tui_mode, attach_path,
-    attach_terminal, begin_job_follow, copy_text, create_terminal, cycle_preset,
-    dispatch_terminal_send, effort_picker, env, execute_command, fork_session, handle_paste,
-    interrupt_subagent, interrupt_turn, open_files_picker, open_session_preview,
+    CommandReply, KeyAction, Level, ModelChoice, PickerKind, QueueMode, UiEvent, WorkerRequest,
+    apply_tui_mode, attach_path, attach_terminal, begin_job_follow, copy_text, create_terminal,
+    cycle_preset, dispatch_terminal_send, effort_picker, execute_command, fork_session,
+    handle_paste, interrupt_subagent, interrupt_turn, open_files_picker, open_session_preview,
     open_subagent_preview, paste_clipboard_image, persist_tui_setting, queue_notice,
     read_file_preview, refresh_after_mode_switch, rename_session_for, request_kill_job,
     restore_queue, restore_queue_item, resumed_notice, run_external_editor, schedule_notice,
@@ -22,36 +22,31 @@ pub(super) enum KeyOutcome {
 
 /// Handles one key/paste/mouse/resize event from the key lane.
 #[expect(
-    clippy::too_many_arguments,
-    reason = "the key handler threads the loop's render and channel handles"
-)]
-#[expect(
     clippy::too_many_lines,
     reason = "the key action table is the dsh TUI's single dispatch surface"
 )]
-#[expect(
-    clippy::similar_names,
-    reason = "session/session_id name the service field and the model field"
-)]
 pub(super) fn handle_key_event(
-    link: HostLink,
-    core: &mut UiCore,
-    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
-    guard: &mut TerminalGuard<env::CrosstermControl>,
-    alternate_screen: &mut bool,
-    palette: &mut Palette,
-    provider: &mut Option<String>,
-    model_name: &mut Option<String>,
-    effort: &mut Option<String>,
-    session_id: &mut String,
-    presets: &crate::details::PresetLister,
-    cmd_tx: &Sender<CommandReply>,
-    worker_tx: &Sender<WorkerRequest>,
-    deferred: &mut Vec<Ask>,
-    next_frame: &mut tokio::time::Instant,
-    dirty: &mut bool,
+    ctx: KeyHandlerContext<'_>,
     event: UiEvent,
 ) -> Result<KeyOutcome, String> {
+    let KeyHandlerContext {
+        link,
+        core,
+        terminal,
+        guard,
+        alternate_screen,
+        palette,
+        provider,
+        model_name,
+        effort,
+        session_id,
+        presets,
+        cmd_tx,
+        worker_tx,
+        deferred,
+        next_frame,
+        dirty,
+    } = ctx;
     let now_ms = || {
         i64::try_from(
             std::time::SystemTime::now()
@@ -60,7 +55,6 @@ pub(super) fn handle_key_event(
         )
         .unwrap_or(0)
     };
-    *dirty = true;
     *dirty = true;
     let key = match event {
         UiEvent::Paste(text) => {
@@ -302,19 +296,21 @@ pub(super) fn handle_key_event(
                     Some(presets),
                 );
                 if let Some(code) = super::local_effect_handlers::handle_local_effect(
-                    link,
-                    core,
-                    terminal,
-                    guard,
-                    alternate_screen,
-                    palette,
-                    provider,
-                    model_name,
-                    effort,
-                    session_id,
-                    worker_tx,
-                    deferred,
-                    dirty,
+                    LocalEffectContext {
+                        link,
+                        core: &mut *core,
+                        terminal: &mut *terminal,
+                        guard: &mut *guard,
+                        alternate_screen: &mut *alternate_screen,
+                        palette: &mut *palette,
+                        provider: &mut *provider,
+                        model_name: &mut *model_name,
+                        effort: &mut *effort,
+                        session_id: &mut *session_id,
+                        worker_tx,
+                        deferred: &mut *deferred,
+                        dirty: &mut *dirty,
+                    },
                     effect,
                 ) {
                     return Ok(KeyOutcome::Exit(code));
