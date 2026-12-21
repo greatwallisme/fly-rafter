@@ -19,7 +19,7 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 use fr_timeout::DeadlineSignal;
-use fr_tools::service::{WireEndpoint, WireExecution, WireStage};
+use fr_tools::service::WireExecution;
 use fr_tools::signal::ToolSignal;
 use fr_tools::types::ToolExecution;
 use fr_wire::Message;
@@ -87,13 +87,22 @@ impl ShellState {
         let config: Value = serde_json::from_slice(config).ok()?;
         let guard = RepeatGuard::try_new(&config).ok()?;
         let link = link?;
-        link.grant("tools", SERVICE_NAME).ok()?;
-        let registration = json!({
-            "stage": WireStage::PostExecute,
-            "endpoint": WireEndpoint { service: SERVICE_NAME.to_owned(), method: METHOD_LISTENER },
-        });
+        link.grant(fr_wire::services::tools::SERVICE_NAME, SERVICE_NAME)
+            .ok()?;
+        let registration = fr_wire::services::tools::RegisterListenerRequest {
+            stage: fr_wire::services::tools::WireStage::PostExecute,
+            endpoint: fr_wire::services::tools::WireEndpoint {
+                service: SERVICE_NAME.to_owned(),
+                method: METHOD_LISTENER,
+            },
+        };
         let payload = serde_json::to_vec(&registration).ok()?;
-        link.require("tools", 1, &payload).ok()?;
+        link.require(
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_REGISTER_LISTENER,
+            &payload,
+        )
+        .ok()?;
         Some(Self::state_for(guard))
     }
 

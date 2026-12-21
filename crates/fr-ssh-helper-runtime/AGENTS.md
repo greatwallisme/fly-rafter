@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：rlib + bin `fr-ssh-helper`（非 cdylib）；`fr-ssh` 依赖以 `default-features = false` 链接；本地 provider 经 fr-tools-builtin/fr-shell/fr-sandbox 的 rlib 工作面包（其 `plugin` feature 关闭以隔离导出符号）。
+- 形态：rlib + bin `fr-ssh-helper`（非 cdylib）；`fr-ssh` 依赖以 `default-features = false` 链接；本地 provider 经共享 `fr-fs-domain`（文件系统域与策略围栏）以及 `fr-shell`/`fr-sandbox` 的 rlib 工作面包（`plugin` feature 关闭以隔离导出符号）；不再依赖 `fr-tools-builtin`。
 - 协议：stdin/stdout 上运行的 `fr_ssh::protocol::RpcPeer` 服务端，严格首请求 `hello`，随后按方法分派 `fs.*`/`process.*`/`terminal.*`/`sandbox`/`executable`/`heartbeat`/`close`。
 - 配置：无（部署/launch 参数经 hello 与进程启动传递）。
 

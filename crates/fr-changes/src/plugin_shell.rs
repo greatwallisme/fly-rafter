@@ -614,7 +614,10 @@ unsafe extern "C" fn setup(
     // the plugin without its consumers is dead weight (the 22h/18d
     // judgment).
     if link
-        .grant("builtin-tools", changes_wire::SERVICE_NAME)
+        .grant(
+            fr_wire::services::builtin::SERVICE_NAME,
+            changes_wire::SERVICE_NAME,
+        )
         .is_err()
     {
         writeln_err("{PLUGIN_NAME}: activation declined (builtin-tools grant)");

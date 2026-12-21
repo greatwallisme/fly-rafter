@@ -21,6 +21,7 @@ plugin = []
 
 [dependencies]
 fr-config.workspace = true
+fr-fs-domain.workspace = true
 fr-fs-util.workspace = true
 fr-timeout.workspace = true
 fr-host-link.workspace = true

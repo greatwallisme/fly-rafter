@@ -281,3 +281,163 @@ cd web && ./scripts/check-web.sh   # = cd web && npm ci && npm run typecheck && 
 - Web：提交 `edac156`；`scripts/check-web.sh` exit 0，vitest 36 files / 501 tests 全绿，`web/dist/index.html` 生成。
 - M3/M5 提交 `e5d2176`；门禁：`check-size.py` 66 个历史超限文件基线（App.tsx/TrajectoryTable.tsx 已清零基线）、0 回归；`check-deps.py` 49 个重复依赖族与基线一致（无强升/无 `[patch]`）；`audit-unwraps.py` 398/137 基线。
 
+---
+
+## 七、第三方复审发现与处置设计（2026-12-21）
+
+> 复审对象：M0–M5 落地后的 `develop` 分支（HEAD `ec11cca` 附近）。以下 5 条意见已逐条对照源码核查，**均事实成立**；按 R1–R5 记录问题、证据、处置设计与验收标准，实施时在本节勾选并附提交号/回执。红线沿用第三节（禁止 `include!`、`parts/`、编号文件、按行数机械切块；行为与协议不变；每步独立提交可 revert）。
+
+### 7.1 R1（P1，最高优先）TUI `ui_loop` 控制流耦合
+
+**问题（已核实）**
+- `crates/fr-tui/src/plugin_shell/ui_loop.rs` 原 2,352 行；`ui_loop` 函数约 1,883 行、接收 29 个参数；单个 `tokio::select!` 集中处理 bus/ask/key/command/completion/history/worker/ticker 及终端、补全、子代理刷新、渲染与退出收口。
+
+**处置（已实施，LoopContext + 按事件来源拆分）**
+- 新增 `plugin_shell/ui_loop/context.rs`：`LoopContext<'a>` 按语义收拢全部 29 项入口参数（装配/会话路由/事件通道/终端渲染/UI 偏好）；`ui_loop(ctx: LoopContext<'_>)` 签名收敛为单参数，函数体缩至约 269 行（目标 ≤300），只保留初始化、`select!` 调度、合并调用、渲染调用与退出收口。
+- 事件来源处理单元拆为真实子模块（`ui_loop.rs` 保留模块入口与 `run_ui`）：
+  - `ui_loop/handlers.rs`：`handle_bus_pop` / `handle_ask` / `handle_command_reply` / `handle_completion_reply` / `handle_history_batch` / `handle_worker_report`、`handle_tick`、`render_frame`、`coalesce_after_select`；
+  - `ui_loop/key_handlers.rs`：`handle_key_event`（键/粘贴/鼠标/缩放与 `KeyAction` 分派）及 `KeyOutcome`；
+  - `ui_loop/local_effect_handlers.rs`：`handle_local_effect`（本地命令 `LocalEffect` 执行）。
+- 未使用 `include!`/`parts/`/编号文件；`ui_loop.rs` 入口路径保留；`crates/fr-tui/AGENTS.md` 关键文件契约卡同步更新。
+
+**验收**
+- `cargo test -p fr-tui`：**473 passed**（基线 472 不减少）；`cargo clippy -p fr-tui --all-targets -- -D warnings` exit 0。
+- 终端渲染/交互行为无回归；`cargo fmt --check` 通过。
+
+### 7.2 R2（P2）Agent Loop `LoopDriver` 共享状态
+
+**问题（已核实）**
+- `crates/fr-agent-loop/src/driver/loop_engine.rs` 中 `LoopDriver` 的字段（会话、phase、inbox、seam、计数器、恢复状态等）均为 `pub(super)`；子模块 `tool_dispatch.rs`、`instruction_flow.rs`、`turn_boundary.rs`、`retry.rs` 通过 `impl LoopDriver` 直接读写同一状态机，约 167 处 `self.<field>` 直接访问。
+- 外部 seam（`SessionReads`、`SystemPromptFace`、`LlmFace`、`ToolsFace`、`InstructionsBridge`、`SkillPreStep`）设计良好，问题集中在内部子模块共享可变状态。
+
+**处置（已实施，结构性所有权边界）**
+- `LoopDriver` 字段改为私有，组合四组明确所有者（`driver/loop_engine/state.rs`）：
+  - `SessionIo`（session_id/options/mailbox/events/clock/next_id/max_parallel/emit_user_admitted）；
+  - `Journal`（SessionClient、runtime-context 投影、last_seq、step-recovery；`commit` 与 `recover_step_results` 归其所有，并实现对象安全 `EventSink`）；
+  - `TurnState`（PhaseMachine、LoopInbox、touched_paths、request/attempt 计数、kick_pending、current_route）；
+  - `Seams`（reads/prompt/llm/tools/instructions/skills）。
+- 编排实现收在 `driver/loop_engine*` 子树：`loop_engine.rs`（状态装配、run、命令/相位/窗口）、`loop_engine/turn.rs`（turn/turn_body）、`loop_engine/step.rs`（pre_step/step/请求/流结算）、`loop_engine/tools.rs`（工具组编排）；`impl LoopDriver` 只允许出现在该子树。
+- 其他 driver 子模块改为窄上下文，不再接触 `LoopDriver` 或状态组：
+  - `tool_dispatch.rs`：`ToolGroup<'a>`（tools face、`&mut dyn EventSink`、inbox、touched_paths、next_id、route、parallel window）负责 fill/commit/cancel/append；
+  - `instruction_flow.rs`：`InstructionFlow<'a>`（inbox、runtime_context、next_id、touched_paths、reads）负责 runtime-context 插入与指令折叠；
+  - `retry.rs`：`RetryFlow<'a>`（session_id、events、mailbox、`&mut dyn EventSink`）负责重试裁决与等待结算；
+  - `turn_boundary.rs`：仅保留 `arm_fresh_running_latch`、`decode_pre_step_decision`、`dispatch_turn_stopping` 纯 helper。
+- 新增结构门禁（`scripts/check-size.py` ratchet，已写入基线并归零）：`loop_driver_pub_fields`（`LoopDriver` 公共字段数）与 `loop_driver_impls_outside_engine`（loop_engine 子树外的 `impl LoopDriver` 数）；任何增长直接失败，不依赖口头约束。
+- 测试通过 `#[cfg(test)] LoopDriver::set_skills` 访问注入点；既有 179 条 driver/插件测试全绿，外部 API 与协议不变。
+
+**验收**
+- `cargo test -p fr-agent-loop`（179 passed）；`cargo check -p fr-agent-loop --all-targets` 零 warning。
+- `python3 scripts/check-size.py`：`loop_driver_pub_fields = 0`、`loop_driver_impls_outside_engine = 0`，无结构回归。
+- `crates/fr-agent-loop/AGENTS.md` 已记录状态所有权与子模块边界。
+
+### 7.3 R3（P2）Web 状态共享与 `use-session-actions.ts` 职责混合
+
+**问题（已核实）**
+- `web/src/app/use-session-actions.ts` 原 588 行，混合会话生命周期、草稿/附件、快捷键、预设、行菜单、goal live、命令执行与导出等职责；`appStore` 被 14 个前端文件引用，projection store 被 8 个文件引用。
+
+**处置（已实施，组合根 + 聚焦 hooks）**
+- `use-session-actions.ts` 缩为组合根（保留原 `useSessionActions` 返回面与 `parseImageLimits` re-export），拆为职责单一的真实 hooks：
+  - `use-session-drafts.ts`：草稿/附件 registry、图片限制、附件 seat、预览；
+  - `use-session-presets.ts`：新会话 preset staging/偏好过滤/会话创建；
+  - `use-session-shortcuts.ts`：快捷键安装、命令注册、全局键盘处理；
+  - `use-session-rows.ts`：行动作、通知、重命名请求、行菜单；
+  - `use-session-goal-live.ts`（`use-goal-live.ts`）：goal live 读取与 `goal/activation-changed` 订阅；
+  - `use-session-commands.ts`：提交/取消/导出/命令行/分支等会话命令。
+- 各 hook 只接收自身需要的输入并显式返回状态与回调；全局 store 消费保持原有边界，未新增跨组件直写。
+- `web/AGENTS.md` 无需改动；组合根 API 与组件行为保持。
+
+**验收**
+- `npm run typecheck` exit 0；`npm run test`：36 files / **501 tests passed**（不减少）。
+- `./scripts/check-web.sh` 全绿（typecheck + vitest + vite build，见 7.8）。
+- `App.tsx` 仍保持薄组合根（27 行）。
+
+### 7.4 R4（P1，低风险快赢）插件协议字面值与类型化 payload
+
+**问题（已核实）**
+- 跨插件调用通过 service 名、方法号与 JSON payload 在运行时通道传递；生产调用存在 `"tools"`、`"system-prompt"`、`"session-projections"`、`"builtin-tools"`、`"webServer"`、`1` 等裸字面值；监听注册 payload 由各调用点手写 `json!`。
+
+**处置（已实施）**
+- 扫描全部生产 `grant/require` 调用并将字面值替换为 `fr_wire::services::*` 的 `SERVICE_NAME`/`METHOD_*` 命名常量（compaction、guard-repeat-reminder、guard-timeout、approval、sandbox、changes、time-context、web-connection、session-title-first-prompt-llm、sandbox-ssh、subprocess-ssh、fs-ssh、subagent、tools-builtin、agent-loop 等）；`session-projection-cache` 按 fr-wire 既定边界保留在 owner crate，tools-builtin 用本地常量 + 等值钉测绑定 owner 常量；复扫生产 `grant/require` 字面值剩余 **0**。
+- 监听注册 DTO（`WireStage`/`WireEndpoint`/`RegisterListenerRequest`/`RegisterListenerReply`/`UnregisterListenerRequest`）迁入 `fr_wire::services::tools`，`fr-tools::service` 以 `pub use` 保持既有路径；compaction spill 与 guard-timeout/guard-repeat-reminder 改用类型化 `RegisterListenerRequest` 序列化 payload。
+- `crates/fr-wire/AGENTS.md`、`crates/fr-tools/AGENTS.md`、`crates/fr-session-projection-cache/AGENTS.md` 同步更新；wire 字段/方法号/事件名未改。
+
+**验收**
+- 生产 `grant/require` 调用中裸 service/method 字面值 0；`fr-wire`/`fr-tools`/`fr-compaction`/guard 插件/`fr-session-projection-cache` 测试全绿（含 `FR_DSH_SOURCE` 目录校验）。
+- 类型化 payload 序列化字段与既有 wire 形状逐字一致；不引入 `fr-wire` 非 serde 依赖。
+
+### 7.5 R5（P3）`fr-ssh-helper-runtime` → `fr-tools-builtin` 依赖
+
+**问题（已核实）**
+- `crates/fr-ssh-helper-runtime/Cargo.toml` 直接依赖 `fr-tools-builtin = { workspace = true, default-features = false }`。
+- 实际使用集中在 `crates/fr-ssh-helper-runtime/src/fs_ops.rs`：`fs_domain::{FsDomain, FsDomainConfig, StandingPolicy}`、`fence`、`fsio`、`fs_types`（文件系统域、路径围栏与安全策略）。
+- `fr-tools-builtin` 依赖面较大（`fr-tools`、`fr-session`、`fr-sandbox`、`fr-net`、`html-to-markdown-rs`、`jiff`、`regex` 等）；`default-features = false` 仅关闭插件导出表，不裁剪编译依赖面。
+
+**处置（已实施，彻底消除重依赖边）**
+- 新增共享 rlib crate `crates/fr-fs-domain`，从 `fr-tools-builtin` 迁出 `fs_types.rs`、`fsio.rs`、`fence.rs`、`fs_domain.rs` 四个真实模块；依赖仅为 `fr-fs-util`、`fr-sandbox`（default-features = false）、`fr-wire`、`serde`、`serde_json`、`uuid`，不依赖 dougong/工具域/会话域。
+- `FsDomain::serve(plugin_name, method, payload)` 的 describe 回复由调用方传入插件名（`fr-tools-builtin` 传 `crate::service::PLUGIN_NAME`），共享 crate 不硬编码宿主插件名。
+- `fr-tools-builtin` 在 crate 根 `pub use fr_fs_domain::{fence, fs_domain, fs_types, fsio};` 保持既有 `fr_tools_builtin::fs_domain::...` 等公共路径；`fs_domain`/`fence` 测试迁到 `src/fs_domain/tests.rs`、`src/fence/tests.rs`（共 15 条），不增加体量基线。
+- `fr-ssh-helper-runtime` 的 `Cargo.toml` 改为依赖 `fr-fs-domain`，移除 `fr-tools-builtin`；`fs_ops.rs` 改用 `fr_fs_domain::{fs_domain, fs_types, fence, fsio}`。workspace members/workspace.dependencies、根 `AGENTS.md` crate 地图（84 members / 13 rlibs）与相关 crate `AGENTS.md` 同步更新。
+
+**验收**
+- `cargo test -p fr-fs-domain`（15 passed）；`cargo test -p fr-tools-builtin` 与 `cargo test -p fr-ssh-helper-runtime --test ssh_direct` 全绿。
+- `cargo tree -p fr-ssh-helper-runtime -i fr-tools-builtin` 无输出（依赖边已消除）；`cargo tree -p fr-ssh-helper-runtime` 仅见 `fr-fs-domain`。
+- `python3 scripts/check-size.py` 无新增超限文件/基线增长；公共路径 `fr_tools_builtin::fs_domain::...` 不变。
+
+### 7.6 R6（CI 回归）`tmux_smoke_covers_approvals_questions_holdback_and_exit` 失败
+
+**问题与根因**
+- CI `quality` 全量门在 `cargo test --workspace` 中失败：`crates/fr/tests/tui_smoke.rs:112` 报 `scripts/tui-smoke.sh failed with exit status: 1`，测试总耗时约 32s（单条 `wait_for` 默认 25s 超时形状）。
+- `tui_smoke.rs` 的 5 条测试在同一测试二进制内默认并行运行，各自启动真实 `fr tui`、tmux server 与 python 脚本端点；CI runner CPU/磁盘受限时并发启动与 UI 等待互相争用，导致 tmux 脚本中的 25s `wait_for` 超时。本地单条直接运行通过，串行 5 条亦通过（56.74s）。
+
+**处置（已实施）**
+- `crates/fr/tests/tui_smoke.rs` 增加进程内 `SMOKE_LOCK: Mutex<()>`，`run_script` 串行化 5 个 tmux 脚本，避免同时抢占资源。
+- `scripts/tui-smoke.sh` 的 `wait_for` 默认等待从 250 tries（25s）提高到 600 tries（60s），只放宽 UI 等待窗口，不放宽断言内容。
+- CI 重试族按既有判例登记 `tui_smoke`（`.github/workflows/quality.yml` 的测试失败一次整门重试正则），`doc/quality-gates.md` 同步更新；永久失败仍会失败，lint/build 错误不重试。
+
+**验收**
+- `cargo test -p fr --test tui_smoke`（真实 tmux + 新构建产物）：5 passed（56.74s，串行）。
+- 全量 `FR_DSH_SOURCE=... ./scripts/check.sh` 的构建/格式/结构门/clippy/非 PTY 测试通过；tmux 冒烟在全访问环境 5/5 通过（详见 7.8 与执行环境说明）。
+
+### 7.7 复审项执行清单与优先级
+
+| 项 | 优先级 | 工作量 | 风险 | 处置 |
+| --- | --- | --- | --- | --- |
+| R1 TUI `ui_loop` context + 事件源拆分 | P1 | 中 | 中（行为敏感） | LoopContext + 4 个事件源子模块（已实施） |
+| R4 协议字面值改命名常量 + 类型化 payload | P1（快赢） | 小 | 低 | 25 处字面值清零 + 监听 DTO 入 fr-wire（已实施） |
+| R3 Web `use-session-actions` 拆分 | P2 | 中 | 低–中 | 6 个聚焦 hooks + 组合根（已实施） |
+| R2 LoopDriver 共享状态解耦 | P2 | 中 | 中 | 四组私有状态 + 窄上下文 + 结构 ratchet（已实施） |
+| R5 ssh helper 依赖边界 | P3 | 中 | 低 | 抽取 `fr-fs-domain` 共享 rlib，移除 `fr-tools-builtin` 依赖（已实施） |
+| R6 CI tmux_smoke 失败 | P1（CI） | 小 | 低 | 测试串行化 + wait 60s + CI 重试族登记（已实施） |
+
+**执行清单（实施后勾选并附提交号/回执）**
+- [x] R1 `ui_loop` 参数收为 `LoopContext`，按事件来源拆处理单元；`fr-tui` 473 tests 全绿、行为无回归
+- [x] R2 `LoopDriver` 私有状态分组 + 窄上下文 + 结构 ratchet 落地；179 tests 全绿、零 warning
+- [x] R3 `use-session-actions.ts` 拆为聚焦 hooks；typecheck + 501 vitest tests 全绿
+- [x] R4 生产协议字面值替换为 `fr_wire` 常量；类型化 payload 首期落地；相关测试全绿
+- [x] R5 `fr-fs-domain` 抽取落地；`fr-ssh-helper-runtime` 移除 `fr-tools-builtin` 依赖；相关测试全绿
+- [x] R6 `tui_smoke` 串行化/等待窗口/CI 重试族登记落地；5 条 tmux smoke 全绿（全访问下 56.74s）
+- [x] 全量门禁回执：`FR_DSH_SOURCE=... ./scripts/check.sh` exit 0 与 `./scripts/check-web.sh` exit 0（见 7.8）
+
+### 7.8 本轮验证回执（2026-12-21）
+
+```bash
+# 全量门（最终回执，均 exit 0）
+FR_DSH_SOURCE="$HOME/project/reference/cordis/deepseek-harness" ./scripts/check.sh
+#   日志 /tmp/final_check4.log：build → fmt --check → check-size/check-deps/audit-unwraps/debt-report
+#   → clippy --workspace --all-targets -- -D warnings → cargo test --workspace
+#   → cargo doc --workspace --no-deps（RUSTDOCFLAGS=-D warnings）→ agent-spec 三门 → all gates passed
+./scripts/check-web.sh
+#   日志 /tmp/final_web.log：npm ci → tsc --noEmit → vitest（36 files / 501 tests）→ vite build → web gate passed
+```
+
+- 专项测试：`fr-fs-domain` 15 passed；`fr-tools-builtin` 438 passed（含新增 `projection_cache_selectors_match_the_owner_constants` 钉测，需 `FR_DSH_SOURCE`）；`fr-agent-loop` 179 passed；`fr-tui` 473 passed；`fr-ssh-helper-runtime --test ssh_direct` 5 passed；`fr --test tui_smoke` 5 passed（串行约 57s）；`fr --test web_components_contract` 74 passed；`fr --test quality_scope_gates` 18 passed。
+- 结构门：`check-size.py` 64 oversized baseline / 725 ratchets，无回归（`web_components_contract.rs` 因纳入 6 个拆分 hooks 的 6 行增长已通过 `--allow-growth` 记录理由）；`check-deps.py` 49 重复依赖族一致；`audit-unwraps.py` 398 sites / 138 files 精确匹配。
+- 依赖边：`cargo tree -p fr-ssh-helper-runtime -i fr-tools-builtin` 无输出；helper 仅见 `fr-fs-domain`。
+- 生产协议字面值扫描：生产 `grant/require` 裸 service/method 字面值 0。
+
+**通用验收（每项均适用）**
+- 每项独立提交，可单独 `git revert`；纯搬迁/重构与语义修复分开提交。
+- 行为与协议不变：不改 wire 字段/方法号/事件名、提示词文本、会话 v4 格式、CLI 参数；公共 API 路径保持。
+- 测试数量不减少；禁止放宽 lint、删测试/断言、`--test-threads=1` 掩盖失败。
+- 更新受影响 crate 的 `AGENTS.md`“关键文件”契约卡。
+

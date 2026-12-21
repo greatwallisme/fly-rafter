@@ -17,6 +17,13 @@ use std::ffi::c_void;
 /// The plugin name the host registers the artifact under.
 pub const PLUGIN_NAME: &str = "fr-tools-builtin";
 
+/// The `'session-projection-cache'` selectors consumed by this plugin. The
+/// owner crate holds the wire face; these values are pinned by test to its
+/// constants (fr-wire's frozen roster intentionally excludes this seam).
+pub(super) const PROJECTION_CACHE_SERVICE_NAME: &str = "session-projection-cache";
+pub(super) const PROJECTION_CACHE_METHOD_WRITE: u32 = 3;
+pub(super) const PROJECTION_CACHE_METHOD_SEED: u32 = 5;
+
 /// The kernel-event ids the descriptor's listen map binds (the
 /// fr-agent-loop `EV_CHUNK_READY` judgment: the map value rides the
 /// `on_event` dispatch).
@@ -192,7 +199,9 @@ pub(super) unsafe extern "C" fn call(
     let reply = if (fr_wire::services::fs::METHOD_DESCRIBE..=fr_wire::services::fs::METHOD_MKDIR)
         .contains(&method)
     {
-        state.fs().serve(method, payload)
+        state
+            .fs()
+            .serve(crate::service::PLUGIN_NAME, method, payload)
     } else if (crate::service::METHOD_READ_EXECUTE..=crate::service::METHOD_EDIT_PRESENTATION_META)
         .contains(&method)
     {
@@ -565,7 +574,11 @@ pub(super) fn handle_session_event(
     // racing the cache's own listener on the same event.
     if is_turn_end {
         let payload = serde_json::to_vec(&json!({ "id": header.session_id })).unwrap_or_default();
-        let _ = link.require("session-projection-cache", 3, &payload);
+        let _ = link.require(
+            PROJECTION_CACHE_SERVICE_NAME,
+            PROJECTION_CACHE_METHOD_WRITE,
+            &payload,
+        );
     }
     Ok(())
 }
@@ -650,7 +663,13 @@ pub(super) fn seed_cells(link: &HostLink, id: &str) -> Option<(ProjectionCells, 
         "inheritedEventCount": inherited,
     }))
     .ok()?;
-    let seed = link.require("session-projection-cache", 5, &payload).ok()?;
+    let seed = link
+        .require(
+            PROJECTION_CACHE_SERVICE_NAME,
+            PROJECTION_CACHE_METHOD_SEED,
+            &payload,
+        )
+        .ok()?;
     let seed: Value = serde_json::from_slice(&seed).ok()?;
     let rows = seed.get("rows").cloned()?;
     let value_of = |key: &str| {

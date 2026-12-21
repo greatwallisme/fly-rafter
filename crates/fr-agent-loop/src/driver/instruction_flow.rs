@@ -1,10 +1,11 @@
 use super::{
-    DriverError, InstructionsBridge, LoopDriver, PlannedCall, ToolExecution, ToolExecutionResult,
+    DriverError, InstructionsBridge, PlannedCall, SessionReads, ToolExecution, ToolExecutionResult,
 };
 use crate::agent_events::PreStepDecision;
 use crate::assistant_stream::AssistantStreamAttempt;
 use crate::inbox::InboxTarget;
 use crate::loop_inbox::LoopInbox;
+use crate::runtime_context::RuntimeContextProjection;
 use fr_wire::ContentBlock;
 use fr_wire::KnownContentBlock;
 use fr_wire::RawObject;
@@ -291,7 +292,36 @@ pub(super) fn tool_call_views(message: &Message) -> Vec<ToolCallView> {
         .collect()
 }
 
-impl LoopDriver {
+/// The narrow state view the instruction fold operates on.
+///
+/// The fold owns no driver fields: the loop engine lends only the inbox,
+/// runtime-context projection, message-id source, touched-path buffer, and
+/// session read face it needs.
+pub(super) struct InstructionFlow<'a> {
+    inbox: &'a mut LoopInbox,
+    runtime_context: &'a RuntimeContextProjection,
+    next_id: &'a dyn Fn() -> MessageId,
+    touched_paths: &'a mut Vec<String>,
+    reads: &'a mut dyn SessionReads,
+}
+
+impl<'a> InstructionFlow<'a> {
+    pub(super) fn new(
+        inbox: &'a mut LoopInbox,
+        runtime_context: &'a RuntimeContextProjection,
+        next_id: &'a dyn Fn() -> MessageId,
+        touched_paths: &'a mut Vec<String>,
+        reads: &'a mut dyn SessionReads,
+    ) -> Self {
+        Self {
+            inbox,
+            runtime_context,
+            next_id,
+            touched_paths,
+            reads,
+        }
+    }
+
     /// Decodes a short-circuited `agent/pre-step` chain value (the dsh
     /// Inserts the runtime-context snapshot where dsh's innermost tail puts
     /// it when a kernel listener short-circuited the chain.
@@ -331,9 +361,9 @@ impl LoopDriver {
                 starts_request_series,
             };
         }
-        let Some(context) =
-            self.runtime_context
-                .project(joined_sections, context_sections, &self.next_id)
+        let Some(context) = self
+            .runtime_context
+            .project(joined_sections, context_sections, || (self.next_id)())
         else {
             return PreStepDecision::Enter {
                 messages,
@@ -365,7 +395,7 @@ impl LoopDriver {
         decision: PreStepDecision,
         step: u64,
     ) -> Result<PreStepDecision, DriverError> {
-        let pending = pending_instructions(&self.inbox);
+        let pending = pending_instructions(self.inbox);
         let surface: Vec<Message> = self
             .reads
             .derive_messages()
@@ -373,9 +403,9 @@ impl LoopDriver {
             .into_iter()
             .filter(|message| message_role(message).is_some_and(|role| role == "user"))
             .collect();
-        let touched = std::mem::take(&mut self.touched_paths);
+        let touched = std::mem::take(&mut *self.touched_paths);
         let desired = bridge
-            .compose(&self.next_id, claimed, &pending, &touched, &surface)
+            .compose(self.next_id, claimed, &pending, &touched, &surface)
             .map_err(DriverError::Prompt)?;
         let keep_pending = matches!(decision, PreStepDecision::Reject)
             || (matches!(
@@ -443,7 +473,7 @@ impl LoopDriver {
         surface: &[Message],
         desired: Option<Message>,
     ) -> Result<(), DriverError> {
-        let pending = pending_instructions(&self.inbox);
+        let pending = pending_instructions(self.inbox);
         let already_supplied = desired.as_ref().is_some_and(|desired| {
             claimed
                 .iter()
@@ -497,18 +527,19 @@ impl LoopDriver {
         }
         Ok(())
     }
-    /// Whether the assembled tool schemas differ from the logged request
-    /// header's (dsh `toolsChanged`, agent.ts:294: the canonical header
-    /// with the assembled tools fails `headerEquals` against the logged
-    /// baseline — the schema compare is the order-sensitive wire JSON).
-    ///
-    /// # Errors
-    ///
-    /// Returns the request-header read failure.
-    pub(super) fn tools_changed(baseline: Option<&EpochHeader>, tools: &[ToolSchema]) -> bool {
-        let Some(baseline) = baseline else {
-            return false;
-        };
-        !fr_session::session::header_tools_equal(baseline.tools.as_deref(), tools)
-    }
+}
+
+/// Whether the assembled tool schemas differ from the logged request
+/// header's (dsh `toolsChanged`, agent.ts:294: the canonical header
+/// with the assembled tools fails `headerEquals` against the logged
+/// baseline — the schema compare is the order-sensitive wire JSON).
+///
+/// # Errors
+///
+/// Returns the request-header read failure.
+pub(super) fn tools_changed(baseline: Option<&EpochHeader>, tools: &[ToolSchema]) -> bool {
+    let Some(baseline) = baseline else {
+        return false;
+    };
+    !fr_session::session::header_tools_equal(baseline.tools.as_deref(), tools)
 }

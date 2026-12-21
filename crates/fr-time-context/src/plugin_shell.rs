@@ -559,7 +559,10 @@ pub(crate) unsafe extern "C" fn setup(
     // reads, and the relay cannot declare an inject on this plugin without
     // closing a declaration cycle (the fr-working-directory judgment). The
     // target is committed here because this plugin injects it.
-    if let Err(error) = outbound.grant("session-projections", SERVICE_NAME) {
+    if let Err(error) = outbound.grant(
+        fr_wire::services::session_projections::SERVICE_NAME,
+        SERVICE_NAME,
+    ) {
         eprintln!("fr: time-context: {error}");
         return std::ptr::null_mut();
     }

@@ -51,7 +51,6 @@ use instruction_flow::{
     is_user_message, rewrite_content, tool_call_views, tool_result_message, touched_path,
 };
 mod retry;
-use retry::{AttemptEnd, RetryRuling};
 mod tool_dispatch;
 mod turn_boundary;
 

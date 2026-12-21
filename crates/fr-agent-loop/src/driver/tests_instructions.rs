@@ -170,7 +170,7 @@ fn skills_transform_runs_between_the_waterfall_and_the_instructions_fold() {
         |_| {},
         Some(Box::new(instructions)),
     );
-    harness.driver.skills = Some(Box::new(skills));
+    harness.driver.set_skills(Box::new(skills));
     let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
     harness.mailbox.enqueue(InboundCommand::Input {
         target: crate::inbox::InboxTarget::NextTurn,
@@ -225,7 +225,7 @@ fn skills_transform_skips_a_rejected_waterfall() {
         },
         None,
     );
-    harness.driver.skills = Some(Box::new(skills));
+    harness.driver.set_skills(Box::new(skills));
     let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
     harness.mailbox.enqueue(InboundCommand::Input {
         target: crate::inbox::InboxTarget::NextTurn,
@@ -267,7 +267,7 @@ fn skills_transform_failure_fails_the_step_boundary() {
         |_| {},
         None,
     );
-    harness.driver.skills = Some(Box::new(skills));
+    harness.driver.set_skills(Box::new(skills));
     let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
     harness.mailbox.enqueue(InboundCommand::Input {
         target: crate::inbox::InboxTarget::NextTurn,

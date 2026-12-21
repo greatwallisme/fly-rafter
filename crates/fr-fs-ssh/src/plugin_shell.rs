@@ -136,7 +136,7 @@ pub(crate) unsafe extern "C" fn setup(
     // copied by value.
     let host_copy = unsafe { *host };
     let link = HostLink::new(host_copy);
-    if let Err(error) = link.grant("builtin-tools", face::SERVICE_NAME) {
+    if let Err(error) = link.grant(fr_wire::services::builtin::SERVICE_NAME, face::SERVICE_NAME) {
         eprintln!("fr: {PLUGIN_NAME}: activation refused: {error}");
         return std::ptr::null_mut();
     }

@@ -740,3 +740,38 @@ impl fmt::Debug for DriverDeps {
         f.debug_struct("DriverDeps").finish_non_exhaustive()
     }
 }
+
+/// The narrow event-append seam consumed by driver concern modules.
+///
+/// The journal owns the durable append plus the runtime-context and
+/// step-recovery observers; concern modules only hand it one encoded event.
+pub(super) trait EventSink {
+    /// Appends one encoded event and advances the observed projections.
+    ///
+    /// # Errors
+    ///
+    /// Returns the session-client append failure.
+    fn append_event(
+        &mut self,
+        type_name: &str,
+        data: &serde_json::Value,
+        surface_op: Option<&fr_wire::event::SurfaceOp>,
+        source_event_seqs: Option<&[SessionSeq]>,
+    ) -> Result<SessionEvent, DriverError>;
+}
+
+/// Encodes one typed event payload and hands it to an [`EventSink`].
+///
+/// # Errors
+///
+/// Returns the payload encode or durable append failure.
+pub(super) fn append_typed_event<T: serde::Serialize>(
+    sink: &mut dyn EventSink,
+    type_name: &str,
+    data: &T,
+    surface_op: Option<&fr_wire::event::SurfaceOp>,
+    source_event_seqs: Option<&[SessionSeq]>,
+) -> Result<SessionEvent, DriverError> {
+    let value = serde_json::to_value(data).map_err(|error| DriverError::Text(error.to_string()))?;
+    sink.append_event(type_name, &value, surface_op, source_event_seqs)
+}

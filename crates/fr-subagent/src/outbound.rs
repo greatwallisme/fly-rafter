@@ -546,16 +546,22 @@ pub fn register_all(
     // park this setup until the tools and system-prompt activations commit,
     // so both grant targets are committed here.
     outbound
-        .grant("tools", wire::SERVICE_NAME)
+        .grant(fr_wire::services::tools::SERVICE_NAME, wire::SERVICE_NAME)
         .map_err(|detail| format!("grant tools: {detail}"))?;
     outbound
-        .grant("system-prompt", wire::SERVICE_NAME)
+        .grant(
+            fr_wire::services::system_prompt::SERVICE_NAME,
+            wire::SERVICE_NAME,
+        )
         .map_err(|detail| format!("grant system-prompt: {detail}"))?;
     // The projection relay materializes the four subagent folds during a
     // checkpoint; the session-projections owner must be able to call them
     // (the Q110′A′ fold relay, REQ-FR-SESSION-23).
     outbound
-        .grant("session-projections", wire::SERVICE_NAME)
+        .grant(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            wire::SERVICE_NAME,
+        )
         .map_err(|detail| format!("grant session-projections: {detail}"))?;
     Ok(())
 }

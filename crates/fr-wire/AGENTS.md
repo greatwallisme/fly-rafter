@@ -6,11 +6,11 @@
 
 - 形态：纯 rlib 支撑件（非插件）；每个插件工件链接自己的一份副本。
 - 边界：dylib 动态通道只传 JSON 字节；跨边界的只有值，不携带指针或运行时状态。
-- 服务面真源：`src/services.rs` 声明插件间服务名与方法选择子；宿主→入口 startup 服务与 `session-projection-cache` 选择子由各自 crate 持有。owner 侧本地选择子必须以等值钉测绑定 fr-wire 表。
+- 服务面真源：`src/services.rs` 声明插件间服务名与方法选择子；宿主→入口 startup 服务与 `session-projection-cache` 选择子由各自 crate 持有。`tools` 监听注册 DTO（`WireStage`/`WireEndpoint`/`RegisterListenerRequest` 等）在 fr-wire 的 `tools` 模块中；owner 侧本地选择子必须以等值钉测绑定 fr-wire 表。
 
 ## 关键文件
 
-- `src/services.rs` — 跨插件服务契约入口（跨领域常量、`McpRouteKind` 与按服务族 `pub use`）；服务族实现在 `src/services/{agent,session,mcp,web,misc}.rs`，测试在 `src/services/tests.rs`；`builtin::METHOD_REGISTER_ENV_CONTRIBUTOR=206` 为固定值 shell-env contributor 注册面。
+- `src/services.rs` — 跨插件服务契约入口（跨领域常量、`McpRouteKind` 与按服务族 `pub use`）；服务族实现在 `src/services/{agent,session,mcp,web,misc}.rs`，测试在 `src/services/tests.rs`；`builtin::METHOD_REGISTER_ENV_CONTRIBUTOR=206` 为固定值 shell-env contributor 注册面；`tools` 模块承载监听注册 DTO。
 - `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。已知事件的 12 个 `*Data` 各带 `#[serde(flatten)] extra: RawObject`，未知写入者字段在解码/再编码往返中原样保留（`user/message` 的 data 即消息本体，`:extra` 在 `Message` 上）。
 - `src/message.rs` / `src/content.rs` — 消息、内容块与附件引用。
 - `src/stream.rs` / `src/call_config.rs` — 模型流 chunk 与调用配置/工具 schema。

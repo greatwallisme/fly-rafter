@@ -35,9 +35,10 @@
   "files": {
     "crates/fr-agent-loop/src/configured_agents.rs": 1,
     "crates/fr-agent-loop/src/driver/instruction_flow.rs": 1,
-    "crates/fr-agent-loop/src/driver/loop_engine.rs": 6,
+    "crates/fr-agent-loop/src/driver/loop_engine.rs": 5,
+    "crates/fr-agent-loop/src/driver/loop_engine/step.rs": 1,
+    "crates/fr-agent-loop/src/driver/loop_engine/turn.rs": 2,
     "crates/fr-agent-loop/src/driver/tool_dispatch.rs": 2,
-    "crates/fr-agent-loop/src/driver/turn_boundary.rs": 2,
     "crates/fr-agent-loop/src/driver/types.rs": 1,
     "crates/fr-agent-loop/src/llm_client.rs": 2,
     "crates/fr-agent-loop/src/loop_inbox.rs": 2,
@@ -55,6 +56,8 @@
     "crates/fr-config/src/dump.rs": 1,
     "crates/fr-config/src/patch.rs": 1,
     "crates/fr-config/src/stack.rs": 1,
+    "crates/fr-fs-domain/src/fs_domain.rs": 2,
+    "crates/fr-fs-domain/src/fsio.rs": 1,
     "crates/fr-guard-repeat-reminder/src/lib.rs": 1,
     "crates/fr-guard-repeat-reminder/src/plugin_shell.rs": 1,
     "crates/fr-guard-timeout/src/plugin_shell.rs": 1,
@@ -139,10 +142,8 @@
     "crates/fr-tool-workflow/src/schema.rs": 1,
     "crates/fr-tool-worktree/src/schema.rs": 1,
     "crates/fr-tools-builtin/src/fs_diff.rs": 3,
-    "crates/fr-tools-builtin/src/fs_domain.rs": 2,
     "crates/fr-tools-builtin/src/fs_read_render.rs": 1,
     "crates/fr-tools-builtin/src/fs_sandbox.rs": 1,
-    "crates/fr-tools-builtin/src/fsio.rs": 1,
     "crates/fr-tools-builtin/src/goal_service.rs": 1,
     "crates/fr-tools-builtin/src/plugin_manager_tools.rs": 2,
     "crates/fr-tools-builtin/src/schema.rs": 26,
@@ -171,5 +172,16 @@
     "crates/fr/src/main.rs": 3,
     "crates/fr/src/pump.rs": 1
   },
-  "growth_approvals": []
+  "growth_approvals": [
+    {
+      "items": [
+        "crates/fr-agent-loop/src/driver/loop_engine/step.rs: 1 > baseline 0",
+        "crates/fr-agent-loop/src/driver/loop_engine/turn.rs: 2 > baseline 0",
+        "crates/fr-fs-domain/src/fs_domain.rs: 2 > baseline 0",
+        "crates/fr-fs-domain/src/fsio.rs: 1 > baseline 0"
+      ],
+      "reason": "R2/R5 module moves preserve unwrap site totals: loop_engine->step/turn and fr-tools-builtin fs modules->fr-fs-domain (net site count unchanged)",
+      "scope": "unwrap-audit"
+    }
+  ]
 }

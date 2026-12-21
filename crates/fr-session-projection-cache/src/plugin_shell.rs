@@ -25,26 +25,12 @@ use crate::core::{
 };
 use crate::worker::{Msg, Worker, classify_event_fields};
 
-/// The provided service name.
-pub const SERVICE_NAME: &str = "session-projection-cache";
+pub use crate::{
+    METHOD_CACHED_PREDECESSOR_TITLE, METHOD_CACHED_SNAPSHOT, METHOD_COLD_SNAPSHOT,
+    METHOD_FLUSH_ALL, METHOD_HYDRATE_PREPARED, METHOD_SEED, METHOD_WRITE, SERVICE_NAME,
+};
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-session-projection-cache";
-
-/// The zero-I/O listing read (`{header, keys?}` → `{snapshot}`).
-pub const METHOD_CACHED_SNAPSHOT: u32 = 0;
-/// The predecessor title hint (`{header}` → `{snapshot}`).
-pub const METHOD_CACHED_PREDECESSOR_TITLE: u32 = 1;
-/// Hydration (`{id, header, inheritedEventCount, events}` → snapshot).
-pub const METHOD_HYDRATE_PREPARED: u32 = 2;
-/// The immediate durable checkpoint (`{id}` → `{ok}`).
-pub const METHOD_WRITE: u32 = 3;
-/// The cold-read seeding path (`{header, inheritedEventCount, events}`).
-pub const METHOD_COLD_SNAPSHOT: u32 = 4;
-/// The push-registrant seed rows (`{id, header, inheritedEventCount}`).
-pub const METHOD_SEED: u32 = 5;
-/// The shutdown flush (`{}` → `{written, failed}`): checkpoint every
-/// session the activation has observed, before the plugin tree retires.
-pub const METHOD_FLUSH_ALL: u32 = 6;
 
 const DESCRIPTOR: &str = concat!(
     "{\"name\":\"fr-session-projection-cache\",\"version\":\"",

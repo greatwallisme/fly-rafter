@@ -1,6 +1,6 @@
 // Rust guideline compliant 2026-12-19
-//! Helper-side filesystem operations over the installed local provider
-//! (`fr-tools-builtin`'s composed local+sandbox filesystem).
+//! Helper-side filesystem operations over the shared local+sandbox
+//! filesystem domain (`fr-fs-domain`).
 //!
 //! It preserves canonical target identity, guarded atomic mutations, bounded
 //! byte reads, whole-text transfer caps and pull text streams.
@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use fr_fs_domain::fs_domain::{FsDomain, FsDomainConfig, StandingPolicy};
+use fr_fs_domain::fs_types::{
+    FsEditOutcome, FsEditRequest, FsError, FsErrorCode, FsInfo, FsKind, FsPathInfo, FsPathKind,
+    FsTarget, FsWriteIntent, FsWriteOutcome, WriteOperation,
+};
+use fr_fs_domain::{fence, fsio};
 use fr_ssh::protocol::{CancelToken, RpcError};
 use fr_ssh::schemas::{
     Edit, EditResult, Entry, Info, PathInfo, Policy, Target, WriteIntent, WriteResult,
 };
-use fr_tools_builtin::fs_domain::{FsDomain, FsDomainConfig, StandingPolicy};
-use fr_tools_builtin::fs_types::{
-    FsEditOutcome, FsEditRequest, FsError, FsErrorCode, FsInfo, FsKind, FsPathInfo, FsPathKind,
-    FsTarget, FsWriteIntent, FsWriteOutcome,
-};
-use fr_tools_builtin::{fence, fsio};
 use fr_wire::base64::encode_base64;
 use serde_json::{Value, json};
 
@@ -135,8 +135,8 @@ fn wire_path_info(info: &FsPathInfo) -> PathInfo {
 fn wire_write_result(outcome: &FsWriteOutcome) -> WriteResult {
     WriteResult {
         operation: match outcome.operation {
-            fr_tools_builtin::fs_types::WriteOperation::Create => "create".to_owned(),
-            fr_tools_builtin::fs_types::WriteOperation::Update => "update".to_owned(),
+            WriteOperation::Create => "create".to_owned(),
+            WriteOperation::Update => "update".to_owned(),
         },
         version: outcome.version.clone(),
         before: outcome.before.clone(),

@@ -551,6 +551,70 @@ pub mod tools {
     /// Declares one calling agent's presentation mode (dsh `presentAs`;
     /// the preset executor's ptc face).
     pub const METHOD_PRESENT_AS: u32 = 23;
+
+    /// The decision stages accepting endpoint registration (Q101′A); the
+    /// serde kebab-case forms are the dsh event names verbatim.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum WireStage {
+        /// The pre-dispatch allow/deny/cancel/ask gate.
+        PreExecute,
+        /// The around-dispatch wrapper.
+        Execute,
+        /// The post-dispatch accept/replace/block gate.
+        PostExecute,
+        /// The durable PTC dispatch-log copy reshape (the dsh
+        /// `tools/ptc-dispatch-log`; the Q101′A fourth segment, 2026-11-03
+        /// ruling). The invocation point is the `run_code` bridge (Phase
+        /// 18, Q96-A) — registration and the chain live here in the
+        /// meantime.
+        DispatchLog,
+    }
+
+    impl WireStage {
+        /// The stage name as it appears on the wire.
+        #[must_use]
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::PreExecute => "pre-execute",
+                Self::Execute => "execute",
+                Self::PostExecute => "post-execute",
+                Self::DispatchLog => "dispatch-log",
+            }
+        }
+    }
+
+    /// One registered callback endpoint (service + method selector).
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    pub struct WireEndpoint {
+        /// The endpoint service name.
+        pub service: String,
+        /// The endpoint method selector.
+        pub method: u32,
+    }
+
+    /// The register-listener request.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    pub struct RegisterListenerRequest {
+        /// The decision stage the endpoint joins.
+        pub stage: WireStage,
+        /// The callback endpoint.
+        pub endpoint: WireEndpoint,
+    }
+
+    /// The register-listener reply.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    pub struct RegisterListenerReply {
+        /// The registration id (the unregister key).
+        pub id: u64,
+    }
+
+    /// The unregister-listener request.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    pub struct UnregisterListenerRequest {
+        /// The registration id being removed.
+        pub id: u64,
+    }
 }
 
 /// The `'lsp'` service face (owner crate `fr-lsp`; dsh `ctx.lsp`).

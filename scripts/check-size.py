@@ -51,6 +51,8 @@ SOFT_TS_LIMIT = 600
 
 UNSAFE_SEND_SYNC = re.compile(r"unsafe\s+impl\s+(?:Send|Sync)\s+for\s+\w+")
 UNSAFE_HOST_LINK = re.compile(r"unsafe\s+impl\s+(?:Send|Sync)\s+for\s+HostLink\b")
+IMPL_LOOP_DRIVER = re.compile(r"\bimpl\s+LoopDriver\b")
+LOOP_DRIVER_PUB_FIELD = re.compile(r"^\s*pub(?:\([^)]*\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*:", re.MULTILINE)
 INCLUDE_MACRO = re.compile(r"\binclude!\s*\(")
 MOUNT_CALL = re.compile(r"\.mount\s*\(")
 INLINE_TEST_MOD = re.compile(
@@ -297,6 +299,30 @@ def scan_ratchets(structure) -> dict[str, int]:
         p.read_text(encoding="utf-8", errors="replace")
         for p in list((ROOT / "crates").glob("*/Cargo.toml")) + [ROOT / "Cargo.toml"]
     )
+    driver_root = ROOT / "crates" / "fr-agent-loop" / "src" / "driver"
+    engine_root = driver_root / "loop_engine"
+    engine_entry = driver_root / "loop_engine.rs"
+    loop_driver_pub_fields = 0
+    if engine_entry.exists():
+        entry_text = engine_entry.read_text(encoding="utf-8", errors="replace")
+        struct_match = re.search(
+            r"pub\s+struct\s+LoopDriver\s*\{(.*?)\n\}",
+            entry_text,
+            re.DOTALL,
+        )
+        if struct_match:
+            loop_driver_pub_fields = len(
+                LOOP_DRIVER_PUB_FIELD.findall(struct_match.group(1))
+            )
+    loop_driver_impls_outside_engine = 0
+    if driver_root.exists():
+        for path in sorted(driver_root.rglob("*.rs")):
+            if path == engine_entry or engine_root in path.parents:
+                continue
+            masked = strip_comments_and_strings(
+                path.read_text(encoding="utf-8", errors="replace")
+            )
+            loop_driver_impls_outside_engine += len(IMPL_LOOP_DRIVER.findall(masked))
     return {
         "include_macro": sum(len(INCLUDE_MACRO.findall(t)) for t in all_rs.values()),
         "internal_test_feature": cargo_text.count("internal-test"),
@@ -315,6 +341,8 @@ def scan_ratchets(structure) -> dict[str, int]:
         "direct_fs_reads": structure["direct_fs_reads"],
         "direct_from_raw_parts": structure["direct_from_raw_parts"],
         "direct_lock_expect": structure["direct_lock_expect"],
+        "loop_driver_pub_fields": loop_driver_pub_fields,
+        "loop_driver_impls_outside_engine": loop_driver_impls_outside_engine,
     }
 
 

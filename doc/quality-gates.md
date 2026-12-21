@@ -13,7 +13,7 @@
 
 - 新文件超过硬阈值会直接失败；生产/测试文件超过软阈值会在 `check-size.py --summary` 与债务报告中预警，应在继续加功能前先拆职责。
 - 禁止：`parts/` 目录、编号文件（`1-...`/`01_...`）、`src/**/tests/**` 深层测试目录、新内联 `#[cfg(test)] mod <name> { ... }`。测试放同目录 `foo/tests.rs`、`tests_<theme>.rs` 或单层 `test_support.rs`。
-- 共享机制只允许一个实现：HostLink/Vtable → `fr-host-link`；有界读取 → `fr-fs-util`；可取消等待 → `fr-timeout::WaitToken`；环境读取 → `fr-config::process`。新增 crate 不得复制这些包装。
+- 共享机制只允许一个实现：HostLink/Vtable → `fr-host-link`；有界读取 → `fr-fs-util`；文件系统域与策略围栏 → `fr-fs-domain`；可取消等待 → `fr-timeout::WaitToken`；环境读取 → `fr-config::process`。新增 crate 不得复制这些包装。
 
 ## 2. 自动 ratchet 清单
 
@@ -21,7 +21,8 @@
 
 - `include!`、`internal-test` feature、`unsafe impl Send/Sync`、`unsafe impl ... HostLink`、生产 `thread::sleep`、`.mount(`；
 - 结构红线：`parts/`、编号文件、深层 tests 目录、内联测试模块数及逐文件计数；
-- 生产直接访问：插件内直接 `env::var*`、裸 `fs::read*`、`from_raw_parts`（`fr-host-link` 外）、生产 `.lock().expect(`。
+- 生产直接访问：插件内直接 `env::var*`、裸 `fs::read*`、`from_raw_parts`（`fr-host-link` 外）、生产 `.lock().expect(`；
+- `LoopDriver` 所有权边界：`loop_driver_pub_fields` 与 `loop_driver_impls_outside_engine` 基线归零，禁止在 `driver/loop_engine*` 外实现 `LoopDriver` 或暴露公共字段。
 
 `scripts/audit-unwraps.py` 检查并 ratchet 生产 `unwrap/expect/panic!/unreachable!/todo!/unimplemented!`：
 
@@ -71,5 +72,5 @@ python3 scripts/debt-report.py --record   # 追加 doc/debt-trend.jsonl（随债
 
 ## 6. 门禁与限制
 
-- 正式门禁是本地 `FR_DSH_SOURCE=... ./scripts/check.sh` 与 `cd web && ./scripts/check-web.sh`，提交说明必须带验证回执（模板见 `doc/commit-template.txt`）。仓库同时提供 `.github/workflows/quality.yml`，在 CI 中拉取固定 commit 的 deepseek-harness/dougong 并原样复用 `scripts/check.sh` + `scripts/check-web.sh`，不另建阈值；既有规则仍禁止安装 pre-commit 钩子。CI 对 AGENTS 已登记的负载敏感 e2e flake 族（`host_boot`/`provider_wiring`/`headless_run`/`sdk_flow`/`acp_delegate`）在测试失败时自动整门重试一次；永久失败重试后仍失败，lint/build 错误不重试。
+- 正式门禁是本地 `FR_DSH_SOURCE=... ./scripts/check.sh` 与 `cd web && ./scripts/check-web.sh`，提交说明必须带验证回执（模板见 `doc/commit-template.txt`）。仓库同时提供 `.github/workflows/quality.yml`，在 CI 中拉取固定 commit 的 deepseek-harness/dougong 并原样复用 `scripts/check.sh` + `scripts/check-web.sh`，不另建阈值；既有规则仍禁止安装 pre-commit 钩子。CI 对 AGENTS 已登记的负载敏感 e2e flake 族（`host_boot`/`provider_wiring`/`headless_run`/`sdk_flow`/`acp_delegate`/`tui_smoke`）在测试失败时自动整门重试一次；永久失败重试后仍失败，lint/build 错误不重试。
 - 软阈值只是预警，不阻塞；硬阈值、结构和 ratchet 失败必须修复或按上面的 `--allow-growth` 评审流程更新基线。

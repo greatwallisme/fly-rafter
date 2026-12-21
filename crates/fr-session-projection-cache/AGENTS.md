@@ -15,7 +15,7 @@ durable 投影 checkpoint 缓存：每会话在 `session_projcache` storage doma
 - `src/worker.rs` — 写后端 worker：强制边（created/turn-end/disposed）立即 flush，其余已提交事件按 count/interval 节流；失败只记录。
 - `src/identity.rs` — checkpoint 绑定的日志身份（不可变 header 字段 + 精确继承切点）。
 - `src/config.rs` — 两个节流参数均为部署显式配置，无通用默认值。
-- `src/plugin_shell.rs` — dylib 壳与事件接线。
+- `src/plugin_shell.rs` — dylib 壳与事件接线；服务名与方法选择子由本 crate 持有（消费方以本地常量 + 等值钉测绑定）。
 
 ## 数据流与状态机
 

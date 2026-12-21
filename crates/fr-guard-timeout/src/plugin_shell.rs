@@ -18,9 +18,7 @@ use std::sync::Mutex;
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use fr_tools::service::{
-    ArmDeadline, ExecEnter, ExecExit, ExecReply, WireEndpoint, WireOutcome, WireStage,
-};
+use fr_tools::service::{ArmDeadline, ExecEnter, ExecExit, ExecReply, WireOutcome};
 use serde_json::{Value, json};
 
 use crate::{TOOL_TIMEOUT, tool_timeout_result};
@@ -62,13 +60,22 @@ impl ShellState {
     /// the tools face, or refuses the registration, never runs unguarded).
     fn try_new(link: Option<HostLink>) -> Option<Self> {
         let link = link?;
-        link.grant("tools", SERVICE_NAME).ok()?;
-        let registration = json!({
-            "stage": WireStage::Execute,
-            "endpoint": WireEndpoint { service: SERVICE_NAME.to_owned(), method: METHOD_LISTENER },
-        });
+        link.grant(fr_wire::services::tools::SERVICE_NAME, SERVICE_NAME)
+            .ok()?;
+        let registration = fr_wire::services::tools::RegisterListenerRequest {
+            stage: fr_wire::services::tools::WireStage::Execute,
+            endpoint: fr_wire::services::tools::WireEndpoint {
+                service: SERVICE_NAME.to_owned(),
+                method: METHOD_LISTENER,
+            },
+        };
         let payload = serde_json::to_vec(&registration).ok()?;
-        link.require("tools", 1, &payload).ok()?;
+        link.require(
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_REGISTER_LISTENER,
+            &payload,
+        )
+        .ok()?;
         Some(Self {
             budgets: Mutex::new(HashMap::new()),
         })

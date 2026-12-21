@@ -1,0 +1,26 @@
+[package]
+name = "fr-fs-domain"
+description = "Fly Rafter shared filesystem domain: local/sandbox filesystem types, IO mechanics, policy fence, and domain over the fs wire face"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "fr_fs_domain"
+crate-type = ["rlib"]
+doctest = false
+
+[dependencies]
+fr-fs-util.workspace = true
+fr-sandbox = { workspace = true, default-features = false }
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

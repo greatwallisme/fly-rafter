@@ -1,9 +1,13 @@
-use super::{DriverError, EVENT_REQUEST_ERROR, LoopDriver, PreparedCall, StepEndReason, llm_error};
+use super::types::{EventSink, append_typed_event};
+use super::{DriverError, EVENT_REQUEST_ERROR, PreparedCall, StepEndReason, llm_error};
+use crate::agent_events::AgentEvents;
 use crate::agent_events::RequestErrorEventPayload;
 use crate::agent_events::RequestErrorPayload;
 use crate::outbound::WATERFALL_MODE;
 use crate::plugin_shell::RetryWait;
+use crate::plugin_shell::SessionMailbox;
 use fr_llm::adapter::GenerateOptions;
+use fr_wire::ids::SessionId;
 
 /// The decoded retry ruling handed to the step loop (the 18c Q1A
 /// carrier): `InProcess` is the middleware face (no retry identity —
@@ -29,7 +33,29 @@ pub(super) enum AttemptEnd {
     Done(Option<StepEndReason>),
 }
 
-impl LoopDriver {
+/// The narrow state view the retry ruling and wait operate on.
+pub(super) struct RetryFlow<'a> {
+    session_id: &'a SessionId,
+    events: &'a AgentEvents,
+    mailbox: &'a SessionMailbox,
+    journal: &'a mut dyn EventSink,
+}
+
+impl<'a> RetryFlow<'a> {
+    pub(super) fn new(
+        session_id: &'a SessionId,
+        events: &'a AgentEvents,
+        mailbox: &'a SessionMailbox,
+        journal: &'a mut dyn EventSink,
+    ) -> Self {
+        Self {
+            session_id,
+            events,
+            mailbox,
+            journal,
+        }
+    }
+
     /// Rules one failed attempt's retry through the kernel chain first
     /// (the 17f outbound wiring): bus listeners rule before the
     /// in-process registry; an untouched chain keeps the no-retry
@@ -132,7 +158,8 @@ impl LoopDriver {
             }
         }
         if let (Some(retry_id), Some(retry)) = (wire_retry_id, wire_retry) {
-            self.commit(
+            append_typed_event(
+                self.journal,
                 fr_llm_retry::wire::EVENT_LLM_RETRY_STARTED,
                 &fr_llm_retry::wire::LlmRetryStartedEventData {
                     retry_id: retry_id.to_owned(),

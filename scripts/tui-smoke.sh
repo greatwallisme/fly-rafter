@@ -56,7 +56,7 @@ mkdir -p "$WORK/ws" "$WORK/home"
 snapshot() { tmux capture-pane -p -t "$SESSION" 2>/dev/null || true; }
 
 wait_for() {
-    local pattern=$1 tries=${2:-250}
+    local pattern=$1 tries=${2:-600}
     for _ in $(seq 1 "$tries"); do
         if snapshot | grep -qF -- "$pattern"; then
             return 0

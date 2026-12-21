@@ -290,8 +290,16 @@ impl BuiltinState {
 
         // The D31 grants: the tools fabric consumes the execute/render
         // endpoints; the projection relay consumes the fold endpoint.
-        link.grant("tools", "builtin-tools").ok()?;
-        link.grant("session-projections", "builtin-tools").ok()?;
+        link.grant(
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::builtin::SERVICE_NAME,
+        )
+        .ok()?;
+        link.grant(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::builtin::SERVICE_NAME,
+        )
+        .ok()?;
         // The 2026-11-09 22h cycle-cut ruling: fr-agent-loop declares
         // `skills` (this crate's face), so this crate's former `agent`
         // inject is replaced by fr-agent-loop's D31 grant — the cycle
@@ -307,7 +315,11 @@ impl BuiltinState {
         // rides a grant; the timing holds: this crate's declared
         // working-directory inject gates this setup on the target's
         // commit, so the grant's target is committed here.
-        link.grant("working-directory", "fs").ok()?;
+        link.grant(
+            fr_wire::services::working_directory::SERVICE_NAME,
+            fr_wire::services::fs::SERVICE_NAME,
+        )
+        .ok()?;
         // The 2026-11-22 file-consumption meter ruling: fr-llm's
         // file_request_text resolver needs `fs` (this crate provides it)
         // at request time, and a static inject on fr-llm would close the
@@ -337,7 +349,11 @@ impl BuiltinState {
         // timing holds: this crate injects system-prompt, so the target
         // commits before this setup runs, and the endpoint requires fire
         // only at assemble time.
-        link.grant("system-prompt", "builtin-tools").ok()?;
+        link.grant(
+            fr_wire::services::system_prompt::SERVICE_NAME,
+            fr_wire::services::builtin::SERVICE_NAME,
+        )
+        .ok()?;
         let escalation = read_default_mode(&link)?;
         // The composition gate (the dsh `ctx.inject(['attachments'], …)`
         // conditional registration): without a committed durable store

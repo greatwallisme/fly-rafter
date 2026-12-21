@@ -334,7 +334,13 @@ unsafe extern "C" fn setup(
     // registration require can succeed into a live schedule (the mirror
     // of the service's own fold-relay grant; the dougong capability
     // carrier for the dsh registered closure).
-    if link.grant("session-title", PROVIDER_SERVICE).is_err() {
+    if link
+        .grant(
+            fr_wire::services::session_title::SERVICE_NAME,
+            PROVIDER_SERVICE,
+        )
+        .is_err()
+    {
         return std::ptr::null_mut();
     }
     // The activation-time registration (the dsh `ctx.sessionTitle.register`

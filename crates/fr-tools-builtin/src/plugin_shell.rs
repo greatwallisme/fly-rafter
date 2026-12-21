@@ -85,4 +85,6 @@ use activation::{SectionGates, prompt_sections_with};
 use interactions::{serve_user_questions_answer, serve_user_questions_wait_status};
 
 #[cfg(test)]
+mod projection_cache_tests;
+#[cfg(test)]
 mod tests;

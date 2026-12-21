@@ -24,6 +24,7 @@ members = [
     "crates/fr-timeout",
     "crates/fr-host-link",
     "crates/fr-fs-util",
+    "crates/fr-fs-domain",
     "crates/fr-net",
     "crates/fr-attachment",
     "crates/fr-session",
@@ -189,6 +190,7 @@ fr-session = { path = "crates/fr-session" }
 fr-timeout = { path = "crates/fr-timeout" }
 fr-host-link = { path = "crates/fr-host-link" }
 fr-fs-util = { path = "crates/fr-fs-util" }
+fr-fs-domain = { path = "crates/fr-fs-domain" }
 fr-net = { path = "crates/fr-net" }
 fr-attachment = { path = "crates/fr-attachment" }
 fr-system-prompt = { path = "crates/fr-system-prompt" }

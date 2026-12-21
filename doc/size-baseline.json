@@ -140,11 +140,6 @@
       "limit": 1500,
       "lines": 1812
     },
-    "crates/fr-tools-builtin/src/fs_domain.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1545
-    },
     "crates/fr-tools-builtin/src/fs_tools.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -243,17 +238,12 @@
     "crates/fr-tools/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2745
+      "lines": 2686
     },
     "crates/fr-tui/src/backfill.rs": {
       "kind": "rust-production",
       "limit": 1500,
       "lines": 1643
-    },
-    "crates/fr-tui/src/plugin_shell/ui_loop.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 2352
     },
     "crates/fr-tui/src/render/markdown.rs": {
       "kind": "rust-production",
@@ -308,7 +298,8 @@
     "crates/fr/tests/web_components_contract.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 2894
+      "lines": 2900,
+      "reason": "web_components_contract source probe now includes the six split session-action hooks (R3)"
     },
     "web/src/components/timeline.ts": {
       "kind": "web-ts-controller",
@@ -356,6 +347,14 @@
         "inline test modules grew crates/fr-agent-loop/src/driver_factory.rs: 1 > baseline 0",
         "inline test modules grew crates/fr-agent-loop/src/fold_endpoint.rs: 1 > baseline 0",
         "inline test modules grew crates/fr-agent-loop/src/llm_client.rs: 1 > baseline 0"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "web_components_contract source probe now includes the six split session-action hooks (R3)",
+      "sample": [
+        "oversized file grew crates/fr/tests/web_components_contract.rs: 2900 > baseline 2894"
       ],
       "scope": "size"
     }
@@ -715,9 +714,7 @@
     "crates/fr-tool-worktree/src/plugin_shell.rs": 1,
     "crates/fr-tool-worktree/src/schema.rs": 1,
     "crates/fr-tools-builtin/src/attribution.rs": 1,
-    "crates/fr-tools-builtin/src/fence.rs": 1,
     "crates/fr-tools-builtin/src/fs_diff.rs": 1,
-    "crates/fr-tools-builtin/src/fs_domain.rs": 1,
     "crates/fr-tools-builtin/src/fs_read_image.rs": 1,
     "crates/fr-tools-builtin/src/fs_read_render.rs": 1,
     "crates/fr-tools-builtin/src/fs_sandbox.rs": 1,
@@ -875,8 +872,10 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 526,
+    "inline_test_modules": 524,
     "internal_test_feature": 0,
+    "loop_driver_impls_outside_engine": 0,
+    "loop_driver_pub_fields": 0,
     "mount_calls": 4,
     "nested_tests_dirs": 0,
     "numbered_files": 0,

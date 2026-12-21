@@ -225,8 +225,13 @@ impl ShellState {
         // Both callback rights ride runtime grants: the system-prompt
         // provider calls the context-text endpoint, and the
         // session-projections relay calls the pure fold endpoint.
-        link.grant("system-prompt", SERVICE_NAME).ok()?;
-        link.grant("session-projections", SERVICE_NAME).ok()?;
+        link.grant(fr_wire::services::system_prompt::SERVICE_NAME, SERVICE_NAME)
+            .ok()?;
+        link.grant(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            SERVICE_NAME,
+        )
+        .ok()?;
 
         // Declare the durable override event (the process-wide
         // vocabulary aggregate; duplicates fail closed at the session

@@ -1320,7 +1320,7 @@ fn driver_boundary_failure_emits_agent_error() {
         },
         None,
     );
-    harness.driver.skills = Some(Box::new(SkillsDouble {
+    harness.driver.set_skills(Box::new(SkillsDouble {
         calls: Arc::new(Mutex::new(Vec::new())),
         inject: None,
         fail: Some("the skills transform refused".to_owned()),

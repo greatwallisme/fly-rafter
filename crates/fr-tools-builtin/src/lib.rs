@@ -38,15 +38,12 @@
 
 pub mod attribution;
 pub mod catalog_gen;
-pub mod fence;
+pub use fr_fs_domain::{fence, fs_domain, fs_types, fsio};
 pub mod fs_diff;
-pub mod fs_domain;
 pub mod fs_read_image;
 pub mod fs_read_render;
 pub mod fs_sandbox;
 pub mod fs_tools;
-pub mod fs_types;
-pub mod fsio;
 pub mod goal;
 pub mod goal_service;
 pub mod goal_tools;

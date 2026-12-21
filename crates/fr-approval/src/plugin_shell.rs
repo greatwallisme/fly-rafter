@@ -227,8 +227,10 @@ impl ShellState {
         // Both callback rights ride runtime grants: the system-prompt
         // provider calls the context-text endpoint, the tools provider
         // calls the request endpoint.
-        link.grant("system-prompt", SERVICE_NAME).ok()?;
-        link.grant("tools", SERVICE_NAME).ok()?;
+        link.grant(fr_wire::services::system_prompt::SERVICE_NAME, SERVICE_NAME)
+            .ok()?;
+        link.grant(fr_wire::services::tools::SERVICE_NAME, SERVICE_NAME)
+            .ok()?;
 
         // Declare the three durable audit events (the process-wide
         // vocabulary aggregate; duplicates fail closed at the session

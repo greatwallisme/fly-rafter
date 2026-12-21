@@ -1,9 +1,12 @@
+use super::types::{EventSink, append_typed_event};
 use super::{
-    DriverError, GroupOutcome, GroupState, LoopDriver, PlannedCall, TOOL_ABORTED_BEFORE_DISPATCH,
-    ToolCallView, ToolExecutionMode, ToolExecutionResult, ToolPrepared, ToolSlot,
-    tool_result_message, touched_path,
+    DriverError, GroupState, PlannedCall, TOOL_ABORTED_BEFORE_DISPATCH, ToolCallView,
+    ToolExecutionMode, ToolExecutionResult, ToolPrepared, ToolSlot, ToolsFace, tool_result_message,
+    touched_path,
 };
 use crate::inbox::InboxTarget;
+use crate::loop_inbox::LoopInbox;
+use fr_tools::types::ToolRoute;
 use fr_wire::ContentBlock;
 use fr_wire::KnownContentBlock;
 use fr_wire::RawObject;
@@ -14,19 +17,46 @@ use fr_wire::event::ToolCallData;
 use fr_wire::event::ToolResultData;
 use fr_wire::event::ToolResultError;
 use fr_wire::event::event_type;
+use fr_wire::ids::MessageId;
 
-impl LoopDriver {
-    /// Schedules one assistant step's tool calls (dsh
-    /// `executeToolCalls`): exclusive calls form barriers, parallel
-    /// calls use a bounded rolling pool and are reclassified before
-    /// start; abort records synthetic results for skipped calls.
-    pub(super) fn execute_tool_calls(
-        &mut self,
-        turn: u64,
-        step: u64,
-        tool_calls: &[ToolCallView],
-    ) -> Result<bool, DriverError> {
-        let planned: Vec<PlannedCall> = tool_calls
+/// The narrow state view one tool group operates on.
+///
+/// Scheduling owns no driver fields: the loop engine lends only the tools
+/// face, event sink, inbox, touched-path buffer, id source, route stamp,
+/// and parallel window.
+pub(super) struct ToolGroup<'a> {
+    tools: &'a mut dyn ToolsFace,
+    events: &'a mut dyn EventSink,
+    inbox: &'a mut LoopInbox,
+    touched_paths: &'a mut Vec<String>,
+    next_id: &'a dyn Fn() -> MessageId,
+    current_route: Option<ToolRoute>,
+    max_parallel: usize,
+}
+
+impl<'a> ToolGroup<'a> {
+    pub(super) fn new(
+        tools: &'a mut dyn ToolsFace,
+        events: &'a mut dyn EventSink,
+        inbox: &'a mut LoopInbox,
+        touched_paths: &'a mut Vec<String>,
+        next_id: &'a dyn Fn() -> MessageId,
+        current_route: Option<ToolRoute>,
+        max_parallel: usize,
+    ) -> Self {
+        Self {
+            tools,
+            events,
+            inbox,
+            touched_paths,
+            next_id,
+            current_route,
+            max_parallel,
+        }
+    }
+
+    pub(super) fn plan(&self, tool_calls: &[ToolCallView]) -> Vec<PlannedCall> {
+        tool_calls
             .iter()
             .map(|view| PlannedCall {
                 id: view.id.clone(),
@@ -34,137 +64,32 @@ impl LoopDriver {
                 raw_arguments: view.raw_arguments.clone(),
                 route: self.current_route.clone(),
             })
-            .collect();
-        let mut next = 0;
-        let mut concluded = false;
-        while next < planned.len() {
-            // Commit before classifying again so registry changes affect
-            // unstarted calls.
-            let mode = self.tools.execution_mode(&planned[next].exec());
-            let group_end = if mode == ToolExecutionMode::Parallel {
-                planned.len()
-            } else {
-                next + 1
-            };
-            let outcome = self.run_group(turn, step, &planned[next..group_end], mode)?;
-            next += outcome.consumed;
-            if outcome.concluded {
-                concluded = true;
-            }
-            if outcome.aborted {
-                for call in &planned[next..] {
-                    self.append_skipped_tool_call(turn, step, call)?;
-                }
-                return Ok(concluded);
-            }
-        }
-        Ok(concluded)
+            .collect()
     }
-    /// Runs one exclusive barrier or parallel pool (dsh `runGroup`).
-    pub(super) fn run_group(
-        &mut self,
-        turn: u64,
-        step: u64,
-        group: &[PlannedCall],
-        mode: ToolExecutionMode,
-    ) -> Result<GroupOutcome, DriverError> {
-        let max_parallel = (self.max_parallel_tool_calls)();
-        // The config contract (`dsh maxParallelToolCalls` zod `min(1)`,
-        // agent-loop/src/index.ts:346) is enforced loudly at every read:
-        // a zero cap would start no call ever and the group would
-        // conclude with nothing consumed.
-        if max_parallel == 0 {
-            return Err(DriverError::Text(
-                "max-parallel-tool-calls must be at least 1".to_owned(),
-            ));
-        }
-        let mut state = GroupState {
-            slots: group.iter().map(|_| None).collect(),
-            call_seqs: group.iter().map(|_| None).collect(),
-            in_flight: Vec::new(),
-            next_to_start: 0,
-            committed: 0,
-            started: 0,
-            aborted: self.abort_cause().is_some(),
-            cancelled: false,
-            concluded: false,
-        };
-        self.group_fill(turn, step, group, mode, max_parallel, &mut state)?;
-        while !state.in_flight.is_empty() {
-            self.events.flush_stream_mirror();
-            self.mailbox.wait_step();
-            self.apply_commands();
-            if self.abort_cause().is_some() {
-                state.aborted = true;
-                // Cancel every started call's registry signal before the
-                // settle drain: tools bodies (PTC run_code, shell waits)
-                // must not keep running for their natural duration.
-                self.cancel_group_calls(&mut state);
-            }
-            for (call_id, settlement) in self.tools.settled().map_err(DriverError::Tool)? {
-                let Some(position) = state
-                    .in_flight
-                    .iter()
-                    .position(|index| group[*index].id == call_id)
-                else {
-                    // A stale settle from an abandoned group: nothing
-                    // consumes it here.
-                    continue;
-                };
-                let index = state.in_flight.swap_remove(position);
-                let exec = group[index].exec();
-                state.slots[index] = Some(ToolSlot {
-                    exec,
-                    result: settlement.result,
-                    needs_post: settlement.needs_post,
-                });
-            }
-            self.group_commit_ready(turn, step, group, &mut state)?;
-            if self.abort_cause().is_some() {
-                state.aborted = true;
-                self.cancel_group_calls(&mut state);
-            }
-            self.group_fill(turn, step, group, mode, max_parallel, &mut state)?;
-        }
-        if state.aborted {
-            // Started calls and accepted context settle first; every
-            // remaining model call then receives an ordered synthetic
-            // result before the turn aborts.
-            for call in &group[state.started..] {
-                self.append_skipped_tool_call(turn, step, call)?;
-            }
-            return Ok(GroupOutcome {
-                consumed: group.len(),
-                aborted: true,
-                concluded: state.concluded,
-            });
-        }
-        if state.committed != state.started {
-            return Err(DriverError::Text(
-                "tool-call scheduler: uncommitted settled calls".to_owned(),
-            ));
-        }
-        Ok(GroupOutcome {
-            consumed: state.started,
-            aborted: false,
-            concluded: state.concluded,
-        })
+
+    pub(super) fn execution_mode(&mut self, call: &PlannedCall) -> ToolExecutionMode {
+        self.tools.execution_mode(&call.exec())
     }
+
     /// Starts calls while the pool window allows (dsh `fillPool`),
     /// reclassifying later calls after ordered commits so registry
     /// changes can create a barrier.
-    pub(super) fn group_fill(
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable append or tools-face refusal.
+    pub(super) fn fill(
         &mut self,
         turn: u64,
         step: u64,
         group: &[PlannedCall],
         mode: ToolExecutionMode,
-        max_parallel: usize,
         state: &mut GroupState,
+        aborted: bool,
     ) -> Result<(), DriverError> {
         while !state.aborted
             && state.next_to_start < group.len()
-            && state.in_flight.len() < max_parallel
+            && state.in_flight.len() < self.max_parallel
         {
             let index = state.next_to_start;
             if index > 0
@@ -199,32 +124,39 @@ impl LoopDriver {
                 }
             }
             state.next_to_start += 1;
-            self.group_commit_ready(turn, step, group, state)?;
+            self.commit_ready(turn, step, group, state, aborted)?;
             // Abort may arrive while pre-execute awaits.
-            if self.abort_cause().is_some() {
+            if aborted {
                 state.aborted = true;
-                self.cancel_group_calls(state);
+                self.cancel_calls(state);
             }
         }
         Ok(())
     }
+
     /// Propagates the latched abort once to every in-flight tools call.
-    pub(super) fn cancel_group_calls(&mut self, state: &mut GroupState) {
+    pub(super) fn cancel_calls(&mut self, state: &mut GroupState) {
         if !state.cancelled {
             state.cancelled = true;
             self.tools.cancel_in_flight();
         }
     }
+
     /// Commits settled results along the contiguous model-order prefix
     /// (dsh `commitReady`): post-result settlements finalize first, then
     /// the durable result lands with its call seq and any accepted
     /// context joins the next step boundary's inbox.
-    pub(super) fn group_commit_ready(
+    ///
+    /// # Errors
+    ///
+    /// Returns the tools-face settlement, inbox, or durable-append refusal.
+    pub(super) fn commit_ready(
         &mut self,
         turn: u64,
         step: u64,
         group: &[PlannedCall],
         state: &mut GroupState,
+        aborted: bool,
     ) -> Result<(), DriverError> {
         while state.committed < group.len() {
             let Some(slot) = state.slots[state.committed].take() else {
@@ -245,7 +177,7 @@ impl LoopDriver {
             // execution ancestry is a Phase 18 structural absence — the
             // M1 tools face carries no parent chain to float).
             if !result.is_error
-                && self.abort_cause().is_none()
+                && !aborted
                 && let Some(path) = touched_path(&slot.exec)
             {
                 self.touched_paths.push(path);
@@ -267,9 +199,14 @@ impl LoopDriver {
         }
         Ok(())
     }
+
     /// Appends the durable call/result pair for a model call skipped
     /// after cancellation (dsh `appendSkippedToolCall`).
-    pub(super) fn append_skipped_tool_call(
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable-append refusal.
+    pub(super) fn append_skipped(
         &mut self,
         turn: u64,
         step: u64,
@@ -292,14 +229,16 @@ impl LoopDriver {
         };
         self.append_tool_result(turn, step, call, &result, call_seq)
     }
+
     /// Appends one `tool/call` and returns the seq its result must cite.
-    pub(super) fn append_tool_call(
+    fn append_tool_call(
         &mut self,
         turn: u64,
         step: u64,
         call: &PlannedCall,
     ) -> Result<SessionSeq, DriverError> {
-        let event = self.commit(
+        let event = append_typed_event(
+            self.events,
             event_type::TOOL_CALL,
             &ToolCallData {
                 turn,
@@ -314,9 +253,10 @@ impl LoopDriver {
         )?;
         Ok(event.seq)
     }
+
     /// Appends one model-ordered result linked to its call event (dsh
     /// `appendToolResult`).
-    pub(super) fn append_tool_result(
+    fn append_tool_result(
         &mut self,
         turn: u64,
         step: u64,
@@ -325,7 +265,8 @@ impl LoopDriver {
         call_seq: SessionSeq,
     ) -> Result<(), DriverError> {
         let message = tool_result_message((self.next_id)(), call, result);
-        self.commit(
+        append_typed_event(
+            self.events,
             event_type::TOOL_RESULT,
             &ToolResultData {
                 turn,

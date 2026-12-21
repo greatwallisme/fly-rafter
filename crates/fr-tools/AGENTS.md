@@ -17,7 +17,7 @@
 - `src/json_schema.rs` — 跨工具共享的强制 JSON Schema 子集。
 - `src/definition.rs` — 工具定义契约（schema 字段 + 执行/呈现端点）。
 - `src/presentation.rs` — 与 UI 无关的 render-intent 词汇。
-- `src/service.rs` — `tools` 动态通道服务面（prepare → dispatch → settle pull → finalize/finish）。
+- `src/service.rs` — `tools` 动态通道服务面（prepare → dispatch → settle pull → finalize/finish）；监听注册 DTO（`WireStage`/`WireEndpoint`/`RegisterListenerRequest` 等）从 `fr_wire::services::tools` re-export。
 - `src/signal.rs` — 调用取消信号融合（caller + wrapper）。
 - `src/plugin_shell.rs` — dylib 壳：激活期 grant `system-prompt` 读取 schema 的调用权（策略端点由各插件 setup 自行 install）、通知 mirror、teardown join dispatch worker。
 

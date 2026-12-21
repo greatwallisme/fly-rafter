@@ -1453,6 +1453,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-fs-domain"
+version = "0.1.0"
+dependencies = [
+ "fr-fs-util",
+ "fr-sandbox",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "fr-fs-ssh"
 version = "0.1.0"
 dependencies = [
@@ -2017,6 +2029,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "fr-config",
+ "fr-fs-domain",
  "fr-fs-ssh",
  "fr-fs-util",
  "fr-sandbox",
@@ -2025,7 +2038,6 @@ dependencies = [
  "fr-ssh",
  "fr-subprocess-ssh",
  "fr-timeout",
- "fr-tools-builtin",
  "fr-wire",
  "getrandom 0.3.4",
  "libc",
@@ -2200,6 +2212,7 @@ dependencies = [
  "dougong-abi",
  "encoding_rs",
  "fr-config",
+ "fr-fs-domain",
  "fr-fs-util",
  "fr-host-link",
  "fr-net",

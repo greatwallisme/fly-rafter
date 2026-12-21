@@ -353,22 +353,34 @@ impl ShellState {
         if self.config.spill_max_inline_tokens.is_none() {
             return Ok(());
         }
-        self.link.grant("tools", "compaction")?;
-        for stage in ["post-execute", "dispatch-log"] {
-            let registration = serde_json::json!({
-                "stage": stage,
-                "endpoint": {
-                    "service": "compaction",
-                    "method": if stage == "post-execute" {
-                        fr_wire::services::compaction::METHOD_SPILL_POST_EXECUTE
-                    } else {
-                        fr_wire::services::compaction::METHOD_SPILL_DISPATCH_LOG
-                    },
+        self.link.grant(
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::compaction::SERVICE_NAME,
+        )?;
+        for (stage, method) in [
+            (
+                fr_wire::services::tools::WireStage::PostExecute,
+                fr_wire::services::compaction::METHOD_SPILL_POST_EXECUTE,
+            ),
+            (
+                fr_wire::services::tools::WireStage::DispatchLog,
+                fr_wire::services::compaction::METHOD_SPILL_DISPATCH_LOG,
+            ),
+        ] {
+            let registration = fr_wire::services::tools::RegisterListenerRequest {
+                stage,
+                endpoint: fr_wire::services::tools::WireEndpoint {
+                    service: fr_wire::services::compaction::SERVICE_NAME.to_owned(),
+                    method,
                 },
-            });
+            };
             let payload = serde_json::to_vec(&registration)
                 .map_err(|error| format!("spill registration encode failed: {error}"))?;
-            self.link.require("tools", 1, &payload)?;
+            self.link.require(
+                fr_wire::services::tools::SERVICE_NAME,
+                fr_wire::services::tools::METHOD_REGISTER_LISTENER,
+                &payload,
+            )?;
         }
         Ok(())
     }

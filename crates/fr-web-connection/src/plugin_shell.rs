@@ -515,7 +515,10 @@ fn attach(state: &ShellState, payload: &[u8]) -> Result<(), String> {
     // publishing the service, so a failed grant leaves no half-built state (the
     // carrier would otherwise call an ungranted endpoint). The owner is the
     // fr-web entry row (the attach fires after it commits).
-    state.link.grant("webServer", PROVIDED_SERVICES[0])?;
+    state.link.grant(
+        fr_wire::services::web_server::SERVICE_NAME,
+        PROVIDED_SERVICES[0],
+    )?;
     *state.lock_connection() = Some(connection);
     *state
         .surface

@@ -5,6 +5,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
+/// The tmux scripts each spawn a real `fr tui`, a tmux server, and a
+/// scripted endpoint; running all five in parallel starves CI runners and
+/// turns UI waits into timeouts. Serialize the scripts inside this test
+/// binary so each run gets the full machine.
+static SMOKE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The artifact search dirs (the assembly resolver twin).
 fn artifact_dirs() -> Vec<PathBuf> {
@@ -67,13 +75,14 @@ fn workspace_root() -> &'static Path {
 }
 
 /// Runs the script with a bounded wall clock (the script's own waits are
-/// 25s each; the whole run is normally ~8s).
+/// 60s each; the whole run is normally ~8s).
 fn run_smoke() -> Result<(), String> {
     run_script("scripts/tui-smoke.sh", 180)
 }
 
 /// Runs one tmux smoke script with a bounded wall clock.
 fn run_script(name: &str, bound_secs: u64) -> Result<(), String> {
+    let _serial = SMOKE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let script = workspace_root().join(name);
     let mut child = Command::new("bash")
         .arg(&script)
