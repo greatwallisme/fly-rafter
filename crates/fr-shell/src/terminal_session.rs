@@ -762,9 +762,14 @@ impl LocalPtySession {
             }
             let op = SendOperation::new(self.config.max_read_bytes, Instant::now());
             core.active = Some(Arc::clone(&op));
-            core.prompt.marker_seen = false;
-            core.prompt.text_seen = false;
-            core.prompt_tail.clear();
+            // Startup output can arrive between spawn and `initialize`:
+            // preserve that prompt evidence so the startup send does not
+            // erase the shell's first prompt before its readiness check.
+            if !core.initializing {
+                core.prompt.marker_seen = false;
+                core.prompt.text_seen = false;
+                core.prompt_tail.clear();
+            }
             core.last_output_at = Instant::now();
             core.deadline_at = Some(Instant::now() + Duration::from_millis(self.config.timeout_ms));
             core.poll_due_at = Instant::now();
@@ -807,9 +812,17 @@ impl LocalPtySession {
                         "PTY shell did not reach readiness before startup timeout".to_owned()
                     );
                 }
+                // The MOTD is the retained startup scrollback, not only the
+                // send delta: output that arrived before the send slot was
+                // active must not be lost from the published transcript.
+                let retained = recover(&self.scrollback).snapshot_text();
                 {
                     let mut core = recover(&self.core);
-                    core.motd = send.viewport;
+                    core.motd = if retained.is_empty() {
+                        send.viewport
+                    } else {
+                        retained
+                    };
                 }
                 Ok(())
             }
