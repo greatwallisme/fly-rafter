@@ -1465,7 +1465,8 @@ fn idle_arm(
         } else {
             Duration::ZERO
         };
-    if !startup_has_output || core.last_output_at.elapsed() < required {
+    if !startup_has_output || !op.input_write_settled() || core.last_output_at.elapsed() < required
+    {
         return None;
     }
     settle_and_release(session, core, op, WaitReason::InferredIdle);
@@ -1747,7 +1748,13 @@ mod tests {
     /// is direct post-write evidence (a foreign group needs no departure).
     #[test]
     fn send_settles_stdin_read_via_exact_probe() {
-        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        // Keep the silence arm beyond the send deadline so a loaded CI
+        // runner cannot infer idle while bash is still forking `cat`; the
+        // exact probe is the only arm that may settle this send.
+        let mut config = test_config();
+        config.timeout_ms = 10_000;
+        config.idle_silence_ms = 11_000;
+        let session = make_session_with(config, &["/bin/bash", "--noprofile", "--norc"]);
         let op = session
             .start_send("cat > /dev/null", true)
             .expect("idle session");

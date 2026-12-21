@@ -1058,9 +1058,12 @@ fn terminal_service() -> ShellService {
         scrollback_lines: Some(500),
         poll_interval_ms: Some(10),
         exact_probe_after_ms: Some(60),
-        idle_silence_ms: Some(250),
+        // The shared service fixture asserts prompt/exact stdin-read
+        // evidence; keep idle inference beyond the send deadline so shell
+        // scheduling jitter on a loaded CI runner cannot settle it early.
+        idle_silence_ms: Some(11_000),
         handoff_grace_ms: Some(40),
-        timeout_ms: Some(4_000),
+        timeout_ms: Some(10_000),
         dispose_grace_ms: Some(250),
         ..crate::terminal_bash::RawBackendConfig::default()
     };
