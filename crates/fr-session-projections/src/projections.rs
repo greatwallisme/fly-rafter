@@ -555,6 +555,23 @@ impl Projections {
             .map(|cell| cell.observed_seq);
         let stored_seq = match watermark {
             Some(existing) if seq >= 0 && seq < existing => {
+                // A fold unit can be cold-folded by a concurrent read
+                // (STATE_OF/CHECKPOINT/HYDRATE) past the owner's append
+                // sequence before the owner's push arrives: the cell is
+                // already at `existing`, and its filtered fold includes
+                // the pushed transition when the states agree. Returning
+                // the refusal would fail a turn for a push that carries
+                // exactly the folded state (the workflow child race).
+                // A stale push carrying a DIFFERENT state is still a real
+                // ordering violation and stays refused.
+                let same_state = self
+                    .cells
+                    .get(&id)
+                    .and_then(|cells| cells.get(&key))
+                    .is_some_and(|cell| cell.observed_seq == existing && cell.state == state);
+                if same_state {
+                    return Ok(serde_json::to_vec(&Value::Null).unwrap_or_default());
+                }
                 return Err(format!(
                     "session projection {} update for \"{id}\" is stale: seq {seq} is behind the \
 folded watermark {existing}",

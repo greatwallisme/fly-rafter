@@ -776,6 +776,41 @@ fn out_of_order_updates_do_not_rewind_the_watermark() {
     assert_eq!(rows["rows"]["todos"]["val"]["seq"], json!(50));
 }
 
+/// A stale push whose state matches the already-folded cell is an
+/// idempotent no-op: a concurrent cold fold advanced the watermark past
+/// the owner's append seq while the filter folded the same transition.
+#[test]
+fn a_stale_push_with_the_folded_state_is_accepted_but_never_rewinds() {
+    let (mut service, _fold) = projections(None, json!({}));
+    register(&mut service, "todos", &json!(1), 3).expect("register");
+    let push = |seq: i64, state: Value| {
+        json!({ "id": "s1", "key": "todos", "seq": seq, "state": state }).to_string()
+    };
+    let folded = json!({ "queue": [] });
+    service
+        .serve(METHOD_UPDATE, push(4, folded.clone()).as_bytes())
+        .expect("newer push lands");
+    service
+        .serve(METHOD_UPDATE, push(2, folded.clone()).as_bytes())
+        .expect("same folded state is redundant, not a failure");
+    let different = service
+        .serve(
+            METHOD_UPDATE,
+            push(3, json!({ "queue": ["other"] })).as_bytes(),
+        )
+        .expect_err("a different stale state stays refused");
+    assert!(different.contains("stale"), "{different}");
+    let rows = service
+        .serve(
+            METHOD_CHECKPOINT,
+            json!({ "id": "s1" }).to_string().as_bytes(),
+        )
+        .expect("checkpoint");
+    let rows: Value = serde_json::from_slice(&rows).expect("json");
+    assert_eq!(rows["rows"]["todos"]["seq"], json!(4));
+    assert_eq!(rows["rows"]["todos"]["val"], folded);
+}
+
 /// The legacy `seq = -1` sentinel means "this producer has no seq to
 /// cite" (the seed-adoption leg and the session-created push both send
 /// it). Comparing it against a folded watermark refused every such push

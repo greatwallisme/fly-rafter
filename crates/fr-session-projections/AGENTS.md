@@ -30,6 +30,7 @@
 - 拆分前后行为必须一致；selectors 不可漂移。
 - 共享 key 的两个注册方必须一致声明 view（不一致拒绝共享），否则交付形状随激活顺序漂移。
 - 注册期的 host-only 声明是永久语义：补齐 view 需要重新注册（`stateVersion` 变更或显式新声明）。
+- UPDATE 水位单调：晚到 push 不得回退 `observed_seq`。若 fold 单元被并发冷读推进水位、而晚到 push 的 `state` 与当前 cell 完全一致，则该 push 是冗余幂等 no-op（返回成功、保留新水位）；携带**不同** state 的陈旧 push 仍严格拒绝（不静默丢真实转换）。该判例修掉子代理首回合 `inbox` 投影冷读/推送竞态导致 turn error 进而父流程挂起的缺陷。
 
 ## 测试与合约
 
