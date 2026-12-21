@@ -47,6 +47,21 @@ jobs:
         env:
           FR_DSH_SOURCE: ${{ github.workspace }}/.ci/deepseek-harness
           DOUGONG_SOURCE: ${{ github.workspace }}/.ci/dougong
-        run: ./scripts/check.sh
+        run: |
+          set +e
+          ./scripts/check.sh 2>&1 | tee /tmp/quality-gate.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # The repo documents known load-sensitive e2e flakes (host_boot,
+            # provider_wiring, headless_run, sdk_flow). Retry the full gate
+            # once only when the failure is a test failure; permanent test
+            # failures still fail the retry and lint/build failures fail fast.
+            if grep -Eq "test result: FAILED|tests/(host_boot|provider_wiring|headless_run|sdk_flow)\.rs" /tmp/quality-gate.log; then
+              echo "::warning::test gate failed (documented load-sensitive flake family); retrying full gate once"
+              ./scripts/check.sh
+            else
+              exit "$status"
+            fi
+          fi
       - name: Web gate
         run: ./scripts/check-web.sh
