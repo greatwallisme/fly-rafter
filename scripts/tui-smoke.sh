@@ -332,7 +332,7 @@ wait_for "TTY_RESTORED"
 # A failed scripted turn still leaves a durable log; the seed only needs
 # the persisted transcript the adopt run replays.
 FIRST_OUT=$(cat "$WORK/adopt1.out")
-ADOPT_ID=$(printf '%s' "$FIRST_OUT" | rg -o 'session-[0-9a-f-]+' | head -1 || true)
+ADOPT_ID=$(printf '%s' "$FIRST_OUT" | grep -oE 'session-[0-9a-f-]+' | head -1 || true)
 [[ -n "$ADOPT_ID" ]] || {
     echo "could not capture the seeded session id from: $FIRST_OUT" >&2
     cat "$WORK/adopt1.log" >&2 || true
