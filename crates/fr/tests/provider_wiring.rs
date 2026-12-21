@@ -45,12 +45,19 @@ impl MockProvider {
                     // the body, and the recorded request is what the tests
                     // assert on.
                     let request = common::read_http_request(&mut stream);
+                    // The title side request races the main conversation
+                    // request on the same base URL. It must be rejected on
+                    // its own connection without consuming the scripted
+                    // body or being recorded as the test's request.
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
+                        continue;
+                    }
                     request_thread
                         .lock()
                         .expect("request lock")
                         .extend_from_slice(request.as_bytes());
                     common::answer_scripted(&mut stream, body);
-                    return;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
