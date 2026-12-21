@@ -1,6 +1,21 @@
-use super::context::{CoalesceContext, TickContext};
-use super::*;
+use super::ui_loop_context::{CoalesceContext, TickContext};
+use super::{
+    Ask, BusEvent, CommandReply, CompletionReply, ContextPressureReply, HistoryImport, HostLink,
+    InFlightGuard, UiCore, WorkerReport, WorkerRequest, apply_worker_reply, completion_hints,
+    completion_items, fold_bus_pop, frame_spacing, open_subagent_preview, poll_terminal,
+    refresh_subagent_tree, submit_prompt, sync_terminal_resize, trim_allocator, writeln_stderr,
+};
 use crate::bus::Pop;
+use crate::env::ColorMode;
+use crate::model::Level;
+use crate::theme::Palette;
+use crate::ui;
+use std::io::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::sync::mpsc::Sender;
 
 /// Folds one bus pop into the UI core and marks the frame dirty.
 pub(super) fn handle_bus_pop(

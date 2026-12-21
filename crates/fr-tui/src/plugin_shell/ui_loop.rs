@@ -1,43 +1,18 @@
 use super::{
     Ask, AuxWorkerGuard, BusEvent, COMMAND_CAPACITY, COMPLETION_CAPACITY,
     CONTEXT_PRESSURE_CAPACITY, CommandReply, CompletionReply, ContextPressureReply, ExitOutput,
-    HistoryImport, HostLink, InFlightGuard, KEY_CAPACITY, UiCore, UiEvent, WorkerReport,
-    WorkerRequest, adopt_session, apply_tui_mode, apply_worker_reply, attach_path, attach_terminal,
-    begin_job_follow, clear_session, completion_hints, completion_items, copy_text,
-    create_session_with_preset, create_terminal, cycle_preset, dispatch_terminal_send,
-    effort_picker, execute_command, export_session, fetch_disabled_modules, fold_bus_pop,
-    fork_picker, fork_session, frame_spacing, host_preset_lister, interrupt_subagent,
-    interrupt_turn, model_picker, open_files_picker, open_session_preview, open_subagent_preview,
-    open_terminal, paste_clipboard_image, persist_tui_setting, poll_terminal, queue_notice,
-    queue_picker, read_default_model, read_file_preview, read_git_branch, refresh_subagent_tree,
-    rename_session, rename_session_for, request_kill_job, resolve_default_agent_preset,
-    restore_queue, restore_queue_item, resume_picker, resumed_notice, run_changes, run_config,
-    run_external_editor, run_files_command, run_key, run_terminal, schedule_notice,
-    schedule_picker, select_agent_preset, select_model, send_subagent_message, set_session_archive,
-    set_session_pin, show_changes_diff, show_config_namespace, show_mcp, show_plugins,
-    spawn_aux_worker, spawn_history_import, status_notice, store_credential, submit_prompt,
-    submit_prompt_mode, suspend_terminal, switch_session, sync_terminal_resize, tree_picker,
-    trim_allocator, writeln_console, writeln_stderr,
+    HistoryImport, HostLink, KEY_CAPACITY, UiCore, UiEvent, WorkerReport, WorkerRequest,
+    adopt_session, create_session_with_preset, fetch_disabled_modules, host_preset_lister,
+    open_terminal, read_default_model, read_git_branch, resolve_default_agent_preset,
+    spawn_aux_worker, spawn_history_import, submit_prompt, writeln_console, writeln_stderr,
 };
 use crate::bus::BoundedQueue;
-use crate::details::LocalEffect;
-use crate::details::ModelChoice;
-use crate::details::settle_command_line_with_presets;
 use crate::env;
-use crate::env::ColorMode;
 use crate::env::Mode;
 use crate::env::TermContext;
 use crate::env::TerminalGuard;
-use crate::keys::KeyAction;
-use crate::keys::handle_paste;
-use crate::model::InfoPanel;
 use crate::model::Level;
-use crate::model::QueueMode;
-use crate::model::WorkflowOverlay;
-use crate::picker::PickerKind;
-use crate::theme::Palette;
 use crate::theme::Theme;
-use crate::ui;
 use serde_json::Value;
 use serde_json::json;
 use std::io::IsTerminal as _;
@@ -51,13 +26,12 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::channel;
 use tokio::sync::mpsc::error::TrySendError;
 
-mod context;
-mod handlers;
-mod key_handlers;
-mod local_effect_handlers;
+use super::ui_loop_context as context;
+use super::ui_loop_handlers as handlers;
+use super::ui_loop_key_handlers as key_handlers;
 
 #[cfg(test)]
-pub(super) use handlers::{handle_context_pressure_reply, request_context_pressure};
+pub(super) use super::ui_loop_handlers::{handle_context_pressure_reply, request_context_pressure};
 
 /// The terminal redraw ticker (PRD 18.2: 100ms).
 pub(super) const TICK: Duration = Duration::from_millis(100);

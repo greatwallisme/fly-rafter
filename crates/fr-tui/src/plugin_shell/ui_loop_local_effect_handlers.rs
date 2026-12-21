@@ -1,13 +1,19 @@
-use super::context::LocalEffectContext;
+use super::ui_loop::refresh_after_mode_switch;
+use super::ui_loop_context::LocalEffectContext;
 use super::{
-    InfoPanel, Level, LocalEffect, PickerKind, WorkerRequest, WorkflowOverlay, apply_tui_mode,
-    attach_path, begin_job_follow, clear_session, export_session, fork_picker, fork_session, json,
-    model_picker, open_files_picker, persist_tui_setting, queue_notice, queue_picker,
-    refresh_after_mode_switch, rename_session, request_kill_job, resume_picker, resumed_notice,
-    run_changes, run_config, run_files_command, run_key, run_terminal, schedule_notice,
-    schedule_picker, select_agent_preset, select_model, set_session_archive, set_session_pin,
-    show_mcp, show_plugins, status_notice, switch_session, tree_picker,
+    WorkerRequest, apply_tui_mode, attach_path, begin_job_follow, clear_session, export_session,
+    fork_picker, fork_session, model_picker, open_files_picker, persist_tui_setting, queue_notice,
+    queue_picker, rename_session, request_kill_job, resume_picker, resumed_notice, run_changes,
+    run_config, run_files_command, run_key, run_terminal, schedule_notice, schedule_picker,
+    select_agent_preset, select_model, set_session_archive, set_session_pin, show_mcp,
+    show_plugins, status_notice, switch_session, tree_picker,
 };
+use crate::details::LocalEffect;
+use crate::model::InfoPanel;
+use crate::model::Level;
+use crate::model::WorkflowOverlay;
+use crate::picker::PickerKind;
+use serde_json::json;
 
 /// Applies one loop-owned local command effect (the `/clear`, `/model`,
 /// `/resume`, `/preset`, picker, and panel actions).

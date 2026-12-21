@@ -1,6 +1,6 @@
-use super::super::retry::{AttemptEnd, RetryFlow, RetryRuling};
-use super::super::{DriverError, PreparedCall, assistant_message, llm_error, tool_call_views};
 use super::LoopDriver;
+use super::retry::{AttemptEnd, RetryFlow, RetryRuling};
+use super::{DriverError, PreparedCall, assistant_message, llm_error, tool_call_views};
 use crate::agent_events::AssistantStreamPayload;
 use crate::assistant_stream::AssistantStreamAttempt;
 use crate::assistant_stream::FrameSink;

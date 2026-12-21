@@ -1,7 +1,7 @@
-use super::super::{
+use super::LoopDriver;
+use super::{
     DriverError, PreparedCall, RequestBuild, developer_message, request_proposal, to_wire_config,
 };
-use super::LoopDriver;
 use crate::agent_events::RequestPayload;
 use fr_llm::adapter::GenerateOptions;
 use fr_llm::adapter::LlmCallConfig;

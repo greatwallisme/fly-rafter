@@ -77,6 +77,10 @@ use terminal_ops::{
     poll_terminal, run_external_editor, run_terminal, suspend_terminal, sync_terminal_resize,
 };
 mod ui_loop;
+mod ui_loop_context;
+mod ui_loop_handlers;
+mod ui_loop_key_handlers;
+mod ui_loop_local_effect_handlers;
 use ui_loop::{EXIT_WINDOW_MS, run_ui};
 mod worker_reply;
 use worker_reply::{

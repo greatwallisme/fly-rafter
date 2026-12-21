@@ -1,8 +1,18 @@
+use super::ui_loop::Args;
 use super::{
-    Arc, Args, Ask, AtomicBool, BoundedQueue, BusEvent, ColorMode, CommandReply, CompletionReply,
-    ContextPressureReply, ExitOutput, HostLink, Palette, Receiver, Sender, TerminalGuard, Theme,
-    UiCore, UiEvent, WorkerReport, WorkerRequest, env,
+    Ask, BusEvent, CommandReply, CompletionReply, ContextPressureReply, ExitOutput, HostLink,
+    UiCore, UiEvent, WorkerReport, WorkerRequest,
 };
+use crate::bus::BoundedQueue;
+use crate::env;
+use crate::env::ColorMode;
+use crate::env::TerminalGuard;
+use crate::theme::Palette;
+use crate::theme::Theme;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::Sender;
 
 /// The complete input context for one TUI UI-loop run.
 ///

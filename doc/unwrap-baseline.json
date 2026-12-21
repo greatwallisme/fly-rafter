@@ -34,10 +34,10 @@
   },
   "files": {
     "crates/fr-agent-loop/src/configured_agents.rs": 1,
+    "crates/fr-agent-loop/src/driver.rs": 5,
     "crates/fr-agent-loop/src/driver/instruction_flow.rs": 1,
-    "crates/fr-agent-loop/src/driver/loop_engine.rs": 5,
-    "crates/fr-agent-loop/src/driver/loop_engine/turn.rs": 2,
     "crates/fr-agent-loop/src/driver/tool_dispatch.rs": 2,
+    "crates/fr-agent-loop/src/driver/turn.rs": 2,
     "crates/fr-agent-loop/src/driver/types.rs": 1,
     "crates/fr-agent-loop/src/llm_client.rs": 2,
     "crates/fr-agent-loop/src/loop_inbox.rs": 2,
@@ -180,6 +180,20 @@
         "crates/fr-fs-domain/src/fsio.rs: 1 > baseline 0"
       ],
       "reason": "R2/R5 module moves preserve unwrap site totals: loop_engine->step/turn and fr-tools-builtin fs modules->fr-fs-domain (net site count unchanged)",
+      "scope": "unwrap-audit"
+    },
+    {
+      "items": [
+        "crates/fr-agent-loop/src/driver/turn.rs: 2 > baseline 0"
+      ],
+      "reason": "pure file rename from driver/loop_engine/turn.rs to driver/turn.rs; total production sites unchanged at 397",
+      "scope": "unwrap-audit"
+    },
+    {
+      "items": [
+        "crates/fr-agent-loop/src/driver.rs: 5 > baseline 0"
+      ],
+      "reason": "pure move of LoopDriver orchestrator from driver/loop_engine.rs into driver.rs; total production sites unchanged at 397",
       "scope": "unwrap-audit"
     }
   ]

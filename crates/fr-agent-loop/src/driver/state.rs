@@ -6,8 +6,8 @@
 //! methods below, so ownership and mutation points stay explicit instead of
 //! relying on sibling-module field conventions.
 
-use super::super::types::EventSink;
-use super::super::{
+use super::types::EventSink;
+use super::{
     AgentOptions, DriverError, InstructionsBridge, LlmFace, SessionReads, SkillPreStep,
     SystemPromptFace, ToolsFace,
 };

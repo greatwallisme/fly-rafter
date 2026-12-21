@@ -14,8 +14,11 @@ entry fails. Structural ratchets cover `include!`, `internal-test`,
 `parts/`/numbered/nested-tests layouts, inline `#[cfg(test)] mod` growth,
 and direct production env/fs/from_raw_parts/lock-expect access, plus the
 loop-engine state groups staying private-field-only at zero. Module
-directories under crates/<crate>/src are capped at two levels
-(`deep_module_files = 0`).
+directories under crates/<crate>/src are capped at one level
+(`src/<module>/<file>.rs`; `deep_module_files = 0`). `#[path = "..."]`
+module overrides are forbidden outside the two explicit legacy allowlist
+files (`crates/fr-wire/src/services.rs` service-family modules and
+`crates/fr/tests/web_entry.rs` test fixture).
 
 Baseline updates:
   python3 scripts/check-size.py --write-baseline
@@ -51,13 +54,18 @@ SOFT_RUST_PROD_LIMIT = 800
 SOFT_RUST_TEST_LIMIT = 1500
 SOFT_TSX_LIMIT = 500
 SOFT_TS_LIMIT = 600
-MAX_RUST_MODULE_DEPTH = 2
+MAX_RUST_MODULE_DEPTH = 1
 
 UNSAFE_SEND_SYNC = re.compile(r"unsafe\s+impl\s+(?:Send|Sync)\s+for\s+\w+")
 UNSAFE_HOST_LINK = re.compile(r"unsafe\s+impl\s+(?:Send|Sync)\s+for\s+HostLink\b")
 IMPL_LOOP_DRIVER = re.compile(r"\bimpl\s+LoopDriver\b")
 LOOP_DRIVER_PUB_FIELD = re.compile(r"^\s*pub(?:\([^)]*\))?\s+[A-Za-z_][A-Za-z0-9_]*\s*:", re.MULTILINE)
 INCLUDE_MACRO = re.compile(r"\binclude!\s*\(")
+PATH_ATTRIBUTE = re.compile(r"#\s*\[\s*path\s*=")
+PATH_ATTRIBUTE_ALLOWLIST = {
+    "crates/fr-wire/src/services.rs",
+    "crates/fr/tests/web_entry.rs",
+}
 MOUNT_CALL = re.compile(r"\.mount\s*\(")
 INLINE_TEST_MOD = re.compile(
     r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
@@ -229,7 +237,7 @@ def scan_sizes(all_files: list[dict[str, object]]):
 
 
 def scan_module_depth() -> list[str]:
-    """Reject module directory nesting deeper than `MAX_RUST_MODULE_DEPTH` below src/."""
+    """Reject module directories deeper than `MAX_RUST_MODULE_DEPTH` below src/ (max one)."""
     deep: list[str] = []
     for crate_dir in sorted((ROOT / "crates").iterdir()):
         src = crate_dir / "src"
@@ -248,6 +256,16 @@ def scan_structure():
     numbered_files: list[str] = []
     nested_tests_dirs: list[str] = []
     deep_module_files = scan_module_depth()
+    path_attribute_files: list[str] = []
+    for path in sorted((ROOT / "crates").rglob("*.rs")):
+        rel = str(path.relative_to(ROOT))
+        if rel in PATH_ATTRIBUTE_ALLOWLIST:
+            continue
+        masked = strip_comments_and_strings(
+            path.read_text(encoding="utf-8", errors="replace")
+        )
+        if PATH_ATTRIBUTE.search(masked):
+            path_attribute_files.append(rel)
     for base in (ROOT / "crates", ROOT / "web"):
         if not base.exists():
             continue
@@ -300,6 +318,7 @@ def scan_structure():
         "numbered_files": sorted(numbered_files),
         "nested_tests_dirs": sorted(nested_tests_dirs),
         "deep_module_files": sorted(deep_module_files),
+        "path_attribute_files": sorted(path_attribute_files),
         "inline_tests": dict(sorted(inline_tests.items())),
         "direct_env_reads": direct_env,
         "direct_fs_reads": direct_fs,
@@ -321,11 +340,10 @@ def scan_ratchets(structure) -> dict[str, int]:
         for p in list((ROOT / "crates").glob("*/Cargo.toml")) + [ROOT / "Cargo.toml"]
     )
     driver_root = ROOT / "crates" / "fr-agent-loop" / "src" / "driver"
-    engine_root = driver_root / "loop_engine"
-    engine_entry = driver_root / "loop_engine.rs"
+    driver_entry = ROOT / "crates" / "fr-agent-loop" / "src" / "driver.rs"
     loop_driver_pub_fields = 0
-    if engine_entry.exists():
-        entry_text = engine_entry.read_text(encoding="utf-8", errors="replace")
+    if driver_entry.exists():
+        entry_text = driver_entry.read_text(encoding="utf-8", errors="replace")
         struct_match = re.search(
             r"pub\s+struct\s+LoopDriver\s*\{(.*?)\n\}",
             entry_text,
@@ -336,21 +354,30 @@ def scan_ratchets(structure) -> dict[str, int]:
                 LOOP_DRIVER_PUB_FIELD.findall(struct_match.group(1))
             )
     loop_engine_state_pub_fields = 0
-    state_entry = engine_root / "state.rs"
+    state_entry = driver_root / "state.rs"
     if state_entry.exists():
         state_text = strip_comments_and_strings(
             state_entry.read_text(encoding="utf-8", errors="replace")
         )
         loop_engine_state_pub_fields = len(LOOP_DRIVER_PUB_FIELD.findall(state_text))
+    allowed_impl_files = {
+        driver_entry,
+        *(
+            driver_root / name
+            for name in ("request.rs", "state.rs", "step.rs", "stream.rs", "tools.rs", "turn.rs")
+        ),
+    }
     loop_driver_impls_outside_engine = 0
+    impl_candidates = [driver_entry] if driver_entry.exists() else []
     if driver_root.exists():
-        for path in sorted(driver_root.rglob("*.rs")):
-            if path == engine_entry or engine_root in path.parents:
-                continue
-            masked = strip_comments_and_strings(
-                path.read_text(encoding="utf-8", errors="replace")
-            )
-            loop_driver_impls_outside_engine += len(IMPL_LOOP_DRIVER.findall(masked))
+        impl_candidates.extend(sorted(driver_root.rglob("*.rs")))
+    for path in impl_candidates:
+        if path in allowed_impl_files:
+            continue
+        masked = strip_comments_and_strings(
+            path.read_text(encoding="utf-8", errors="replace")
+        )
+        loop_driver_impls_outside_engine += len(IMPL_LOOP_DRIVER.findall(masked))
     return {
         "include_macro": sum(len(INCLUDE_MACRO.findall(t)) for t in all_rs.values()),
         "internal_test_feature": cargo_text.count("internal-test"),
@@ -415,6 +442,18 @@ def main() -> int:
     inline_tests = structure["inline_tests"]
     old_baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
     growth = growth_items(old_baseline, sizes, ratchets, inline_tests)
+    path_attribute_files = structure["path_attribute_files"]
+    if path_attribute_files:
+        if args.json:
+            print(json.dumps(
+                {"path_attribute_violations": path_attribute_files},
+                indent=2,
+                sort_keys=True,
+            ))
+        else:
+            for path in path_attribute_files:
+                print(f"RATCHET: #[path] module override forbidden outside allowlist: {path}")
+        return 1
 
     if args.write_baseline:
         if growth and args.allow_growth is None:

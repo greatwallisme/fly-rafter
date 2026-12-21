@@ -1,16 +1,23 @@
-use super::context::{KeyHandlerContext, LocalEffectContext};
+use super::ui_loop::refresh_after_mode_switch;
+use super::ui_loop_context::{KeyHandlerContext, LocalEffectContext};
 use super::{
-    CommandReply, KeyAction, Level, ModelChoice, PickerKind, QueueMode, UiEvent, WorkerRequest,
-    apply_tui_mode, attach_path, attach_terminal, begin_job_follow, copy_text, create_terminal,
-    cycle_preset, dispatch_terminal_send, effort_picker, execute_command, fork_session,
-    handle_paste, interrupt_subagent, interrupt_turn, open_files_picker, open_session_preview,
-    open_subagent_preview, paste_clipboard_image, persist_tui_setting, queue_notice,
-    read_file_preview, refresh_after_mode_switch, rename_session_for, request_kill_job,
+    CommandReply, UiEvent, WorkerRequest, apply_tui_mode, attach_path, attach_terminal,
+    begin_job_follow, copy_text, create_terminal, cycle_preset, dispatch_terminal_send,
+    effort_picker, execute_command, fork_session, interrupt_subagent, interrupt_turn,
+    open_files_picker, open_session_preview, open_subagent_preview, paste_clipboard_image,
+    persist_tui_setting, queue_notice, read_file_preview, rename_session_for, request_kill_job,
     restore_queue, restore_queue_item, resumed_notice, run_external_editor, schedule_notice,
-    select_agent_preset, select_model, send_subagent_message, settle_command_line_with_presets,
-    show_changes_diff, show_config_namespace, store_credential, submit_prompt, submit_prompt_mode,
-    suspend_terminal, switch_session, writeln_stderr,
+    select_agent_preset, select_model, send_subagent_message, show_changes_diff,
+    show_config_namespace, store_credential, submit_prompt, submit_prompt_mode, suspend_terminal,
+    switch_session, writeln_stderr,
 };
+use crate::details::ModelChoice;
+use crate::details::settle_command_line_with_presets;
+use crate::keys::KeyAction;
+use crate::keys::handle_paste;
+use crate::model::Level;
+use crate::model::QueueMode;
+use crate::picker::PickerKind;
 
 /// What one key event asks the select loop to do after handling it.
 pub(super) enum KeyOutcome {
@@ -295,7 +302,7 @@ pub(super) fn handle_key_event(
                     },
                     Some(presets),
                 );
-                if let Some(code) = super::local_effect_handlers::handle_local_effect(
+                if let Some(code) = super::ui_loop_local_effect_handlers::handle_local_effect(
                     LocalEffectContext {
                         link,
                         core: &mut *core,
