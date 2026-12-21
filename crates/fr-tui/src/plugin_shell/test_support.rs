@@ -12,10 +12,68 @@ use fr_wire::ids::SessionSeq;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Condvar, Mutex};
+
+/// One gate that parks a fake-host require until the test releases it
+/// (the held-plugin-lock stand-in).
+pub(super) struct Gate {
+    state: Mutex<GateState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    entered: bool,
+    released: bool,
+}
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gate").finish_non_exhaustive()
+    }
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(GateState::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Blocks the calling worker until the test releases the gate.
+    fn park(&self) {
+        let mut state = self.state.lock().expect("gate");
+        state.entered = true;
+        self.ready.notify_all();
+        while !state.released {
+            state = self.ready.wait(state).expect("gate wait");
+        }
+        drop(state);
+    }
+
+    /// Waits until a require has reached the gate.
+    pub(super) fn wait_until_entered(&self) {
+        let mut state = self.state.lock().expect("gate");
+        while !state.entered {
+            state = self.ready.wait(state).expect("gate wait");
+        }
+        drop(state);
+    }
+
+    /// Lets the parked require answer.
+    pub(super) fn release(&self) {
+        let mut state = self.state.lock().expect("gate");
+        state.released = true;
+        self.ready.notify_all();
+        drop(state);
+    }
+}
+
+type BlockEntry = ((String, u32), Arc<Gate>);
 
 /// One recorded fake host: the calls, grants, and emissions the shell
 /// makes, plus a per-method script queue for the responses.
@@ -27,6 +85,7 @@ pub(super) struct FakeLink {
     pub(super) scripts: Mutex<VecDeque<((String, u32), Value)>>,
     pub(super) failures: Mutex<Vec<(String, u32)>>,
     pub(super) failure_messages: Mutex<Vec<((String, u32), String)>>,
+    pub(super) blocks: Mutex<Vec<BlockEntry>>,
     pub(super) tokens: AtomicU64,
 }
 
@@ -43,6 +102,15 @@ impl FakeLink {
             .lock()
             .expect("failure messages")
             .push(((service.to_owned(), method), message.to_owned()));
+    }
+
+    pub(super) fn block(&self, service: &str, method: u32) -> Arc<Gate> {
+        let gate = Arc::new(Gate::new());
+        self.blocks
+            .lock()
+            .expect("blocks")
+            .push(((service.to_owned(), method), Arc::clone(&gate)));
+        gate
     }
 
     pub(super) fn calls(&self) -> Vec<(String, u32, Value)> {
@@ -123,6 +191,16 @@ pub(super) unsafe extern "C" fn fake_require(
         .lock()
         .expect("calls")
         .push((service.clone(), method, payload.clone()));
+    let gate = link
+        .blocks
+        .lock()
+        .expect("blocks")
+        .iter()
+        .find(|((name, selector), _)| name == &service && *selector == method)
+        .map(|(_, gate)| Arc::clone(gate));
+    if let Some(gate) = gate {
+        gate.park();
+    }
     let failing = link
         .failures
         .lock()

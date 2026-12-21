@@ -20,5 +20,6 @@ pub mod js_string;
 pub mod plugin_shell;
 pub mod projection;
 pub mod retry_policy;
+pub mod world_path;
 
 // Rust guideline compliant 2026-10-28

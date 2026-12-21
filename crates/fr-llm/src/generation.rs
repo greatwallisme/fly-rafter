@@ -103,6 +103,14 @@ pub const METHOD_LIST_MODELS: u32 = 11;
 /// rather than the caller.
 pub const METHOD_RELEASE: u32 = 12;
 
+/// Method selector: read the active execution-world filesystem backend
+/// (`{}` → `{"backend": "local" | "ssh"}`).
+pub const METHOD_FS_BACKEND: u32 = fr_wire::services::llm::METHOD_FS_BACKEND;
+
+/// Method selector: publish the active execution-world filesystem backend
+/// (`{backend: "local" | "ssh"}` → `{}`).
+pub const METHOD_SET_FS_BACKEND: u32 = fr_wire::services::llm::METHOD_SET_FS_BACKEND;
+
 /// The notification event every buffer append emits (decision 46); the
 /// payload is `{sessionId?, generationId}` — tiny by contract.
 pub const CHUNK_READY_EVENT: &str = "llm/chunk-ready";

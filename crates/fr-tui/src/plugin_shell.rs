@@ -114,7 +114,10 @@ use terminal_ops::{
     suspend_terminal_for_editor, terminal_picker,
 };
 #[cfg(test)]
-use ui_loop::{Args, map_poll_event, parse_args, refresh_after_mode_switch};
+use ui_loop::{
+    Args, handle_context_pressure_reply, map_poll_event, parse_args, refresh_after_mode_switch,
+    request_context_pressure,
+};
 #[cfg(test)]
 use worker_reply::{WorkerReply, send_worker_report};
 

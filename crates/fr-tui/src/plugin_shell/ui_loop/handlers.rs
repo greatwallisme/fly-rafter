@@ -74,7 +74,7 @@ pub(super) fn handle_worker_report(
 
 /// Applies one background context-pressure sample when it still belongs to
 /// the current session.
-pub(super) fn handle_context_pressure_reply(
+pub fn handle_context_pressure_reply(
     core: &mut UiCore,
     reply: &ContextPressureReply,
     dirty: &mut bool,
@@ -96,7 +96,7 @@ pub(super) fn handle_context_pressure_reply(
 /// on a `spawn_blocking` worker and only the reply is folded on the UI
 /// thread; changes that land while a measurement is in flight collapse into
 /// one follow-up run.
-pub(super) fn request_context_pressure(
+pub fn request_context_pressure(
     link: &HostLink,
     core: &mut UiCore,
     pressure_in_flight: &Arc<AtomicBool>,
@@ -112,16 +112,14 @@ pub(super) fn request_context_pressure(
     let tx = pressure_tx.clone();
     let in_flight = Arc::clone(pressure_in_flight);
     tokio::task::spawn_blocking(move || {
-        let update = {
-            let _clear = InFlightGuard(move || {
-                in_flight.store(false, Ordering::SeqCst);
-            });
-            crate::context_pressure::fetch_context_pressure_update(&link, &session)
-        };
+        let _clear = InFlightGuard(move || {
+            in_flight.store(false, Ordering::SeqCst);
+        });
+        let update = crate::context_pressure::fetch_context_pressure_update(&link, &session);
         let reply = ContextPressureReply { session, update };
-        if tx.try_send(reply).is_err() {
+        if tx.blocking_send(reply).is_err() {
             let _ = writeln_stderr(
-                "fr: tui: the context pressure reply lane is full; dropping one result",
+                "fr: tui: the context pressure reply lane is closed; dropping one result",
             );
         }
     });

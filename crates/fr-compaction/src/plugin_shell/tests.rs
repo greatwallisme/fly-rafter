@@ -186,6 +186,7 @@ fn serve_llm(
         fr_wire::services::llm::METHOD_IMAGE_REQUEST_PRICING => Ok(
             serde_json::json!({ "prices": [{ "visualTokens": 900, "text": "image handle text" }] }),
         ),
+        fr_wire::services::llm::METHOD_FS_BACKEND => Ok(serde_json::json!({ "backend": "local" })),
         _ => Err(format!("unknown llm method {method}")),
     }
 }
@@ -374,9 +375,9 @@ unsafe extern "C" fn host_require(
         fr_wire::services::attachments::SERVICE_NAME => Ok(serde_json::json!({
             "path": "/host/shot.png",
         })),
-        fr_wire::services::fs::SERVICE_NAME => Ok(serde_json::json!({
-            "path": "/exec/shot.png",
-        })),
+        fr_wire::services::fs::SERVICE_NAME => {
+            Err("the pure path mapping must not require fs".to_owned())
+        }
         _ => Err(format!("unknown service {service}")),
     };
     match answer {
@@ -2159,8 +2160,7 @@ fn spill_images_price_and_render_through_the_wire() {
         .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
         .collect::<Vec<_>>()
         .join("");
-    // The rendered image line rides the artifact (the full text),
-    // not the inline copy.
+    // The rendered image line rides the artifact, not the inline copy.
     let first_entry = |dir: &std::path::Path| -> std::path::PathBuf {
         dir.read_dir()
             .expect("dir reads")
@@ -2171,7 +2171,7 @@ fn spill_images_price_and_render_through_the_wire() {
     };
     let artifact = first_entry(&first_entry(&root));
     let full = std::fs::read_to_string(artifact).expect("artifact reads");
-    let expected = "[Image: \"/exec/shot.png\"; \"image/png\"; 4x3.";
+    let expected = "[Image: \"/host/shot.png\"; \"image/png\"; 4x3.";
     assert!(
         full.contains(expected),
         "the artifact renders the execution-world path: {full}"

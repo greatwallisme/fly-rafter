@@ -155,22 +155,6 @@ impl AccessLink {
         let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
         parsed.get("path")?.as_str().map(str::to_owned)
     }
-
-    /// Maps one host path into the execution world through the `fs`
-    /// face (the dsh `processPathFromHostPath`); `None` when unresolvable.
-    fn process_path_from_host_path(&self, host_path: &str) -> Option<String> {
-        let payload = serde_json::json!({ "hostPath": host_path });
-        let bytes = serde_json::to_vec(&payload).ok()?;
-        let reply = self
-            .require(
-                fr_wire::services::fs::SERVICE_NAME,
-                fr_wire::services::fs::METHOD_PROCESS_PATH_FROM_HOST_PATH,
-                &bytes,
-            )
-            .ok()?;
-        let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
-        parsed.get("path")?.as_str().map(str::to_owned)
-    }
 }
 
 /// Builds the wire-backed execution-world access resolver (the dsh
@@ -187,11 +171,17 @@ impl AccessLink {
 /// divergence from the dsh throw: the request still fails later at the
 /// attachment read, with a different message.
 #[must_use]
-pub fn wire_image_access(host: HostExports) -> crate::types::ImageAccessCallback {
+pub fn wire_image_access(
+    host: HostExports,
+    remote_world: bool,
+) -> crate::types::ImageAccessCallback {
     let link = AccessLink { host };
     std::sync::Arc::new(move |reference: &fr_wire::ImageAttachmentRef| {
+        if remote_world {
+            return None;
+        }
         let host_path = link.image_host_path(reference)?;
-        let readonly_path = link.process_path_from_host_path(&host_path)?;
+        let readonly_path = fr_llm::world_path::process_path_from_host_path(false, &host_path)?;
         Some(fr_llm::projection::ImageAttachmentAccess { readonly_path })
     })
 }
@@ -357,9 +347,15 @@ fn decode_request_image(
 /// request never fails on resolution (dsh index.ts fileReadPath catch
 /// arm).
 #[must_use]
-pub fn wire_file_read_path(host: HostExports) -> crate::types::FileReadPathCallback {
+pub fn wire_file_read_path(
+    host: HostExports,
+    remote_world: bool,
+) -> crate::types::FileReadPathCallback {
     let link = AccessLink { host };
     std::sync::Arc::new(move |reference: &fr_wire::FileAttachmentRef| {
+        if remote_world {
+            return None;
+        }
         let payload = serde_json::json!({ "ref": reference });
         let bytes = serde_json::to_vec(&payload).ok()?;
         let reply = link
@@ -371,7 +367,7 @@ pub fn wire_file_read_path(host: HostExports) -> crate::types::FileReadPathCallb
             .ok()?;
         let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
         let host_path = parsed.get("path")?.as_str()?;
-        link.process_path_from_host_path(host_path)
+        fr_llm::world_path::process_path_from_host_path(false, host_path)
     })
 }
 
@@ -589,6 +585,10 @@ fn production_dependencies(
         ambient_base_url.as_deref(),
     )?);
     let api_key_env = row.api_key_env.clone();
+    let remote_world = fr_llm::world_path::fetch_remote_world(|service, method, payload| {
+        AccessLink { host }.require(service, method, payload)
+    })
+    .unwrap_or(false);
     let auth_link = AccessLink { host };
     let catalog_connection = std::sync::Arc::clone(&connection);
     let mut dependencies = crate::types::Dependencies::new(
@@ -611,13 +611,13 @@ fn production_dependencies(
         }),
         std::sync::Arc::new(fr_net::http::UreqFetch::new()),
     );
-    dependencies.image_access = Some(wire_image_access(host));
+    dependencies.image_access = Some(wire_image_access(host, remote_world));
     // The durable image seam (dsh `resolveAttachments`): the adapter's
     // image preparation reads request versions through the attachments
     // service; without this the route's vision models still refuse every
     // image as "requires a vision model and attachment service".
     dependencies.attachments = Some(wire_attachment_read(host));
-    dependencies.file_read_path = Some(wire_file_read_path(host));
+    dependencies.file_read_path = Some(wire_file_read_path(host, remote_world));
     // The advisory catalog (the dsh `llm-deepseek-api-key` `discoverModels`):
     // the route's declared models projected through `catalogModelInfo`, which
     // the runtime's `llm#listModels` then answers. Without this the runtime
@@ -1177,10 +1177,11 @@ mod tests {
         assert_eq!(parsed["listen"], serde_json::json!({}));
     }
 
-    /// The access resolver walks attachments → fs and answers `None` on
-    /// each absent arm (the dsh closure's `undefined` pair).
+    /// The access resolver walks attachments + the pure local mapping and
+    /// answers `None` on each absent arm (the dsh closure's `undefined`
+    /// pair); a remote world keeps `None` without any require.
     #[test]
-    fn wire_image_access_resolves_through_the_two_faces() {
+    fn wire_image_access_resolves_through_attachments_and_local_mapping() {
         let reference: fr_wire::ImageAttachmentRef = serde_json::from_value(serde_json::json!({
             "attachmentId": "sha256:abc",
             "mediaType": "image/png",
@@ -1192,24 +1193,31 @@ mod tests {
         let host = super::tests::access_host(
             // The attachments face answers the stored host path.
             serde_json::json!({ "path": "/host/objects/ab/abc.png" }).to_string(),
-            // The fs face maps it into the execution world.
-            serde_json::json!({ "path": "/exec/objects/ab/abc.png" }).to_string(),
+            "{}".to_owned(),
         );
-        let access = super::wire_image_access(host);
+        let access = super::wire_image_access(host, false);
         let resolved = access(&reference).expect("resolves");
-        assert_eq!(resolved.readonly_path, "/exec/objects/ab/abc.png");
+        assert_eq!(resolved.readonly_path, "/host/objects/ab/abc.png");
 
-        // Either face answering null keeps the no-path arm.
+        // The remote execution world never maps host paths.
+        let host = super::tests::access_host(
+            serde_json::json!({ "path": "/host/objects/ab/abc.png" }).to_string(),
+            "{}".to_owned(),
+        );
+        let access = super::wire_image_access(host, true);
+        assert!(access(&reference).is_none(), "remote world is no-path");
+
+        // The attachments face answering null keeps the no-path arm.
         let host = super::tests::access_host(
             serde_json::json!({ "path": null }).to_string(),
-            serde_json::json!({ "path": null }).to_string(),
+            "{}".to_owned(),
         );
-        let access = super::wire_image_access(host);
+        let access = super::wire_image_access(host, false);
         assert!(access(&reference).is_none(), "null path is the absent arm");
 
         // A transport failure keeps the no-path arm too (the vtable-free
         // link fails every require).
-        let access = super::wire_image_access(super::tests::dead_host());
+        let access = super::wire_image_access(super::tests::dead_host(), false);
         assert!(access(&reference).is_none(), "transport failure is absent");
     }
 

@@ -604,13 +604,15 @@ pub mod llm {
     /// Synchronous, no I/O.
     pub const METHOD_IMAGE_REQUEST_PRICING: u32 = 7;
     /// The exact file handle text the request dispatch uses
-    /// (`{ref}` → `{text}`; the dsh `fileRequestText`).
+    /// (`{ref}` → `{text, resolved}`; the dsh `fileRequestText`).
     ///
     /// The face resolves the same execution-world chain the dispatch
     /// projection uses (`fileReadPath`: attachments `fileHostPath` then
     /// the fs face's `processPathFromHostPath`), so the answer is the
     /// resolved arm whenever that chain succeeds and the no-path arm
     /// otherwise — the meter prices the text the requests actually carry.
+    /// `resolved` is `false` on the no-path arm so a caching caller does
+    /// not pin a transient resolution failure forever.
     pub const METHOD_FILE_REQUEST_TEXT: u32 = 8;
     /// `{provider, service}` → `{}` — register one provider route.
     ///
@@ -664,6 +666,18 @@ pub mod llm {
     /// The callback registered by the owning provider plugin runs inside
     /// that plugin, so the HTTP I/O stays on its lock side.
     pub const METHOD_DISCOVER_MODELS: u32 = 15;
+    /// `{}` → `{"backend": "local" | "ssh"}` — the active execution-world
+    /// filesystem backend advertised by `fr-tools-builtin` at activation.
+    ///
+    /// Path-only consumers (the meter's file handle text and provider
+    /// request projection) resolve the local mapping themselves so they
+    /// never require `fr-tools-builtin`'s `fs` face while a tool call
+    /// holds its instance lock across an approval wait.
+    pub const METHOD_FS_BACKEND: u32 = 16;
+    /// `{backend: "local" | "ssh"}` → `{}` — publish the active
+    /// execution-world filesystem backend (`fr-tools-builtin` setup runs
+    /// this before its `fs` service commits).
+    pub const METHOD_SET_FS_BACKEND: u32 = 17;
     /// Wire error code: a draft provider interrogation refused or failed
     /// (the dsh `llm/model-discovery-rejected`; details
     /// `{settingsNs, baseURL?}`).

@@ -22,6 +22,7 @@ mod export;
 use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The provided-service name consumers inject (PRD :336 `inject llm`).
 pub const SERVICE_NAME: &str = "llm";
@@ -55,21 +56,21 @@ const EVENT_ADAPTERS_UPDATED: &str = "llm/adapters-updated";
 const EVENT_PROVIDER_READY: u32 = 1;
 
 pub use crate::generation::{
-    METHOD_ABORT, METHOD_BEGIN, METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT,
+    METHOD_ABORT, METHOD_BEGIN, METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT, METHOD_FS_BACKEND,
     METHOD_IMAGE_REQUEST_PRICING, METHOD_LIST_MODELS, METHOD_LIST_PROVIDERS, METHOD_PREPARE_CALL,
-    METHOD_RELEASE, METHOD_RESOLVE_MODEL_INFO,
+    METHOD_RELEASE, METHOD_RESOLVE_MODEL_INFO, METHOD_SET_FS_BACKEND,
 };
 
 /// The descriptor the loader consumes: the `llm` service over the dynamic
 /// channel, no listeners, no injected dependencies. The meter's file
 /// handle-text resolver (the dsh `fileReadPath` chain) requires the
-/// `attachments` and `fs` services at request time, but a static inject
-/// would close the declaration cycle fr-llm -> attachments/fs ->
-/// fr-tools-builtin -> llm -> fr-llm (fr-tools-builtin provides `fs`
-/// and injects `llm`) and park both activations in `Pending` forever —
-/// the 2026-11-05 18d ruling's exact shape. The capability therefore
-/// rides the D31 grants fr-tools-builtin hands this activation at its
-/// own setup (grants bind activation identities, not declarations).
+/// `attachments` service at request time (the local execution-world path
+/// mapping is computed in-process from the advertised fs backend), but a
+/// static inject would close the declaration cycle fr-llm -> attachments
+/// -> ... -> llm and park both activations in `Pending` forever — the
+/// 2026-11-05 18d ruling's exact shape. The capability therefore rides
+/// the D31 grant fr-tools-builtin hands this activation at its own setup
+/// (grants bind activation identities, not declarations).
 /// The version is sourced from crate metadata so it cannot drift from
 /// the artifact.
 const DESCRIPTOR: &[u8] = concat!(
@@ -96,6 +97,11 @@ pub struct ShellState {
     /// `llm/adapters-updated` through (`None` keeps the quiet seam — the
     /// test-only bare state).
     emit: Option<crate::generation::EmitVtable>,
+    /// Whether the active execution world is remote (`fs-backend: ssh`):
+    /// the resolver then keeps the no-path arm without requiring the
+    /// `fr-tools-builtin` fs face whose instance lock a tool call holds
+    /// across an approval wait.
+    fs_backend_remote: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -105,6 +111,10 @@ impl std::fmt::Debug for ShellState {
             .field("registry", &self.registry)
             .field("directory", &self.directory)
             .field("emit", &self.emit.is_some())
+            .field(
+                "fs_backend_remote",
+                &self.fs_backend_remote.load(Ordering::Acquire),
+            )
             .finish()
     }
 }
@@ -119,6 +129,7 @@ impl ShellState {
         });
         let registry = std::sync::Arc::new(channel::ChannelRegistry::new());
         let mut service = crate::generation::GenerationService::new(notify);
+        let fs_backend_remote = Arc::new(AtomicBool::new(false));
         // The vtable copy was taken by value at the `setup` boundary (the
         // sanctioned pattern, dylib-plugin.md); raw_host() hands the same
         // copy to the channel require link.
@@ -127,11 +138,16 @@ impl ShellState {
             registry.install_link(host);
             // The meter's file handle text rides the same execution-world
             // chain the dispatch projection uses (dsh `fileRequestText` =
-            // `fileHandleText(ref, fileReadPath(ref))`); every face
-            // failure keeps the no-path arm.
+            // `fileHandleText(ref, fileReadPath(ref))`); the path mapping
+            // is local-pure (remote world keeps the no-path arm), so no
+            // nested `fs` require can park on fr-tools-builtin's lock.
             let link = channel::RequireLink::new(host);
+            let remote = Arc::clone(&fs_backend_remote);
             service.set_file_read_path(Arc::new(
                 move |reference: &fr_wire::content::FileAttachmentRef| {
+                    if remote.load(Ordering::Acquire) {
+                        return None;
+                    }
                     let payload = serde_json::json!({ "ref": reference });
                     let bytes = serde_json::to_vec(&payload).ok()?;
                     let reply = link
@@ -142,18 +158,8 @@ impl ShellState {
                         )
                         .ok()?;
                     let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
-                    let host_path = parsed.get("path")?.as_str()?.to_owned();
-                    let map_payload = serde_json::json!({ "hostPath": host_path });
-                    let map_bytes = serde_json::to_vec(&map_payload).ok()?;
-                    let mapped = link
-                        .call(
-                            fr_wire::services::fs::SERVICE_NAME,
-                            fr_wire::services::fs::METHOD_PROCESS_PATH_FROM_HOST_PATH,
-                            &map_bytes,
-                        )
-                        .ok()?;
-                    let mapped: serde_json::Value = serde_json::from_slice(&mapped).ok()?;
-                    mapped.get("path")?.as_str().map(str::to_owned)
+                    let host_path = parsed.get("path")?.as_str()?;
+                    crate::world_path::process_path_from_host_path(false, host_path)
                 },
             ));
         }
@@ -162,6 +168,7 @@ impl ShellState {
             registry,
             directory: directory::Directory::default(),
             emit: host,
+            fs_backend_remote,
         }
     }
 
@@ -228,6 +235,30 @@ impl ShellState {
         self.emit_adapters_updated();
         Ok(())
     }
+}
+
+/// Serves the active execution-world filesystem backend advertisement.
+fn serve_fs_backend(state: &ShellState) -> Result<Vec<u8>, ShellFailure> {
+    let backend = crate::world_path::backend_word(state.fs_backend_remote.load(Ordering::Acquire));
+    serde_json::to_vec(&serde_json::json!({ "backend": backend }))
+        .map_err(|error| ShellFailure::Text(format!("fs-backend reply encode failed: {error}")))
+}
+
+/// Publishes the active execution-world filesystem backend (called by
+/// `fr-tools-builtin` setup; the resolver reads it on each measurement).
+fn serve_set_fs_backend(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| ShellFailure::Text(format!("fs-backend payload must be JSON: {error}")))?;
+    let backend = request
+        .get("backend")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ShellFailure::Text("fs-backend payload requires a backend word".to_owned())
+        })?;
+    let remote = crate::world_path::backend_from_word(backend)
+        .ok_or_else(|| ShellFailure::Text(format!("unknown fs-backend {backend:?}")))?;
+    state.fs_backend_remote.store(remote, Ordering::Release);
+    Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
 }
 
 /// Serves the directory listing (the `{providers: [...]}` reply).
@@ -418,6 +449,8 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_LIST_CONFIGURABLE => serve_directory_list(state),
         METHOD_REGISTER_DIRECTORY => serve_register_directory(state, payload),
         METHOD_DISCOVER_MODELS => serve_discover_models(state, payload),
+        METHOD_FS_BACKEND => serve_fs_backend(state),
+        METHOD_SET_FS_BACKEND => serve_set_fs_backend(state, payload),
         METHOD_PREPARE_CALL
         | METHOD_BEGIN
         | METHOD_DRAIN
@@ -859,6 +892,8 @@ mod tests {
             wire::METHOD_FILE_REQUEST_TEXT
         );
         assert_eq!(super::METHOD_REGISTER_ROUTE, wire::METHOD_REGISTER_ROUTE);
+        assert_eq!(super::METHOD_FS_BACKEND, wire::METHOD_FS_BACKEND);
+        assert_eq!(super::METHOD_SET_FS_BACKEND, wire::METHOD_SET_FS_BACKEND);
     }
 
     /// The meter's file-text face routes through the shell; without a
@@ -888,6 +923,7 @@ mod tests {
             "the no-path arm names the limitation: {:?}",
             reply["text"]
         );
+        assert_eq!(reply["resolved"], false, "the no-path arm is flagged");
     }
 
     /// The meter's file-text face rides the same execution-world chain
@@ -895,6 +931,10 @@ mod tests {
     /// names the execution-world path (the dsh `fileRequestText` with a
     /// resolvable `fileReadPath`).
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the resolver test drives the local and remote backend arms over one fake host"
+    )]
     fn file_request_text_answers_the_resolved_path_handle() {
         use fr_wire::content::FileAttachmentRef;
         use std::collections::HashMap as StdHashMap;
@@ -953,12 +993,6 @@ mod tests {
                 .to_string()
                 .into_bytes(),
         );
-        replies.insert(
-            fr_wire::services::fs::SERVICE_NAME.to_owned(),
-            serde_json::json!({ "path": "/exec/notes.txt" })
-                .to_string()
-                .into_bytes(),
-        );
         let host_state = Box::leak(Box::new(AccessHost {
             replies: StdMutex::new(replies),
         }));
@@ -979,14 +1013,41 @@ mod tests {
         let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(
             reply["text"],
-            crate::projection::file_handle_text(&reference, Some("/exec/notes.txt"))
+            crate::projection::file_handle_text(&reference, Some("/host/files/no/notes.txt"))
         );
         assert!(
             reply["text"]
                 .as_str()
-                .is_some_and(|text| text.contains(r#"saved at "/exec/notes.txt""#)),
-            "the resolved arm names the execution-world path: {:?}",
+                .is_some_and(|text| text.contains(r#"saved at "/host/files/no/notes.txt""#)),
+            "the resolved arm names the local execution-world path: {:?}",
             reply["text"]
+        );
+        assert_eq!(reply["resolved"], true, "the resolved arm is flagged");
+        let backend = dispatch(&state, super::METHOD_FS_BACKEND, b"{}").expect("backend");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&backend).expect("json")["backend"],
+            "local"
+        );
+
+        // A remote execution world never maps host paths (dsh fs-ssh
+        // `processPathFromHostPath()` unavailable): the answer keeps the
+        // no-path arm without a nested fs require.
+        dispatch(
+            &state,
+            super::METHOD_SET_FS_BACKEND,
+            br#"{"backend":"ssh"}"#,
+        )
+        .expect("set remote backend");
+        let reply =
+            dispatch(&state, METHOD_FILE_REQUEST_TEXT, payload.as_bytes()).expect("file text");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply["text"],
+            crate::projection::file_handle_text(&reference, None)
+        );
+        assert_eq!(
+            reply["resolved"], false,
+            "the remote no-path arm is flagged"
         );
     }
 

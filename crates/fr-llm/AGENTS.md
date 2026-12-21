@@ -6,7 +6,7 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 
 - 形态：cdylib 插件（ABI v10）+ rlib 行为库。
 - provide：`llm`。
-- inject：无（meter 面 `file_request_text` 的解析链能力由 fr-tools-builtin 的 D31 grant 对 `attachments`+`fs` 授予；静态 inject 会闭合成环 fr-llm→attachments/fs→fr-tools-builtin→llm→fr-llm，双激活 Pending）。
+- inject：无（meter 面 `file_request_text` 的解析链能力由 fr-attachment 的 D31 grant 对 `attachments` 授予；执行世界 `fs-backend` 由 fr-tools-builtin setup 经 `llm#METHOD_SET_FS_BACKEND` 广播，本地纯映射在 `fr-llm` 内完成，不 require `fs`；静态 inject 会闭合成环 fr-llm→attachments→...→llm→fr-llm，双激活 Pending）。
 - listen：`llm/provider-chunk-ready`。
 - 路由注册：provider 插件在 `setup` 时把路由注册进 `llm` 运行时（通道侧注册协议）。
 
@@ -21,13 +21,14 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 - `src/projection.rs` — 请求装配的内容块投影（文件/图片路由替换文本）。
 - `src/attribution.rs` — 发往 provider 的静态应用身份（无秘密/路径/会话 id）。
 - `src/api_key.rs` — API key 合法性唯一判定。
-- `src/plugin_shell/mod.rs` — dylib 壳与 `llm` 服务面（含 meter 的 file_request_text 解析链：attachments fileHostPath → fs processPathFromHostPath）。
+- `src/plugin_shell/mod.rs` — dylib 壳与 `llm` 服务面（含 meter 的 file_request_text 解析链：attachments fileHostPath → `world_path` 本地纯映射 / 远地 no-path；`METHOD_FS_BACKEND`/`METHOD_SET_FS_BACKEND` 广播执行世界后端）。
 
 ## 数据流与状态机
 
 - provider 注册路由 → `llm` 服务 `begin` → 生成线程写 provider 自有 FIFO → 通知 `llm/provider-chunk-ready` → fr-llm 代理 drain 后写入自身 hub → 通知 `llm/chunk-ready` → agent-loop 批量拉取 → assembler 结算为块。
 - 消费方只拉已提交/已缓冲事实；通知是唤醒，不是数据本身。
 - 请求投影：消息 → 内容块投影（文件确定性句柄文本、图片路由替换文本）→ provider 序列化。
+- 执行世界路径映射：`fr-tools-builtin` setup 经 `llm#METHOD_SET_FS_BACKEND` 广播 `fs-backend`（`METHOD_FS_BACKEND` 读取）；`fileReadPath`/`world_path` 在进程内按本地纯映射或远地 no-path 解析，不再 require `fr-tools-builtin` 的 `fs` 面（其实例锁可被工具审批等待长期持有）。
 
 ## 失败路径与不变量
 

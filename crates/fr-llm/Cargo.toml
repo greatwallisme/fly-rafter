@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 fr-host-link.workspace = true
 fr-wire.workspace = true
 fr-net.workspace = true
+fr-fs-domain.workspace = true
 serde.workspace = true
 regex.workspace = true
 serde_json.workspace = true

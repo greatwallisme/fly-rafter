@@ -35,6 +35,9 @@
 
 pub mod breakdown_projection;
 pub mod estimate;
+mod file_text_cache;
+#[cfg(test)]
+mod file_text_cache_tests;
 pub mod meter;
 pub mod plugin_shell;
 pub mod projection;

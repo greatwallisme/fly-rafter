@@ -619,6 +619,154 @@ fn pressure_input_folds_without_synchronous_measurement() {
 }
 
 #[test]
+fn pressure_worker_offloads_measurement_and_folds_matching_session() {
+    use super::{ContextPressureReply, handle_context_pressure_reply, request_context_pressure};
+    use crate::context_pressure::ContextPressureUpdate;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let link = FakeLink::default();
+    link.script(
+        fr_wire::services::token_meter::SERVICE_NAME,
+        fr_wire::services::token_meter::METHOD_MEASURE,
+        json!({ "totalTokens": 777 }),
+    );
+    let host = HostLink::new(host_exports(&link));
+    let mut core = UiCore::new("s1", "/work", None, None);
+    core.context_pressure_pending = true;
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<ContextPressureReply>(4);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        request_context_pressure(&host, &mut core, &in_flight, &tx);
+        assert!(!core.context_pressure_pending);
+        assert!(
+            in_flight.load(Ordering::SeqCst),
+            "the worker holds the single-flight slot while measuring"
+        );
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the worker replies before the timeout")
+            .expect("the reply lane stays open");
+        let mut dirty = false;
+        handle_context_pressure_reply(&mut core, &reply, &mut dirty);
+        assert!(dirty);
+        assert_eq!(core.model.ctx_measured, Some(777));
+
+        let stale = ContextPressureReply {
+            session: "s0".to_owned(),
+            update: ContextPressureUpdate {
+                measured: Some(1),
+                ..ContextPressureUpdate::default()
+            },
+        };
+        let mut stale_dirty = false;
+        handle_context_pressure_reply(&mut core, &stale, &mut stale_dirty);
+        assert!(!stale_dirty, "a stale session reply is dropped");
+        assert_eq!(core.model.ctx_measured, Some(777));
+    });
+    while in_flight.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    // A pending sample waits while a measurement is in flight.
+    core.context_pressure_pending = true;
+    in_flight.store(true, Ordering::SeqCst);
+    let calls_before = link.calls().len();
+    request_context_pressure(&host, &mut core, &in_flight, &tx);
+    assert!(core.context_pressure_pending);
+    assert_eq!(link.calls().len(), calls_before);
+}
+
+#[test]
+fn parked_pressure_worker_keeps_ui_responsive_for_approval() {
+    use super::{ContextPressureReply, handle_context_pressure_reply, request_context_pressure};
+    use crate::keys::{ApprovalChoice, KeyAction};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let link = FakeLink::default();
+    link.script(
+        fr_wire::services::token_meter::SERVICE_NAME,
+        fr_wire::services::token_meter::METHOD_MEASURE,
+        json!({ "totalTokens": 900 }),
+    );
+    // The parked require stands in for the fr-tools-builtin instance
+    // lock held by a tool call across its approval wait.
+    let gate = link.block(
+        fr_wire::services::token_meter::SERVICE_NAME,
+        fr_wire::services::token_meter::METHOD_MEASURE,
+    );
+    let host = HostLink::new(host_exports(&link));
+    let mut core = UiCore::new("s1", "/work", None, None);
+    core.context_pressure_pending = true;
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<ContextPressureReply>(4);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let guard = runtime.enter();
+    request_context_pressure(&host, &mut core, &in_flight, &tx);
+    gate.wait_until_entered();
+
+    // While the measurement worker is parked, the UI thread still folds
+    // and answers the approval ask instead of reaching the 600s budget.
+    let (reply_tx, reply_rx) = channel();
+    let started = std::time::Instant::now();
+    assert!(
+        core.try_apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: Some("echo smoke".to_owned()),
+                reason: None,
+            },
+            reply: reply_tx,
+        })
+        .is_none()
+    );
+    assert!(core.model.approval.is_some(), "the approval modal opens");
+    assert_eq!(
+        core.apply_key(key(KeyCode::Char('y')), 0),
+        KeyAction::AnswerApproval(ApprovalChoice::AllowedOnce)
+    );
+    assert_eq!(
+        reply_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("approval answered while the measurement worker is parked"),
+        json!({ "answer": "allowed-once" })
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "the approval answer must not wait for the parked worker"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "the measurement worker is still parked before release"
+    );
+
+    gate.release();
+    drop(guard);
+    runtime.block_on(async {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the worker finishes after the gate releases")
+            .expect("the reply lane stays open");
+        let mut dirty = false;
+        handle_context_pressure_reply(&mut core, &reply, &mut dirty);
+        assert!(dirty);
+        assert_eq!(core.model.ctx_measured, Some(900));
+    });
+}
+
+#[test]
 fn turn_end_cancels_pending_approval() {
     let link = FakeLink::default();
     let host = HostLink::new(host_exports(&link));

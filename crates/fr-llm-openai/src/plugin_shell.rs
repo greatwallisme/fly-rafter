@@ -185,6 +185,10 @@ impl ShellState {
         }
         let profiles = Arc::new(profiles);
         let profiles_view = Arc::clone(&profiles);
+        let remote_world = fr_llm::world_path::fetch_remote_world(|service, method, payload| {
+            link.require(service, method, payload)
+        })
+        .unwrap_or(false);
         let options = crate::adapter::OpenAiAdapterOptions {
             profiles: Arc::new(move || (*profiles_view).clone()),
             resolve_api_key: Arc::new({
@@ -209,8 +213,8 @@ impl ShellState {
             }),
             fetch: Arc::new(fr_net::http::UreqFetch::new()),
             attachments: Some(wire_attachment_read(host)),
-            image_access: Some(wire_image_access(host)),
-            file_read_path: Some(wire_file_read_path(host)),
+            image_access: Some(wire_image_access(host, remote_world)),
+            file_read_path: Some(wire_file_read_path(host, remote_world)),
             now_ms: Arc::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -337,22 +341,6 @@ impl AccessLink {
             .require(
                 fr_wire::services::attachments::SERVICE_NAME,
                 fr_wire::services::attachments::METHOD_IMAGE_HOST_PATH,
-                &bytes,
-            )
-            .ok()?;
-        let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
-        parsed.get("path")?.as_str().map(str::to_owned)
-    }
-
-    /// Maps one host path into the execution world through the `fs`
-    /// face (the dsh `processPathFromHostPath`); `None` when unresolvable.
-    fn process_path_from_host_path(&self, host_path: &str) -> Option<String> {
-        let payload = serde_json::json!({ "hostPath": host_path });
-        let bytes = serde_json::to_vec(&payload).ok()?;
-        let reply = self
-            .require(
-                fr_wire::services::fs::SERVICE_NAME,
-                fr_wire::services::fs::METHOD_PROCESS_PATH_FROM_HOST_PATH,
                 &bytes,
             )
             .ok()?;
@@ -514,11 +502,17 @@ fn decode_request_image(
 /// adapter `imageAccess` closure: `resolveAttachments` + the runtime's
 /// `resolveImageAccess`).
 #[must_use]
-pub fn wire_image_access(host: HostExports) -> crate::adapter::ImageAccessCallback {
+pub fn wire_image_access(
+    host: HostExports,
+    remote_world: bool,
+) -> crate::adapter::ImageAccessCallback {
     let link = AccessLink { host };
     Arc::new(move |reference: &fr_wire::ImageAttachmentRef| {
+        if remote_world {
+            return None;
+        }
         let host_path = link.image_host_path(reference)?;
-        let readonly_path = link.process_path_from_host_path(&host_path)?;
+        let readonly_path = fr_llm::world_path::process_path_from_host_path(false, &host_path)?;
         Some(fr_llm::projection::ImageAttachmentAccess { readonly_path })
     })
 }
@@ -531,9 +525,15 @@ pub fn wire_image_access(host: HostExports) -> crate::adapter::ImageAccessCallba
 /// file-consumption projection keeps the no-path handle arm and the
 /// request never fails on resolution.
 #[must_use]
-pub fn wire_file_read_path(host: HostExports) -> crate::adapter::FileReadPathCallback {
+pub fn wire_file_read_path(
+    host: HostExports,
+    remote_world: bool,
+) -> crate::adapter::FileReadPathCallback {
     let link = AccessLink { host };
     Arc::new(move |reference: &fr_wire::FileAttachmentRef| {
+        if remote_world {
+            return None;
+        }
         let payload = serde_json::json!({ "ref": reference });
         let bytes = serde_json::to_vec(&payload).ok()?;
         let reply = link
@@ -545,7 +545,7 @@ pub fn wire_file_read_path(host: HostExports) -> crate::adapter::FileReadPathCal
             .ok()?;
         let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
         let host_path = parsed.get("path")?.as_str()?;
-        link.process_path_from_host_path(host_path)
+        fr_llm::world_path::process_path_from_host_path(false, host_path)
     })
 }
 
@@ -903,6 +903,16 @@ mod tests {
                 && method == fr_wire::services::llm::METHOD_REGISTER_DIRECTORY
             {
                 let body = b"{}";
+                // SAFETY: the host contract supplies the out buffer.
+                if unsafe { write_out(body, out, cap, out_len) } {
+                    return STATUS_OK;
+                }
+                return dougong_abi::STATUS_CAPACITY;
+            }
+            if service == fr_wire::services::llm::SERVICE_NAME
+                && method == fr_wire::services::llm::METHOD_FS_BACKEND
+            {
+                let body = br#"{"backend":"local"}"#;
                 // SAFETY: the host contract supplies the out buffer.
                 if unsafe { write_out(body, out, cap, out_len) } {
                     return STATUS_OK;

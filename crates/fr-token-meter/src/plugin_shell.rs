@@ -20,6 +20,7 @@ use fr_wire::event::SessionEvent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::file_text_cache::{FileTextCache, lock as lock_file_text_cache};
 use crate::meter::{ReplayState, RouteResolvers, fold_event, measure};
 
 /// The provided-service name consumers inject.
@@ -197,16 +198,12 @@ pub struct ShellState {
     /// caching it keeps repeated meter measurements from re-entering the
     /// LLM/fs path-resolution chain (whose `fr-tools-builtin` lock can be
     /// held across a TUI approval wait).
-    file_text_cache: std::sync::Mutex<HashMap<fr_wire::content::FileAttachmentRef, String>>,
+    file_text_cache: std::sync::Mutex<crate::file_text_cache::FileTextCache>,
 }
 
 impl std::fmt::Debug for ShellState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let cached = self
-            .file_text_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
+        let cached = crate::file_text_cache::lock(&self.file_text_cache).len();
         f.debug_struct("ShellState")
             .field("sessions", &self.sessions)
             .field("file_text_cache", &cached)
@@ -349,7 +346,7 @@ impl ShellState {
         Some(Self {
             link,
             sessions: LruSessions::default(),
-            file_text_cache: std::sync::Mutex::new(HashMap::new()),
+            file_text_cache: std::sync::Mutex::new(FileTextCache::default()),
         })
     }
 }
@@ -477,9 +474,7 @@ impl ShellState {
             },
         );
         let link: &HostLink = link;
-        let file_text_cache: &std::sync::Mutex<
-            HashMap<fr_wire::content::FileAttachmentRef, String>,
-        > = file_text_cache;
+        let file_text_cache: &std::sync::Mutex<FileTextCache> = file_text_cache;
         let file_text = Some(
             Box::new(move |reference: &fr_wire::content::FileAttachmentRef| {
                 cached_file_text(link, file_text_cache, reference)
@@ -542,7 +537,10 @@ fn route_image_prices(
 }
 
 /// Resolves one file reference's handle text, reusing the cached answer
-/// for the same durable reference.
+/// for the same durable reference. Only a resolved handle text is cached:
+/// fr-llm answers the no-path fallback as a successful text when the
+/// inner attachments/fs chain fails, and caching that would poison every
+/// later measurement for the reference.
 ///
 /// # Errors
 ///
@@ -550,30 +548,27 @@ fn route_image_prices(
 /// so a transient refusal can recover on the next measurement.
 fn cached_file_text(
     link: &HostLink,
-    cache: &std::sync::Mutex<HashMap<fr_wire::content::FileAttachmentRef, String>>,
+    cache: &std::sync::Mutex<FileTextCache>,
     reference: &fr_wire::content::FileAttachmentRef,
 ) -> Result<String, String> {
-    if let Some(text) = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(reference)
-    {
-        return Ok(text.clone());
+    let cached = lock_file_text_cache(cache).get(reference);
+    if let Some(text) = cached {
+        return Ok(text);
     }
-    let text = route_file_text(link, reference)?;
-    cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(reference.clone(), text.clone());
+    let (text, resolved) = route_file_text(link, reference)?;
+    if resolved {
+        lock_file_text_cache(cache).insert(reference.clone(), text.clone());
+    }
     Ok(text)
 }
 
 /// Resolves the exact request-time file handle text over the `llm`
-/// face (the dsh `fileRequestText`).
+/// face (the dsh `fileRequestText`), paired with whether the execution
+/// world resolved a readable path (the no-path fallback is `false`).
 fn route_file_text(
     link: &HostLink,
     reference: &fr_wire::content::FileAttachmentRef,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let request = json!({ "ref": reference });
     let bytes = serde_json::to_vec(&request)
         .map_err(|error| format!("file text encode failed: {error}"))?;
@@ -584,11 +579,16 @@ fn route_file_text(
     )?;
     let decoded: Value = serde_json::from_slice(&reply)
         .map_err(|error| format!("file text reply decode failed: {error}"))?;
-    decoded
+    let text = decoded
         .get("text")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| "file text reply requires a text".to_owned())
+        .ok_or_else(|| "file text reply requires a text".to_owned())?;
+    let resolved = decoded
+        .get("resolved")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Ok((text, resolved))
 }
 
 /// The `estimate-message` face (the dsh instance `estimateMessage`):
@@ -1163,40 +1163,46 @@ mod tests {
         }
     }
 
+    fn file_event(file: &Value, occurrences: usize) -> Value {
+        let content: Vec<Value> = (0..occurrences)
+            .map(|_| json!({"type": "file", "attachment": file}))
+            .collect();
+        json!({
+            "type": "user/message", "seq": 1, "time": 0, "surfaceOp": "append",
+            "data": {"id": "m1", "role": "user", "content": content,
+                     "source": {"kind": "user"}},
+        })
+    }
+
+    fn file_read_reply(event: &Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "events": [event], "total": 1, "header": null, "inheritedEventCount": 0,
+        }))
+        .expect("reply")
+    }
+
+    fn file_text_calls(host: &FakeHost) -> usize {
+        host.requires
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|outbound| {
+                outbound.service == fr_wire::services::llm::SERVICE_NAME
+                    && outbound.method == fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT
+            })
+            .count()
+    }
+
     /// Repeated file occurrences and repeated measurements reuse the exact
     /// request-text answer instead of re-entering the LLM/fs resolution
     /// chain.
     #[test]
     fn measure_caches_file_text_by_reference() {
-        let file = json!({
-            "attachmentId": "att-review",
-            "name": "review.md",
-            "bytes": 2048,
-        });
-        let event = json!({
-            "type": "user/message",
-            "seq": 1,
-            "time": 0,
-            "surfaceOp": "append",
-            "data": {
-                "id": "m1",
-                "role": "user",
-                "content": [
-                    {"type": "file", "attachment": file},
-                    {"type": "file", "attachment": file},
-                ],
-                "source": {"kind": "user"},
-            },
-        });
-        let read_reply = serde_json::to_vec(&json!({
-            "events": [event],
-            "total": 1,
-            "header": null,
-            "inheritedEventCount": 0,
-        }))
-        .expect("reply");
+        let file = json!({"attachmentId": "att-review", "name": "review.md", "bytes": 2048});
+        let read_reply = file_read_reply(&file_event(&file, 2));
         let file_reply = serde_json::to_vec(&json!({
             "text": "[File \"review.md\" (2048 bytes, sha256:abc): cached handle]",
+            "resolved": true,
         }))
         .expect("file reply");
         let (mut state, host) = linked_state(&[
@@ -1216,20 +1222,43 @@ mod tests {
             .expect("second measure");
         let second: Value = serde_json::from_slice(&second).expect("json");
         assert_eq!(first["totalTokens"], second["totalTokens"]);
-
-        let file_calls = host
-            .requires
-            .lock()
-            .expect("lock")
-            .iter()
-            .filter(|outbound| {
-                outbound.service == fr_wire::services::llm::SERVICE_NAME
-                    && outbound.method == fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT
-            })
-            .count();
         assert_eq!(
-            file_calls, 1,
+            file_text_calls(&host),
+            1,
             "the two occurrences and the second measurement must share one cached answer"
+        );
+    }
+
+    /// A no-path fallback answer (the llm resolver refused or the path was
+    /// unavailable) is not cached, so a later measurement re-resolves once
+    /// the execution-world chain recovers.
+    #[test]
+    fn measure_does_not_cache_the_no_path_fallback() {
+        let file = json!({"attachmentId": "att-review", "name": "review.md", "bytes": 2048});
+        let read_reply = file_read_reply(&file_event(&file, 1));
+        let file_reply = serde_json::to_vec(&json!({
+            "text": "[File \"review.md\" was uploaded, but the current execution environment cannot access a readable path.]",
+            "resolved": false,
+        }))
+        .expect("file reply");
+        let (mut state, host) = linked_state(&[
+            (
+                fr_wire::services::session_persistence::METHOD_SESSION_READ,
+                read_reply,
+            ),
+            (fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT, file_reply),
+        ]);
+
+        state
+            .serve(METHOD_MEASURE, json!({ "id": "s1" }).to_string().as_bytes())
+            .expect("first measure");
+        state
+            .serve(METHOD_MEASURE, json!({ "id": "s2" }).to_string().as_bytes())
+            .expect("second measure");
+        assert_eq!(
+            file_text_calls(&host),
+            2,
+            "the degraded no-path answer must not poison the reference cache"
         );
     }
 

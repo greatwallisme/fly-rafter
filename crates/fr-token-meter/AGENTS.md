@@ -27,7 +27,7 @@ replay 感知的 token 计量插件：请求压力与 surface 压力单一计量
 - `estimate-message`：纯 estimator 实例面。
 - 投影：每个已提交 assistant 事件更新 tokenUsage/contextPressure；surface 变更更新 contextBreakdown。
 - 已测会话不靠事件监听同步：每次 measure 先追平 durable tail，答案与 dsh 字节一致。
-- `file_text` 解析结果按 `FileAttachmentRef` 在激活期内缓存（失败不缓存），同一引用只走一次 `llm#METHOD_FILE_REQUEST_TEXT`，后续 measure 不再重入 LLM/fs 解析链。
+- `file_text` 解析结果按 `FileAttachmentRef` 在激活期内缓存（有界 LRU，`FILE_TEXT_CACHE_CAPACITY=256`；失败与 `llm` 答复的 no-path 降级文本不缓存），同一已解析引用只走一次 `llm#METHOD_FILE_REQUEST_TEXT`，后续 measure 不再重入 LLM/fs 解析链。
 
 ## 失败路径与不变量
 

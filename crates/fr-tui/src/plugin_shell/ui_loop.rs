@@ -56,6 +56,9 @@ mod handlers;
 mod key_handlers;
 mod local_effect_handlers;
 
+#[cfg(test)]
+pub(super) use handlers::{handle_context_pressure_reply, request_context_pressure};
+
 /// The terminal redraw ticker (PRD 18.2: 100ms).
 pub(super) const TICK: Duration = Duration::from_millis(100);
 

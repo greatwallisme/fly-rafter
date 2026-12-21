@@ -193,19 +193,33 @@ impl GenerationService {
     /// Resolves the exact file handle text one durable file occurrence
     /// contributes to requests (the dsh `fileRequestText`). The resolver
     /// is the same execution-world chain the dispatch projection uses
-    /// (`file_read_path`), so the meter prices the text the requests
-    /// actually carry; a `None` answer keeps the no-path arm (dsh
-    /// `fileReadPath` undefined). Resolution capability is the
-    /// fr-tools-builtin D31 grant pair (`attachments` + `fs` to this
-    /// activation) — without it every call is kernel-refused and the
-    /// face degrades permanently to the no-path arm.
+    /// (`file_read_path`): the `attachments` face answers the stored host
+    /// path and the pure local mapping (or the remote no-path arm) runs
+    /// in-process, so no `fs` require can park on a tool-held lock. A
+    /// `None` answer keeps the no-path arm (dsh `fileReadPath`
+    /// undefined); resolution capability is the attachments D31 grant
+    /// (without it every call is kernel-refused and the face degrades to
+    /// the no-path arm).
     #[must_use]
     pub fn file_request_text(&self, reference: &fr_wire::content::FileAttachmentRef) -> String {
+        self.file_request_text_resolution(reference).0
+    }
+
+    /// Resolves the request-time file handle text together with whether
+    /// the execution-world chain produced a readable path. Callers that
+    /// cache the answer (the token meter) use the flag to avoid pinning
+    /// the no-path fallback after a transient resolution failure.
+    #[must_use]
+    pub fn file_request_text_resolution(
+        &self,
+        reference: &fr_wire::content::FileAttachmentRef,
+    ) -> (String, bool) {
         let readonly_path = self
             .file_read_path
             .as_ref()
             .and_then(|resolve| resolve(reference));
-        crate::projection::file_handle_text(reference, readonly_path.as_deref())
+        let text = crate::projection::file_handle_text(reference, readonly_path.as_deref());
+        (text, readonly_path.is_some())
     }
 
     /// Starts one generation and returns its id.
@@ -407,8 +421,10 @@ pub fn serve(
         }
         METHOD_FILE_REQUEST_TEXT => {
             let request: FileTextRequest = decode_payload(method, payload)?;
+            let (text, resolved) = service.file_request_text_resolution(&request.reference);
             encode_reply(&serde_json::json!({
-                "text": service.file_request_text(&request.reference),
+                "text": text,
+                "resolved": resolved,
             }))
         }
         _ => Err(ServiceError::Text(format!(

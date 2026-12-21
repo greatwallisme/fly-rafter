@@ -29,6 +29,7 @@
 - compact-now（`/compact`）：在调用者 frame 内、经 agent 服务的 maintenance 窗口（BEGIN/POLL/END）执行；禁止在 job 回调内重入 require（`STATUS_REENTRANCY`）。
 - summary-error 恢复：经插件自有 relay 线程 dispatch `compaction/summary-error`，等待方阻塞在 relay 回包上。
 - 两个 spill 端点（post-execute / dispatch-log）是**独立注册的 tools 监听器**，各自占一条 continue-token 序列；`pending_spill` 的键因此必须是 `(SpillArm, token)` 而非裸 token，否则两臂同 token 在飞时 exit 腿会取到对方的会话事实。
+- spill 图片访问经 `llm#METHOD_FS_BACKEND` 取执行世界位，用 `fr-llm` 的纯本地映射/远地 no-path，不 require `fr-tools-builtin` 的 `fs` 面。
 
 ## 失败路径与不变量
 

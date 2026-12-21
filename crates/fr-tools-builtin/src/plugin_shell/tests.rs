@@ -129,8 +129,7 @@ unsafe extern "C" fn setup_require(
         }
         return dougong_abi::STATUS_OK;
     }
-    // The generic late-failure injection (the rollback-arm carrier):
-    // one named require refuses before the fixed table answers.
+    // The late-failure injection: one named require refuses before the fixed table.
     if let Some((fail_service, fail_method)) =
         host.fail_method.lock().expect("fail method").as_ref()
         && *fail_service == service
@@ -139,7 +138,8 @@ unsafe extern "C" fn setup_require(
         return dougong_abi::STATUS_FAILED;
     }
     let (status, body): (i32, &[u8]) = match (service, method) {
-        (fr_wire::services::shell::SERVICE_NAME, fr_wire::services::shell::METHOD_SANDBOX_MODE)
+        (fr_wire::services::llm::SERVICE_NAME, fr_wire::services::llm::METHOD_SET_FS_BACKEND)
+        | (fr_wire::services::shell::SERVICE_NAME, fr_wire::services::shell::METHOD_SANDBOX_MODE)
         | (attachments::SERVICE_NAME, attachments::METHOD_DESCRIBE)
         | (
             fr_wire::services::system_prompt::SERVICE_NAME,

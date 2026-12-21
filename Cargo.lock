@@ -1571,6 +1571,7 @@ name = "fr-llm"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-fs-domain",
  "fr-host-link",
  "fr-net",
  "fr-wire",

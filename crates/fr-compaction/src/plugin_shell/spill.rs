@@ -204,9 +204,14 @@ pub(super) fn run_spill_bound(
     label: &str,
 ) -> Option<Vec<fr_wire::ContentBlock>> {
     let max_tokens = state.config.spill_max_inline_tokens?;
+    let remote_world = fr_llm::world_path::fetch_remote_world(|service, method, payload| {
+        state.link.require(service, method, payload)
+    })
+    .unwrap_or(false);
     let seams = WireSpillSeams {
         link: &state.link,
         store: &state.spill,
+        remote_world,
     };
     match spill_bound(
         &seams, max_tokens, session_id, content, tool_name, call_id, label,
@@ -296,12 +301,14 @@ pub(super) fn spill_warn(message: &str) {
 }
 
 /// The spill-policy wire seams: the require clients the endpoints read
-/// (the dsh `ctx` faces; the attachments and fs reads stay soft — an
-/// undeclared or uncommitted provider is the absent arm). The local
-/// backend rides the struct (the one-crate fold).
+/// (the dsh `ctx` faces; the attachments read stays soft — an undeclared
+/// or uncommitted provider is the absent arm). The local backend and the
+/// advertised remote-world bit ride the struct (the pure path mapping no
+/// longer requires the fr-tools-builtin fs lock).
 pub(super) struct WireSpillSeams<'a> {
     pub(super) link: &'a HostLink,
     pub(super) store: &'a LocalSpillStore,
+    pub(super) remote_world: bool,
 }
 
 impl SpillSeams for WireSpillSeams<'_> {
@@ -369,10 +376,13 @@ impl SpillSeams for WireSpillSeams<'_> {
     }
 
     fn image_access(&self, reference: &fr_wire::ImageAttachmentRef) -> Option<String> {
+        if self.remote_world {
+            return None;
+        }
         let payload = serde_json::json!({ "ref": reference });
         let bytes = serde_json::to_vec(&payload).ok()?;
-        // The attachments and fs reads stay soft: a refused require is
-        // the absent provider (the dsh `ctx.get` undefined pair).
+        // The attachments read stays soft: a refused require is the
+        // absent provider (the dsh `ctx.get` undefined arm).
         let reply = self
             .link
             .require(
@@ -382,19 +392,8 @@ impl SpillSeams for WireSpillSeams<'_> {
             )
             .ok()?;
         let parsed: Value = serde_json::from_slice(&reply).ok()?;
-        let host_path = parsed.get("path")?.as_str()?.to_owned();
-        let map = serde_json::json!({ "hostPath": host_path });
-        let bytes = serde_json::to_vec(&map).ok()?;
-        let reply = self
-            .link
-            .require(
-                fr_wire::services::fs::SERVICE_NAME,
-                fr_wire::services::fs::METHOD_PROCESS_PATH_FROM_HOST_PATH,
-                &bytes,
-            )
-            .ok()?;
-        let parsed: Value = serde_json::from_slice(&reply).ok()?;
-        parsed.get("path")?.as_str().map(str::to_owned)
+        let host_path = parsed.get("path")?.as_str()?;
+        fr_llm::world_path::process_path_from_host_path(self.remote_world, host_path)
     }
 
     fn request_header_route(&self, session_id: &str) -> Result<Option<(String, String)>, String> {

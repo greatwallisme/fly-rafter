@@ -1043,6 +1043,7 @@ fn file_request_text_serves_the_no_path_handle() {
         parsed["text"],
         crate::projection::file_handle_text(&reference, None)
     );
+    assert_eq!(parsed["resolved"], false);
 
     // The resolver installed, the same face answers the resolved arm
     // (the meter prices the text the requests actually carry).
@@ -1053,6 +1054,7 @@ fn file_request_text_serves_the_no_path_handle() {
         parsed["text"],
         crate::projection::file_handle_text(&reference, Some("/exec/notes.txt"))
     );
+    assert_eq!(parsed["resolved"], true);
 }
 
 /// The [`AdapterSource`] face: the AFIT `prepare_call` future resolves
