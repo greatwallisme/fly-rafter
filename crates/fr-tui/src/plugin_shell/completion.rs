@@ -592,16 +592,53 @@ pub(super) fn collect_project_paths(root: &Path) -> Vec<String> {
     out
 }
 
-/// Reads the current git branch for the footer (best effort; a non-repo or
-/// missing git binary simply omits the segment).
+/// The `.git` marker/HEAD files are single small lines; the bound keeps a
+/// corrupt or hostile path from making the UI tick allocate unbounded bytes.
+const GIT_METADATA_LIMIT: u64 = 64 * 1024;
+
+/// Reads the current git branch for the header (best effort; a non-repo or
+/// detached HEAD simply omits the segment). Reading `.git/HEAD` directly
+/// avoids spawning `git` on the UI tick and supports worktree `.git` files.
 pub(super) fn read_git_branch(cwd: &str) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args(["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    let git_dir = git_dir_from_marker(Path::new(cwd))?;
+    let head =
+        fr_fs_util::read_to_string_bounded(git_dir.join("HEAD"), GIT_METADATA_LIMIT, "git HEAD")
+            .ok()?;
+    branch_from_head(&head)
+}
+
+/// Resolves the git directory for `start`, following `.git` gitdir files
+/// used by linked worktrees and submodules.
+fn git_dir_from_marker(start: &Path) -> Option<PathBuf> {
+    let mut cursor = Some(start);
+    while let Some(dir) = cursor {
+        let marker = dir.join(".git");
+        if marker.is_dir() {
+            return Some(marker);
+        }
+        if marker.is_file() {
+            let contents =
+                fr_fs_util::read_to_string_bounded(&marker, GIT_METADATA_LIMIT, "gitdir marker")
+                    .ok()?;
+            let rest = contents.trim().strip_prefix("gitdir:")?.trim();
+            let path = Path::new(rest);
+            return Some(if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                dir.join(path)
+            });
+        }
+        cursor = dir.parent();
     }
-    let branch = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!branch.is_empty() && branch != "HEAD").then_some(branch)
+    None
+}
+
+/// Extracts the symbolic branch name from a `.git/HEAD` payload.
+fn branch_from_head(head: &str) -> Option<String> {
+    let name = head.trim().strip_prefix("ref: refs/heads/")?;
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_owned())
+    }
 }

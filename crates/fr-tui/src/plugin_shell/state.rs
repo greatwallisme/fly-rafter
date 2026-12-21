@@ -625,6 +625,10 @@ impl<F: Fn()> Drop for CompletionGuard<F> {
 /// Every `apply_*` method is one exact source handler the loop calls; the
 /// tests drive the same methods without a terminal, so the loop plumbing
 /// and the tested behavior cannot drift apart.
+/// Header git-branch poll cadence: 500 ms keeps an external `git checkout`
+/// prompt without spawning git (the HEAD read is one bounded file read).
+const GIT_BRANCH_REFRESH_MS: i64 = 500;
+
 pub(super) struct UiCore {
     pub(super) model: Model,
     pub(super) pending_approval: Option<std::sync::mpsc::Sender<Value>>,
@@ -632,6 +636,7 @@ pub(super) struct UiCore {
     pub(super) last_exit_arm: Option<i64>,
     pub(super) schedule_refresh_pending: bool,
     pub(super) changes_refresh_pending: bool,
+    last_git_branch_refresh_ms: i64,
 }
 
 impl UiCore {
@@ -651,6 +656,20 @@ impl UiCore {
             last_exit_arm: None,
             schedule_refresh_pending: false,
             changes_refresh_pending: false,
+            last_git_branch_refresh_ms: 0,
+        }
+    }
+
+    /// Refreshes the header git branch from the current working directory.
+    /// Returns true when the visible branch changed so the ticker can mark
+    /// the frame dirty and repaint immediately.
+    pub(super) fn refresh_git_branch(&mut self) -> bool {
+        let branch = read_git_branch(&self.model.cwd);
+        if self.model.git_branch == branch {
+            false
+        } else {
+            self.model.git_branch = branch;
+            true
         }
     }
 
@@ -999,6 +1018,13 @@ impl UiCore {
             false
         };
         let blocks_changed = self.model.tick(now_ms);
+        let git_branch_changed =
+            if now_ms.saturating_sub(self.last_git_branch_refresh_ms) >= GIT_BRANCH_REFRESH_MS {
+                self.last_git_branch_refresh_ms = now_ms;
+                self.refresh_git_branch()
+            } else {
+                false
+            };
         if self.model.exit_armed
             && self
                 .last_exit_arm
@@ -1007,7 +1033,7 @@ impl UiCore {
             self.model.exit_armed = false;
             self.last_exit_arm = None;
         }
-        blocks_changed || expired
+        blocks_changed || expired || git_branch_changed
     }
 
     /// Settles every parked ask before leaving so no tool call hangs.

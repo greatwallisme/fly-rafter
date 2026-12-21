@@ -72,6 +72,31 @@ fn a_stale_completion_result_is_dropped_and_a_live_one_installs() {
 }
 
 #[test]
+fn git_branch_refreshes_when_head_changes_and_follows_worktree_gitdir() {
+    let root = std::env::temp_dir().join(format!("fr-tui-git-{}", uuid::Uuid::new_v4().simple()));
+    let _root_guard = TempRoot(root.clone());
+    let repo = root.join("repo");
+    let worktree = root.join("worktree");
+    std::fs::create_dir_all(repo.join(".git")).expect("repo .git");
+    std::fs::create_dir_all(&worktree).expect("worktree dir");
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/master\n").expect("HEAD master");
+    std::fs::write(worktree.join(".git"), "gitdir: ../repo/.git\n").expect("worktree gitdir file");
+    let cwd = worktree.to_string_lossy().into_owned();
+    let mut core = UiCore::new("s1", &cwd, None, None);
+    assert_eq!(super::read_git_branch(&cwd).as_deref(), Some("master"));
+    core.model.git_branch = Some("stale".to_owned());
+    assert!(core.tick(1_000), "the 500 ms tick refreshes the branch");
+    assert_eq!(core.model.git_branch.as_deref(), Some("master"));
+    assert!(!core.tick(1_100), "the cadence does not poll every tick");
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/develop\n").expect("HEAD develop");
+    assert!(core.tick(1_600));
+    assert_eq!(core.model.git_branch.as_deref(), Some("develop"));
+    std::fs::write(repo.join(".git/HEAD"), "deadbeef\n").expect("detached HEAD");
+    assert!(core.tick(2_200));
+    assert_eq!(core.model.git_branch, None);
+}
+
+#[test]
 fn completion_file_walk_is_bounded_and_skips_build_output() {
     let root = std::env::temp_dir().join(format!("fr-tui-completion-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join("src")).expect("src dir");
