@@ -28,7 +28,7 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 - provider 注册路由 → `llm` 服务 `begin` → 生成线程写 provider 自有 FIFO → 通知 `llm/provider-chunk-ready` → fr-llm 代理 drain 后写入自身 hub → 通知 `llm/chunk-ready` → agent-loop 批量拉取 → assembler 结算为块。
 - 消费方只拉已提交/已缓冲事实；通知是唤醒，不是数据本身。
 - 请求投影：消息 → 内容块投影（文件确定性句柄文本、图片路由替换文本）→ provider 序列化。
-- 执行世界路径映射：`fr-tools-builtin` setup 经 `llm#METHOD_SET_FS_BACKEND` 广播 `fs-backend`（`METHOD_FS_BACKEND` 读取）；`fileReadPath`/`world_path` 在进程内按本地纯映射或远地 no-path 解析，不再 require `fr-tools-builtin` 的 `fs` 面（其实例锁可被工具审批等待长期持有）。
+- 执行世界路径映射：`fr-tools-builtin` setup 经 `llm#METHOD_SET_FS_BACKEND` 广播 `fs-backend`（`METHOD_FS_BACKEND` 读取）；`fileReadPath`/`world_path` 在进程内按本地纯映射或远地 no-path 解析，不再 require `fr-tools-builtin` 的 `fs` 面（其实例锁可被工具审批等待长期持有）；后端广播读取失败/畸形一律按远地 no-path 失败关闭（绝不默认本地映射主机路径）。
 
 ## 失败路径与不变量
 

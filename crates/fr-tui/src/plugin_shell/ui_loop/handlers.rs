@@ -88,11 +88,10 @@ pub fn handle_context_pressure_reply(
 /// Starts one background context-pressure measurement when an input event
 /// marked it pending and no earlier measurement is still in flight.
 ///
-/// The token-meter measurement can traverse the LLM file path resolver into
-/// `fr-tools-builtin`'s `fs` face. That plugin's instance lock is held for
-/// the whole tool call while a tool waits on the TUI approval answerer, so
-/// measuring on the UI thread deadlocks the approval (the UI thread parks on
-/// the lock and never consumes `ask_rx`). The blocking read therefore runs
+/// The token-meter measurement performs synchronous cross-plugin requires
+/// (session-persistence, llm, attachments) whose instance locks can be held
+/// across a long tool or approval wait; measuring on the UI thread would
+/// park it and stop it consuming `ask_rx`. The blocking read therefore runs
 /// on a `spawn_blocking` worker and only the reply is folded on the UI
 /// thread; changes that land while a measurement is in flight collapse into
 /// one follow-up run.

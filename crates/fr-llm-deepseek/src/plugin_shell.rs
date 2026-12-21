@@ -585,10 +585,13 @@ fn production_dependencies(
         ambient_base_url.as_deref(),
     )?);
     let api_key_env = row.api_key_env.clone();
-    let remote_world = fr_llm::world_path::fetch_remote_world(|service, method, payload| {
-        AccessLink { host }.require(service, method, payload)
-    })
-    .unwrap_or(false);
+    let (remote_world, backend_error) =
+        fr_llm::world_path::fetch_remote_world_fail_closed(|service, method, payload| {
+            AccessLink { host }.require(service, method, payload)
+        });
+    if let Some(error) = backend_error {
+        eprintln!("fr-llm-deepseek: {error}; treating the execution world as remote (no-path)");
+    }
     let auth_link = AccessLink { host };
     let catalog_connection = std::sync::Arc::clone(&connection);
     let mut dependencies = crate::types::Dependencies::new(

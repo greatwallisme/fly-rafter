@@ -204,10 +204,15 @@ pub(super) fn run_spill_bound(
     label: &str,
 ) -> Option<Vec<fr_wire::ContentBlock>> {
     let max_tokens = state.config.spill_max_inline_tokens?;
-    let remote_world = fr_llm::world_path::fetch_remote_world(|service, method, payload| {
-        state.link.require(service, method, payload)
-    })
-    .unwrap_or(false);
+    let (remote_world, backend_error) =
+        fr_llm::world_path::fetch_remote_world_fail_closed(|service, method, payload| {
+            state.link.require(service, method, payload)
+        });
+    if let Some(error) = backend_error {
+        spill_warn(&format!(
+            "fr-compaction: {error}; treating the execution world as remote (no-path)"
+        ));
+    }
     let seams = WireSpillSeams {
         link: &state.link,
         store: &state.spill,

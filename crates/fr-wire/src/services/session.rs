@@ -607,10 +607,12 @@ pub mod llm {
     /// (`{ref}` → `{text, resolved}`; the dsh `fileRequestText`).
     ///
     /// The face resolves the same execution-world chain the dispatch
-    /// projection uses (`fileReadPath`: attachments `fileHostPath` then
-    /// the fs face's `processPathFromHostPath`), so the answer is the
-    /// resolved arm whenever that chain succeeds and the no-path arm
-    /// otherwise — the meter prices the text the requests actually carry.
+    /// projection uses (`fileReadPath`: attachments `fileHostPath` then the
+    /// in-process `world_path` local mapping, or the remote world's
+    /// no-path arm), so the answer is the resolved arm whenever that chain
+    /// succeeds and the no-path arm otherwise — the meter prices the text
+    /// the requests actually carry. It never requires the fs face (whose
+    /// instance lock a tool approval wait can hold for minutes).
     /// `resolved` is `false` on the no-path arm so a caching caller does
     /// not pin a transient resolution failure forever.
     pub const METHOD_FILE_REQUEST_TEXT: u32 = 8;

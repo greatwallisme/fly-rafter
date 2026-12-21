@@ -539,8 +539,8 @@ fn route_image_prices(
 /// Resolves one file reference's handle text, reusing the cached answer
 /// for the same durable reference. Only a resolved handle text is cached:
 /// fr-llm answers the no-path fallback as a successful text when the
-/// inner attachments/fs chain fails, and caching that would poison every
-/// later measurement for the reference.
+/// inner attachments/path-mapping chain fails, and caching that would
+/// poison every later measurement for the reference.
 ///
 /// # Errors
 ///
@@ -584,10 +584,13 @@ fn route_file_text(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| "file text reply requires a text".to_owned())?;
+    // A reply without the explicit flag (an older/alternate llm artifact)
+    // stays uncached: only an affirmative `resolved: true` can prove the
+    // handle text is not the no-path fallback.
     let resolved = decoded
         .get("resolved")
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(false);
     Ok((text, resolved))
 }
 
@@ -1260,6 +1263,27 @@ mod tests {
             2,
             "the degraded no-path answer must not poison the reference cache"
         );
+    }
+
+    // A reply without the explicit `resolved` flag is not cached.
+    #[test]
+    fn measure_does_not_cache_a_reply_without_the_resolved_flag() {
+        let file = json!({"attachmentId": "att-review", "name": "review.md", "bytes": 2048});
+        let read_reply = file_read_reply(&file_event(&file, 1));
+        let file_reply = serde_json::to_vec(&json!({"text": "legacy handle"})).expect("reply");
+        let (mut state, host) = linked_state(&[
+            (
+                fr_wire::services::session_persistence::METHOD_SESSION_READ,
+                read_reply,
+            ),
+            (fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT, file_reply),
+        ]);
+        for id in ["s1", "s2"] {
+            state
+                .serve(METHOD_MEASURE, json!({ "id": id }).to_string().as_bytes())
+                .expect("measure");
+        }
+        assert_eq!(file_text_calls(&host), 2, "unflagged reply not cached");
     }
 
     /// The measure face catches up through the read face incrementally

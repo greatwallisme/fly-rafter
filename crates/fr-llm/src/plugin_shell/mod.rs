@@ -1051,6 +1051,36 @@ mod tests {
         );
     }
 
+    /// The shared backend read fails closed: a refused or malformed
+    /// advertisement is the remote no-path world, never local mapping.
+    #[test]
+    fn fs_backend_read_fails_closed_to_the_remote_world() {
+        let local = crate::world_path::fetch_remote_world_fail_closed(|_, _, _| {
+            Ok(br#"{"backend":"local"}"#.to_vec())
+        });
+        assert_eq!(local, (false, None));
+        let remote = crate::world_path::fetch_remote_world_fail_closed(|_, _, _| {
+            Ok(br#"{"backend":"ssh"}"#.to_vec())
+        });
+        assert_eq!(remote, (true, None));
+        let refused = crate::world_path::fetch_remote_world_fail_closed(|_, _, _| {
+            Err("llm fs-backend advertisement refused".to_owned())
+        });
+        assert!(
+            refused.0,
+            "a refused advertisement must keep the remote no-path arm"
+        );
+        assert_eq!(
+            refused.1.as_deref(),
+            Some("llm fs-backend advertisement refused")
+        );
+        let malformed = crate::world_path::fetch_remote_world_fail_closed(|_, _, _| {
+            Ok(br#"{"backend":"bogus"}"#.to_vec())
+        });
+        assert!(malformed.0, "an unknown backend word must fail closed");
+        assert!(malformed.1.is_some());
+    }
+
     // --- the runtime-registry full-loop doubles (18b Q7A) ---
 
     /// The fake host side of the full-loop test: requires route to a local

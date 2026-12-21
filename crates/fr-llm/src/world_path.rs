@@ -63,3 +63,19 @@ where
     backend_from_word(backend)
         .ok_or_else(|| format!("llm fs-backend reply carried unknown backend {backend:?}"))
 }
+
+/// Reads the active filesystem backend with fail-closed semantics.
+///
+/// Any refusal, malformed reply, or unknown backend word is treated as
+/// the remote no-path world so an unknown execution world never maps host
+/// paths locally. The diagnostic is returned for the caller's log sink.
+#[must_use]
+pub fn fetch_remote_world_fail_closed<F>(require: F) -> (bool, Option<String>)
+where
+    F: FnOnce(&str, u32, &[u8]) -> Result<Vec<u8>, String>,
+{
+    match fetch_remote_world(require) {
+        Ok(remote) => (remote, None),
+        Err(error) => (true, Some(error)),
+    }
+}

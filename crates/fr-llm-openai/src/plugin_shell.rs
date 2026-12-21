@@ -185,10 +185,13 @@ impl ShellState {
         }
         let profiles = Arc::new(profiles);
         let profiles_view = Arc::clone(&profiles);
-        let remote_world = fr_llm::world_path::fetch_remote_world(|service, method, payload| {
-            link.require(service, method, payload)
-        })
-        .unwrap_or(false);
+        let (remote_world, backend_error) =
+            fr_llm::world_path::fetch_remote_world_fail_closed(|service, method, payload| {
+                link.require(service, method, payload)
+            });
+        if let Some(error) = backend_error {
+            eprintln!("fr-llm-openai: {error}; treating the execution world as remote (no-path)");
+        }
         let options = crate::adapter::OpenAiAdapterOptions {
             profiles: Arc::new(move || (*profiles_view).clone()),
             resolve_api_key: Arc::new({

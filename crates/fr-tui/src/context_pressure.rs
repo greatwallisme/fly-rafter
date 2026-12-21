@@ -1,10 +1,13 @@
 //! Footer context-pressure resolution: the token-meter measurement total
 //! with the `contextPressure` projection fallback.
 //!
-//! The measurement can traverse the LLM file path resolver into
-//! `fr-tools-builtin`'s `fs` face, whose plugin instance lock is held across
-//! a tool approval wait. The UI loop therefore runs these blocking reads on a
-//! worker thread and folds only the plain update values on the UI thread.
+//! The measurement performs synchronous cross-plugin requires whose plugin
+//! instance locks can be held across a tool approval wait (the original
+//! deadlock chain traversed the LLM file resolver into `fr-tools-builtin`'s
+//! `fs` face; the resolver no longer requires it, but the measurement still
+//! blocks on plugin locks). The UI loop therefore runs these blocking reads
+//! on a worker thread and folds only the plain update values on the UI
+//! thread.
 
 use fr_wire::services::{session_projections, token_meter};
 use serde_json::{Value, json};
