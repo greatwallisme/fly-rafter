@@ -13,13 +13,18 @@ shared recovery codes) in the pinned deepseek-harness checkout.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
 
-DSH_REPAIR_TS = Path(
-    "~/project/reference/cordis/deepseek-harness/packages/core/session/src/repair.ts"
+DSH_ROOT = Path(
+    os.environ.get(
+        "FR_DSH_SOURCE",
+        "~/project/reference/cordis/deepseek-harness",
+    )
 ).expanduser()
+DSH_REPAIR_TS = DSH_ROOT / "packages/core/session/src/repair.ts"
 
 OUT_PATH = Path(__file__).resolve().parent.parent / "crates/fr-session/src/closer_text.rs"
 
