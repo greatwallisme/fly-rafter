@@ -390,6 +390,10 @@ pub struct StdioTransport {
     write_jobs: Mutex<VecDeque<WriteJob>>,
     /// The writer thread's wakeup signal (one frame enqueued).
     write_signal: Condvar,
+    /// Test-only count of jobs that reached the write step (lets the
+    /// abandoned-write test wait until the big frame occupies the writer).
+    #[cfg(test)]
+    writes_started: AtomicU64,
     /// The in-flight server-request answers. Each answer runs on its own
     /// thread so the reader never waits on the stdin lock: a request write
     /// blocked on a full stdin pipe would otherwise park the reader, and a
@@ -464,6 +468,8 @@ impl StdioTransport {
             stdin: Mutex::new(Some(stdin)),
             write_jobs: Mutex::new(VecDeque::new()),
             write_signal: Condvar::new(),
+            #[cfg(test)]
+            writes_started: AtomicU64::new(0),
             pending_answers: AtomicUsize::new(0),
             answer_drop_reported: AtomicBool::new(false),
             label: label.to_owned(),
@@ -517,6 +523,8 @@ impl StdioTransport {
                 // timed out.
                 continue;
             }
+            #[cfg(test)]
+            self.writes_started.fetch_add(1, Ordering::SeqCst);
             let outcome = self
                 .stdin
                 .lock()

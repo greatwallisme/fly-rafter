@@ -1263,10 +1263,14 @@ fn a_stalled_sse_read_surfaces_at_the_deadline() {
 
 /// The received-call marker file env var the fixture reads.
 const ABANDONED_MARKER_ENV: &str = "ABANDONED_WRITE_MARKER";
+/// The release file the paused fixture waits for after its first reply.
+const ABANDONED_RELEASE_ENV: &str = "ABANDONED_WRITE_RELEASE";
 
-/// A server that answers the first tools/call and only records every
-/// received call into a marker file (the observable for "the abandoned
-/// frame never reached the server").
+/// A server that answers initialize and the first tools/call, then
+/// pauses reading stdin until the release file appears. While paused,
+/// a 1 MiB frame fills the pipe and must block the writer, so the next
+/// small request is guaranteed to still be queued when its deadline
+/// expires (no scheduling sleeps decide the race).
 const ONE_REPLY_THEN_WEDGE_SERVER_HEADER: &str = r#"
 answered=false
 while IFS= read -r line; do
@@ -1276,12 +1280,13 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"one-reply","version":"1"}}}\n' "$id" ;;
     *'"method":"tools/call"'*)
       printf '%s\n' "$line" >> "$ABANDONED_WRITE_MARKER"
-      # Throttle: every tools/call line takes 200ms to consume, so a
-      # 1 MiB frame occupies the writer for seconds and a small
-      # request submitted mid-drain queues behind it.
       sleep 0.2
       id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"executed"}]}}\n' "$id" ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"executed"}]}}\n' "$id"
+      if [ "$answered" = "false" ]; then
+        answered=true
+        while [ ! -f "$ABANDONED_WRITE_RELEASE" ]; do sleep 0.05; done
+      fi ;;
   esac
 done
 "#;
@@ -1293,16 +1298,19 @@ fn an_abandoned_write_never_reaches_the_server() {
     // caller was told timed out never reaches the server (a late
     // execution with its reply dropped would run the call twice). The
     // server records every RECEIVED call into a marker file; the pin
-    // asserts exactly one landed.
-    let marker = std::env::temp_dir().join(format!(
-        "abandoned-write-marker-{}-{:?}",
-        std::process::id(),
-        std::time::Instant::now()
-    ));
+    // asserts only the first and big frame landed.
+    let unique = format!("{}-{:?}", std::process::id(), std::time::Instant::now());
+    let marker = std::env::temp_dir().join(format!("abandoned-write-marker-{unique}"));
+    let release = std::env::temp_dir().join(format!("abandoned-write-release-{unique}"));
+    let _ = std::fs::remove_file(&release);
     let mut env = std::collections::HashMap::new();
     let _ = env.insert(
         ABANDONED_MARKER_ENV.to_owned(),
         marker.display().to_string(),
+    );
+    let _ = env.insert(
+        ABANDONED_RELEASE_ENV.to_owned(),
+        release.display().to_string(),
     );
     let transport = super::StdioTransport::spawn(
         "sh",
@@ -1327,9 +1335,10 @@ fn an_abandoned_write_never_reaches_the_server() {
     )
     .unwrap_or_else(|error| panic!("the first call must land: {error}"));
     assert_eq!(first["content"][0]["text"], json!("executed"));
-    // A 1 MiB body takes the writer many throttled server reads (each
-    // tools/call line costs the server 200 ms): the writer is
-    // occupied for seconds.
+    let writes_before = transport.writes_started.load(Ordering::SeqCst);
+    // The server is now paused before reading further stdin: a 1 MiB
+    // frame fills the pipe and occupies the writer; the small request
+    // below stays queued behind it and its deadline cancels it.
     let big = {
         let transport = Arc::clone(&transport);
         let canceled = Arc::clone(&canceled);
@@ -1343,7 +1352,14 @@ fn an_abandoned_write_never_reaches_the_server() {
             )
         })
     };
-    std::thread::sleep(Duration::from_millis(200));
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while transport.writes_started.load(Ordering::SeqCst) == writes_before {
+        assert!(
+            std::time::Instant::now() < wait_deadline,
+            "the big frame must reach the writer"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // Submitted mid-drain: this small request queues behind the big
     // frame, its 100 ms deadline expires long before the writer
     // reaches it, and the abandoned frame must be skipped — the server
@@ -1356,11 +1372,15 @@ fn an_abandoned_write_never_reaches_the_server() {
         &canceled,
     );
     assert_eq!(third_error, Err(ProtocolError::Timeout));
-    // Let the drain finish (the big frame and the following healthy
-    // traffic both land), then inspect the server's record.
-    std::thread::sleep(Duration::from_secs(5));
+    // Release the server and let the big frame complete; the writer
+    // drains the canceled small job without writing it.
+    std::fs::write(&release, b"release").expect("release file writable");
+    let big_result = big
+        .join()
+        .expect("the big frame thread joins")
+        .unwrap_or_else(|error| panic!("the big frame must land: {error}"));
+    assert_eq!(big_result["content"][0]["text"], json!("executed"));
     transport.close();
-    let _ = big.join();
     let received = std::fs::read_to_string(&marker).unwrap_or_default();
     let landed = received
         .lines()
@@ -1371,6 +1391,7 @@ fn an_abandoned_write_never_reaches_the_server() {
         "the abandoned frame must never reach the server (first + big only): {received:?}"
     );
     let _ = std::fs::remove_file(&marker);
+    let _ = std::fs::remove_file(&release);
 }
 
 /// One protocol-level pagination walk over the mock transport: the scripted
