@@ -250,12 +250,13 @@ fn workspace_root() -> PathBuf {
 
 /// The local dougong checkout the PRD pins as the base reference.
 fn dougong_root() -> PathBuf {
-    let root = if let Ok(source) = std::env::var("DOUGONG_SOURCE") {
-        PathBuf::from(source)
-    } else {
-        let home = std::env::var("HOME").expect("HOME locates the dougong checkout");
-        Path::new(&home).join("project/dougong")
-    };
+    let root = std::env::var("DOUGONG_SOURCE").map_or_else(
+        |_| {
+            let home = std::env::var("HOME").expect("HOME locates the dougong checkout");
+            Path::new(&home).join("project/dougong")
+        },
+        PathBuf::from,
+    );
     assert!(
         root.join("Cargo.toml").is_file(),
         "the dougong checkout is missing at {} (PRD base reference; set DOUGONG_SOURCE to override)",
