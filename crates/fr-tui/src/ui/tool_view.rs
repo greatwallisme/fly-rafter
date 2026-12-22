@@ -1,5 +1,6 @@
 use super::{
     display_width, fg, format_elapsed, md_colors, subagent_progress_suffix, truncate_to_width,
+    wrap_styled_line,
 };
 use crate::env::ColorMode;
 use crate::model::Level;
@@ -104,21 +105,35 @@ pub(super) fn tool_lines(
     if let Some(body) = body {
         lines.extend(body);
     }
+    crate::render::sanitize_styled_lines(&mut lines);
     if mode != ColorMode::None {
         let bg = tool_status_bg(status, palette);
         let width = usize::from(width);
-        for line in &mut lines {
-            for span in &mut line.spans {
+        if width == 0 {
+            for span in lines.iter_mut().flat_map(|line| line.spans.iter_mut()) {
                 span.style = bg.patch(span.style);
             }
-            let used: usize = line
-                .spans
-                .iter()
-                .map(|span| display_width(&span.content))
-                .sum();
-            if used < width {
-                line.spans.push(Span::styled(" ".repeat(width - used), bg));
+        } else {
+            // Wrap each logical line first so every visual row (including
+            // continuation rows of long output) is padded to the full card
+            // width with the status background.
+            let mut wrapped = Vec::with_capacity(lines.len());
+            for line in lines {
+                let styled = Line::from(
+                    line.spans
+                        .into_iter()
+                        .map(|span| Span::styled(span.content, bg.patch(span.style)))
+                        .collect::<Vec<_>>(),
+                );
+                for mut row in wrap_styled_line(&styled, width) {
+                    let used: usize = row.iter().map(|span| display_width(&span.content)).sum();
+                    if used < width {
+                        row.push(Span::styled(" ".repeat(width - used), bg));
+                    }
+                    wrapped.push(Line::from(row));
+                }
             }
+            lines = wrapped;
         }
     }
     lines
@@ -912,10 +927,7 @@ pub(super) fn render_edit_pair(
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let diff = minimal_line_diff(old, new);
-    let expanded: Vec<String> = diff
-        .iter()
-        .map(|line| line.text.replace('\t', "   "))
-        .collect();
+    let expanded: Vec<String> = diff.iter().map(|line| line.text.clone()).collect();
     let mut old_no = 1_usize;
     let mut new_no = 1_usize;
     for (index, line) in diff.iter().enumerate() {

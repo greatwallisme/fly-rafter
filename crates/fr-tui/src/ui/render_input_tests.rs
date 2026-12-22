@@ -2269,3 +2269,116 @@ fn tool_cards_fill_the_timeline_width_with_background() {
         );
     }
 }
+
+#[test]
+fn tabs_in_tool_output_expand_and_never_reach_cells() {
+    let palette = Palette::default();
+    let w = 80u16;
+    let h = 20u16;
+    let mut model = Model::new("s", "/work");
+    let mut card = test_tool_card(
+        "bash",
+        &serde_json::json!({"command":"gh run view --log-failed"}),
+        Some(
+            "diag (ubuntu-26.04)\tProbe pty / proc behaviour\t2026-12-22T03:13:25.5948288Z cat (uutils coreutils) 0.10.0\nsecond\tline\n\tstarts with tab",
+        ),
+        Some(false),
+    );
+    card.expanded = true;
+    model.blocks.push(TimelineBlock::Tool(card));
+    let backend = TestBackend::new(w, h);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| draw(frame, &mut model, &palette, ColorMode::TrueColor, 100))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    for y in 0..h {
+        for x in 0..w {
+            let symbol = buf[(x, y)].symbol();
+            assert!(
+                !symbol.chars().any(char::is_control),
+                "control byte in cell ({x},{y}): {symbol:?}"
+            );
+        }
+    }
+    let frame = frame_text(&terminal);
+    assert!(
+        frame.contains("  diag (ubuntu-26.04)   Probe pty / proc behaviour"),
+        "tabs expand at 8-column stops: {frame}"
+    );
+    assert!(
+        frame.contains("  second        line"),
+        "second tab line expands from the running column: {frame}"
+    );
+    assert!(
+        frame.contains("        starts with tab"),
+        "leading tab expands from the line start: {frame}"
+    );
+    // Every visual row of the tool card (including wrapped continuation
+    // rows) carries the full-width status background.
+    let area = model.frame.timeline_content;
+    let green = palette.tool_success_bg;
+    let mut tool_rows = 0;
+    for y in 0..h {
+        let has_green = (area.x..area.x + area.width).any(|x| buf[(x, y)].bg == green);
+        if has_green {
+            tool_rows += 1;
+            for x in area.x..area.x + area.width {
+                assert_eq!(
+                    buf[(x, y)].bg,
+                    green,
+                    "tool background must span the timeline row {y} at col {x}"
+                );
+            }
+        }
+    }
+    assert!(tool_rows >= 4, "tool card rows rendered: {tool_rows}");
+}
+
+#[test]
+fn scrollbar_and_rule_rows_do_not_inherit_tool_background() {
+    let palette = Palette::default();
+    let w = 80u16;
+    let h = 14u16;
+    let mut model = Model::new("s", "/work");
+    let mut card = test_tool_card(
+        "bash",
+        &serde_json::json!({"command":"gh run view --log-failed"}),
+        Some(
+            &(0..40)
+                .map(|i| format!("row {i}\tvalue {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Some(false),
+    );
+    card.expanded = true;
+    model.blocks.push(TimelineBlock::Tool(card));
+    model.running = true;
+    let backend = TestBackend::new(w, h);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| draw(frame, &mut model, &palette, ColorMode::TrueColor, 100))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let scrollbar = model.frame.timeline_scrollbar;
+    assert!(scrollbar.height > 0 && scrollbar.width == 1);
+    for y in scrollbar.y..scrollbar.y + scrollbar.height {
+        assert_ne!(
+            buf[(scrollbar.x, y)].bg,
+            palette.tool_success_bg,
+            "scrollbar cell row {y} must clear the tool background"
+        );
+    }
+    let frame = frame_text(&terminal);
+    let running_row = (0..h)
+        .find(|&y| row_text(&terminal, y).contains("running"))
+        .expect("activity rule renders");
+    for x in 0..w {
+        assert_ne!(
+            buf[(x, running_row)].bg,
+            palette.tool_success_bg,
+            "tool background must not cover the running info at col {x}: {frame}"
+        );
+    }
+}

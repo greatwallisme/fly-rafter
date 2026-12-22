@@ -917,6 +917,31 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     if model.rename_prompt.is_some() {
         draw_rename_prompt(frame, area, model, palette, mode);
     }
+    // Defense in depth: no control byte may reach the terminal through a
+    // cell symbol (Paragraph/overlay text bypasses Buffer::set_stringn's
+    // control filter). Keep the captured frame rows identical to the screen.
+    {
+        let buffer = frame.buffer_mut();
+        for y in area.y..area.y + area.height {
+            for x in area.x..area.x + area.width {
+                let Some(cell) = buffer.cell_mut((x, y)) else {
+                    continue;
+                };
+                if cell.symbol().chars().any(char::is_control) {
+                    let cleaned: String = cell
+                        .symbol()
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .collect();
+                    if cleaned.is_empty() {
+                        cell.set_symbol(" ");
+                    } else {
+                        cell.set_symbol(&cleaned);
+                    }
+                }
+            }
+        }
+    }
     capture_frame_rows(frame, model);
 }
 

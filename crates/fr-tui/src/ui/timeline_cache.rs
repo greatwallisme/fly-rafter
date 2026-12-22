@@ -500,6 +500,9 @@ pub(super) fn refresh_reasoning_cache(
         && cache.reasoning_complete == previous_complete
         && cache.reasoning_lines.len() == 2 + cache.reasoning_complete
         && !reasoning[cache.reasoning_len..].contains('\n')
+        && !reasoning[cache.reasoning_len..]
+            .chars()
+            .any(char::is_control)
     {
         let delta = &reasoning[cache.reasoning_len..];
         if let Some(line) = cache.reasoning_lines.last_mut()
@@ -529,7 +532,12 @@ pub(super) fn refresh_reasoning_cache(
         // reasoning streaming frame).
         let sealed: Vec<Line<'static>> = reasoning[cache.reasoning_tail_start..last_start]
             .lines()
-            .map(|line| Line::from(Span::styled(line.to_owned(), style)))
+            .map(|line| {
+                Line::from(Span::styled(
+                    crate::render::sanitize_multiline_text(line),
+                    style,
+                ))
+            })
             .collect();
         cache.reasoning_stable_height = cache
             .reasoning_stable_height
@@ -543,7 +551,10 @@ pub(super) fn refresh_reasoning_cache(
     let tail_height = if tail.is_empty() {
         0
     } else {
-        let line = Line::from(Span::styled(tail.to_owned(), style));
+        let line = Line::from(Span::styled(
+            crate::render::sanitize_multiline_text(tail),
+            style,
+        ));
         let height = wrapped_height(std::slice::from_ref(&line), width);
         cache.reasoning_lines.push(line);
         height

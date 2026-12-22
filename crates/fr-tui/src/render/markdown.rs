@@ -45,14 +45,14 @@ pub fn render_markdown(source: &str) -> MarkdownRender {
 /// cell text inside the grid (contract 214).
 #[must_use]
 pub fn render_markdown_with(source: &str, colors: MdColors, width: u16) -> MarkdownRender {
-    let mut options = Options::empty();
-    options
-        .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
+    let sanitized = crate::render::sanitize_multiline_text(source);
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut renderer = LineBuilder::new(colors, width);
-    for event in Parser::new_ext(source, options) {
+    for event in Parser::new_ext(&sanitized, options) {
         renderer.push(event);
     }
-    let table_open = source_ends_in_table(source);
+    let table_open = source_ends_in_table(&sanitized);
     // pulldown-cmark tolerantly CLOSES a truncated table (it always emits
     // `End(Table)`), so event-level holdback can never trigger; the source
     // itself decides: a trailing line that starts with `|` means the table

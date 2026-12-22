@@ -59,6 +59,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 - 文件面（`/files` / `/attach`）：裸命令打开可导航浏览器（`fs RESOLVE` + `LIST_DIR`；条目按真实 `FsDirEntry` 形解析——`name` + `target.display_path` + `kind=Directory|File`；in-band `{error}` 必须上报，绝不渲染为空目录；目录行重开选择器、`../` 父目录行、文件行 `READ_TEXT` 打开最多 2000 行只读 overlay，或 `/attach` 时把 `@path` 写入草稿；超过 500 条截断并给 disabled 说明）；`/files <path>` 仍列目录、`/files read <path>` 仍直接预览、`/attach <path>` 仍直接写入。无写面/文件树 dock。
 - P2 不变量：`/config`/`/plugins`/`/mcp` 只读；`/key` 的 masked buffer 在提交/取消后立即清空且绝不进 history；`/changes` 无 marker 或服务空答复只出 notice，不伪造空 summary；`/terminal` 的 attach 流关闭后不再发送输入，`Esc` 只 detach 不 kill 终端；所有服务缺席/拒绝都点名 notice。
 - 终端所有权：TUI 运行期间 foreign stderr（插件告警）不得直接写屏。
+- 渲染文本净化：模型/工具/会话文本进 ratatui 前必须 `\t`→8 列制表位空格并剔除其余控制符（`render::sanitize_*`）；Paragraph 不滤控制字符，裸 `\t` 会作为 cell symbol 直出终端造成光标错位、文本重叠与工具背景残影。工具卡背景覆盖每个折行后的可视行全宽；滚动条轨/滑块单元格显式清空继承背景；`ui::draw` 末对 buffer 控制符兜底。
 - 采纳会话的 resume 必须携带 route；followup 必须真正起 turn（Phase 38 判例）。
 - `/export` 是目录而非 ZIP（PRD 19.2 既定裁决）：条目路径逐条对齐 dsh ZIP 内路径，便于人工比对；根日志经 `PERSISTED_EXPORT_TEXT`(1010) 取回，子代理经 `subagents::LIST_DESCENDANTS`(6) 按血缘枚举后逐个冷读，图片/文件经 `attachments::READ_IMAGE`(6)/`READ_FILE`(8) 读取；任一条目不可读都整体失败（点名到具体子代理或附件），绝不写出缺条目的归档。
 - 导出路径全部由净化后的段拼出：会话 id 走 `safeSessionIdSegment` 等价规则，文件名走 `fileEntryPath` 等价清洗，恶意 id/文件名不能加深条目路径。

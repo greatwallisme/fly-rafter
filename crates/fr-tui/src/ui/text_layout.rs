@@ -222,8 +222,16 @@ pub(super) fn render_scrollbar(
         } else {
             ("│", palette.dim)
         };
+        // The scrollbar rides the timeline's last column; an explicit bg
+        // reset keeps the tool card background underneath from bleeding
+        // through the transparent track cell.
+        let style = if mode == ColorMode::None {
+            Style::reset()
+        } else {
+            Style::reset().fg(color)
+        };
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(symbol, fg(color, mode)))),
+            Paragraph::new(Line::from(Span::styled(symbol, style))),
             Rect {
                 x: column,
                 y: body.y + u16::try_from(row).unwrap_or(u16::MAX),

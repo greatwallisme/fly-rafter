@@ -325,7 +325,7 @@ pub(super) fn block_lines(
     mode: ColorMode,
     now_ms: i64,
 ) -> Vec<Line<'static>> {
-    match block {
+    let mut lines = match block {
         TimelineBlock::User(text) => user_lines(text, palette, mode, width),
         TimelineBlock::Assistant(text) => markdown_lines(text, width, palette, mode),
         // The reasoning gate is render-time: toggling `/details
@@ -380,7 +380,9 @@ pub(super) fn block_lines(
             format!("  {text}"),
             fg(palette.dim, mode),
         ))],
-    }
+    };
+    crate::render::sanitize_styled_lines(&mut lines);
+    lines
 }
 
 /// Borrows a cached styled line for rendering/measuring without cloning
