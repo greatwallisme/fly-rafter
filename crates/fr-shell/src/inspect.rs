@@ -4,8 +4,8 @@
 //!
 //! The port keeps the dsh semantics verbatim: `/proc/<pid>/stat` parsing with
 //! parenthesized `comm` text, the exact per-architecture syscall tables, and
-//! the four stdin-wait arms (read, select/pselect fd-set, poll/ppoll struct
-//! array, epoll fdinfo). The OS surface rides an injectable
+//! the five stdin-wait arms (read, select/pselect fd-set, poll/ppoll struct
+//! array, epoll fdinfo, splice from fd 0). The OS surface rides an injectable
 //! [`ProcIntrospection`] trait so the classification logic stays
 //! deterministic under test while the production arm reads the real `/proc`.
 
@@ -96,6 +96,8 @@ pub struct SyscallTable {
     pub epoll_wait: Option<i64>,
     /// The `epoll_pwait` number.
     pub epoll_pwait: i64,
+    /// The `splice` number.
+    pub splice: i64,
 }
 
 /// The x86-64 kernel-ABI table.
@@ -107,6 +109,7 @@ const X64: SyscallTable = SyscallTable {
     ppoll: 271,
     epoll_wait: Some(232),
     epoll_pwait: 281,
+    splice: 275,
 };
 
 /// The arm64 kernel-ABI table.
@@ -118,6 +121,7 @@ const ARM64: SyscallTable = SyscallTable {
     ppoll: 73,
     epoll_wait: None,
     epoll_pwait: 22,
+    splice: 76,
 };
 
 /// The tables to consult, primary-arch first (the dsh
@@ -446,7 +450,7 @@ pub fn foreground_pgid(source: &dyn ProcIntrospection, shell_pid: i64) -> Option
 }
 
 /// The first thread of the `pgid` group blocked reading the shell's
-/// terminal device (the dsh `isStdinWaiting`: the four syscall arms
+/// terminal device (the dsh `isStdinWaiting`: the five syscall arms
 /// against the exact terminal device).
 #[must_use]
 pub fn stdin_waiting_tid(source: &dyn ProcIntrospection, pgid: i64, shell_pid: i64) -> Option<i64> {
@@ -489,7 +493,13 @@ pub fn is_stdin_waiting(source: &dyn ProcIntrospection, pgid: i64, shell_pid: i6
     stdin_waiting_tid(source, pgid, shell_pid).is_some()
 }
 
-/// The four-arm stdin-wait classification (the dsh `syscallWaitsOnStdin`).
+/// The `SPLICE_F_NONBLOCK` flag bit (a nonblocking splice cannot block).
+const SPLICE_F_NONBLOCK: u64 = 0x2;
+
+/// The five-arm stdin-wait classification (the dsh `syscallWaitsOnStdin`
+/// plus the `splice` arm Rust-coreutils readers use: `cat` on Ubuntu 26.04+
+/// copies fd 0 with blocking `splice(0, NULL, out, NULL, len, 0)` instead of
+/// `read(0, ...)`, so without this arm the exact probe never sees stdin).
 fn syscall_waits_on_stdin(
     source: &dyn ProcIntrospection,
     pid: i64,
@@ -500,6 +510,8 @@ fn syscall_waits_on_stdin(
     let a0 = syscall.args.first().copied().unwrap_or(0);
     let a1 = syscall.args.get(1).copied().unwrap_or(0);
     let a2 = syscall.args.get(2).copied().unwrap_or(0);
+    let a4 = syscall.args.get(4).copied().unwrap_or(0);
+    let a5 = syscall.args.get(5).copied().unwrap_or(0);
     for table in tables {
         if syscall.number == table.read {
             return a0 == 0;
@@ -512,6 +524,9 @@ fn syscall_waits_on_stdin(
         }
         if Some(syscall.number) == table.epoll_wait || syscall.number == table.epoll_pwait {
             return a2 >= 1 && epoll_has_stdin(source, pid, tid, a0);
+        }
+        if syscall.number == table.splice {
+            return a0 == 0 && a4 > 0 && a5 & SPLICE_F_NONBLOCK == 0;
         }
     }
     false
@@ -917,6 +932,53 @@ mod tests {
         assert!(!super::is_stdin_waiting(&fake, 100, 100));
         fake.insert_fdinfo(100, 100, 3, "tfd:       5 socket:[123]\ntfd:       0\n");
         assert!(super::is_stdin_waiting(&fake, 100, 100));
+    }
+
+    #[test]
+    fn splice_arm_matches_stdin_with_nonblock_and_length_guards() {
+        let fake = FakeProc::new();
+        fake.stat_entry(stat_row(100, 100, 34816, 100, 9));
+        fake.insert_device("/proc/100/fd/0".to_owned(), 34816);
+        fake.insert_device("/proc/100/task/100/fd/0".to_owned(), 34816);
+        // splice on x64 (275): fd_in 0, NULL offsets, len 0x0010_0000, flags 0.
+        fake.insert_syscall(
+            100,
+            100,
+            SyscallInfo {
+                number: 275,
+                args: [0, 0, 4, 0, 0x0010_0000, 0],
+            },
+        );
+        assert!(super::is_stdin_waiting(&fake, 100, 100));
+        // A nonblocking or empty splice cannot block on stdin.
+        fake.insert_syscall(
+            100,
+            100,
+            SyscallInfo {
+                number: 275,
+                args: [0, 0, 4, 0, 0x0010_0000, 2],
+            },
+        );
+        assert!(!super::is_stdin_waiting(&fake, 100, 100));
+        fake.insert_syscall(
+            100,
+            100,
+            SyscallInfo {
+                number: 275,
+                args: [0, 0, 4, 0, 0, 0],
+            },
+        );
+        assert!(!super::is_stdin_waiting(&fake, 100, 100));
+        // A splice from another input fd is not a stdin wait.
+        fake.insert_syscall(
+            100,
+            100,
+            SyscallInfo {
+                number: 275,
+                args: [3, 0, 4, 0, 0x0010_0000, 0],
+            },
+        );
+        assert!(!super::is_stdin_waiting(&fake, 100, 100));
     }
 
     #[test]

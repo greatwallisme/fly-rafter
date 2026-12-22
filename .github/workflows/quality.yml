@@ -57,7 +57,7 @@ jobs:
             # Retry the full gate once only when the failure is a test failure;
             # permanent test failures still fail the retry and lint/build
             # failures fail fast.
-            if grep -Eq "panicked at crates/fr/tests/(host_boot|provider_wiring|headless_run|sdk_flow|acp_delegate|tui_smoke)\.rs|test failed, to rerun pass `-p fr --test (host_boot|provider_wiring|headless_run|sdk_flow|acp_delegate|tui_smoke)`" /tmp/quality-gate.log; then
+            if grep -Eq 'panicked at crates/fr/tests/(host_boot|provider_wiring|headless_run|sdk_flow|acp_delegate|tui_smoke)\.rs|test failed, to rerun pass `-p fr --test (host_boot|provider_wiring|headless_run|sdk_flow|acp_delegate|tui_smoke)`' /tmp/quality-gate.log; then
               echo "::warning::known load-sensitive e2e flake detected; cleaning target and retrying the full gate once"
               cargo clean
               ./scripts/check.sh
