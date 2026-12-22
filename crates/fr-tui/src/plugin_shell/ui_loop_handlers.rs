@@ -3,7 +3,8 @@ use super::{
     Ask, BusEvent, CommandReply, CompletionReply, ContextPressureReply, HistoryImport, HostLink,
     InFlightGuard, UiCore, WorkerReport, WorkerRequest, apply_worker_reply, completion_hints,
     completion_items, fold_bus_pop, frame_spacing, open_subagent_preview, poll_terminal,
-    refresh_subagent_tree, submit_prompt, sync_terminal_resize, trim_allocator, writeln_stderr,
+    refresh_subagent_tree, submit_prompt, sync_terminal_resize, take_open_url_failures,
+    trim_allocator, writeln_stderr,
 };
 use crate::bus::Pop;
 use crate::env::ColorMode;
@@ -525,6 +526,10 @@ pub(super) fn coalesce_after_select(ctx: CoalesceContext<'_>) {
     }
     while let Ok(reply) = pressure_rx.try_recv() {
         handle_context_pressure_reply(core, &reply, dirty);
+    }
+    for message in take_open_url_failures() {
+        core.model.notice(message, Level::Error);
+        *dirty = true;
     }
     if worker_session.as_str() != session_id
         && worker_tx

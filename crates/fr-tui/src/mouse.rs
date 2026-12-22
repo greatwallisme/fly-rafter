@@ -626,6 +626,9 @@ fn click_picker(
 ) -> Option<KeyEvent> {
     let index = picker_row_at(model, column, row)?;
     let picker = model.picker.as_mut()?;
+    if picker.delete_confirm.is_some() {
+        return None;
+    }
     let row_data = picker.rows.get(index)?;
     if row_data.disabled {
         return None;

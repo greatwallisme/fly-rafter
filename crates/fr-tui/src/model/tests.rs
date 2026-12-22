@@ -1004,3 +1004,41 @@ fn subagent_delivery_tracks_mode_queue_claim_and_failure() {
     assert_eq!(failed.detail.as_deref(), Some("refused"));
     assert_eq!(failed.label(), "steering failed");
 }
+
+#[test]
+fn subagent_start_preserves_delivery_and_failed_history_surfaces() {
+    use crate::model::QueueMode;
+    let mut model = Model::new("s", "/w");
+    model.record_subagent_delivery(
+        "child",
+        QueueMode::FollowUp,
+        Some("m1".to_owned()),
+        None,
+        10,
+    );
+    model.apply_subagent_start(&json!({ "id": "child", "parent": "s" }));
+    assert_eq!(
+        model.subagent_delivery("child").expect("delivery").state,
+        "queued",
+        "subagent/start on send must not erase the recorded delivery"
+    );
+    model.record_subagent_delivery("child", QueueMode::Steer, Some("m2".to_owned()), None, 20);
+    model.apply_subagent_end(&json!({ "id": "child", "stopReason": "completed" }));
+    assert_eq!(
+        model.subagent_delivery("child").expect("latest").state,
+        "sent",
+        "the newest steer remains the latest delivery"
+    );
+    let failed = model
+        .failed_subagent_delivery("child")
+        .expect("earlier queued failure stays visible");
+    assert_eq!(failed.mode, QueueMode::FollowUp);
+    assert_eq!(failed.state, "failed");
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("before consuming")),
+        "{failed:?}"
+    );
+}

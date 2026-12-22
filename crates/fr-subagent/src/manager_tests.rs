@@ -2492,3 +2492,9 @@ fn send_message_follow_up_queues_instead_of_steering() {
     drop(followups);
     assert!(!seams.steers.lock().expect("lock").contains_key(&child));
 }
+#[test] #[rustfmt::skip]
+fn parent_follow_up_failure_keeps_the_seam_detail() {
+    let (seams, manager) = harness(Config { max_depth: 1, max_active: 8 }); let child = start(&seams, &manager, &spawn_request("research")).child_id; *seams.fail_followup.lock().expect("lock") = true;
+    let error = manager.send_message_with_delivery(&child, "parent-1", &[json!({"type":"text","text":"later"})], crate::manager::Delivery::Queue).expect_err("refused");
+    assert_eq!(error.code, "PARENT_UNAVAILABLE"); assert!(error.message.contains("scripted followup failure"), "{error}");
+}

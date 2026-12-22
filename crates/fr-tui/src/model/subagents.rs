@@ -211,7 +211,6 @@ impl Model {
             return;
         };
         self.cleared_subagents.remove(id);
-        self.subagent_deliveries.remove(id);
         // Only this session's direct children belong on its card; the
         // bus also carries grandchildren's edges.
         if payload.get("parent").and_then(Value::as_str) != Some(self.session_id.as_str()) {
@@ -629,6 +628,17 @@ impl Model {
         self.subagent_deliveries
             .get(target)
             .and_then(|entries| entries.last())
+    }
+
+    /// The most recent failed delivery for one child, when any (a later
+    /// successful steer must not hide an earlier queued follow-up failure).
+    #[must_use]
+    pub fn failed_subagent_delivery(&self, target: &str) -> Option<&SubagentDelivery> {
+        self.subagent_deliveries
+            .get(target)?
+            .iter()
+            .rev()
+            .find(|delivery| delivery.state == "failed")
     }
 
     /// Marks the oldest queued follow-up sent at or before `at_ms` as

@@ -75,7 +75,7 @@ mod terminal_ops;
 use terminal_ops::{
     attach_terminal, create_terminal, dispatch_terminal_send, fetch_terminal_count, open_terminal,
     open_url, poll_terminal, run_external_editor, run_terminal, suspend_terminal,
-    sync_terminal_resize,
+    sync_terminal_resize, take_open_url_failures,
 };
 mod ui_loop;
 mod ui_loop_context;
@@ -149,3 +149,6 @@ mod tests_panels;
 
 #[cfg(test)]
 mod tests_rendering;
+
+#[cfg(test)]
+mod tests_terminal_ops;

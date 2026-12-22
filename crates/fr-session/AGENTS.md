@@ -5,7 +5,7 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）；纯日志插件，无 outbound vtable（null host 仍可激活）。
-- provide：`session-persistence`（selectors 0-1010）。
+- provide：`session-persistence`（selectors 0-1013）。
 - inject：无。
 - listen：无。
 - 词汇聚合：插件激活期经 declare-event-types 声明 durable 事件类型；重复声明按装配错误 fail-closed。
@@ -47,4 +47,4 @@
 - 集成：`cargo test -p fr-session` 的 `append_rollback` / `config_defaults` / `golden_session` / `plugin_shell_e2e` / `residue`。
 - 主合约：`task-req-fr-session-v4.spec.md`（REQ-FR-SESSION）。
 
-- fr-own `METHOD_PERSISTED_DELETE=1013`（`{id}->{deleted}`）：`persist/delete.rs` 取跨进程 `SessionWriteLease` 后删除 session 目录并清 cold cache，live/pending 拒绝；`persist/lookup.rs` 共享 generation 查找；dylib shell admission 必须登记该 selector。
+- fr-own `METHOD_PERSISTED_DELETE=1013`（`{id}->{deleted}`）：`persist/delete.rs` 在跨进程 `SessionWriteLease` 下清空目录（`session.lock` 最后才 unlink/rmdir，避免并发新锁 inode 竞态），并清理无日志残留目录；live/pending 拒绝；错误归因到具体 id。`persist/lookup.rs` 共享 generation 查找与 `session_dirs_for` 残留扫描；服务层删除前拒绝 live，并级联删除 `origin=subagent` 后代目录（fork 子会话保留）；dylib shell admission 必须登记该 selector；TUI 删除成功后经 `session-projections METHOD_INVALIDATE=1010` 清投影 cell。

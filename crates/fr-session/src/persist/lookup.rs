@@ -1,7 +1,7 @@
 // Rust guideline compliant 2026-12-22
 //! Stored-session generation lookup shared by backend reads and deletion.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fr_wire::ids::SessionId;
 
@@ -21,6 +21,24 @@ fn reject_legacy_flat(project: &Path, id: &SessionId) -> Result<(), PersistError
         }
     }
     Ok(())
+}
+
+/// Existing session directories for one id across every project dir,
+/// including directories left behind without a readable generation log
+/// (partial deletes and stale materialization leftovers).
+pub(super) fn session_dirs_for(root: &Path, id: &SessionId) -> Result<Vec<PathBuf>, PersistError> {
+    let encoded = super::paths::encode_segment(id.as_str())?;
+    let mut dirs = Vec::new();
+    for project in project_dirs_under(root)? {
+        let dir = project.join(&encoded);
+        match std::fs::metadata(&dir) {
+            Ok(metadata) if metadata.is_dir() => dirs.push(dir),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(PersistError::Io(error)),
+        }
+    }
+    Ok(dirs)
 }
 
 /// Finds the unique authoritative generation for an id across project

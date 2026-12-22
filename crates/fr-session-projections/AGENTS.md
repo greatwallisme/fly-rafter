@@ -5,7 +5,7 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：`session-projections`（selectors 1000-1009，wire 常量沿用拆分前；1009 为 `RELEASE_BY_OWNER`）。
+- provide：`session-projections`（selectors 1000-1010，wire 常量沿用拆分前；1009 为 `RELEASE_BY_OWNER`，1010 为 `INVALIDATE`）。
 - 每个单元可声明两个 owner 端点：`fold`（全量日志 → host fold 状态）与 `view`（fold 状态 → 客户端 wire 值）。缺 `view` 即 host-only 单元（`VIEW` 跳过、不发布变更帧）。
 - inject：`session-persistence`（仅 cold-read 腿）。
 - listen：无。
@@ -19,6 +19,7 @@
 
 - 注册：registrant 在自身 setup 期注册投影单元并发放运行时 grant（D31）；注册记录入站 `caller_activation` 为 owner。
 - 释放：`RELEASE_BY_OWNER`（ABI v8 `watch` 交付目标）按 owner 递减引用计数；共享 key 仍由其它 owner 持有，最后一个引用释放时移除 key 与 per-session cells。
+- 删除失效：`INVALIDATE {id}`（fr-own，1010）移除该 id 的全部 fold/push cells 并返回 `{invalidated}`；TUI `METHOD_PERSISTED_DELETE` 成功后调用，防止已删会话的缓存标题/状态被继续服务或在新会话复用 id 时误作 seed。
 - fold：`STATE_OF` 未命中 → 走 `session-persistence` 的 `PERSISTED_COLD_READ`，不直接碰磁盘；CHECKPOINT 物化同样走读面。
 - view（dsh `wire.view` 语义）：`VIEW` 对每个 `ver` 匹配、且声明了 view 的单元调其 owner 端点；应答缺 `value` 键 = 拒绝该行（省略且不计入 `asOfSeq`）。**UPDATE 绝不回调 owner**——owner → relay → owner 是跨实例环，故 push 载荷自带 `view` 字段由 registrant 计算，relay 原样作为变更帧值发布。
 - 静态 inject 只命名 persistence：未来注册者无法出现在静态注入表里，只能靠运行时 grant。

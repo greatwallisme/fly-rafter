@@ -1623,6 +1623,38 @@ fn store_session(service: &mut SessionService, id: &str) {
     .expect("flush");
 }
 
+/// Stores and disposes one session with an explicit header meta so cascade
+/// deletion can exercise subagent and fork lineage.
+fn store_disposed_session(service: &mut SessionService, id: &str, meta: &serde_json::Value) {
+    call(
+        service,
+        METHOD_SESSION_CREATE,
+        &serde_json::json!({ "id": id, "meta": meta }),
+    )
+    .expect("create");
+    call(
+        service,
+        METHOD_SESSION_APPEND,
+        &serde_json::json!({
+            "id": id, "type": "user/message",
+            "data": user_message("stored text"), "surfaceOp": "append"
+        }),
+    )
+    .expect("append");
+    call(
+        service,
+        METHOD_SESSION_FLUSH,
+        &serde_json::json!({ "id": id }),
+    )
+    .expect("flush");
+    call(
+        service,
+        METHOD_SESSION_DISPOSE,
+        &serde_json::json!({ "id": id }),
+    )
+    .expect("dispose");
+}
+
 #[test]
 fn persisted_list_answers_stored_headers_and_empty_deployments() {
     let root = temp_root("persisted-list");
@@ -2085,6 +2117,10 @@ fn persisted_delete_removes_stored_session_and_refuses_live_ones() {
         contested.contains("excluded") || contested.contains("owned"),
         "{contested}"
     );
+    assert!(
+        contested.contains("s1"),
+        "the error names the id: {contested}"
+    );
     drop(lease);
     let deleted = call(
         &mut service,
@@ -2107,4 +2143,106 @@ fn persisted_delete_removes_stored_session_and_refuses_live_ones() {
     )
     .expect("delete absent");
     assert_eq!(absent["deleted"], serde_json::json!(false));
+}
+
+#[test]
+fn persisted_delete_cascades_subagent_descendants_and_keeps_forks() {
+    let root = temp_root("persisted-delete-cascade");
+    let mut service = make_service_at(root.path());
+    store_disposed_session(
+        &mut service,
+        "parent",
+        &serde_json::json!({ "cwd": "/repo" }),
+    );
+    store_disposed_session(
+        &mut service,
+        "child",
+        &serde_json::json!({
+            "cwd": "/repo", "origin": "subagent", "parentSession": "parent"
+        }),
+    );
+    store_disposed_session(
+        &mut service,
+        "grandchild",
+        &serde_json::json!({
+            "cwd": "/repo", "origin": "subagent", "parentSession": "child"
+        }),
+    );
+    store_disposed_session(
+        &mut service,
+        "fork",
+        &serde_json::json!({ "cwd": "/repo", "parentSession": "parent" }),
+    );
+    let deleted = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "parent" }),
+    )
+    .expect("cascade delete");
+    assert_eq!(deleted["deleted"], serde_json::json!(true));
+    let listing = call(
+        &mut service,
+        super::METHOD_PERSISTED_LIST,
+        &serde_json::json!({}),
+    )
+    .expect("listing");
+    let ids: Vec<&str> = listing["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .filter_map(|row| row["header"]["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["fork"], "subagents go, fork stays: {ids:?}");
+}
+
+#[test]
+fn persisted_delete_cleans_leftover_directory_after_partial_delete() {
+    let root = temp_root("persisted-delete-leftover");
+    let mut service = make_service_at(root.path());
+    store_session(&mut service, "s1");
+    call(
+        &mut service,
+        super::METHOD_SESSION_DISPOSE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("dispose");
+    let cached = call(
+        &mut service,
+        super::METHOD_PERSISTED_COLD_READ,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("cold read");
+    assert!(cached.get("log").is_some(), "cache the cold read");
+    let dir = root
+        .path()
+        .read_dir()
+        .expect("root entries")
+        .filter_map(Result::ok)
+        .flat_map(|project| project.path().read_dir().into_iter().flatten())
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().is_dir())
+        .map(|entry| entry.path())
+        .expect("stored session directory");
+    for entry in std::fs::read_dir(&dir).expect("session entries") {
+        let entry = entry.expect("entry");
+        if entry.file_name() != "session.lock" {
+            std::fs::remove_file(entry.path()).expect("drop generation log");
+        }
+    }
+    std::fs::write(dir.join("leftover.tmp"), b"partial").expect("leftover file");
+    let deleted = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("delete cleans leftover directory");
+    assert_eq!(deleted["deleted"], serde_json::json!(true));
+    assert!(!dir.exists(), "leftover session directory is removed");
+    let cold = call(
+        &mut service,
+        super::METHOD_PERSISTED_COLD_READ,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("cold read after delete");
+    assert_eq!(cold, serde_json::json!({}), "cold cache is invalidated");
 }

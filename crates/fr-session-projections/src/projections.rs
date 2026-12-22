@@ -65,6 +65,9 @@ pub const METHOD_VIEW: u32 = 1008;
 /// Release every projection registration owned by one activation
 /// (`{owner}`; the ABI v8 `watch` delivery target).
 pub const METHOD_RELEASE_BY_OWNER: u32 = 1009;
+/// Drop every cached cell for one deleted session
+/// (`{id}` → `{invalidated: bool}`).
+pub const METHOD_INVALIDATE: u32 = 1010;
 
 /// One registration's pure folding endpoint on the registrant's service
 /// (full log to state; no outbound requires inside).
@@ -357,8 +360,21 @@ impl Projections {
             METHOD_HYDRATE => self.serve_hydrate(payload),
             METHOD_VIEW => self.serve_view(payload),
             METHOD_RELEASE_BY_OWNER => self.serve_release(payload),
+            METHOD_INVALIDATE => self.serve_invalidate(payload),
             other => Err(format!("unknown session-projections method {other}")),
         }
+    }
+
+    /// The invalidate face: drops every cached cell for a deleted session.
+    fn serve_invalidate(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("invalidate payload must be JSON: {error}"))?;
+        let id = word(&request, "id")?;
+        let invalidated = self.cells.remove(&id).is_some();
+        Ok(
+            serde_json::to_vec(&serde_json::json!({ "invalidated": invalidated }))
+                .unwrap_or_default(),
+        )
     }
 
     /// The register face: validates the unit, then inserts or counts it.

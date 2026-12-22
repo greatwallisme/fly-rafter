@@ -668,7 +668,9 @@ pub(super) fn draw_picker(
         }
     }
     if footer_height > 0 {
-        let confirming = picker.delete_confirm_label();
+        let confirming = picker
+            .delete_confirm_label()
+            .or(picker.delete_confirm.as_deref());
         let (hint, hint_color) = match confirming {
             Some(label) => (
                 format!("Delete session \"{label}\"? y confirm · n/esc cancel"),

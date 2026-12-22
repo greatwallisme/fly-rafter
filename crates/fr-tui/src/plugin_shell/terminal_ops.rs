@@ -6,6 +6,10 @@ use crate::picker::PickerKind;
 use crate::picker::PickerRow;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::mpsc;
 
 /// Opens the retained-terminal picker or runs one terminal command.
 pub(super) fn run_terminal(
@@ -326,13 +330,7 @@ pub(super) fn sync_terminal_resize(link: &HostLink, model: &mut Model) {
 /// a shell so no argument can be reinterpreted. On Linux a graphical display
 /// must be advertised (the same fail-closed rule as fr-settings).
 pub(super) fn open_url(url: &str) -> Result<(), String> {
-    if url.is_empty() || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
-        return Err("Refusing to open a malformed link.".to_owned());
-    }
-    let scheme_ok = url.starts_with("http://") || url.starts_with("https://");
-    if !scheme_ok {
-        return Err("Only http(s) links can be opened from the terminal overlay.".to_owned());
-    }
+    validate_open_url(url)?;
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = std::process::Command::new("open");
@@ -365,7 +363,7 @@ pub(super) fn open_url(url: &str) -> Result<(), String> {
         .map_err(|error| format!("Cannot open link: {error}"))?;
     // Opener wrappers exit quickly on failure (no handler, rejected URL).
     // Wait briefly to surface that status instead of claiming success; a
-    // long-lived browser process is reaped on a detached thread.
+    // long-lived opener is handed to the bounded single reaper thread.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
     loop {
         match child.try_wait() {
@@ -386,10 +384,83 @@ pub(super) fn open_url(url: &str) -> Result<(), String> {
             Err(error) => return Err(format!("Cannot open link: {error}")),
         }
     }
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    reap_open_url_child(child);
     Ok(())
+}
+
+/// Validates one clicked hyperlink target before any opener is spawned.
+pub(super) fn validate_open_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("Refusing to open a malformed link.".to_owned());
+    }
+    let Some((scheme, _)) = url.split_once("://") else {
+        return Err("Only http(s) links can be opened from the terminal overlay.".to_owned());
+    };
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        Ok(())
+    } else {
+        Err("Only http(s) links can be opened from the terminal overlay.".to_owned())
+    }
+}
+
+pub(super) const OPEN_URL_FAILURE_CAP: usize = 8;
+static OPEN_URL_FAILURES: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+pub(super) fn record_open_url_failure(message: String) {
+    if let Ok(mut failures) = OPEN_URL_FAILURES.lock() {
+        if failures.len() >= OPEN_URL_FAILURE_CAP {
+            failures.pop_front();
+        }
+        failures.push_back(message);
+    }
+}
+
+/// Drains detached opener failures for the UI loop to surface as notices.
+pub(super) fn take_open_url_failures() -> Vec<String> {
+    OPEN_URL_FAILURES
+        .lock()
+        .map(|mut failures| failures.drain(..).collect())
+        .unwrap_or_default()
+}
+
+type OpenUrlReaper = Mutex<mpsc::Sender<std::process::Child>>;
+static OPEN_URL_REAPER: OnceLock<OpenUrlReaper> = OnceLock::new();
+
+/// Hands a long-lived opener child to the single reaper thread.
+fn reap_open_url_child(child: std::process::Child) {
+    let Ok(sender) = OPEN_URL_REAPER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<std::process::Child>();
+            let _ = std::thread::Builder::new()
+                .name("fr-tui:open-url-reaper".to_owned())
+                .spawn(move || {
+                    for mut child in rx {
+                        match child.wait() {
+                            Ok(status) if !status.success() => {
+                                record_open_url_failure(format!(
+                                    "Link opener exited with {status}"
+                                ));
+                            }
+                            Err(error) => {
+                                record_open_url_failure(format!(
+                                    "Link opener wait failed: {error}"
+                                ));
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                });
+            Mutex::new(tx)
+        })
+        .lock()
+    else {
+        let mut child = child;
+        let _ = child.wait();
+        return;
+    };
+    if let Err(mpsc::SendError(mut child)) = sender.send(child) {
+        let _ = child.wait();
+    }
 }
 
 /// Polls the open attach stream and folds its frames.

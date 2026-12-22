@@ -239,6 +239,18 @@ pub(super) fn handle_key_event(
                 *dirty = true;
             }
             KeyAction::DeleteSession(target) => {
+                let label = core
+                    .model
+                    .picker
+                    .as_ref()
+                    .and_then(|picker| {
+                        picker
+                            .rows
+                            .iter()
+                            .find(|row| row.value == target)
+                            .map(|row| row.label.clone())
+                    })
+                    .unwrap_or_else(|| target.clone());
                 match delete_session(&link, &mut core.model, &target) {
                     Ok((title, true)) => core
                         .model
@@ -249,9 +261,10 @@ pub(super) fn handle_key_event(
                         ),
                         Level::Info,
                     ),
-                    Err(message) => core
-                        .model
-                        .notice(format!("Delete session failed: {message}"), Level::Error),
+                    Err(message) => core.model.notice(
+                        format!("Delete session \"{label}\" failed: {message}"),
+                        Level::Error,
+                    ),
                 }
                 *dirty = true;
             }

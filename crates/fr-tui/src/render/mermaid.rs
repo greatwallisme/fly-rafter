@@ -19,9 +19,9 @@ pub(super) fn render(source: &str) -> Option<Vec<String>> {
     let mut lines = trimmed
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty());
+        .filter(|line| !line.is_empty() && !line.starts_with("%%"));
     let header = lines.next()?;
-    let body: Vec<&str> = lines.filter(|line| !line.starts_with("%%")).collect();
+    let body: Vec<&str> = lines.collect();
     let (kind, direction) = parse_header(header)?;
     let lines = match kind {
         Kind::Flowchart => render_flowchart(&body, direction.as_deref()),
@@ -141,7 +141,9 @@ fn render_flowchart(body: &[&str], direction: Option<&str>) -> Option<Vec<String
             {
                 continue;
             }
-            parse_flow_line(&mut flow, line);
+            if !parse_flow_line(&mut flow, line) {
+                return None;
+            }
         }
     }
     if flow.nodes.is_empty() {
@@ -162,12 +164,12 @@ fn render_flowchart(body: &[&str], direction: Option<&str>) -> Option<Vec<String
     }
 }
 
-fn parse_flow_line(flow: &mut Flowchart, line: &str) {
+fn parse_flow_line(flow: &mut Flowchart, line: &str) -> bool {
     let chars: Vec<char> = line.chars().collect();
     let mut position = 0_usize;
     skip_flow_space(&chars, &mut position);
     let Some((id, label)) = parse_flow_node(&chars, &mut position) else {
-        return;
+        return false;
     };
     let mut current = vec![flow.node(&id, label.as_deref())];
     loop {
@@ -176,7 +178,7 @@ fn parse_flow_line(flow: &mut Flowchart, line: &str) {
             position += 1;
             skip_flow_space(&chars, &mut position);
             let Some((next_id, next_label)) = parse_flow_node(&chars, &mut position) else {
-                return;
+                return false;
             };
             current.push(flow.node(&next_id, next_label.as_deref()));
             skip_flow_space(&chars, &mut position);
@@ -185,12 +187,12 @@ fn parse_flow_line(flow: &mut Flowchart, line: &str) {
             break;
         }
         let Some((arrow_label, dashed, consumed)) = parse_flow_arrow(&chars, position) else {
-            break;
+            return false;
         };
         position += consumed;
         skip_flow_space(&chars, &mut position);
         let Some((next_id, next_label)) = parse_flow_node(&chars, &mut position) else {
-            break;
+            return false;
         };
         let mut targets = vec![flow.node(&next_id, next_label.as_deref())];
         loop {
@@ -201,7 +203,7 @@ fn parse_flow_line(flow: &mut Flowchart, line: &str) {
             position += 1;
             skip_flow_space(&chars, &mut position);
             let Some((target_id, target_label)) = parse_flow_node(&chars, &mut position) else {
-                break;
+                return false;
             };
             targets.push(flow.node(&target_id, target_label.as_deref()));
         }
@@ -217,6 +219,7 @@ fn parse_flow_line(flow: &mut Flowchart, line: &str) {
         }
         current = targets;
     }
+    true
 }
 
 const fn skip_flow_space(chars: &[char], position: &mut usize) {
@@ -378,7 +381,11 @@ fn render_flow_horizontal(flow: &Flowchart, reversed: bool) -> Vec<String> {
         let from = &flow.nodes[edge.from].label;
         let to = &flow.nodes[edge.to].label;
         let (left, right) = if reversed { (to, from) } else { (from, to) };
-        let connector = if edge.dashed { "┄┄▶" } else { arrow };
+        let connector = if edge.dashed {
+            if reversed { "◀┄┄" } else { "┄┄▶" }
+        } else {
+            arrow
+        };
         if edge.label.is_empty() {
             lines.push(format!("{left} {connector} {right}"));
         } else {
@@ -449,23 +456,24 @@ fn render_flow_vertical(flow: &Flowchart, bottom_up: bool) -> Vec<String> {
             lines.push("        │".to_owned());
             lines.push(format!("        {arrow}"));
         }
+        let has_next_layer = layer_index + 1 < ordered.len();
+        let mut labels = Vec::new();
         for &node_index in layer {
             let label = &flow.nodes[node_index].label;
-            let width = label.chars().count() + 2;
+            let width = unicode_width::UnicodeWidthStr::width(label.as_str()) + 2;
             lines.push(format!("┌{}┐", "─".repeat(width)));
             lines.push(format!("│ {label} │"));
             lines.push(format!("└{}┘", "─".repeat(width)));
-        }
-        if layer_index + 1 < ordered.len() {
-            for edge in &flow.edges {
-                if depth[edge.to] == depth[edge.from] + 1
-                    && !edge.label.is_empty()
-                    && layer.contains(&edge.from)
-                {
-                    lines.push(format!("   [{}]", edge.label));
+            if has_next_layer {
+                for &edge_index in &outgoing[node_index] {
+                    let edge = &flow.edges[edge_index];
+                    if depth[edge.to] == depth[edge.from] + 1 && !edge.label.is_empty() {
+                        labels.push(format!("   [{}]", edge.label));
+                    }
                 }
             }
         }
+        lines.extend(labels);
     }
     lines
 }

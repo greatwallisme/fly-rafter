@@ -304,3 +304,145 @@ fn mermaid_long_edge_chain_parses_without_quadratic_copying() {
     assert!(out.contains("N0 ──▶ N1"), "{}", &out[..out.len().min(200)]);
     assert!(out.contains("N599"), "{}", &out[..out.len().min(200)]);
 }
+
+#[test]
+fn latex_environment_names_keep_following_math_outside_the_cells() {
+    let out = joined("$$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} + x$$");
+    assert!(out.contains("( a │ b )"), "{out}");
+    assert!(out.contains("( c │ d ) + x"), "{out}");
+    assert!(!out.contains("d + x"), "trailing math stays outside: {out}");
+    assert!(!out.contains("matrix"), "env name is consumed: {out}");
+}
+
+#[test]
+fn latex_display_matrix_keeps_its_rows() {
+    let out = render_markdown("$$\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}$$");
+    let lines: Vec<String> = out.lines.iter().map(line_text).collect();
+    assert!(
+        lines.iter().any(|line| line == "( 1 │ 2 )"),
+        "first row: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line == "( 3 │ 4 )"),
+        "second row: {lines:?}"
+    );
+}
+
+#[test]
+fn latex_deep_command_recursion_is_bounded() {
+    let fracs = format!("${}$", "\\frac".repeat(1_000));
+    let out = render_markdown(&fracs);
+    assert!(out.lines.len() <= 2, "bounded frac output: {:?}", out.lines);
+}
+
+#[test]
+fn latex_deep_sqrt_index_recursion_is_bounded() {
+    let sqrt = format!("${}x{}$", "\\sqrt[".repeat(4_000), "]{x}".repeat(4_000));
+    let out = render_markdown(&sqrt);
+    assert!(out.lines.len() <= 4, "bounded sqrt output: {:?}", out.lines);
+}
+
+#[test]
+fn latex_deep_environment_recursion_is_bounded() {
+    let env = format!("${}x{}$", "\\begin{a}".repeat(500), "\\end{a}".repeat(500));
+    let out = render_markdown(&env);
+    assert!(
+        out.lines.len() <= 1_000,
+        "bounded environment output: {} lines",
+        out.lines.len()
+    );
+}
+
+#[test]
+fn latex_code_span_with_embedded_backticks_is_untouched() {
+    let out = joined("`a``` $x^2$`");
+    assert!(out.contains("$x^2$"), "code math stays literal: {out}");
+    assert!(
+        !out.contains("x²"),
+        "math inside code is not rendered: {out}"
+    );
+}
+
+#[test]
+fn display_math_ranges_ignore_bare_backticks_and_non_math_destinations() {
+    let stray = "It`s wrong.\n\n$$\na + b\n\nc + d\n$$\n";
+    let ranges = super::markdown::top_level_block_ranges(stray);
+    let start = stray.find("$$").expect("math start");
+    let end = stray.rfind("$$").expect("math end") + 2;
+    assert!(
+        ranges
+            .iter()
+            .any(|range| range.start <= start && range.end >= end),
+        "stray backtick must not hide the math block: {ranges:?}"
+    );
+
+    let escaped = "Cost \\$$x^2$\n\nsecond paragraph\n";
+    let ranges = super::markdown::top_level_block_ranges(escaped);
+    assert_eq!(
+        ranges.len(),
+        2,
+        "escaped dollar plus inline math is not display math: {ranges:?}"
+    );
+
+    let link = "[x](https://example.com/$$a)\n\nsecond paragraph\n";
+    let ranges = super::markdown::top_level_block_ranges(link);
+    assert_eq!(
+        ranges.len(),
+        2,
+        "link destination is not display math: {ranges:?}"
+    );
+}
+
+#[test]
+fn mermaid_partial_parse_falls_back_to_source() {
+    let out = joined("```mermaid\nflowchart LR\n  A <--> B\n```\n");
+    assert!(
+        out.contains("A <--> B"),
+        "source fallback stays visible: {out}"
+    );
+    assert!(out.contains("flowchart LR"), "{out}");
+}
+
+#[test]
+fn mermaid_comment_before_header_is_skipped() {
+    let out = joined(
+        "```mermaid\n%%{init: {'theme': 'dark'}}%%\nflowchart LR\n  A[Start] --> B[Stop]\n```\n",
+    );
+    assert!(out.contains("Start ──▶ Stop"), "{out}");
+    assert!(!out.contains("init"), "{out}");
+}
+
+#[test]
+fn mermaid_vertical_cjk_box_width_and_reversed_dashed_arrow() {
+    let cjk = joined("```mermaid\nflowchart TD\n  A[登录] --> B[完成]\n```\n");
+    let box_lines: Vec<&str> = cjk.lines().collect();
+    let border = box_lines
+        .iter()
+        .find(|line| line.starts_with('┌'))
+        .copied()
+        .expect("border");
+    let content = box_lines
+        .iter()
+        .find(|line| line.contains("登录"))
+        .copied()
+        .expect("content");
+    assert_eq!(
+        unicode_width::UnicodeWidthStr::width(border),
+        unicode_width::UnicodeWidthStr::width(content),
+        "CJK box border aligns: {cjk}"
+    );
+    let reversed = joined("```mermaid\nflowchart RL\n  A -.-> B\n```\n");
+    assert!(reversed.contains("B ◀┄┄ A"), "{reversed}");
+}
+
+#[test]
+fn unclosed_math_delimiters_stay_literal() {
+    let source = format!("{} tail", "\\[".repeat(2_000));
+    let out = joined(&source);
+    assert!(out.contains("tail"), "{out}");
+    assert!(
+        out.matches('[').count() >= 2_000,
+        "each escaped opener stays literal: {}",
+        out.matches('[').count()
+    );
+}

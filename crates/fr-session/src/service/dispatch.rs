@@ -587,7 +587,8 @@ pub(super) fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>
 
 /// Serves one stored-session deletion (fr-own management method):
 /// a live session or an open write handle refuses; absence answers
-/// `{"deleted": false}`.
+/// `{"deleted": false}`. Persisted subagent descendants are removed with
+/// their parent so deleting a session never leaves unreachable artifacts.
 pub(super) fn service_persisted_delete(
     service: &SessionService,
     request: &serde_json::Value,
@@ -596,14 +597,58 @@ pub(super) fn service_persisted_delete(
     if service.store.get(&id).is_some() || lock(&service.handles).contains_key(&id) {
         return Err(format!("session \"{id}\" is live and cannot be deleted"));
     }
-    let deleted = service
-        .backend
-        .delete(&id)
-        .map_err(|error| format!("session persistence delete failed: {error}"))?;
+    let mut targets = subagent_descendants(service, &id)?;
+    targets.reverse();
+    targets.push(id);
+    for target in &targets {
+        if service.store.get(target).is_some() || lock(&service.handles).contains_key(target) {
+            return Err(format!(
+                "session \"{target}\" is live and cannot be deleted"
+            ));
+        }
+    }
+    let mut deleted = false;
+    for target in &targets {
+        let outcome = service.backend.delete(target).map_err(|error| {
+            format!(
+                "session persistence delete failed for \"{}\": {error}",
+                target.as_str()
+            )
+        })?;
+        deleted |= outcome;
+    }
     reply_bytes(
         &serde_json::json!({ "deleted": deleted }),
         "persisted-delete",
     )
+}
+
+/// Stored subagent descendants of one session, parent-first by discovery.
+fn subagent_descendants(
+    service: &SessionService,
+    root: &SessionId,
+) -> Result<Vec<SessionId>, String> {
+    let snapshots = service
+        .backend
+        .list()
+        .map_err(|error| format!("session persistence listing failed: {error}"))?;
+    let mut frontier = vec![root.clone()];
+    let mut descendants: Vec<SessionId> = Vec::new();
+    while let Some(parent) = frontier.pop() {
+        for snapshot in &snapshots {
+            let header = &snapshot.header;
+            if header.origin != Some(fr_wire::event::Origin::Subagent)
+                || header.id == *root
+                || descendants.contains(&header.id)
+                || header.parent_session.as_ref() != Some(&parent)
+            {
+                continue;
+            }
+            descendants.push(header.id.clone());
+            frontier.push(header.id.clone());
+        }
+    }
+    Ok(descendants)
 }
 
 /// Serves one stored session's balanced cold read (the dsh

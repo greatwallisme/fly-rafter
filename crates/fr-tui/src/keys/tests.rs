@@ -1643,3 +1643,63 @@ fn resume_picker_ctrl_d_confirms_then_deletes_or_cancels() {
     );
     assert_eq!(model.picker.as_ref().expect("picker").delete_confirm, None);
 }
+
+#[test]
+fn delete_confirm_blocks_paste_from_hiding_its_target() {
+    let mut model = Model::new("s", "/work");
+    let rows = vec![
+        PickerRow::new("s1", "first", "1m"),
+        PickerRow::new("s2", "second", "2m"),
+    ];
+    model.open_picker(Picker::new(PickerKind::Resume, "Resume Session", rows));
+    let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_d, 0), KeyAction::None);
+    assert_eq!(handle_paste(&mut model, "zzz", 0), KeyAction::None);
+    let picker = model.picker.as_ref().expect("picker");
+    assert_eq!(picker.delete_confirm.as_deref(), Some("s1"));
+    assert_eq!(
+        picker.filter, "",
+        "paste cannot edit the filter while confirming"
+    );
+    assert_eq!(picker.rows.len(), 2, "the confirmed row stays visible");
+    assert_eq!(picker.delete_confirm_label(), Some("first"));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").delete_confirm, None);
+}
+
+#[test]
+fn click_picker_is_ignored_while_delete_confirmation_is_armed() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut model = Model::new("s", "/work");
+    model.open_picker(Picker::new(
+        PickerKind::Resume,
+        "Resume Session",
+        vec![
+            PickerRow::new("s1", "first", "1m"),
+            PickerRow::new("s2", "second", "2m"),
+        ],
+    ));
+    model.picker.as_mut().expect("picker").delete_confirm = Some("s1".to_owned());
+    model.frame.picker_inner = crate::model::CellRect {
+        x: 0,
+        y: 0,
+        width: 20,
+        height: 7,
+    };
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 1,
+        row: 3,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(
+        crate::mouse::handle_mouse_outcome(&mut model, click),
+        crate::mouse::MouseOutcome::None
+    );
+    let picker = model.picker.as_ref().expect("picker");
+    assert_eq!(picker.selected, 0, "the selected row cannot be changed");
+    assert_eq!(picker.delete_confirm.as_deref(), Some("s1"));
+}

@@ -686,10 +686,10 @@ impl Manager {
             Delivery::Steer => self.seams.agent_steer(&activation.parent_id, &message),
             Delivery::Queue => self.seams.agent_followup(&activation.parent_id, &message),
         };
-        delivered.map_err(|_delivery| {
+        delivered.map_err(|detail| {
             SubagentError::new(
                 "PARENT_UNAVAILABLE",
-                "direct parent is not live; the message was not delivered",
+                format!("direct parent is not live or refused the message: {detail}"),
             )
         })?;
         Ok(message

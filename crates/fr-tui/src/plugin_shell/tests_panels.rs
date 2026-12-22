@@ -1585,6 +1585,11 @@ fn resume_delete_calls_persisted_delete_and_drops_the_picker_row() {
             && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_DELETE
             && payload["id"] == json!("s-old")
     }));
+    assert!(calls.iter().any(|(service, method, payload)| {
+        service == fr_wire::services::session_projections::SERVICE_NAME
+            && *method == fr_wire::services::session_projections::METHOD_INVALIDATE
+            && payload["id"] == json!("s-old")
+    }));
     let picker = model.picker.as_ref().expect("picker");
     assert!(picker.rows.iter().all(|row| row.value != "s-old"));
     assert!(picker.rows.iter().any(|row| row.value == "s-keep"));

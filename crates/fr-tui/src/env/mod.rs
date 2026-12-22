@@ -13,6 +13,8 @@ use std::io::{self, IsTerminal as _};
 
 mod capabilities;
 mod keyboard;
+#[cfg(test)]
+mod keyboard_tests;
 mod lifecycle;
 mod signal;
 

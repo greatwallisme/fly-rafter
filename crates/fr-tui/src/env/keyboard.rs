@@ -53,9 +53,11 @@ pub struct TerminalProbe {
     pub program_status: bool,
 }
 
-/// Startup terminal-protocol probe: writes the kitty `CSI ? u` query and
-/// the OSC 7501 program-status query in one short exclusive window before
-/// the crossterm event reader takes over stdin.
+/// Startup terminal-protocol probe.
+///
+/// Writes the kitty `CSI ? u` query, the OSC 7501 program-status query,
+/// and a Primary Device Attributes query in one short exclusive window
+/// before the crossterm event reader takes over stdin.
 ///
 /// Returns which queries the terminal answered. Timeout, non-terminal
 /// stdio, or foreign replies degrade both flags to `false` so the TUI
@@ -67,7 +69,7 @@ pub async fn probe_terminal_protocols(render: &mut std::fs::File) -> TerminalPro
     // The tty applicability gate sits with the caller, which captured the
     // terminal context before the diagnostics redirect; both queries must
     // ride the render handle (the redirected stderr is the log file).
-    let queries = format!("\x1b[?u{}", crate::env::PROGRAM_STATUS_QUERY);
+    let queries = format!("\x1b[?u{}\x1b[c", crate::env::PROGRAM_STATUS_QUERY);
     if render
         .write_all(queries.as_bytes())
         .and_then(|()| render.flush())
@@ -109,9 +111,9 @@ pub async fn probe_terminal_protocols(render: &mut std::fs::File) -> TerminalPro
                 break;
             }
             bytes.extend_from_slice(&chunk[..usize::try_from(n).unwrap_or(0)]);
-            probe.keyboard_enhanced = csi_u_response_supported(&bytes);
-            probe.program_status = crate::env::is_program_status_reply(&bytes);
-            if probe.keyboard_enhanced && probe.program_status {
+            let (classified, done) = classify_terminal_probe(&bytes);
+            probe = classified;
+            if done {
                 break;
             }
         }
@@ -132,4 +134,33 @@ pub async fn probe_terminal_protocols(render: &mut std::fs::File) -> TerminalPro
 /// Compatibility wrapper returning only the enhanced-keyboard flag.
 pub async fn probe_keyboard_enhancement(render: &mut std::fs::File) -> bool {
     probe_terminal_protocols(render).await.keyboard_enhanced
+}
+
+/// Decides the probe from all bytes read so far: done once both targeted
+/// replies arrived, or once the Primary Device Attributes reply proves
+/// that unanswered queries will not arrive (every terminal answers DA).
+pub(super) fn classify_terminal_probe(bytes: &[u8]) -> (TerminalProbe, bool) {
+    let probe = TerminalProbe {
+        keyboard_enhanced: csi_u_response_supported(bytes),
+        program_status: crate::env::is_program_status_reply(bytes),
+    };
+    let done = (probe.keyboard_enhanced && probe.program_status) || primary_da_response(bytes);
+    (probe, done)
+}
+
+fn primary_da_response(bytes: &[u8]) -> bool {
+    let mut index = 0_usize;
+    while index + 3 <= bytes.len() {
+        if bytes[index..].starts_with(b"\x1b[?") {
+            let mut end = index + 3;
+            while end < bytes.len() && bytes[end] != 0x1b {
+                if bytes[end] == b'c' {
+                    return true;
+                }
+                end += 1;
+            }
+        }
+        index += 1;
+    }
+    false
 }

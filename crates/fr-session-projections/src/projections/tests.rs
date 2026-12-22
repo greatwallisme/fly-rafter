@@ -1,7 +1,7 @@
 use super::{
     ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, METHOD_CHECKPOINT, METHOD_HYDRATE,
-    METHOD_REGISTER, METHOD_RELEASE_BY_OWNER, METHOD_STATE_OF, METHOD_UPDATE, METHOD_VIEW,
-    OwnerProbe, Projections, ViewCaller, ViewEndpoint,
+    METHOD_INVALIDATE, METHOD_REGISTER, METHOD_RELEASE_BY_OWNER, METHOD_STATE_OF, METHOD_UPDATE,
+    METHOD_VIEW, OwnerProbe, Projections, ViewCaller, ViewEndpoint,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -172,6 +172,10 @@ fn wire_constants_match_the_fr_wire_table() {
         super::METHOD_RELEASE_BY_OWNER,
         fr_wire::services::session_projections::METHOD_RELEASE_BY_OWNER
     );
+    assert_eq!(
+        super::METHOD_INVALIDATE,
+        fr_wire::services::session_projections::METHOD_INVALIDATE
+    );
 }
 
 #[derive(Debug)]
@@ -320,6 +324,89 @@ fn state_of_answers_absence_and_unknown_sessions() {
         serde_json::from_slice::<Value>(&reply).expect("json"),
         json!({})
     );
+}
+
+#[test]
+fn invalidate_drops_fold_and_push_cells_for_a_deleted_session() {
+    let log = ColdLog {
+        header: json!({ "id": "s1" }),
+        inherited_event_count: 0,
+        events: vec![json!({ "seq": 0 })],
+    };
+    let (mut service, fold) = projections(Some(log), json!({ "title": "old" }));
+    register(&mut service, "title", &json!(1), 3).expect("register fold");
+    service
+        .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
+        .expect("register push");
+    let state_of = |service: &mut Projections, key: &str| -> Value {
+        serde_json::from_slice::<Value>(
+            &service
+                .serve(
+                    METHOD_STATE_OF,
+                    json!({ "id": "s1", "key": key }).to_string().as_bytes(),
+                )
+                .expect("state-of"),
+        )
+        .expect("json")
+    };
+    assert_eq!(
+        state_of(&mut service, "title"),
+        json!({ "state": { "title": "old" } })
+    );
+    service
+        .serve(
+            METHOD_UPDATE,
+            json!({
+                "id": "s1", "key": "todos", "seq": 5, "state": { "items": ["one"] }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("push cell");
+    assert_eq!(
+        state_of(&mut service, "todos"),
+        json!({ "state": { "items": ["one"] } })
+    );
+    let first = serde_json::from_slice::<Value>(
+        &service
+            .serve(METHOD_INVALIDATE, br#"{"id":"s1"}"#)
+            .expect("invalidate"),
+    )
+    .expect("json");
+    assert_eq!(first, json!({ "invalidated": true }));
+    assert_eq!(
+        state_of(&mut service, "title"),
+        json!({ "state": { "title": "old" } }),
+        "the fold refills from the log after invalidation"
+    );
+    assert_eq!(
+        fold.seeds.lock().expect("lock").last(),
+        Some(&(None, None)),
+        "the refilled fold starts fresh rather than from the stale cell"
+    );
+    assert_eq!(
+        state_of(&mut service, "todos"),
+        json!({}),
+        "the push cell for the deleted session is gone"
+    );
+    let second = serde_json::from_slice::<Value>(
+        &service
+            .serve(METHOD_INVALIDATE, br#"{"id":"s1"}"#)
+            .expect("invalidate again"),
+    )
+    .expect("json");
+    assert_eq!(
+        second,
+        json!({ "invalidated": true }),
+        "the refilled cell is invalidated too"
+    );
+    let absent = serde_json::from_slice::<Value>(
+        &service
+            .serve(METHOD_INVALIDATE, br#"{"id":"missing"}"#)
+            .expect("invalidate absent"),
+    )
+    .expect("json");
+    assert_eq!(absent, json!({ "invalidated": false }));
 }
 
 #[test]

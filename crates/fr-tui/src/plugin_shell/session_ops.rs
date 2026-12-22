@@ -904,6 +904,14 @@ pub(super) fn delete_session(
         .get("deleted")
         .and_then(Value::as_bool)
         .ok_or_else(|| "session delete reply carries no boolean deleted field".to_owned())?;
+    // Clear cached projection cells for the deleted id (and any stale row
+    // removed with `deleted:false`) before dropping the picker row.
+    link.require(
+        fr_wire::services::session_projections::SERVICE_NAME,
+        fr_wire::services::session_projections::METHOD_INVALIDATE,
+        &bytes,
+    )
+    .map_err(|error| format!("projection cache invalidation failed: {error}"))?;
     let title = model
         .picker
         .as_ref()

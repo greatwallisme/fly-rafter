@@ -42,4 +42,4 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 - e2e：`cargo test -p fr --test acp_delegate`（ACP 委托）/ 子 realm 隔离链。
 - 主合约：`task-req-fr-subagent-requirement.spec.md`（REQ-FR-SUBAGENT）。
 
-- `src/manager` 的 `send_message_with_delivery(..., Delivery::{Steer,Queue})` 与 `runtime::METHOD_SEND` 可选 `delivery: "steer"|"followUp"` 承载 TUI 子代理 steer/follow-up 发送；默认 steer 保持既有调用语义。
+- `src/manager` 的 `send_message_with_delivery(..., Delivery::{Steer,Queue})` 与 `runtime::METHOD_SEND` 可选 `delivery: "steer"|"followUp"` 承载 TUI 子代理 steer/follow-up 发送；默认 steer 保持既有调用语义；向父投递 follow-up 走 `agent_followup`，失败信息保留 seam detail 并继续以 `PARENT_UNAVAILABLE` 上报。

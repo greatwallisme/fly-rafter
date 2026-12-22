@@ -62,6 +62,9 @@ pub mod session_projections {
     /// service face routes only its own selectors), so the reuse is
     /// documented, not a conflict.
     pub const METHOD_RELEASE_BY_OWNER: u32 = 1009;
+    /// Drop every cached projection cell for one deleted session
+    /// (`{id}` → `{invalidated: bool}`; fr-own session-delete invalidation).
+    pub const METHOD_INVALIDATE: u32 = 1010;
     /// The bus event one successful projection publish emits
     /// (`{sessionId, key, value, seq}`) — the dsh `sessionProjections.onChanged`
     /// broadcast this service had no face for until W2-c2.

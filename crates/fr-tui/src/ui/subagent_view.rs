@@ -147,7 +147,20 @@ pub(super) fn render_subagent_panel(
             {
                 details.push(detail.to_owned());
             }
-            if let Some(delivery) = model.subagent_delivery(&row.id) {
+            let latest_delivery = model.subagent_delivery(&row.id);
+            let failed_delivery = model.failed_subagent_delivery(&row.id);
+            let deliveries: Vec<&crate::model::SubagentDelivery> =
+                match (latest_delivery, failed_delivery) {
+                    (Some(latest), Some(failed))
+                        if latest.state != "failed" || latest.sent_ms != failed.sent_ms =>
+                    {
+                        vec![failed, latest]
+                    }
+                    (_, Some(failed)) => vec![failed],
+                    (Some(latest), None) => vec![latest],
+                    (None, None) => Vec::new(),
+                };
+            for delivery in deliveries {
                 let label = delivery.label();
                 details.push(match delivery.detail.as_deref() {
                     Some(detail) if !detail.trim().is_empty() => {

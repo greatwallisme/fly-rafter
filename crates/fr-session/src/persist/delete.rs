@@ -1,11 +1,14 @@
 // Rust guideline compliant 2026-12-22
 //! Stored-session artifact deletion (fr-own management operation).
 
+use std::ffi::OsStr;
+use std::path::Path;
+
 use fr_wire::ids::SessionId;
 
 use super::PersistError;
 use super::backend::JsonlBackend;
-use super::lease::SessionWriteLease;
+use super::lease::{LEASE_FILENAME, SessionWriteLease};
 
 /// Deletes one stored session artifact when it is not live.
 pub(super) fn delete_session(backend: &JsonlBackend, id: &SessionId) -> Result<bool, PersistError> {
@@ -18,28 +21,72 @@ pub(super) fn delete_session(backend: &JsonlBackend, id: &SessionId) -> Result<b
     }
     backend.tracker.claim_write(id)?;
     let outcome = (|| {
-        let Some(selected) = backend.find_log(id)? else {
-            return Ok(false);
-        };
-        let Some(dir) = selected.source_path.parent() else {
-            return Ok(false);
-        };
-        // Cross-process exclusion: another fr process's live writer holds
-        // this session directory's flock; deleting out from under it would
-        // forfeit POSIX single-writer exclusion.
-        let _lease = SessionWriteLease::acquire(dir, id)?;
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => {
-                backend.forget_cold_read(id);
-                Ok(true)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                backend.forget_cold_read(id);
-                Ok(false)
-            }
-            Err(error) => Err(PersistError::Io(error)),
+        // Validates legacy flat files, opposite encodings and duplicate ids
+        // before any directory is touched.
+        let _ = backend.find_log(id)?;
+        let dirs = super::lookup::session_dirs_for(&backend.root, id)?;
+        let mut deleted = false;
+        for dir in dirs {
+            deleted |= delete_session_dir(&dir, id)?;
         }
+        Ok(deleted)
     })();
+    // Whether deletion succeeded, failed part-way, or found no directory,
+    // no cached cold read may survive for this id.
+    backend.forget_cold_read(id);
     backend.tracker.release_claim(id);
     outcome
+}
+
+/// Empties and removes one session directory while holding its cross-process
+/// write lease. The lease file is unlinked last so a concurrent opener or
+/// new writer cannot acquire a fresh lock inode while old artifacts remain.
+fn delete_session_dir(dir: &Path, id: &SessionId) -> Result<bool, PersistError> {
+    match std::fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(PersistError::Io(error)),
+    }
+    let _lease = SessionWriteLease::acquire(dir, id)?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(PersistError::Io(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(PersistError::Io)?;
+        if entry.file_name() == OsStr::new(LEASE_FILENAME) {
+            continue;
+        }
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(PersistError::Io)?;
+        if file_type.is_dir() {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(PersistError::Io(error)),
+            }
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(PersistError::Io(error)),
+            }
+        }
+    }
+    match std::fs::remove_file(dir.join(LEASE_FILENAME)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(PersistError::Io(error)),
+    }
+    match std::fs::remove_dir(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        // A concurrent creator may legitimately recreate the same id after
+        // the lock was released; never remove its fresh non-empty directory.
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        Err(error) => return Err(PersistError::Io(error)),
+    }
+    Ok(true)
 }

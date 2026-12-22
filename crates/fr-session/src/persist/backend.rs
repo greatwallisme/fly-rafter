@@ -83,7 +83,7 @@ struct ListedArtifact {
 /// The JSONL backend. Shared as `Arc<JsonlBackend>`: handles and the
 /// tracker hold the same instance.
 pub struct JsonlBackend {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     compression: JsonlCompression,
     list_permits: usize,
     scheduler: BatchScheduler,

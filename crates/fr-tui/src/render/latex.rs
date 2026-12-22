@@ -26,6 +26,8 @@ pub(super) fn preprocess(source: &str) -> String {
     let mut rest = source;
     let mut in_fence: Option<char> = None;
     let mut at_line_start = true;
+    let mut no_display_bracket_close = false;
+    let mut no_inline_paren_close = false;
 
     while !rest.is_empty() {
         if at_line_start {
@@ -129,25 +131,29 @@ pub(super) fn preprocess(source: &str) -> String {
                 '\\' => {
                     let next = rest[index + 1..].chars().next();
                     match next {
-                        Some('[') => {
+                        Some('[') if !no_display_bracket_close => {
                             if let Some((body, end)) = take_until(rest, index + 2, "\\]") {
                                 emit_display(&mut out, &body);
                                 consumed = end;
-                                skip_to(&mut chars, consumed);
                             } else {
-                                out.push('\\');
-                                consumed = index + 1;
+                                // No `\]` remains anywhere: later `\[` cannot match either.
+                                no_display_bracket_close = true;
+                                out.push_str("\\[");
+                                consumed = index + 2;
                             }
+                            skip_to(&mut chars, consumed);
                         }
-                        Some('(') => {
+                        Some('(') if !no_inline_paren_close => {
                             if let Some((body, end)) = take_until(rest, index + 2, "\\)") {
                                 emit_inline(&mut out, &body);
                                 consumed = end;
-                                skip_to(&mut chars, consumed);
                             } else {
-                                out.push('\\');
-                                consumed = index + 1;
+                                // No `\)` remains anywhere: later `\(` cannot match either.
+                                no_inline_paren_close = true;
+                                out.push_str("\\(");
+                                consumed = index + 2;
                             }
+                            skip_to(&mut chars, consumed);
                         }
                         Some(_) => {
                             let next_char = next.unwrap_or('\0');
@@ -249,8 +255,16 @@ fn run_length(text: &str, marker: char) -> usize {
 }
 
 fn find_closing_ticks(text: &str, count: usize) -> Option<usize> {
-    let needle = "`".repeat(count);
-    text.find(&needle)
+    let mut index = 0_usize;
+    while let Some(offset) = text[index..].find('`') {
+        let start = index + offset;
+        let run = run_length(&text[start..], '`');
+        if run == count {
+            return Some(start);
+        }
+        index = start + run;
+    }
+    None
 }
 
 fn take_until(text: &str, start: usize, needle: &str) -> Option<(String, usize)> {
@@ -314,7 +328,7 @@ fn escape_markdown(rendered: &str) -> String {
 }
 
 fn emit_inline(out: &mut String, body: &str) {
-    let rendered = render(body);
+    let rendered = render(body).replace('\n', " ");
     if rendered.is_empty() {
         out.push(' ');
         return;
@@ -346,11 +360,9 @@ pub(super) fn display_math_ranges(source: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut index = 0_usize;
     let mut in_fence: Option<char> = None;
-    let mut line_start = true;
-    let mut code_ticks: Option<(usize, usize)> = None;
+    let mut at_line_start = true;
     while index < source.len() {
-        let ch = source[index..].chars().next().unwrap_or_default();
-        if line_start {
+        if at_line_start {
             let line_end = source[index..]
                 .find('\n')
                 .map_or(source.len(), |offset| index + offset + 1);
@@ -360,6 +372,13 @@ pub(super) fn display_math_ranges(source: &str) -> Vec<Range<usize>> {
                 continue;
             }
             let trimmed = line.trim_start();
+            if in_fence.is_none()
+                && trimmed.starts_with('[')
+                && trimmed.find("]:").is_some_and(|close| close > 1)
+            {
+                index = line_end;
+                continue;
+            }
             let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
             let run = marker.map_or(0, |c| {
                 trimmed.chars().take_while(|current| *current == c).count()
@@ -383,52 +402,45 @@ pub(super) fn display_math_ranges(source: &str) -> Vec<Range<usize>> {
                     }
                 }
             }
-            line_start = false;
+            at_line_start = false;
         }
         if in_fence.is_some() {
             let line_end = source[index..]
                 .find('\n')
                 .map_or(source.len(), |offset| index + offset + 1);
             index = line_end;
-            line_start = true;
+            at_line_start = true;
             continue;
         }
-        if let Some((ticks, _)) = code_ticks {
-            if ch == '\n' {
-                index += 1;
-                line_start = false;
-                continue;
-            }
-            if ch == '`' {
-                let run = run_length(&source[index..], '`');
-                if run == ticks {
-                    code_ticks = None;
-                    index += run;
-                    continue;
-                }
-                index += run;
-                continue;
-            }
-            index += ch.len_utf8();
-            continue;
-        }
+        let ch = source[index..].chars().next().unwrap_or_default();
         match ch {
             '\n' => {
                 index += 1;
-                line_start = true;
+                at_line_start = true;
+            }
+            ']' if source[index..].starts_with("](") => {
+                index = link_destination_end(source, index + 2).unwrap_or(index + 1);
+            }
+            '<' => {
+                index = angle_destination_end(source, index).unwrap_or(index + 1);
             }
             '`' => {
                 let run = run_length(&source[index..], '`');
-                code_ticks = Some((run, index));
-                index += run;
+                let after_open = index + run;
+                index = find_closing_ticks(&source[after_open..], run)
+                    .map_or(after_open, |offset| after_open + offset + run);
             }
-            '\\' if source[index..].starts_with("\\[") => {
-                let end = source[index + 2..]
-                    .find("\\]")
-                    .map_or(source.len(), |offset| index + 2 + offset + 2);
-                ranges.push(index..end);
-                index = end;
-            }
+            '\\' => match source[index + 1..].chars().next() {
+                Some('[') => {
+                    let end = source[index + 2..]
+                        .find("\\]")
+                        .map_or(source.len(), |offset| index + 2 + offset + 2);
+                    ranges.push(index..end);
+                    index = end;
+                }
+                Some(next) => index += 1 + next.len_utf8(),
+                None => index += 1,
+            },
             '$' if source[index..].starts_with("$$") => {
                 let end = source[index + 2..]
                     .find("$$")
@@ -450,11 +462,16 @@ pub(super) fn display_math_ranges(source: &str) -> Vec<Range<usize>> {
 /// commands degrade to their bare name instead of failing the render.
 #[must_use]
 pub(super) fn render(source: &str) -> String {
+    render_from(source, 0)
+}
+
+fn render_from(source: &str, depth: usize) -> String {
     let clean: String = source
         .chars()
         .filter(|ch| !matches!(*ch, MATH_START | MATH_END))
         .collect();
     let mut parser = Parser::new(&clean);
+    parser.depth = depth;
     let rendered = parser.parse_until(None);
     normalize(&rendered)
 }
@@ -615,6 +632,28 @@ impl Parser {
     }
 
     fn parse_command(&mut self) -> String {
+        if self.depth >= MAX_MATH_DEPTH {
+            self.skip_command_token();
+            return String::new();
+        }
+        self.depth += 1;
+        let out = self.parse_command_inner();
+        self.depth -= 1;
+        out
+    }
+
+    fn skip_command_token(&mut self) {
+        let Some(first) = self.next() else {
+            return;
+        };
+        if first.is_ascii_alphabetic() {
+            while self.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+                let _ = self.next();
+            }
+        }
+    }
+
+    fn parse_command_inner(&mut self) -> String {
         let Some(first) = self.next() else {
             return String::new();
         };
@@ -645,11 +684,7 @@ impl Parser {
             "text" | "textrm" | "mathrm" | "mathbf" | "mathit" | "mathsf" | "mathtt"
             | "operatorname" | "mbox" => {
                 let raw = self.parse_raw_group();
-                if name == "operatorname" {
-                    raw.trim().to_owned()
-                } else {
-                    raw
-                }
+                raw.split_whitespace().collect::<Vec<_>>().join(" ")
             }
             "left" | "right" => self.parse_delimiter(),
             "begin" => self.parse_environment(),
@@ -687,7 +722,7 @@ impl Parser {
                 _ => raw.push(ch),
             }
         }
-        Some(normalize(&render(&raw)))
+        Some(normalize(&render_from(&raw, self.depth)))
     }
 
     fn parse_delimiter(&mut self) -> String {
@@ -715,11 +750,11 @@ impl Parser {
 
     fn parse_environment(&mut self) -> String {
         let environment = self.parse_raw_group().trim().to_owned();
-        let mut stack = vec![environment];
+        let mut stack = vec![environment.clone()];
         let mut raw = String::new();
         while self.position < self.chars.len() {
             if self.chars[self.position..].starts_with(&['\\', 'b', 'e', 'g', 'i', 'n', '{']) {
-                self.position += "\\begin{".len();
+                self.position += "\\begin".len();
                 let nested = self.parse_raw_group();
                 if !nested.trim().is_empty() {
                     stack.push(nested.trim().to_owned());
@@ -732,7 +767,7 @@ impl Parser {
                 continue;
             }
             if self.chars[self.position..].starts_with(&['\\', 'e', 'n', 'd', '{']) {
-                self.position += "\\end{".len();
+                self.position += "\\end".len();
                 let ended = self.parse_raw_group();
                 let ended = ended.trim();
                 if stack.last().is_some_and(|active| active == ended) {
@@ -750,8 +785,7 @@ impl Parser {
                 raw.push(ch);
             }
         }
-        let environment = stack.first().cloned().unwrap_or_default();
-        render_environment(&environment, &raw)
+        render_environment(&environment, &raw, self.depth)
     }
 }
 
@@ -802,13 +836,13 @@ fn split_top_level(body: &str, row_break: bool) -> Vec<String> {
     parts
 }
 
-fn render_environment(environment: &str, body: &str) -> String {
+fn render_environment(environment: &str, body: &str, base_depth: usize) -> String {
     let rows: Vec<Vec<String>> = split_top_level(body, true)
         .into_iter()
         .map(|row| {
             split_top_level(&row, false)
                 .into_iter()
-                .map(|cell| normalize(&render(&cell)))
+                .map(|cell| normalize(&render_from(&cell, base_depth)))
                 .collect()
         })
         .filter(|row: &Vec<String>| row.iter().any(|cell| !cell.is_empty()))
@@ -1151,20 +1185,32 @@ fn format_root(value: &str, index: Option<&str>) -> String {
 }
 
 fn normalize(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut space = false;
-    for ch in value.chars() {
-        if ch.is_whitespace() {
-            space = true;
-            continue;
-        }
-        if space && !out.is_empty() {
-            out.push(' ');
-        }
-        space = false;
-        out.push(ch);
+    let mut lines: Vec<String> = value
+        .split('\n')
+        .map(|line| {
+            let mut out = String::with_capacity(line.len());
+            let mut space = false;
+            for ch in line.chars() {
+                if ch.is_whitespace() {
+                    space = true;
+                    continue;
+                }
+                if space && !out.is_empty() {
+                    out.push(' ');
+                }
+                space = false;
+                out.push(ch);
+            }
+            out
+        })
+        .collect();
+    while lines.first().is_some_and(String::is_empty) {
+        lines.remove(0);
     }
-    out.trim().to_owned()
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 /// Removes math markers from a text fragment (table cells keep plain text).

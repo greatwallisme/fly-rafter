@@ -73,7 +73,9 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         return KeyAction::None;
     }
     if let Some(picker) = model.picker.as_mut() {
-        picker.insert_filter(&text.replace('\n', " "));
+        if picker.delete_confirm.is_none() {
+            picker.insert_filter(&text.replace('\n', " "));
+        }
         return KeyAction::None;
     }
     if model.info_panel.is_some() || model.file_preview.is_some() {
