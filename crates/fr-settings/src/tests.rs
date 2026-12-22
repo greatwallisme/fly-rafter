@@ -114,6 +114,34 @@ fn the_web_bundle_snapshot_projects_every_row_in_composition_order() {
 }
 
 #[test]
+fn the_tui_profile_snapshot_carries_the_tui_entry_namespace() {
+    let home = TempHome::new("tui-snapshot");
+    let snapshot = AssemblySnapshot::load(home.dir.as_path(), Some("tui"), &eval())
+        .expect("tui bundle snapshot");
+    let ids = snapshot.ids();
+    assert!(
+        ids.contains(&"tui-entry".to_owned()),
+        "the tui entry row is in the tui bundle: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"web-entry".to_owned()),
+        "the web entry row stays out of a tui snapshot: {ids:?}"
+    );
+    let engine = SettingsEngine::new(snapshot, home.dir.clone(), eval());
+    let ops = decode_ops(&json!([
+        { "op": "set", "path": ["theme"], "value": "dark" }
+    ]))
+    .expect("theme op decodes");
+    engine
+        .write("tui-entry", &mutate_change(ops), None)
+        .expect("theme persists into the tui-entry namespace");
+    assert_eq!(
+        user_config_of(&engine, "tui-entry"),
+        json!({ "theme": "dark" })
+    );
+}
+
+#[test]
 fn update_merges_recursively_and_rewrites_the_document() {
     let (engine, _home) = engine("update");
     let payload = json!({ "port": 3081, "compression": { "level": 6 } });

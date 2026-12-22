@@ -409,17 +409,22 @@ impl AssemblySnapshot {
         profile: Option<&str>,
         eval: &EvalContext,
     ) -> Result<Vec<Vec<PatchLine>>, String> {
-        // Without a profile the entry bundle is the only base layer; with one,
-        // the profile's bundle stack composes above it (the boot order). The
-        // entry's extra bundle layers (the web presets layer, W3-b 条 52)
-        // compose directly after the entry bundle.
-        let entry = fr_config::builtin_bundle_yaml("web")
-            .ok_or_else(|| "the web bundle is absent from this build".to_owned())?;
+        // The entry bundle follows the active profile (the boot's
+        // `EntryKind::for_profile` selection); without a profile the web
+        // bundle stays the baseline (the W3-a standalone shape). The entry's
+        // extra bundle layers (the web presets layer, W3-b 条 52; the TUI
+        // preset layer, PRD 19.2 条 146) compose directly after the entry
+        // bundle, matching the boot order.
+        let entry_name = profile.map_or("web", |name| {
+            fr_config::EntryKind::for_profile(name).bundle_name()
+        });
+        let entry = fr_config::builtin_bundle_yaml(entry_name)
+            .ok_or_else(|| format!("the {entry_name} bundle is absent from this build"))?;
         let mut layers = vec![
-            parse_patch_lines(entry, eval, Path::new("web"), "patches", "fr")
+            parse_patch_lines(entry, eval, Path::new(entry_name), "patches", "fr")
                 .map_err(|error| error.to_string())?,
         ];
-        for extra in fr_config::builtin_bundle_extras("web") {
+        for extra in fr_config::builtin_bundle_extras(entry_name) {
             let yaml = fr_config::builtin_bundle_yaml(extra)
                 .ok_or_else(|| format!("built-in bundle {extra} is absent from this build"))?;
             layers.push(
