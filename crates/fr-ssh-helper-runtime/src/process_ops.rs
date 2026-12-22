@@ -300,6 +300,11 @@ impl ProcessRecord {
 
 type CompletedTable = (HashMap<String, Arc<DoneSlot>>, VecDeque<String>);
 
+enum HandleLookup {
+    Active(Arc<ProcessRecord>),
+    Completed(Arc<DoneSlot>),
+}
+
 /// The helper's process manager.
 pub struct RemoteProcesses {
     root: PathBuf,
@@ -899,22 +904,15 @@ impl RemoteProcesses {
     /// Returns unknown/not-started refusals or the original launch/process
     /// failure.
     pub fn done(&self, id: &str, token: &CancelToken) -> Result<Done, RpcError> {
-        {
-            let completed = self
-                .completed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(slot) = completed.0.get(id) {
-                let slot = Arc::clone(slot);
-                drop(completed);
-                return slot.wait(token);
+        match self.resolve(id)? {
+            HandleLookup::Completed(slot) => slot.wait(token),
+            HandleLookup::Active(record) => {
+                if !record.start_requested.load(Ordering::SeqCst) {
+                    return Err(RpcError::new("SSH process has not started"));
+                }
+                record.done_slot.wait(token)
             }
         }
-        let record = self.record(id)?;
-        if !record.start_requested.load(Ordering::SeqCst) {
-            return Err(RpcError::new("SSH process has not started"));
-        }
-        record.done_slot.wait(token)
     }
 
     /// Serves `process.wait`: whether the managed range is empty.
@@ -923,16 +921,10 @@ impl RemoteProcesses {
     ///
     /// Returns unknown/not-started or cleanup failures.
     pub fn wait(&self, id: &str, token: &CancelToken) -> Result<bool, RpcError> {
-        {
-            let completed = self
-                .completed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if completed.0.contains_key(id) {
-                return Ok(true);
-            }
-        }
-        let record = self.record(id)?;
+        let record = match self.resolve(id)? {
+            HandleLookup::Completed(_) => return Ok(true),
+            HandleLookup::Active(record) => record,
+        };
         if !record.start_requested.load(Ordering::SeqCst) {
             return Err(RpcError::new("SSH process was not started"));
         }
@@ -971,16 +963,10 @@ impl RemoteProcesses {
     ///
     /// Returns unknown-handle or native cleanup failures.
     pub fn terminate(&self, id: &str) -> Result<(), RpcError> {
-        {
-            let completed = self
-                .completed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if completed.0.contains_key(id) {
-                return Ok(());
-            }
-        }
-        let record = self.record(id)?;
+        let record = match self.resolve(id)? {
+            HandleLookup::Completed(_) => return Ok(()),
+            HandleLookup::Active(record) => record,
+        };
         record
             .controller
             .cancel("SSH process termination requested");
@@ -1298,6 +1284,30 @@ impl RemoteProcesses {
             .ok_or_else(|| RpcError::new("Unknown or expired SSH process handle"))
     }
 
+    /// Resolves an active record or its completed slot.
+    ///
+    /// Completion publishes the slot before removing the active record, so a
+    /// completed record is never missing from both tables.
+    fn resolve(&self, id: &str) -> Result<HandleLookup, RpcError> {
+        let active = {
+            let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+            records.get(id).cloned()
+        };
+        if let Some(record) = active {
+            return Ok(HandleLookup::Active(record));
+        }
+        let completed = self
+            .completed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .get(id)
+            .cloned();
+        completed
+            .map(HandleLookup::Completed)
+            .ok_or_else(|| RpcError::new("Unknown or expired SSH process handle"))
+    }
+
     fn finish_failed(&self, id: &str, record: &Arc<ProcessRecord>) {
         let handle = record
             .ordinary
@@ -1336,6 +1346,25 @@ impl RemoteProcesses {
         }
         let _ignored = std::fs::remove_dir_all(&record.directory);
         {
+            // Publish the completion slot before dropping the active record so
+            // concurrent wait/done/terminate lookups never observe a gap.
+            let mut completed = self
+                .completed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            completed
+                .0
+                .insert(id.to_owned(), Arc::clone(&record.done_slot));
+            completed.1.push_back(id.to_owned());
+            let cap = self.limit * 4;
+            while completed.1.len() > cap {
+                if let Some(old) = completed.1.pop_front() {
+                    completed.0.remove(&old);
+                }
+            }
+            drop(completed);
+        }
+        {
             let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
             if records
                 .get(id)
@@ -1344,21 +1373,6 @@ impl RemoteProcesses {
                 records.remove(id);
             }
         }
-        let mut completed = self
-            .completed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        completed
-            .0
-            .insert(id.to_owned(), Arc::clone(&record.done_slot));
-        completed.1.push_back(id.to_owned());
-        let cap = self.limit * 4;
-        while completed.1.len() > cap {
-            if let Some(old) = completed.1.pop_front() {
-                completed.0.remove(&old);
-            }
-        }
-        drop(completed);
     }
 
     fn take_unstarted(&self, id: &str) -> Option<Arc<ProcessRecord>> {
