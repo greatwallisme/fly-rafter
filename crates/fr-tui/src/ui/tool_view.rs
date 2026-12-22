@@ -1,4 +1,6 @@
-use super::{fg, format_elapsed, md_colors, subagent_progress_suffix, truncate_to_width};
+use super::{
+    display_width, fg, format_elapsed, md_colors, subagent_progress_suffix, truncate_to_width,
+};
 use crate::env::ColorMode;
 use crate::model::Level;
 use crate::model::Model;
@@ -50,6 +52,7 @@ pub(super) fn tool_lines(
     now_ms: i64,
     palette: &Palette,
     mode: ColorMode,
+    width: u16,
 ) -> Vec<Line<'static>> {
     let status = model.tool_status(card, now_ms);
     let (marker, tail, color) = match status {
@@ -103,9 +106,18 @@ pub(super) fn tool_lines(
     }
     if mode != ColorMode::None {
         let bg = tool_status_bg(status, palette);
+        let width = usize::from(width);
         for line in &mut lines {
             for span in &mut line.spans {
                 span.style = bg.patch(span.style);
+            }
+            let used: usize = line
+                .spans
+                .iter()
+                .map(|span| display_width(&span.content))
+                .sum();
+            if used < width {
+                line.spans.push(Span::styled(" ".repeat(width - used), bg));
             }
         }
     }

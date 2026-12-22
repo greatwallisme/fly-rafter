@@ -9,6 +9,7 @@ use super::{
 };
 use crate::bus::BoundedQueue;
 use crate::env;
+use crate::env::ColorMode;
 use crate::env::Mode;
 use crate::env::TermContext;
 use crate::env::TerminalGuard;
@@ -262,7 +263,7 @@ pub(super) fn run_ui(
             return;
         }
     };
-    let color = context.color_mode();
+    let mut color = context.color_mode();
     let mut guard = match TerminalGuard::enter(
         env::CrosstermControl::new(control_render),
         context.use_alternate_screen() && alternate_screen,
@@ -288,6 +289,14 @@ pub(super) fn run_ui(
         if let Some(resolved) = env::theme_from_colors(&colors) {
             theme = resolved;
         }
+    }
+    if color == ColorMode::TrueColor
+        && env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
+        && !env::probe_truecolor_support(&mut probe_render)
+    {
+        // A terminal (or a multiplexer forwarding it) that misparses 24-bit
+        // SGR must receive 256-color indices instead.
+        color = ColorMode::TwoFiftySix;
     }
     let palette = theme.palette();
     // The kitty CSI-u probe runs in raw mode before the crossterm reader

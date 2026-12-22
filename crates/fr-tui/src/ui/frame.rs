@@ -69,6 +69,8 @@ pub(super) fn capture_frame_rows(frame: &mut Frame, model: &mut Model) {
     reason = "the band-stack draw is one ordered frame"
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
+    let display_palette = palette.for_mode(mode);
+    let palette = &display_palette;
     let area = frame.area();
     frame.buffer_mut().reset();
     if model

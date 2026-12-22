@@ -1581,7 +1581,7 @@ fn tool_renderers_show_read_numbers_bash_tail_write_diff_and_multi_edit() {
 
     // The card background reflects the settled error status.
     let model = Model::new("s", "/work");
-    let lines = tool_lines(&model, &failing, 10, &palette, mode);
+    let lines = tool_lines(&model, &failing, 10, &palette, mode, 80);
     assert!(
         lines
             .iter()
@@ -1699,7 +1699,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
         result: Some("src/main.rs\nLine 3: let needle = 1;\nLine 9: needle()".to_owned()),
         expanded: false,
     };
-    let lines = tool_lines(&model, &card, 0, &palette, mode);
+    let lines = tool_lines(&model, &card, 0, &palette, mode, 80);
     let joined: String = lines
         .iter()
         .flat_map(|line| line.spans.iter())
@@ -1716,7 +1716,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
     );
     card.expanded = true;
     assert!(
-        tool_lines(&model, &card, 0, &palette, mode)
+        tool_lines(&model, &card, 0, &palette, mode, 80)
             .iter()
             .flat_map(|line| line.spans.iter())
             .map(|span| span.content.as_ref())
@@ -1733,7 +1733,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
             .join("\n"),
     );
     card.expanded = false;
-    let joined: String = tool_lines(&model, &card, 0, &palette, mode)
+    let joined: String = tool_lines(&model, &card, 0, &palette, mode, 80)
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -1745,7 +1745,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
         "{joined:?}"
     );
     card.expanded = true;
-    let joined: String = tool_lines(&model, &card, 0, &palette, mode)
+    let joined: String = tool_lines(&model, &card, 0, &palette, mode, 80)
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -1759,7 +1759,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
             .to_owned(),
     );
     card.expanded = false;
-    let joined: String = tool_lines(&model, &card, 0, &palette, mode)
+    let joined: String = tool_lines(&model, &card, 0, &palette, mode, 80)
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -1783,7 +1783,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
             .collect::<Vec<_>>()
             .join("\n"),
     );
-    let joined: String = tool_lines(&model, &card, 0, &palette, mode)
+    let joined: String = tool_lines(&model, &card, 0, &palette, mode, 80)
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -1800,7 +1800,7 @@ fn dedicated_grep_glob_web_and_image_renderers() {
     card.name = "read_image".to_owned();
     card.arguments = serde_json::json!({"file_path": "a.png"}).to_string();
     card.result = Some("[image: a.png 4x3]".to_owned());
-    let joined: String = tool_lines(&model, &card, 0, &palette, mode)
+    let joined: String = tool_lines(&model, &card, 0, &palette, mode, 80)
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -2241,4 +2241,31 @@ fn task_panel_shows_count_and_overflow_row() {
         "overflow rows are summarized: {frame}"
     );
     let _ = draw_terminal(&mut model, 12, 8);
+}
+
+#[test]
+fn tool_cards_fill_the_timeline_width_with_background() {
+    let palette = Palette::default();
+    let card = test_tool_card(
+        "bash",
+        &serde_json::json!({"command": "echo hi"}),
+        Some("hi"),
+        Some(false),
+    );
+    let model = Model::new("s", "/work");
+    let lines = tool_lines(&model, &card, 0, &palette, ColorMode::TwoFiftySix, 80);
+    for line in &lines {
+        let used: usize = line
+            .spans
+            .iter()
+            .map(|span| display_width(&span.content))
+            .sum();
+        assert_eq!(used, 80, "every tool row fills the card width");
+        assert!(
+            line.spans
+                .iter()
+                .all(|span| span.style.bg == Some(palette.tool_success_bg)),
+            "every padded span carries the status background"
+        );
+    }
 }

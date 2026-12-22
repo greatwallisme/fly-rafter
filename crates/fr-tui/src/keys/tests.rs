@@ -1494,3 +1494,21 @@ fn configured_keybinding_triggers_search_and_external_editor() {
         KeyAction::EditExternal("draft".to_owned())
     );
 }
+
+#[test]
+fn ctrl_u_peels_multiline_input_line_by_line() {
+    let mut model = Model::new("s", "/work");
+    model.input = "line1\nline2\nline3".to_owned();
+    model.caret = model.input.len();
+    handle_key(&mut model, ctrl('u'), 0);
+    assert_eq!(model.input, "line1\nline2\n");
+    assert_eq!(model.caret, "line1\nline2\n".len());
+    handle_key(&mut model, ctrl('u'), 0);
+    assert_eq!(model.input, "line1\n");
+    handle_key(&mut model, ctrl('u'), 0);
+    assert_eq!(model.input, "");
+    assert_eq!(model.caret, 0);
+    // Consecutive kills merge on the kill ring, so one yank restores the draft.
+    handle_key(&mut model, ctrl('y'), 0);
+    assert_eq!(model.input, "line1\nline2\nline3");
+}

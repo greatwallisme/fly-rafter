@@ -914,10 +914,16 @@ impl Model {
             | SessionEventData::StepEnd(_)
             | SessionEventData::AssistantAttempt(_)
             | SessionEventData::RequestHeader(_)
-            | SessionEventData::RequestContext(_)
             | SessionEventData::SessionEndSeed(_)
             | SessionEventData::DeveloperMessage(_)
             | SessionEventData::SystemMessage(_) => {}
+            SessionEventData::RequestContext(data) => {
+                if let Some(window) = data.context_window
+                    && window > 0
+                {
+                    self.ctx_window = window;
+                }
+            }
             SessionEventData::Unknown(unknown) => {
                 self.apply_unknown(&unknown.type_name, &unknown.data, event.time);
             }
@@ -1160,8 +1166,8 @@ impl Model {
     /// Replaces the task-list snapshot from one task-list write payload.
     ///
     /// The first non-empty snapshot auto-expands the task panel unless the
-    /// operator explicitly collapsed it this process; an empty list never
-    /// grows an empty panel.
+    /// operator explicitly collapsed it this process; a fully completed list
+    /// auto-collapses to the strip; an empty list never grows an empty panel.
     pub(super) fn apply_todos(&mut self, data: &serde_json::Map<String, Value>) {
         let Some(items) = data.get("todos").and_then(Value::as_array) else {
             return;
@@ -1179,7 +1185,14 @@ impl Model {
                 })
             })
             .collect();
-        if !self.todos.is_empty() && !self.todo_collapsed_by_user {
+        let all_completed =
+            !self.todos.is_empty() && self.todos.iter().all(|row| row.status == "completed");
+        if all_completed {
+            // The card has nothing active left to show: collapse to the
+            // one-line "all tasks done" strip. A later non-completed write
+            // can auto-expand again unless the operator explicitly collapsed.
+            self.task_panel = false;
+        } else if !self.todos.is_empty() && !self.todo_collapsed_by_user {
             self.task_panel = true;
         }
     }

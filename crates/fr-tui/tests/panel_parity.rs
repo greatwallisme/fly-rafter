@@ -1141,3 +1141,23 @@ fn truncated_notice_summary_still_shows_failed_status() {
     let frame = screen(&mut model, 120, 24, ColorMode::None, 0);
     assert!(frame.contains("✕ Task failed"), "{frame}");
 }
+
+#[test]
+fn todo_panel_auto_closes_when_every_task_is_complete() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&todo_event(&[("One", "in_progress"), ("Two", "pending")]));
+    assert!(model.task_panel, "the active list auto-expands");
+    model.apply_event(&todo_event(&[("One", "completed"), ("Two", "completed")]));
+    assert!(!model.task_panel, "an all-completed list auto-closes");
+    let frame = screen(&mut model, 80, 24, ColorMode::None, 0);
+    assert!(
+        frame.contains("✓ all tasks done  ·  2/2 tasks  ·  ctrl+t expand"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("tasks ·"),
+        "the boxed card is gone: {frame}"
+    );
+    model.apply_event(&todo_event(&[("Three", "pending")]));
+    assert!(model.task_panel, "a later active list auto-expands again");
+}

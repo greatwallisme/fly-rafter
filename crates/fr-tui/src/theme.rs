@@ -3,6 +3,7 @@
 //! plus bold/italic/underline, the shadow-tui palette names, and the tool
 //! family mapping by wire name).
 
+use crate::env::ColorMode;
 use ratatui::style::Color;
 
 /// The semantic palette.
@@ -52,7 +53,7 @@ impl Default for Palette {
             error: Color::Red,
             add: Color::Green,
             remove: Color::Red,
-            user_bg: Color::Rgb(0x2b, 0x2f, 0x38),
+            user_bg: Color::Rgb(0x30, 0x36, 0x42),
             ok: Color::Green,
             // A mid gray with clear contrast on both dark and light
             // backgrounds; `DarkGray` was nearly invisible on dark themes.
@@ -62,9 +63,9 @@ impl Default for Palette {
             tool_bash: Color::Rgb(0xd7, 0x87, 0x00),
             tool_read: Color::Rgb(0x5f, 0x87, 0xd7),
             tool_edit: Color::Rgb(0xd7, 0x5f, 0x87),
-            tool_pending_bg: Color::Rgb(0x25, 0x2b, 0x36),
-            tool_success_bg: Color::Rgb(0x1c, 0x2e, 0x22),
-            tool_error_bg: Color::Rgb(0x35, 0x1f, 0x24),
+            tool_pending_bg: Color::Rgb(0x2f, 0x36, 0x44),
+            tool_success_bg: Color::Rgb(0x24, 0x3d, 0x2e),
+            tool_error_bg: Color::Rgb(0x41, 0x2b, 0x31),
         }
     }
 }
@@ -92,6 +93,118 @@ impl Palette {
             tool_error_bg: Color::Rgb(0xfb, 0xe9, 0xeb),
         }
     }
+}
+
+impl Palette {
+    /// Maps the RGB palette entries onto the terminal's negotiated color
+    /// capability. Terminals without 24-bit support (notably Apple Terminal)
+    /// misparse `38;2`/`48;2` sequences as flat SGR codes such as "dim" and
+    /// "background cyan"; quantizing here keeps the intended surface and
+    /// border colors instead of letting the terminal reinterpret them.
+    #[must_use]
+    pub fn for_mode(self, mode: ColorMode) -> Self {
+        Self {
+            accent: display_color(self.accent, mode),
+            warn: display_color(self.warn, mode),
+            error: display_color(self.error, mode),
+            add: display_color(self.add, mode),
+            remove: display_color(self.remove, mode),
+            user_bg: display_color(self.user_bg, mode),
+            ok: display_color(self.ok, mode),
+            dim: display_color(self.dim, mode),
+            footer: display_color(self.footer, mode),
+            tool_bash: display_color(self.tool_bash, mode),
+            tool_read: display_color(self.tool_read, mode),
+            tool_edit: display_color(self.tool_edit, mode),
+            tool_pending_bg: display_color(self.tool_pending_bg, mode),
+            tool_success_bg: display_color(self.tool_success_bg, mode),
+            tool_error_bg: display_color(self.tool_error_bg, mode),
+        }
+    }
+}
+
+/// The renderable color for one palette color under a negotiated mode.
+#[must_use]
+pub fn display_color(color: Color, mode: ColorMode) -> Color {
+    match mode {
+        ColorMode::TrueColor | ColorMode::None => color,
+        ColorMode::TwoFiftySix => quantize_256(color),
+        ColorMode::Sixteen => quantize_16(color),
+    }
+}
+
+/// Nearest xterm-256 color for an RGB value; named ANSI colors pass through.
+fn quantize_256(color: Color) -> Color {
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    let mut best = Color::Indexed(16);
+    let mut best_distance = i32::MAX;
+    for index in 16_u8..=255 {
+        let (cr, cg, cb) = xterm_256_rgb(index);
+        let distance = (i32::from(r) - i32::from(cr)).pow(2)
+            + (i32::from(g) - i32::from(cg)).pow(2)
+            + (i32::from(b) - i32::from(cb)).pow(2);
+        if distance < best_distance {
+            best_distance = distance;
+            best = Color::Indexed(index);
+        }
+    }
+    best
+}
+
+/// The RGB cube and grayscale ramp entry for one xterm-256 index (16..=255).
+fn xterm_256_rgb(index: u8) -> (u8, u8, u8) {
+    if index >= 232 {
+        let value = 8 + 10 * (index - 232);
+        return (value, value, value);
+    }
+    let levels = [0_u8, 95, 135, 175, 215, 255];
+    let mut offset = index - 16;
+    let r = levels[usize::from(offset / 36)];
+    offset %= 36;
+    let g = levels[usize::from(offset / 6)];
+    let b = levels[usize::from(offset % 6)];
+    (r, g, b)
+}
+
+/// The approximated xterm ANSI-16 palette used when quantizing RGB colors.
+const ANSI16: [(u8, u8, u8); 16] = [
+    (0, 0, 0),
+    (205, 0, 0),
+    (0, 205, 0),
+    (205, 205, 0),
+    (0, 0, 238),
+    (205, 0, 205),
+    (0, 205, 205),
+    (229, 229, 229),
+    (127, 127, 127),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (92, 92, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+];
+
+/// Nearest classic ANSI-16 color for an RGB value; named colors pass through.
+fn quantize_16(color: Color) -> Color {
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    let mut best = 0_usize;
+    let mut best_distance = i32::MAX;
+    for (index, &(cr, cg, cb)) in ANSI16.iter().enumerate() {
+        let distance = (i32::from(r) - i32::from(cr)).pow(2)
+            + (i32::from(g) - i32::from(cg)).pow(2)
+            + (i32::from(b) - i32::from(cb)).pow(2);
+        if distance < best_distance {
+            best_distance = distance;
+            best = index;
+        }
+    }
+    Color::Indexed(u8::try_from(best).unwrap_or(7))
 }
 
 /// The terminal theme selection.
@@ -241,6 +354,42 @@ mod tests {
         assert!(
             luma < 140,
             "light theme secondary text stays dark enough: {luma}"
+        );
+    }
+    #[test]
+    fn non_truecolor_modes_quantize_rgb_palette_entries() {
+        use crate::env::ColorMode;
+        let palette = Palette::default();
+        let mapped = palette.for_mode(ColorMode::TwoFiftySix);
+        for color in [
+            mapped.user_bg,
+            mapped.dim,
+            mapped.footer,
+            mapped.tool_bash,
+            mapped.tool_read,
+            mapped.tool_edit,
+            mapped.tool_pending_bg,
+            mapped.tool_success_bg,
+            mapped.tool_error_bg,
+        ] {
+            assert!(
+                matches!(color, Color::Indexed(_)),
+                "256-color mode must not emit 24-bit RGB: {color:?}"
+            );
+        }
+        let mapped = palette.for_mode(ColorMode::Sixteen);
+        assert!(matches!(mapped.user_bg, Color::Indexed(_)));
+        assert!(matches!(
+            super::display_color(Color::Rgb(0x9a, 0xa3, 0xb0), ColorMode::Sixteen),
+            Color::Indexed(_)
+        ));
+        assert_eq!(
+            super::display_color(Color::Rgb(1, 2, 3), ColorMode::TrueColor),
+            Color::Rgb(1, 2, 3)
+        );
+        assert_eq!(
+            super::display_color(Color::Cyan, ColorMode::TwoFiftySix),
+            Color::Cyan
         );
     }
 }

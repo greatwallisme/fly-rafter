@@ -951,3 +951,22 @@ fn workflow_agent_events_without_seq_do_not_collide() {
     assert_eq!(run.agents_running, 2);
     assert_eq!(run.log.len(), 2);
 }
+
+#[test]
+fn request_context_window_populates_the_footer_denominator() {
+    let mut model = Model::new("s", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::RequestContext(fr_wire::event::RequestContextData {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            context_window: Some(200_000),
+            system_prompt_update: None,
+            extra: RawObject::new(),
+        }),
+    ));
+    assert_eq!(model.ctx_window, 200_000);
+    model.ctx_used = 50_000;
+    let percent = model.context_percent().expect("ctx percent");
+    assert!((percent - 25.0).abs() < 0.01, "{percent}");
+}

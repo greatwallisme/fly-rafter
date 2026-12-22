@@ -5,6 +5,7 @@
 //!
 //! The durable commit lands after the acknowledged inbox splice.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -140,12 +141,19 @@ pub fn spawn(schedules: Arc<Schedules>, signal: Arc<RuntimeSignal>) -> std::thre
     std::thread::Builder::new()
         .name("fr-schedule".to_owned())
         .spawn(move || {
+            // Tasks whose delivery failed in the last drive keep their stored
+            // timer obligation but are excluded from the immediate re-arm:
+            // otherwise an overdue task whose target Session is unavailable
+            // (or whose commit failed) would be driven again in a tight loop.
+            // A later management change re-enters `drive` with a fresh scan,
+            // matching dsh's timer leg (`!failed.has(id)`).
+            let mut failed: HashSet<String> = HashSet::new();
             loop {
-                let deadline = next_deadline(&schedules);
+                let deadline = next_deadline(&schedules, &failed);
                 match signal.wait(deadline) {
                     Wait::Shutdown => return,
                     Wait::Rearm => continue,
-                    Wait::Drive => drive(&schedules),
+                    Wait::Drive => failed = drive(&schedules),
                 }
                 signal.rearm();
             }
@@ -153,15 +161,16 @@ pub fn spawn(schedules: Arc<Schedules>, signal: Arc<RuntimeSignal>) -> std::thre
         .expect("the runtime thread spawns")
 }
 
-/// The nearest active target, clamped into the timer range (dsh drive's
-/// timer leg; `None` parks the wait until a mutation arrives).
-fn next_deadline(schedules: &Schedules) -> Option<std::time::Instant> {
+/// The nearest active target not failed in the last drive, clamped into the
+/// timer range (dsh drive's timer leg; `None` parks the wait until a mutation
+/// arrives).
+fn next_deadline(schedules: &Schedules, failed: &HashSet<String>) -> Option<std::time::Instant> {
     let now = current_now();
     let next = schedules
         .tasks()
         .ok()?
         .into_iter()
-        .filter(|(_, task)| task.status == "active")
+        .filter(|(_, task)| task.status == "active" && !failed.contains(task.record.id()))
         .filter_map(|(_, task)| {
             super::domain::decode_instant(task.record.scheduled_at())
                 .ok()
@@ -194,14 +203,14 @@ struct Admitted {
 }
 
 /// Runs one delivery pass (dsh `drive`): the due tasks, the recurring
-/// same-session batches, the acknowledged splice, and the durable
-/// commits.
-fn drive(schedules: &Schedules) {
-    let mut failed: Vec<String> = Vec::new();
-    let mut handled: Vec<String> = Vec::new();
+/// same-session batches, the acknowledged splice, the durable commits, and
+/// the failed-task set the timer leg excludes from its next calculation.
+fn drive(schedules: &Schedules) -> HashSet<String> {
+    let mut failed: HashSet<String> = HashSet::new();
+    let mut handled: HashSet<String> = HashSet::new();
     let scan_now = current_now();
     let Ok(tasks) = schedules.tasks() else {
-        return;
+        return failed;
     };
     let due: Vec<ScheduleTask> = tasks
         .into_iter()
@@ -213,7 +222,7 @@ fn drive(schedules: &Schedules) {
         })
         .collect();
     for task in &due {
-        if handled.contains(&task.record.id().to_owned()) {
+        if handled.contains(task.record.id()) {
             continue;
         }
         let group: Vec<ScheduleTask> = if task.record.is_recurring() {
@@ -227,11 +236,11 @@ fn drive(schedules: &Schedules) {
             vec![task.clone()]
         };
         for member in &group {
-            handled.push(member.record.id().to_owned());
+            handled.insert(member.record.id().to_owned());
         }
         deliver_group(schedules, &group, &mut failed);
     }
-    let _ = failed;
+    failed
 }
 
 /// Delivers one admitted group and commits its members (the dsh per-
@@ -240,7 +249,7 @@ fn drive(schedules: &Schedules) {
     clippy::too_many_lines,
     reason = "the delivery mirrors the dsh try arm one statement per step; splitting it would hide the commit ordering"
 )]
-fn deliver_group(schedules: &Schedules, group: &[ScheduleTask], failed: &mut Vec<String>) {
+fn deliver_group(schedules: &Schedules, group: &[ScheduleTask], failed: &mut HashSet<String>) {
     let now = current_now();
     // Session restoration can span a wall-clock rollback; future members
     // keep their timer obligation (M1 admits the group as restored).
@@ -255,38 +264,38 @@ fn deliver_group(schedules: &Schedules, group: &[ScheduleTask], failed: &mut Vec
     if admitted.is_empty() {
         return;
     }
-    let recurring: Vec<Admitted> = admitted
-        .iter()
-        .filter(|member| member.record.is_recurring())
-        .filter_map(
-            |member| match resolve_recurring_occurrence(&member.record, now) {
-                Ok(occurrence) => Some(Admitted {
-                    task: member.clone(),
-                    occurrence_at: occurrence.occurrence_at,
-                    next_scheduled_at: occurrence.next_scheduled_at,
-                }),
-                Err(_) => None,
-            },
-        )
-        .collect();
-    let one_shot = !admitted[0].record.is_recurring();
-    let text = if one_shot {
-        render_reminder_framing(&admitted[0].record)
-    } else {
-        let rows: Vec<(&ScheduleRecord, &str)> = recurring
-            .iter()
-            .map(|member| (&member.task.record, member.occurrence_at.as_str()))
-            .collect();
-        render_recurring_reminder_batch_framing(&rows)
-    };
-    let message = json!({
-        "role": "user",
-        "id": Uuid::new_v4().to_string(),
-        "content": [{ "type": "text", "text": text }],
-        "source": { "kind": "schedule" },
-    });
-    let seams = schedules.seams();
+    let mut committed: HashSet<String> = HashSet::new();
     let delivered = (|| -> Result<(), ScheduleError> {
+        let mut recurring: Vec<Admitted> = Vec::new();
+        for member in admitted
+            .iter()
+            .filter(|member| member.record.is_recurring())
+        {
+            let occurrence =
+                resolve_recurring_occurrence(&member.record, now).map_err(ScheduleError::Log)?;
+            recurring.push(Admitted {
+                task: member.clone(),
+                occurrence_at: occurrence.occurrence_at,
+                next_scheduled_at: occurrence.next_scheduled_at,
+            });
+        }
+        let one_shot = !admitted[0].record.is_recurring();
+        let text = if one_shot {
+            render_reminder_framing(&admitted[0].record)
+        } else {
+            let rows: Vec<(&ScheduleRecord, &str)> = recurring
+                .iter()
+                .map(|member| (&member.task.record, member.occurrence_at.as_str()))
+                .collect();
+            render_recurring_reminder_batch_framing(&rows)
+        };
+        let message = json!({
+            "role": "user",
+            "id": Uuid::new_v4().to_string(),
+            "content": [{ "type": "text", "text": text }],
+            "source": { "kind": "schedule" },
+        });
+        let seams = schedules.seams();
         seams
             .followup(&admitted[0].session_id, &message)
             .map_err(|error| ScheduleError::Log(ScheduleLogError(error)))?;
@@ -299,57 +308,58 @@ fn deliver_group(schedules: &Schedules, group: &[ScheduleTask], failed: &mut Vec
                     "Session persistence did not acknowledge the reminder".to_owned(),
                 ),
             )))?;
+        let delivered_at = super::domain::canonical_instant(current_now());
+        let message_id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if one_shot {
+            commit_member(
+                schedules,
+                &admitted[0],
+                None,
+                None,
+                &delivered_at,
+                &message_id,
+                false,
+            )?;
+            committed.insert(admitted[0].record.id().to_owned());
+        }
+        for member in &recurring {
+            commit_member(
+                schedules,
+                &member.task,
+                Some(&member.occurrence_at),
+                member.next_scheduled_at.as_deref(),
+                &delivered_at,
+                &message_id,
+                true,
+            )?;
+            committed.insert(member.task.record.id().to_owned());
+        }
         Ok(())
     })();
-    match delivered {
-        Ok(()) => {
-            let delivered_at = super::domain::canonical_instant(current_now());
-            let message_id = message
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if one_shot {
-                commit_member(
-                    schedules,
-                    &admitted[0],
-                    None,
-                    None,
-                    &delivered_at,
-                    &message_id,
-                    false,
-                );
-            }
-            for member in &recurring {
-                commit_member(
-                    schedules,
-                    &member.task,
-                    Some(&member.occurrence_at),
-                    member.next_scheduled_at.as_deref(),
-                    &delivered_at,
-                    &message_id,
-                    true,
-                );
-            }
-        }
-        Err(error) => {
-            let failed_at = current_now();
-            for member in &admitted {
-                if super::domain::decode_instant(member.record.scheduled_at())
+    if let Err(error) = delivered {
+        let pending: Vec<String> = admitted
+            .iter()
+            .filter(|member| !committed.contains(member.record.id()))
+            .map(|member| member.record.id().to_owned())
+            .collect();
+        let failed_at = current_now();
+        for member in &admitted {
+            if !committed.contains(member.record.id())
+                && super::domain::decode_instant(member.record.scheduled_at())
                     .is_ok_and(|target| target <= failed_at)
-                {
-                    failed.push(member.record.id().to_owned());
-                }
+            {
+                failed.insert(member.record.id().to_owned());
             }
-            let ids = admitted
-                .iter()
-                .map(|member| json!(member.record.id()))
-                .collect::<Vec<_>>();
-            eprintln!(
-                "schedule: reminders {} were not acknowledged: {error}",
-                serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned())
-            );
         }
+        let ids = pending.iter().map(|id| json!(id)).collect::<Vec<_>>();
+        eprintln!(
+            "schedule: reminders {} were not acknowledged: {error}",
+            serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned())
+        );
     }
 }
 
@@ -363,7 +373,7 @@ fn commit_member(
     delivered_at: &str,
     message_id: &str,
     recurring: bool,
-) -> bool {
+) -> Result<(), ScheduleError> {
     let mut next = task.clone();
     if recurring {
         if let Some(next_target) = next_scheduled_at {
@@ -394,7 +404,7 @@ fn commit_member(
     );
     next.last_delivery = Some(last);
     next.history = Some(history);
-    schedules.commit_task(&next).is_ok()
+    schedules.commit_task(&next)
 }
 
 /// Rewrites the committed target of one record copy (the runtime's

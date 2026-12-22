@@ -408,11 +408,22 @@ pub(super) fn push_kill(model: &mut Model, text: &str, prepend: bool) {
     model.last_edit_action = EditAction::Kill;
 }
 
-/// Ctrl+U: kills from the careted logical line's start to the caret.
+/// Ctrl+U: kills from the careted logical line's start to the caret. When
+/// the caret is already at a line start, kills the preceding line (including
+/// its newline) so repeated presses clear a multi-line draft line by line.
 pub(super) fn kill_to_line_start(model: &mut Model, now_ms: i64) {
-    let start = model.input[..model.caret]
+    let line_start = model.input[..model.caret]
         .rfind('\n')
         .map_or(0, |index| index + 1);
+    let start = if line_start == model.caret && model.caret > 0 {
+        // `line_start == caret` means the byte before the caret is the
+        // newline that ended the previous line.
+        model.input[..model.caret - 1]
+            .rfind('\n')
+            .map_or(0, |index| index + 1)
+    } else {
+        line_start
+    };
     kill_range(model, start, model.caret, true, now_ms);
 }
 

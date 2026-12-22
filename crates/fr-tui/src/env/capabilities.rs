@@ -33,6 +33,30 @@ pub const COLOR_QUERY: &str = concat!(
     "\x1b]2031;?\x07"
 );
 
+/// The DECRQSS probe asking the terminal to echo the RGB background it
+/// actually applied.
+///
+/// Terminals without 24-bit support (Apple Terminal, and multiplexers merely
+/// forwarding its sequences) drop or garble the `48;2` subparameters; the
+/// report then lacks `48:2`/`48;2`.
+pub const TRUE_COLOR_QUERY: &str = "\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m";
+
+/// Whether a DECRQSS (`$r ... ST`) report echoes an RGB background.
+#[must_use]
+pub fn decrqss_reply_supports_rgb(bytes: &[u8]) -> bool {
+    let Some(start) = bytes.windows(2).position(|window| window == b"$r") else {
+        return false;
+    };
+    let payload = &bytes[start + 2..];
+    let payload = payload
+        .windows(2)
+        .position(|window| window == b"\x1b\\")
+        .map_or(payload, |end| &payload[..end]);
+    payload
+        .windows(4)
+        .any(|window| window == b"48:2" || window == b"48;2")
+}
+
 /// The terminal colours learned from the OSC 4/10/11/2031 query responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TerminalColors {
@@ -246,6 +270,71 @@ pub fn theme_from_colors(colors: &TerminalColors) -> Option<crate::theme::Theme>
     })
 }
 
+/// Best-effort truecolor capability probe (DECRQSS).
+///
+/// Returns whether the terminal echoed a 24-bit background; a timeout or
+/// malformed report keeps the caller on the 256-color palette instead of
+/// emitting sequences the terminal will misparse.
+#[must_use]
+pub fn probe_truecolor_support(render: &mut std::fs::File) -> bool {
+    if render
+        .write_all(TRUE_COLOR_QUERY.as_bytes())
+        .and_then(|()| render.flush())
+        .is_err()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let fd = std::io::stdin().as_raw_fd();
+        // SAFETY: `fcntl` on stdin reads/modifies plain status flags with no
+        // aliasing side effects.
+        let original_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: setting O_NONBLOCK on stdin for the bounded probe window;
+        // the fd stays open and crossterm tolerates either mode.
+        let nonblock_armed = original_flags >= 0
+            && unsafe { libc::fcntl(fd, libc::F_SETFL, original_flags | libc::O_NONBLOCK) } >= 0;
+        if !nonblock_armed {
+            return false;
+        }
+        let mut bytes = Vec::with_capacity(128);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            let mut chunk = [0u8; 128];
+            // SAFETY: `fd` is stdin and valid for the process lifetime; the
+            // buffer is local and `read` touches no other state.
+            let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    let _outcome =
+                        fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..usize::try_from(n).unwrap_or(0)]);
+            if decrqss_reply_supports_rgb(&bytes) {
+                break;
+            }
+        }
+        // SAFETY: restoring the original blocking mode on the still-open
+        // stdin fd.
+        unsafe { libc::fcntl(fd, libc::F_SETFL, original_flags) };
+        decrqss_reply_supports_rgb(&bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Best-effort startup colour probe.
 ///
 /// Writes [`COLOR_QUERY`] to the render handle and reads stdin
@@ -315,9 +404,18 @@ pub fn probe_terminal_colors(render: &mut std::fs::File) -> TerminalColors {
 #[cfg(test)]
 mod tests {
     use super::{
-        COLOR_QUERY, OSC133_READY, TerminalColors, osc8_link, osc8_linkify, osc133_transition,
-        parse_color_responses, progress_percent_sequence, progress_sequence, theme_from_colors,
+        COLOR_QUERY, OSC133_READY, TerminalColors, decrqss_reply_supports_rgb, osc8_link,
+        osc8_linkify, osc133_transition, parse_color_responses, progress_percent_sequence,
+        progress_sequence, theme_from_colors,
     };
+
+    #[test]
+    fn decrqss_reports_distinguish_rgb_from_legacy_terminals() {
+        assert!(decrqss_reply_supports_rgb(b"\x1bP1$r0;48:2::1:2:3\x1b\\"));
+        assert!(decrqss_reply_supports_rgb(b"\x1bP1$r0;48;2;1;2;3\x1b\\"));
+        assert!(!decrqss_reply_supports_rgb(b"\x1bP0$r0;48:5:236\x1b\\"));
+        assert!(!decrqss_reply_supports_rgb(b"garbage"));
+    }
 
     #[test]
     fn osc8_helpers_wrap_links_and_live_markers_are_stable() {

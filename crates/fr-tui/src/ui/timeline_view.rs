@@ -358,7 +358,7 @@ pub(super) fn block_lines(
                 .map(|line| Line::from(Span::styled(line.to_owned(), fg(color, mode))))
                 .collect()
         }
-        TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
+        TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode, width),
         TimelineBlock::Context(card) => context_lines(card, palette, mode),
         TimelineBlock::TaskNotification(notice) => {
             task_notification_lines(notice, width, palette, mode)
