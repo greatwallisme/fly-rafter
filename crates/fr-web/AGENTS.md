@@ -1,6 +1,6 @@
 # fr-web（crates/fr-web/）
 
-Web 入口载体：httpd + static + runtime（附录 v3 §3/§5/§9.1 B 案第 1 行）。
+Web 入口载体：httpd + static + runtime（PRD 18.5 / §19.2，B 案第 1 行）。
 
 ## 形态与契约
 
@@ -50,7 +50,7 @@ Web 入口载体：httpd + static + runtime（附录 v3 §3/§5/§9.1 B 案第 1
 ## 测试与合约
 
 - `cargo test -p fr-web`（内联单测 + `tests/listener.rs` + `tests/mux_wiring.rs`）。
-- 合约：`specs/generated/task-req-fr-web-w1a-httpd.spec.md`（W1-a httpd 切片；satisfies `REQ-FR-WEB` 伞层功能需求）。W0 装配切片 `task-req-fr-web-w0-assembly.spec.md` satisfies `REQ-FR-WEB-ASSEMBLY`（2026-11-23 逐切片需求拆分，见 doc/coverage-audit.md §九）。
+- 合约：`specs/generated/task-req-fr-web-w1a-httpd.spec.md`（W1-a httpd 切片；satisfies `REQ-FR-WEB` 伞层功能需求）。W0 装配切片 `task-req-fr-web-w0-assembly.spec.md` satisfies `REQ-FR-WEB-ASSEMBLY`（2026-11-23 逐切片需求拆分）。
 - 单元测试：`addr`/`config`/`gzip`/`index_inject`/`routes`/`http/*`/`static_files`/`tls`/`endpoints`/`plugin_shell`（每模块内联）。
 - 集成测试：`tests/listener.rs`（真 TCP/TLS 监听器：路由优先级、站点席位、index 注入、硬化族、TLS、gzip、管线化、100-continue、WS 上限、teardown）。
 - TLS 夹具：`tests/fixtures/`（自签 CA + `localhost` 叶证书，月签一份；客户端以 `tls-ca.pem` 为唯一信任锚）。

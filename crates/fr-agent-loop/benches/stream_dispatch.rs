@@ -1,7 +1,7 @@
 //! The M1 assistant-stream dispatch benchmark (REQ-FR-AGENT-LOOP-5, PRD 22).
 //!
 //! The companion floor test in `agent_events` proves the batching contract;
-//! this harness records the throughput figure for `doc/m1-acceptance.md`.
+//! this harness records the M1 assistant-stream dispatch throughput baseline.
 //! The measured path is the production one: the in-process listener
 //! registry plus the batched wire mirror, with every frame delivered.
 

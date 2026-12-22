@@ -29,7 +29,7 @@ M5 的五入口实现与 W0–W6-f 各切片已收口，但附录 §13 的九条
 
 - [REQ-FR-WEB-W6G-5] 18.5 九项浏览器证据 MUST（§13 第 8 条）：Playwright 覆盖 18.5 九项——完整 turn 含流式思考渲染（1）、审批无幽灵卡（2）、时间线 reasoning 行（3）、附件座位与草稿（4）、设置页 live describe（5）、斜杠菜单（6）、新建会话行 + 行菜单 + fork 入口（8/2）、plan/goal（7，各切片证）、TLS 一次 https 会话 + 反代部署面（8）。markdown 富渲染不在 M5（PRD 19.2 条 81）。
 
-- [REQ-FR-WEB-W6G-6] 九条验收证据索引 MUST（§13）：落 `doc/m5-acceptance.md`，逐条给出证据载体（测试名/脚本）与复现命令，供 Contract Acceptance 与后续回归直接引用。
+- [REQ-FR-WEB-W6G-6] 九条验收证据索引 MUST（§13）：落 M5 验收证据索引（PRD §19.2 决策记录 + `specs/generated/` 对应 web 合约与测试选择器），逐条给出证据载体（测试名/脚本）与复现命令，供 Contract Acceptance 与后续回归直接引用。
 
 ## Scenarios
 
@@ -92,7 +92,7 @@ Rule: REQ-FR-WEB-W6G-5 — 18.5 浏览器面
 Rule: REQ-FR-WEB-W6G-6 — 验收索引
 
 场景: 九条逐条有证据
-  假设 读 doc/m5-acceptance.md
+  假设 读 M5 验收证据索引（PRD §19.2 + web 合约）
   当 逐条核对九项
   那么 每项都给出至少一个测试名或脚本载体与复现命令
 
@@ -106,7 +106,7 @@ Rule: REQ-FR-WEB-W6G-6 — 验收索引
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#13（九条验收标准原文）
+- PRD 18.5/§19.2 §13（九条验收标准原文）
 - doc/prd.md#18.5（能力清单，第 3 项含 reasoning）、doc/prd.md#19.2 条 81（markdown 富渲染延后 + reasoning 形状）
-- 参考实现：`packages/client/ui-chat/src/client/chat/ReasoningRow.tsx`、`ReasoningContent.tsx`（dsh 思考行）、`packages/api/session-controller/src/index.ts:480-486`（user 消息 source）、`doc/appendix-web-sample/app.js` 的 `thinkRow`/`disclosure`
-- 样本真源：`doc/appendix-web-sample/app.js`（thinkRow 形状）、`web/src/styles/chat.css`（reasoningRoot/reasoningSummary/thinkBody 样式已移植）
+- 参考实现：`packages/client/ui-chat/src/client/chat/ReasoningRow.tsx`、`ReasoningContent.tsx`（dsh 思考行）、`packages/api/session-controller/src/index.ts:480-486`（user 消息 source）、`doc/dsh-web-reference/` 的 `thinkRow`/`disclosure`
+- 样本真源：`doc/dsh-web-reference/`（thinkRow 形状）、`web/src/styles/chat.css`（reasoningRoot/reasoningSummary/thinkBody 样式已移植）

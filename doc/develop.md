@@ -1,6 +1,6 @@
 # 开发纪律（develop 分支强制规则）
 
-本文件是 Fly Rafter 的日常开发行为规范，与 `AGENTS.md`、`doc/quality-gates.md`、`doc/commit-template.txt` 配套生效。**所有后续开发必须在 `develop` 分支上进行**；`master` 只作为已验收的发布/里程碑快照，禁止直接向 `master` 提交日常开发改动。
+本文件是 Fly Rafter 的日常开发行为规范，与 `AGENTS.md`、`doc/commit-template.txt` 配套生效。**所有后续开发必须在 `develop` 分支上进行**；`master` 只作为已验收的发布/里程碑快照，禁止直接向 `master` 提交日常开发改动。
 
 ## 1. 分支与推送规则
 
@@ -20,7 +20,7 @@
 ## 2. 开工前必读
 
 1. 根 `AGENTS.md`（项目约束、文档地图、构建/测试命令）。
-2. `doc/quality-gates.md`（硬/软阈值、结构红线、基线更新纪律、评审 6 问）。
+2. 本文件 §3–§4（硬/软阈值、结构红线、基线更新纪律、评审 6 问）。
 3. 目标 crate 的 `AGENTS.md`（provide/inject/listen、关键文件、失败面、测试约定）。
 4. 涉及 Web 时读 `web/AGENTS.md`；涉及需求/合约时读 `doc/prd.md` 与 `specs/generated/`。
 5. 大改动先用 `/planning-with-files` 在 `.planning/` 落计划，逐项验收，不跳过条目。
@@ -39,7 +39,7 @@
 - 宿主 vtable/HostLink/`read_host_slice` → `fr-host-link`，新 crate 不得复制 `HostLink`/`Vtable`/`unsafe impl Send/Sync`。
 - 可取消等待 → `fr-timeout::WaitToken`；生产代码禁止新增 `thread::sleep`。
 - 有界文件读取 → `fr-fs-util`（选择明确上限级别：`CONFIG_LIMIT`/`SETTINGS_LIMIT`/`TOOL_READ_LIMIT`/`SESSION_*`/`ARTIFACT_READ_LIMIT`）；禁止裸 `fs::read*` 整读外部输入。
-- 进程环境 → 入口 `fr` 启动期 `fr_config::process::install_process_snapshot()`；插件/rlib 禁止直接 `std::env::var*`，统一 `fr_config::process::{var,var_os,vars}`；新增 `FR_*` 同步 `doc/env-inventory.md`。
+- 进程环境 → 入口 `fr` 启动期 `fr_config::process::install_process_snapshot()`；插件/rlib 禁止直接 `std::env::var*`，统一 `fr_config::process::{var,var_os,vars}`；新增 `FR_*` 须同步 PRD 环境适配总表、文档与测试。
 - 锁中毒统一 `PoisonError::into_inner` 恢复；生产禁止 `.lock().expect(...)`。
 
 ### 3.3 错误与 panic
@@ -104,7 +104,7 @@
   git push github develop
   ```
 - CI（`.github/workflows/quality.yml`）对 `push`/`pull_request` 运行 `scripts/checks/check.sh` + `scripts/checks/check-web.sh`；**CI 未全绿前不得合并到 `master`**。
-- 评审固定回答 `doc/quality-gates.md` 的 6 问，并追加回归评审：
+- 评审固定回答本文件 §4 的 6 问，并追加回归评审：
   1. 这个测试走的是真实装配/真实事件来源，还是手工注入内部状态？
   2. 失败分支、空数据、缺服务、旧日志、超限回复、超时/自旋是否覆盖？
   3. 修复 revert 后守卫会不会红？
@@ -124,7 +124,7 @@
 
 ```text
 [ ] 当前在 develop 分支，工作基于最新 develop
-[ ] 读 AGENTS.md / doc/quality-gates.md / 目标 crate AGENTS.md
+[ ] 读 AGENTS.md / doc/develop.md / 目标 crate AGENTS.md
 [ ] 新文件/新模块满足硬阈值与测试位置规则
 [ ] 无复制 HostLink/env/fs/WaitToken/锁恢复实现
 [ ] 无新增直接 env/sleep/裸 fs::read/A 级 unwrap

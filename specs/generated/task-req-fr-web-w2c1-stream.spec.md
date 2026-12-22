@@ -32,7 +32,6 @@ M5 Web 入口 W2-c 的第一片（附录 v3 §6.1/§8.1/§12 W2；dsh `api/sessi
 - crates/fr-wire/**
 - crates/fr/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-session-stream-web-session-stream-m5-w2-c1.md
 - specs/generated/task-req-fr-web-w2c1-stream.spec.md
 - .planning/**

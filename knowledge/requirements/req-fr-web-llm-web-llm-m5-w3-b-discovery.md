@@ -80,7 +80,7 @@ Rule: REQ-FR-WEB-LLM-4 — 描述符与装配
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§11.3（llm 三行）/§11.8（llm/adapters-updated W3 新增 emit 裁决行）
+- PRD 18.5/§19.2 §8.4/§11.3（llm 三行）/§11.8（llm/adapters-updated W3 新增 emit 裁决行）
 - PRD 19.2 条 53（本批裁决：目录与 discovery 挂 fr-llm-deepseek；signal 臂不移植）
 - dsh 检出 687f282e：packages/llm/llm/src/index.ts（:365-391 emitAdaptersUpdated/:482/:554/:642）+ src/types.ts（:223-311 wire 形）；packages/llm/llm-pi-ai/src/discovery.ts（363 行全文）+ src/index.ts:128-151（directoryEntries）；packages/llm/llm-deepseek-api-key/src/index.ts:36-38（单条目录）
 - fr 对位：crates/fr-llm（壳/generation/api_key.rs）+ crates/fr-llm-deepseek（models.rs DEFAULT_MODELS/transport）+ crates/fr-net（UreqFetch）

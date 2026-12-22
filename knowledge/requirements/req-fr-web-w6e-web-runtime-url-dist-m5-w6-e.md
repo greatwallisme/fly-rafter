@@ -218,6 +218,6 @@ Rule: REQ-FR-WEB-W6E-13 — FR_WEB_URL 模型 shell 注册
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §9.3（CLI 旗标）、§9.4（非容器部署形态）、§10（前端工程/FR_WEB_DIST）、§12 W6、§13 第 1/8 条
+- PRD 18.5/§19.2 §9.3（CLI 旗标）、§9.4（非容器部署形态）、§10（前端工程/FR_WEB_DIST）、§12 W6、§13 第 1/8 条
 - doc/prd.md#18.5（Web 能力清单）、PRD 19.2 条 77/78/143（本切片登记的结构差异与 FR_WEB_URL 接线）
 - 参考实现：`packages/bundle/web-app/src/{startup,public-url,index}.ts`、`packages/host/frontend-static/src/index.ts`、`packages/util/launch-environment/src/index.ts`

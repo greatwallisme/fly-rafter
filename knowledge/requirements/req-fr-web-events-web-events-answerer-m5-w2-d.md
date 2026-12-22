@@ -147,8 +147,8 @@ Rule: REQ-FR-WEB-EVENTS-7 — answerer 转发
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §6.1（$events 逻辑流、ready/emit/waterfall/cancel、$events/result 校验）、§6.4（remote-events 白名单 28 条）、§7（event:<name> 动作名、整帧决策、拒则丢弃）、§11.8（白名单逐条 fr 提供方审计）、§12 W2
+- PRD 18.5/§19.2 §6.1（$events 逻辑流、ready/emit/waterfall/cancel、$events/result 校验）、§6.4（remote-events 白名单 28 条）、§7（event:<name> 动作名、整帧决策、拒则丢弃）、§11.8（白名单逐条 fr 提供方审计）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/gateway/src/{index.ts,stream-protocol.ts,client/remote-events.ts}（openRemoteEvents、broadcastRemoteEvent、dispatchRpc 的 $events/result 特判、deliverRemoteEvent、receiveRemoteEventResult）、packages/api/remotes/src/{remote-events.ts,index.ts}（API_REMOTE_FORWARDED_EVENTS、remoteEventSource、forwardWaterfall）、packages/api/session-controller/src/index.ts（api-session/* 五条发射触发面）
-- 拆出于 REQ-FR-WEB-GATEWAY 的 W1-c 存根后续（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；W1-c 已交付帧协议与 EventHub，网关身份/策略接线归本片
+- 拆出于 REQ-FR-WEB-GATEWAY 的 W1-c 存根后续（2026-11-23 逐切片需求模型）；W1-c 已交付帧协议与 EventHub，网关身份/策略接线归本片
 - fr 侧缺口：网关 open/result/broadcast 三处存根（硬编码 peer、恒拒决策器、资源恒无效）；fr-web-api 无 interaction 模块、无事件源、无 api-session 发射
 - confidence: high（dsh 源码逐函数锚定；answerer 有界等待形状沿用 PRD 19.2 条 58 既定三件套）

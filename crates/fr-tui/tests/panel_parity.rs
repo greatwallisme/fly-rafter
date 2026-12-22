@@ -1,4 +1,4 @@
-//! Panel parity acceptance tests for the frozen `doc/pannel.md` §1 UI.
+//! Panel parity acceptance tests for the frozen panel-parity scope (PRD 19.2 entry 88).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fr_tui::env::ColorMode;

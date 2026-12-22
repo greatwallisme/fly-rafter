@@ -1,4 +1,4 @@
-//! The managed-range liveness pin (the `doc/review/shell.md` P0): a
+//! The managed-range liveness pin (the historical shell review P0): a
 //! subprocess that leaves a background survivor behind must keep the range
 //! observable until that survivor is gone, and `terminate()` must be able to
 //! reap it. The probe used to compare a negated group id against `/proc`'s

@@ -29,7 +29,6 @@ M5 W2 收尾批次的 interaction/aux 命名空间（附录 v3 §11.3/§12 W2 �
 - crates/fr-tools-builtin/**
 - crates/fr-wire/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-interaction-web-interaction-aux-rpc-m5-w2-e.md
 - specs/generated/task-req-fr-web-interaction-web-interaction-aux-rpc-m5-w2-e.spec.md
 - .planning/**
@@ -239,5 +238,5 @@ Scenario: 描述符表逐方法齐备且 attachWait 为 stream
 
 ## Questions
 
-- [x] RESOLVED: Source trace: doc/appendix-web-v3.md §11.3/§12 W2/§8.6；dsh 检出 687f282e（commands :314/:360、goal :276-:646、user-questions :164/:215/timed-wait、permission-presets :292、skill-catalog :35、file-references :32、gateway rpcFailure :1499/resolveParameter :1045）
+- [x] RESOLVED: Source trace: PRD 18.5/§19.2 §11.3/§12 W2/§8.6；dsh 检出 687f282e（commands :314/:360、goal :276-:646、user-questions :164/:215/timed-wait、permission-presets :292、skill-catalog :35、file-references :32、gateway rpcFailure :1499/resolveParameter :1045）
 - [x] RESOLVED: 域错误直传（goals/userQuestions）为 1:1 内有意偏差（dsh 压 gateway/internal），已按裁决记录于 Decisions 与 PRD 19.2 口径

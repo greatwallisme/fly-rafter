@@ -34,7 +34,6 @@ M5 Web 入口 W2 的传输骨架（附录 v3 §8.6/§12 W2）：把浏览器对 
 - crates/fr-wire/**
 - crates/fr/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-web-m5-httpd-rpc.md
 - knowledge/requirements/req-fr-web-rpc-web-rpc-m5-w2-a.md
 - specs/generated/task-req-fr-web-w2a-rpc-bridge.spec.md

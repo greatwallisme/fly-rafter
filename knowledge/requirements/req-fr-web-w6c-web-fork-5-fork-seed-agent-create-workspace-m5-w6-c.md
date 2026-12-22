@@ -17,7 +17,7 @@ dsh 在 **api/session-controller** 这一层做的是完整编排（`packages/ap
 
 ## Requirements
 
-- [REQ-FR-WEB-W6C-1] 会话行菜单原语 MUST（组件真源缺失处的逐源移植）：样本页只有 `.menuOpen` 类钩子（`doc/appendix-web-sample/sidebar.css:817-828`），没有菜单 DOM 也没有菜单 CSS；本片按 dsh `packages/client/ui-primitives/src/Menu.tsx`（564 行）+ `MenuSurface.tsx`（46）+ `Menu.module.css`（285）与支撑面（`pointer-grace.ts`、`overlay-top-margin.ts`、`useModalLayer.ts`、`keyboard-composition.ts`、`ShortcutKeys.tsx`、`focus.ts`）逐源移植到 `web/src/components/menu/`，类名语义化转写、CSS 落独立样式表。行为面 MUST 保留：Tab 结算当前高亮行（触发器上 Tab 进入列表）、Escape/Shift+Tab 关闭并把焦点还给触发器、↑↓/Home/End 在可选项间走格并循环、disabled 行跳过、submenu 悬停/跟进焦点打开且父行不触发、portal 定位与视口夹取。**禁止**修改 17 份样本转写样式表的任何字节。
+- [REQ-FR-WEB-W6C-1] 会话行菜单原语 MUST（组件真源缺失处的逐源移植）：样本页只有 `.menuOpen` 类钩子（`doc/dsh-web-reference/`），没有菜单 DOM 也没有菜单 CSS；本片按 dsh `packages/client/ui-primitives/src/Menu.tsx`（564 行）+ `MenuSurface.tsx`（46）+ `Menu.module.css`（285）与支撑面（`pointer-grace.ts`、`overlay-top-margin.ts`、`useModalLayer.ts`、`keyboard-composition.ts`、`ShortcutKeys.tsx`、`focus.ts`）逐源移植到 `web/src/components/menu/`，类名语义化转写、CSS 落独立样式表。行为面 MUST 保留：Tab 结算当前高亮行（触发器上 Tab 进入列表）、Escape/Shift+Tab 关闭并把焦点还给触发器、↑↓/Home/End 在可选项间走格并循环、disabled 行跳过、submenu 悬停/跟进焦点打开且父行不触发、portal 定位与视口夹取。**禁止**修改 17 份样本转写样式表的任何字节。
 
 - [REQ-FR-WEB-W6C-2] 会话行菜单 5 项 MUST（dsh `ui-workspace/src/client/session-actions/` 逐源）：顺序固定为 `pin`(100) / `rename`(200) / `fork`(300) / `archive`(400) / `session-id`(450)。`pin`：已置顶显示「取消置顶 / 实心图钉」、未置顶显示「置顶会话 / 空心图钉」，**已归档行不渲染**；行内 hover 按钮同语义（order 200）。`rename`：唤起对话框并带入当前标题，**未改名不阻止提交**（与 Workspace rename 不同）、空名阻止、IME composition 中的 Enter 不提交、失败在对话框内以 `role="alert"` 展示原文。`fork`：仅当该会话的 `session/fork` 访问判定为允许时渲染。`archive`：已归档显示「取消归档」并换图标、未归档显示「归档会话」，行内 hover 按钮同语义（order 100）。`session-id`：关闭菜单后写剪贴板，成功/失败各答 `toast.sessionIdCopied` / `toast.sessionIdCopyFailed`。
 
@@ -325,8 +325,8 @@ Rule: REQ-FR-WEB-W6C-9 — 归档不确认
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.1（`session.fork` 迁移语义）、#11.1 第 8 项、#11.3（session.fork 行）、#11.4（workspace 十方法表，attachSession 不在其中）
-- doc/appendix-web-sample/sidebar.css:808-850（`.rowActions`/`.rowActionButton`/`.menuOpen` 钩子）、chat.css:787-845（`.turnTail`/`.iconAction` 含 `[data-unavailable]`）
+- PRD 18.5/§19.2 §8.1（`session.fork` 迁移语义）、#11.1 第 8 项、#11.3（session.fork 行）、#11.4（workspace 十方法表，attachSession 不在其中）
+- doc/dsh-web-reference/（`.rowActions`/`.rowActionButton`/`.menuOpen` 钩子）、chat.css:787-845（`.turnTail`/`.iconAction` 含 `[data-unavailable]`）
 - dsh 检出 687f282e: packages/api/session-controller/src/{commands.ts:80-90/227-320/550-560,index.ts:442-456,types.ts:330-338,client/sessions/service.ts:134-146/459-483,client/sessions/manager.ts:556-576}、packages/client/ui-workspace/src/client/{index.ts:150-233/315-321,navigation.ts:307-320,locales.ts:48-106,session-actions/{PinSession,RenameSession,ForkSession,ArchiveSession,SessionId,RowActionToast}.tsx,toast/register.ts}、packages/client/ui-primitives/src/{Menu.tsx,MenuSurface.tsx,Menu.module.css,pointer-grace.ts,overlay-top-margin.ts,useModalLayer.ts,keyboard-composition.ts,ShortcutKeys.tsx,focus.ts,icons/index.tsx}、packages/client/ui-chat/src/client/apply.ts:285-296
 - fr 承载：crates/fr-web-api/src/{session.rs:785-822,descriptors.rs:335-345,plugin_shell.rs（INJECTED_SERVICES）}、crates/fr-session/src/{service.rs:758-799/1090-1092,store.rs:663-760,fork.rs:35-70,repair.rs（open_turn_closers）}、crates/fr-workspace/src/{registry.rs:405-420/512-543,plugin_shell.rs:520-620}、crates/fr-wire/src/services.rs（session_persistence/workspace 模块）、crates/fr-tools-builtin/src/session_query.rs:1553-1588
 - 2026-11-27 用户两裁：整菜单 5 项 + 分支钮；persistence 出 fork-seed 端口、web-api 编排 agent#create

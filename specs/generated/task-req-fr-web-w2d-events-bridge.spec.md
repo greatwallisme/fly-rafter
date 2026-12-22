@@ -32,7 +32,6 @@ M5 Web 入口 W2 的最后一片：把 `$events` 转发事件桥从 W1-c 的存�
 - crates/fr-wire/**
 - crates/fr/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-events-**
 - specs/generated/task-req-fr-web-w2d-events-bridge.spec.md
 - .planning/**

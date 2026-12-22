@@ -61,9 +61,9 @@ Rule: REQ-FR-WEB-CONNECTION-1 — trust/auth/peer/bridge
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §4（trust/auth/peer/bridge 全量移植）、§9.1（fr-web-connection 装配行）、§12 W1-b
+- PRD 18.5/§19.2 §4（trust/auth/peer/bridge 全量移植）、§9.1（fr-web-connection 装配行）、§12 W1-b
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/connection/src/{api-request-trust,browser-auth,peer,http-bridge,connect-protocol,api-path,rpc-host}.ts
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）
 - PRD 19.2 条 2（品牌替换：fr-auth- cookie 前缀、web-connection credentials scope）
 - confidence: high（附录 v3 定稿；dsh host 半源码逐函数锚定）
 

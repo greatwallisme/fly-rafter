@@ -44,7 +44,7 @@ W0–W6-f 各切片把 M5 的五入口能力实现完毕，但附录 §13 的九
 - crates/fr/tests/web_components_contract.rs
 - doc/prd.md
 - doc/requirements-intake.md
-- doc/m5-acceptance.md
+- PRD §19.2 / specs/generated web 合约（M5 验收证据索引）
 - knowledge/requirements/**
 - specs/generated/task-req-fr-web-w6g-m5-13-web-reasoning-roster-inject-m5-w6-g.spec.md
 - .planning/2026-11-22-m5-web-entry/**

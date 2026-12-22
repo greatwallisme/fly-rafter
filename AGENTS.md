@@ -12,33 +12,34 @@ Fly Rafter（飞椽，命令 `fr`）：以 Dougong 为基座的 Rust 版 agent h
 
 ## 当前阶段（2026-12-18）
 
-M1-M5 已交付（headless / TUI / ACP / SDK / web 五入口，`fr --profile web`）；2026-12-20 已按 `review.md` 完成 M2 生产拆分、M3 质量修复、M4 Web 拆分与 M5 环境收口（证据见 `doc/review-remediation-2026-12-20.md`）；PRD v1.3（2026-12-17）已纳入 SSH 远程、Hooks 桥、workflow、create-worktree、webhook 与 terminal/persistent-shell/LSP 工具族。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。合约绑定回放：`python3 scripts/specs/spec-tools.py bind-session` / `bind-config` / `bind-prompt` / `bind-tui`（draft-specs 全量重生成后按需重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 `sync-from-dsh.py ... --check` 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。门禁以本地执行回执为准（提交前必须本地跑通 `scripts/checks/check.sh` 并写入提交说明）；`.github/workflows/quality.yml` 在 CI 中拉取固定 dsh commit 镜像同一 `scripts/checks/check.sh` + `scripts/checks/check-web.sh`。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
+M1-M5 已交付（headless / TUI / ACP / SDK / web 五入口，`fr --profile web`）；2026-12-20 已按 `review.md` 完成 M2 生产拆分、M3 质量修复、M4 Web 拆分与 M5 环境收口（证据见 `.planning/2026-12-20-review-full-remediation/task_plan.md`）；PRD v1.3（2026-12-17）已纳入 SSH 远程、Hooks 桥、workflow、create-worktree、webhook 与 terminal/persistent-shell/LSP 工具族。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。合约绑定回放：`python3 scripts/specs/spec-tools.py bind-session` / `bind-config` / `bind-prompt` / `bind-tui`（draft-specs 全量重生成后按需重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 `sync-from-dsh.py ... --check` 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。门禁以本地执行回执为准（提交前必须本地跑通 `scripts/checks/check.sh` 并写入提交说明）；`.github/workflows/quality.yml` 在 CI 中拉取固定 dsh commit 镜像同一 `scripts/checks/check.sh` + `scripts/checks/check-web.sh`。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
 
 SSH 远程域已按 19.2 条 141 落地：`fr-ssh`（连接/协议/流认证/ssh 服务）、`fr-ssh-helper-runtime`（`fr-ssh-helper` 可执行体）、`fr-fs-ssh`/`fr-sandbox-ssh`/`fr-subprocess-ssh`（provider 面）以及既有 `fr-tools-builtin`（`fs-backend`）/`fr-shell`（`execution-backend`）/`fr-sandbox`（`backend`）行的 ssh 委托模式；SSH 行不进入 shipped 默认 bundle，经部署 patch 插入。
 
 ## 开发纪律与分支（强制，2026-12-21）
 
 - **所有后续开发必须在 `develop` 分支上进行**；`master` 只接受经 `develop` 验证的发布/里程碑合并，禁止直接向 `master` 提交日常改动。
-- 完整开发纪律见 [`doc/develop.md`](doc/develop.md)；结构红线/阈值/基线更新纪律见 [`doc/quality-gates.md`](doc/quality-gates.md)；提交回执模板见 [`doc/commit-template.txt`](doc/commit-template.txt)。
+- 完整开发纪律见 [`doc/develop.md`](doc/develop.md)（含结构红线/阈值与基线更新纪律）；提交回执模板见 [`doc/commit-template.txt`](doc/commit-template.txt)。
 - 标准流程：`git switch develop` → `git pull --ff-only github develop` → 开发 → 运行 `FR_DSH_SOURCE=... ./scripts/checks/check.sh`（Web 改动加 `./scripts/checks/check-web.sh`） → 按提交模板提交 → `git push github develop` → CI（`.github/workflows/quality.yml`）全绿后才可合并到 `master`。
 - 禁止 `--no-verify`、放宽 lint、删测试/断言、`--test-threads=1` 掩盖失败；禁止用 `--write-baseline` 无理由增加基线；基线增长必须 `--allow-growth "<reason>"` 并写入提交/评审。
 - 仓库不安装 pre-commit 钩子；本地门禁回执和 CI 结果共同构成验收证据。
 
 ## 文档地图（真源优先级）
 
-0. `doc/develop.md` —— 开发纪律与 `develop` 分支强制规则（分支、门禁、基线、提交/推送、CI；所有开发先读）
+0. `doc/develop.md` —— 开发纪律与 `develop` 分支强制规则（分支、门禁、结构红线/阈值、基线更新纪律、提交/推送、CI；所有开发先读）
 
 1. `doc/prd.md` —— 唯一需求真源（含决策记录、偏差治理规则）
-2. `doc/coverage-audit.md` —— PRD 与合约的覆盖度审计（16 处缺口即 6 大 10 小，及后续八节审计记录）
-3. `doc/requirements-intake.md` —— KLL 导入源（60 个 `<!-- agent-spec:requirement id=... -->` 标记块）；`doc/requirements-deferred-web.md` —— 仅存档（REQ-FR-WEB 已于 2026-11-22 移回 intake）
-4. `knowledge/requirements/` —— 61 个需求文件（由 intake 导入生成的派生物；不要手改）
-5. `specs/generated/` —— 任务合约（`satisfies: [REQ-*]`；`pending_*` 测试选择器待对应里程碑绑定真实测试）
-6. `doc/m1-acceptance.md` —— M1 六条验收标准的证据索引与 criterion 基准数字（复现命令同文件）
-7. `doc/catalog/` —— 生成式目录文档（tool-catalog 真实装配快照 / config-catalog 四 profile 合并），`--check` 门随 quality 合约
-8. `doc/env-inventory.md` —— 生产 `FR_*`/OS 环境变量清单与入口快照边界（M5）
-9. `doc/review-remediation-2026-12-20.md` —— `review.md` M3–M5 修复实施记录、阻塞调用审计与验收命令
-10. `doc/quality-gates.md` —— 结构红线、软/硬阈值、基线更新纪律、评审 6 问与债务趋势报告（M5 补全）
+2. `doc/requirements-intake.md` —— KLL 导入源（`<!-- agent-spec:requirement id=... -->` 标记块；`requirements-deferred-web.md` 存档已于 2026-12-22 清理删除）
+3. `knowledge/requirements/` —— 需求文件（由 intake 导入生成的派生物；不要手改）
+4. `specs/generated/` —— 任务合约（`satisfies: [REQ-*]`；`pending_*` 测试选择器待对应里程碑绑定真实测试）
+5. `doc/catalog/` —— 生成式目录文档（tool-catalog 真实装配快照 / config-catalog profile 合并），`--check` 门随 quality 合约
+6. `doc/dsh-web-reference/` —— Web 真机 dsh 参照（`shots/` 31 张截图 + `dom/` + `LEDGER.md` 102 条台账；Web 结构/交互真源）
+7. `doc/dsh-source-notes.md` —— dsh 源码技术关键点笔记（file:line 证据，合约回灌依据）
+8. `doc/tui_opt.md` —— TUI parity 审计与剩余项索引（`.planning/2026-12-17-tui-parity-opt/` 输入）
+9. `doc/experience/` —— 历史故障排查与经验判例集
+10. `doc/web-serving-runbook.md` —— Web 启动、端口、TLS 与远程访问运维规程
 11. `doc/commit-template.txt` —— 提交回执/结构检查模板（可使用 git config commit.template）
+12. `doc/size-baseline.json` / `doc/unwrap-baseline.json` / `doc/dependency-baseline.json` —— ratchet 基线（由 `scripts/checks/` 读取，只降不升）
 
 ## 常用命令
 
@@ -145,8 +146,8 @@ readelf -d target/x86_64-unknown-linux-musl/release/libfr_headless.so | grep NEE
 
 - **1:1 口径 = 行为与协议对齐**：工具名、提示词文本、会话格式、SDK/ACP wire 逐字对齐 dsh；内部结构按 dougong 插件模型重造，不镜像 dsh 的 TypeScript 模块划分
 - **crate 地图**：85 个 workspace member = 宿主 `crates/fr`（`src/main.rs`：装配器+事件泵+入口分发）+ 71 个 cdylib 插件 crate（入口插件 `fr-headless` / `fr-tui` / `fr-acp` / `fr-sdk` / `fr-web`；主循环 `fr-agent-loop`；IDE 选区感知 `fr-ide`；会话日志 `fr-session` 与投影 `fr-session-projections`；workflow 引擎 `fr-workflow-ptc` 与工具 `fr-tool-workflow`；SSH 连接 `fr-ssh` 与 `fr-fs-ssh`/`fr-subprocess-ssh`/`fr-sandbox-ssh` 提供者等）+ 13 个 rlib 支撑件（`fr-config`（分层/patch）/`fr-schema`（rail 声明）/`fr-timeout`/`fr-wire`（跨插件契约常量）/`fr-credentials`/`fr-mcp-core`/`fr-session-title-llm`/`fr-hook-protocol`/`fr-workflow`/`fr-ssh-helper-runtime`/`fr-host-link`（集中 HostLink/Vtable 与 send-sync 论证）/`fr-fs-util`（有界文件读取）/`fr-fs-domain`（共享文件系统域与策略围栏，fr-tools-builtin 与 fr-ssh-helper-runtime 共用））。每个 crate 目录的 `AGENTS.md` 是该 crate 的局部契约卡（provide/inject/listen、关键文件、数据流、失败面、测试与合约；`CLAUDE.md` 仅为 `@AGENTS.md` 导入替身）。
-- **环境事实与门禁（2026-12-20）**：入口 `fr` 在 `main` 首行安装 `fr_config::process` 启动期环境快照；插件/rlib 不得直接 `std::env::var`，统一经 `fr_config::process::{var,var_os,vars}`（测试未装快照时回退实时环境）；`FR_*` 清单见 `doc/env-inventory.md`。`scripts/checks/check.sh` 已接入 `scripts/checks/check-size.py`、`scripts/checks/check-deps.py`、`scripts/checks/check_unwraps.py`（`doc/*-baseline.json` 为 ratchet 基线，不得绕过基线放宽阈值）。
-- **结构与债务预防规则（2026-12-21 补全）**：详见 `doc/quality-gates.md`。硬阈值/软阈值、`parts/`/编号文件/深层 tests/内联测试 ratchet、`crates/<crate>/src` 下最多 1 层模块目录（只允许 `src/<module>/<file>.rs`，`deep_module_files=0`）、禁止普通模块使用 `#[path = "..."]` 伪装模块路径（仅既有 `fr-wire/src/services.rs` 与 `crates/fr/tests/web_entry.rs` 白名单，越界 hard fail）、直接 env/fs/from_raw_parts/lock-expect 清零 ratchet、A 级 unwrap 禁增长、`fr-wire` 依赖白名单（仅 `dougong-abi`/`serde`/`serde_json`）、`--allow-growth` 记录理由均已自动化；提交前按 `doc/commit-template.txt` 打勾。基线只能下降，任何增长必须 `--allow-growth "<reason>"` 并在评审中解释；A 级边界路径的 unwrap/expect 增长即使带理由也拒绝。
+- **环境事实与门禁（2026-12-20）**：入口 `fr` 在 `main` 首行安装 `fr_config::process` 启动期环境快照；插件/rlib 不得直接 `std::env::var`，统一经 `fr_config::process::{var,var_os,vars}`（测试未装快照时回退实时环境）；`FR_*` 清单见 `doc/prd.md` §5 环境适配总表与 `fr-config` 源码。`scripts/checks/check.sh` 已接入 `scripts/checks/check-size.py`、`scripts/checks/check-deps.py`、`scripts/checks/check_unwraps.py`（`doc/*-baseline.json` 为 ratchet 基线，不得绕过基线放宽阈值）。
+- **结构与债务预防规则（2026-12-21 补全）**：详见 `doc/develop.md` §3 与 `doc/commit-template.txt`。硬阈值/软阈值、`parts/`/编号文件/深层 tests/内联测试 ratchet、`crates/<crate>/src` 下最多 1 层模块目录（只允许 `src/<module>/<file>.rs`，`deep_module_files=0`）、禁止普通模块使用 `#[path = "..."]` 伪装模块路径（仅既有 `fr-wire/src/services.rs` 与 `crates/fr/tests/web_entry.rs` 白名单，越界 hard fail）、直接 env/fs/from_raw_parts/lock-expect 清零 ratchet、A 级 unwrap 禁增长、`fr-wire` 依赖白名单（仅 `dougong-abi`/`serde`/`serde_json`）、`--allow-growth` 记录理由均已自动化；提交前按 `doc/commit-template.txt` 打勾。基线只能下降，任何增长必须 `--allow-growth "<reason>"` 并在评审中解释；A 级边界路径的 unwrap/expect 增长即使带理由也拒绝。
 - **装配完备性纪律**（2026-11-12 /plan 缺陷判例，全文见 `doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md`）：wire 架构下接线义务没有对象引用强制，装配错误表现为运行时 `None` 而非构造期崩溃——必须主动补载体：
   1. 勘察义务=读 dsh 对位包 `index.ts` 的**激活期 effect 全集**（register/grant/declare/listen/provide/setFactory），不是只读要移植的函数；
   2. 合同场景凡消费服务 X 的投影/状态，必须携带「提供方激活期注册 X」场景——消费方存在即注册义务存在；

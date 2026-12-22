@@ -78,7 +78,7 @@ Rule: REQ-FR-WEB-TRANSPORT-4 — $events generation
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#10: 传输客户端数值面（恢复梯全数值）
+- PRD 18.5/§19.2 §10: 传输客户端数值面（恢复梯全数值）
 - dsh 检出 687f282e: packages/client/connection/src/client/rpc.ts、client/connection.ts（backoffCap/backoffDelay/waitForReady）、api/gateway/src/client/stream-client.ts、client/remote-events.ts（parseRemoteEventReady/parseRemoteEventFrame）
 - 2026-11-24 用户裁决: 协议事实锚=共享 fixture（web/test-fixtures/，Rust 与 vitest 共读）；TS 行为测试归 check-web.sh
 - confidence: high（四真源逐行为转写；数值表为需求面硬约束）

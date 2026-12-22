@@ -2,7 +2,7 @@
 
 > 真源：dsh `687f282e86`，真机 `pnpm dsh web`。证据在本目录 `shots/`（31 张真机截图）+ `dom/`（DOM 快照）。每条：**编号 / 面 / 证据(截图文件 或 源码路径) / 行为 / fr 结论**。
 > 状态标记：✅有真机截图 · 📄仅源码级(未真机截，行为以源码为准) · ❌fr 缺失 · △fr 部分/需改。
-> 下次开发对照本台账逐条实现，任何一条无对应实现即未完成。
+> **口径（2026-12-22 更新）**：本台账是 dsh 渲染面/交互结构参照的唯一权威（1→N 全覆盖）；最后一列「fr」是 2026-12-01 首次审计的基线快照，**不代表当前实现状态**。当前 fr 实现与偏差以 `doc/prd.md` 18.5/§19.2 决策记录及 `specs/generated/` Web 合约、`web/` 代码与测试为准；新增/修改 Web 面仍须逐条对照本台账的 dsh 行为与证据。
 
 ---
 
@@ -179,3 +179,23 @@
 
 ## 已知未真机截图（源码级已记录，触发代价高，不阻塞构建）
 审批卡实弹、提问卡实弹、计划审阅右栏、子代理活动、轨迹内容、compaction/retry/error/maxtokens 节点、右栏内部各 tab、从 web 经 onboarding 的 account/session-log/shortcuts。这些行为已由上表源码路径锁定；实现时以源码为准，真机复验留到该面开发时。
+
+## 附录：真机采集方法与真源教训（合并自原 ANALYSIS.md）
+
+### 真源规矩（根因教训，必须保留）
+
+- 曾自画静态「样本页」当组件真源并写字节级测试锁死，五道门全绿却对齐了一个不存在的界面。
+- **真源必须是真机 dsh 截图/DOM/交互或 dsh 源码，不是任何人手画的样本页。** 本目录 `shots/` + `dom/` + `LEDGER.md` 是唯一结构/交互真源；样本页及其断言已在 2026-12-01 删除，不得复活。
+
+### 真机采集方法（复现步骤）
+
+1. 起 dsh：`pnpm install; pnpm run build; pnpm dsh web --no-open`（官方三连，约 85s build），服务默认 `http://127.0.0.1:3080`。
+2. 用真 Chromium（Playwright）1280×720，逐面点击驱动后截图 + 抓 `#root.outerHTML`，分别落 `shots/` 与 `dom/`。
+3. 首次弹窗关闭：`[role=dialog] [aria-label*="Close"]` 或 Continue；面板导航用 `button[aria-label="Plugins"|"Automation tasks"|"Account menu"|"New session"|"Collapse sidebar"]`。
+4. 钻取配置：点击插件卡（Subagent/Web search/Agent loop/Shell）→ 表单页（带 `‹ Plugins` 返回）。
+5. composer 前置：先 `Choose workspace` → 选目录 → `Open`，再 `/`、`@`。
+6. 证据清单：`shots/` 31 张真机截图 + `dom/` 同名 `#root` DOM 快照（00/01 首启、02 landing、03/04 Plugins、05/05b Automation、06 账号菜单、07 settings 四节、08/09/10 空态与工作区、11/12 slash/@、13 折叠、14–16 rightbar、20–29 流式/工具/审批/只读、30–33 轨迹/统计）。
+
+### fr 实现现状入口（替代原 ANALYSIS 的差异总表）
+
+原 `ANALYSIS.md`/`COVERAGE-AUDIT.md` 中的「fr 现状/差距」表已过时并删除：Web 前端已补齐 Markdown 块模型（`web/src/components/AssistantMarkdown.tsx` + `ui-primitives/markdown/`）、工具调用树（`web/src/components/tool/ToolCallTree.tsx`）、Plugins/Automation 主面板（`plugins/PluginsMainPanel.tsx`、`automation/AutomationPanel.tsx`）、Settings 与右栏 dock 等。当前差距、结构差异与验收以 `doc/prd.md` §18.5/§19.2、`specs/generated/` 的 Web 合约及 `web/src`/`web/tests` 为准；下表 dsh 行为描述与证据仍为逐面对照基准。

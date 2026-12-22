@@ -6,13 +6,13 @@ satisfies: [REQ-FR-WEB-FRONTEND]
 
 ## Intent
 
-M5 Web 入口 W1-e-1（附录 v3 §10）：建 `web/` 前端工程（React 18 + Vite 6 + TypeScript，版本与配置形状逐字取自 dsh `apps/web` 检出 687f282e），样本页六件令牌 CSS 逐字落位（组件真源=静态样本页，裁决③），`scripts/check-web.sh` 独立构建门（install/typecheck/vitest/build 四步），`.gitignore` 排除 node_modules 与 dist。2026-11-24 用户裁决：前端合约验证面绑 `Rust` 面（`agent-spec` TestVerifier 是 `cargo test`-only，TS 逻辑由 web 门承担）；几何/令牌对齐由每片 `code-review` 人工对照。
+M5 Web 入口 W1-e-1（附录 v3 §10）：建 `web/` 前端工程（React 18 + Vite 6 + TypeScript，版本与配置形状逐字取自 dsh `apps/web` 检出 687f282e），六件令牌 CSS 落位并保持与真机 dsh 令牌面一致（现行真源=`doc/dsh-web-reference/`；原静态样本页已删除），`scripts/check-web.sh` 独立构建门（install/typecheck/vitest/build 四步），`.gitignore` 排除 node_modules 与 dist。2026-11-24 用户裁决：前端合约验证面绑 `Rust` 面（`agent-spec` TestVerifier 是 `cargo test`-only，TS 逻辑由 web 门承担）；几何/令牌对齐由每片 `code-review` 人工对照。
 
 ## Constraints
 
 - `agent-spec` TestVerifier 只绑 `cargo test` 可执行的钉测（`crates/fr/tests/web_frontend_contract.rs`），TS 行为测试不进 lifecycle
 - 四关（`Rust`）永不调用 web 门、永不依赖 node（`scripts/check.sh` 不得出现 check-web）
-- 六件令牌 CSS（tokens/dsh-base/dsh-elevation-font/dsh-scrollbar/dsh-corner-shape/dsh-focus）必须与 `doc/appendix-web-sample/` 字节一致
+- 六件令牌 CSS（tokens/dsh-base/dsh-elevation-font/dsh-scrollbar/dsh-corner-shape/dsh-focus）落位 `web/src/styles/` 并保持与真机 dsh 令牌面一致（现行真源=`doc/dsh-web-reference/`）
 - 版本基底逐字：react ^18.2.0、react-dom ^18.2.0、vite ^6.4.3、vitest ^4.1.11、typescript ^6.0.3、@vitejs/plugin-react ^4.7.0、@types/node ^22.20.5
 - vite 配置三同形：`base:'./'`、`build.target:'es2022'`、`resolve.dedupe:['react','react-dom']`
 - web 门缺 node/npm 时打印安装指引非零退出，不产半成品 dist
@@ -53,7 +53,7 @@ Rule: sample-source — 样本令牌真源
   Test:
     Package: fr
     Filter: every_copied_stylesheet_is_a_byte_for_byte_sample_copy
-  假设 doc/appendix-web-sample/ 六件令牌 CSS + theme.css 为真源
+  假设 doc/dsh-web-reference/ 真机 dsh 令牌面为真源
   当 与 web/src/styles/ 对应文件比对
   那么 全部字节一致
 

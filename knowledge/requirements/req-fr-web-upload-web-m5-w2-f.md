@@ -76,7 +76,7 @@ Rule: REQ-FR-WEB-UPLOAD-4 — 聚合归属
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.2/§8.5/§11.3/§12 W2（上传链；200 MiB 图片聚合帽/300 MiB body 帽既有）
+- PRD 18.5/§19.2 §8.2/§8.5/§11.3/§12 W2（上传链；200 MiB 图片聚合帽/300 MiB body 帽既有）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/file-upload/src/{index,http-route,protocol,types}.ts、packages/api/session-controller/src/commands.ts（resolvePromptFileReceipts :565）、packages/attachment/attachment/src/index.ts（admitEncodedFile）
 - 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；W1-d 交付的 streaming body-mode 机制在本片接线（fr-web-api plugin_shell body_frame 的「no upload route」注释随之收口）
 - confidence: high（dsh 源码逐函数锚定；fr attachments#save-file 与 body-frame 机制现状核对）

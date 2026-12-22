@@ -11,7 +11,7 @@ tags: [web, entry, frontend, attachment, upload, projections]
 
 PRD 18.5 的「附件上传/拖拽/粘贴（图片草稿预览）」在后端已由 W2-f 落地（`fileUploads.upload` unary 经 `attachments#save-file`、`POST /api/session/uploadFileBinary` streaming、`session.prompt` 的 `{type:'file',receiptId}` 认领、`{type:'image',data,mediaType,name}` 经 `attachments#save-images` 提升），但前端没有任何入口：`web/src` 里没有上传 API 模块、没有附件轨道、没有拖拽遮罩、没有粘贴 intake、没有图片草稿预览。用户无法把任何文件或图片送进一次 prompt。
 
-本片补齐这条链。同时必须补一处后端增量：dsh 的前端在提交前用 `imageLimits` 投影做本地准入校验（`api/session-controller/src/list.ts:93-104` 注册，view = `attachments.imageLimits`），而 fr 全仓没有这个投影的注册方——缺它则超限图片只能由后端在 prompt 时拒绝，前端无法给出「最多 {count} 张 / 每张 {size}」这类样本页文案（`doc/appendix-web-sample/app.js` 的 `dropDesc`）。
+本片补齐这条链。同时必须补一处后端增量：dsh 的前端在提交前用 `imageLimits` 投影做本地准入校验（`api/session-controller/src/list.ts:93-104` 注册，view = `attachments.imageLimits`），而 fr 全仓没有这个投影的注册方——缺它则超限图片只能由后端在 prompt 时拒绝，前端无法给出「最多 {count} 张 / 每张 {size}」这类样本页文案（`doc/dsh-web-reference/` 的 `dropDesc`）。
 
 ## Requirements
 
@@ -19,7 +19,7 @@ PRD 18.5 的「附件上传/拖拽/粘贴（图片草稿预览）」在后端已
 
 - [REQ-FR-WEB-W6A-2] 草稿登记与并发队列 MUST（dsh `ConversationController.createDrafts`/`beginFileUpload`/`pumpFileUploads`）：dsh 把附件分成两臂——`image/png|jpeg|webp|gif` 的 browser MIME 走 image draft（object URL 预览、字节随 prompt 以 base64 发、不经上传），其余一律走 file draft（立即后台上传、prompt 里带 `receiptId`）。fr 侧同形：`createDrafts(sessionId, files)` 返回有序草案描述符；file 草案立刻进入上传队列（并发帽默认 2、FIFO、可重试、可取消），每项状态为 `uploading{loaded,total?}` / `ready{receiptId,file}` / `error{message}`；image 草案只持 object URL 预览与尺寸探测。移除草案必须 abort 其上传并 revoke 其 object URL；服务释放时 abort 全部在途上传、清空队列、revoke 全部预览。
 
-- [REQ-FR-WEB-W6A-3] 附件轨道与拖拽遮罩 MUST（样本真源）：`web/src/components/AttachmentRail.tsx` + Composer 内的座位渲染样本的 `attRail`/`attItem`/`attThumb`/`attRemove`/`fileCard`/`fileCardFailed`/`fileCardSpinner`/`fileCardProgress` 几何逐值；文件名、字节数、`上传中…`、`上传失败，点击重试` 文案取自 dsh `ui-conversation` zh 字典（`file.uploading`/`file.uploadFailed`/`file.retry`/`file.pending`/`file.label`）；拖拽遮罩按 dsh `installDocumentDropEvents` 语义（`dragDepth` 计数、`preventDefault` 仅在 `Files` 类型、`dropEffect = canAcceptDrop ? 'copy' : 'none'`、离开视口的 `dragleave` 复位、`dragend` 复位），遮罩文案 `attachment.dropTitle`/`attachment.dropDesc`（带 limits 的 `{count}`/`{size}` 插值）/`attachment.dropBlocked`。目录拖入按 dsh `droppedDirectories` 识别并拒（`attachment.directoryDesktopOnly`），不做静默展开。
+- [REQ-FR-WEB-W6A-3] 附件轨道与拖拽遮罩 MUST（现行真源=doc/dsh-web-reference/；样式从原样本页转写落位）：`web/src/components/AttachmentRail.tsx` + Composer 内的座位渲染样本的 `attRail`/`attItem`/`attThumb`/`attRemove`/`fileCard`/`fileCardFailed`/`fileCardSpinner`/`fileCardProgress` 几何逐值；文件名、字节数、`上传中…`、`上传失败，点击重试` 文案取自 dsh `ui-conversation` zh 字典（`file.uploading`/`file.uploadFailed`/`file.retry`/`file.pending`/`file.label`）；拖拽遮罩按 dsh `installDocumentDropEvents` 语义（`dragDepth` 计数、`preventDefault` 仅在 `Files` 类型、`dropEffect = canAcceptDrop ? 'copy' : 'none'`、离开视口的 `dragleave` 复位、`dragend` 复位），遮罩文案 `attachment.dropTitle`/`attachment.dropDesc`（带 limits 的 `{count}`/`{size}` 插值）/`attachment.dropBlocked`。目录拖入按 dsh `droppedDirectories` 识别并拒（`attachment.directoryDesktopOnly`），不做静默展开。
 
 - [REQ-FR-WEB-W6A-4] 粘贴 intake MUST（dsh `keymap.ts` PASTE_COMMAND 臂）：粘贴事件的 `clipboardData.items` 里 `kind === 'file'` 的项逐个 `getAsFile()` 进 intake；同时取 `text/plain`——有文本则走文本粘贴，无文本但有文件则消费事件（`preventDefault`），两者皆无则不拦。图片文件按 MIME 分派到 image draft（见 2）。
 
@@ -149,8 +149,8 @@ Rule: REQ-FR-WEB-W6A-7 — 失败文案
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.3（两条上传路径、上限、图片草稿 object URL）/§11.3（fileUploads.upload、uploadFileBinary 路由行）
-- doc/appendix-web-sample/{index.html:495-533 附件轨道, app.js:816-851 拖拽遮罩, composer.css:303-500 轨道与卡片几何}: 组件真源（裁决③）
+- PRD 18.5/§19.2 §8.3（两条上传路径、上限、图片草稿 object URL）/§11.3（fileUploads.upload、uploadFileBinary 路由行）
+- doc/dsh-web-reference/: 组件真源（裁决③）
 - dsh 检出 687f282e: packages/client/file-upload/src/{client/runtime.ts:186-338,http-route.ts,protocol.ts,types.ts}、packages/client/ui-conversation/src/client/{service.ts:140-620,apply.ts:66-71/295-307,image-labels.ts,locales.ts:32-69}、packages/client/ui-attachment/src/{AttachmentRail.tsx,FileCard.tsx,DropOverlay.tsx,client/ComposerAttachments.tsx,client/drop-events.ts}、packages/client/ui-conversation/src/client/input/editor/keymap.ts:158-186（PASTE_COMMAND）、packages/api/session-controller/src/list.ts:32-104（imageLimits 投影注册）
 - fr 承载：crates/fr-web-api/src/{upload.rs（两路后端已落地）,plugin_shell.rs（ROUTES 表 streaming 行、attach 时序）,descriptors.rs}、crates/fr-attachment/src/{plugin_shell.rs（METHOD_IMAGE_LIMITS 应答）,limits.rs（ImageAttachmentLimits 六字段）}、crates/fr-session-projections/src/{projections.rs（register/update/view 三面）,plugin_shell.rs（WireViewCaller）}
 - 2026-11-26 用户三裁：W6 切四片各自合约；设置页逐包移植 dsh 表单（W6-d）；补 export+model 两个 host 命令（W6-b）

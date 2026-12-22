@@ -5,11 +5,11 @@ satisfies: [REQ-FR-WEB-COMPONENTS]
 
 ---
 
-M5 Web 入口 W1-e-3（附录 v3 §12 W1-e 行；REQ-FR-WEB-COMPONENTS 五条款）：把 W2 已收口的后端面（session 19 unary + follow/control 流 + $events 桥）接到样本页（`doc/appendix-web-sample/`，组件真源）的核心交互上。交付 `web/src/api/`（RPC/流/$events 装配层）+ `web/src/state/`（应用状态）+ `web/src/components/`（React 组件）+ App.tsx 真装配，替换 W1-e-1 的占位壳。几何与令牌逐值来自样本页转写（2026-11-24 用户裁决：样本保真由本片 code-review 人工对照样本页，无机械钉测；行为面 vitest 归 `scripts/check-web.sh`，spec 场景只绑 Rust 文件面探点）。
+M5 Web 入口 W1-e-3（附录 v3 §12 W1-e 行；REQ-FR-WEB-COMPONENTS 五条款）：把 W2 已收口的后端面（session 19 unary + follow/control 流 + $events 桥）接到样本页（现行组件真源=`doc/dsh-web-reference/`）的核心交互上。交付 `web/src/api/`（RPC/流/$events 装配层）+ `web/src/state/`（应用状态）+ `web/src/components/`（React 组件）+ App.tsx 真装配，替换 W1-e-1 的占位壳。几何与令牌逐值来自样本页转写（2026-11-24 用户裁决：样本保真由本片 code-review 人工对照样本页，无机械钉测；行为面 vitest 归 `scripts/check-web.sh`，spec 场景只绑 Rust 文件面探点）。
 
 ## Constraints
 
-- 组件 DOM 类名/几何常量逐值来自样本页转写（`doc/appendix-web-sample/index.html`+`app.js`）；不发明样本与 dsh 之外的交互语义
+- 组件 DOM 类名/几何常量逐值来自样本页转写（现行真源=`doc/dsh-web-reference/`）；不发明样本与 dsh 之外的交互语义
   <!-- lint-ack: coverage — 样本几何/令牌对齐由本片 code-review 人工对照样本页（2026-11-24 用户裁决：无机械钉测）；组件几何类名锚场景承担类名存在性断言 -->
 - 不引入任何新 npm 依赖（React 18 既有；无状态库、无 markdown 渲染库；文本内容按 React 默认转义=样本 escapeHtml 等价语义渲染，markdown 富渲染不在本切片）
 - `web/src/transport/**` 是 W1-e-2 已收口面，本切片只消费不得修改；发现传输缺陷走单独缺陷切片
@@ -19,7 +19,7 @@ M5 Web 入口 W1-e-3（附录 v3 §12 W1-e 行；REQ-FR-WEB-COMPONENTS 五条款
 - 不得改 `web/src/styles/`（样本 CSS 逐字节真源）、`web/package.json`、`web/vite.config.ts`、`scripts/check-web.sh`、`scripts/check.sh`
 - Rust 探点只读文件，不派生 node/npm 进程（四关 nodeless 全绿既定裁定）
   <!-- lint-ack: coverage — 已收口面（transport/styles/check 脚本）由 Forbidden 边界机械约束（BoundariesVerifier 对 Allowed Changes 之外的新增改动报违规），无场景可验；W1-e-2/W1-e-1 同判例 -->
-- 组件 DOM 类名/几何常量逐值来自样本页转写（`doc/appendix-web-sample/index.html`+`app.js`）；不发明样本与 dsh 之外的交互语义
+- 组件 DOM 类名/几何常量逐值来自样本页转写（现行真源=`doc/dsh-web-reference/`）；不发明样本与 dsh 之外的交互语义
 
 ## Decisions
 

@@ -127,7 +127,7 @@ Rule: REQ-FR-WEB-INTERACTION-8 — 聚合归属与资源
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §11.3（端点源码行号）、§12 W2（余量面）、§8.6（RPC 契约纪律）
+- PRD 18.5/§19.2 §11.3（端点源码行号）、§12 W2（余量面）、§8.6（RPC 契约纪律）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/interaction/commands/src/index.ts、packages/goal/goal/src/{index,runtime,domain,types}.ts、packages/interaction/user-questions/src/{index,types,timed-wait}.ts、packages/interaction/permission-presets/src/{index,types}.ts、packages/api/session-controller/src/{skill-catalog,file-references}.ts、packages/context/file-reference/{types,src}、packages/api/gateway/src/index.ts（rpcFailure :1499 / resolveParameter :1045 / lookup 注册 core/agent :258）
 - 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；attachWait/answer 的 continued 路径在 REQ-FR-WEB-EVENTS-7 中明示归本片
 - confidence: high（dsh 源码逐函数锚定；fr 域服务面现状逐一核对，缺口=goals.complete 分支/user-questions answer+wait-status/TimedWaits#get）

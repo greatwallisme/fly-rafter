@@ -114,9 +114,9 @@ Rule: REQ-FR-WEB-GATEWAY-5 — 装配面
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §6（gateway：mux 逻辑流、schema gate、access 决策点、remote-events 白名单）、§9.1（fr-web-gateway 装配行）、§12 W1-c
+- PRD 18.5/§19.2 §6（gateway：mux 逻辑流、schema gate、access 决策点、remote-events 白名单）、§9.1（fr-web-gateway 装配行）、§12 W1-c
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/gateway/src/{stream-protocol,stream-server,index,access,types,remote-error-codes}.ts
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）
 - confidence: high（附录 v3 定稿；dsh gateway 2682 行 host 半逐函数锚定）
 
 ## Open Questions

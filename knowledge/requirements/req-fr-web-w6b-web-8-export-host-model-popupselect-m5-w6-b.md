@@ -297,8 +297,8 @@ Rule: REQ-FR-WEB-W6B-10 — 输入面接线
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#11.1（18.5 第 6 项端点映射）、#11.3（commands.list/execute、fileReferences.list、session.modelCatalog/selectModel、sessionReferenceResolver 行）、#10（前端传输与组件真源）
-- doc/appendix-web-sample/index.html:526-600（slashMenu + refMenu DOM）, composer.css:17-135（slashMenu 家族）, composer.css:140-198（cmdSelect 家族）
+- PRD 18.5/§19.2 §11.1（18.5 第 6 项端点映射）、#11.3（commands.list/execute、fileReferences.list、session.modelCatalog/selectModel、sessionReferenceResolver 行）、#10（前端传输与组件真源）
+- doc/dsh-web-reference/（slashMenu + refMenu DOM）, composer.css:17-135（slashMenu 家族）, composer.css:140-198（cmdSelect 家族）
 - dsh 检出 687f282e: packages/client/ui-input-trigger/src/{core/detect.ts,core/menu.ts,client/controller.ts,client/MenuView.tsx,types.ts}、packages/client/ui-commands/src/client/{service.ts,presentation.ts,resolution.ts,locales.ts,popup.ts,PopupSelectView.tsx,option-groups.ts,contract.ts}、packages/client/ui-reference/src/client/index.ts、packages/context/file-reference/src/grammar.ts、packages/client/ui-model-selection/src/client/{index.ts,directory.ts,service.ts,locales.ts}、packages/session-query/session-log-export/src/index.ts、packages/session-query/session-log-export/src/client/{index.ts,controller.ts}、packages/client/ui-conversation/src/client/apply.ts:296-307、packages/bundle/web-app/cordis.patch.yml:76
 - fr 承载：crates/fr-web-api/src/aux_rpc.rs（commands/goals/fileReferences 适配器）、crates/fr-web-api/src/roster/session_references.rs、crates/fr-web-api/src/session.rs（modelCatalog/selectModel）、crates/fr-commands/src/{builtins/mod.rs,types.rs,execute.rs,plugin_shell.rs}、crates/fr-config/src/bundles/{tui,web}/fr.patch.yml、crates/fr-schema/src/registry.rs
 - 2026-11-26 用户三裁：/model 按 dsh 真源落 client contribution（菜单 8 项）；@ 引用菜单本片一并做；单片一个合约

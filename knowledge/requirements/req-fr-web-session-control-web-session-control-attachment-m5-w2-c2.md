@@ -116,8 +116,8 @@ Rule: REQ-FR-WEB-SESSION-CONTROL-5 — attachment 读取与投影
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.1（session 19 方法：`control` stream 与 `attachment` 读已入日志图片）、§8.6（multipart 二进制投影）、§11.3（端点表两行）、§12 W2
+- PRD 18.5/§19.2 §8.1（session 19 方法：`control` stream 与 `attachment` 读已入日志图片）、§8.6（multipart 二进制投影）、§11.3（端点表两行）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/{control,commands,index,types}.ts（`SessionControlController`、`baseline`/`projectionBaseline`/`broadcast`、`attachment`、`referencedImage`/`imageInEvent`、`SessionControlFrame`/`SessionProjectionUpdate`）
-- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；`follow` 归 W2-c1 已交付
+- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型）；`follow` 归 W2-c1 已交付
 - 投影变化 emit 为 fr 侧缺口（`session-projections` 现无任何 changed 通知）；`attachments#read-image` 已存在（fr-wire `METHOD_READ_IMAGE`=6）
 - confidence: high（dsh 源码逐函数锚定；emit 面按 fr 插件事件模型落地，语义与 dsh `onChanged` 等价）

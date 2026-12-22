@@ -12,7 +12,7 @@ use crate::schema::Schema;
 /// row reaches `setup` since ABI v7; the plugin currently reads only
 /// the omitted-value default (`process.cwd()`), so this rail documents
 /// the surface and rejects foreign keys at assembly until the row
-/// reader lands (see `doc/review/storage-working-directory.md` P1 #11).
+/// reader lands (historical storage-working-directory review P1 #11).
 pub(super) fn working_directory_row() -> Schema {
     object(vec![optional_string_property(
         "default-directory",

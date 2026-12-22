@@ -4,8 +4,8 @@ React 18 + Vite 6 + TypeScript SPA；产物 `web/dist` 由 `fr-web` 经 `FR_WEB_
 
 ## 真源层级（冲突时上位赢）
 
-1. `doc/appendix-web-v3.md` —— M5 实现真源（2026-11-22 用户评审定稿；§10 前端 / §11 RPC 方法面 / §13 验收标准 / §14 明确不做）
-2. `doc/dsh-web-reference/` —— 重建真源：真机 dsh `687f282e86` 的截图（`shots/` 31 张）+ DOM（`dom/`）+ `LEDGER.md` 102 条逐项台账；「样本页当组件真源」已被判定为根本错误，任何「样本=dsh」的主张不可信
+1. `doc/prd.md` 18.5 + §19.2 决策记录与 `specs/generated/` Web 合约 —— M5 能力/偏差/验收真源（原详案附录 v3 已于 2026-12-21 过期清理删除，有效内容已吸收到 PRD 与各切片需求）
+2. `doc/dsh-web-reference/` —— 真机 dsh 结构/交互唯一真源：真机 dsh `687f282e86` 的截图（`shots/` 31 张）+ DOM（`dom/`）+ `LEDGER.md` 102 条逐项台账；「样本页当组件真源」已被判定为根本错误，任何「样本=dsh」的主张不可信
 3. 行为/协议逐字对齐 dsh（`~/project/reference/cordis/deepseek-harness`）；组件/CSS 逐字拷、原语本地化（`web-dsh-port` 三层法：deps 类型镜像 + snapshot 适配器 + 容器喂真实 seat）
 
 ## 命令（均已验证）

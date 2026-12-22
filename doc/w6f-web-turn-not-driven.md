@@ -1,12 +1,14 @@
-# W6-f 缺陷报告（待立项）：`fr --profile web` 下 `session/prompt` 被接受但 turn 从不驱动
+# W6-f 缺陷报告（已修复）：`fr --profile web` 下 `session/prompt` 被接受但 turn 从不驱动
 
 | 项 | 内容 |
 | --- | --- |
 | 报告时间 | 2026-11-28 |
 | 报告人 | W6-e 切片真机 e2e 取证 |
-| 状态 | **根因未定，已缩小到 agent-loop × web 装配**；`fr headless` 同一 provider 同一 prompt 正常 |
-| 严重度 | P0：Web 入口的核心能力（对话）在真机不可用；UI 可打开、可建会话、可提交，但模型永不响应 |
-| 归属 | `fr-agent-loop` / `fr-web-api` 装配交互，**不在 W6-e（runtime 旗标 + 静态面）的 Allowed Changes** |
+| 状态 | **已修复（W6-f）**：根因 = host facts 烘 model 多源缺位 + `$events` 事件源未注册；修复与结构登记见 `doc/prd.md` §19.2 决策 79/80 |
+| 严重度 | P0（已关闭）：Web 入口的核心能力（对话）在真机不可用；UI 可打开、可建会话、可提交，但模型永不响应 |
+| 归属 | `fr-agent-loop` / `fr-web-api` 装配交互（W6-f 合约 `REQ-FR-WEB-W6F`） |
+
+> 本文保留为 W6-f 的原始缺陷取证记录；下文「根因方向/建议」为报告当时状态，实际根修与落地细节以 PRD 19.2 决策 79/80 与 `REQ-FR-WEB-W6F` 为准。真机回归由 `web/tests/e2e/chat-turn.spec.ts` 覆盖。
 
 ---
 

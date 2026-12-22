@@ -689,7 +689,7 @@ def _cmd_bind_config(argv):
         """Bind implemented fr-config scenarios in the CONFIG task contract to real
         cargo test selectors (Q15A, 2026-10-22 user ruling).
 
-        Binding discipline (doc/binding-audit.md section 7 — binding every selector
+        Binding discipline (section 7 — binding every selector
         through this script means accepting all eight rules):
 
         1. One test bound to several scenarios must assert every clause of each
@@ -1077,7 +1077,7 @@ def _cmd_bind_prompt(argv):
         table-value scenarios bind the full-table pins, behavior scenarios carry
         their own short names).
 
-        Binding discipline (doc/binding-audit.md section 7 — binding every selector
+        Binding discipline (section 7 — binding every selector
         through this script means accepting all eight rules):
 
         1. One test bound to several scenarios must assert every clause of each
@@ -1089,7 +1089,7 @@ def _cmd_bind_prompt(argv):
         5. Before committing, diff the per-file `#[test]` list against this map;
            names and counts must match.
         6. Mappings above two scenarios need a verification entry in the audit book
-           first (doc/binding-audit.md section 10 covers this batch).
+           first (section 10 covers this batch).
         7. A Then half-covered by a module still awaiting its owning slice never
            binds (no premature bindings).
         8. A Then conflicting with dsh truth goes to contract-errata ruling first;
@@ -1186,7 +1186,7 @@ def _cmd_bind_session(argv):
         """Bind implemented fr-session scenarios in the SESSION task contract to real
         cargo test selectors (slice E/F, 2026-10-23).
 
-        Binding discipline (doc/binding-audit.md section 7 — binding every selector
+        Binding discipline (section 7 — binding every selector
         through this script means accepting all eight rules):
 
         1. One test bound to several scenarios must assert every clause of each
@@ -1404,7 +1404,7 @@ def _cmd_bind_session(argv):
         # asserts all three clauses of the provide scenario (the cold-read leg
         # succeeding proves the inject declaration at runtime; the retired-band
         # refusal proves fr-session only serves persistence), so it legitimately
-        # pins three scenarios (rule 6 verification entry: binding-audit 二十三).
+        # pins three scenarios (rule 6 verification entry: historical binding-audit 二十三).
         PROJECTIONS_SPEC = Path("specs/generated/task-req-fr-session-projections-requirement.spec.md")
         PROJECTIONS_PAIRS = [
             ("投影服务缝由独立激活 provide", "projections_relay_resolves_over_real_dylibs"),
@@ -1490,7 +1490,7 @@ def _cmd_bind_tui(argv):
     try:
         """Bind the implemented M2 TUI and commands scenarios to real cargo test
         selectors (the M2 seven-step close-out; the binding discipline in
-        doc/binding-audit.md section 7 applies unchanged).
+        section 7 applies unchanged).
 
         Idempotent: each pair verifies the selector before replacing it, so a
         `draft-specs` regeneration followed by this script re-applies the map.

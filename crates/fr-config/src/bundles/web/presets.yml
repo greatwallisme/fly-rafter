@@ -15,7 +15,7 @@
 # (PRD 19.2 entry 134). `skill-filesystem` is restored as the fr-tools-builtin row; its
 # cordis customSkillDirs payload has no fr bundled-skills carrier yet.
 # `tool-skill`, `present`, `tool-subagent-list-agents`, `command-compact`
-# and `tool-result-pruner` are restored 1:1. See doc/preset-parity-audit.md.
+# and `tool-result-pruner` are restored 1:1.
 #
 # The 2026-11-29 preset-mode slice restores three dsh rows whose fr
 # carriers exist (the design doc's §1.4 fidelity findings): ptc carries

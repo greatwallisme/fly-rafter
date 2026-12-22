@@ -62,7 +62,7 @@ Rule: REQ-FR-WEB-CREDENTIALS-3 — 描述符与装配
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§11.3（credentials 三行端点源码行号）/§11.8（credentials/* 两事件 Live）
+- PRD 18.5/§19.2 §8.4/§11.3（credentials 三行端点源码行号）/§11.8（credentials/* 两事件 Live）
 - PRD 19.2 条 52/53（本批裁决）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/settings-controller/src/credentials.ts（全文 156 行）；fr 对位 crates/fr-credentials（DTO/语法）+ crates/fr-credentials-local（九选择子壳）
 - 拆出于 REQ-FR-WEB 条款 7（2026-11-23 逐切片需求模型）；credentials 部分自 REQ-FR-WEB-SETTINGS Source Trace 注记收口

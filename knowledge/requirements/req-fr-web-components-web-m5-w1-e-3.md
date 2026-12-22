@@ -9,7 +9,7 @@ tags: [web, entry, frontend, components]
 
 ## Problem
 
-W1-e 的可见面：把样本页（组件真源，裁决③）的核心交互接到 W2 已建成的后端面上——会话列表/新建/续用（session.list/create + 冷会话 resume）、时间线流式渲染（session.follow + page 历史回填 + assistant 流折叠）、prompt/cancel（session.prompt/cancel）、审批 waterfall 与提问（$events waterfall 帧 → 应答卡 → `$events/result`）、`$events` 事件订阅注册。几何/令牌逐值对齐样本页（由每片 code-review 人工对照，2026-11-24 用户裁决）；不引入样本与 dsh 之外的交互语义。
+W1-e 的可见面：把真机 dsh 参照（`doc/dsh-web-reference/`，现行组件真源）的核心交互接到 W2 已建成的后端面上——会话列表/新建/续用（session.list/create + 冷会话 resume）、时间线流式渲染（session.follow + page 历史回填 + assistant 流折叠）、prompt/cancel（session.prompt/cancel）、审批 waterfall 与提问（$events waterfall 帧 → 应答卡 → `$events/result`）、`$events` 事件订阅注册。几何/令牌逐值对齐真机 dsh 参照（原样本页已删除；由每片 code-review 人工对照，2026-11-24 用户裁决）；不引入 dsh 之外的交互语义。
 
 ## Requirements
 
@@ -17,7 +17,7 @@ W1-e 的可见面：把样本页（组件真源，裁决③）的核心交互接
 - [REQ-FR-WEB-COMPONENTS-2] 时间线 MUST：进入会话先 `session.page`（throughSeq=日志尾、turnWindow 对齐样本 turn 折叠头）回填历史，再 `session.follow` 开流；`assistant/message` 事件按后端 W2-c1 折叠语义渲染流式增量（样本页 shimmer/工具行/diff 卡几何）；`session.control` 的 projection 替换帧驱动 plan 面板占位（W3 落全量）；`session/disposed`/错误 terminal 帧按 RemoteStream 语义处理（业务流不注册 generation，不驱动全局重连）。
 - [REQ-FR-WEB-COMPONENTS-3] 输入与审批 MUST：prompt 输入卡（样本 InputBar 几何）经 `session.prompt{content,clientTimeZone}`；cancel 钮经 `session.cancel`；审批/提问卡（样本 QuestionComposer 几何）由 `$events` waterfall 帧驱动，应答经 outcome 三形（`result`/`next`/`rejected`）回 `$events/result`；fail-closed 契约（应答链断裂 → 后端 `'unavailable'`）由后端保证，前端呈现不可用态不伪造成功。
 - [REQ-FR-WEB-COMPONENTS-4] 事件订阅注册 MUST（附录 §11.8 白名单前端消费侧）：`$events` 的 emit 帧按白名单事件名分发到 UI（api-session/* 五条驱动列表刷新；其余 live emit（agent/assistant-stream 等）由时间线消费）；死源/排除条目不写进客户端类型、不注册监听。
-- [REQ-FR-WEB-COMPONENTS-5] 呈现真源 MUST：DOM 结构/类名/令牌逐值来自样本页转写（React 组件 + 样本 CSS 类名映射）；交互语义不得超出样本页演示集（2026-11-24 裁决：几何/令牌对齐由每片 code-review 人工对照样本页；行为面 vitest 钉测归 check-web.sh）。
+- [REQ-FR-WEB-COMPONENTS-5] 呈现真源 MUST：DOM 结构/类名/令牌逐值来自真机 dsh 参照与已落位样式表（React 组件 + CSS 类名映射；原样本页已删除）；交互语义不得超出 dsh 可观察面（2026-11-24 裁决：几何/令牌对齐由每片 code-review 人工对照现行真机参照；行为面 vitest 钉测归 check-web.sh）。
 
 ## Scenarios
 
@@ -73,8 +73,8 @@ Rule: REQ-FR-WEB-COMPONENTS-4 — 事件订阅
 
 ## Source Trace
 
-- doc/appendix-web-sample/: 组件真源（DOM/令牌/几何；InputBar、QuestionComposer、turn 折叠头、shimmer）
-- doc/appendix-web-v3.md#10/#11.8: 核心面与白名单前端消费
+- doc/dsh-web-reference/: 真机 dsh 参照（现行真源；DOM/令牌/几何对照）
+- PRD 18.5/§19.2 §10/#11.8: 核心面与白名单前端消费
 - dsh 检出 687f282e: packages/client/ui-chat/ui-conversation/ui-approval/ui-user-questions/ui-plan（几何对照）；api/gateway/src/client/index.ts（invoke/invokeStream 语义）
 - 2026-11-24 用户裁决: 几何/令牌对齐由 code-review 人工对照；行为面 vitest 归 check-web.sh
 - confidence: high（后端面 W2 全部就绪；组件为纯消费侧）

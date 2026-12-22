@@ -1,7 +1,7 @@
 //! The M1 deriveMessages benchmark (PRD 22 frozen-request projection).
 //!
 //! Every LLM request is rebuilt from the session log; this harness records
-//! the projection cost for `doc/m1-acceptance.md`. Two paths are measured:
+//! the projection cost for the M1 deriveMessages baseline. Two paths are measured:
 //! a cold projection over a 1,000-message log and the tail-growth path the
 //! loop's cache makes hot (one appended message, then the projection).
 

@@ -86,7 +86,7 @@ VSCode 里登录 shell 常带 `SSH_CONNECTION`/`SSH_TTY`，fr 据此抑制自动
 
 ## 4. 其它可达性检查
 
-- **前端未构建 / dist 缺席**：非仓库根 cwd 启动且无 `--dist`/`FR_WEB_DIST` 时，fr 打印 `fr web: static UI disabled ...`，根页 404。处置：在仓库根启动，或 `--dist web/dist`，或先构建前端（`scripts/check-web.sh`）。
+- **前端未构建 / dist 缺席**：非仓库根 cwd 启动且无 `--dist`/`FR_WEB_DIST` 时，fr 打印 `fr web: static UI disabled ...`，根页 404。处置：在仓库根启动，或 `--dist web/dist`，或先构建前端（`scripts/checks/check-web.sh`）。
 - **HTTPS 自签**：浏览器按未信任证书拒；证书链必须被客户端信任，或显式 `--trusted-host`。
 - **token 丢失**：直接访问 `/`（无 `?token=`）会答 401 `fr web authentication required; reopen the URL printed by fr web.`——必须用 fr 打印的完整 token URL（或已建立 cookie）。复制 URL 时勿截断 `?token=...`。
 
@@ -106,5 +106,5 @@ curl -sS -o /dev/null -w '%{http_code}\n' "http://<bind-host>:3080/"
 ## 参考
 
 - 启动面真源：`crates/fr-web/`（`runtime_glue.rs`、`http/listener.rs`、`web_startup.rs`）。
-- 部署形态：`doc/appendix-web-v3.md` §9.3/§9.4。
+- 部署形态：见 `doc/prd.md` 18.5 与 §19.2 相关决策记录（原详案附录 v3 已删除）。
 - 两处启动提示为 fr 新增（dsh 无）：PRD 19.2 条 85。

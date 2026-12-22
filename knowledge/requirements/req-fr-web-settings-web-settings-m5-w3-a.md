@@ -149,7 +149,7 @@ Rule: REQ-FR-WEB-SETTINGS-7 — 写入 schema 校验
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§9.1（fr-settings 行）/§11.3（端点源码行号）/§11.8（事件白名单）/§12 W3
+- PRD 18.5/§19.2 §8.4/§9.1（fr-settings 行）/§11.3（端点源码行号）/§11.8（事件白名单）/§12 W3
 - PRD 19.2 条 48（写入重启生效）/条 49（xdg-open 打开器）——2026-11-25 用户裁决
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/settings-controller/src/{index,types,credentials}.ts、packages/settings/settings/src/{index,types,redact,schema}.ts
 - 拆出于 REQ-FR-WEB 条款 7（2026-11-23 逐切片需求模型）；credentials/llm/agentPresets 归 W3-b 后续片

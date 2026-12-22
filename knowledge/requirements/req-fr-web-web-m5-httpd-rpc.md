@@ -9,7 +9,7 @@ tags: [web, entry]
 
 ## Problem
 
-Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另出详案附录并评审；详案附录 v3（doc/appendix-web-v3.md，2026-11-22）已经用户评审通过并定稿为 M5 实现真源——用户六项裁决（①B 案分层装配；②dsh web roster 全量移植；③前端组件真源=静态样本页；④新建 settings 服务；⑤附件上传必做；⑥命令形态 `fr --profile web`）与两项补充裁决（⑦样本页全 roster 面覆盖；⑧docs 基线先单独提交）。本需求锁定能力清单与安全/装配/协议面的不可减项；实现细节以附录 v3 §0–§10 为准，其 §11 端点/事件表（dsh 源码行号锚定）与 §12 W0–W6 分期是各切片合约的直接输入。
+Web 是第五入口（M5，能力清单级）。PRD 18.5 明确能力清单，原详案附录 v3 已于 2026-12-21 过期文档清理删除，其有效内容已吸收到 PRD 18.5、§19.2 决策记录与各切片需求。M5 实现真源为 PRD 18.5/§19.2、`doc/dsh-web-reference/`（真机 dsh 参照）与各切片合约——用户六项裁决（①B 案分层装配；②dsh web roster 全量移植；③前端组件真源=真机 dsh 参照（原静态样本页于 2026-12-01 作废并删除）；④新建 settings 服务；⑤附件上传必做；⑥命令形态 `fr --profile web`）与两项补充裁决（⑦roster 面覆盖；⑧docs 基线先单独提交）。本需求锁定能力清单与安全/装配/协议面的不可减项。
 
 ## Requirements
 
@@ -17,7 +17,7 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 - [REQ-FR-WEB-5] RPC 方法面 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载；exact 路由见 REQ-FR-WEB-API）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；`/api` unary 传输骨架（信封/描述符校验/access 决策/聚合派发/结果投影）见 REQ-FR-WEB-RPC。
 - [REQ-FR-WEB-6] 事件白名单与桥 MUST（附录 §11.8 全 28 条审计为准）：`approval/request` 与 `user-questions/request` 是 waterfall-only（fr-approval 当前 service answerer、fr-tools-builtin user-questions 需新增事件桥：answerer 请求经 `$events` 下发、等 `$events/result` 应答，fail-closed——应答链断裂 → `'unavailable'`）；`userQuestions.answer`（unary）+`attachWait`（stream）负责 continued 路径（超时 `ASK_TIMED_OUT` 同语义）；api-session/* 五事件、settings/document-updated、schedule/changed 由 fr 侧新发射；`llm/adapters-updated` 在 fr-llm 新增 emit（W3 钉测）或经用户裁决登记死源；死源/排除条目（agent-preset/selected 落地前、deepseek-account/*、cordis/*、permission-presets/catalog-changed、plugin-manager/*、plugin-market/changed）不写进客户端类型、不伪造发射。
 - [REQ-FR-WEB-7] settings/credentials/llm/agentPresets 面 MUST（附录 §8.4）：`fr-settings` 新建（describe 返回命名空间/字段/版本；update/replace/mutate 带 `expectedRevision` 乐观并发；openSettingsDocument；`settings/document-updated` 写入后发射；命名空间覆盖 general/models/agent-loop/shell/subagent/web-search/session-log/plugins——具体清单 W3 合同定）；credentials describe(掩码)/set/unset；llm listProviders/listConfigurableProviders/remoteDiscoverModels；agentPresets（fr 无 preset 注册表时该 namespace 为死源如实、不写进 M5 验收）。
-- [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13，前端工程/传输/组件三切片见 REQ-FR-WEB-FRONTEND / REQ-FR-WEB-TRANSPORT / REQ-FR-WEB-COMPONENTS）：组件真源=静态样本页（doc/appendix-web-sample/，样本不得引入 dsh 没有的交互语义）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面（W6）；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
+- [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13，前端工程/传输/组件三切片见 REQ-FR-WEB-FRONTEND / REQ-FR-WEB-TRANSPORT / REQ-FR-WEB-COMPONENTS）：组件真源=真机 dsh 参照（doc/dsh-web-reference/，不得引入 dsh 没有的交互语义；原静态样本页已删除）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面（W6）；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
 
 ## Scenarios
 
@@ -113,8 +113,8 @@ Rule: REQ-FR-WEB-9 — 前端与验收收口（工程/传输/组件三切片见�
 ## Source Trace
 
 - doc/prd.md#18.5: Web 能力清单级规格；详案附录先行评审后再动工
-- doc/appendix-web-v3.md: 详案附录 v3 定稿（2026-11-22 用户评审通过；§0 范围不变式、§1 分工矩阵、§2 B 案架构、§3–§8 六域设计、§9 装配与 CLI、§10 前端、§11 端点/事件源码锚定表、§12 W0–W6 分期、§13 九条验收）
-- doc/appendix-web-sample/: 静态样本页（组件真源，裁决③⑦）
+- doc/prd.md#18.5 / §19.2: Web 入口需求与决策记录（原详案附录 v3 已删除，其有效内容吸收到 PRD 与各切片需求）
+- doc/dsh-web-reference/: 真机 dsh 截图/DOM/LEDGER 台账（现行组件与交互真源；原静态样本页已删除）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/host/webserver、client/connection、api/gateway、api/remote-access、api/session-controller、api/settings-controller、packages/api/remotes/src/remote-events.ts:27-54（28 条白名单）等，附录 §1 分工矩阵逐行映射
 - PRD 19.2 条 26（plugin install 结构化拒绝）、条 2（品牌替换面）
 - confidence: high（附录 v3 定稿；端点/事件/装配/验收全部源码锚定）

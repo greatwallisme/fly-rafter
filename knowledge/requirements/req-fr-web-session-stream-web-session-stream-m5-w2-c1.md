@@ -139,8 +139,8 @@ Rule: REQ-FR-WEB-SESSION-STREAM-5 — 装配与线程纪律
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §6.1（逻辑流）、§8.1（session 19 方法，follow/control 的 stream 形态）、§12 W2、§13 验收 1（浏览器流式渲染）
+- PRD 18.5/§19.2 §6.1（逻辑流）、§8.1（session 19 方法，follow/control 的 stream 形态）、§12 W2、§13 验收 1（浏览器流式渲染）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/{history,assistant-stream,types}.ts、packages/api/gateway/src/stream-server.ts、packages/api/agent/src/assistant-stream.ts
-- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；`control`/`attachment` 归 W2-c2
+- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型）；`control`/`attachment` 归 W2-c2
 - 描述符注册缺口：W2-a 条款 2 已定「适配器在 attach 后逐条注册」，但实现与测试均未落地——本片补实现、补真装配探点
 - confidence: high（dsh 源码逐函数锚定；mux-poll 为跨 FFI 不可推送事实下的载体拉取设计，语义与 dsh async iterator 等价）

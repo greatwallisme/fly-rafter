@@ -122,7 +122,7 @@ Rule: REQ-FR-WEB-API-5 — 装配与线程纪律
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.2（精确路由表与状态族）、§8.3（`/api/file` 帽）、§4.4（bridge body-mode）、§9.1（fr-web-api 装配行）、§12 W1-d
+- PRD 18.5/§19.2 §8.2（精确路由表与状态族）、§8.3（`/api/file` 帽）、§4.4（bridge body-mode）、§9.1（fr-web-api 装配行）、§12 W1-d
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/media-references.ts、packages/session-query/session-log-export/src/{index,archive,routes}.ts、packages/client/ui-deliverables/src/{presented,present-open,changes}.ts、packages/client/connection/src/rpc-host.ts:207-232
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；上传路由整段归 W2（用户裁决 2026-11-23）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）；上传路由整段归 W2（用户裁决 2026-11-23）
 - confidence: high（附录 v3 定稿；dsh 路由面逐函数锚定；16 MiB 单回复上限为 dougong 源码实证）

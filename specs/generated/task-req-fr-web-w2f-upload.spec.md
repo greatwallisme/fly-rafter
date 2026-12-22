@@ -24,7 +24,6 @@ depends: [task-req-fr-web-w2b-session, task-req-fr-web-w1d-api, task-req-fr-web-
 - crates/fr-web-api/**
 - crates/fr-wire/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-upload-web-m5-w2-f.md
 - specs/generated/task-req-fr-web-upload-web-m5-w2-f.spec.md
 - .planning/**

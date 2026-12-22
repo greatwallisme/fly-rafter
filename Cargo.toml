@@ -170,8 +170,8 @@ crossterm = "0.28"
 pulldown-cmark = { version = "0.10", default-features = false }
 unicode-width = "=0.2.0"
 unicode-segmentation = "=1.13.3"
-# M1 acceptance benchmark harness (REQ-FR-AGENT-LOOP-5, PRD 22): the
-# recorded throughput figures live in doc/m1-acceptance.md.
+# M1 acceptance benchmark harness (REQ-FR-AGENT-LOOP-5, PRD 21/22):
+# acceptance evidence is recorded in specs/generated contracts and .planning.
 criterion = "0.7"
 
 # Internal crates

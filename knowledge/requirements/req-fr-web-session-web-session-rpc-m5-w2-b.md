@@ -118,7 +118,7 @@ Rule: REQ-FR-WEB-SESSION-5 — 聚合归属与隔离
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.1（session 19 方法）、§8.6（RPC 契约纪律）、§11.3（session 端点源码行号）、§12 W2
+- PRD 18.5/§19.2 §8.1（session 19 方法）、§8.6（RPC 契约纪律）、§11.3（session 端点源码行号）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/{index,agent,list,history,commands,control,catalog,model-selection-projection}.ts、packages/api/gateway/src/index.ts
-- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；`follow/control` stream 与 `attachment` multipart 归 W2-c，上传两路与事件桥另属切片
+- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；`follow/control` stream 与 `attachment` multipart 归 W2-c，上传两路与事件桥另属切片
 - confidence: high（dsh 源码逐函数锚定；fr domain 服务经既有 service 面组合）

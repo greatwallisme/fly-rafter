@@ -31,10 +31,11 @@ cargo build --workspace
 step "cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
-step "structural ratchets (size / duplicate deps / unwrap audit)"
+step "structural ratchets (size / duplicate deps / unwrap audit / doc links)"
 python3 scripts/checks/check-size.py
 python3 scripts/checks/check-deps.py
 python3 scripts/checks/check_unwraps.py
+python3 scripts/checks/check-doc-links.py
 
 step "cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings

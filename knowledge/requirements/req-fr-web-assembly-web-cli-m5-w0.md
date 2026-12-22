@@ -41,7 +41,7 @@ Rule: REQ-FR-WEB-ASSEMBLY-1 — 装配与 CLI
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §9（装配与 CLI）、§12 W0、§15 剩余问题 1（crate 命名/边界）
+- PRD 18.5/§19.2 §9（装配与 CLI）、§12 W0、§15 剩余问题 1（crate 命名/边界）
 - doc/prd.md#18.5（Web 能力清单级规格）、PRD 4.4（web 缝入合同真源）
 - 拆出于 REQ-FR-WEB（2026-11-23 用户裁定：逐切片需求模型）
 - confidence: high（附录 v3 定稿；W0 切片已在 commit aaeba15 交付）

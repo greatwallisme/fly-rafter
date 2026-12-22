@@ -9,6 +9,7 @@
 - `check-size.py` — 文件大小、目录结构、环境/文件/锁访问 ratchet。
 - `check-deps.py` — 重复依赖基线与 `fr-wire` 依赖白名单。
 - `check_unwraps.py` — unwrap/expect/panic 逐文件 ratchet。
+- `check-doc-links.py` — Markdown 中本地 `doc/...` 引用死链检查（`.planning/` 历史日志除外）。
 
 ## source/ — dsh 源同步与生成物校验
 

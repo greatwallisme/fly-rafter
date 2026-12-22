@@ -21,7 +21,7 @@ Fly Rafter (飞椽, command `fr`) is a Rust AI agent harness built on the [dougo
 
 ## Development
 
-**All development happens on the `develop` branch.** `master` is the verified release/milestone snapshot and must not receive daily development commits directly. The full development discipline (branching, quality gates, baseline rules, review checklist, CI) is defined in [`doc/develop.md`](doc/develop.md), with structural ratchets in [`doc/quality-gates.md`](doc/quality-gates.md) and the commit checklist in [`doc/commit-template.txt`](doc/commit-template.txt).
+**All development happens on the `develop` branch.** `master` is the verified release/milestone snapshot and must not receive daily development commits directly. The full development discipline (branching, quality gates, baseline rules, review checklist, CI) is defined in [`doc/develop.md`](doc/develop.md), with the commit checklist in [`doc/commit-template.txt`](doc/commit-template.txt).
 
 ```sh
 git switch develop
@@ -149,7 +149,7 @@ Notes:
 
 - Always build the workspace before running tests; e2e suites load real cdylib plugin artifacts.
 - Some parallel workspace tests have known load-sensitive flakes; rerun failures in isolation and investigate your own changes first. Do not mask failures with `--test-threads=1` or relaxed assertions.
-- `agent-spec guard` is run manually and triaged against the known queue; pre-commit hooks are intentionally not installed. Structural ratchets and baseline rules are mandatory — see [`doc/quality-gates.md`](doc/quality-gates.md).
+- `agent-spec guard` is run manually and triaged against the known queue; pre-commit hooks are intentionally not installed. Structural ratchets and baseline rules are mandatory — see [`doc/develop.md`](doc/develop.md).
 - Long-running test suites should run as a single instance with full output saved under `/tmp`.
 
 ## Documentation
@@ -157,9 +157,9 @@ Notes:
 | Document | Purpose |
 | --- | --- |
 | [`doc/prd.md`](doc/prd.md) | Single source of truth for requirements, decisions, deviations, and scope exclusions. |
-| [`doc/coverage-audit.md`](doc/coverage-audit.md) | Requirement/contract coverage audit. |
-| [`doc/m1-acceptance.md`](doc/m1-acceptance.md), [`doc/m5-acceptance.md`](doc/m5-acceptance.md) | Acceptance evidence and reproduction commands. |
-| [`doc/appendix-web-v3.md`](doc/appendix-web-v3.md) | Web entry implementation specification. |
+| [`doc/develop.md`](doc/develop.md) | Development discipline, structural ratchets, baseline rules, and review checklist. |
+| [`doc/requirements-intake.md`](doc/requirements-intake.md) | KLL requirement intake source (imported into `knowledge/requirements/`). |
+| [`doc/dsh-web-reference/`](doc/dsh-web-reference/) | Real-machine dsh web reference: screenshots, DOM snapshots, and the 102-item LEDGER. |
 | [`doc/web-serving-runbook.md`](doc/web-serving-runbook.md) | Web startup, port, TLS, and remote-access operations guide. |
 | [`doc/catalog/tool-catalog.md`](doc/catalog/tool-catalog.md) | Generated model-facing tool catalog. |
 | [`doc/catalog/config-catalog.md`](doc/catalog/config-catalog.md) | Generated configuration catalog across the five profiles. |

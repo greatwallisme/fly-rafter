@@ -21,7 +21,7 @@ Fly Rafter（飞椽，命令 `fr`）是以 [dougong](https://crates.io/crates/do
 
 ## 开发纪律
 
-**所有后续开发均在 `develop` 分支上进行。** `master` 仅作为已验收的发布/里程碑快照，禁止直接提交日常开发改动。完整开发纪律（分支、门禁、基线、评审、CI）见 [`doc/develop.md`](doc/develop.md)，结构红线见 [`doc/quality-gates.md`](doc/quality-gates.md)，提交模板见 [`doc/commit-template.txt`](doc/commit-template.txt)。
+**所有后续开发均在 `develop` 分支上进行。** `master` 仅作为已验收的发布/里程碑快照，禁止直接提交日常开发改动。完整开发纪律（分支、门禁、基线、评审、CI）见 [`doc/develop.md`](doc/develop.md)，提交模板见 [`doc/commit-template.txt`](doc/commit-template.txt)。
 
 ```sh
 git switch develop
@@ -157,9 +157,9 @@ agent-spec lifecycle <spec> --code . --format json
 | 文档 | 用途 |
 | --- | --- |
 | [`doc/prd.md`](doc/prd.md) | 需求、决策、偏差与范围排除的唯一真源。 |
-| [`doc/coverage-audit.md`](doc/coverage-audit.md) | 需求与合约的覆盖度审计。 |
-| [`doc/m1-acceptance.md`](doc/m1-acceptance.md)、[`doc/m5-acceptance.md`](doc/m5-acceptance.md) | 验收证据与复现命令。 |
-| [`doc/appendix-web-v3.md`](doc/appendix-web-v3.md) | Web 入口实现规格。 |
+| [`doc/develop.md`](doc/develop.md) | 开发纪律、结构红线、基线规则与评审清单。 |
+| [`doc/requirements-intake.md`](doc/requirements-intake.md) | KLL 需求导入源（导入到 `knowledge/requirements/`）。 |
+| [`doc/dsh-web-reference/`](doc/dsh-web-reference/) | 真机 dsh web 参照：截图、DOM 快照与 102 条 LEDGER 台账。 |
 | [`doc/web-serving-runbook.md`](doc/web-serving-runbook.md) | Web 启动、端口、TLS 与远程访问运维规程。 |
 | [`doc/catalog/tool-catalog.md`](doc/catalog/tool-catalog.md) | 生成式模型工具目录。 |
 | [`doc/catalog/config-catalog.md`](doc/catalog/config-catalog.md) | 五个 profile 的生成式配置目录。 |

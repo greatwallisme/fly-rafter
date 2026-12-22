@@ -138,5 +138,5 @@ Rule: REQ-FR-WEB-SUBAGENT-5 — 前端子代理面
   那么 前者「正在加载子智能体…」，后者按 dsh isKnownLeaf 视为已知叶子
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.5
+- doc/prd.md#18.5
 

@@ -27,7 +27,6 @@ M5 Web 入口 W2 的 session 命名空间（附录 v3 §8.1/§12 W2；dsh `api/s
 - crates/fr-agent-loop/**
 - crates/fr-wire/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-session-web-session-rpc-m5-w2-b.md
 - specs/generated/task-req-fr-web-w2b-session.spec.md
 - .planning/**

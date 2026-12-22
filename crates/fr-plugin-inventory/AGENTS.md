@@ -1,6 +1,6 @@
 # fr-plugin-inventory（crates/fr-plugin-inventory/）
 
-插件清单/管理（附录 v3 §11.5/§9.1）。
+插件清单/管理（PRD 18.5 / REQ-FR-WEB-11.5）。
 
 ## 形态与契约
 
@@ -28,4 +28,4 @@
 ## 测试与合约
 
 - `cargo test -p fr-plugin-inventory`（engine 组合/写面/拒绝与壳分派单测）。
-- 合约：REQ-FR-WEB（`doc/appendix-web-v3.md` §11.5/§9.1；组件面见 `specs/generated/task-req-fr-web-w5e3-components.spec.md`；装配常量见 `task-req-fr-web-w0-assembly.spec.md`）。
+- 合约：REQ-FR-WEB（组件面见 `specs/generated/task-req-fr-web-w5e3-components.spec.md`；装配常量见 `task-req-fr-web-w0-assembly.spec.md`）。

@@ -144,7 +144,7 @@ Rule: REQ-FR-WEB-RPC-5 — 装配与线程纪律
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.6（RPC 契约纪律）、§6.2–§6.3（schema gate、access 顺序）、§9.1（装配行表）、§12 W2
+- PRD 18.5/§19.2 §8.6（RPC 契约纪律）、§6.2–§6.3（schema gate、access 顺序）、§9.1（装配行表）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/connection/src/{rpc-host.ts,rpc-schema.ts,rpc.ts}、packages/api/gateway/src/index.ts（dispatchRpc/invokeRpc/prepareInvocation/encodeRpcResult/rpcFailure）
-- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；各 namespace 业务方法与事件桥归后续切片
+- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；各 namespace 业务方法与事件桥归后续切片
 - confidence: high（dsh 源码逐函数锚定；fr-schema 单一校验引擎为 PRD CONFIG-3 既有判例）

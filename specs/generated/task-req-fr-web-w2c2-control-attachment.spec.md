@@ -34,7 +34,6 @@ M5 Web 入口 W2-c 的第二片、也是 session 命名空间的收口片（附�
 - crates/fr-wire/**
 - crates/fr/**
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-session-control-**
 - specs/generated/task-req-fr-web-w2c2-control-attachment.spec.md
 - .planning/**

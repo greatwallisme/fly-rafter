@@ -40,7 +40,7 @@
 ## 环境快照（M5）
 
 - `src/process.rs`：`install_process_snapshot()` 由入口 `fr` 在 `main` 首行调用；`var`/`var_os`/`vars` 读取快照（未安装时回退实时进程环境，供单元测试与库消费者）。
-- 插件/rlib 不得直接调用 `std::env::var*`；`FR_*` 清单见 `doc/env-inventory.md`。
+- 插件/rlib 不得直接调用 `std::env::var*`；`FR_*` 环境事实见 `doc/prd.md` §5 环境适配总表与 `fr_config::process` 快照。
 
 ## 测试与合约
 

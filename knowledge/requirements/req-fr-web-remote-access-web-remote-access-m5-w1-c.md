@@ -97,9 +97,9 @@ Rule: REQ-FR-WEB-REMOTE-ACCESS-5 — 事件与注入
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §7（remote-access 全量移植）、§6.3（access 决策点时序）、§9.1（fr-remote-access 装配行）、§12 W1-c
+- PRD 18.5/§19.2 §7（remote-access 全量移植）、§6.3（access 决策点时序）、§9.1（fr-remote-access 装配行）、§12 W1-c
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/remote-access/src/{index,types,snapshot}.ts、packages/api/gateway/src/access.ts
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）
 - confidence: high（附录 v3 定稿；dsh remote-access 574 行逐函数锚定）
 
 ## Open Questions

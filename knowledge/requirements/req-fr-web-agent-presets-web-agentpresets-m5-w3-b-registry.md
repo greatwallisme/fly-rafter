@@ -116,7 +116,7 @@ Rule: REQ-FR-WEB-AGENT-PRESETS-6 — 描述符与白名单
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§9.1（fr-agent-preset 行）/§11.3（三端点行号）/§11.8（agent-preset/selected）
+- PRD 18.5/§19.2 §8.4/§9.1（fr-agent-preset 行）/§11.3（三端点行号）/§11.8（agent-preset/selected）
 - PRD 19.2 条 52（全量裁决：装配行声明/registry 本体/select 写入链/不 mount 登记/web 档四行）
 - dsh 检出 687f282e：packages/preset/agent-preset-registry/src/{index,types,preset,session,mount,definition}.ts、packages/preset/agent-preset/src/index.ts、packages/bundle/web-app/{cordis.patch.yml:586,presets/*.patch.yml}、packages/api/session-controller/src/{agent,commands}.ts、packages/subagent/tool-subagent/src/preset-selection.ts（fr-subagent 能力位既有）
 - fr 既有承载：crates/fr-subagent（PRESET_SELECTED_EVENT declare+fold 注册）、crates/fr-session（header agentPreset/vocabulary）、crates/fr-agent-loop（turn_boundary）、crates/fr-headless（adopt.rs preset 拒绝链）、crates/fr-web-api（session.create agentPreset 既有）

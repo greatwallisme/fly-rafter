@@ -35,7 +35,6 @@ M5 Web 入口的第五片（附录 v3 §8.2/§8.3/§12 W1-d）：把 `/api` 的�
 - Cargo.lock
 - doc/catalog/config-catalog.md
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-web-m5-httpd-rpc.md
 - knowledge/requirements/req-fr-web-api-web-rpc-exact-routes-m5-w1-d.md
 - scripts/gen-config-catalog.py

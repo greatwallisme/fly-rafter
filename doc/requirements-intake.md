@@ -3,7 +3,7 @@
 | 项 | 值 |
 |---|---|
 | 来源 | doc/prd.md v1.0（2026-10-21 定稿） |
-| 状态 | 已确认（2026-10-21，用户裁决 1A 2B）：20 块导入 KLL；REQ-FR-WEB 延后至 M5 详案附录定稿后补导入（草稿存 doc/requirements-deferred-web.md） |
+| 状态 | 已确认（2026-10-21，用户裁决 1A 2B）：20 块导入 KLL；REQ-FR-WEB 已于 2026-11-22 移回本文件走 import 管线（原 requirements-deferred-web.md 存档已删除） |
 | 用途 | `agent-spec requirements import --from doc/requirements-intake.md --out knowledge/requirements` 的唯一输入 |
 | 图例 | 置信度记录于各块 Source Trace 条目；依赖为 REQ 块 id；场景用中文 DSL（解析器双语支持） |
 
@@ -8292,7 +8292,7 @@ None.
 <!-- agent-spec:requirement id=REQ-FR-WEB title="Web 入口（M5：httpd 载体 + 静态面 + RPC/事件/前端）" tags=web,entry source=doc/prd.md -->
 ## Problem
 
-Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另出详案附录并评审；详案附录 v3（doc/appendix-web-v3.md，2026-11-22）已经用户评审通过并定稿为 M5 实现真源——用户六项裁决（①B 案分层装配；②dsh web roster 全量移植；③前端组件真源=静态样本页；④新建 settings 服务；⑤附件上传必做；⑥命令形态 `fr --profile web`）与两项补充裁决（⑦样本页全 roster 面覆盖；⑧docs 基线先单独提交）。本需求锁定能力清单与安全/装配/协议面的不可减项；实现细节以附录 v3 §0–§10 为准，其 §11 端点/事件表（dsh 源码行号锚定）与 §12 W0–W6 分期是各切片合约的直接输入。
+Web 是第五入口（M5，能力清单级）。PRD 18.5 明确能力清单，原详案附录 v3 已于 2026-12-21 过期文档清理删除，其有效内容已吸收到 PRD 18.5、§19.2 决策记录与各切片需求。M5 实现真源为 PRD 18.5/§19.2、`doc/dsh-web-reference/`（真机 dsh 参照）与各切片合约——用户六项裁决（①B 案分层装配；②dsh web roster 全量移植；③前端组件真源=真机 dsh 参照（原静态样本页于 2026-12-01 作废并删除）；④新建 settings 服务；⑤附件上传必做；⑥命令形态 `fr --profile web`）与两项补充裁决（⑦roster 面覆盖；⑧docs 基线先单独提交）。本需求锁定能力清单与安全/装配/协议面的不可减项。
 
 ## Requirements
 
@@ -8300,7 +8300,7 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 - [REQ-FR-WEB-5] RPC 方法面 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载；exact 路由见 REQ-FR-WEB-API）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；`/api` unary 传输骨架（信封/描述符校验/access 决策/聚合派发/结果投影）见 REQ-FR-WEB-RPC。
 - [REQ-FR-WEB-6] 事件白名单与桥 MUST（附录 §11.8 全 28 条审计为准）：`approval/request` 与 `user-questions/request` 是 waterfall-only（fr-approval 当前 service answerer、fr-tools-builtin user-questions 需新增事件桥：answerer 请求经 `$events` 下发、等 `$events/result` 应答，fail-closed——应答链断裂 → `'unavailable'`）；`userQuestions.answer`（unary）+`attachWait`（stream）负责 continued 路径（超时 `ASK_TIMED_OUT` 同语义）；api-session/* 五事件、settings/document-updated、schedule/changed 由 fr 侧新发射；`llm/adapters-updated` 在 fr-llm 新增 emit（W3 钉测）或经用户裁决登记死源；死源/排除条目（agent-preset/selected 落地前、deepseek-account/*、cordis/*、permission-presets/catalog-changed、plugin-manager/*、plugin-market/changed）不写进客户端类型、不伪造发射。
 - [REQ-FR-WEB-7] settings/credentials/llm/agentPresets 面 MUST（附录 §8.4）：`fr-settings` 新建（describe 返回命名空间/字段/版本；update/replace/mutate 带 `expectedRevision` 乐观并发；openSettingsDocument；`settings/document-updated` 写入后发射；命名空间覆盖 general/models/agent-loop/shell/subagent/web-search/session-log/plugins——具体清单 W3 合同定）；credentials describe(掩码)/set/unset；llm listProviders/listConfigurableProviders/remoteDiscoverModels；agentPresets（fr 无 preset 注册表时该 namespace 为死源如实、不写进 M5 验收）。
-- [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13，前端工程/传输/组件三切片见 REQ-FR-WEB-FRONTEND / REQ-FR-WEB-TRANSPORT / REQ-FR-WEB-COMPONENTS）：组件真源=静态样本页（doc/appendix-web-sample/，样本不得引入 dsh 没有的交互语义）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面（W6）；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
+- [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13，前端工程/传输/组件三切片见 REQ-FR-WEB-FRONTEND / REQ-FR-WEB-TRANSPORT / REQ-FR-WEB-COMPONENTS）：组件真源=真机 dsh 参照（doc/dsh-web-reference/，不得引入 dsh 没有的交互语义；原静态样本页已删除）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面（W6）；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
 
 ## Scenarios
 
@@ -8396,8 +8396,8 @@ Rule: REQ-FR-WEB-9 — 前端与验收收口（工程/传输/组件三切片见�
 ## Source Trace
 
 - doc/prd.md#18.5: Web 能力清单级规格；详案附录先行评审后再动工
-- doc/appendix-web-v3.md: 详案附录 v3 定稿（2026-11-22 用户评审通过；§0 范围不变式、§1 分工矩阵、§2 B 案架构、§3–§8 六域设计、§9 装配与 CLI、§10 前端、§11 端点/事件源码锚定表、§12 W0–W6 分期、§13 九条验收）
-- doc/appendix-web-sample/: 静态样本页（组件真源，裁决③⑦）
+- doc/prd.md#18.5 / §19.2: Web 入口需求与决策记录（原详案附录 v3 已删除，其有效内容吸收到 PRD 与各切片需求）
+- doc/dsh-web-reference/: 真机 dsh 截图/DOM/LEDGER 台账（现行组件与交互真源；原静态样本页已删除）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/host/webserver、client/connection、api/gateway、api/remote-access、api/session-controller、api/settings-controller、packages/api/remotes/src/remote-events.ts:27-54（28 条白名单）等，附录 §1 分工矩阵逐行映射
 - PRD 19.2 条 26（plugin install 结构化拒绝）、条 2（品牌替换面）
 - confidence: high（附录 v3 定稿；端点/事件/装配/验收全部源码锚定）
@@ -8407,7 +8407,7 @@ Rule: REQ-FR-WEB-9 — 前端与验收收口（工程/传输/组件三切片见�
 None.
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-CONNECTION title="Web 连接安全面（M5 W1-b 切片模型）" tags=web,entry,connection source=doc/appendix-web-v3.md#4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-CONNECTION title="Web 连接安全面（M5 W1-b 切片模型）" tags=web,entry,connection source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 入口的连接安全面（附录 v3 §4 与 §12 W1-b）：每个 `/api` 请求先过 trust fence（防 DNS rebinding 与跨站），再以启动令牌/HMAC 签名 cookie 完成浏览器与 API 两种主体的认证，Peer 承载 principal/interactions/abort 生命周期，`/api` 前缀桥把请求体按每路由声明的 buffered/streaming 方式交给下层并用 300 MiB 双帽与响应侧断连保护进程。本需求是 M5 能力需求 `REQ-FR-WEB` 的安全切片——拆出为独立需求，使 W1-b 合同恰好对应一个就绪工作单元（agent-spec 的 `requirement-multiple-specs` 规则），其合同为 `task-req-fr-web-w1b-connection.spec.md`。
@@ -8462,9 +8462,9 @@ Rule: REQ-FR-WEB-CONNECTION-1 — trust/auth/peer/bridge
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §4（trust/auth/peer/bridge 全量移植）、§9.1（fr-web-connection 装配行）、§12 W1-b
+- PRD 18.5/§19.2 §4（trust/auth/peer/bridge 全量移植）、§9.1（fr-web-connection 装配行）、§12 W1-b
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/connection/src/{api-request-trust,browser-auth,peer,http-bridge,connect-protocol,api-path,rpc-host}.ts
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）
 - PRD 19.2 条 2（品牌替换：fr-auth- cookie 前缀、web-connection credentials scope）
 - confidence: high（附录 v3 定稿；dsh host 半源码逐函数锚定）
 
@@ -8472,7 +8472,7 @@ Rule: REQ-FR-WEB-CONNECTION-1 — trust/auth/peer/bridge
 
 None.
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-ASSEMBLY title="Web 入口装配与 CLI（M5 W0 切片模型）" tags=web,entry,assembly source=doc/appendix-web-v3.md#9 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-ASSEMBLY title="Web 入口装配与 CLI（M5 W0 切片模型）" tags=web,entry,assembly source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 入口的装配骨架与 CLI 形状（附录 v3 §9 与 §12 W0）：12 crate 分层、`fr-web` ↔ `fr-web-connection` 的惰性挂接（无 descriptor 静态 inject 环）、每 crate 独立 kebab-case 配置面、`web` profile bundle 恒在层 1，以及 `fr --profile web` 的旗标面与 URL 广告语义。本需求是 M5 能力需求 `REQ-FR-WEB` 的装配切片——拆出为独立需求，使每个任务合同恰好对应一个就绪工作单元（agent-spec 的 `requirement-multiple-specs` 规则），装配切片合同为 `task-req-fr-web-w0-assembly.spec.md`。
@@ -8507,12 +8507,12 @@ Rule: REQ-FR-WEB-ASSEMBLY-1 — 装配与 CLI
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §9（装配与 CLI）、§12 W0、§15 剩余问题 1（crate 命名/边界）
+- PRD 18.5/§19.2 §9（装配与 CLI）、§12 W0、§15 剩余问题 1（crate 命名/边界）
 - doc/prd.md#18.5（Web 能力清单级规格）、PRD 4.4（web 缝入合同真源）
 - 拆出于 REQ-FR-WEB（2026-11-23 用户裁定：逐切片需求模型）
 - confidence: high（附录 v3 定稿；W0 切片已在 commit aaeba15 交付）
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-GATEWAY title="Web 网关 mux 协议面（M5 W1-c 切片模型）" tags=web,entry,gateway source=doc/appendix-web-v3.md#6 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-GATEWAY title="Web 网关 mux 协议面（M5 W1-c 切片模型）" tags=web,entry,gateway source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 网关的 mux 协议面（附录 v3 §6 与 §12 W1-c）：浏览器与 Host 之间唯一的流传输 `/api/remote.mux` 承载四型上行/三型下行 JSON 文本帧、每逻辑流独立可取消、每流 262144 字节 uplink 预算、`$events` 内部事件流（ready/emit/waterfall/cancel 与 `$events/result` 回执）、以及 `typert` 等价的 exact-named-args 校验层。socket 的物理面属载体 `fr-web`（W1-a/W1-b 已确立：载体持全部 socket，含 TLS 会话与升级后的 RFC6455 帧层），协议面属本 crate——两者以「载体每收一帧调一次网关端点、网关回下行帧与可选的关闭指令」往返，不引入第二条通道。RPC 方法注册表与业务派发桥属 W1-d；access 策略机制属 REQ-FR-WEB-REMOTE-ACCESS。本需求是 `REQ-FR-WEB` 的网关切片——拆出为独立需求，使 W1-c 合同恰好对应一个就绪工作单元（agent-spec 的 `requirement-multiple-specs` 规则），其合同为 `task-req-fr-web-w1c-gateway.spec.md`。
@@ -8620,16 +8620,16 @@ Rule: REQ-FR-WEB-GATEWAY-5 — 装配面
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §6（gateway：mux 逻辑流、schema gate、access 决策点、remote-events 白名单）、§9.1（fr-web-gateway 装配行）、§12 W1-c
+- PRD 18.5/§19.2 §6（gateway：mux 逻辑流、schema gate、access 决策点、remote-events 白名单）、§9.1（fr-web-gateway 装配行）、§12 W1-c
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/gateway/src/{stream-protocol,stream-server,index,access,types,remote-error-codes}.ts
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）
 - confidence: high（附录 v3 定稿；dsh gateway 2682 行 host 半逐函数锚定）
 
 ## Open Questions
 
 None.
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-REMOTE-ACCESS title="Web remote-access 策略机制（M5 W1-c 切片模型）" tags=web,entry,access source=doc/appendix-web-v3.md#7 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-REMOTE-ACCESS title="Web remote-access 策略机制（M5 W1-c 切片模型）" tags=web,entry,access source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 的非 owner 方法级访问控制机制（附录 v3 §7 与 §12 W1-c）：网关在 codec 解码之后、lookup 解析之前调用 `decide()`；每个 principal kind 只能注册一条业务策略；策略的 `bindings()` 每次决策重算（不跨决策缓存，时间态语义）；策略抛错收敛为 `policy-failed` 且同策略后续失败静默直至 `invalidate()`；资源解析有三级优先级；每个 Peer 各自读取访问快照（index 基线 + `follow()` 流）。M5 只交付**机制**——业务策略（liveshare 类）另裁，W1-c 用测试策略钉住 decide/快照/follow。本需求是 `REQ-FR-WEB` 的访问控制切片——拆出为独立需求，使 W1-c 合同恰好对应一个就绪工作单元，其合同为 `task-req-fr-web-w1c-gateway.spec.md`。
@@ -8720,16 +8720,16 @@ Rule: REQ-FR-WEB-REMOTE-ACCESS-5 — 事件与注入
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §7（remote-access 全量移植）、§6.3（access 决策点时序）、§9.1（fr-remote-access 装配行）、§12 W1-c
+- PRD 18.5/§19.2 §7（remote-access 全量移植）、§6.3（access 决策点时序）、§9.1（fr-remote-access 装配行）、§12 W1-c
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/remote-access/src/{index,types,snapshot}.ts、packages/api/gateway/src/access.ts
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）
 - confidence: high（附录 v3 定稿；dsh remote-access 574 行逐函数锚定）
 
 ## Open Questions
 
 None.
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-API title="Web RPC 适配层 exact routes（M5 W1-d 切片模型）" tags=web,entry,api source=doc/appendix-web-v3.md#8 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-API title="Web RPC 适配层 exact routes（M5 W1-d 切片模型）" tags=web,entry,api source=doc/prd.md#18.5 -->
 ## Problem
 
 Web RPC 适配层的精确 HTTP 路由面（附录 v3 §8.2/§8.3/§12 W1-d）：`/api/file`（内联图片/文件读取，状态族 400/403/404/413/499）、`/api/session.export`（会话 ZIP 导出，400/404/500 + HEAD）、deliverables 五路由（`present.host`/`present.open`/`changes.summary`/`changes.open`/`changes.diff`，fr 无 native 时的真实缺省应答）、以及载体侧每路由 `body-mode` 声明制（buffered 双帽 413、streaming 逐块泵与响应侧断连）。socket 属载体 `fr-web`（W1-a/W1-b/W1-c 判例），路由在 `/api` fence+admit 之后派发；`fr-web-api` 只承载 exact 路由的字节语义，不持有 socket。上传两路（`fileUploads.upload` + `/api/session/uploadFileBinary`）与 receipt 认领属 W2（附录 §12 W2「上传链」整段，2026-11-23 用户裁决），W1-d 只交付载体的 streaming body-mode 机制。RPC 方法注册表（session/commands/goals 等）属 W2；本需求是 `REQ-FR-WEB` 的 API 适配切片——拆出为独立需求，使 W1-d 合同恰好对应一个就绪工作单元，其合同为 `task-req-fr-web-w1d-api.spec.md`。
@@ -8845,13 +8845,13 @@ Rule: REQ-FR-WEB-API-5 — 装配与线程纪律
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.2（精确路由表与状态族）、§8.3（`/api/file` 帽）、§4.4（bridge body-mode）、§9.1（fr-web-api 装配行）、§12 W1-d
+- PRD 18.5/§19.2 §8.2（精确路由表与状态族）、§8.3（`/api/file` 帽）、§4.4（bridge body-mode）、§9.1（fr-web-api 装配行）、§12 W1-d
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/media-references.ts、packages/session-query/session-log-export/src/{index,archive,routes}.ts、packages/client/ui-deliverables/src/{presented,present-open,changes}.ts、packages/client/connection/src/rpc-host.ts:207-232
-- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；上传路由整段归 W2（用户裁决 2026-11-23）
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型）；上传路由整段归 W2（用户裁决 2026-11-23）
 - confidence: high（附录 v3 定稿；dsh 路由面逐函数锚定；16 MiB 单回复上限为 dougong 源码实证）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-RPC title="Web RPC 派发桥（M5 W2-a 切片模型）" tags=web,entry,rpc source=doc/appendix-web-v3.md#8.6 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-RPC title="Web RPC 派发桥（M5 W2-a 切片模型）" tags=web,entry,rpc source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 端的 unary RPC 传输面（附录 v3 §8.6 与 §12 W2 的骨架部分）：浏览器对 `/api/<namespace>/<method>` 发 POST `{type:'client-request',rpcId,method,payload:{args}}`，Host 在 `/api` prefix 座位上完成信封校验、描述符解析、exact named args 校验、access 决策，再派发给聚合适配器 `fr-web-api` 得到结果，并按 dsh 的 `{type:'server-response',rpcId,result}` 封套（含 binary 的 multipart 投影）作答。这一层是 dsh `api/gateway` 的 `dispatchRpc`/`invokeRpc`/`prepareInvocation` 与 `client/connection` 的 `rpcFetchHandler`/`fullResponse` 的逐函数对位，且必须落在既有的「载体持 socket、网关持协议、适配器持业务」三面判例之内：载体 `fr-web`（W1-a）只把已准入的请求交出去，网关 `fr-web-gateway`（W1-c）已持描述符注册表与 access 决策点，`fr-web-api`（W1-d）已持 `/api` 的 exact 路由与领域读面。本需求只锁定**传输与校验骨架**：各 namespace 的业务方法（session 19 方法、commands/goals/userQuestions 等）、上传两路与事件桥属后续切片，使本合同恰好对应一个就绪工作单元，其合同为 `task-req-fr-web-w2a-rpc-bridge.spec.md`。
@@ -8989,13 +8989,13 @@ Rule: REQ-FR-WEB-RPC-5 — 装配与线程纪律
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.6（RPC 契约纪律）、§6.2–§6.3（schema gate、access 顺序）、§9.1（装配行表）、§12 W2
+- PRD 18.5/§19.2 §8.6（RPC 契约纪律）、§6.2–§6.3（schema gate、access 顺序）、§9.1（装配行表）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/connection/src/{rpc-host.ts,rpc-schema.ts,rpc.ts}、packages/api/gateway/src/index.ts（dispatchRpc/invokeRpc/prepareInvocation/encodeRpcResult/rpcFailure）
-- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；各 namespace 业务方法与事件桥归后续切片
+- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；各 namespace 业务方法与事件桥归后续切片
 - confidence: high（dsh 源码逐函数锚定；fr-schema 单一校验引擎为 PRD CONFIG-3 既有判例）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-SESSION title="Web session RPC 命名空间（M5 W2-b 切片模型）" tags=web,entry,rpc,session source=doc/appendix-web-v3.md#8.1 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-SESSION title="Web session RPC 命名空间（M5 W2-b 切片模型）" tags=web,entry,rpc,session source=doc/prd.md#18.5 -->
 ## Problem
 
 `/api` unary RPC 传输骨架（REQ-FR-WEB-RPC，W2-a）之上，`session` 命名空间是 Web 端会话面的业务主体：浏览器通过 `session.list/search/page/projections/modelCatalog` 读会话面、通过 `create/rename/fork/prompt/cancel/updateQueue/selectModel/initializeDefaultModel` 写会话面，以及 `canOpenWorkspacePath/workspacePathApplications/openWorkspacePath` 的桌面探测面（附录 v3 §8.1、§11.3；dsh `api/session-controller/src/index.ts` 与各子控制器）。fr 侧不重建会话业务，而是把既有 domain 服务（`agent`/`session-persistence`/`session-query`/`session-projections`/`session-projection-cache`/`session-title`/`llm`/`attachments`）经 `webApi#rpc-call` 聚合派发组合起来。本需求锁定 W2-b 的 16 个 unary 方法面（`follow/control` stream 与 `attachment` multipart 归 W2-c），其合同为 `task-req-fr-web-w2b-session.spec.md`。
@@ -9107,13 +9107,13 @@ Rule: REQ-FR-WEB-SESSION-5 — 聚合归属与隔离
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.1（session 19 方法）、§8.6（RPC 契约纪律）、§11.3（session 端点源码行号）、§12 W2
+- PRD 18.5/§19.2 §8.1（session 19 方法）、§8.6（RPC 契约纪律）、§11.3（session 端点源码行号）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/{index,agent,list,history,commands,control,catalog,model-selection-projection}.ts、packages/api/gateway/src/index.ts
-- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；`follow/control` stream 与 `attachment` multipart 归 W2-c，上传两路与事件桥另属切片
+- 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；`follow/control` stream 与 `attachment` multipart 归 W2-c，上传两路与事件桥另属切片
 - confidence: high（dsh 源码逐函数锚定；fr domain 服务经既有 service 面组合）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-SESSION-STREAM title="Web session stream 面（M5 W2-c1 切片模型）" tags=web,entry,rpc,session,stream source=doc/appendix-web-v3.md#8.1 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-SESSION-STREAM title="Web session stream 面（M5 W2-c1 切片模型）" tags=web,entry,rpc,session,stream source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 端的 session **stream** 面（附录 v3 §8.1 的 `follow`、§6.1 的 mux 逻辑流；dsh `api/session-controller/src/history.ts` 的 `SessionHistoryController.page/follow` 与 `api/agent` 的 `assistant-stream.ts`）。W2-b 已交付 16 个 unary 方法，W2-c 交付其余三条：`session.follow`（stream）、`session.control`（stream）、`session.attachment`（multipart）。本需求锁定 **W2-c1**：让 RPC 面在真实装配下第一次真正可达（描述符注册从未发生的功能洞）、为 mux 引入下行推送通道（现有协议是严格请求-应答，stream 帧无路可走）、并交付 `session.follow` 的 snapshot + durable 事件 + assistant-stream 三形帧。`session.control` 与 `session.attachment` 归 W2-c2。
@@ -9246,14 +9246,14 @@ Rule: REQ-FR-WEB-SESSION-STREAM-5 — 装配与线程纪律
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §6.1（逻辑流）、§8.1（session 19 方法，follow/control 的 stream 形态）、§12 W2、§13 验收 1（浏览器流式渲染）
+- PRD 18.5/§19.2 §6.1（逻辑流）、§8.1（session 19 方法，follow/control 的 stream 形态）、§12 W2、§13 验收 1（浏览器流式渲染）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/{history,assistant-stream,types}.ts、packages/api/gateway/src/stream-server.ts、packages/api/agent/src/assistant-stream.ts
-- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；`control`/`attachment` 归 W2-c2
+- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型）；`control`/`attachment` 归 W2-c2
 - 描述符注册缺口：W2-a 条款 2 已定「适配器在 attach 后逐条注册」，但实现与测试均未落地——本片补实现、补真装配探点
 - confidence: high（dsh 源码逐函数锚定；mux-poll 为跨 FFI 不可推送事实下的载体拉取设计，语义与 dsh async iterator 等价）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-SESSION-CONTROL title="Web session control/attachment 面（M5 W2-c2 切片模型）" tags=web,entry,rpc,session,stream,multipart source=doc/appendix-web-v3.md#8.1 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-SESSION-CONTROL title="Web session control/attachment 面（M5 W2-c2 切片模型）" tags=web,entry,rpc,session,stream,multipart source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 端 session 面的最后两个端点：`session.control`（stream：全宿主 live 投影基线 + 逐条替换帧）与 `session.attachment`（unary + multipart 二进制投影：读**已入会话日志**的图片）。W2-c1 已交付描述符注册、mux 下行推送与 `session.follow`；本需求收口 W2-c2，把 `control` 接到现无变化通知的投影服务上，把 `attachment` 接到现无读面的日志引用校验上。两者都不是新业务：`control` 组合既有 `session-projections` 与 `session-persistence`，`attachment` 组合既有 `session-persistence` 日志读与 `attachments#read-image`；fr 侧不重建会话或附件语义。
@@ -9363,13 +9363,13 @@ Rule: REQ-FR-WEB-SESSION-CONTROL-5 — attachment 读取与投影
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.1（session 19 方法：`control` stream 与 `attachment` 读已入日志图片）、§8.6（multipart 二进制投影）、§11.3（端点表两行）、§12 W2
+- PRD 18.5/§19.2 §8.1（session 19 方法：`control` stream 与 `attachment` 读已入日志图片）、§8.6（multipart 二进制投影）、§11.3（端点表两行）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/session-controller/src/{control,commands,index,types}.ts（`SessionControlController`、`baseline`/`projectionBaseline`/`broadcast`、`attachment`、`referencedImage`/`imageInEvent`、`SessionControlFrame`/`SessionProjectionUpdate`）
-- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；`follow` 归 W2-c1 已交付
+- 拆出于 REQ-FR-WEB-SESSION 条款 5 的后续切片（2026-11-23 逐切片需求模型）；`follow` 归 W2-c1 已交付
 - 投影变化 emit 为 fr 侧缺口（`session-projections` 现无任何 changed 通知）；`attachments#read-image` 已存在（fr-wire `METHOD_READ_IMAGE`=6）
 - confidence: high（dsh 源码逐函数锚定；emit 面按 fr 插件事件模型落地，语义与 dsh `onChanged` 等价）
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-EVENTS title="Web $events 转发事件桥与 answerer 转发（M5 W2-d 切片模型）" tags=web,entry,events,waterfall,rpc source=doc/appendix-web-v3.md#6.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-EVENTS title="Web $events 转发事件桥与 answerer 转发（M5 W2-d 切片模型）" tags=web,entry,events,waterfall,rpc source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 端的跨宿主通知面：`$events` 逻辑流把宿主通知（`emit`）与作用域请求（`waterfall`）下发给浏览器，浏览器用 `$events/result` 回执。W1-c 已交付网关的 `$events` 帧协议、`EventHub`、`interactions` 门与结果校验，但**下发与回执两侧仍是存根**：`open_events` 把每个 generation 的 peer 硬编码为常量、把 `answers` 恒置 true（非 owner 也能收 waterfall）；`$events/result` 的 peer 恒为常量、owner/interactions 由客户端 payload 自报；`broadcast_event` 用恒拒的占位决策器且任何非 `global` 资源即判无效；`/api` 座位也还没有认领 `$events/result`（dsh `claimsEndpoint` 对它特判）。同时 `fr-web-api` 侧没有任何事件源：没有 register-events、没有白名单 listen、也没有 `api-session/*` 发射。本需求收口 W2-d，把两端接成真实链路：网关按真实 Peer 身份开门与回执、按真实策略过滤广播；`fr-web-api` 注册事件源、按 dsh 唯一白名单转发 28 条、并作为 approval/user-questions 的 answerer 把请求经 waterfall 下发、有界等待浏览器回执。
@@ -9510,22 +9510,22 @@ Rule: REQ-FR-WEB-EVENTS-7 — answerer 转发
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §6.1（$events 逻辑流、ready/emit/waterfall/cancel、$events/result 校验）、§6.4（remote-events 白名单 28 条）、§7（event:<name> 动作名、整帧决策、拒则丢弃）、§11.8（白名单逐条 fr 提供方审计）、§12 W2
+- PRD 18.5/§19.2 §6.1（$events 逻辑流、ready/emit/waterfall/cancel、$events/result 校验）、§6.4（remote-events 白名单 28 条）、§7（event:<name> 动作名、整帧决策、拒则丢弃）、§11.8（白名单逐条 fr 提供方审计）、§12 W2
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/gateway/src/{index.ts,stream-protocol.ts,client/remote-events.ts}（openRemoteEvents、broadcastRemoteEvent、dispatchRpc 的 $events/result 特判、deliverRemoteEvent、receiveRemoteEventResult）、packages/api/remotes/src/{remote-events.ts,index.ts}（API_REMOTE_FORWARDED_EVENTS、remoteEventSource、forwardWaterfall）、packages/api/session-controller/src/index.ts（api-session/* 五条发射触发面）
-- 拆出于 REQ-FR-WEB-GATEWAY 的 W1-c 存根后续（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；W1-c 已交付帧协议与 EventHub，网关身份/策略接线归本片
+- 拆出于 REQ-FR-WEB-GATEWAY 的 W1-c 存根后续（2026-11-23 逐切片需求模型）；W1-c 已交付帧协议与 EventHub，网关身份/策略接线归本片
 - fr 侧缺口：网关 open/result/broadcast 三处存根（硬编码 peer、恒拒决策器、资源恒无效）；fr-web-api 无 interaction 模块、无事件源、无 api-session 发射
 - confidence: high（dsh 源码逐函数锚定；answerer 有界等待形状沿用 PRD 19.2 条 58 既定三件套）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-FRONTEND title="Web 前端工程（M5 W1-e-1 切片模型）" tags=web,entry,frontend,build source=doc/appendix-web-v3.md#10 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-FRONTEND title="Web 前端工程（M5 W1-e-1 切片模型）" tags=web,entry,frontend,build source=doc/prd.md#18.5 -->
 ## Problem
 
-M5 Web 入口需要一个真实可构建的前端工程（附录 v3 §10、W1-e-1）：`web/`（workspace 顶层）React 18 + Vite 6 + TypeScript，产物 `web/dist`，生产入口由 `FR_WEB_DIST` 指向 dist 供 fr-web 静态面服务（W1-a 已实现 `DistConfig::from_index`）。组件真源=静态样本页 `doc/appendix-web-sample/`（2026-11-22 裁决③：DOM/令牌/几何逐值转写，样本不得引入 dsh 没有的交互语义，实现不得偏离样本几何与令牌——几何/令牌对齐由每片 code-review 人工对照，2026-11-24 用户裁决）。构建走独立 `scripts/check-web.sh`（node/pnpm 是 web 门禁的显式前置，不进 Rust check.sh、不成全仓硬依赖——2026-11-24 用户裁决维持）。版本基底与配置形状逐字取自 dsh `apps/web`（检出 687f282e：vite ^6.4.3、vitest ^4.1.11、typescript ^^6.0.3、react ^18.2.0、@vitejs/plugin-react ^4.7.0、`base:'./'`、`target:'es2022'`、`dedupe:['react','react-dom']`）。样本页五件令牌 CSS（tokens/dsh-base/dsh-elevation-font/dsh-scrollbar/dsh-corner-shape/dsh-focus）逐字复制进工程。
+M5 Web 入口需要一个真实可构建的前端工程（附录 v3 §10、W1-e-1）：`web/`（workspace 顶层）React 18 + Vite 6 + TypeScript，产物 `web/dist`，生产入口由 `FR_WEB_DIST` 指向 dist 供 fr-web 静态面服务（W1-a 已实现 `DistConfig::from_index`）。组件真源=真机 dsh 参照 `doc/dsh-web-reference/`（2026-12-01 重建真源：截图/DOM/LEDGER 102 条；原 2026-11-22 裁决③的静态样本页已作废并删除；不得引入 dsh 没有的交互语义）。构建走独立 `scripts/check-web.sh`（node/pnpm 是 web 门禁的显式前置，不进 Rust check.sh、不成全仓硬依赖——2026-11-24 用户裁决维持）。版本基底与配置形状逐字取自 dsh `apps/web`（检出 687f282e：vite ^6.4.3、vitest ^4.1.11、typescript ^^6.0.3、react ^18.2.0、@vitejs/plugin-react ^4.7.0、`base:'./'`、`target:'es2022'`、`dedupe:['react','react-dom']`）。六件令牌 CSS（tokens/dsh-base/dsh-elevation-font/dsh-scrollbar/dsh-corner-shape/dsh-focus）已按 dsh 真机/源码落位工程。
 
 ## Requirements
 
 - [REQ-FR-WEB-FRONTEND-1] 工程形态 MUST（附录 §10；dsh apps/web）：`web/` 为 npm 单工程（`package.json` `type:module`、scripts `build=vite build`/`test=vitest run`/`typecheck=tsc --noEmit`），devDependencies 含 react ^18.2.0、react-dom ^18.2.0、@vitejs/plugin-react ^4.7.0、vite ^6.4.3、vitest ^4.1.11、typescript ^6.0.3；`vite.config.ts` `base:'./'`（相对资产 URL，fr-web 静态面按原样服务）、`build.target:'es2022'`、`resolve.dedupe:['react','react-dom']`；`index.html` 结构对齐 dsh 形状（`<div id="root">` + `/src/main.ts` module 入口），标题为 Fly Rafter。
-- [REQ-FR-WEB-FRONTEND-2] 样本真源落位 MUST（附录 §10；裁决③）：`doc/appendix-web-sample/` 的 tokens.css/dsh-base.css/dsh-elevation-font.css/dsh-scrollbar.css/dsh-corner-shape.css/dsh-focus.css 六件逐字复制到 `web/src/styles/`；theme.css（壳层装配）与样本一致地装配令牌；`web/src/main.ts` 挂载 `#root`（对齐 dsh apps/web/src/main.ts 的入口形状，fr 侧无 desktop boot 臂——SRC dev-fallback/desktop 死臂不移植）。
+- [REQ-FR-WEB-FRONTEND-2] 令牌真源落位 MUST（附录 §10；裁决③，现行真源=doc/dsh-web-reference）：tokens.css/dsh-base.css/dsh-elevation-font.css/dsh-scrollbar.css/dsh-corner-shape.css/dsh-focus.css 六件令牌 CSS 落位 `web/src/styles/`（与真机 dsh 视觉一致）；theme.css（壳层装配）装配令牌；`web/src/main.ts` 挂载 `#root`（对齐 dsh apps/web/src/main.ts 的入口形状，fr 侧无 desktop boot 臂——SRC dev-fallback/desktop 死臂不移植）。
 - [REQ-FR-WEB-FRONTEND-3] 独立构建门 MUST（附录 §10；2026-11-24 用户裁决）：`scripts/check-web.sh` 在 `web/` 依次跑 `npm install --no-audit --no-fund`（幂等）、`npm run typecheck`（tsc --noEmit 零错误）、`npm run test`（vitest run 零失败）、`npm run build`（vite build 零警告产出 `web/dist/index.html`）；脚本缺席 node/npm 时给出明确安装指引并以非零退出（不在 Rust check.sh 中调用）；`.gitignore` 增 `web/node_modules/` 与 `web/dist/`。
 - [REQ-FR-WEB-FRONTEND-4] FR_WEB_DIST 前置对接 MUST（附录 §10；fr-web W1-a 既有）：`FR_WEB_DIST` 指向 `web/dist` 时静态面服务 index 与资产（index 过认证、其余资产公开——既有钉测面不回退）；`cargo test -p fr-web` 全绿不受 web/ 引入影响（四关保持纯 Rust，node 永不进 cargo test——2026-11-24 用户裁决）。
 
@@ -9546,9 +9546,9 @@ Rule: REQ-FR-WEB-FRONTEND-1 — 工程形态与版本基底
 Rule: REQ-FR-WEB-FRONTEND-2 — 样本令牌真源
 
 场景: 六件令牌 CSS 逐字
-  假设 doc/appendix-web-sample/ 六件令牌 CSS 为真源
+  假设 doc/dsh-web-reference/ 真机 dsh 令牌面为真源
   当 与 web/src/styles/ 对应文件比对
-  那么 字节一致（diff 为空）；theme.css 壳层职责与样本一致
+  那么 六件令牌 CSS 落位且与真机 dsh 视觉一致；theme.css 壳层职责与真机一致
 
 场景: 入口挂载形状
   假设 index.html 含 `<div id="root">`
@@ -9581,8 +9581,8 @@ Rule: REQ-FR-WEB-FRONTEND-4 — FR_WEB_DIST 对接
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#10: 前端工程、样本真源、传输客户端、check-web.sh 独立门
-- doc/appendix-web-sample/: 组件真源（裁决③⑦）；README 六件令牌 CSS 逐字副本清单
+- PRD 18.5/§19.2 §10: 前端工程、样本真源、传输客户端、check-web.sh 独立门
+- doc/dsh-web-reference/: 真机 dsh 参照（现行真源；原静态样本页已删除；六件令牌 CSS 已落位）
 - dsh 检出 687f282e: apps/web/package.json、apps/web/vite.config.ts、apps/web/index.html、apps/web/src/main.ts
 - 2026-11-24 用户裁决: 前端合约验证面不建桥（spec 绑 Rust 面，TS 逻辑由 check-web.sh 承担）；几何/令牌对齐由 code-review 人工对照
 - confidence: high（工程三件逐字基底；门禁形状=既有 check.sh 判例的 web 侧镜像）
@@ -9592,7 +9592,7 @@ Rule: REQ-FR-WEB-FRONTEND-4 — FR_WEB_DIST 对接
 None.
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-TRANSPORT title="Web 传输客户端（M5 W1-e-2 切片模型）" tags=web,entry,frontend,transport,ws,rpc source=doc/appendix-web-v3.md#10 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-TRANSPORT title="Web 传输客户端（M5 W1-e-2 切片模型）" tags=web,entry,frontend,transport,ws,rpc source=doc/prd.md#18.5 -->
 ## Problem
 
 浏览器侧需要与 fr 后端五缝（`/api` unary、`/api/remote.mux` mux、`/connect` token exchange）逐字对齐 dsh 的传输客户端（附录 v3 §10；dsh 真源四件：`packages/client/connection/src/client/rpc.ts` 的 fetch RPC 信封与响应校验、`client/connection.ts` 的 Connection generation 恢复梯、`api/gateway/src/client/stream-client.ts` 的 mux 逻辑流复用、`client/remote-events.ts` 的 `$events` generation source）。恢复梯数值是需求面的硬约束：500ms→1s→2s→4s→8s→10s 封顶持续、50–100% jitter、ready warn 3s 不取消、timeout 15s abort、`$events` 是唯一 generation 源、ended/错误/非 ready 开场/畸形帧任一 → generation 失效重连。fr 侧 web/ 是单工程不移植 cordis Context/typert，行为逐值对齐、结构按单工程重造。
@@ -9664,7 +9664,7 @@ Rule: REQ-FR-WEB-TRANSPORT-4 — $events generation
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#10: 传输客户端数值面（恢复梯全数值）
+- PRD 18.5/§19.2 §10: 传输客户端数值面（恢复梯全数值）
 - dsh 检出 687f282e: packages/client/connection/src/client/rpc.ts、client/connection.ts（backoffCap/backoffDelay/waitForReady）、api/gateway/src/client/stream-client.ts、client/remote-events.ts（parseRemoteEventReady/parseRemoteEventFrame）
 - 2026-11-24 用户裁决: 协议事实锚=共享 fixture（web/test-fixtures/，Rust 与 vitest 共读）；TS 行为测试归 check-web.sh
 - confidence: high（四真源逐行为转写；数值表为需求面硬约束）
@@ -9674,10 +9674,10 @@ Rule: REQ-FR-WEB-TRANSPORT-4 — $events generation
 None.
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-COMPONENTS title="Web 核心面组件（M5 W1-e-3 切片模型）" tags=web,entry,frontend,components source=doc/appendix-web-v3.md#10 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-COMPONENTS title="Web 核心面组件（M5 W1-e-3 切片模型）" tags=web,entry,frontend,components source=doc/prd.md#18.5 -->
 ## Problem
 
-W1-e 的可见面：把样本页（组件真源，裁决③）的核心交互接到 W2 已建成的后端面上——会话列表/新建/续用（session.list/create + 冷会话 resume）、时间线流式渲染（session.follow + page 历史回填 + assistant 流折叠）、prompt/cancel（session.prompt/cancel）、审批 waterfall 与提问（$events waterfall 帧 → 应答卡 → `$events/result`）、`$events` 事件订阅注册。几何/令牌逐值对齐样本页（由每片 code-review 人工对照，2026-11-24 用户裁决）；不引入样本与 dsh 之外的交互语义。
+W1-e 的可见面：把真机 dsh 参照（`doc/dsh-web-reference/`，现行组件真源）的核心交互接到 W2 已建成的后端面上——会话列表/新建/续用（session.list/create + 冷会话 resume）、时间线流式渲染（session.follow + page 历史回填 + assistant 流折叠）、prompt/cancel（session.prompt/cancel）、审批 waterfall 与提问（$events waterfall 帧 → 应答卡 → `$events/result`）、`$events` 事件订阅注册。几何/令牌逐值对齐真机 dsh 参照（原样本页已删除；由每片 code-review 人工对照，2026-11-24 用户裁决）；不引入 dsh 之外的交互语义。
 
 ## Requirements
 
@@ -9685,7 +9685,7 @@ W1-e 的可见面：把样本页（组件真源，裁决③）的核心交互接
 - [REQ-FR-WEB-COMPONENTS-2] 时间线 MUST：进入会话先 `session.page`（throughSeq=日志尾、turnWindow 对齐样本 turn 折叠头）回填历史，再 `session.follow` 开流；`assistant/message` 事件按后端 W2-c1 折叠语义渲染流式增量（样本页 shimmer/工具行/diff 卡几何）；`session.control` 的 projection 替换帧驱动 plan 面板占位（W3 落全量）；`session/disposed`/错误 terminal 帧按 RemoteStream 语义处理（业务流不注册 generation，不驱动全局重连）。
 - [REQ-FR-WEB-COMPONENTS-3] 输入与审批 MUST：prompt 输入卡（样本 InputBar 几何）经 `session.prompt{content,clientTimeZone}`；cancel 钮经 `session.cancel`；审批/提问卡（样本 QuestionComposer 几何）由 `$events` waterfall 帧驱动，应答经 outcome 三形（`result`/`next`/`rejected`）回 `$events/result`；fail-closed 契约（应答链断裂 → 后端 `'unavailable'`）由后端保证，前端呈现不可用态不伪造成功。
 - [REQ-FR-WEB-COMPONENTS-4] 事件订阅注册 MUST（附录 §11.8 白名单前端消费侧）：`$events` 的 emit 帧按白名单事件名分发到 UI（api-session/* 五条驱动列表刷新；其余 live emit（agent/assistant-stream 等）由时间线消费）；死源/排除条目不写进客户端类型、不注册监听。
-- [REQ-FR-WEB-COMPONENTS-5] 呈现真源 MUST：DOM 结构/类名/令牌逐值来自样本页转写（React 组件 + 样本 CSS 类名映射）；交互语义不得超出样本页演示集（2026-11-24 裁决：几何/令牌对齐由每片 code-review 人工对照样本页；行为面 vitest 钉测归 check-web.sh）。
+- [REQ-FR-WEB-COMPONENTS-5] 呈现真源 MUST：DOM 结构/类名/令牌逐值来自真机 dsh 参照与已落位样式表（React 组件 + CSS 类名映射；原样本页已删除）；交互语义不得超出 dsh 可观察面（2026-11-24 裁决：几何/令牌对齐由每片 code-review 人工对照现行真机参照；行为面 vitest 钉测归 check-web.sh）。
 
 ## Scenarios
 
@@ -9741,8 +9741,8 @@ Rule: REQ-FR-WEB-COMPONENTS-4 — 事件订阅
 
 ## Source Trace
 
-- doc/appendix-web-sample/: 组件真源（DOM/令牌/几何；InputBar、QuestionComposer、turn 折叠头、shimmer）
-- doc/appendix-web-v3.md#10/#11.8: 核心面与白名单前端消费
+- doc/dsh-web-reference/: 真机 dsh 参照（现行真源；DOM/令牌/几何对照）
+- PRD 18.5/§19.2 §10/#11.8: 核心面与白名单前端消费
 - dsh 检出 687f282e: packages/client/ui-chat/ui-conversation/ui-approval/ui-user-questions/ui-plan（几何对照）；api/gateway/src/client/index.ts（invoke/invokeStream 语义）
 - 2026-11-24 用户裁决: 几何/令牌对齐由 code-review 人工对照；行为面 vitest 归 check-web.sh
 - confidence: high（后端面 W2 全部就绪；组件为纯消费侧）
@@ -9751,7 +9751,7 @@ Rule: REQ-FR-WEB-COMPONENTS-4 — 事件订阅
 
 None.
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-INTERACTION title="Web interaction/aux RPC 命名空间（M5 W2-e 切片模型）" tags=web,entry,rpc,interaction source=doc/appendix-web-v3.md#11.3 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-INTERACTION title="Web interaction/aux RPC 命名空间（M5 W2-e 切片模型）" tags=web,entry,rpc,interaction source=doc/prd.md#18.5 -->
 ## Problem
 
 `session` 命名空间（REQ-FR-WEB-SESSION）之外的交互与辅助 RPC 面：斜杠命令（`commands.list`/`commands.execute`）、goal 面板（`goals.*` 七法）、提问 continued 路径（`userQuestions.answer`）、权限预设目录（`permissionPresets.catalog`）、技能目录（`skills.list`）与 `@` 文件候选（`fileReferences.list`）。dsh 真源：`interaction/commands/src/index.ts`（list :314 / execute :360）、`goal/goal/src/index.ts`（get :276 / edit :328 / pause :351 / resume :363 / complete :390 / clear :432 / remoteExportCreate :646）、`interaction/user-questions/src/index.ts`（answer :164 / attachWait :215 stream）、`interaction/permission-presets/src/index.ts`（catalog :292）、`api/session-controller/src/{skill-catalog,file-references}.ts`（list :35 / list :32）。fr 侧把既有 domain 服务（`commands`/`goals`/`user-questions`/`permission-presets`/`skills`）经 `webApi#rpc-call` 聚合派发组合；`fileReferences` 无既有服务，按 fr-tui `complete.rs` 权威移植的双路由语义在 fr-web-api 内落（1:1 口径=复制不重写）。lookup 机制（dsh `typert.lookups.register('agent', {wire:'agentId', resource:'session'})`）由 descriptor 的 `agentId` 参数 + session-scoped 资源承载。
@@ -9872,12 +9872,12 @@ Rule: REQ-FR-WEB-INTERACTION-8 — 聚合归属与资源
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §11.3（端点源码行号）、§12 W2（余量面）、§8.6（RPC 契约纪律）
+- PRD 18.5/§19.2 §11.3（端点源码行号）、§12 W2（余量面）、§8.6（RPC 契约纪律）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/interaction/commands/src/index.ts、packages/goal/goal/src/{index,runtime,domain,types}.ts、packages/interaction/user-questions/src/{index,types,timed-wait}.ts、packages/interaction/permission-presets/src/{index,types}.ts、packages/api/session-controller/src/{skill-catalog,file-references}.ts、packages/context/file-reference/{types,src}、packages/api/gateway/src/index.ts（rpcFailure :1499 / resolveParameter :1045 / lookup 注册 core/agent :258）
 - 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；attachWait/answer 的 continued 路径在 REQ-FR-WEB-EVENTS-7 中明示归本片
 - confidence: high（dsh 源码逐函数锚定；fr 域服务面现状逐一核对，缺口=goals.complete 分支/user-questions answer+wait-status/TimedWaits#get）
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-UPLOAD title="Web 附件上传链（M5 W2-f 切片模型）" tags=web,entry,rpc,upload,attachment source=doc/appendix-web-v3.md#8.5 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-UPLOAD title="Web 附件上传链（M5 W2-f 切片模型）" tags=web,entry,rpc,upload,attachment source=doc/prd.md#18.5 -->
 ## Problem
 
 附件上传两路与 receipt 认领：`fileUploads.upload`（unary，base64 编码）+ `POST /api/session/uploadFileBinary`（exact route，raw streaming）+ `session.prompt` 的 `file` 内容部件从 FILE_NOT_STAGED 占位拒绝换成真 receipt 认领。dsh 真源：`client/file-upload/src/index.ts`（upload :104 / uploadStream :128 / resolve :155 / bindPrompt :168）、`http-route.ts`（handleFileUploadHttp 全语义 :28-88）、`protocol.ts`（FILE_UPLOAD_PATH）；`api/session-controller/src/commands.ts`（resolvePromptFileReceipts :565 / prompt 认领 :338-349）；`attachment/attachment/src/index.ts`（admitEncodedFile）。W1-d 已交付 streaming body-mode 机制（`webApi#body-frame` 无消费者）；本片接线。
@@ -9947,12 +9947,12 @@ Rule: REQ-FR-WEB-UPLOAD-4 — 聚合归属
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.2/§8.5/§11.3/§12 W2（上传链；200 MiB 图片聚合帽/300 MiB body 帽既有）
+- PRD 18.5/§19.2 §8.2/§8.5/§11.3/§12 W2（上传链；200 MiB 图片聚合帽/300 MiB body 帽既有）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/file-upload/src/{index,http-route,protocol,types}.ts、packages/api/session-controller/src/commands.ts（resolvePromptFileReceipts :565）、packages/attachment/attachment/src/index.ts（admitEncodedFile）
 - 拆出于 REQ-FR-WEB 条款 5（2026-11-23 逐切片需求模型）；W1-d 交付的 streaming body-mode 机制在本片接线（fr-web-api plugin_shell body_frame 的「no upload route」注释随之收口）
 - confidence: high（dsh 源码逐函数锚定；fr attachments#save-file 与 body-frame 机制现状核对）
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-SETTINGS title="Web settings 面（M5 W3-a 切片模型）" tags=web,entry,rpc,settings source=doc/appendix-web-v3.md#8.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-SETTINGS title="Web settings 面（M5 W3-a 切片模型）" tags=web,entry,rpc,settings source=doc/prd.md#18.5 -->
 ## Problem
 
 设置页的 settings 命名空间（credentials/llm/agentPresets 归 W3-b 后续片）：`settings.describe`、写入三法 `update`/`replace`/`mutate`（`expectedRevision` 乐观并发）、`openSettingsDocument`，与 `settings/document-updated` 事件。dsh 真源：`api/settings-controller/src/index.ts`（describe :97 / update :115 / replace :132 / mutate :151 / openSettingsDocument :166 / rejected :228）、`packages/settings/settings/src/index.ts`（SettingsForms：describe :217 / update :259 / replace :267 / mutate :275 / write :295 / cloneJsonShaped :139 / mergeLayers :181 / applyPathOp :81）、`types.ts`（SettingsNamespaceView / SettingsPathOpView / SettingsDescribeValue）。fr 承载=新建 `fr-settings` cdylib（W0 骨架激活），settings 文档=`<FR_HOME>/fr.patch.yml`（附录 §8.4 既裁）；两层裁决（PRD 19.2 条 48/49，2026-11-25 用户）：写入=文档即时落盘+revision bump+事件即时发射、**行值重启生效**（fr 无 watcher/热重载，条 43 判例）；`openSettingsDocument`=物化+`xdg-open`（无桌面层，头部环境检测 fail-closed）。与 dsh 的两点结构性对位偏差（条 48 收敛面，spec Decisions 点名）：volatile 判定不移植（重启生效使其失去可观察后果）；外部编辑 watcher 臂不存在（documentPath/revision 读**装配期事实**——boot 时解析的合并后 config + 用户层字面，写入以 boot 事实为基）。
@@ -10095,13 +10095,13 @@ Rule: REQ-FR-WEB-SETTINGS-7 — 写入 schema 校验
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§9.1（fr-settings 行）/§11.3（端点源码行号）/§11.8（事件白名单）/§12 W3
+- PRD 18.5/§19.2 §8.4/§9.1（fr-settings 行）/§11.3（端点源码行号）/§11.8（事件白名单）/§12 W3
 - PRD 19.2 条 48（写入重启生效）/条 49（xdg-open 打开器）——2026-11-25 用户裁决
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/settings-controller/src/{index,types,credentials}.ts、packages/settings/settings/src/{index,types,redact,schema}.ts
 - 拆出于 REQ-FR-WEB 条款 7（2026-11-23 逐切片需求模型）；credentials/llm/agentPresets 归 W3-b 后续片
 - confidence: high（dsh 源码逐函数锚定；fr 承载面=fr-config 宿主库直链+装配期事实注入，W0 骨架激活）
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-CREDENTIALS title="Web credentials 面（M5 W3-b 切片模型）" tags=web,entry,rpc,credentials source=doc/appendix-web-v3.md#8.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-CREDENTIALS title="Web credentials 面（M5 W3-b 切片模型）" tags=web,entry,rpc,credentials source=doc/prd.md#18.5 -->
 ## Problem
 
 设置页的 credentials 命名空间：`credentials.describe(refs)`（批掩码状态）、`credentials.set(ref,value)`、`credentials.unset(ref)`。dsh 真源：`api/settings-controller/src/credentials.ts` 全文（MAX_DESCRIBE_REFS=64、credentialRefSchema `^[A-Za-z_][A-Za-z0-9_]*$`、describeRequestSchema/setRequestSchema/unsetRequestSchema、parseRequest → `gateway/bad-request` `invalid payload for <method>`、projectCredentialInfo 逐字段投影、provider 缺席 `gateway/internal`、写拒绝 `credential/rejected {ref}` message=seam 原文、details 只带 ref 不带 value）。fr 承载：fr-credentials-local 九选择子齐（describe=1/set=2/unset=3），`CredentialInfo{configured,source?,writable}` serde camelCase 已对 dsh；适配器缺口=fr-web-api 侧（语法/上限/非空校验、批投影、拒绝直传）+ descriptor inject 增 `credentials`。秘密值单向：无任何读路径返回值。
@@ -10157,13 +10157,13 @@ Rule: REQ-FR-WEB-CREDENTIALS-3 — 描述符与装配
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§11.3（credentials 三行端点源码行号）/§11.8（credentials/* 两事件 Live）
+- PRD 18.5/§19.2 §8.4/§11.3（credentials 三行端点源码行号）/§11.8（credentials/* 两事件 Live）
 - PRD 19.2 条 52/53（本批裁决）
 - dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/api/settings-controller/src/credentials.ts（全文 156 行）；fr 对位 crates/fr-credentials（DTO/语法）+ crates/fr-credentials-local（九选择子壳）
 - 拆出于 REQ-FR-WEB 条款 7（2026-11-23 逐切片需求模型）；credentials 部分自 REQ-FR-WEB-SETTINGS Source Trace 注记收口
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-LLM title="Web llm 面（M5 W3-b 切片模型：目录+discovery 全量）" tags=web,entry,rpc,llm source=doc/appendix-web-v3.md#8.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-LLM title="Web llm 面（M5 W3-b 切片模型：目录+discovery 全量）" tags=web,entry,rpc,llm source=doc/prd.md#18.5 -->
 ## Problem
 
 设置页的 llm 命名空间：`llm.listProviders`/`llm.listConfigurableProviders`/`llm.remoteDiscoverModels{settingsNs,request}`。dsh 真源：LlmRuntime 的三个 @Remote（llm/llm/src/index.ts:482/:554/:642）+ 目录注册与 discovery 都挂在适配器插件（llm-deepseek-api-key:36 单条目录；llm-pi-ai discovery.ts 363 行 HTTP 侦察：目录内 provider 答目录、LISTABLE_PROTOCOLS={anthropic-messages,openai-completions,openai-responses}、listingUrl openai 族 `{base}/models` / anthropic `{root}/v1/models?limit=1000`、MAX_RESPONSE_BYTES=4MiB content-length 预检+累计双段帽、readListing 收 data[] 或 models{} map + capacity/label 多候选链、usableProbeKey 预检、错误族 `could not reach <url>`/`<url> answered <status>`/`did not answer with JSON`/协议不可读 DISCOVERY_UNSUPPORTED/无目录 DISCOVERY_FAILED）。`LlmConfigurableProvider` wire 形（types.ts:245-277）。`llm/adapters-updated` emit（index.ts:365-391 非否决逐 listener 容错）在 fr-llm 未发射。fr 承载裁决（PRD 19.2 条 53）：fr-llm 壳加目录表 + adapters-updated 发射；fr-llm-deepseek 注册单条目录（deepseek/settingsNs=llm-primary/settingsPath=[]）与 discovery 回调（目录内答 default_models()；草稿 baseURL 走 ureq GET {base}/models——DeepSeek 是 openai-completions 族）；fr-llm-openai/anthropic 不注册目录（dsh 无对应物）。
@@ -10237,13 +10237,13 @@ Rule: REQ-FR-WEB-LLM-4 — 描述符与装配
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§11.3（llm 三行）/§11.8（llm/adapters-updated W3 新增 emit 裁决行）
+- PRD 18.5/§19.2 §8.4/§11.3（llm 三行）/§11.8（llm/adapters-updated W3 新增 emit 裁决行）
 - PRD 19.2 条 53（本批裁决：目录与 discovery 挂 fr-llm-deepseek；signal 臂不移植）
 - dsh 检出 687f282e：packages/llm/llm/src/index.ts（:365-391 emitAdaptersUpdated/:482/:554/:642）+ src/types.ts（:223-311 wire 形）；packages/llm/llm-pi-ai/src/discovery.ts（363 行全文）+ src/index.ts:128-151（directoryEntries）；packages/llm/llm-deepseek-api-key/src/index.ts:36-38（单条目录）
 - fr 对位：crates/fr-llm（壳/generation/api_key.rs）+ crates/fr-llm-deepseek（models.rs DEFAULT_MODELS/transport）+ crates/fr-net（UreqFetch）
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-AGENT-PRESETS title="Web agentPresets 面（M5 W3-b 切片模型：registry 全量）" tags=web,entry,rpc,agent-preset source=doc/appendix-web-v3.md#8.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-AGENT-PRESETS title="Web agentPresets 面（M5 W3-b 切片模型：registry 全量）" tags=web,entry,rpc,agent-preset source=doc/prd.md#18.5 -->
 ## Problem
 
 设置页与 seat 的 agentPresets 命名空间：`remoteExportList`/`readDocument`/`select`，与 `agent-preset/selected` 事件。dsh 真源（全链）：registry（agent-preset-registry/src/index.ts——list:194 order 升序+id localeCompare、readDocument:217 YAML dump(entryListSchema 方言、!!js 原样)、select:348 串行+blank 判据 turnBoundary.openTurnStartSeq===null&&lastTurn===0+幂等+append+locked；resolve/retain 的 not-found/invalid 错误词表；default 行 config）；声明通道=装配行 `@deepseek-ai/dsh-agent-preset`（config={id,name?,description?,order?,plugins}；web-app 档 presets/{standard,ptc,minimal,cordis}.patch.yml 四份 + registry 行 config.default=standard）；session.create/resume/fork 的 composeAgent/claim/reuseLive/reuseSetup/presetForObservation 全链（agent.ts:387-538 + commands.ts:273-286/:521）；types.ts wire 形（AgentPresetRow/Roster/Document + RemoteErrorDetailsMap）。fr 承载（PRD 19.2 条 52 全量裁决）：装配行 `name: fr-agent-preset` 为声明通道；registry 本体=fr-agent-preset 激活枚举装配文档 preset 行；select 写入链=session-append(类型已声明)+投影(已注册)+bus emit(白名单 Dead→Live)；headless adopt preset-mismatch 真实生效；web 档四份 preset 行移植。结构偏差（条 52(e)）：plugins 子清单不运行时 mount（fr 装配静态），只读元数据保留。
@@ -10353,13 +10353,13 @@ Rule: REQ-FR-WEB-AGENT-PRESETS-6 — 描述符与白名单
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §8.4/§9.1（fr-agent-preset 行）/§11.3（三端点行号）/§11.8（agent-preset/selected）
+- PRD 18.5/§19.2 §8.4/§9.1（fr-agent-preset 行）/§11.3（三端点行号）/§11.8（agent-preset/selected）
 - PRD 19.2 条 52（全量裁决：装配行声明/registry 本体/select 写入链/不 mount 登记/web 档四行）
 - dsh 检出 687f282e：packages/preset/agent-preset-registry/src/{index,types,preset,session,mount,definition}.ts、packages/preset/agent-preset/src/index.ts、packages/bundle/web-app/{cordis.patch.yml:586,presets/*.patch.yml}、packages/api/session-controller/src/{agent,commands}.ts、packages/subagent/tool-subagent/src/preset-selection.ts（fr-subagent 能力位既有）
 - fr 既有承载：crates/fr-subagent（PRESET_SELECTED_EVENT declare+fold 注册）、crates/fr-session（header agentPreset/vocabulary）、crates/fr-agent-loop（turn_boundary）、crates/fr-headless（adopt.rs preset 拒绝链）、crates/fr-web-api（session.create agentPreset 既有）
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-PLAN-GOAL title="Web plan/goal 面板与导出（M5 W3-c 切片模型）" tags=web,entry,rpc,projection,goal source=doc/appendix-web-v3.md#8.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-PLAN-GOAL title="Web plan/goal 面板与导出（M5 W3-c 切片模型）" tags=web,entry,rpc,projection,goal source=doc/prd.md#18.5 -->
 ## Problem
 
 composer 区两块面板与导出入口：plan 模式 chip（`session.projections`/`session.control` 的 `plan` projection 客户端视图 + `commands.execute('/plan off')` 退出）、goal 长期目标条（`goals.*` 编辑面 + `goal/activation-changed` 实时 activation 徽标）、会话导出按钮（`/api/session.export` ZIP/HEAD 下载接线）。dsh 真源（全链）：plan 投影单元（plan-mode/src/index.ts:129-168——wire.view 裁剪 `{active,pending}`、client view schema；ui-plan/src/client/PlanModeControl.tsx——`pending ? !active : active` 显隐判据 + exitPlanMode）；goal 投影单元（goal/goal/src/index.ts:167——wire.view=`state.current`，SessionProjectionMap.goal=`GoalProjection|null`；goal/goal/src/index.ts:496-516 setActivation——activation 边仅在实际变化时发布，载荷 `{sessionId, goal?:{id,revision,activation}}`、clear 后无 goal 键；ui-goal/src/client/{GoalBar.tsx,activation-source.ts,slots.ts}——phase 标签表 active/paused/blocked、complete 不渲染条、active+armed 显暂停、paused 或 active+disarmed 显续跑、编辑走 inline 表单、pendingRef 防同帧双 CAS）；客户端投影值仓库（api/session-controller/src/client/sessions/projection-store.ts——`sequenced` 行高 seq 胜、`cached` 行无 seq 让位一切 sequenced 写、baseline 丢弃全部 cached 再播种）。fr 既有承载与缺口：goals.* 七法（REQ-FR-WEB-INTERACTION-2 已交付）、`/api/session.export` ZIP/HEAD（REQ-FR-WEB-API 已交付）、plan/goal 投影注册+push 链（W0 起）；三处真缺口——(a) fr push 值形状泄露宿主 fold 状态（plan 推 PlanUnitState 四键而非 wire view 裁剪 `{active,pending}`、goal 推 GoalProjectionState 三键而非 `current`），浏览器按 dsh 客户端视图 schema 解析必失败；(b) `goal/activation-changed` 白名单标 Live 但 fr 生产者侧在 M1「无消费者即丢弃」裁决下从未 emit（goal 面板消费者入场，装配完备性=消费方存在即注册义务存在；credentials 两个 Live 事件的生产者缺口归 credentials 面切片，不在本片）；(c) 前端 plan/goal 面板与导出按钮未消费。
@@ -10465,7 +10465,7 @@ Rule: REQ-FR-WEB-PLAN-GOAL-5 — 导出接线
 - fr 既有承载：crates/fr-tools-builtin（states() push 链/goal_service 激活机/plan_controller）、crates/fr-session-projections（push 注册/view 面/checkpoint）、crates/fr-web-api（session.projections 读面 + interaction goals 派发 + export 路由）、crates/fr-web-gateway（session.control 基线/替换帧 + 白名单广播）、web/src（transport stream/events + state app-store）
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-WORKSPACE title="Web workspace 工作区注册表与文件面（M5 W4-a 切片模型）" tags=web,entry,rpc,workspace,storage source=doc/appendix-web-v3.md#8.5 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-WORKSPACE title="Web workspace 工作区注册表与文件面（M5 W4-a 切片模型）" tags=web,entry,rpc,workspace,storage source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 侧栏的 workspace 分组（工作区 CRUD/排序/归档/pin + 会话按 cwd 归组）与右栏文件页签（只读预览/目录列表/变更观察）。dsh 真源（全链）：workspace-controller（api/workspace-controller/src/{index.ts 268 行,commands.ts 252,feed.ts 196,types.ts 176}——十法 + follow stream；错误码 workspace/invalid-path|name-conflict|session-active|move-invalid|not-found、gateway/bad-request（rename 空标题/pin archived）、session/not-found 映射；follow 帧 baseline/upsert/remove/order/archived/pinned + access 过滤降级 replace）；workspace 底座（packages/workspace/workspace/src/index.ts 909——domain `workspace` v2（global state {initialized,defaultWorkspaceId?,workspaceIds,archivedSessionIds,pinnedSessionIds,pendingMutation?} + workspaces 表 {path,title,sessionIds,createdAt,updatedAt}）、realpath=唯一 canon、bootstrap 按 session 头 cwd 分组（newestAt 降序 + path localeCompare）、pendingMutation 两写恢复、enqueue 串行写链、archive 拒绝经 session-activity waterfall、stopActivity 经 session-stop parallel；entity.ts 222——mutate 单写路径（updatedAt 戳 + 候选修剪）；paths.ts 57——fullyQualifiedWorkspacePath/defaultWorkspaceTitle/realpathNormalize）；workspace-files（api/workspace-files/src/index.ts 466——workspaceFileScope lookup（header.cwd ?? sandboxPolicy.workspaceRoot）、read 行窗口（maxBytes 2MiB 页帽、NUL/非 UTF-8 拒 not-text）、readBytes（整文件帽 32MiF/字节窗口帽/baseFile 相对解析）、stat、list（workspace 内约束 maxEntries 2000 截断 + workspace 相对路径应答）、changes stream（fs/observed 过滤 + ready/change 帧；越界拒 outside-workspace、watch 不可用拒 watch-unsupported）；changes.ts 162——target 匹配（targetKey）+ stat 投影 {absolutePath,version}|{absent:true}）。fr 既有承载：fr-storage domain 面（global+table+两阶段 open）、fs 面 1001-1015 全读（METHOD_WATCH=1015 结构性拒绝「Filesystem watching is not supported by this provider.」——Q105′A 既记 watcher 未落地）、session-persistence persisted-list（header.cwd）、fr-web-api Services。缺口：workspace 域与注册表全缺、fr-schedule 式投递无 workspace 对位、web 适配器 15 端点（十 unary + follow stream + workspaceFiles 四 unary + changes stream）全缺、前端侧栏分组与文件页签未消费。
@@ -10615,7 +10615,7 @@ Rule: REQ-FR-WEB-WORKSPACE-6 — 前端分组
 - 偏差登记（PRD 19.2 草条，随本片落 PRD）：(a) fr fs#watch 结构性拒绝期 changes=watch-unsupported 真臂（dsh watch 可用；fs-local watcher override 落地后翻真帧）；(b) session-activity/stop provider composition 在 fr 无多 provider 水面 → archive 不拒/stop 无操作（dsh 空 provider 集逐字，非降级）；(c) M5 owner-only 下 workspace follow 的 access 过滤臂保留结构、fake decider 钉测
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-SCHEDULE title="Web 定时任务面：fr-schedule 服务插件平移与 schedule 五法（M5 W4-b 切片模型）" tags=web,entry,rpc,schedule,storage source=doc/appendix-web-v3.md#8.5 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-SCHEDULE title="Web 定时任务面：fr-schedule 服务插件平移与 schedule 五法（M5 W4-b 切片模型）" tags=web,entry,rpc,schedule,storage source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 定时面三消费面（header 钟形按钮 + schedMenu popover、viewSchedule 任务管理页 + 交付历史、schedule_create Turn 级创建卡片）需要的后端承载：dsh 真源（全链）：schedule/schedule（index.ts 471——ScheduleService：storage 域 `schedule` v1 tasks 表两阶段 open（key≠record.id 拒）、serialize FIFO 链、create（恰一 selector、title 必填 trim≤120、subagent 拒、queue-time now 锚）、list（storage 序 active 过滤）、catalog（scheduledAt localeCompare→id、record 展开 + sessionId/status/可选 lastDelivery）、history（limit safe-integer 1..100 否则 throw invalid_rule；task/sessionId 错位→{id,code:'schedule_not_found'}；delivery-history.ts 77 行 deliveryHistoryOf 回落 lastDelivery 单条+earlierRecordsUnavailable、deliveryHistoryPage before=messageId 游标 findIndex、-1→delivery_cursor_not_found、newest-first、prompt 可选、nextBefore=start>0 时最旧 messageId、retention 回显）、delete（serialize 内幂等 not_found 值形）、update（refusal/not_found/schedule_ended 值形、resolveScheduleUpdate CAS：expected 深比较→conflict、retainedTitle、scheduleTitle/schedulePrompt 校验、changedRecord 等价 timing 保 committed target 否则按 create 语法重算）、emitChanged（写后 emit schedule/changed 无载荷）、workspace archive admission（session-activity waterfall + session-stop——fr 无 provider 水面，W4-a 判例同型不接）、runtime.ts 166——单 timer、requestDrive 重算、drive（due 组批、recurring 同 session 批、followup→flush 确认→commit appendDelivery、失败 failed 集）、dispose 排空；types.ts 480——六种 record（after/at/every/daily/weekly/cron）、ScheduleCatalogEntry/ScheduleView(state+deliveryMode:host)/九错误码（invalid_prompt/invalid_selector/invalid_rule/invalid_time_zone/not_future/time_out_of_range/frequency_too_high/subagent_session/internal_error）/ScheduleUpdateMiss/ delivery history 形状、'schedule/changed'() 无载荷 emit；update.ts 179——validateChange（keys 恰 kind+selector）、retainedTitle、withContent、changedRecord 五臂等价判定；storage.ts 60——scheduleTaskSchema 严格键集 + lastDelivery-matches-latest refine + messageId 唯一）；tool-schedule/index.ts 590——四工具经 ctx.schedule 服务面（scheduleView 投影 state=now>=target?'overdue':'scheduled'+deliveryMode:'host'；validateCreateArgs/validateUpdateArgs/timingChange/subagentCallerRefusal 本地校验；operationError=值形错误直传；internalError='The schedule schedule operation failed.'——逐字 'The schedule operation failed.'）。fr 既有承载：fr-tools-builtin/src/schedule/ 5579 行已全量实现（domain 1604/occurrences 1755/service 1271/runtime 406/tools 505；Schedules 服务+ScheduleSeams 七法+runtime 线程+两阶段 open；WireScheduleSeams：storage-domain 三读写+agent#followup+session-persistence#flush+emit schedule/changed+delegation_depth 恒 0；四工具注册行 METHOD 113-124+service.rs 分派+BuiltinTools.schedules）。缺口：fr-schedule crate 是 W0 骨架（只答 describe）——dsh 同构（schedule/schedule 独立 package）要求平移为独立插件；web 适配器 schedule 五法全缺；forwarded_events 表 schedule/changed provision=Dead（活源缺席）；前端三消费面零实数据（schedTrigger/schedMenu/viewSchedule/schedCreateCard 全为样本静态形）。
@@ -10765,7 +10765,7 @@ Rule: REQ-FR-WEB-SCHEDULE-6 — 前端消费
 - 偏差登记（PRD 19.2 草条，随本片落 PRD）：(a) delegation_depth 恒 0 维持（M1 wiring 判例；dsh live-agent 深度读面在 fr 的对位=fr-subagent depth 纯函数已落地但 wire 读边缺席，接线归 delegation registry 切片）；(b) workspace archive admission（session-activity/session-stop schedule 臂）不接（fr-workspace 无 provider 水面，W4-a 空 provider 判例同型）；(c) web presets tool-schedule 行 name 改 fr-tools-builtin（真实注册者对位，dsh 行语义=包名 → fr 行语义=注册插件名）
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-SUBAGENT title="Web 子代理读面：注册协议 view 端点根修 + session.list 子会话行 + subagentCatalog 交付 + 谱系导航与只读 composer（M5 W5-e-2 切片模型）" tags=web,entry,rpc,subagent,projections source=doc/appendix-web-v3.md#8.5 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-SUBAGENT title="Web 子代理读面：注册协议 view 端点根修 + session.list 子会话行 + subagentCatalog 交付 + 谱系导航与只读 composer（M5 W5-e-2 切片模型）" tags=web,entry,rpc,subagent,projections source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 端必须能看见并进入子会话：会话头要在子会话上给出谱系徽标与父会话目录切换器，选中子会话后 composer 要换成只读接管面，且 `subagentCatalog` 要能驱动目录树。勘察发现三处缺口，前两处是既有缺陷（非本片引入）但本片数据正踩在上面：
@@ -10898,7 +10898,7 @@ Rule: REQ-FR-WEB-SUBAGENT-5 — 前端子代理面
 
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-TERMINAL title="Web terminal/jobs 面：fr-shell browser band + terminal/job 适配器 + 终端页/任务菜单（M5 W4-c 切片模型）" tags=web,entry,rpc,terminal,jobs,stream source=doc/appendix-web-v3.md#8.5 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-TERMINAL title="Web terminal/jobs 面：fr-shell browser band + terminal/job 适配器 + 终端页/任务菜单（M5 W4-c 切片模型）" tags=web,entry,rpc,terminal,jobs,stream source=doc/prd.md#18.5 -->
 ## Problem
 
 Web 右栏终端页（用户交互终端，非模型 PTY 工具）与 composer 任务菜单需要的后端承载。dsh 真源（全链）：terminal-controller（api/terminal-controller/src/index.ts 353——TerminalController 八 @Remote：environment{lookup:agent}→TerminalEnvironment{cwd,maxInputBytes,maxBufferedBytes,maxCols,maxRows,scrollback}（workingDirectory.get 无 fs 校验）、shells{lookup:agent}→TerminalShell[]（discoverShells：configured/default（windows→cmd.exe 否则 /bin/sh）→profile(args：cmd=[]|pwsh/powershell=['-NoLogo']|其它=['-i'])→resolveExecutable 逐候选验、kind（exe 去后缀小写）去重保首、PATH 候选 ['zsh','bash','fish','pwsh','powershell','cmd'] 默认先行）、list{sessionId}→WebTerminalInfo[]（不激活 agent，owners map 读 retained+allocations）、create{lookup:agent,request{shellPath?,id,cols,rows}}→WebTerminalInfo（id 正则 [\w-]{1,128} 否则 Invalid terminal identity；dimensions 校验 cols 2..maxCols/rows 1..maxRows 否则 Terminal dimensions exceed the configured limits；幂等 open 身份返回既有；closedIds 永拒 terminal/unavailable「Terminal was closed in this Session」；maxTerminals(8) 拒 terminal/limit-reached{limit}「Session terminal limit reached」；spawn=workingDirectory.ensure+resolveShell(或 shellPath 命中 shells)+subprocess.spawnTerminal{argv:[shell.path,...args],cwd,cols,rows,terminalType:'xterm-256color',env:DSH_SESSION_ID=agent.id,shellActivity:true,graceMs}；spawn 失败落 allocations {state:'failed',error}+cleanup）、retain{sessionId,id} stream→TerminalRetentionFrame{type:'retained'} 单帧+开放流（缺失/关闭/owner 终止拒 terminal/unavailable「Terminal is closing or unavailable」；hold 与 attach 同源 holders 集、unattended 7.2h 空闲回收+30s 观察+60s 重试）、attach{lookup:agent,id} stream 双向→TerminalFrame 序（snapshot{sequence,screen,xterm serialize,info,writable,inputWindow?}→output{sequence,data}→state{info,writable}→ack{sequence,refusal?:'read-only'|'not-running'}；上行 TerminalInput write{sequence,data}(≤maxInputBytes 否则 Terminal input exceeds the configured limit)/resize{sequence,cols,rows}(尺寸校验同 create；PTY+screen+info 同步+state 广播)；sequence 从 1 连续、gap → 「Terminal input sequence has a gap」fail 本流不杀终端；单 controller 排他输入（requireController：not-running→control-unavailable{reason:'not-running'}、非 controller→{reason:'read-only'}→ack refusal；其余错误上抛 fail 流）；followers 每流 2MiB 有界队列超限 fail「Terminal output consumer exceeded its buffer; reconnect to recover the current screen」；旧 attach 保持收输出；exit 投影 info state exited+exitCode 或 failed+error；close→terminate→drain→followers finish）、rename{lookup:agent,id,title}（trim 空/超 120 拒「Terminal title must contain 1–120 characters」，rename 落 title+state 广播）、close{lookup:agent,id}（幂等成功；closedIds.add 先行；等 pending；terminals→terminal.close/allocations→cleanup.close；失败保留重试）；BrowserTerminal（terminal.ts 238：headless xterm 屏幕+serialize 快照、followers、enqueue 串行操作链、consume 泵 output→screen.write+output 帧、exit 投影）；TerminalFollower（stream.ts 87：2MiB Deque、push/fail/finish/close、read 排干）；TerminalRetention（retention.ts 132：holders/epoch/timer、retain{type:'retained'}、invalidate、schedule、close/dispose）；shells.ts 66（resolveShell/discoverShells/profile/executableName/shellKind）；types.ts（WebTerminalId/WebTerminalInfo{id,title,shell{path,args,name},cwd,cols,rows,state:'running'|'exited'|'failed',exitCode,error?}/TerminalCreateRequest/TerminalInput/TerminalFrame/TerminalRetentionFrame/TerminalEnvironment/TerminalShell/错误码 terminal/unavailable{}|terminal/control-unavailable{reason}|terminal/limit-reached{limit}）；job-controller（api/job-controller/src/index.ts 130——JobController 三 @Remote：list{request{sessionId}} stream→JobListFrame{type:'rows',jobs:JobView[]}（rows.ts 60 streamJobRows：open 一帧全量、订阅 registry.events owners:'all' 过滤 owner===undefined||owner===sessionId、非 output 事件 wake、flushMs=100 合并窗、output append 不刷新 roster、无自然端）、follow{request{sessionId?,jobId,from?}} stream→JobFollowFrame（observe.ts：from 负/非整拒「invalid observe offset」、opened{job,from=from??output.earliest}、订阅过滤 id、removed 中途→status(removed.job) 终流、readAt(cursor) 增量、64KiB 帧预算大 chunk 整发、lossy 传播、settle 且排干→status(job) 终流正常关闭）、kill{request{sessionId,jobId}}→{outcome:'requested'|'already-finished'}（jobs.get 先行 unknown/foreign→job/not-found{sessionId,jobId}「unknown job/belongs to another session 合一渲染」；kill reason 逐字 'cancelled by the user'；模型完成通知不受影响）；types.ts（JobListRequest/JobKillRequest/JobKillValue/JobFollowRequest/JobFollowFrame）；ui-jobs locale zh（count.live「{count} 个后台任务运行中」/count.idle/list.aria 后台任务/section.live 进行中/section.settledCount 已结束 {count}/section.clear 清空/kill.stop 停止任务 {label}/kill.confirm 再次点击确认停止/kill.failed 停止失败/status.* 运行中正在停止已完成已取消已失败/duration.seconds|minutes|hours）；ui-sidebar-terminal locale zh（title/new/loading/connecting/disconnected/reconnect/readonly/control/closed/exited({code})/failed/rename/unavailable/retry/shell*/terminalLimit 等）。fr 既有承载：fr-shell LocalPtySession（terminal_session.rs：scrollback BoundedTextBuffer+ReadPage 行页+start_send 独占+Condvar+pump 线程 append；无增量 delta 队列/无屏幕快照）、TerminalRegistry（owner 键控 spawn/close/dispose、BackendSession trait pid/status/motd/read/signal/start_send/close、PendingSpawn fence、host_exit 注册）、BashTerminalBackend（spawn_session=policy fence+spawn_terminal{argv,cwd,env,rows,cols,grace}+initialize/pwsh preamble；SessionConfig rows/cols/scrollback/max_read_bytes/dispose_grace）、fr-shell jobs registry（LocalJobRegistry：list(caller)/get/read_at(偏移校验 safe-integer)/kill→'requested'|'already-finished'/wait/remove；JobView/JobChunk serde snake_case 线；SettlementAnnounce 只 emit job/settled；无 registered/progress 事件面）、fr-web-gateway（adapter-poll 全通用：Subscription::Adapter{stream_id,cursor}+adapter_claims+16ms tick require webApi#METHOD_STREAM_POLL→{frames,cursor,closed}+失败 fail-closed；uplink 帧解析 ClientFrame::Item+262144 预算已全有但 item 值丢弃不投递——$events uplink dropped 判例）、web_transport mux client open(endpoint,payload,signal,uplink?) pumpUplink 全有（前端零改动）。缺口：fr 无 browser terminal 底座（terminal 3000+ band 是模型 PTY 工具面）；terminal 八法+job 三法 web 适配器全缺；fr-web-api 硬转 workspace 的 stream_poll 需多域路由；uplink 输入通道缺；前端终端页/任务菜单全静态。
@@ -11078,7 +11078,7 @@ Rule: REQ-FR-WEB-TERMINAL-6 — 前端
 - confidence: high
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-W5E3 title="Web 四面组件：插件清单卡 + 交付物卡 + 反馈面 + 子代理徽标核实（M5 W5-e-3 切片模型）" tags=web,entry,frontend,components,deliverables,feedback,plugins source=doc/appendix-web-v3.md#8.5 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W5E3 title="Web 四面组件：插件清单卡 + 交付物卡 + 反馈面 + 子代理徽标核实（M5 W5-e-3 切片模型）" tags=web,entry,frontend,components,deliverables,feedback,plugins source=doc/prd.md#18.5 -->
 ## Problem
 
 W5 的 roster 后端面已全部落地（`pluginInventory.list` 真快照、`deliverables/presented` 事件、`workspace/changes` + `/api/changes.summary` 真路由、`messageFeedback` 四法、`sessionFeedback.record`），但前端无对应组件：设置页没有插件清单卡，会话里没有交付物卡，消息动作行没有反馈按钮与弹窗。本片补齐这四面，并把一面（子代理徽标）的"已齐"结论坐实。
@@ -11192,18 +11192,18 @@ Rule: REQ-FR-WEB-W5E3-5 — 子代理徽标
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.5 roster 表 pluginInventory/pluginManager/messageFeedback/sessionFeedback/deliverables 各行
-- doc/appendix-web-sample/{index.html,app.js,roster.css}: 组件真源（invCard/presentedCard/changedFilesCard/fbAction/fbModal 几何与文案；2026-11-26 用户裁决反馈分类改用 dsh 7 类真实词表）
+- PRD 18.5/§19.2 §8.5 roster 表 pluginInventory/pluginManager/messageFeedback/sessionFeedback/deliverables 各行
+- doc/dsh-web-reference/: 组件真源（invCard/presentedCard/changedFilesCard/fbAction/fbModal 几何与文案；2026-11-26 用户裁决反馈分类改用 dsh 7 类真实词表）
 - dsh 检出 687f282e: packages/feedback/message-feedback/src/{index.ts:166-206,types.ts:94-133}（put 的 ifVersion Version|null）、packages/client/ui-message-feedback/src/client/{controller.ts,dialog.ts,MessageFeedbackActions.tsx,FeedbackDialog.tsx,locales.ts}、packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx、packages/client/ui-deliverables/src/client/{Deliverables.tsx,ChangedFiles.tsx,PresentedFileCard.tsx,turn-deliverables.ts,locales.ts}、packages/client/ui-subagent/src/client/SubagentReadOnlyComposer.tsx
 - fr 承载：crates/fr-plugin-inventory/src/engine.rs（inventory_list）、crates/fr-feedback/src/{engine.rs,plugin_shell.rs}、crates/fr-changes/src/recorder.rs（summary）、crates/fr-web-api/src/{descriptors.rs,roster/feedback.rs,routes.rs}、crates/fr-tools-builtin/src/present_tool.rs
 - confidence: high
 <!-- /agent-spec:requirement -->
-<!-- agent-spec:requirement id=REQ-FR-WEB-W6A title="Web 附件上传面：拖拽/粘贴/草稿轨道 + 两路上传 + imageLimits 投影（M5 W6-a 切片模型）" tags=web,entry,frontend,attachment,upload,projections source=doc/appendix-web-v3.md#8.3 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6A title="Web 附件上传面：拖拽/粘贴/草稿轨道 + 两路上传 + imageLimits 投影（M5 W6-a 切片模型）" tags=web,entry,frontend,attachment,upload,projections source=doc/prd.md#18.5 -->
 ## Problem
 
 PRD 18.5 的「附件上传/拖拽/粘贴（图片草稿预览）」在后端已由 W2-f 落地（`fileUploads.upload` unary 经 `attachments#save-file`、`POST /api/session/uploadFileBinary` streaming、`session.prompt` 的 `{type:'file',receiptId}` 认领、`{type:'image',data,mediaType,name}` 经 `attachments#save-images` 提升），但前端没有任何入口：`web/src` 里没有上传 API 模块、没有附件轨道、没有拖拽遮罩、没有粘贴 intake、没有图片草稿预览。用户无法把任何文件或图片送进一次 prompt。
 
-本片补齐这条链。同时必须补一处后端增量：dsh 的前端在提交前用 `imageLimits` 投影做本地准入校验（`api/session-controller/src/list.ts:93-104` 注册，view = `attachments.imageLimits`），而 fr 全仓没有这个投影的注册方——缺它则超限图片只能由后端在 prompt 时拒绝，前端无法给出「最多 {count} 张 / 每张 {size}」这类样本页文案（`doc/appendix-web-sample/app.js` 的 `dropDesc`）。
+本片补齐这条链。同时必须补一处后端增量：dsh 的前端在提交前用 `imageLimits` 投影做本地准入校验（`api/session-controller/src/list.ts:93-104` 注册，view = `attachments.imageLimits`），而 fr 全仓没有这个投影的注册方——缺它则超限图片只能由后端在 prompt 时拒绝，前端无法给出「最多 {count} 张 / 每张 {size}」这类样本页文案（`doc/dsh-web-reference/` 的 `dropDesc`）。
 
 ## Requirements
 
@@ -11211,7 +11211,7 @@ PRD 18.5 的「附件上传/拖拽/粘贴（图片草稿预览）」在后端已
 
 - [REQ-FR-WEB-W6A-2] 草稿登记与并发队列 MUST（dsh `ConversationController.createDrafts`/`beginFileUpload`/`pumpFileUploads`）：dsh 把附件分成两臂——`image/png|jpeg|webp|gif` 的 browser MIME 走 image draft（object URL 预览、字节随 prompt 以 base64 发、不经上传），其余一律走 file draft（立即后台上传、prompt 里带 `receiptId`）。fr 侧同形：`createDrafts(sessionId, files)` 返回有序草案描述符；file 草案立刻进入上传队列（并发帽默认 2、FIFO、可重试、可取消），每项状态为 `uploading{loaded,total?}` / `ready{receiptId,file}` / `error{message}`；image 草案只持 object URL 预览与尺寸探测。移除草案必须 abort 其上传并 revoke 其 object URL；服务释放时 abort 全部在途上传、清空队列、revoke 全部预览。
 
-- [REQ-FR-WEB-W6A-3] 附件轨道与拖拽遮罩 MUST（样本真源）：`web/src/components/AttachmentRail.tsx` + Composer 内的座位渲染样本的 `attRail`/`attItem`/`attThumb`/`attRemove`/`fileCard`/`fileCardFailed`/`fileCardSpinner`/`fileCardProgress` 几何逐值；文件名、字节数、`上传中…`、`上传失败，点击重试` 文案取自 dsh `ui-conversation` zh 字典（`file.uploading`/`file.uploadFailed`/`file.retry`/`file.pending`/`file.label`）；拖拽遮罩按 dsh `installDocumentDropEvents` 语义（`dragDepth` 计数、`preventDefault` 仅在 `Files` 类型、`dropEffect = canAcceptDrop ? 'copy' : 'none'`、离开视口的 `dragleave` 复位、`dragend` 复位），遮罩文案 `attachment.dropTitle`/`attachment.dropDesc`（带 limits 的 `{count}`/`{size}` 插值）/`attachment.dropBlocked`。目录拖入按 dsh `droppedDirectories` 识别并拒（`attachment.directoryDesktopOnly`），不做静默展开。
+- [REQ-FR-WEB-W6A-3] 附件轨道与拖拽遮罩 MUST（现行真源=doc/dsh-web-reference/；样式从原样本页转写落位）：`web/src/components/AttachmentRail.tsx` + Composer 内的座位渲染样本的 `attRail`/`attItem`/`attThumb`/`attRemove`/`fileCard`/`fileCardFailed`/`fileCardSpinner`/`fileCardProgress` 几何逐值；文件名、字节数、`上传中…`、`上传失败，点击重试` 文案取自 dsh `ui-conversation` zh 字典（`file.uploading`/`file.uploadFailed`/`file.retry`/`file.pending`/`file.label`）；拖拽遮罩按 dsh `installDocumentDropEvents` 语义（`dragDepth` 计数、`preventDefault` 仅在 `Files` 类型、`dropEffect = canAcceptDrop ? 'copy' : 'none'`、离开视口的 `dragleave` 复位、`dragend` 复位），遮罩文案 `attachment.dropTitle`/`attachment.dropDesc`（带 limits 的 `{count}`/`{size}` 插值）/`attachment.dropBlocked`。目录拖入按 dsh `droppedDirectories` 识别并拒（`attachment.directoryDesktopOnly`），不做静默展开。
 
 - [REQ-FR-WEB-W6A-4] 粘贴 intake MUST（dsh `keymap.ts` PASTE_COMMAND 臂）：粘贴事件的 `clipboardData.items` 里 `kind === 'file'` 的项逐个 `getAsFile()` 进 intake；同时取 `text/plain`——有文本则走文本粘贴，无文本但有文件则消费事件（`preventDefault`），两者皆无则不拦。图片文件按 MIME 分派到 image draft（见 2）。
 
@@ -11341,15 +11341,15 @@ Rule: REQ-FR-WEB-W6A-7 — 失败文案
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.3（两条上传路径、上限、图片草稿 object URL）/§11.3（fileUploads.upload、uploadFileBinary 路由行）
-- doc/appendix-web-sample/{index.html:495-533 附件轨道, app.js:816-851 拖拽遮罩, composer.css:303-500 轨道与卡片几何}: 组件真源（裁决③）
+- PRD 18.5/§19.2 §8.3（两条上传路径、上限、图片草稿 object URL）/§11.3（fileUploads.upload、uploadFileBinary 路由行）
+- doc/dsh-web-reference/: 组件真源（裁决③）
 - dsh 检出 687f282e: packages/client/file-upload/src/{client/runtime.ts:186-338,http-route.ts,protocol.ts,types.ts}、packages/client/ui-conversation/src/client/{service.ts:140-620,apply.ts:66-71/295-307,image-labels.ts,locales.ts:32-69}、packages/client/ui-attachment/src/{AttachmentRail.tsx,FileCard.tsx,DropOverlay.tsx,client/ComposerAttachments.tsx,client/drop-events.ts}、packages/client/ui-conversation/src/client/input/editor/keymap.ts:158-186（PASTE_COMMAND）、packages/api/session-controller/src/list.ts:32-104（imageLimits 投影注册）
 - fr 承载：crates/fr-web-api/src/{upload.rs（两路后端已落地）,plugin_shell.rs（ROUTES 表 streaming 行、attach 时序）,descriptors.rs}、crates/fr-attachment/src/{plugin_shell.rs（METHOD_IMAGE_LIMITS 应答）,limits.rs（ImageAttachmentLimits 六字段）}、crates/fr-session-projections/src/{projections.rs（register/update/view 三面）,plugin_shell.rs（WireViewCaller）}
 - 2026-11-26 用户三裁：W6 切四片各自合约；设置页逐包移植 dsh 表单（W6-d）；补 export+model 两个 host 命令（W6-b）
 - confidence: high（后端两路与 image-limits 应答均已存在；缺的是前端全链 + 一处投影注册）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-W6B title="Web 斜杠命令面 + 引用菜单：/ 菜单 8 项 + @ 文件/会话引用 + /export host 命令 + /model popupSelect（M5 W6-b 切片模型）" tags=web,entry,frontend,commands,references,export,model source=doc/appendix-web-v3.md#11.1 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6B title="Web 斜杠命令面 + 引用菜单：/ 菜单 8 项 + @ 文件/会话引用 + /export host 命令 + /model popupSelect（M5 W6-b 切片模型）" tags=web,entry,frontend,commands,references,export,model source=doc/prd.md#18.5 -->
 ## Problem
 
 PRD 18.5 的第 6 项「斜杠命令」与第 9 项设置页之前的交互面，后端在 W2-e 已全部交付（`commands.list/execute`、`fileReferences.list`、`sessionReferenceResolver.remoteExportCandidates`、`skills.list`、`permissionPresets.catalog`），但 `web/src` 里没有任何入口：输入框不认识 `/`、不认识 `@`、没有菜单、没有键盘仲裁、没有命令执行。用户在 Web 端只能发纯文本 prompt。
@@ -11640,15 +11640,15 @@ Rule: REQ-FR-WEB-W6B-10 — 输入面接线
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#11.1（18.5 第 6 项端点映射）、#11.3（commands.list/execute、fileReferences.list、session.modelCatalog/selectModel、sessionReferenceResolver 行）、#10（前端传输与组件真源）
-- doc/appendix-web-sample/index.html:526-600（slashMenu + refMenu DOM）, composer.css:17-135（slashMenu 家族）, composer.css:140-198（cmdSelect 家族）
+- PRD 18.5/§19.2 §11.1（18.5 第 6 项端点映射）、#11.3（commands.list/execute、fileReferences.list、session.modelCatalog/selectModel、sessionReferenceResolver 行）、#10（前端传输与组件真源）
+- doc/dsh-web-reference/（slashMenu + refMenu DOM）, composer.css:17-135（slashMenu 家族）, composer.css:140-198（cmdSelect 家族）
 - dsh 检出 687f282e: packages/client/ui-input-trigger/src/{core/detect.ts,core/menu.ts,client/controller.ts,client/MenuView.tsx,types.ts}、packages/client/ui-commands/src/client/{service.ts,presentation.ts,resolution.ts,locales.ts,popup.ts,PopupSelectView.tsx,option-groups.ts,contract.ts}、packages/client/ui-reference/src/client/index.ts、packages/context/file-reference/src/grammar.ts、packages/client/ui-model-selection/src/client/{index.ts,directory.ts,service.ts,locales.ts}、packages/session-query/session-log-export/src/index.ts、packages/session-query/session-log-export/src/client/{index.ts,controller.ts}、packages/client/ui-conversation/src/client/apply.ts:296-307、packages/bundle/web-app/cordis.patch.yml:76
 - fr 承载：crates/fr-web-api/src/aux_rpc.rs（commands/goals/fileReferences 适配器）、crates/fr-web-api/src/roster/session_references.rs、crates/fr-web-api/src/session.rs（modelCatalog/selectModel）、crates/fr-commands/src/{builtins/mod.rs,types.rs,execute.rs,plugin_shell.rs}、crates/fr-config/src/bundles/{tui,web}/fr.patch.yml、crates/fr-schema/src/registry.rs
 - 2026-11-26 用户三裁：/model 按 dsh 真源落 client contribution（菜单 8 项）；@ 引用菜单本片一并做；单片一个合约
 - confidence: high（后端 RPC 面全部已交付；缺口全在前端 + 两处后端增量：/export 内置命令的 bundle 开关、当前模型值读取）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-W6C title="Web 会话 fork 面 + 会话行菜单 5 项：fork-seed 端口 + agent#create 编排 + workspace 挂靠 + 行菜单/分支钮（M5 W6-c 切片模型）" tags=web,entry,session,fork,menu,m5 source=doc/appendix-web-v3.md#8.1 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6C title="Web 会话 fork 面 + 会话行菜单 5 项：fork-seed 端口 + agent#create 编排 + workspace 挂靠 + 行菜单/分支钮（M5 W6-c 切片模型）" tags=web,entry,session,fork,menu,m5 source=doc/prd.md#18.5 -->
 ## Problem
 
 PRD 18.5 的第 8 项「会话 fork」在 fr 只落地了**转发**：`session.fork` 把 `{source, childId, boundary}` 交给 `session-persistence#SESSION_FORK` 就返回一个 id（`crates/fr-web-api/src/session.rs:785-822`），子会话只有持久化句柄、没有 Agent driver，列表里 `agentAvailable:false`，不可续聊。前端则完全没有入口：会话行右侧是 `aria-hidden` 的死按钮（`web/src/components/SessionList.tsx:79-84`），turn 尾的「在新对话中分支」座位（`ChatFlow.tsx:84` `onBranch`）没接任何实现。
@@ -11659,7 +11659,7 @@ dsh 在 **api/session-controller** 这一层做的是完整编排（`packages/ap
 
 ## Requirements
 
-- [REQ-FR-WEB-W6C-1] 会话行菜单原语 MUST（组件真源缺失处的逐源移植）：样本页只有 `.menuOpen` 类钩子（`doc/appendix-web-sample/sidebar.css:817-828`），没有菜单 DOM 也没有菜单 CSS；本片按 dsh `packages/client/ui-primitives/src/Menu.tsx`（564 行）+ `MenuSurface.tsx`（46）+ `Menu.module.css`（285）与支撑面（`pointer-grace.ts`、`overlay-top-margin.ts`、`useModalLayer.ts`、`keyboard-composition.ts`、`ShortcutKeys.tsx`、`focus.ts`）逐源移植到 `web/src/components/menu/`，类名语义化转写、CSS 落独立样式表。行为面 MUST 保留：Tab 结算当前高亮行（触发器上 Tab 进入列表）、Escape/Shift+Tab 关闭并把焦点还给触发器、↑↓/Home/End 在可选项间走格并循环、disabled 行跳过、submenu 悬停/跟进焦点打开且父行不触发、portal 定位与视口夹取。**禁止**修改 17 份样本转写样式表的任何字节。
+- [REQ-FR-WEB-W6C-1] 会话行菜单原语 MUST（组件真源缺失处的逐源移植）：样本页只有 `.menuOpen` 类钩子（`doc/dsh-web-reference/`），没有菜单 DOM 也没有菜单 CSS；本片按 dsh `packages/client/ui-primitives/src/Menu.tsx`（564 行）+ `MenuSurface.tsx`（46）+ `Menu.module.css`（285）与支撑面（`pointer-grace.ts`、`overlay-top-margin.ts`、`useModalLayer.ts`、`keyboard-composition.ts`、`ShortcutKeys.tsx`、`focus.ts`）逐源移植到 `web/src/components/menu/`，类名语义化转写、CSS 落独立样式表。行为面 MUST 保留：Tab 结算当前高亮行（触发器上 Tab 进入列表）、Escape/Shift+Tab 关闭并把焦点还给触发器、↑↓/Home/End 在可选项间走格并循环、disabled 行跳过、submenu 悬停/跟进焦点打开且父行不触发、portal 定位与视口夹取。**禁止**修改 17 份样本转写样式表的任何字节。
 
 - [REQ-FR-WEB-W6C-2] 会话行菜单 5 项 MUST（dsh `ui-workspace/src/client/session-actions/` 逐源）：顺序固定为 `pin`(100) / `rename`(200) / `fork`(300) / `archive`(400) / `session-id`(450)。`pin`：已置顶显示「取消置顶 / 实心图钉」、未置顶显示「置顶会话 / 空心图钉」，**已归档行不渲染**；行内 hover 按钮同语义（order 200）。`rename`：唤起对话框并带入当前标题，**未改名不阻止提交**（与 Workspace rename 不同）、空名阻止、IME composition 中的 Enter 不提交、失败在对话框内以 `role="alert"` 展示原文。`fork`：仅当该会话的 `session/fork` 访问判定为允许时渲染。`archive`：已归档显示「取消归档」并换图标、未归档显示「归档会话」，行内 hover 按钮同语义（order 100）。`session-id`：关闭菜单后写剪贴板，成功/失败各答 `toast.sessionIdCopied` / `toast.sessionIdCopyFailed`。
 
@@ -11967,8 +11967,8 @@ Rule: REQ-FR-WEB-W6C-9 — 归档不确认
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.1（`session.fork` 迁移语义）、#11.1 第 8 项、#11.3（session.fork 行）、#11.4（workspace 十方法表，attachSession 不在其中）
-- doc/appendix-web-sample/sidebar.css:808-850（`.rowActions`/`.rowActionButton`/`.menuOpen` 钩子）、chat.css:787-845（`.turnTail`/`.iconAction` 含 `[data-unavailable]`）
+- PRD 18.5/§19.2 §8.1（`session.fork` 迁移语义）、#11.1 第 8 项、#11.3（session.fork 行）、#11.4（workspace 十方法表，attachSession 不在其中）
+- doc/dsh-web-reference/（`.rowActions`/`.rowActionButton`/`.menuOpen` 钩子）、chat.css:787-845（`.turnTail`/`.iconAction` 含 `[data-unavailable]`）
 - dsh 检出 687f282e: packages/api/session-controller/src/{commands.ts:80-90/227-320/550-560,index.ts:442-456,types.ts:330-338,client/sessions/service.ts:134-146/459-483,client/sessions/manager.ts:556-576}、packages/client/ui-workspace/src/client/{index.ts:150-233/315-321,navigation.ts:307-320,locales.ts:48-106,session-actions/{PinSession,RenameSession,ForkSession,ArchiveSession,SessionId,RowActionToast}.tsx,toast/register.ts}、packages/client/ui-primitives/src/{Menu.tsx,MenuSurface.tsx,Menu.module.css,pointer-grace.ts,overlay-top-margin.ts,useModalLayer.ts,keyboard-composition.ts,ShortcutKeys.tsx,focus.ts,icons/index.tsx}、packages/client/ui-chat/src/client/apply.ts:285-296
 - fr 承载：crates/fr-web-api/src/{session.rs:785-822,descriptors.rs:335-345,plugin_shell.rs（INJECTED_SERVICES）}、crates/fr-session/src/{service.rs:758-799/1090-1092,store.rs:663-760,fork.rs:35-70,repair.rs（open_turn_closers）}、crates/fr-workspace/src/{registry.rs:405-420/512-543,plugin_shell.rs:520-620}、crates/fr-wire/src/services.rs（session_persistence/workspace 模块）、crates/fr-tools-builtin/src/session_query.rs:1553-1588
 - 2026-11-27 用户两裁：整菜单 5 项 + 分支钮；persistence 出 fork-seed 端口、web-api 编排 agent#create
@@ -11976,7 +11976,7 @@ Rule: REQ-FR-WEB-W6C-9 — 归档不确认
 - confidence: high（后端既有 store.fork/attach_session/open_turn_closers 全部在手；缺的是端口、编排、菜单原语与前端接线）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-W6E title="Web runtime 旗标面 + URL 行 + 静态 dist 面真装配认领（M5 W6-e 切片模型）" tags=web,entry,runtime,static,m5 source=doc/appendix-web-v3.md#9.3 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6E title="Web runtime 旗标面 + URL 行 + 静态 dist 面真装配认领（M5 W6-e 切片模型）" tags=web,entry,runtime,static,m5 source=doc/prd.md#18.5 -->
 ## Problem
 
 `fr --profile web` 从 W0 起就能装配并服务 `/api`，但三条用户可见面从未存在：
@@ -12188,7 +12188,7 @@ Rule: REQ-FR-WEB-W6E-13 — FR_WEB_URL 模型 shell 注册
 
 ## Source Trace
 
-- doc/appendix-web-v3.md §9.3（CLI 旗标）、§9.4（非容器部署形态）、§10（前端工程/FR_WEB_DIST）、§12 W6、§13 第 1/8 条
+- PRD 18.5/§19.2 §9.3（CLI 旗标）、§9.4（非容器部署形态）、§10（前端工程/FR_WEB_DIST）、§12 W6、§13 第 1/8 条
 - doc/prd.md#18.5（Web 能力清单）、PRD 19.2 条 77/78/143（本切片登记的结构差异与 FR_WEB_URL 接线）
 - 参考实现：`packages/bundle/web-app/src/{startup,public-url,index}.ts`、`packages/host/frontend-static/src/index.ts`、`packages/util/launch-environment/src/index.ts`
 
@@ -12337,7 +12337,7 @@ Rule: REQ-FR-WEB-W6F-8 — 浏览器端到端
 <!-- /agent-spec:requirement -->
 
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-W6D title="Web 设置页真数据面：describe 镜像 + 配置表单族 + 逐行设置节 + 外观本地偏好（M5 W6-d 切片模型）" tags=web,entry,settings,form,m5 source=doc/appendix-web-v3.md#8.4 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6D title="Web 设置页真数据面：describe 镜像 + 配置表单族 + 逐行设置节 + 外观本地偏好（M5 W6-d 切片模型）" tags=web,entry,settings,form,m5 source=doc/prd.md#18.5 -->
 ## Problem
 
 M5 的设置页（`web/src/components/SettingsPage.tsx`）只是 75 行静态壳：三张样本卡（外观/模型/审批）写死文案，加一个插件清单卡座位，**没有任何 describe 读取、表单、写入**。后端端面却已全绿：`settings.describe/update/replace/mutate/openSettingsDocument`（`crates/fr-settings`，W3-a，REQ-FR-WEB-SETTINGS）、`credentials.describe/set/unset` + `llm.listProviders/listConfigurableProviders/remoteDiscoverModels` + `agentPresets.*`（`crates/fr-web-api/src/config_batch.rs`，W3-b）。缺口 100% 在前端。
@@ -12572,7 +12572,7 @@ Rule: REQ-FR-WEB-W6D-9 — 失效刷新
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.4（settings / credentials / llm / agentPresets）、#11.3（settings/credentials/llm 端点行）、#13 第 5 条（settings 面验收）
+- PRD 18.5/§19.2 §8.4（settings / credentials / llm / agentPresets）、#11.3（settings/credentials/llm 端点行）、#13 第 5 条（settings 面验收）
 - dsh 检出 687f282e: packages/client/ui-settings/src/client/{index.ts,settings-mirror.ts,config-form.ts,schema.ts,config-form-types.ts,contract/slots.ts}、ui-settings-general/src/client/{SettingsRoot.tsx,GeneralSection.tsx,index.ts,shell-contract.ts}、ui-settings-models/src/client/{store.ts,operations.ts,schema-operations.ts,ModelsSection.tsx,ProviderEditor.tsx,ModelListEditor.tsx,ModelRow.tsx,DeepSeekModelsEditor.tsx,CustomProviderCard.tsx,ModelReasoningEfforts.tsx,ApiKeyInput.tsx,apiKey.ts,EditorFooter.tsx,ModelInputTypes.tsx,WelcomeNotice.tsx,welcome-store.ts,DeepSeekOnboardingDialog.tsx,slot-contract.ts}、ui-settings-agent-loop/src/client/*、ui-settings-shell/src/client/*、ui-settings-subagent/src/client/*、ui-settings-web-search/src/client/*、ui-settings-session-log/src/client/*、ui-settings-plugins/src/client/*、ui-settings-plugin-inventory/src/client/*、ui-theme/src/{index.ts,theme-settings.ts,boot-theme.ts,client/{index.ts,AppearanceRow.tsx,settings-store.ts,FontSizeRow.tsx,FontFamilyRow.tsx,FontSettingsGroup.tsx}}、ui-primitives/src/settings-form/{form-model.ts,SettingsForm.tsx,fields.tsx}、api/settings-controller/src/index.ts
 - fr 承载：crates/fr-settings/src/{document.rs,plugin_shell.rs,tests.rs}、crates/fr-web-api/src/{settings.rs,config_batch.rs,descriptors.rs}、crates/fr-wire/src/services.rs（settings/credentials/llm/agent_presets 模块）、web/src/components/{SettingsPage.tsx,PluginInventoryCard.tsx}、web/src/api/{plugins.ts,events.ts,rpc.ts}、web/src/styles/{theme.css,tokens.css}
 - 2026-11-27 用户三裁：全量十二包逐源移植；节 id 按 fr 装配行 id 自建；写入如实提示重启生效
@@ -12581,7 +12581,7 @@ Rule: REQ-FR-WEB-W6D-9 — 失效刷新
 - confidence: high（describe/credentials/llm/agentPresets 端面全绿并有生命周期证据；缺口在表单与节渲染）
 <!-- /agent-spec:requirement -->
 
-<!-- agent-spec:requirement id=REQ-FR-WEB-W6G title="M5 验收取证：§13 九条逐条落测 + web 时间线 reasoning 行 + roster inject 缺口根修（M5 W6-g 收口切片）" tags=web,acceptance,roster,reasoning,m5 source=doc/appendix-web-v3.md#13 -->
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6G title="M5 验收取证：§13 九条逐条落测 + web 时间线 reasoning 行 + roster inject 缺口根修（M5 W6-g 收口切片）" tags=web,acceptance,roster,reasoning,m5 source=doc/prd.md#18.5 -->
 ## Problem
 
 M5 的五入口实现与 W0–W6-f 各切片已收口，但附录 §13 的九条验收从未逐条落成可复现的测试证据：多条只有能力代码、没有「该能力在真实入口上确实成立」的判据。本片把九条逐条变成测试或证据索引，并在取证过程中修复两处真缺口。
@@ -12604,7 +12604,7 @@ M5 的五入口实现与 W0–W6-f 各切片已收口，但附录 §13 的九条
 
 - [REQ-FR-WEB-W6G-5] 18.5 九项浏览器证据 MUST（§13 第 8 条）：Playwright 覆盖 18.5 九项——完整 turn 含流式思考渲染（1）、审批无幽灵卡（2）、时间线 reasoning 行（3）、附件座位与草稿（4）、设置页 live describe（5）、斜杠菜单（6）、新建会话行 + 行菜单 + fork 入口（8/2）、plan/goal（7，各切片证）、TLS 一次 https 会话 + 反代部署面（8）。markdown 富渲染不在 M5（PRD 19.2 条 81）。
 
-- [REQ-FR-WEB-W6G-6] 九条验收证据索引 MUST（§13）：落 `doc/m5-acceptance.md`，逐条给出证据载体（测试名/脚本）与复现命令，供 Contract Acceptance 与后续回归直接引用。
+- [REQ-FR-WEB-W6G-6] 九条验收证据索引 MUST（§13）：落 M5 验收证据索引（PRD §19.2 决策记录 + `specs/generated/` 对应 web 合约与测试选择器），逐条给出证据载体（测试名/脚本）与复现命令，供 Contract Acceptance 与后续回归直接引用。
 
 ## Scenarios
 
@@ -12667,7 +12667,7 @@ Rule: REQ-FR-WEB-W6G-5 — 18.5 浏览器面
 Rule: REQ-FR-WEB-W6G-6 — 验收索引
 
 场景: 九条逐条有证据
-  假设 读 doc/m5-acceptance.md
+  假设 读 M5 验收证据索引（PRD §19.2 + web 合约）
   当 逐条核对九项
   那么 每项都给出至少一个测试名或脚本载体与复现命令
 
@@ -12681,10 +12681,10 @@ Rule: REQ-FR-WEB-W6G-6 — 验收索引
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#13（九条验收标准原文）
+- PRD 18.5/§19.2 §13（九条验收标准原文）
 - doc/prd.md#18.5（能力清单，第 3 项含 reasoning）、doc/prd.md#19.2 条 81（markdown 富渲染延后 + reasoning 形状）
-- 参考实现：`packages/client/ui-chat/src/client/chat/ReasoningRow.tsx`、`ReasoningContent.tsx`（dsh 思考行）、`packages/api/session-controller/src/index.ts:480-486`（user 消息 source）、`doc/appendix-web-sample/app.js` 的 `thinkRow`/`disclosure`
-- 样本真源：`doc/appendix-web-sample/app.js`（thinkRow 形状）、`web/src/styles/chat.css`（reasoningRoot/reasoningSummary/thinkBody 样式已移植）
+- 参考实现：`packages/client/ui-chat/src/client/chat/ReasoningRow.tsx`、`ReasoningContent.tsx`（dsh 思考行）、`packages/api/session-controller/src/index.ts:480-486`（user 消息 source）、`doc/dsh-web-reference/` 的 `thinkRow`/`disclosure`
+- 样本真源：`doc/dsh-web-reference/`（thinkRow 形状）、`web/src/styles/chat.css`（reasoningRoot/reasoningSummary/thinkBody 样式已移植）
 
 <!-- /agent-spec:requirement -->
 

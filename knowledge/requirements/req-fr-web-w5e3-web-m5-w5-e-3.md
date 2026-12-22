@@ -120,8 +120,8 @@ Rule: REQ-FR-WEB-W5E3-5 — 子代理徽标
 
 ## Source Trace
 
-- doc/appendix-web-v3.md#8.5 roster 表 pluginInventory/pluginManager/messageFeedback/sessionFeedback/deliverables 各行
-- doc/appendix-web-sample/{index.html,app.js,roster.css}: 组件真源（invCard/presentedCard/changedFilesCard/fbAction/fbModal 几何与文案；2026-11-26 用户裁决反馈分类改用 dsh 7 类真实词表）
+- PRD 18.5/§19.2 §8.5 roster 表 pluginInventory/pluginManager/messageFeedback/sessionFeedback/deliverables 各行
+- doc/dsh-web-reference/: 组件真源（invCard/presentedCard/changedFilesCard/fbAction/fbModal 几何与文案；2026-11-26 用户裁决反馈分类改用 dsh 7 类真实词表）
 - dsh 检出 687f282e: packages/feedback/message-feedback/src/{index.ts:166-206,types.ts:94-133}（put 的 ifVersion Version|null）、packages/client/ui-message-feedback/src/client/{controller.ts,dialog.ts,MessageFeedbackActions.tsx,FeedbackDialog.tsx,locales.ts}、packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx、packages/client/ui-deliverables/src/client/{Deliverables.tsx,ChangedFiles.tsx,PresentedFileCard.tsx,turn-deliverables.ts,locales.ts}、packages/client/ui-subagent/src/client/SubagentReadOnlyComposer.tsx
 - fr 承载：crates/fr-plugin-inventory/src/engine.rs（inventory_list）、crates/fr-feedback/src/{engine.rs,plugin_shell.rs}、crates/fr-changes/src/recorder.rs（summary）、crates/fr-web-api/src/{descriptors.rs,roster/feedback.rs,routes.rs}、crates/fr-tools-builtin/src/present_tool.rs
 - confidence: high

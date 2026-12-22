@@ -42,7 +42,6 @@ M5 Web 入口的第四片（附录 v3 §6/§7/§12 W1-c）：把 `/api/remote.mu
 - Cargo.lock
 - doc/catalog/config-catalog.md
 - doc/requirements-intake.md
-- doc/coverage-audit.md
 - knowledge/requirements/req-fr-web-web-m5-httpd-rpc.md
 - knowledge/requirements/req-fr-web-gateway-web-mux-m5-w1-c.md
 - knowledge/requirements/req-fr-web-remote-access-web-remote-access-m5-w1-c.md

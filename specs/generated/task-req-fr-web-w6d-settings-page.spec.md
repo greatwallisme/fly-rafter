@@ -21,7 +21,7 @@ M5 的设置页至今只是 75 行静态壳（`web/src/components/SettingsPage.t
 - **API key 引用按目录 `settingsPath` 解析，未声明时派生**：dsh `store.ts:apiKeyEnvOf` 读 profile 的 `apiKeyEnv`；缺席时 dsh 页面按 `deriveKeyRef(provider)` = `<ROUTE>_API_KEY` 派生。fr 同形：目录行的 `settingsPath` 指向行内 profile，读不到 `api-key-env` 即用派生名。
 - **不存在的行如实缺席**：`session-log-deepseek`（fr 无上传域，PRD 19.2 条 26 无 npm/远端载体）与 `ui-theme`（无宿主行）不渲染节；`PluginsSection` 的插件清单 tab 复用 W5-e-3 已交付的 `PluginInventoryCard`，不新增安装入口。`session-log-deepseek` 的 npm 载体面 [platform-specific] 在本平台不适用（fr 无包管理器安装通道）。
 - **`openSettingsDocument` 只在 owner 显示**：dsh 依据 `ctx.remote.$host.isLoopback`（`ui-settings-general/src/client/index.ts:107`）；fr 依据 `__FR_REMOTE_ACCESS__.owner`。失败如实展示后端 `gateway/internal` 文案。
-- **设置页是会话列里的视图，不是门户模态**：组件真源是样本页（`doc/appendix-web-sample/index.html:218-300` 的 `viewArea#viewSettings` + `pmPage` + `pageHead` 卡列），fr 的侧栏本来就是 `data-panel="settings"` 的中心视图切换。dsh 的 `SettingsRoot` 之所以是 portal 对话框，是因为 dsh 从侧栏底部触发器打开设置——两条入口形态不同。故本片按样本形状渲染（居中滚动页 + 横向节标签 + 卡列），节导航落为页内 `role="tablist"`。
+- **设置页是会话列里的视图，不是门户模态**：组件真源是真机 dsh 参照（`doc/dsh-web-reference/` 的 `viewArea#viewSettings` + `pmPage` + `pageHead` 卡列），fr 的侧栏本来就是 `data-panel="settings"` 的中心视图切换。dsh 的 `SettingsRoot` 之所以是 portal 对话框，是因为 dsh 从侧栏底部触发器打开设置——两条入口形态不同。故本片按样本形状渲染（居中滚动页 + 横向节标签 + 卡列），节导航落为页内 `role="tablist"`。
 - **候选失效事件用既有转发白名单**：`settings/document-updated`/`credentials/record-updated`/`credentials/reference-updated`/`llm/adapters-updated` 四条已在 `web/src/api/events.ts:52-58` 的 `LIVE_EMIT_EVENTS`，本片只消费，不改转发表。
 - **样式落独立表**：样本页没有设置表单的 DOM 与 CSS（只有静态三卡），按 17 份样本表逐字节纪律，新增 `web/src/styles/settings.css`，**不改任一样本转写表**；该表的类名集合以 `settings-` 前缀隔离，避免与样本表既有类名冲突（`web/tests/sample-source.test.ts` 的逐字节钉测因此保持绿）。
 

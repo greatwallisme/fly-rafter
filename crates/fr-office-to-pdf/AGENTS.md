@@ -1,6 +1,6 @@
 # fr-office-to-pdf（crates/fr-office-to-pdf/）
 
-Office→PDF 转换（附录 v3 §8.5/§9.1）。
+Office→PDF 转换（PRD 18.5 / REQ-FR-WEB-8.5）。
 
 ## 形态与契约
 
@@ -27,4 +27,4 @@ Office→PDF 转换（附录 v3 §8.5/§9.1）。
 ## 测试与合约
 
 - `cargo test -p fr-office-to-pdf`（descriptor/describe/未知方法/格式门/generation 单测）。
-- 合约：REQ-FR-WEB（`doc/appendix-web-v3.md` §8.5/§9.1；装配常量见 `specs/generated/task-req-fr-web-w0-assembly.spec.md`）。
+- 合约：REQ-FR-WEB（装配常量见 `specs/generated/task-req-fr-web-w0-assembly.spec.md`）。
