@@ -2,9 +2,9 @@ use super::ui_loop::refresh_after_mode_switch;
 use super::ui_loop_context::{KeyHandlerContext, LocalEffectContext};
 use super::{
     CommandReply, UiEvent, WorkerRequest, apply_tui_mode, attach_path, attach_terminal,
-    begin_job_follow, copy_text, create_terminal, cycle_preset, dismiss_ide_pill,
+    begin_job_follow, copy_text, create_terminal, cycle_preset, delete_session, dismiss_ide_pill,
     dispatch_terminal_send, effort_picker, execute_command, fork_session, interrupt_subagent,
-    interrupt_turn, open_files_picker, open_session_preview, open_subagent_preview,
+    interrupt_turn, open_files_picker, open_session_preview, open_subagent_preview, open_url,
     paste_clipboard_image, persist_tui_setting, queue_notice, read_file_preview,
     rename_session_for, request_kill_job, restore_queue, restore_queue_item, resumed_notice,
     run_external_editor, schedule_notice, select_agent_preset, select_model, send_subagent_message,
@@ -25,6 +25,21 @@ pub(super) enum KeyOutcome {
     Continue,
     /// Exit with the requested status code.
     Exit(u32),
+}
+
+fn open_url_notice(model: &mut crate::model::Model, url: &str, now_ms: i64) {
+    let (message, level, flash) = match open_url(url) {
+        Ok(()) => (
+            "Opened link in the system browser.".to_owned(),
+            Level::Info,
+            "Opened link".to_owned(),
+        ),
+        Err(message) => (message.clone(), Level::Error, message),
+    };
+    if let Some(view) = model.terminal.as_mut() {
+        view.set_flash(flash, now_ms);
+    }
+    model.notice(message, level);
 }
 
 /// Handles one key/paste/mouse/resize event from the key lane.
@@ -80,6 +95,11 @@ pub(super) fn handle_key_event(
                 crate::mouse::MouseOutcome::Key(key) => Some(key),
                 crate::mouse::MouseOutcome::Action(KeyAction::TerminalSend(data)) => {
                     dispatch_terminal_send(&link, &mut core.model, &data);
+                    None
+                }
+                crate::mouse::MouseOutcome::Action(KeyAction::OpenUrl(url)) => {
+                    open_url_notice(&mut core.model, &url, now_ms());
+                    *dirty = true;
                     None
                 }
                 crate::mouse::MouseOutcome::Action(KeyAction::CopySelection(text)) => {
@@ -149,6 +169,7 @@ pub(super) fn handle_key_event(
                         core.model.notice(message, Level::Error);
                     }
                 }
+                core.model.force_program_status_repaint = true;
                 // The editor scribbled over the shared terminal
                 // buffer; reset the diff base so the next frame
                 // repaints every cell instead of only changed ones.
@@ -197,6 +218,10 @@ pub(super) fn handle_key_event(
                 core.model.notice(message, level);
                 *dirty = true;
             }
+            KeyAction::OpenUrl(url) => {
+                open_url_notice(&mut core.model, &url, now_ms());
+                *dirty = true;
+            }
             KeyAction::CopyPreview(text) => {
                 let notice = match copy_text(terminal.backend_mut().writer_mut(), &text) {
                     Ok(()) => ("Copied preview.".to_owned(), Level::Info),
@@ -211,6 +236,23 @@ pub(super) fn handle_key_event(
                     Err(message) => (message, Level::Error),
                 };
                 core.model.notice(notice.0, notice.1);
+                *dirty = true;
+            }
+            KeyAction::DeleteSession(target) => {
+                match delete_session(&link, &mut core.model, &target) {
+                    Ok((title, true)) => core
+                        .model
+                        .notice(format!("Deleted stored session \"{title}\"."), Level::Info),
+                    Ok((title, false)) => core.model.notice(
+                        format!(
+                            "Stored session \"{title}\" was already gone; removed from the picker."
+                        ),
+                        Level::Info,
+                    ),
+                    Err(message) => core
+                        .model
+                        .notice(format!("Delete session failed: {message}"), Level::Error),
+                }
                 *dirty = true;
             }
             KeyAction::RenameSession { target, title } => {
@@ -265,6 +307,7 @@ pub(super) fn handle_key_event(
             KeyAction::Suspend => {
                 suspend_terminal(terminal.backend_mut().writer_mut(), *alternate_screen);
                 let _ = terminal.clear();
+                core.model.force_program_status_repaint = true;
                 *dirty = true;
             }
             KeyAction::Submit(text) => {
@@ -370,12 +413,31 @@ pub(super) fn handle_key_event(
                 }
                 *dirty = true;
             }
-            KeyAction::SubagentSend { target, text } => {
-                match send_subagent_message(&link, &core.model, &target, &text) {
-                    Ok(()) => core
-                        .model
-                        .notice(format!("Message queued for {target}."), Level::Info),
+            KeyAction::SubagentSend { target, text, mode } => {
+                let sent_at = now_ms();
+                match send_subagent_message(&link, &core.model, &target, &text, mode) {
+                    Ok(message_id) => {
+                        core.model.record_subagent_delivery(
+                            &target,
+                            mode,
+                            Some(message_id),
+                            None,
+                            sent_at,
+                        );
+                        let verb = match mode {
+                            QueueMode::Steer => "Message sent to",
+                            QueueMode::FollowUp => "Follow-up queued for",
+                        };
+                        core.model.notice(format!("{verb} {target}."), Level::Info);
+                    }
                     Err(message) => {
+                        core.model.record_subagent_delivery(
+                            &target,
+                            mode,
+                            None,
+                            Some(message.clone()),
+                            sent_at,
+                        );
                         // Keep the draft so the operator can retry.
                         core.model.subagent_prompt = Some(crate::model::SubagentPrompt {
                             target: target.clone(),

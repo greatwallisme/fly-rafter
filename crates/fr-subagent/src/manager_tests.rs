@@ -2479,3 +2479,16 @@ fn list_children_preserves_the_tail_error_when_the_snapshot_fails() {
     );
     assert!(error.message.contains("no session parent-1"), "{error:?}");
 }
+#[test]
+#[rustfmt::skip]
+fn send_message_follow_up_queues_instead_of_steering() {
+    let (seams, manager) = harness(Config { max_depth: 1, max_active: 8 });
+    let child = start(&seams, &manager, &spawn_request("research")).child_id;
+    let content = [json!({"type":"text","text":"later"})];
+    manager.send_message_with_delivery("parent-1", &child, &content, crate::manager::Delivery::Queue).expect("queues");
+    let followups = seams.followups.lock().expect("lock");
+    assert_eq!(followups[&child].len(), 2, "initial plus queued follow-up");
+    assert!(followups[&child].iter().any(|m| m["content"].as_array().is_some_and(|b| b.iter().any(|b| b["text"] == "later"))));
+    drop(followups);
+    assert!(!seams.steers.lock().expect("lock").contains_key(&child));
+}

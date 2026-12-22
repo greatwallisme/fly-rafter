@@ -6,6 +6,7 @@ use super::apply_worker_reply;
 use super::attach_terminal;
 use super::close_terminal;
 use super::create_terminal;
+use super::delete_session;
 use super::fetch_changes_total;
 use super::fetch_jobs_list;
 use super::fetch_schedule_snapshot;
@@ -342,7 +343,29 @@ fn subagent_actions_open_preview_interrupt_and_send() {
             .any(|line| line.contains("child says hi"))
     );
     interrupt_subagent(&host, &model, "child-1").expect("interrupt");
-    send_subagent_message(&host, &model, "child-1", "go on").expect("send");
+    for id in ["m-1", "m-2"] {
+        link.script(
+            fr_wire::services::subagents::SERVICE_NAME,
+            fr_wire::services::subagents::METHOD_SEND,
+            json!({ "messageId": id }),
+        );
+    }
+    send_subagent_message(
+        &host,
+        &model,
+        "child-1",
+        "go on",
+        crate::model::QueueMode::Steer,
+    )
+    .expect("send");
+    send_subagent_message(
+        &host,
+        &model,
+        "child-1",
+        "later",
+        crate::model::QueueMode::FollowUp,
+    )
+    .expect("follow-up");
     let calls = link.calls();
     assert!(calls.iter().any(|(service, method, payload)| {
         service == fr_wire::services::subagents::SERVICE_NAME
@@ -357,6 +380,15 @@ fn subagent_actions_open_preview_interrupt_and_send() {
             && payload["sender"] == json!("s1")
             && payload["targetId"] == json!("child-1")
             && payload["content"][0]["text"] == json!("go on")
+            && payload["delivery"] == json!("steer")
+    }));
+    assert!(calls.iter().any(|(service, method, payload)| {
+        service == fr_wire::services::subagents::SERVICE_NAME
+            && *method == fr_wire::services::subagents::METHOD_SEND
+            && payload["sender"] == json!("s1")
+            && payload["targetId"] == json!("child-1")
+            && payload["content"][0]["text"] == json!("later")
+            && payload["delivery"] == json!("followUp")
     }));
 }
 
@@ -1523,4 +1555,71 @@ fn utc_instant_parser_matches_canonical_schedule_timestamps() {
         Some(946_684_800_000)
     );
     assert_eq!(parse_utc_instant_ms("not-a-time"), None);
+}
+
+#[test]
+fn resume_delete_calls_persisted_delete_and_drops_the_picker_row() {
+    use crate::picker::{Picker, PickerKind, PickerRow};
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_DELETE,
+        json!({ "deleted": true }),
+    );
+    let mut model = Model::new("s1", "/work");
+    model.open_picker(Picker::new(
+        PickerKind::Resume,
+        "Resume Session",
+        vec![
+            PickerRow::new("s-old", "old session", "1m"),
+            PickerRow::new("s-keep", "kept session", "2m"),
+        ],
+    ));
+    let (title, deleted) = delete_session(&host, &mut model, "s-old").expect("delete");
+    assert_eq!(title, "old session");
+    assert!(deleted);
+    let calls = link.calls();
+    assert!(calls.iter().any(|(service, method, payload)| {
+        service == fr_wire::services::session_persistence::SERVICE_NAME
+            && *method == fr_wire::services::session_persistence::METHOD_PERSISTED_DELETE
+            && payload["id"] == json!("s-old")
+    }));
+    let picker = model.picker.as_ref().expect("picker");
+    assert!(picker.rows.iter().all(|row| row.value != "s-old"));
+    assert!(picker.rows.iter().any(|row| row.value == "s-keep"));
+
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_DELETE,
+        json!({ "deleted": false }),
+    );
+    let (missing_title, deleted) =
+        delete_session(&host, &mut model, "s-keep").expect("absent outcome");
+    assert_eq!(missing_title, "kept session");
+    assert!(!deleted);
+    assert_eq!(model.picker.as_ref().expect("picker").rows, []);
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_DELETE,
+        json!({}),
+    );
+    let malformed = delete_session(&host, &mut model, "s-keep").expect_err("malformed reply");
+    assert!(malformed.contains("boolean deleted"), "{malformed}");
+}
+
+#[test]
+fn subagent_send_rejects_a_reply_without_message_id() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    let model = Model::new("s1", "/work");
+    let error = send_subagent_message(
+        &host,
+        &model,
+        "child-1",
+        "hello",
+        crate::model::QueueMode::Steer,
+    )
+    .expect_err("default empty reply has no messageId");
+    assert!(error.contains("no messageId"), "{error}");
 }

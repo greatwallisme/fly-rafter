@@ -316,8 +316,83 @@ pub(super) fn handle_tick(ctx: TickContext<'_>) {
     }
 }
 
+/// The visible program-status key (state, blocked kind, message) tracked to
+/// emit OSC 7501 transitions without repeated writes.
+pub(super) type ProgramStatusKey = (
+    crate::env::ProgramStatusState,
+    Option<&'static str>,
+    Option<String>,
+);
+
+/// Computes the OSC 7501 program status visible in the current model.
+pub(super) fn desired_program_status(model: &crate::model::Model) -> ProgramStatusKey {
+    use crate::env::ProgramStatusState;
+    if let Some(question) = &model.question {
+        let header = question
+            .questions
+            .get(question.page)
+            .or_else(|| question.questions.first())
+            .and_then(|view| view.header.as_deref())
+            .and_then(|header| header.lines().next())
+            .map(str::trim)
+            .filter(|header| !header.is_empty());
+        // Never report question bodies/user content to the terminal: only
+        // the short dialog header, matching pi's dialog-title rule.
+        return (
+            ProgramStatusState::Blocked,
+            Some("question"),
+            Some(header.map_or_else(|| "Question".to_owned(), str::to_owned)),
+        );
+    }
+    if let Some(approval) = &model.approval {
+        return (
+            ProgramStatusState::Blocked,
+            Some("permission"),
+            Some(format!("Approve {} ({})", approval.tool, approval.kind)),
+        );
+    }
+    if model.secret_prompt.is_some() {
+        return (
+            ProgramStatusState::Blocked,
+            Some("auth"),
+            Some("Enter credential".to_owned()),
+        );
+    }
+    if model.compacting {
+        return (
+            ProgramStatusState::Working,
+            None,
+            Some("Compacting".to_owned()),
+        );
+    }
+    if model.running {
+        return (
+            ProgramStatusState::Working,
+            None,
+            Some("Working".to_owned()),
+        );
+    }
+    match model.program_outcome {
+        Some(ProgramStatusState::Done) => (ProgramStatusState::Done, None, None),
+        Some(ProgramStatusState::Error) => (
+            ProgramStatusState::Error,
+            None,
+            model
+                .failure
+                .as_deref()
+                .and_then(|message| message.lines().next())
+                .map(|line| line.chars().take(120).collect()),
+        ),
+        _ => (ProgramStatusState::Idle, None, None),
+    }
+}
+
 /// Draws one frame under the sync-output bracket and returns the next frame
 /// spacing.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frame renderer owns terminal, core, palette, color and transition trackers"
+)]
 pub(super) fn render_frame(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
     core: &mut UiCore,
@@ -325,6 +400,8 @@ pub(super) fn render_frame(
     color: ColorMode,
     last_running_phase: &mut bool,
     last_progress_active: &mut bool,
+    last_program_status: &mut Option<ProgramStatusKey>,
+    program_status_supported: bool,
 ) -> Result<Duration, String> {
     let now_ms = || {
         i64::try_from(
@@ -351,6 +428,17 @@ pub(super) fn render_frame(
         }
         if progress_active != *last_progress_active {
             writer.write_all(crate::env::progress_sequence(progress_active).as_bytes())?;
+        }
+        if program_status_supported {
+            let status = desired_program_status(&core.model);
+            let repaint = core.model.force_program_status_repaint;
+            if repaint || last_program_status.as_ref() != Some(&status) {
+                let sequence =
+                    crate::env::program_status_sequence(status.0, status.1, status.2.as_deref());
+                writer.write_all(sequence.as_bytes())?;
+                *last_program_status = Some(status);
+            }
+            core.model.force_program_status_repaint = false;
         }
         writer.flush()?;
         *last_running_phase = running_phase;

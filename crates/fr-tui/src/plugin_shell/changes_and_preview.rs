@@ -958,14 +958,27 @@ pub(super) fn send_subagent_message(
     model: &Model,
     target: &str,
     text: &str,
-) -> Result<(), String> {
+    mode: crate::model::QueueMode,
+) -> Result<String, String> {
     use fr_wire::services::subagents;
+    let delivery = match mode {
+        crate::model::QueueMode::Steer => "steer",
+        crate::model::QueueMode::FollowUp => "followUp",
+    };
     let payload = json!({
         "sender": model.session_id,
         "targetId": target,
         "content": [{ "type": "text", "text": text }],
+        "delivery": delivery,
     });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
-    link.require(subagents::SERVICE_NAME, subagents::METHOD_SEND, &bytes)
-        .map(|_reply| ())
+    let reply = link.require(subagents::SERVICE_NAME, subagents::METHOD_SEND, &bytes)?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("subagent send reply decode failed: {error}"))?;
+    value
+        .get("messageId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "subagent send reply carries no messageId".to_owned())
 }

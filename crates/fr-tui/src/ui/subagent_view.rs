@@ -147,6 +147,15 @@ pub(super) fn render_subagent_panel(
             {
                 details.push(detail.to_owned());
             }
+            if let Some(delivery) = model.subagent_delivery(&row.id) {
+                let label = delivery.label();
+                details.push(match delivery.detail.as_deref() {
+                    Some(detail) if !detail.trim().is_empty() => {
+                        format!("{label} ({})", truncate_to_width(detail.trim(), 48))
+                    }
+                    _ => label,
+                });
+            }
             if short_id != name {
                 details.push(short_id);
             }
@@ -511,7 +520,7 @@ pub(super) fn draw_subagent_prompt(
         inner.width,
         &truncate_line_spans(title_spans, usize::from(inner.width)),
     );
-    let hint = "enter send · shift+enter newline · esc cancel";
+    let hint = "enter send · alt+enter follow-up · shift+enter newline · esc cancel";
     let bottom_y = rect.y.saturating_add(rect.height.saturating_sub(1));
     draw_inline_text(
         frame,

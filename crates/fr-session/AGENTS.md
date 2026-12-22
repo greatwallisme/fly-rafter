@@ -46,3 +46,5 @@
 - `cargo test -p fr-session`（admission/surface/repair/fork/golden 等单测）。
 - 集成：`cargo test -p fr-session` 的 `append_rollback` / `config_defaults` / `golden_session` / `plugin_shell_e2e` / `residue`。
 - 主合约：`task-req-fr-session-v4.spec.md`（REQ-FR-SESSION）。
+
+- fr-own `METHOD_PERSISTED_DELETE=1013`（`{id}->{deleted}`）：`persist/delete.rs` 取跨进程 `SessionWriteLease` 后删除 session 目录并清 cold cache，live/pending 拒绝；`persist/lookup.rs` 共享 generation 查找；dylib shell admission 必须登记该 selector。

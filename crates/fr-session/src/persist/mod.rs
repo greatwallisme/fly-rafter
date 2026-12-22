@@ -17,6 +17,7 @@ compile_error!(
 );
 
 pub mod backend;
+mod delete;
 pub mod error;
 pub mod export;
 pub mod filename;
@@ -25,6 +26,7 @@ pub mod handle;
 pub mod header_line;
 pub mod io;
 pub mod lease;
+mod lookup;
 pub mod paths;
 pub mod read;
 pub mod scheduler;

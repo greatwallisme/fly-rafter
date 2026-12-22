@@ -236,6 +236,8 @@ pub struct Picker {
     pub resume_named_only: bool,
     /// Resume picker: append each row's cwd path to its detail line.
     pub resume_show_path: bool,
+    /// Resume picker: selected session id awaiting delete confirmation.
+    pub delete_confirm: Option<String>,
     /// The current session working directory (the default resume scope).
     pub resume_cwd: String,
     /// The unfiltered open-time snapshot the filter is applied against.
@@ -260,6 +262,7 @@ impl Picker {
             resume_sort_name: false,
             resume_named_only: false,
             resume_show_path: false,
+            delete_confirm: None,
             resume_cwd: String::new(),
             all: rows,
         };
@@ -466,6 +469,46 @@ impl Picker {
     #[must_use]
     pub const fn total_rows(&self) -> usize {
         self.all.len()
+    }
+
+    /// Enters the delete-confirmation state for the selected enabled row.
+    #[must_use]
+    pub fn begin_delete_confirm(&mut self) -> Option<String> {
+        let row = self.selected_row().filter(|row| !row.disabled)?;
+        let value = row.value.clone();
+        self.delete_confirm = Some(value.clone());
+        Some(value)
+    }
+
+    /// Cancels a pending delete confirmation without deleting anything.
+    pub fn cancel_delete_confirm(&mut self) {
+        self.delete_confirm = None;
+    }
+
+    /// Confirms the pending delete and clears the confirmation state.
+    #[must_use]
+    pub const fn confirm_delete(&mut self) -> Option<String> {
+        self.delete_confirm.take()
+    }
+
+    /// The display label of the row awaiting delete confirmation.
+    #[must_use]
+    pub fn delete_confirm_label(&self) -> Option<&str> {
+        let value = self.delete_confirm.as_deref()?;
+        self.rows
+            .iter()
+            .find(|row| row.value == value)
+            .map(|row| row.label.as_str())
+    }
+
+    /// Removes one deleted row from the snapshot and visible list.
+    pub fn remove_row(&mut self, value: &str) {
+        self.all.retain(|row| row.value != value);
+        self.rows.retain(|row| row.value != value);
+        if self.delete_confirm.as_deref() == Some(value) {
+            self.delete_confirm = None;
+        }
+        self.refilter();
     }
 
     /// The choice Enter would confirm, when the selected row is enabled.

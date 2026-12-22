@@ -1579,6 +1579,10 @@ fn service_face_constants_match_the_wire_table() {
         wire::METHOD_PERSISTED_COLD_READ
     );
     assert_eq!(
+        super::METHOD_PERSISTED_DELETE,
+        wire::METHOD_PERSISTED_DELETE
+    );
+    assert_eq!(
         super::METHOD_PERSISTED_COLD_APPEND,
         wire::METHOD_PERSISTED_COLD_APPEND
     );
@@ -2039,4 +2043,68 @@ fn a_failed_creation_rolls_back_so_a_same_id_retry_succeeds() {
     )
     .expect("a same-id retry after the rollback succeeds");
     assert_eq!(retry["sessionId"], "ghost");
+}
+
+#[test]
+fn persisted_delete_removes_stored_session_and_refuses_live_ones() {
+    let root = temp_root("persisted-delete");
+    let mut service = make_service_at(root.path());
+    store_session(&mut service, "s1");
+    let refused = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect_err("a live session cannot be deleted");
+    assert!(refused.contains("live and cannot be deleted"), "{refused}");
+    call(
+        &mut service,
+        super::METHOD_SESSION_DISPOSE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("dispose");
+    let dir = root
+        .path()
+        .read_dir()
+        .expect("root entries")
+        .filter_map(Result::ok)
+        .flat_map(|project| project.path().read_dir().into_iter().flatten())
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().is_dir())
+        .map(|entry| entry.path())
+        .expect("stored session directory");
+    let lease = crate::persist::lease::SessionWriteLease::acquire(&dir, &SessionId::new("s1"))
+        .expect("external writer lease");
+    let contested = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect_err("another process holds the write lease");
+    assert!(
+        contested.contains("excluded") || contested.contains("owned"),
+        "{contested}"
+    );
+    drop(lease);
+    let deleted = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("delete");
+    assert_eq!(deleted["deleted"], serde_json::json!(true));
+    let listing = call(
+        &mut service,
+        super::METHOD_PERSISTED_LIST,
+        &serde_json::json!({}),
+    )
+    .expect("listing");
+    assert_eq!(listing["sessions"], serde_json::json!([]));
+    let absent = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("delete absent");
+    assert_eq!(absent["deleted"], serde_json::json!(false));
 }

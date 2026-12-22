@@ -1,5 +1,6 @@
 use super::{KeyAction, is_newline_enter, next_boundary, previous_boundary, word_left};
 use crate::model::Model;
+use crate::model::QueueMode;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -423,17 +424,18 @@ pub(super) fn handle_terminal_key(model: &mut Model, key: KeyEvent) -> KeyAction
         }
         return KeyAction::None;
     }
+    let app_cursor = view.application_cursor();
     let bytes = match key.code {
         KeyCode::Enter => Some("\r".to_owned()),
         KeyCode::Backspace => Some("\u{7f}".to_owned()),
         KeyCode::Tab => Some("\t".to_owned()),
         KeyCode::BackTab => Some("\u{1b}[Z".to_owned()),
-        KeyCode::Up => Some("\u{1b}[A".to_owned()),
-        KeyCode::Down => Some("\u{1b}[B".to_owned()),
-        KeyCode::Right => Some("\u{1b}[C".to_owned()),
-        KeyCode::Left => Some("\u{1b}[D".to_owned()),
-        KeyCode::Home => Some("\u{1b}[H".to_owned()),
-        KeyCode::End => Some("\u{1b}[F".to_owned()),
+        KeyCode::Up => Some(if app_cursor { "\u{1b}OA" } else { "\u{1b}[A" }.to_owned()),
+        KeyCode::Down => Some(if app_cursor { "\u{1b}OB" } else { "\u{1b}[B" }.to_owned()),
+        KeyCode::Right => Some(if app_cursor { "\u{1b}OC" } else { "\u{1b}[C" }.to_owned()),
+        KeyCode::Left => Some(if app_cursor { "\u{1b}OD" } else { "\u{1b}[D" }.to_owned()),
+        KeyCode::Home => Some(if app_cursor { "\u{1b}OH" } else { "\u{1b}[H" }.to_owned()),
+        KeyCode::End => Some(if app_cursor { "\u{1b}OF" } else { "\u{1b}[F" }.to_owned()),
         KeyCode::Delete => Some("\u{1b}[3~".to_owned()),
         KeyCode::Insert => Some("\u{1b}[2~".to_owned()),
         KeyCode::PageUp => Some("\u{1b}[5~".to_owned()),
@@ -639,6 +641,23 @@ pub(super) fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> Ke
             model.subagent_prompt_caret = None;
             return KeyAction::None;
         }
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+            let Some(prompt) = model.subagent_prompt.as_ref() else {
+                return KeyAction::None;
+            };
+            if prompt.text.trim().is_empty() {
+                return KeyAction::None;
+            }
+            let Some(prompt) = model.subagent_prompt.take() else {
+                return KeyAction::None;
+            };
+            model.subagent_prompt_caret = None;
+            return KeyAction::SubagentSend {
+                target: prompt.target,
+                text: prompt.text,
+                mode: QueueMode::FollowUp,
+            };
+        }
         KeyCode::Enter if is_newline_enter(key) => {
             subagent_prompt_insert(model, "\n");
             return KeyAction::None;
@@ -657,6 +676,7 @@ pub(super) fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> Ke
             return KeyAction::SubagentSend {
                 target: prompt.target,
                 text: prompt.text,
+                mode: QueueMode::Steer,
             };
         }
         _ => {}

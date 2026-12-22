@@ -759,6 +759,7 @@ impl Model {
         self.turn_out = 0;
         self.last_tok_per_sec = None;
         self.failure = None;
+        self.program_outcome = None;
         self.pending_block_click = None;
         self.frame_rows.clear();
         self.todos.clear();
@@ -811,11 +812,26 @@ impl Model {
                 self.retry = None;
                 self.turn_started_ms = Some(event.time);
                 self.turn_out = 0;
+                self.program_outcome = None;
             }
-            SessionEventData::TurnEnd(_) => {
+            SessionEventData::TurnEnd(data) => {
                 self.running = false;
                 self.retry = None;
-                self.failure = None;
+                let (outcome, failure) = match &data.reason {
+                    fr_wire::event::TurnEndReason::Known(
+                        fr_wire::event::TurnEndReasonKind::Completed
+                        | fr_wire::event::TurnEndReasonKind::MaxTokens,
+                    ) => (Some(crate::env::ProgramStatusState::Done), None),
+                    fr_wire::event::TurnEndReason::Known(
+                        fr_wire::event::TurnEndReasonKind::Error { error },
+                    ) => (
+                        Some(crate::env::ProgramStatusState::Error),
+                        Some(error.message.clone()),
+                    ),
+                    _ => (None, None),
+                };
+                self.program_outcome = outcome;
+                self.failure = failure;
                 // A claim not followed by an admission by the time the
                 // turn ends was terminated with it (the dsh claimed-
                 // message discipline): its preview row is dead. Claims

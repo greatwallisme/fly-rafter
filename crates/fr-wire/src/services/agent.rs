@@ -272,6 +272,9 @@ pub mod session_persistence {
     /// source. The selector sits past the projections band like the other
     /// persisted faces.
     pub const METHOD_SESSION_FORK_SEED: u32 = 1012;
+    /// `{id}` → `{"deleted": bool}` — deletes one stored session artifact
+    /// (fr-own persisted management method; refuses a live session).
+    pub const METHOD_PERSISTED_DELETE: u32 = 1013;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;

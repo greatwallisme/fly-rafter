@@ -169,6 +169,7 @@ fn handle_terminal_mouse(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
     let mouse_mode = view.mouse_reporting();
     let mouse_drag = view.mouse_drag();
     let mouse_motion = view.mouse_motion();
+    let app_cursor = view.application_cursor();
     let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left)
@@ -203,7 +204,12 @@ fn handle_terminal_mouse(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
             let up = mouse.kind == MouseEventKind::ScrollUp;
             if alt_screen {
                 if writable {
-                    let sequence = if up { "\u{1b}[A" } else { "\u{1b}[B" };
+                    let sequence = match (app_cursor, up) {
+                        (true, true) => "\u{1b}OA",
+                        (true, false) => "\u{1b}OB",
+                        (false, true) => "\u{1b}[A",
+                        (false, false) => "\u{1b}[B",
+                    };
                     return MouseOutcome::Action(crate::keys::KeyAction::TerminalSend(
                         sequence.to_owned(),
                     ));
@@ -232,8 +238,10 @@ fn handle_terminal_mouse(model: &mut Model, mouse: MouseEvent) -> MouseOutcome {
             MouseOutcome::None
         }
         MouseEventKind::Up(MouseButton::Left) => {
-            if let Some(view) = model.terminal.as_mut() {
-                view.finish_selection();
+            if let Some(view) = model.terminal.as_mut()
+                && let Some(url) = view.finish_selection_with_link()
+            {
+                return MouseOutcome::Action(crate::keys::KeyAction::OpenUrl(url));
             }
             MouseOutcome::None
         }

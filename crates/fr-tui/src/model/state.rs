@@ -1,8 +1,8 @@
 use super::{
     ApprovalDialog, CellRect, CompletionQuery, DelegationRow, FilePreview, JobOutputPreview,
     JobRow, PreviewSearch, QuestionDialog, RenamePrompt, Selection, SelectionPoint,
-    SettingsOverlay, StreamCache, SubagentLineage, SubagentPreview, SubagentProgress,
-    SubagentPrompt, SubagentRow, TimelineCache, WorkflowOverlay, WorkflowRun,
+    SettingsOverlay, StreamCache, SubagentDelivery, SubagentLineage, SubagentPreview,
+    SubagentProgress, SubagentPrompt, SubagentRow, TimelineCache, WorkflowOverlay, WorkflowRun,
     format_task_notification_lines,
 };
 use crate::complete::CompletionState;
@@ -628,6 +628,8 @@ pub struct Model {
     pub(super) delegations: Vec<DelegationRow>,
     /// Live child progress keyed by child session id.
     pub(super) subagent_progress: HashMap<String, SubagentProgress>,
+    /// Parent-to-child delivery history keyed by child session id.
+    pub(super) subagent_deliveries: HashMap<String, Vec<SubagentDelivery>>,
     /// Whether the subagent panel is open.
     pub subagent_panel: bool,
     /// The highlighted Ctrl+R row.
@@ -712,6 +714,10 @@ pub struct Model {
     pub(super) last_tok_per_sec: Option<f64>,
     /// The last `agent/error` message, cleared by a later turn end.
     pub failure: Option<String>,
+    /// Settled OSC 7501 outcome (`done`/`error`) of the most recent turn.
+    pub(crate) program_outcome: Option<crate::env::ProgramStatusState>,
+    /// Forces one OSC 7501 re-report after the terminal state is reset.
+    pub(crate) force_program_status_repaint: bool,
     /// The armed idle-exit state (double Ctrl+C within three seconds).
     pub exit_armed: bool,
     /// The session allowlist for the approval `a` answer (command text).
@@ -857,6 +863,7 @@ impl Model {
             cleared_subagents: std::collections::HashSet::new(),
             delegations: Vec::new(),
             subagent_progress: HashMap::new(),
+            subagent_deliveries: HashMap::new(),
             subagent_panel: false,
             subagent_selected: 0,
             subagent_preview: None,
@@ -893,6 +900,8 @@ impl Model {
             turn_out: 0,
             last_tok_per_sec: None,
             failure: None,
+            program_outcome: None,
+            force_program_status_repaint: false,
             exit_armed: false,
             allow_session: Vec::new(),
             approval: None,
@@ -1127,6 +1136,7 @@ impl Model {
     pub fn apply_error(&mut self, message: impl Into<String>) {
         let message = message.into();
         self.failure = Some(message.clone());
+        self.program_outcome = Some(crate::env::ProgramStatusState::Error);
         self.notice(message, Level::Error);
     }
     /// Queues one locally submitted prompt (steer mode, the legacy helper).

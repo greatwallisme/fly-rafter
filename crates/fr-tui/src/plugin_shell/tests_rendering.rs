@@ -730,3 +730,167 @@ fn ui_core_folds_working_directory_change_and_clears_stale_branch() {
     );
     let _ = std::fs::remove_dir(&temp);
 }
+
+#[test]
+fn desired_program_status_tracks_blocked_working_and_idle() {
+    use super::ui_loop_handlers::desired_program_status;
+    use crate::env::ProgramStatusState;
+    let mut model = Model::new("s", "/w");
+    assert_eq!(desired_program_status(&model).0, ProgramStatusState::Idle);
+    model.running = true;
+    let working = desired_program_status(&model);
+    assert_eq!(working.0, ProgramStatusState::Working);
+    assert!(working.2.as_deref().is_some_and(|m| m.contains("Working")));
+    model.compacting = true;
+    assert!(
+        desired_program_status(&model)
+            .2
+            .as_deref()
+            .is_some_and(|m| m.contains("Compacting"))
+    );
+    model.compacting = false;
+    model.approval = Some(crate::model::ApprovalDialog {
+        tool: "bash".to_owned(),
+        kind: "command".to_owned(),
+        command: "rm -rf build".to_owned(),
+        selected: 0,
+        queued: 1,
+        agent: "s".to_owned(),
+    });
+    let blocked = desired_program_status(&model);
+    assert_eq!(blocked.0, ProgramStatusState::Blocked);
+    assert_eq!(blocked.1, Some("permission"));
+    assert!(blocked.2.as_deref().is_some_and(|m| m.contains("bash")));
+    model.approval = None;
+    model.secret_prompt = Some(crate::model::SecretPrompt {
+        reference: "DEEPSEEK_API_KEY".to_owned(),
+        value: String::new(),
+    });
+    let auth = desired_program_status(&model);
+    assert_eq!(auth.0, ProgramStatusState::Blocked);
+    assert_eq!(auth.1, Some("auth"));
+}
+
+#[test]
+fn terminal_link_open_rejects_non_http_and_control_urls() {
+    use super::open_url;
+    assert!(open_url("javascript:alert(1)").is_err());
+    assert!(open_url("file:///etc/passwd").is_err());
+    assert!(open_url("https://example.com/\x07evil").is_err());
+    assert!(open_url("https://example.com/with space").is_err());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one integration scenario covers modal priority, privacy, done/error and resync"
+)]
+fn program_status_prefers_question_keeps_prompts_private_and_reports_outcomes() {
+    use super::ui_loop_handlers::desired_program_status;
+    use crate::env::ProgramStatusState;
+    let mut model = Model::new("s", "/w");
+    model.approval = Some(crate::model::ApprovalDialog {
+        tool: "bash".to_owned(),
+        kind: "command".to_owned(),
+        command: "rm -rf build".to_owned(),
+        selected: 0,
+        queued: 1,
+        agent: "s".to_owned(),
+    });
+    model.question = Some(crate::model::QuestionDialog {
+        questions: vec![crate::model::QuestionView {
+            id: "q".to_owned(),
+            header: Some("Choose target\nsecret detail".to_owned()),
+            question: "What is the secret token?".to_owned(),
+            detail: Some("PRIVATE".to_owned()),
+            options: Vec::new(),
+            multi_select: false,
+            approve: None,
+            plan_review: false,
+        }],
+        page: 0,
+        cursor: 0,
+        selected: vec![Vec::new()],
+        other: vec![String::new()],
+        other_edit: Vec::new(),
+        editing_other: false,
+        review_selected: 0,
+        agent: "s".to_owned(),
+        call_id: None,
+    });
+    let blocked = desired_program_status(&model);
+    assert_eq!(blocked.0, ProgramStatusState::Blocked);
+    assert_eq!(blocked.1, Some("question"));
+    let message = blocked.2.as_deref().unwrap_or_default();
+    assert!(message.contains("Choose target"), "{message}");
+    assert!(
+        !message.contains("secret"),
+        "prompt body stays private: {message}"
+    );
+    assert!(!message.contains("PRIVATE"), "{message}");
+
+    model.question = None;
+    model.approval = None;
+    model.apply_event(&SessionEvent {
+        seq: SessionSeq::new(1).expect("seq"),
+        time: 1,
+        data: SessionEventData::TurnStart(fr_wire::event::TurnStartData {
+            turn: 1,
+            extra: RawObject::new(),
+        }),
+        ignorable: None,
+        surface_op: None,
+        source_event_seqs: None,
+    });
+    assert_eq!(
+        desired_program_status(&model).0,
+        ProgramStatusState::Working
+    );
+    model.apply_event(&SessionEvent {
+        seq: SessionSeq::new(2).expect("seq"),
+        time: 2,
+        data: SessionEventData::TurnEnd(fr_wire::event::TurnEndData {
+            turn: 1,
+            reason: fr_wire::event::TurnEndReason::Known(
+                fr_wire::event::TurnEndReasonKind::Completed,
+            ),
+            extra: RawObject::new(),
+        }),
+        ignorable: None,
+        surface_op: None,
+        source_event_seqs: None,
+    });
+    assert_eq!(desired_program_status(&model).0, ProgramStatusState::Done);
+    model.apply_error("provider failed\nsecond line");
+    let error = desired_program_status(&model);
+    assert_eq!(error.0, ProgramStatusState::Error);
+    assert_eq!(error.2.as_deref(), Some("provider failed"));
+    model.apply_event(&SessionEvent {
+        seq: SessionSeq::new(3).expect("seq"),
+        time: 3,
+        data: SessionEventData::TurnEnd(fr_wire::event::TurnEndData {
+            turn: 2,
+            reason: fr_wire::event::TurnEndReason::Known(
+                fr_wire::event::TurnEndReasonKind::Error {
+                    error: fr_wire::call_config::Failure {
+                        message: "upstream failed\nstack".to_owned(),
+                        code: "UPSTREAM".to_owned(),
+                        status: None,
+                        provider_retry_after_ms: None,
+                        request_id: None,
+                        offload_images: None,
+                    },
+                },
+            ),
+            extra: RawObject::new(),
+        }),
+        ignorable: None,
+        surface_op: None,
+        source_event_seqs: None,
+    });
+    let turn_error = desired_program_status(&model);
+    assert_eq!(turn_error.0, ProgramStatusState::Error);
+    assert_eq!(turn_error.2.as_deref(), Some("upstream failed"));
+    model.resync(&[]).expect("resync");
+    assert_eq!(desired_program_status(&model).0, ProgramStatusState::Idle);
+}

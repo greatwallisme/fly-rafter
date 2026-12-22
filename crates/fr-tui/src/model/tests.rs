@@ -970,3 +970,37 @@ fn request_context_window_populates_the_footer_denominator() {
     let percent = model.context_percent().expect("ctx percent");
     assert!((percent - 25.0).abs() < 0.01, "{percent}");
 }
+
+#[test]
+fn subagent_delivery_tracks_mode_queue_claim_and_failure() {
+    use crate::model::QueueMode;
+    let mut model = Model::new("s", "/w");
+    model.record_subagent_delivery(
+        "child",
+        QueueMode::FollowUp,
+        Some("m1".to_owned()),
+        None,
+        10,
+    );
+    let delivery = model.subagent_delivery("child").expect("delivery");
+    assert_eq!(delivery.mode, QueueMode::FollowUp);
+    assert_eq!(delivery.state, "queued");
+    assert_eq!(delivery.message_id.as_deref(), Some("m1"));
+    assert_eq!(delivery.label(), "follow-up queued");
+    model.claim_subagent_delivery("child", 10);
+    assert_eq!(
+        model.subagent_delivery("child").expect("delivery").state,
+        "claimed"
+    );
+    model.record_subagent_delivery(
+        "child-2",
+        QueueMode::Steer,
+        None,
+        Some("refused".to_owned()),
+        20,
+    );
+    let failed = model.subagent_delivery("child-2").expect("failed");
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.detail.as_deref(), Some("refused"));
+    assert_eq!(failed.label(), "steering failed");
+}

@@ -319,6 +319,79 @@ pub(super) fn sync_terminal_resize(link: &HostLink, model: &mut Model) {
     }
 }
 
+/// Opens one HTTP(S) hyperlink clicked in the terminal overlay.
+///
+/// The URL comes from untrusted child output: control bytes are refused,
+/// only http/https schemes are accepted, and the process is spawned without
+/// a shell so no argument can be reinterpreted. On Linux a graphical display
+/// must be advertised (the same fail-closed rule as fr-settings).
+pub(super) fn open_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("Refusing to open a malformed link.".to_owned());
+    }
+    let scheme_ok = url.starts_with("http://") || url.starts_with("https://");
+    if !scheme_ok {
+        return Err("Only http(s) links can be opened from the terminal overlay.".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler").arg(url);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let has_desktop = ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|name| fr_config::process::var(name).is_ok_and(|value| !value.trim().is_empty()));
+        if !has_desktop {
+            return Err("Cannot open link: no graphical display is available.".to_owned());
+        }
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Cannot open link: {error}"))?;
+    // Opener wrappers exit quickly on failure (no handler, rejected URL).
+    // Wait briefly to surface that status instead of claiming success; a
+    // long-lived browser process is reaped on a detached thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Cannot open link: browser opener exited with {status}"
+                    ))
+                };
+            }
+            Ok(None) if std::time::Instant::now() >= deadline => break,
+            Ok(None) => {
+                let _outcome =
+                    fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(format!("Cannot open link: {error}")),
+        }
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Polls the open attach stream and folds its frames.
 ///
 /// Returns whether the view changed (so an idle terminal does not repaint).

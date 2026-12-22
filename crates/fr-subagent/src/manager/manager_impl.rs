@@ -273,6 +273,27 @@ impl Manager {
         target_id: &str,
         content: &[serde_json::Value],
     ) -> Result<String, SubagentError> {
+        self.send_message_with_delivery(sender, target_id, content, Delivery::Steer)
+    }
+
+    /// Sends one model-authored message with an explicit delivery mode
+    /// (`Steer` default, `Queue` for follow-up input).
+    ///
+    /// # Errors
+    ///
+    /// The adjacency, authorization, or admission refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    pub fn send_message_with_delivery(
+        &self,
+        sender: &str,
+        target_id: &str,
+        content: &[serde_json::Value],
+        delivery: Delivery,
+    ) -> Result<String, SubagentError> {
         if !self.seams.agent_live(sender).unwrap_or(false) {
             return Err(SubagentError::unauthorized(
                 "message delivery requires the exact live sender agent",
@@ -288,7 +309,7 @@ impl Manager {
         if let Some(activation) = sender_activation
             && activation.parent_id == target_id
         {
-            return self.send_to_parent(&activation, sender, content);
+            return self.send_to_parent(&activation, sender, content, delivery);
         }
         let parent_of_sender = self
             .parent_of(sender)
@@ -298,7 +319,7 @@ impl Manager {
                 "agent \"{sender}\" is not a resident continuable child and cannot send to parent \"{target_id}\""
             )));
         }
-        self.deliver_to_child(sender, target_id, content, Delivery::Steer)
+        self.deliver_to_child(sender, target_id, content, delivery)
     }
     /// The headless runner's non-blocking descendant probe (dsh
     /// `waitForChildren` reduced to the decision-46 carrier): reports
@@ -642,6 +663,7 @@ impl Manager {
         activation: &Activation,
         sender: &str,
         content: &[serde_json::Value],
+        delivery: Delivery,
     ) -> Result<String, SubagentError> {
         if !self
             .seams
@@ -660,14 +682,16 @@ impl Manager {
             "content": blocks,
             "source": source,
         });
-        self.seams
-            .agent_steer(&activation.parent_id, &message)
-            .map_err(|_delivery| {
-                SubagentError::new(
-                    "PARENT_UNAVAILABLE",
-                    "direct parent is not live; the message was not delivered",
-                )
-            })?;
+        let delivered = match delivery {
+            Delivery::Steer => self.seams.agent_steer(&activation.parent_id, &message),
+            Delivery::Queue => self.seams.agent_followup(&activation.parent_id, &message),
+        };
+        delivered.map_err(|_delivery| {
+            SubagentError::new(
+                "PARENT_UNAVAILABLE",
+                "direct parent is not live; the message was not delivered",
+            )
+        })?;
         Ok(message
             .get("id")
             .and_then(serde_json::Value::as_str)

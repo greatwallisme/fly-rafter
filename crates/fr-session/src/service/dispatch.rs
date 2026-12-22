@@ -1,12 +1,12 @@
 use super::{
     METHOD_DERIVE_MESSAGES, METHOD_PERSISTED_COLD_APPEND, METHOD_PERSISTED_COLD_READ,
-    METHOD_PERSISTED_EXPORT_TEXT, METHOD_PERSISTED_LIST, METHOD_PERSISTED_REQUEST_HEADER,
-    METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER, METHOD_SESSION_APPEND, METHOD_SESSION_CREATE,
-    METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK,
-    METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
-    METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES, METHOD_TOOL_HISTORY, SessionService,
-    decode_append, projected_read_event, service_create, service_dispose, service_fork,
-    service_fork_seed, service_restore, service_resume,
+    METHOD_PERSISTED_DELETE, METHOD_PERSISTED_EXPORT_TEXT, METHOD_PERSISTED_LIST,
+    METHOD_PERSISTED_REQUEST_HEADER, METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER,
+    METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN,
+    METHOD_SESSION_FLUSH, METHOD_SESSION_FORK, METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ,
+    METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES,
+    METHOD_TOOL_HISTORY, SessionService, decode_append, projected_read_event, service_create,
+    service_dispose, service_fork, service_fork_seed, service_restore, service_resume,
 };
 use crate::persist::PersistError;
 use crate::persist::SessionAccess;
@@ -585,6 +585,27 @@ pub(super) fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>
     reply_bytes(&serde_json::json!({ "sessions": rows }), "persisted-list")
 }
 
+/// Serves one stored-session deletion (fr-own management method):
+/// a live session or an open write handle refuses; absence answers
+/// `{"deleted": false}`.
+pub(super) fn service_persisted_delete(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let id = require_id(request, "id")?;
+    if service.store.get(&id).is_some() || lock(&service.handles).contains_key(&id) {
+        return Err(format!("session \"{id}\" is live and cannot be deleted"));
+    }
+    let deleted = service
+        .backend
+        .delete(&id)
+        .map_err(|error| format!("session persistence delete failed: {error}"))?;
+    reply_bytes(
+        &serde_json::json!({ "deleted": deleted }),
+        "persisted-delete",
+    )
+}
+
 /// Serves one stored session's balanced cold read (the dsh
 /// `readColdSessionLog` wire form): the stored events plus the
 /// interrupted-turn closers, nothing written back. Absence answers the
@@ -891,6 +912,7 @@ pub fn dispatch(
         METHOD_REQUEST_CONTEXT => service_request_context(service, &request),
         METHOD_SYSTEM_NODES => service_system_nodes(service, &request),
         METHOD_PERSISTED_LIST => service_persisted_list(service),
+        METHOD_PERSISTED_DELETE => service_persisted_delete(service, &request),
         METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request),
         METHOD_PERSISTED_COLD_APPEND => service_persisted_cold_append(service, &request),
         METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request),

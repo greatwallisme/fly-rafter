@@ -37,10 +37,10 @@ mod dispatch;
 use dispatch::call;
 mod session_ops;
 use session_ops::{
-    adopt_session, clear_session, create_session_with_preset, export_session, fork_picker,
-    fork_session, listed_title, observe_session_via_persistence, relative_age, rename_session,
-    rename_session_for, resume_picker, resumed_notice, set_session_archive, set_session_pin,
-    switch_session,
+    adopt_session, clear_session, create_session_with_preset, delete_session, export_session,
+    fork_picker, fork_session, listed_title, observe_session_via_persistence, relative_age,
+    rename_session, rename_session_for, resume_picker, resumed_notice, set_session_archive,
+    set_session_pin, switch_session,
 };
 mod presets_and_models;
 use presets_and_models::{
@@ -74,7 +74,8 @@ use panel_ops::{
 mod terminal_ops;
 use terminal_ops::{
     attach_terminal, create_terminal, dispatch_terminal_send, fetch_terminal_count, open_terminal,
-    poll_terminal, run_external_editor, run_terminal, suspend_terminal, sync_terminal_resize,
+    open_url, poll_terminal, run_external_editor, run_terminal, suspend_terminal,
+    sync_terminal_resize,
 };
 mod ui_loop;
 mod ui_loop_context;

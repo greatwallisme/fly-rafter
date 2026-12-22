@@ -21,6 +21,32 @@ use crossterm::event::KeyModifiers;
     reason = "the picker key router covers navigation, filter editing and resume toggles in one table"
 )]
 pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if model
+        .picker
+        .as_ref()
+        .is_some_and(|picker| picker.delete_confirm.is_some())
+    {
+        let Some(picker) = model.picker.as_mut() else {
+            return KeyAction::None;
+        };
+        let confirm_mods = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::META);
+        match key.code {
+            KeyCode::Char('y' | 'Y') | KeyCode::Enter if confirm_mods => {
+                if let Some(value) = picker.confirm_delete() {
+                    return KeyAction::DeleteSession(value);
+                }
+            }
+            KeyCode::Char('n' | 'N') if confirm_mods => picker.cancel_delete_confirm(),
+            KeyCode::Esc if key.modifiers.is_empty() => picker.cancel_delete_confirm(),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                picker.cancel_delete_confirm();
+            }
+            _ => {}
+        }
+        return KeyAction::None;
+    }
     let closes = key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
     if closes {
@@ -67,10 +93,12 @@ pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && picker.kind == PickerKind::Resume =>
         {
-            model.notice(
-                "Deleting stored sessions is not supported by session-persistence.",
-                crate::model::Level::Info,
-            );
+            if picker.begin_delete_confirm().is_none() {
+                model.notice(
+                    "No stored session is selected to delete.",
+                    crate::model::Level::Info,
+                );
+            }
             KeyAction::None
         }
         KeyCode::Tab if picker.kind == PickerKind::Resume => {

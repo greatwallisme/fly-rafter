@@ -377,8 +377,9 @@ pub mod subagents {
     /// Interrupt one live child (`{targetSessionId, authority}` →
     /// `{accepted: true}`; the dsh `interrupt`).
     pub const METHOD_INTERRUPT: u32 = 2;
-    /// Steer one adjacent-Agent message (`{sender, targetId, content}` →
-    /// `{messageId}`; the dsh `sendMessage`).
+    /// Send one adjacent-Agent message (`{sender, targetId, content, delivery?}`
+    /// → `{messageId}`; the dsh `sendMessage` plus fr-own optional
+    /// `delivery: "steer" | "followUp"`, default steer).
     pub const METHOD_SEND: u32 = 3;
     /// The headless runner's non-blocking descendant join probe
     /// (`{sessionId}` → `{progressing}`; decision 46: no blocking

@@ -51,6 +51,9 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
     }
     if let Some(view) = model.terminal.as_ref() {
         if view.writable && !view.closed && !text.is_empty() {
+            if view.bracketed_paste() {
+                return KeyAction::TerminalSend(format!("\u{1b}[200~{text}\u{1b}[201~"));
+            }
             return KeyAction::TerminalSend(text);
         }
         return KeyAction::None;

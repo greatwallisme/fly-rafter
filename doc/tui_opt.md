@@ -10,6 +10,8 @@
   4. 逐项核对当前 `crates/fr-tui/src` 代码与测试。行号以当前工作树为准。
 - 本轮只更新本文件，不修改 `crates/fr-tui` 代码或测试。
 
+> **2026-12-22 状态更新（续）**：PRD §23 决策 149 又落地 LaTeX/Mermaid 渲染、OSC 7501 程序状态与终端 OSC 8 点击打开、VT 私有模式扩展、子代理 steer/follow-up 交付与交付状态、resume picker 会话删除（Ctrl+D 确认）；`regular` 主屏逐行 scrollback 文档模式、实时逐块 OSC 8/OSC 133 仍为后续，终端内联图片按决策 54 不做。
+>
 > **2026-12-22 状态更新**：本清单是 2026-12-17 的差距审计快照，亦为 `.planning/2026-12-17-tui-parity-opt/` 的输入。此后 PRD §23 决策 108–135 已批量落地大部分 G 项：G-01（选区/copy-on-select/Shift 选区）、G-02（Question Other 完整编辑器）、G-03/04（输入几何/外部编辑器）、G-05/06（滚动/内联搜索高亮）、G-07（运行中 steer/follow-up/队列取回）、G-08/09（resume/tree/picker/改动层交互）、G-10/11（旧卡可展开/专用工具渲染器）、G-12/13/14/15（预览/思考/Markdown/附件卡）、G-16/17（交互式 settings/theme/hotkeys/帮助）、G-18/19/20（footer/状态/toast/补全）、G-21/22/23（终端能力/模式/attach VT）、G-24（审批交互）、G-25（子代理面板/实时进度）均已实现并有钉测；剩余项以 PRD 决策记录与 `.planning/2026-12-17-tui-parity-opt/` 为准。下文「当前剩余差距」保留作原始审计依据，不再代表当前未完成清单。
 
 ---

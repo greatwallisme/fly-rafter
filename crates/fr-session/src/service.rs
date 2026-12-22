@@ -187,6 +187,10 @@ pub const METHOD_PERSISTED_LIST: u32 =
 /// `{}`; the dsh `readColdSessionLog` wire form).
 pub const METHOD_PERSISTED_COLD_READ: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ;
+/// Method selector: delete one stored session (`{id}` →
+/// `{"deleted": bool}`).
+pub const METHOD_PERSISTED_DELETE: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_DELETE;
 
 /// Method selector: read one stored session's latest `request/header`
 /// snapshot (`{"id"}` → `{"header": EpochHeader | null}` or `{}` for an

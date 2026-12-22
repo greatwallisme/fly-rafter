@@ -851,6 +851,7 @@ pub(super) fn apply_tui_mode<W: std::io::Write>(
         );
     }
     model.notice(format!("TUI mode: {}", model.tui_mode), Level::Info);
+    model.force_program_status_repaint = true;
     Ok(())
 }
 

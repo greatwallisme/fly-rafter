@@ -88,7 +88,7 @@
     "crates/fr-session/src/persist/backend.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2398
+      "lines": 2378
     },
     "crates/fr-session/src/persist/v4_checks.rs": {
       "kind": "rust-production",
@@ -248,15 +248,10 @@
       "limit": 1500,
       "lines": 1572
     },
-    "crates/fr-tui/src/render/markdown.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1926
-    },
     "crates/fr-tui/src/terminal_view.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2135
+      "lines": 1772
     },
     "crates/fr-web-api/src/aux_rpc.rs": {
       "kind": "rust-production",
@@ -815,10 +810,8 @@
     "crates/fr-tui/src/paste.rs": 1,
     "crates/fr-tui/src/picker.rs": 1,
     "crates/fr-tui/src/render/diff.rs": 1,
-    "crates/fr-tui/src/render/markdown.rs": 1,
     "crates/fr-tui/src/search.rs": 1,
     "crates/fr-tui/src/sync_output.rs": 1,
-    "crates/fr-tui/src/terminal_view.rs": 1,
     "crates/fr-tui/src/theme.rs": 1,
     "crates/fr-web-answerer/src/plugin_shell.rs": 1,
     "crates/fr-web-answerer/src/wait.rs": 1,
@@ -910,7 +903,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 524,
+    "inline_test_modules": 522,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

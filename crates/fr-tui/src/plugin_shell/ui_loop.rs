@@ -301,11 +301,16 @@ pub(super) fn run_ui(
     let palette = theme.palette();
     // The kitty CSI-u probe runs in raw mode before the crossterm reader
     // starts; a failed negotiation keeps the legacy key encoding.
-    let keyboard_enhanced = env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
-        && runtime.block_on(env::probe_keyboard_enhancement(&mut probe_render));
+    let protocols = if env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty) {
+        runtime.block_on(env::probe_terminal_protocols(&mut probe_render))
+    } else {
+        env::TerminalProbe::default()
+    };
+    let keyboard_enhanced = protocols.keyboard_enhanced;
     if keyboard_enhanced {
         let _ignored = guard.enable_keyboard_enhancement();
     }
+    let program_status_supported = protocols.program_status;
     let startup_warning =
         env::tmux_extended_keys_warning(context.in_tmux, keyboard_enhanced).map(str::to_owned);
     let backend = ratatui::backend::CrosstermBackend::new(render);
@@ -362,6 +367,7 @@ pub(super) fn run_ui(
         editor_padding_x,
         output_pad,
         show_hardware_cursor,
+        program_status_supported,
         autocomplete_max_visible,
         terminal_scrollback,
         startup_warning,
@@ -372,6 +378,10 @@ pub(super) fn run_ui(
     {
         let writer = terminal.backend_mut().writer_mut();
         let _ = writer.write_all(env::progress_sequence(false).as_bytes());
+        if program_status_supported {
+            let clear = env::program_status_sequence(env::ProgramStatusState::Clear, None, None);
+            let _ = writer.write_all(clear.as_bytes());
+        }
         let _ = writer.flush();
     }
     let _ = guard.restore();
@@ -462,6 +472,7 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
         terminal_scrollback,
         startup_warning,
         interaction_timeout_ms,
+        program_status_supported,
     } = ctx;
     let mut palette = palette;
     // `/clear` needs the route after the first view is built, so the initial
@@ -494,6 +505,7 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
     }
     let mut last_running_phase = core.model.running;
     let mut last_progress_active = core.model.running || core.model.compacting;
+    let mut last_program_status: Option<handlers::ProgramStatusKey> = None;
     // The fresh-session preset resolved before the loop: the boot footer
     // names it rather than waiting for the first session event. An adopted
     // session re-reads its own projection through the backfill below.
@@ -692,6 +704,8 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
             color,
             &mut last_running_phase,
             &mut last_progress_active,
+            &mut last_program_status,
+            program_status_supported,
         )?;
         next_frame = tokio::time::Instant::now() + spacing;
     }

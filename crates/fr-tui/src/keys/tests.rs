@@ -1,5 +1,5 @@
 use super::{ApprovalChoice, KeyAction, handle_key, handle_paste};
-use crate::model::{ApprovalDialog, Model, SubagentPrompt};
+use crate::model::{ApprovalDialog, Model, QueueMode, SubagentPrompt};
 use crate::paste;
 use crate::picker::{Picker, PickerChoice, PickerKind, PickerRow};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -180,6 +180,7 @@ fn the_subagent_panel_opens_interrupts_and_composes_messages() {
         KeyAction::SubagentSend {
             target: "child-2".to_owned(),
             text: "hello".to_owned(),
+            mode: QueueMode::Steer,
         }
     );
     assert!(model.subagent_prompt.is_none());
@@ -682,6 +683,7 @@ fn subagent_prompt_edits_at_its_caret_with_multiline_input() {
         KeyAction::SubagentSend {
             target: "child".to_owned(),
             text: "Xhell".to_owned(),
+            mode: QueueMode::Steer,
         }
     );
     assert!(model.subagent_prompt.is_none());
@@ -1298,11 +1300,20 @@ fn resume_picker_ctrl_r_edits_and_submits_rename() {
     assert!(model.rename_prompt.is_none());
     let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert_eq!(handle_key(&mut model, ctrl_d, 0), KeyAction::None);
-    assert!(model.blocks.iter().any(|block| matches!(
-        block,
-        crate::model::Block::Notice(notice)
-            if notice.text.contains("Deleting stored sessions is not supported")
-    )));
+    assert_eq!(
+        model
+            .picker
+            .as_ref()
+            .expect("picker")
+            .delete_confirm
+            .as_deref(),
+        Some("s1")
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('n')), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").delete_confirm, None);
     // Esc cancels the prompt and leaves the picker open.
     assert_eq!(handle_key(&mut model, ctrl_r, 0), KeyAction::None);
     assert!(model.rename_prompt.is_some());
@@ -1511,4 +1522,124 @@ fn ctrl_u_peels_multiline_input_line_by_line() {
     // Consecutive kills merge on the kill ring, so one yank restores the draft.
     handle_key(&mut model, ctrl('y'), 0);
     assert_eq!(model.input, "line1\nline2\nline3");
+}
+
+#[test]
+fn terminal_application_cursor_and_bracketed_paste_modes_shape_forwarding() {
+    let mut model = Model::new("s", "/work");
+    model.terminal = Some(
+        crate::terminal_view::TerminalView::from_open(
+            "term-1",
+            &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"\u{1b}[?1h\u{1b}[?2004h","writable":true
+            }}}),
+        )
+        .expect("view"),
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Up), 0),
+        KeyAction::TerminalSend("\u{1b}OA".to_owned())
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Home), 0),
+        KeyAction::TerminalSend("\u{1b}OH".to_owned())
+    );
+    assert_eq!(
+        handle_paste(&mut model, "paste\r\n", 0),
+        KeyAction::TerminalSend("\u{1b}[200~paste\n\u{1b}[201~".to_owned())
+    );
+    // The hidden editor stays untouched.
+    assert_eq!(model.input, "");
+}
+
+#[test]
+fn subagent_composer_alt_enter_sends_follow_up_and_enter_steers() {
+    let mut model = Model::new("s", "/work");
+    model.subagent_prompt = Some(SubagentPrompt {
+        target: "child".to_owned(),
+        text: "next task".to_owned(),
+    });
+    let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+    assert_eq!(
+        handle_key(&mut model, alt_enter, 0),
+        KeyAction::SubagentSend {
+            target: "child".to_owned(),
+            text: "next task".to_owned(),
+            mode: QueueMode::FollowUp,
+        }
+    );
+    assert!(model.subagent_prompt.is_none());
+}
+
+#[test]
+fn alt_screen_wheel_respects_application_cursor_mode() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let mut model = Model::new("s", "/work");
+    model.terminal = Some(
+        crate::terminal_view::TerminalView::from_open(
+            "term-1",
+            &serde_json::json!({"stream":{"streamId":"s-1","open":{
+                "sequence":1,"screen":"\u{1b}[?1049h\u{1b}[?1h","writable":true,
+                "info":{"cols":20,"rows":5}
+            }}}),
+        )
+        .expect("view"),
+    );
+    model.frame.terminal_body = crate::model::CellRect {
+        x: 0,
+        y: 0,
+        width: 20,
+        height: 5,
+    };
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 1,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(
+        crate::mouse::handle_mouse_outcome(&mut model, wheel),
+        crate::mouse::MouseOutcome::Action(KeyAction::TerminalSend("\u{1b}OA".to_owned()))
+    );
+}
+
+#[test]
+fn resume_picker_ctrl_d_confirms_then_deletes_or_cancels() {
+    let mut model = Model::new("s", "/work");
+    let rows = vec![
+        PickerRow::new("s1", "first", "1m"),
+        PickerRow::new("s2", "second", "2m"),
+    ];
+    model.open_picker(Picker::new(PickerKind::Resume, "Resume Session", rows));
+    let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_d, 0), KeyAction::None);
+    let picker = model.picker.as_ref().expect("picker");
+    assert_eq!(picker.delete_confirm.as_deref(), Some("s1"));
+    assert_eq!(picker.delete_confirm_label(), Some("first"));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('n')), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").delete_confirm, None);
+    handle_key(&mut model, ctrl_d, 0);
+    let shift_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
+    assert_eq!(handle_key(&mut model, shift_n, 0), KeyAction::None);
+    assert_eq!(
+        model.picker.as_ref().expect("picker").delete_confirm,
+        None,
+        "Shift+N cancels the confirmation"
+    );
+    handle_key(&mut model, ctrl_d, 0);
+    handle_key(&mut model, key(KeyCode::Esc), 0);
+    assert!(
+        model.picker.is_some(),
+        "Esc cancels the confirmation instead of closing the picker"
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").delete_confirm, None);
+    handle_key(&mut model, ctrl_d, 0);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('y')), 0),
+        KeyAction::DeleteSession("s1".to_owned())
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").delete_confirm, None);
 }

@@ -3,7 +3,9 @@
 //! Fly Rafter band-stack renderer (added with the model module).
 
 pub mod diff;
+mod latex;
 pub mod markdown;
+mod mermaid;
 
 /// Expands tabs to the next 8-column stop and drops C0/C1 control
 /// characters so untrusted model/tool text can never write raw cursor or
@@ -66,3 +68,9 @@ pub(crate) fn sanitize_styled_lines(lines: &mut [ratatui::text::Line<'static>]) 
         sanitize_styled_line(line);
     }
 }
+
+#[cfg(test)]
+mod markdown_tests;
+
+#[cfg(test)]
+mod math_and_mermaid_tests;

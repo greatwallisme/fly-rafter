@@ -41,3 +41,5 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 - `cargo test -p fr-subagent`（manager_tests 26 个测试，覆盖 21 个契约场景）。
 - e2e：`cargo test -p fr --test acp_delegate`（ACP 委托）/ 子 realm 隔离链。
 - 主合约：`task-req-fr-subagent-requirement.spec.md`（REQ-FR-SUBAGENT）。
+
+- `src/manager` 的 `send_message_with_delivery(..., Delivery::{Steer,Queue})` 与 `runtime::METHOD_SEND` 可选 `delivery: "steer"|"followUp"` 承载 TUI 子代理 steer/follow-up 发送；默认 steer 保持既有调用语义。

@@ -57,6 +57,118 @@ pub fn decrqss_reply_supports_rgb(bytes: &[u8]) -> bool {
         .any(|window| window == b"48:2" || window == b"48;2")
 }
 
+/// The OSC 7501 program-status feature query.
+pub const PROGRAM_STATUS_QUERY: &str = "\x1b]7501;?\x1b\\";
+
+/// Program-status states of OSC 7501.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramStatusState {
+    /// Idle, waiting for user input.
+    Idle,
+    /// Running a task.
+    Working,
+    /// Blocked on a user decision.
+    Blocked,
+    /// Finished successfully.
+    Done,
+    /// Finished with an error.
+    Error,
+    /// Clears the terminal's reported status.
+    Clear,
+}
+
+impl ProgramStatusState {
+    /// The protocol spelling of this state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Error => "error",
+            Self::Clear => "clear",
+        }
+    }
+}
+
+/// Encodes one OSC 7501 program-status report (pi `formatProgramStatus`).
+///
+/// The application name is fixed to `fr-tui`. `kind` is emitted only for
+/// `blocked` and only when it is one of `permission`, `question`, `auth`.
+/// The human message has control bytes replaced with spaces, is trimmed,
+/// capped at 2048 UTF-8 bytes, and base64-encoded as `msg=...`.
+#[must_use]
+pub fn program_status_sequence(
+    state: ProgramStatusState,
+    kind: Option<&str>,
+    message: Option<&str>,
+) -> String {
+    if state == ProgramStatusState::Clear {
+        return "\x1b]7501;state=clear\x1b\\".to_owned();
+    }
+    let mut pairs = vec![format!("state={}", state.as_str())];
+    pairs.push("app=fr-tui".to_owned());
+    if state == ProgramStatusState::Blocked
+        && let Some(kind) = kind.filter(|kind| matches!(*kind, "permission" | "question" | "auth"))
+    {
+        pairs.push(format!("kind={kind}"));
+    }
+    if let Some(message) = message {
+        let clean: String = message
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let trimmed = clean.trim();
+        let truncated = truncate_utf8_bytes(trimmed, 2048);
+        if !truncated.is_empty() {
+            pairs.push(format!(
+                "msg={}",
+                fr_wire::base64::encode_base64(truncated.as_bytes())
+            ));
+        }
+    }
+    format!("\x1b]7501;{}\x1b\\", pairs.join(":"))
+}
+
+/// Whether a terminal replied to [`PROGRAM_STATUS_QUERY`] (OSC 7501).
+#[must_use]
+pub fn is_program_status_reply(bytes: &[u8]) -> bool {
+    let mut index = 0_usize;
+    while index + 6 <= bytes.len() {
+        if bytes[index..].starts_with(b"\x1b]7501;?") {
+            let mut end = index + 8;
+            while end < bytes.len() {
+                if bytes[end] == 0x07 {
+                    return true;
+                }
+                if bytes[end] == 0x1b && bytes.get(end + 1) == Some(&b'\\') {
+                    return true;
+                }
+                end += 1;
+            }
+            return false;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = 0_usize;
+    for (offset, ch) in text.char_indices() {
+        let next = offset + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
+}
+
 /// The terminal colours learned from the OSC 4/10/11/2031 query responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TerminalColors {
@@ -408,6 +520,48 @@ mod tests {
         osc8_linkify, osc133_transition, parse_color_responses, progress_percent_sequence,
         progress_sequence, theme_from_colors,
     };
+
+    #[test]
+    fn program_status_encodes_osc_7501_and_caps_message() {
+        use super::{
+            PROGRAM_STATUS_QUERY, ProgramStatusState, is_program_status_reply,
+            program_status_sequence,
+        };
+        let blocked = program_status_sequence(
+            ProgramStatusState::Blocked,
+            Some("permission"),
+            Some("Approve bash\x07 now"),
+        );
+        assert!(blocked.starts_with("\x1b]7501;state=blocked:app=fr-tui:kind=permission:msg="));
+        assert!(blocked.ends_with("\x1b\\"), "{blocked:?}");
+        let msg = blocked
+            .rsplit_once("msg=")
+            .and_then(|(_, value)| value.strip_suffix("\x1b\\"))
+            .expect("msg pair");
+        let decoded = fr_wire::base64::decode_base64(msg).expect("base64");
+        assert_eq!(
+            String::from_utf8(decoded).expect("utf8"),
+            "Approve bash  now"
+        );
+
+        let working = program_status_sequence(ProgramStatusState::Working, Some("noise"), None);
+        assert_eq!(working, "\x1b]7501;state=working:app=fr-tui\x1b\\");
+        assert_eq!(
+            program_status_sequence(ProgramStatusState::Clear, None, None),
+            "\x1b]7501;state=clear\x1b\\"
+        );
+        let long = "x".repeat(3000);
+        let capped = program_status_sequence(ProgramStatusState::Error, None, Some(&long));
+        let msg = capped
+            .rsplit_once("msg=")
+            .and_then(|(_, value)| value.strip_suffix("\x1b\\"))
+            .expect("msg pair");
+        assert!(fr_wire::base64::decode_base64(msg).expect("base64").len() <= 2048);
+        assert!(is_program_status_reply(b"\x1b]7501;?\x1b\\"));
+        assert!(is_program_status_reply(b"\x1b]7501;?\x07"));
+        assert!(!is_program_status_reply(b"\x1b]7501;?"));
+        assert_eq!(PROGRAM_STATUS_QUERY, "\x1b]7501;?\x1b\\");
+    }
 
     #[test]
     fn decrqss_reports_distinguish_rgb_from_legacy_terminals() {

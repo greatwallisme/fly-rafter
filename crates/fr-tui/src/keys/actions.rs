@@ -11,6 +11,7 @@ use super::{
 };
 use crate::model::JumpDirection;
 use crate::model::Model;
+use crate::model::QueueMode;
 use crate::picker::PickerChoice;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -76,6 +77,8 @@ pub enum KeyAction {
         target: String,
         /// The message text.
         text: String,
+        /// Steering (Enter) or follow-up queueing (Alt+Enter).
+        mode: QueueMode,
     },
     /// Open one job's retained output preview.
     JobShow(String),
@@ -108,10 +111,14 @@ pub enum KeyAction {
     CopyPreview(String),
     /// Copy the active picker's selected row value to the clipboard.
     CopyPicker(String),
+    /// Open an OSC 8 hyperlink URL clicked in the terminal overlay.
+    OpenUrl(String),
     /// Paste a raster image from the system clipboard (Ctrl+V).
     PasteClipboardImage,
     /// Suspend the TUI process (Ctrl+Z, the pi `app.suspend` default).
     Suspend,
+    /// Delete one stored session confirmed from the resume picker.
+    DeleteSession(String),
     /// Rename one stored session from the resume picker (`Ctrl+R` submit).
     RenameSession {
         /// The session id to rename.

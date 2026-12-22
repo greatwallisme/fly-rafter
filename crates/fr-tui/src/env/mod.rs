@@ -18,13 +18,15 @@ mod signal;
 
 pub use capabilities::{
     COLOR_QUERY, OSC133_IDLE, OSC133_OUTPUT_END, OSC133_OUTPUT_START, OSC133_PROMPT_END,
-    OSC133_PROMPT_START, OSC133_READY, OSC133_RUNNING, TRUE_COLOR_QUERY, TerminalColors,
-    decrqss_reply_supports_rgb, osc8_link, osc8_linkify, osc133_transition, parse_color_responses,
-    probe_terminal_colors, probe_truecolor_support, progress_percent_sequence, progress_sequence,
+    OSC133_PROMPT_START, OSC133_READY, OSC133_RUNNING, PROGRAM_STATUS_QUERY, ProgramStatusState,
+    TRUE_COLOR_QUERY, TerminalColors, decrqss_reply_supports_rgb, is_program_status_reply,
+    osc8_link, osc8_linkify, osc133_transition, parse_color_responses, probe_terminal_colors,
+    probe_truecolor_support, program_status_sequence, progress_percent_sequence, progress_sequence,
     theme_from_colors,
 };
 pub use keyboard::{
-    csi_u_response_supported, keyboard_probe_applicable, probe_keyboard_enhancement,
+    TerminalProbe, csi_u_response_supported, keyboard_probe_applicable, probe_keyboard_enhancement,
+    probe_terminal_protocols,
 };
 
 /// Startup warning when tmux did not acknowledge the enhanced keyboard

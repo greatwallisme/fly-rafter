@@ -1,6 +1,6 @@
 use super::{
-    Block, Model, ToolCard, ToolStatus, assistant_visible_reasoning, assistant_visible_text,
-    message_text, truncate_activity,
+    Block, Model, QueueMode, ToolCard, ToolStatus, assistant_visible_reasoning,
+    assistant_visible_text, message_text, truncate_activity,
 };
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SessionEventData;
@@ -102,6 +102,33 @@ pub struct SubagentPrompt {
     pub text: String,
 }
 
+/// Last parent-to-child message delivery state for one child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentDelivery {
+    /// The requested delivery mode.
+    pub mode: QueueMode,
+    /// Lifecycle state: `sent`, `queued`, `claimed`, or `failed`.
+    pub state: String,
+    /// The durable message id returned by the subagent service, when any.
+    pub message_id: Option<String>,
+    /// Failure detail when `state == "failed"`.
+    pub detail: Option<String>,
+    /// Epoch ms when the delivery was attempted.
+    pub sent_ms: i64,
+}
+
+impl SubagentDelivery {
+    /// One compact status segment for the subagent panel/composer.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mode = match self.mode {
+            QueueMode::Steer => "steering",
+            QueueMode::FollowUp => "follow-up",
+        };
+        format!("{mode} {}", self.state)
+    }
+}
+
 /// Extracts the child session identity from a subagent activation result
 /// (`started subagent <id>` or the structured `{kind, subagentId}` value).
 pub(super) fn subagent_id_in_result(result: &str) -> Option<String> {
@@ -184,6 +211,7 @@ impl Model {
             return;
         };
         self.cleared_subagents.remove(id);
+        self.subagent_deliveries.remove(id);
         // Only this session's direct children belong on its card; the
         // bus also carries grandchildren's edges.
         if payload.get("parent").and_then(Value::as_str) != Some(self.session_id.as_str()) {
@@ -237,6 +265,17 @@ impl Model {
                 || "finished".to_owned(),
                 |reason| format!("finished: {}", truncate_activity(reason, 24)),
             );
+        }
+        if let Some(entries) = self.subagent_deliveries.get_mut(id) {
+            for delivery in entries.iter_mut() {
+                if delivery.state == "queued" {
+                    "failed".clone_into(&mut delivery.state);
+                    delivery.detail = Some(format!(
+                        "subagent ended ({}) before consuming the queued follow-up",
+                        reason.as_deref().unwrap_or("completed")
+                    ));
+                }
+            }
         }
         let status = match reason.as_deref().unwrap_or("completed") {
             "completed" => "done",
@@ -509,9 +548,11 @@ impl Model {
         self.subagents
             .retain(|row| row.id != id && !descendants.contains(&row.id));
         self.subagent_lineage.remove(id);
+        self.subagent_deliveries.remove(id);
         self.cleared_subagents.insert(id.to_owned());
         for child in descendants {
             self.subagent_lineage.remove(&child);
+            self.subagent_deliveries.remove(&child);
             self.cleared_subagents.insert(child);
         }
         self.subagent_selected = self
@@ -545,6 +586,65 @@ impl Model {
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| id.to_owned())
     }
+    /// Records the outcome of one parent-to-child message delivery.
+    pub fn record_subagent_delivery(
+        &mut self,
+        target: &str,
+        mode: QueueMode,
+        message_id: Option<String>,
+        detail: Option<String>,
+        now_ms: i64,
+    ) {
+        let (state, detail) = if detail.is_some() {
+            ("failed".to_owned(), detail)
+        } else {
+            (
+                match mode {
+                    QueueMode::Steer => "sent",
+                    QueueMode::FollowUp => "queued",
+                }
+                .to_owned(),
+                None,
+            )
+        };
+        let entries = self
+            .subagent_deliveries
+            .entry(target.to_owned())
+            .or_default();
+        entries.push(SubagentDelivery {
+            mode,
+            state,
+            message_id,
+            detail,
+            sent_ms: now_ms,
+        });
+        while entries.len() > 8 {
+            entries.remove(0);
+        }
+    }
+
+    /// The latest recorded delivery outcome for one child, when any.
+    #[must_use]
+    pub fn subagent_delivery(&self, target: &str) -> Option<&SubagentDelivery> {
+        self.subagent_deliveries
+            .get(target)
+            .and_then(|entries| entries.last())
+    }
+
+    /// Marks the oldest queued follow-up sent at or before `at_ms` as
+    /// claimed when the child starts its next turn.
+    pub fn claim_subagent_delivery(&mut self, target: &str, at_ms: i64) {
+        if let Some(entries) = self.subagent_deliveries.get_mut(target)
+            && let Some(delivery) = entries.iter_mut().find(|delivery| {
+                delivery.mode == QueueMode::FollowUp
+                    && delivery.state == "queued"
+                    && delivery.sent_ms <= at_ms
+            })
+        {
+            "claimed".clone_into(&mut delivery.state);
+        }
+    }
+
     /// The live progress record for one child session, when any event has
     /// been observed for it.
     #[must_use]
@@ -636,6 +736,9 @@ impl Model {
                 progress.updated_ms = event.time;
             }
             _ => {}
+        }
+        if matches!(&event.data, SessionEventData::TurnStart(_)) {
+            self.claim_subagent_delivery(session_id, event.time);
         }
     }
     /// The `subagent/start` payload's prompt join: the delegation tool

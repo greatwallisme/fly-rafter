@@ -185,7 +185,20 @@ impl Runtime {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let message_id = self.manager.send_message(&sender, &target, &content)?;
+        let delivery = match request.get("delivery") {
+            None | Some(Value::Null) => crate::manager::Delivery::Steer,
+            Some(Value::String(mode)) if mode == "steer" => crate::manager::Delivery::Steer,
+            Some(Value::String(mode)) if mode == "followUp" => crate::manager::Delivery::Queue,
+            Some(other) => {
+                return Err(SubagentError::new(
+                    "BAD_REQUEST",
+                    format!("delivery must be \"steer\" or \"followUp\", got {other}"),
+                ));
+            }
+        };
+        let message_id = self
+            .manager
+            .send_message_with_delivery(&sender, &target, &content, delivery)?;
         Ok(json!({ "messageId": message_id }))
     }
 

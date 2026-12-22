@@ -883,6 +883,44 @@ pub(super) fn clear_session(
     Ok(())
 }
 
+/// Deletes one stored session through the persistence service and
+/// removes its row from the open resume picker.
+pub(super) fn delete_session(
+    link: &HostLink,
+    model: &mut Model,
+    target: &str,
+) -> Result<(String, bool), String> {
+    use fr_wire::services::session_persistence;
+    let payload = json!({ "id": target });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let reply = link.require(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_DELETE,
+        &bytes,
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("session delete reply decode failed: {error}"))?;
+    let deleted = value
+        .get("deleted")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "session delete reply carries no boolean deleted field".to_owned())?;
+    let title = model
+        .picker
+        .as_ref()
+        .and_then(|picker| {
+            picker
+                .rows
+                .iter()
+                .find(|row| row.value == target)
+                .map(|row| row.label.clone())
+        })
+        .unwrap_or_else(|| target.chars().take(8).collect());
+    if let Some(picker) = model.picker.as_mut() {
+        picker.remove_row(target);
+    }
+    Ok((title, deleted))
+}
+
 /// Releases an abandoned session's in-memory scope (the dsh
 /// `detachSession` tail): the agent realm's driver first, then the
 /// session-store handle. The log file stays on disk; a later resume

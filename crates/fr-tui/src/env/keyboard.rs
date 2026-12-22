@@ -44,74 +44,36 @@ pub const fn keyboard_probe_applicable(input_is_tty: bool, output_is_tty: bool) 
     input_is_tty && output_is_tty
 }
 
-/// Reads the probe window until a CSI-u frame arrives or the deadline
-/// passes.
-///
-/// Pure over the read and wait closures so the deadline and split-frame
-/// handling are directly testable (contract 132). The deadline
-/// is checked at the top of every iteration — including the data path — so
-/// sustained input (a paste or a held key during the window) cannot extend
-/// the probe past its window: the old loop only checked the deadline on the
-/// `WouldBlock` path and spun while data kept flowing.
-fn probe_read_loop(
-    mut read_chunk: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
-    deadline: std::time::Instant,
-    mut wait: impl FnMut(),
-) -> bool {
-    let mut bytes = Vec::with_capacity(64);
-    loop {
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        let mut chunk = [0u8; 64];
-        match read_chunk(&mut chunk) {
-            Ok(0) => return false,
-            Ok(n) => {
-                bytes.extend_from_slice(&chunk[..n]);
-                if csi_u_response_supported(&bytes) {
-                    return true;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => wait(),
-            Err(_) => return false,
-        }
-    }
+/// One startup protocol probe result for the combined capability query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalProbe {
+    /// The terminal answered the kitty CSI-u query.
+    pub keyboard_enhanced: bool,
+    /// The terminal answered the OSC 7501 program-status query.
+    pub program_status: bool,
 }
 
-/// Startup enhanced-keyboard probe (contract 130): writes the `CSI ? u`
-/// query and reads stdin for one short, exclusive window before the
-/// crossterm event reader hands keys to the loop.
+/// Startup terminal-protocol probe: writes the kitty `CSI ? u` query and
+/// the OSC 7501 program-status query in one short exclusive window before
+/// the crossterm event reader takes over stdin.
 ///
-/// Returns whether the terminal answered with a CSI-u frame.
-///
-/// Timeout, non-terminal stdio, or an empty/foreign reply all degrade to
-/// `false` — the TUI then keeps the standard key events with zero behavior
-/// difference. The probe owns stdin briefly and does not replay bytes read
-/// during the window (the same documented trade-off codex's
-/// `terminal_probe` makes).
-///
-/// The window reads with a non-blocking fd (fcntl) instead of a blocking
-/// `tokio::io::stdin` read: a cancelled blocking read leaves its reader
-/// thread parked on the fd, stealing every later key from the crossterm
-/// event reader for the whole session (the Chinese-IME / paste regression
-/// surfaced this — all input vanished after the probe timed out).
-///
-/// The caller must have raw mode on before probing (contract 132): a
-/// canonical-mode tty never delivers the DSR answer — the frame has no
-/// newline, so the line discipline holds it back and the probe would always
-/// time out (the contract 130 enhancement never activated on real
-/// terminals). The CLI enters the terminal guard first, then probes, then
-/// negotiates.
-pub async fn probe_keyboard_enhancement(render: &mut std::fs::File) -> bool {
+/// Returns which queries the terminal answered. Timeout, non-terminal
+/// stdio, or foreign replies degrade both flags to `false` so the TUI
+/// keeps standard key events and skips unsupported status reports. Like
+/// the original keyboard probe, the window owns stdin briefly and does not
+/// replay bytes read during it (the documented `terminal_probe` tradeoff).
+/// The caller must have raw mode on first.
+pub async fn probe_terminal_protocols(render: &mut std::fs::File) -> TerminalProbe {
     // The tty applicability gate sits with the caller, which captured the
-    // terminal context before the diagnostics redirect; the query must
+    // terminal context before the diagnostics redirect; both queries must
     // ride the render handle (the redirected stderr is the log file).
+    let queries = format!("\x1b[?u{}", crate::env::PROGRAM_STATUS_QUERY);
     if render
-        .write_all(b"\x1b[?u")
+        .write_all(queries.as_bytes())
         .and_then(|()| render.flush())
         .is_err()
     {
-        return false;
+        return TerminalProbe::default();
     }
     #[cfg(unix)]
     {
@@ -124,37 +86,50 @@ pub async fn probe_keyboard_enhancement(render: &mut std::fs::File) -> bool {
         let nonblock_armed = original_flags >= 0
             && unsafe { libc::fcntl(fd, libc::F_SETFL, original_flags | libc::O_NONBLOCK) } >= 0;
         if !nonblock_armed {
-            return false;
+            return TerminalProbe::default();
         }
-        let supported = probe_read_loop(
-            |chunk| {
-                // SAFETY: `fd` is stdin, valid while the process lives;
-                // `chunk` is a local buffer large enough for the returned
-                // count, and the raw read touches no other state.
-                let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
-                if n < 0 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(n.cast_unsigned())
+        let mut probe = TerminalProbe::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        let mut bytes = Vec::with_capacity(128);
+        while std::time::Instant::now() < deadline {
+            let mut chunk = [0u8; 64];
+            // SAFETY: `fd` is stdin, valid while the process lives; chunk is
+            // a local buffer large enough for the returned count.
+            let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    let _outcome =
+                        fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
+                    continue;
                 }
-            },
-            std::time::Instant::now() + std::time::Duration::from_millis(100),
-            || {
-                let _outcome =
-                    fr_timeout::WaitToken::new().wait_for(std::time::Duration::from_millis(5));
-            },
-        );
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..usize::try_from(n).unwrap_or(0)]);
+            probe.keyboard_enhanced = csi_u_response_supported(&bytes);
+            probe.program_status = crate::env::is_program_status_reply(&bytes);
+            if probe.keyboard_enhanced && probe.program_status {
+                break;
+            }
+        }
         // SAFETY: restoring the original blocking mode; the fd is still
         // open and owned by the process.
         unsafe { libc::fcntl(fd, libc::F_SETFL, original_flags) };
-        supported
+        probe
     }
     #[cfg(not(unix))]
     {
         // Windows: there is no fcntl/O_NONBLOCK, and a blocking stdin read
         // would risk the same lingering-reader loss against the console
-        // input buffer — skip the probe and keep standard key events (the
-        // contract 130 degradation path).
-        false
+        // input buffer — skip the probes and keep standard key events.
+        TerminalProbe::default()
     }
+}
+
+/// Compatibility wrapper returning only the enhanced-keyboard flag.
+pub async fn probe_keyboard_enhancement(render: &mut std::fs::File) -> bool {
+    probe_terminal_protocols(render).await.keyboard_enhanced
 }

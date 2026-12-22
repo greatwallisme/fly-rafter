@@ -39,8 +39,8 @@ mod workflow;
 pub use workflow::{WorkflowDetailView, WorkflowOverlay, WorkflowRun};
 mod subagents;
 pub use subagents::{
-    DelegationRow, SubagentLineage, SubagentPreview, SubagentProgress, SubagentPrompt, SubagentRow,
-    tool_call_id_of,
+    DelegationRow, SubagentDelivery, SubagentLineage, SubagentPreview, SubagentProgress,
+    SubagentPrompt, SubagentRow, tool_call_id_of,
 };
 
 #[cfg(test)]

@@ -20,6 +20,10 @@ use tokio::sync::mpsc::Sender;
 /// ownership, and render settings; grouping them here keeps the loop
 /// signature to one parameter and makes each event-source handler take
 /// only the state it owns.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent terminal capability and render flags for one UI loop run"
+)]
 pub(super) struct LoopContext<'a> {
     pub(super) link: HostLink,
     pub(super) args: &'a Args,
@@ -47,6 +51,7 @@ pub(super) struct LoopContext<'a> {
     pub(super) editor_padding_x: u16,
     pub(super) output_pad: u16,
     pub(super) show_hardware_cursor: bool,
+    pub(super) program_status_supported: bool,
     pub(super) autocomplete_max_visible: u16,
     pub(super) terminal_scrollback: usize,
     pub(super) startup_warning: Option<String>,

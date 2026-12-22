@@ -87,7 +87,7 @@ pub struct JsonlBackend {
     compression: JsonlCompression,
     list_permits: usize,
     scheduler: BatchScheduler,
-    tracker: Arc<super::tracker::BackendTracker>,
+    pub(super) tracker: Arc<super::tracker::BackendTracker>,
     known: super::super::service::SharedVocabulary,
     root_encoding: Mutex<Option<Result<(), String>>>,
     warn_hook: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -605,6 +605,16 @@ impl JsonlBackend {
         }))
     }
 
+    /// Deletes one stored session artifact (`{id}` → whether it existed).
+    ///
+    /// # Errors
+    ///
+    /// Returns the persistence refusal family or the I/O failure while
+    /// removing the session directory.
+    pub fn delete(&self, id: &SessionId) -> Result<bool, PersistError> {
+        super::delete::delete_session(self, id)
+    }
+
     /// Lists every stored session visible to this process (dsh `list`):
     /// Reads one stored log balanced for read-only viewing: the stored
     /// events plus deterministic in-memory interrupted-turn closers
@@ -649,7 +659,9 @@ impl JsonlBackend {
         // decode if the file identity is unchanged. The decode+validate is the
         // expensive part (bug.md §4.4: ~109ms for a 2.2MB log, dominated by
         // per-row validation); the identity is the natural invalidation token.
-        let Some(selected) = find_stored_generation(&self.root, self.compression, id)? else {
+        let Some(selected) =
+            super::lookup::find_stored_generation(&self.root, self.compression, id)?
+        else {
             // Absence is authoritative: drop any stale cached entry.
             super::tracker::lock(&self.cold_cache).remove(id);
             return Ok(None);
@@ -970,7 +982,7 @@ impl JsonlBackend {
 
 /// The dsh `legacyLayout` refusal text (the free form shared by the
 /// backend methods and the cold-read helpers below).
-fn legacy_layout(path: &Path) -> PersistError {
+pub(super) fn legacy_layout(path: &Path) -> PersistError {
     PersistError::Corruption(format!(
         "session artifact {} uses the unsupported flat-file layout; use a separate \
 root or move it into a project/session directory before loading",
@@ -980,7 +992,7 @@ root or move it into a project/session directory before loading",
 
 /// The human-readable project directories under one root (dsh
 /// `listProjectDirs`): only an absent root means no sessions.
-fn project_dirs_under(root: &Path) -> Result<Vec<PathBuf>, PersistError> {
+pub(super) fn project_dirs_under(root: &Path) -> Result<Vec<PathBuf>, PersistError> {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -998,57 +1010,20 @@ fn project_dirs_under(root: &Path) -> Result<Vec<PathBuf>, PersistError> {
     Ok(dirs)
 }
 
-/// Rejects the obsolete flat-file layout for one id (dsh
-/// `rejectLegacyFlatArtifact`).
-fn reject_legacy_flat(project: &Path, id: &SessionId) -> Result<(), PersistError> {
-    let encoded = super::paths::encode_segment(id.as_str())?;
-    for compression in [JsonlCompression::Zstd, JsonlCompression::None] {
-        let path = project.join(format!("{encoded}{}", filename::log_suffix(compression)));
-        if probe_exists(&path)? {
-            return Err(legacy_layout(&path));
-        }
-    }
-    Ok(())
-}
-
-/// Finds the unique authoritative generation for an id across project
-/// directories (dsh `findLog`) — the backend-free form the projection
-/// relay's cold reads share (Q110′A′).
-fn find_stored_generation(
-    root: &Path,
-    compression: JsonlCompression,
-    id: &SessionId,
-) -> Result<Option<ResolvedGeneration>, PersistError> {
-    let mut matches = Vec::new();
-    for project in project_dirs_under(root)? {
-        reject_legacy_flat(project.as_path(), id)?;
-        let encoded = super::paths::encode_segment(id.as_str())?;
-        let dir = project.join(encoded);
-        if let Some(selected) = resolve_generation_in_directory(&dir, compression)? {
-            matches.push(selected);
-        }
-    }
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(Some(matches.remove(0))),
-        _ => Err(PersistError::Corruption(format!(
-            "duplicate JSONL session id \"{}\" appears in multiple project directories",
-            id.as_str()
-        ))),
-    }
-}
-
 impl JsonlBackend {
     /// Finds the unique authoritative generation for an id across project
     /// directories (dsh `findLog`).
-    fn find_log(&self, id: &SessionId) -> Result<Option<ResolvedGeneration>, PersistError> {
-        find_stored_generation(&self.root, self.compression, id)
+    pub(super) fn find_log(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<ResolvedGeneration>, PersistError> {
+        super::lookup::find_stored_generation(&self.root, self.compression, id)
     }
 
     /// Rejects a root that already holds the other physical encoding's
     /// artifacts (dsh `ensureRootEncoding`), memoizing the deterministic
     /// refusal.
-    fn ensure_root_encoding(&self) -> Result<(), PersistError> {
+    pub(super) fn ensure_root_encoding(&self) -> Result<(), PersistError> {
         {
             let memo = super::handle::lock(&self.root_encoding);
             match memo.as_ref() {
@@ -1074,6 +1049,11 @@ impl JsonlBackend {
         outcome
     }
 
+    /// Drops one session's cached cold read (used by deletion).
+    pub(super) fn forget_cold_read(&self, id: &SessionId) {
+        super::tracker::lock(&self.cold_cache).remove(id);
+    }
+
     fn check_root_encoding(&self) -> Result<(), PersistError> {
         self.map_session_directories(|dir| {
             if let Some(path) = find_opposite_generation_in_directory(dir, self.compression)? {
@@ -1087,7 +1067,7 @@ impl JsonlBackend {
 
 /// Whether one path exists; every non-`ENOENT` failure surfaces (dsh
 /// `exists`).
-fn probe_exists(path: &Path) -> Result<bool, PersistError> {
+pub(super) fn probe_exists(path: &Path) -> Result<bool, PersistError> {
     match std::fs::metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),

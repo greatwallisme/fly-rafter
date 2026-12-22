@@ -668,19 +668,26 @@ pub(super) fn draw_picker(
         }
     }
     if footer_height > 0 {
-        let hint = if picker.rows.is_empty() {
-            picker.kind.hint().to_owned()
-        } else {
-            format!(
-                "{} · {}/{}",
-                picker.kind.hint(),
-                picker.selected + 1,
-                picker.rows.len()
-            )
+        let confirming = picker.delete_confirm_label();
+        let (hint, hint_color) = match confirming {
+            Some(label) => (
+                format!("Delete session \"{label}\"? y confirm · n/esc cancel"),
+                palette.error,
+            ),
+            None if picker.rows.is_empty() => (picker.kind.hint().to_owned(), palette.dim),
+            None => (
+                format!(
+                    "{} · {}/{}",
+                    picker.kind.hint(),
+                    picker.selected + 1,
+                    picker.rows.len()
+                ),
+                palette.dim,
+            ),
         };
         let hint = truncate_to_width(&hint, usize::from(inner.width));
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(hint, fg(palette.dim, mode)))),
+            Paragraph::new(Line::from(Span::styled(hint, fg(hint_color, mode)))),
             Rect {
                 y: inner.y + inner.height.saturating_sub(1),
                 height: 1,
