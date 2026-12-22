@@ -146,6 +146,36 @@ pub trait Seams: Send + Sync {
         root_call_id: &str,
         escalation_modes: &[&str],
     ) -> Result<(String, String), String>;
+    /// Starts a foreground command whose caller will immediately await the
+    /// job, reserving the awaited evidence before the producer can settle.
+    ///
+    /// # Errors
+    ///
+    /// The [`Self::shell_start`] refusal family.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the foreground twin keeps the shell_start parameter order verbatim"
+    )]
+    fn shell_start_awaited(
+        &self,
+        shell: &str,
+        spec: &Value,
+        command: &str,
+        owner: Option<&str>,
+        call_id: &str,
+        root_call_id: &str,
+        escalation_modes: &[&str],
+    ) -> Result<(String, String), String> {
+        self.shell_start(
+            shell,
+            spec,
+            command,
+            owner,
+            call_id,
+            root_call_id,
+            escalation_modes,
+        )
+    }
     /// The absorbed process's foreground projection (dsh
     /// `process.result()`; fail-fast on an unsettled or never-started
     /// process).
@@ -967,7 +997,7 @@ fn start_foreground(
         .and_then(Value::as_f64)
         .unwrap_or_default();
     let (job_id, _) = seams
-        .shell_start(
+        .shell_start_awaited(
             variant.shell_word(),
             &spec,
             &args.command,

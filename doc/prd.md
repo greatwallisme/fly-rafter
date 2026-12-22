@@ -7,7 +7,7 @@
 | 状态 | 定稿（需求访谈完成，全部决策经用户逐项确认） |
 | 交付口径 | 本文档为唯一需求真源；实现阶段除本文档显式标注“实现时核对”的条目外，不得引入未记录的行为 |
 | 上游参照 | deepseek-harness v0.2.1-rc.2（下称 dsh），本地 `~/project/reference/cordis/deepseek-harness` |
-| 基座 | dougong 0.12.0（现行，ABI v10；初版决策基线 0.3.0，内核随里程碑发版，下称“内核”），本地 `~/project/dougong`，crates.io 已发布 |
+| 基座 | dougong 0.12.1（现行，ABI v10；初版决策基线 0.3.0，内核随里程碑发版，下称“内核”），本地 `~/project/dougong`，crates.io 已发布 |
 
 ---
 

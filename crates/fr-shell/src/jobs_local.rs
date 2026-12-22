@@ -242,6 +242,9 @@ struct TrackedJob {
     /// The pump stop latch, registered waiters released by the next
     /// settlement (the dsh `waitResolvers.length > 0` awaited fact).
     waiters: usize,
+    /// Foreground-start reservation: the caller has not called `wait` yet
+    /// but is committed to awaiting this job.
+    initial_awaited: bool,
     /// The pump stop latch, when the spec named pull sources.
     pump: Option<PumpStop>,
 }
@@ -514,6 +517,25 @@ impl LocalJobRegistry {
     ///
     /// Returns the dsh refusal texts verbatim: the missing controller,
     /// the kind/label/limit validation, or the per-owner admission cap.
+    pub fn start(self: &Arc<Self>, spec: JobSpec) -> Result<String, String> {
+        self.start_with_awaited(spec, false)
+    }
+
+    /// Starts a foreground job whose caller is already committed to wait:
+    /// reserves the awaited evidence so a settlement that races the next
+    /// `wait` call still suppresses the background completion notice (the
+    /// model never saw the job id). A subsequent `wait` that finds the job
+    /// still running converts the reservation into a live waiter and clears
+    /// the reservation, so a timed-out foreground job later promoted to
+    /// background still emits its completion notice.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Self::start`] refusal family.
+    pub(crate) fn start_awaited(self: &Arc<Self>, spec: JobSpec) -> Result<String, String> {
+        self.start_with_awaited(spec, true)
+    }
+
     #[expect(
         clippy::significant_drop_tightening,
         reason = "each registry mutation is one atomic critical section under the lock (the dsh single-threaded event-loop equivalence)"
@@ -522,7 +544,11 @@ impl LocalJobRegistry {
         clippy::too_many_lines,
         reason = "the dsh start admission preflights in one ordered ladder; splitting it would scatter the refusal order"
     )]
-    pub fn start(self: &Arc<Self>, spec: JobSpec) -> Result<String, String> {
+    fn start_with_awaited(
+        self: &Arc<Self>,
+        spec: JobSpec,
+        initial_awaited: bool,
+    ) -> Result<String, String> {
         {
             let state = recover(&self.state);
             if state.controllers == 0 {
@@ -594,6 +620,7 @@ impl LocalJobRegistry {
             kill_reason: None,
             settle_cause: None,
             waiters: 0,
+            initial_awaited,
             pump: None,
         };
         {
@@ -930,6 +957,7 @@ impl LocalJobRegistry {
                 return Ok(Self::projection(job, spill_paths));
             }
             job.waiters += 1;
+            job.initial_awaited = false;
         }
         let outcome = loop {
             {
@@ -1299,8 +1327,9 @@ impl LocalJobRegistry {
             let floor = job.ring.total().saturating_sub(job.model_cursor);
             job.ring.trim(self.config.settled_retain_bytes.max(floor));
             // The awaited fact: a live waiter exists right now (the dsh
-            // `waitResolvers.length > 0`; the parked wait wakes below).
-            let awaited = job.waiters > 0;
+            // `waitResolvers.length > 0`; the parked wait wakes below), or a
+            // foreground caller reserved the wait before the job could settle.
+            let awaited = job.waiters > 0 || job.initial_awaited;
             let view = Self::projection(job, self.spill_paths_for(id));
             (job.owner.is_some()).then(|| {
                 (
@@ -2242,5 +2271,69 @@ mod tests {
         drop(payloads);
         assert_eq!(awaited.len(), 1, "one released waiter");
         assert_eq!(awaited[0]["job"]["id"], waited);
+    }
+
+    #[test]
+    fn foreground_start_reservation_suppresses_notice_until_wait_claims_it() {
+        let announce = Arc::new(RecordingAnnounce::new());
+        let registry = LocalJobRegistry::new(
+            Arc::new(RecordingLog::default()),
+            Arc::clone(&announce) as Arc<dyn SettlementAnnounce>,
+        );
+        let _controller = registry.attach_controller();
+        let spec = || JobSpec {
+            kind: "bash".to_owned(),
+            label: "label".to_owned(),
+            owner: Some("s1".to_owned()),
+            tool_call: None,
+            output_limit_bytes: None,
+            output: Vec::new(),
+            run: Box::new(|_handle| Ok(noop_hooks())),
+        };
+        let fast = registry.start_awaited(spec()).expect("fast foreground");
+        registry.producer_settled(
+            &fast,
+            JobOutcome {
+                status: JobStatus::Completed,
+                detail: None,
+                result: None,
+            },
+            true,
+        );
+        let payloads = recover(&announce.payloads);
+        let fast_payload = payloads
+            .iter()
+            .find(|payload| payload["job"]["id"] == fast)
+            .cloned()
+            .expect("fast settlement");
+        drop(payloads);
+        assert_eq!(
+            fast_payload["awaited"], true,
+            "a foreground start that settles before wait still counts as awaited"
+        );
+
+        let promoted = registry.start_awaited(spec()).expect("promoted foreground");
+        let view = registry.wait(&promoted, 1.0, Some("s1")).expect("wait");
+        assert_eq!(view.status, JobStatus::Running);
+        registry.producer_settled(
+            &promoted,
+            JobOutcome {
+                status: JobStatus::Completed,
+                detail: None,
+                result: None,
+            },
+            true,
+        );
+        let payloads = recover(&announce.payloads);
+        let promoted_payload = payloads
+            .iter()
+            .find(|payload| payload["job"]["id"] == promoted)
+            .cloned()
+            .expect("promoted settlement");
+        drop(payloads);
+        assert_eq!(
+            promoted_payload["awaited"], false,
+            "a wait that returns running claims the reservation so promotion still notifies"
+        );
     }
 }

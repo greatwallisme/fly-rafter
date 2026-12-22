@@ -103,7 +103,8 @@
     "crates/fr-shell/src/jobs_local.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2246
+      "lines": 2339,
+      "reason": "CI root-cause fixes: fr-shell terminal tests use production initialize and marker-chunk regression; foreground job awaited reservation suppresses premature completion notices; mount-ready gate tests"
     },
     "crates/fr-shell/src/terminal_registry.rs": {
       "kind": "rust-production",
@@ -113,7 +114,7 @@
     "crates/fr-shell/src/terminal_session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1893,
+      "lines": 1913,
       "reason": "fr-shell CI flake fix: input-write fence on idle arm plus deterministic stdin-read test deadlines"
     },
     "crates/fr-subagent/src/manager/provider.rs": {
@@ -219,7 +220,8 @@
     "crates/fr-tools-builtin/src/tools.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1977
+      "lines": 2007,
+      "reason": "CI root-cause fixes: fr-shell terminal tests use production initialize and marker-chunk regression; foreground job awaited reservation suppresses premature completion notices; mount-ready gate tests"
     },
     "crates/fr-tools-builtin/src/user_questions.rs": {
       "kind": "rust-production",
@@ -380,6 +382,16 @@
       "reason": "fr-shell exact-probe post-write evidence: track blocking waiter tid to accept a same-group child stdin wait and initialize startup wait",
       "sample": [
         "oversized file grew crates/fr-shell/src/terminal_session.rs: 1893 > baseline 1861"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 3,
+      "reason": "CI root-cause fixes: fr-shell terminal tests use production initialize and marker-chunk regression; foreground job awaited reservation suppresses premature completion notices; mount-ready gate tests",
+      "sample": [
+        "oversized file grew crates/fr-shell/src/jobs_local.rs: 2339 > baseline 2246",
+        "oversized file grew crates/fr-shell/src/terminal_session.rs: 1913 > baseline 1893",
+        "oversized file grew crates/fr-tools-builtin/src/tools.rs: 2007 > baseline 1977"
       ],
       "scope": "size"
     }

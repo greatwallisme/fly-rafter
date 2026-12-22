@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: greatwallisme/dougong
-          ref: 335a87f7d438bc56d8cf550893612c6c555a4607
+          ref: 782c9e3595efba648b891b08aa865c34e5050eb0
           path: .ci/dougong
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master

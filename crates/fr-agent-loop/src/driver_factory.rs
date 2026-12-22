@@ -86,6 +86,71 @@ pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> Drive
     }
 }
 
+/// One-shot readiness latch for the detached preset-mount thread.
+///
+/// The driver thread waits on it before its first turn so the session's
+/// tool restriction is in place before the first LLM request (a mount racing
+/// the first request otherwise emits a tool-removal `developer/message` on
+/// the second step).
+#[derive(Debug, Default)]
+pub struct MountReady {
+    done: std::sync::Mutex<bool>,
+    ready: std::sync::Condvar,
+}
+
+impl MountReady {
+    /// Creates one unsignalled latch.
+    #[must_use]
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::default())
+    }
+
+    /// Marks the mount complete and wakes the waiting driver.
+    pub fn signal(&self) {
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *done = true;
+        drop(done);
+        self.ready.notify_all();
+    }
+
+    /// Waits up to `timeout` for the mount to complete; returns whether it
+    /// signalled in time.
+    #[must_use]
+    pub fn wait(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*done {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, _timeout) = self
+                .ready
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            done = next;
+        }
+        drop(done);
+        true
+    }
+}
+
+/// Signals the mount latch on every exit path of the detached mount thread.
+#[derive(Debug)]
+pub struct MountReadyGuard(pub std::sync::Arc<MountReady>);
+
+impl Drop for MountReadyGuard {
+    fn drop(&mut self) {
+        self.0.signal();
+    }
+}
+
 /// Spawns the session's driver thread running [`LoopDriver::run`].
 ///
 /// The handle lands in the shell's driver registry so the `teardown`
@@ -94,6 +159,9 @@ pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> Drive
 /// is given, the thread parks on it until the caller releases the gate
 /// after the `agent/created` dispatch settles (the `SessionStart` staging
 /// window), so a pre-attached inbox command cannot run a pre-step first.
+/// When `mount_gate` is given, the driver then waits for the detached
+/// preset mount to finish before its first turn (bounded so a mount stall
+/// cannot wedge the session forever).
 ///
 /// # Errors
 ///
@@ -102,13 +170,22 @@ pub fn spawn_driver(
     session_id: &str,
     driver: LoopDriver,
     start_gate: Option<std::sync::Arc<std::sync::Barrier>>,
+    mount_gate: Option<std::sync::Arc<MountReady>>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
+    let session_name = session_id.to_owned();
     std::thread::Builder::new()
         .name(format!("fr-agent-loop:{session_id}"))
         .spawn(move || {
             let mut driver = driver;
             if let Some(gate) = start_gate {
                 let _ = gate.wait();
+            }
+            if let Some(gate) = mount_gate
+                && !gate.wait(std::time::Duration::from_secs(10))
+            {
+                eprintln!(
+                    "fr: agent-loop: session \"{session_name}\" preset mount gate timed out; starting driver"
+                );
             }
             driver.run();
         })

@@ -185,6 +185,10 @@ impl ShellService {
     ///
     /// The registry's refusal family (admission, validation), an
     /// unmounted kind, or a failing run-thread spawn.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the shell start seam keeps the wire field order plus the foreground awaited reservation flag"
+    )]
     pub fn start(
         &self,
         kind: ShellKind,
@@ -193,6 +197,7 @@ impl ShellService {
         owner: Option<String>,
         tool_call: Option<JobToolCall>,
         escalation_modes: Vec<SandboxMode>,
+        awaited: bool,
     ) -> Result<String, String> {
         let executor = Arc::clone(
             self.executors
@@ -275,7 +280,11 @@ impl ShellService {
                 })
             }),
         };
-        let job_id = self.registry.start(job_spec)?;
+        let job_id = if awaited {
+            self.registry.start_awaited(job_spec)?
+        } else {
+            self.registry.start(job_spec)?
+        };
         self.sweep_started();
         self.started
             .lock()
@@ -442,6 +451,7 @@ impl ShellService {
                     start.owner,
                     start.tool_call,
                     start.escalation_modes,
+                    start.awaited,
                 )?;
                 let workdir = self
                     .started

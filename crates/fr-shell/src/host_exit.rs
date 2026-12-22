@@ -193,7 +193,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{HostExitTarget, register, registered, retire};
+    use super::{HostExitTarget, contains, register, retire};
 
     /// A probe target counting its force-stops.
     #[derive(Debug, Default)]
@@ -210,27 +210,26 @@ mod tests {
     /// retired target must leave no stale registration behind.
     #[test]
     fn registration_is_idempotent_and_retire_removes() {
-        // Ids outside the sampled pid space keep the assertion independent
-        // of real spawns in this process.
+        // The ids sit outside the real pid space; presence checks stay
+        // independent of concurrent spawns in this process.
         let first = 4_242_001;
         let second = 4_242_002;
-        let baseline = registered();
+        assert!(!contains(first));
         register(first, Arc::new(Probe::default()) as Arc<dyn HostExitTarget>);
         register(first, Arc::new(Probe::default()) as Arc<dyn HostExitTarget>);
+        assert!(contains(first), "a distinct group id registers");
         register(
             second,
             Arc::new(Probe::default()) as Arc<dyn HostExitTarget>,
         );
-        assert_eq!(
-            registered(),
-            baseline + 2,
-            "each distinct group id registers once"
-        );
+        assert!(contains(second), "the second group id registers");
         retire(first);
-        assert_eq!(registered(), baseline + 1, "retire removes exactly one");
+        assert!(!contains(first), "retire removes the target");
+        assert!(contains(second), "retire leaves the other target alone");
         retire(first);
-        assert_eq!(registered(), baseline + 1, "a second retire is a no-op");
+        assert!(!contains(first), "a second retire is a no-op");
+        assert!(contains(second));
         retire(second);
-        assert_eq!(registered(), baseline, "the registry drains back");
+        assert!(!contains(second), "the registry drains back");
     }
 }

@@ -1166,6 +1166,7 @@ impl LocalPtySession {
         let text = chunk.text().to_owned();
         let prompt = chunk.prompt();
         let tail = chunk.prompt_tail().map(str::to_owned);
+        let has_prompt_signal = prompt || tail.is_some();
         if !text.is_empty() {
             {
                 let mut scrollback = recover(&self.scrollback);
@@ -1178,6 +1179,8 @@ impl LocalPtySession {
             if let Some(op) = active {
                 op.append(&text);
             }
+        }
+        if !text.is_empty() || has_prompt_signal {
             {
                 let mut core = recover(&self.core);
                 core.last_output_at = Instant::now();
@@ -1638,6 +1641,23 @@ mod tests {
         LocalPtySession::new(Arc::new(handle), config)
     }
 
+    /// A bash session that reached its prompt through the production
+    /// startup path. Sends require ready-shell semantics: writing before the
+    /// prompt is installed makes `initialForeground` timing-dependent (the
+    /// dsh tests initialize their session in the harness for the same
+    /// reason).
+    fn ready_bash() -> Arc<LocalPtySession> {
+        ready_bash_with(test_config())
+    }
+
+    fn ready_bash_with(config: SessionConfig) -> Arc<LocalPtySession> {
+        let session = make_session_with(config, &["/bin/bash", "--noprofile", "--norc"]);
+        session
+            .initialize()
+            .expect("bash reaches its startup prompt");
+        session
+    }
+
     fn close_quietly(session: &Arc<LocalPtySession>) {
         let slot: Arc<CloseSlot> = session.close();
         wait_close(&slot).expect("closing the test session never fails");
@@ -1762,7 +1782,7 @@ mod tests {
     /// prompt marker arm instead.
     #[test]
     fn send_settles_inferred_idle_after_quick_command() {
-        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        let session = ready_bash();
         let op = session
             .start_send("echo fr-tag", true)
             .expect("idle session");
@@ -1784,7 +1804,7 @@ mod tests {
         let mut config = test_config();
         config.timeout_ms = 10_000;
         config.idle_silence_ms = 11_000;
-        let session = make_session_with(config, &["/bin/bash", "--noprofile", "--norc"]);
+        let session = ready_bash_with(config);
         let op = session
             .start_send("cat > /dev/null", true)
             .expect("idle session");
@@ -1795,7 +1815,7 @@ mod tests {
 
     #[test]
     fn send_settles_inferred_idle_on_silent_child() {
-        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        let session = ready_bash();
         let op = session
             .start_send("sleep 0.3; echo done-sleep", true)
             .expect("idle session");
@@ -1811,7 +1831,7 @@ mod tests {
     fn send_times_out_against_loud_foreground() {
         let mut config = test_config();
         config.timeout_ms = 900;
-        let session = make_session_with(config, &["/bin/bash", "--noprofile", "--norc"]);
+        let session = ready_bash_with(config);
         let op = session
             .start_send("timeout 5 yes tick-flood", true)
             .expect("idle session");
@@ -1825,7 +1845,7 @@ mod tests {
     /// the session accepts a fresh send immediately.
     #[test]
     fn cancel_releases_the_slot_for_the_next_send() {
-        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        let session = ready_bash();
         let op = session.start_send("sleep 30", true).expect("idle session");
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(op.cancel());
@@ -1883,7 +1903,7 @@ mod tests {
 
     #[test]
     fn exit_settles_session_exit_and_status() {
-        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        let session = ready_bash();
         let op = session.start_send("exit", true).expect("idle session");
         let result = op.done().expect("the send settles");
         assert_eq!(result.wait_reason, WaitReason::SessionExit);

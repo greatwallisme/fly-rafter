@@ -307,6 +307,19 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_only_chunk_reports_prompt_evidence_without_text() {
+        let mut sanitizer = TerminalSanitizer::new(4096);
+        let marker = sanitizer.push("\x1b]133;D;0\x07");
+        assert!(marker.prompt());
+        assert_eq!(marker.text(), "");
+        assert_eq!(marker.prompt_tail(), Some(""));
+        let prompt = sanitizer.push("fr> ");
+        assert!(!prompt.prompt());
+        assert_eq!(prompt.text(), "fr> ");
+        assert_eq!(prompt.prompt_tail(), Some("fr> "));
+    }
+
+    #[test]
     fn carries_split_escape_sequences_across_chunks() {
         let mut sanitizer = TerminalSanitizer::new(4096);
         let head = sanitizer.push("text\x1b]0;ti");

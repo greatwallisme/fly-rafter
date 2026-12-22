@@ -466,6 +466,10 @@ pub struct WireStart {
     /// denial hint in the terminal notes).
     #[serde(default)]
     pub escalation_modes: Vec<SandboxMode>,
+    /// The caller commits to await this job (a foreground tool call): reserve
+    /// the awaited evidence before the producer can settle.
+    #[serde(default)]
+    pub awaited: bool,
 }
 
 /// The owner/session pair on the send wire.

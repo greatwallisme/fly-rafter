@@ -151,6 +151,54 @@ impl crate::tools::ApprovalSeam for WireSeams {
     }
 }
 
+impl WireSeams {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the shared wire encoder keeps the start and awaited-start parameter order verbatim"
+    )]
+    fn start_shell(
+        &self,
+        shell: &str,
+        spec: &Value,
+        command: &str,
+        owner: Option<&str>,
+        call_id: &str,
+        root_call_id: &str,
+        escalation_modes: &[&str],
+        awaited: bool,
+    ) -> Result<(String, String), String> {
+        let payload = json!({
+            "shell": shell,
+            "spec": spec,
+            "args": { "command": command },
+            "owner": owner,
+            "tool_call": { "call_id": call_id, "root_call_id": root_call_id },
+            "escalation_modes": escalation_modes,
+            "awaited": awaited,
+        });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("start encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::shell::SERVICE_NAME,
+            fr_wire::services::shell::METHOD_START,
+            &bytes,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("start decode failed: {error}"))?;
+        let job_id = parsed
+            .get("job_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "shell start reply lacks job_id".to_owned())?
+            .to_owned();
+        let workdir = parsed
+            .get("workdir")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok((job_id, workdir))
+    }
+}
+
 impl Seams for WireSeams {
     fn policy(&self) -> &dyn crate::tools::PolicySeam {
         self
@@ -194,34 +242,38 @@ impl Seams for WireSeams {
         root_call_id: &str,
         escalation_modes: &[&str],
     ) -> Result<(String, String), String> {
-        let payload = json!({
-            "shell": shell,
-            "spec": spec,
-            "args": { "command": command },
-            "owner": owner,
-            "tool_call": { "call_id": call_id, "root_call_id": root_call_id },
-            "escalation_modes": escalation_modes,
-        });
-        let bytes = serde_json::to_vec(&payload)
-            .map_err(|error| format!("start encode failed: {error}"))?;
-        let reply = self.link.require(
-            fr_wire::services::shell::SERVICE_NAME,
-            fr_wire::services::shell::METHOD_START,
-            &bytes,
-        )?;
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("start decode failed: {error}"))?;
-        let job_id = parsed
-            .get("job_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "shell start reply lacks job_id".to_owned())?
-            .to_owned();
-        let workdir = parsed
-            .get("workdir")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        Ok((job_id, workdir))
+        self.start_shell(
+            shell,
+            spec,
+            command,
+            owner,
+            call_id,
+            root_call_id,
+            escalation_modes,
+            false,
+        )
+    }
+
+    fn shell_start_awaited(
+        &self,
+        shell: &str,
+        spec: &Value,
+        command: &str,
+        owner: Option<&str>,
+        call_id: &str,
+        root_call_id: &str,
+        escalation_modes: &[&str],
+    ) -> Result<(String, String), String> {
+        self.start_shell(
+            shell,
+            spec,
+            command,
+            owner,
+            call_id,
+            root_call_id,
+            escalation_modes,
+            true,
+        )
     }
 
     fn jobs_wait(&self, id: &str, timeout_ms: f64, caller: Option<&str>) -> Result<Value, String> {

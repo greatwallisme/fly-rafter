@@ -11,6 +11,8 @@ use crate::configured_agents::ConfiguredCall;
 use crate::configured_agents::FailureReport;
 use crate::driver::AgentOptions;
 use crate::driver::LoopDriver;
+use crate::driver_factory::MountReady;
+use crate::driver_factory::MountReadyGuard;
 use crate::driver_factory::production_deps;
 use crate::driver_factory::spawn_driver;
 use crate::driver_factory::validated_max_tokens;
@@ -677,7 +679,13 @@ pub(super) fn attach_session_driver(
     )
     .map_err(|error| format!("driver restore failed: {error}"))?;
     let start_gate = Arc::new(std::sync::Barrier::new(2));
-    let handle = spawn_driver(session_id, driver, Some(Arc::clone(&start_gate)))?;
+    let mount_ready = MountReady::new();
+    let handle = spawn_driver(
+        session_id,
+        driver,
+        Some(Arc::clone(&start_gate)),
+        Some(Arc::clone(&mount_ready)),
+    )?;
     state
         .drivers
         .lock()
@@ -703,9 +711,11 @@ pub(super) fn attach_session_driver(
         let outbound = state.sessions.outbound;
         let session = session_id.to_owned();
         let shutdown = Arc::clone(&state.mount_shutdown);
+        let mount_ready_thread = Arc::clone(&mount_ready);
         let spawned = std::thread::Builder::new()
             .name(format!("preset-mount-{session_id}"))
             .spawn(move || {
+                let _ready = MountReadyGuard(mount_ready_thread);
                 // The shutdown latch: a mount arriving after teardown
                 // begins skips instead of firing a require into a freeing
                 // vtable (join cannot interrupt a stuck require, so the
@@ -756,10 +766,18 @@ pub(super) fn attach_session_driver(
         // thread holds an Outbound vtable copy). A failed spawn is the
         // resource-exhaustion arm: the session still boots, the mount
         // face degrades and the next attach re-applies.
-        if let Ok(handle) = spawned
-            && let Ok(mut handles) = state.mount_handles.lock()
-        {
-            handles.push(handle);
+        match spawned {
+            Ok(handle) => {
+                if let Ok(mut handles) = state.mount_handles.lock() {
+                    handles.push(handle);
+                }
+            }
+            Err(error) => {
+                mount_ready.signal();
+                eprintln!(
+                    "fr-agent-preset: session \"{session_id}\" mount thread spawn failed: {error}"
+                );
+            }
         }
     }
     let dispatch = dispatch_agent_created(state.sessions.outbound, session_id, created_source);
