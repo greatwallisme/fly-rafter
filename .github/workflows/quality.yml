@@ -67,5 +67,13 @@ jobs:
               exit "$status"
             fi
           fi
+      - name: Free Rust build artifacts before the web gate
+        # The Rust gate fills the hosted runner's disk with the workspace
+        # target/ tree; npm ci then fails with ENOSPC while extracting
+        # packages. The web gate needs none of those artifacts.
+        run: |
+          df -h /
+          cargo clean
+          df -h /
       - name: Web gate
         run: ./scripts/check-web.sh
