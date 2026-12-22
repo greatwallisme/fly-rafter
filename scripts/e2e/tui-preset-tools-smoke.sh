@@ -2,7 +2,7 @@
 # The per-preset tool-set real-chain smoke (the 2026-11-30 assurance slice).
 #
 # Drives the real `fr tui` binary against a provider-faithful endpoint
-# (scripts/tui-preset-tools-server.py: rejects bad tool schemas, records the
+# (scripts/e2e/scripted-services.py tui-preset-tools: rejects bad tool schemas, records the
 # model-facing tool set per request) and asserts EACH preset actually ships
 # its declared tool set on a real turn — not just that the footer switches.
 #
@@ -26,9 +26,9 @@
 # crates/fr/tests/tui_smoke.rs.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 FR_BIN=${FR_BIN:-$ROOT/target/debug/fr}
-SERVER=$ROOT/scripts/tui-preset-tools-server.py
+SERVER=$ROOT/scripts/e2e/scripted-services.py
 
 command -v tmux >/dev/null || { echo "missing tmux" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing python3" >&2; exit 2; }
@@ -57,7 +57,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 "$SERVER" --port-file "$WORK/port" --capture "$CAPTURE" 2>"$WORK/server.log" &
+python3 "$SERVER" tui-preset-tools --port-file "$WORK/port" --capture "$CAPTURE" 2>"$WORK/server.log" &
 SERVER_PID=$!
 for _ in $(seq 1 100); do
     [[ -s "$WORK/port" ]] && break
@@ -77,6 +77,15 @@ wait_for() {
     echo "timed out waiting for: $pattern" >&2
     snapshot >&2
     return 1
+}
+
+expect_visible() {
+    local pattern=$1
+    if ! snapshot | grep -qF -- "$pattern"; then
+        echo "missing from the pane: $pattern" >&2
+        snapshot >&2
+        return 1
+    fi
 }
 
 # Sends one user message and waits for the turn to settle, so the next
@@ -134,6 +143,26 @@ fresh_session_with_preset() {
     wait_for "idle"
 }
 
+
+assert_runtime_logs_clean() {
+    local log_root=$1
+    local logs=()
+    shopt -s nullglob
+    logs=("$log_root"/logs/*.log)
+    shopt -u nullglob
+    if [ "${#logs[@]}" -eq 0 ]; then
+        echo "no runtime log found under $log_root/logs" >&2
+        exit 1
+    fi
+    local bad='reentrancy_cycle|route image pricing answered|session event decode failed|output exceeds the [0-9]+ byte ABI reply ceiling|shape-dispatch-log payload is not valid|schedule: reminders .* were not acknowledged|no configurable plugin entry|missing field `(message|sub_call_id)`'
+    local hits
+    if hits=$(grep -HnE "$bad" "${logs[@]}" 2>/dev/null); then
+        echo "runtime log contains forbidden error signatures:" >&2
+        echo "$hits" >&2
+        exit 1
+    fi
+}
+
 tmux new-session -d -s "$SESSION" -x 130 -y 42 "bash --noprofile --norc"
 tmux send-keys -t "$SESSION" "cd $WORK/ws" C-m
 # FR_HOME is NOT set: the real user path (OS-home fallback resolves .fly-rafter).
@@ -142,9 +171,24 @@ tmux send-keys -t "$SESSION" \
 tmux send-keys -t "$SESSION" \
     "( $FR_BIN tui >$WORK/stdout.bin; echo \$? >$WORK/exit.code ); printf 'TTY_RESTORED\n'" C-m
 
-# 1. Boot under the resolved default (standard) and prove its real tool set.
+# 1. Boot under the resolved default (standard); check the preset roster
+# overlay, then prove the standard tool set on a real turn.
 wait_for "idle"
 wait_for "preset standard"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/preset"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Agent presets"
+expect_visible "Standard mode"
+expect_visible "Full mode"
+expect_visible "Minimal mode"
+expect_visible "Creator mode"
+expect_visible "type to filter"
+tmux send-keys -t "$SESSION" Escape
+sleep 0.2
+wait_for "idle"
 send_turn "standard turn"
 EXCLUDE="cordis_inspect_list cordis_inspect_query run_code" \
     assert_tool_set standard bash read write glob subagent todo_write read_image web_search web_fetch
@@ -225,4 +269,5 @@ for _ in $(seq 1 100); do [[ -s "$WORK/exit.code" ]] && break; sleep 0.1; done
 [[ -s "$WORK/exit.code" ]] || { echo "the TUI never exited" >&2; snapshot >&2; exit 1; }
 [[ "$(cat "$WORK/exit.code")" == "0" ]] || { echo "the TUI exited $(cat "$WORK/exit.code")" >&2; exit 1; }
 
+assert_runtime_logs_clean "$FAKE_HOME/.fly-rafter"
 echo "tui-preset-tools-smoke ok"

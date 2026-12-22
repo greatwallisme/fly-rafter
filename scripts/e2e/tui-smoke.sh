@@ -10,12 +10,12 @@
 # Requires: target/debug/fr (cargo build --workspace), tmux, python3.
 # Opt-in only; cargo test drives it through crates/fr/tests/tui_smoke.rs.
 #
-# Usage: scripts/tui-smoke.sh
+# Usage: scripts/e2e/tui-smoke.sh
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 FR_BIN=${FR_BIN:-$ROOT/target/debug/fr}
-SERVER=$ROOT/scripts/tui-smoke-server.py
+SERVER=$ROOT/scripts/e2e/scripted-services.py
 
 command -v tmux >/dev/null || { echo "missing tmux" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing python3" >&2; exit 2; }
@@ -39,7 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 "$SERVER" --port-file "$WORK/port" 2>"$WORK/server.log" &
+python3 "$SERVER" tui-smoke --port-file "$WORK/port" 2>"$WORK/server.log" &
 SERVER_PID=$!
 for _ in $(seq 1 100); do
     [[ -s "$WORK/port" ]] && break
@@ -84,6 +84,26 @@ expect_absent() {
         echo "unexpectedly visible: $pattern" >&2
         snapshot >&2
         return 1
+    fi
+}
+
+
+assert_runtime_logs_clean() {
+    local log_root=$1
+    local logs=()
+    shopt -s nullglob
+    logs=("$log_root"/logs/*.log)
+    shopt -u nullglob
+    if [ "${#logs[@]}" -eq 0 ]; then
+        echo "no runtime log found under $log_root/logs" >&2
+        exit 1
+    fi
+    local bad='reentrancy_cycle|route image pricing answered|session event decode failed|output exceeds the [0-9]+ byte ABI reply ceiling|shape-dispatch-log payload is not valid|schedule: reminders .* were not acknowledged|no configurable plugin entry|missing field `(message|sub_call_id)`'
+    local hits
+    if hits=$(grep -HnE "$bad" "${logs[@]}" 2>/dev/null); then
+        echo "runtime log contains forbidden error signatures:" >&2
+        echo "$hits" >&2
+        exit 1
     fi
 }
 
@@ -402,6 +422,7 @@ if [[ ! -s "$WORK/exit.code" ]]; then
     exit 1
 fi
 wait_for "TTY_RESTORED"
+assert_runtime_logs_clean "$WORK/home"
 
 if [[ "$(cat "$WORK/exit.code" 2>/dev/null || echo missing)" != "0" ]]; then
     echo "the TUI exited non-zero: $(cat "$WORK/exit.code" 2>/dev/null || echo missing)" >&2

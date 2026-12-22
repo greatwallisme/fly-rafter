@@ -12,14 +12,14 @@ its dependency table may contain only `dougong-abi`, `serde`, and
 baseline growth can approve it).
 
 Baseline updates:
-  python3 scripts/check-deps.py --write-baseline
+  python3 scripts/checks/check-deps.py --write-baseline
       Cleanup/removal only.
-  python3 scripts/check-deps.py --write-baseline --allow-growth "<reason>"
+  python3 scripts/checks/check-deps.py --write-baseline --allow-growth "<reason>"
       Required for new/changed duplicate families; the reason is stored
       with the baseline entry and in growth_approvals.
 
 Usage:
-    python3 scripts/check-deps.py [--write-baseline] [--allow-growth REASON] [--json]
+    python3 scripts/checks/check-deps.py [--write-baseline] [--allow-growth REASON] [--json]
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 BASELINE = ROOT / "doc" / "dependency-baseline.json"
 LINE = re.compile(r"^([A-Za-z0-9_-]+) v([^\s]+)(?:\s|$)")
 FR_WIRE_ALLOWED_DEPS = {"dougong-abi", "serde", "serde_json"}
@@ -191,7 +191,7 @@ def main() -> int:
             tag = "BASELINE" if violation.startswith("stale") else "RATCHET"
             print(f"{tag}: {violation}")
         if violations:
-            print("update the baseline only for reviewed changes: python3 scripts/check-deps.py --write-baseline [--allow-growth REASON]")
+            print("update the baseline only for reviewed changes: python3 scripts/checks/check-deps.py --write-baseline [--allow-growth REASON]")
         else:
             print(f"duplicate dependency check: {len(current)} families match the baseline")
     return 1 if violations else 0

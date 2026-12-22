@@ -1,5 +1,7 @@
 //! Model-visible session text constants (GENERATED FILE — do not edit by
-//! hand). Regenerate with `python3 scripts/extract-session-texts.py`; the
+//! hand).
+//!
+//! Regenerate with `python3 scripts/source/sync-from-dsh.py session-texts`; the
 //! source of truth is the dsh `repair.ts` `CLOSER_TEXT` block.
 //!
 //! These texts reach the model as synthetic tool-result content, so they are

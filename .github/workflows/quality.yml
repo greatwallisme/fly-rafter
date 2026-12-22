@@ -51,7 +51,7 @@ jobs:
           DOUGONG_SOURCE: ${{ github.workspace }}/.ci/dougong
         run: |
           set +e
-          ./scripts/check.sh 2>&1 | tee /tmp/quality-gate.log
+          ./scripts/checks/check.sh 2>&1 | tee /tmp/quality-gate.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             # The repo documents known load-sensitive e2e flakes (host_boot,
@@ -62,7 +62,7 @@ jobs:
             if grep -Eq 'panicked at crates/fr/tests/(host_boot|provider_wiring|headless_run|sdk_flow|acp_delegate|tui_smoke)\.rs|test failed, to rerun pass `-p fr --test (host_boot|provider_wiring|headless_run|sdk_flow|acp_delegate|tui_smoke)`' /tmp/quality-gate.log; then
               echo "::warning::known load-sensitive e2e flake detected; cleaning target and retrying the full gate once"
               cargo clean
-              ./scripts/check.sh
+              ./scripts/checks/check.sh
             else
               exit "$status"
             fi
@@ -76,4 +76,4 @@ jobs:
           cargo clean
           df -h /
       - name: Web gate
-        run: ./scripts/check-web.sh
+        run: ./scripts/checks/check-web.sh

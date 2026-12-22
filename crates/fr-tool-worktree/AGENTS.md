@@ -12,7 +12,7 @@
 
 ## 关键文件
 
-- `src/catalog_gen.rs` — 生成的工具描述/参数常量（禁止手改；`scripts/generate-tool-catalog.py` 从 dsh tool-catalog 抽取）。
+- `src/catalog_gen.rs` — 生成的工具描述/参数常量（禁止手改；`scripts/source/sync-from-dsh.py tool-catalog` 从 dsh tool-catalog 抽取）。
 - `src/schema.rs` — 参数解析表与四字段输出 schema。
 - `src/dialect.rs` — `required: true` 作者方言到标准 `required` 数组的转换。
 - `src/plugin_shell.rs` — dylib 壳：setup 注册工具行并 grant 端点面；execute 解析参数并转发 `worktrees.create`（带 agent/token/tool_call）；render 输出紧凑 JSON 文本；presentCall 返回 generic 卡片；teardown 注销工具行。

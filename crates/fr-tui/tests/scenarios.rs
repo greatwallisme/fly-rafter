@@ -22,8 +22,9 @@ use fr_tui::theme::Palette;
 use fr_tui::ui;
 use fr_wire::content::RawObject;
 use fr_wire::event::{
-    AssistantAttemptData, AssistantMessageData, SessionEvent, SessionEventData, ToolCallData,
-    ToolResultData, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData, UnknownEventData,
+    AssistantAttemptData, AssistantMessageData, RequestContextData, SessionEvent, SessionEventData,
+    ToolCallData, ToolResultData, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData,
+    UnknownEventData,
 };
 use fr_wire::ids::{SessionSeq, ToolCallId};
 use fr_wire::message::Message;
@@ -500,6 +501,38 @@ fn footer_shows_the_default_model_provider_and_context() {
         frame.contains("deepseek-official·deepseek-pro·high"),
         "{frame}"
     );
+}
+
+#[test]
+fn footer_ctx_renders_from_request_context_and_usage_events() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::RequestContext(RequestContextData {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            context_window: Some(200_000),
+            system_prompt_update: None,
+            extra: RawObject::new(),
+        }),
+    ));
+    model.apply_event(&event(
+        2,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 0,
+            message: assistant_message("done"),
+            stream: Vec::new(),
+            usage: Some(fr_wire::call_config::TokenUsage {
+                input_tokens: 50_000,
+                ..fr_wire::call_config::TokenUsage::default()
+            }),
+            interrupted: None,
+            extra: RawObject::new(),
+        }),
+    ));
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("ctx 25%"), "{frame}");
 }
 
 #[test]

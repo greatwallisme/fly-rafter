@@ -17,7 +17,7 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 - `src/runner.rs` — 一次性 runner 入口/公共 re-export：读任务 → 解析/采纳 Agent → whenIdle（followup 前栅栏）→ followup → whenIdle/子代理收尾抑制 → summarize → exit 映射（只调 `followup`，无 `send`）。子模块：`runner/observer.rs`（Observer/whenIdle 探针）、`runner/sinks.rs`（JsonSink 输出面）、`runner/run_flow.rs`（run/run_values 主流程）、`runner/startup_flow.rs`（argv/行解析/任务解析与总线）、`runner/tests.rs`。
 - `src/json_stream.rs` — `--json` 有序事件投影：text/thinking 取自已提交 assistant message，按 step 提交点切分。
 - `src/reasoning.rs` — provider reasoning 实时写 stderr（`fr: reasoning:` 标题，burst 边界收行）。
-- `src/help_text.rs` — 生成的 `--help` 文本（禁止手改；由 `scripts/extract-headless-help.py` 从 dsh 抽取）。
+- `src/help_text.rs` — 生成的 `--help` 文本（禁止手改；由 `scripts/source/sync-from-dsh.py headless-help` 从 dsh 抽取）。
 
 ## 数据流与状态机
 

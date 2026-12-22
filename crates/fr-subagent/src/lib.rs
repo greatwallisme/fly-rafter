@@ -47,7 +47,7 @@ pub mod catalog_gen;
 #[cfg(test)]
 mod manager_tests;
 
-// The generated catalog constants' drift gate: scripts/generate-tool-catalog.py
+// The generated catalog constants' drift gate: scripts/source/sync-from-dsh.py tool-catalog
 // regenerates both the builtin and the subagent artifacts, so `--check`
 // here verifies the subagent half (the fr-tools-builtin judgment).
 #[cfg(test)]

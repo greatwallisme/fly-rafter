@@ -17,7 +17,7 @@
 - `src/request_zone.rs` — 浏览器区派生（只认 user 源的双字段）、三段政策文本、三段校验顺序。
 - `src/domain.rs` — 时长格式、三行读数合成、基线选择、`refresh-interval-ms` 校验与注入调度。
 - `src/projection.rs` — `timeContext` 折叠（`stateVersion: 2`，host-only 无 view）。
-- `src/zone_aliases.rs` — **生成物**（`scripts/generate-time-context-zones.py`），ICU/CLDR 别名表；禁止手改。
+- `src/zone_aliases.rs` — **生成物**（`scripts/source/sync-from-dsh.py time-context-zones`），ICU/CLDR 别名表；禁止手改。
 - `src/outbound.rs` — copied-vtable require/grant/watch seam + 投影注册 + 冷种读。
 - `src/plugin_shell.rs` — dylib 壳：descriptor、setup、服务分派、pre-step CPS。
 - `src/export.rs` — 导出表隔离（CGU 共置判例）。

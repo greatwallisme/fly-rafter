@@ -14,13 +14,14 @@ fn dsh_source() -> String {
 #[test]
 fn compaction_constants_match_the_dsh_sources() {
     let status = Command::new("python3")
-        .arg("../../scripts/extract-compaction-prompts")
+        .arg("../../scripts/source/sync-from-dsh.py")
+        .arg("compaction-prompts")
         .arg("--check")
         .env("FR_DSH_SOURCE", dsh_source())
         .status()
-        .expect("python3 is available to run scripts/extract-compaction-prompts");
+        .expect("python3 is available to run scripts/source/sync-from-dsh.py compaction-prompts");
     assert!(
         status.success(),
-        "extract-compaction-prompts --check reported drift: rerun scripts/extract-compaction-prompts"
+        "sync-from-dsh.py compaction-prompts --check reported drift: rerun scripts/source/sync-from-dsh.py compaction-prompts"
     );
 }

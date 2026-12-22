@@ -12,7 +12,7 @@ session-title 的首条人类消息模型 provider：五行系统提示词、单
 ## 关键文件
 
 - `src/provider.rs` — provider 核心（dsh 1:1）：五行系统提示词、JSON 消息框架、单行解析与强调剥离、stop-only 判定。
-- `src/prompt.rs` — 生成的系统提示词常量（禁止手改；`scripts/extract-title-prompt`）。
+- `src/prompt.rs` — 生成的系统提示词常量（禁止手改；`scripts/source/sync-from-dsh.py title-prompt`）。
 - `src/plugin_shell.rs` — dylib 壳：激活期向 session-title 注册（`automatic: 'first-prompt'`）、LLM/日志 seam、generate/cancel 服务臂。
 
 ## 数据流与状态机

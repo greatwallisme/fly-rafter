@@ -4,7 +4,7 @@
 //!
 //! The shared protocol fact anchors live in `web/test-fixtures/` (the
 //! 2026-11-24 user decision: the spec verification face binds `Rust`; the TS
-//! behavior face runs behind `scripts/check-web.sh` and reads the SAME
+//! behavior face runs behind `scripts/checks/check-web.sh` and reads the SAME
 //! fixture files). Every probe here asserts the fixture values through the
 //! real `fr-web-gateway` parse faces — `parse_client_frame`,
 //! `parse_server_frame`, `parse_event_result`, `Outcome::to_wire_value`, and

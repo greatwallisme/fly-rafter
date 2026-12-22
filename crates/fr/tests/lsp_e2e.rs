@@ -203,7 +203,7 @@ impl Drop for MockMessages {
 /// service and tool ship in the default bundle).
 fn write_patch(root: &TempRoot) -> PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/lsp-fixture-server.py")
+        .join("../../scripts/e2e/scripted-services.py")
         .canonicalize()
         .expect("the fixture script");
     let patch = root.home.join("lsp.patch.yml");
@@ -217,7 +217,7 @@ fn write_patch(root: &TempRoot) -> PathBuf {
             command: python3
             extension-to-language:
               .rs: rust
-            args: ["{}"]
+            args: ["{}", "lsp"]
 "#,
         fixture.display()
     );

@@ -13,14 +13,14 @@
 # Debian 由 musl 包提供，纯 glibc 主机需随包携带 musl runtime 或使用容器）。
 #
 # 用法：
-#   ./example/deploy-script/deploy-fr.sh              # 构建 musl release 并安装（方案 A）
-#   ./example/deploy-script/deploy-fr.sh --gnu        # 构建 host gnu release 并安装
-#   ./example/deploy-script/deploy-fr.sh --skip-build # 复用已有对应 target release 产物安装
+#   ./scripts/build/deploy-fr.sh              # 构建 musl release 并安装（方案 A）
+#   ./scripts/build/deploy-fr.sh --gnu        # 构建 host gnu release 并安装
+#   ./scripts/build/deploy-fr.sh --skip-build # 复用已有对应 target release 产物安装
 #
 # 可选环境变量：
 #   FR_DEST_DIR   安装目录，默认 /opt/fr
 #   CARGO_TARGET_DIR  自定义 Cargo 构建目录
-#   FR_MUSL_CC    musl 链接器驱动，默认 musl-gcc（传给 scripts/musl-linker.sh）
+#   FR_MUSL_CC    musl 链接器驱动，默认 musl-gcc（传给 scripts/build/musl-linker.sh）
 
 set -euo pipefail
 
@@ -86,7 +86,7 @@ fi
 if [ "$TARGET_KIND" = "musl" ]; then
     TARGET_TRIPLE=x86_64-unknown-linux-musl
     RELEASE_DIR="$TARGET_DIR/$TARGET_TRIPLE/release"
-    MUSL_LINKER="$REPO_ROOT/scripts/musl-linker.sh"
+    MUSL_LINKER="$REPO_ROOT/scripts/build/musl-linker.sh"
     BUILD_HINT="RUSTFLAGS=\"-C target-feature=-crt-static -C linker=$MUSL_LINKER\" cargo build --workspace --release --target $TARGET_TRIPLE"
 else
     RELEASE_DIR="$TARGET_DIR/release"

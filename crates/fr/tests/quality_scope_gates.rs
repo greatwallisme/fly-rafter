@@ -584,14 +584,14 @@ fn toml_string_array(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// The generated-document scripts with a native `--check` face.
-const CHECK_SCRIPTS: &[&str] = &[
-    "extract-prompts",
-    "extract-headless-help.py",
-    "extract-compaction-prompts",
-    "generate-tool-catalog.py",
-    "gen-golden-session.py",
-    "gen-config-catalog.py",
+/// The generated-document subcommands with a native `--check` face.
+const CHECK_COMMANDS: &[&str] = &[
+    "prompts",
+    "headless-help",
+    "compaction-prompts",
+    "tool-catalog",
+    "golden-session",
+    "config-catalog",
 ];
 
 /// 22c binding: the quality-gate wiring runs the fmt leg for real and
@@ -962,21 +962,26 @@ fn generated_docs_replay_without_drift() {
     let write_catalog = std::env::var("FR_CATALOG_WRITE").ok().as_deref() == Some("1");
     if write_catalog {
         let status = Command::new("python3")
-            .arg(root.join("scripts/gen-config-catalog.py"))
+            .arg(root.join("scripts/source/sync-from-dsh.py"))
+            .arg("config-catalog")
             .current_dir(&root)
             .status()
             .expect("python3 is available to run the config catalog generator");
-        assert!(status.success(), "gen-config-catalog.py failed");
+        assert!(status.success(), "sync-from-dsh.py config-catalog failed");
     }
-    for script in CHECK_SCRIPTS {
+    for command in CHECK_COMMANDS {
         let status = Command::new("python3")
-            .arg(root.join("scripts").join(script))
+            .arg(root.join("scripts/source/sync-from-dsh.py"))
+            .arg(command)
             .arg("--check")
             .env("FR_DSH_SOURCE", &dsh)
             .current_dir(&root)
             .status()
-            .expect("python3 is available to run the check script");
-        assert!(status.success(), "scripts/{script} --check reported drift");
+            .expect("python3 is available to run the source sync script");
+        assert!(
+            status.success(),
+            "scripts/source/sync-from-dsh.py {command} --check reported drift"
+        );
     }
     let target = root.join("crates/fr-session/src/closer_text.rs");
     let original = std::fs::read(&target).expect("closer_text.rs readable");
@@ -985,19 +990,21 @@ fn generated_docs_replay_without_drift() {
         bytes: original.clone(),
     };
     let status = Command::new("python3")
-        .arg(root.join("scripts/extract-session-texts.py"))
+        .arg(root.join("scripts/source/sync-from-dsh.py"))
+        .arg("session-texts")
+        .env("FR_DSH_SOURCE", &dsh)
         .current_dir(&root)
         .status()
-        .expect("python3 runs extract-session-texts.py");
+        .expect("python3 runs sync-from-dsh.py session-texts");
     let regenerated = std::fs::read(&target).expect("closer_text.rs reread");
     drop(guard);
     assert!(
         status.success(),
-        "extract-session-texts.py failed against the pinned dsh sources"
+        "sync-from-dsh.py session-texts failed against the pinned dsh sources"
     );
     assert_eq!(
         original, regenerated,
-        "closer_text.rs drifted from repair.ts; rerun scripts/extract-session-texts.py"
+        "closer_text.rs drifted from repair.ts; rerun scripts/source/sync-from-dsh.py session-texts"
     );
     let _gate = home_gate();
     let home = TempHome::new("catalog");

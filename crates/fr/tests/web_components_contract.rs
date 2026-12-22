@@ -3,7 +3,7 @@
 //! of the M5 web entry; appendix v3 §12 W1-e row).
 //!
 //! The spec verification face binds `Rust` (the 2026-11-24 user decision);
-//! the TS behavior face runs behind `scripts/check-web.sh`
+//! the TS behavior face runs behind `scripts/checks/check-web.sh`
 //! (`web/tests/components/components.test.ts`). Every probe here reads the
 //! `web/src/**` sources and asserts the wire shapes against the real
 //! `fr-wire` tables — the `FORWARDED_EVENTS` whitelist projection, the

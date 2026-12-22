@@ -8,7 +8,7 @@ system-prompt 服务工件：有序 section/context 组装、严格插值、工�
 - provide：`system-prompt`。
 - inject：无。
 - listen：无。
-- 提示词文本与 order 表全部由 `scripts/extract-prompts` 从 dsh 源抽取生成；本 crate 禁止手抄提示词。
+- 提示词文本与 order 表全部由 `scripts/source/sync-from-dsh.py prompts` 从 dsh 源抽取生成；本 crate 禁止手抄提示词。
 
 ## 关键文件
 

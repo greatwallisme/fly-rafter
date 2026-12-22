@@ -1,12 +1,11 @@
 <type>(<scope>): <summary>
 
 # 结构/债务检查（提交前打勾）
-# [ ] python3 scripts/check-size.py
-# [ ] python3 scripts/check-deps.py
-# [ ] python3 scripts/audit-unwraps.py
-# [ ] python3 scripts/debt-report.py
-# [ ] FR_DSH_SOURCE=... ./scripts/check.sh  -> exit 0（回执：all gates passed）
-# [ ] cd web && ./scripts/check-web.sh  -> exit 0（如改 Web）
+# [ ] python3 scripts/checks/check-size.py
+# [ ] python3 scripts/checks/check-deps.py
+# [ ] python3 scripts/checks/check_unwraps.py
+# [ ] FR_DSH_SOURCE=... ./scripts/checks/check.sh  -> exit 0（回执：all gates passed）
+# [ ] cd web && ./scripts/checks/check-web.sh  -> exit 0（如改 Web）
 #
 # 基线/结构变更理由（若使用 --allow-growth 或拆分了超限文件/契约路径）：
 # - 

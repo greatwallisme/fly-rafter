@@ -13,7 +13,7 @@
 # sysroot (the same unwinder the static musl target uses).
 #
 # Usage:
-#   RUSTFLAGS="-C target-feature=-crt-static -C linker=$PWD/scripts/musl-linker.sh" \
+#   RUSTFLAGS="-C target-feature=-crt-static -C linker=$PWD/scripts/build/musl-linker.sh" \
 #     cargo build --workspace --target x86_64-unknown-linux-musl
 
 set -euo pipefail

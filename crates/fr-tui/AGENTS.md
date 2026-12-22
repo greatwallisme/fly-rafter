@@ -68,5 +68,5 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 - `cargo test -p fr-tui`（model/ui/keys/scenarios 单测；新命令面在 `details.rs` 与 `plugin_shell.rs::tests` 各有一组钉测）。
 - e2e：`cargo test -p fr --test tui_entry`；tmux 冒烟 `cargo test -p fr --test tui_smoke`。
-- `scripts/tui-terminal-smoke.sh`：`/terminal new` + 输入/输出链（danger-full-access；workspace-write 的 PTY 设备会被沙箱拒绝）。
+- `scripts/e2e/tui-terminal-smoke.sh`：`/terminal new` + 输入/输出链（danger-full-access；workspace-write 的 PTY 设备会被沙箱拒绝）。
 - 主合约：`task-req-fr-tui-tui.spec.md`（REQ-FR-TUI）。

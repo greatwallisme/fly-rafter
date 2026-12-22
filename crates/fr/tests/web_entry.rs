@@ -162,11 +162,11 @@ fn invocation() -> BootInvocation {
 /// The browser-e2e gate's own preconditions (appendix §13 item 8): the gate
 /// script fail-louds when the host binary, the built dist, or a Playwright
 /// browser is missing, and serialises instances. These are cheap file facts
-/// (the real browser run lives behind `scripts/check-web-e2e.sh`, never in
+/// (the real browser run lives behind `scripts/checks/check-web.sh`, never in
 /// `cargo test` — node stays out of the Rust gate).
 #[test]
 fn web_e2e_gate_carries_its_preconditions() {
-    let gate = read("scripts/check-web-e2e.sh");
+    let gate = read("scripts/checks/check-web.sh");
     assert!(
         gate.contains("target/debug/fr"),
         "the gate needs the host binary"
@@ -187,10 +187,10 @@ fn web_e2e_gate_carries_its_preconditions() {
     );
     // The Rust four-gate must never shell out to node: the e2e lane is a
     // separate entry point by design.
-    let rust_gate = read("scripts/check.sh");
+    let rust_gate = read("scripts/checks/check.sh");
     assert!(
-        !rust_gate.contains("check-web-e2e"),
-        "check.sh must not invoke the browser gate"
+        !rust_gate.contains("check-web.sh"),
+        "check.sh must not invoke the web gate"
     );
 }
 

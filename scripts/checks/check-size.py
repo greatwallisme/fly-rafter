@@ -21,14 +21,14 @@ files (`crates/fr-wire/src/services.rs` service-family modules and
 `crates/fr/tests/web_entry.rs` test fixture).
 
 Baseline updates:
-  python3 scripts/check-size.py --write-baseline
+  python3 scripts/checks/check-size.py --write-baseline
       Allowed for decreases/cleanup only.
-  python3 scripts/check-size.py --write-baseline --allow-growth "<reason>"
+  python3 scripts/checks/check-size.py --write-baseline --allow-growth "<reason>"
       Required to add/increase baseline entries; the reason is recorded in
       the baseline's growth_approvals ledger and must be reviewed in the diff.
 
 Usage:
-    python3 scripts/check-size.py [--write-baseline] [--allow-growth REASON]
+    python3 scripts/checks/check-size.py [--write-baseline] [--allow-growth REASON]
                                   [--summary] [--json]
 """
 
@@ -40,7 +40,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 BASELINE = ROOT / "doc" / "size-baseline.json"
 TEST_PARTS = {"tests", "tests.rs", "test_support.rs"}
 TEST_PREFIXES = ("tests_",)
@@ -566,7 +566,7 @@ def main() -> int:
             tag = "RATCHET" if "stale" not in violation else "BASELINE"
             print(f"{tag}: {violation}")
         if violations:
-            print("fix violations, or lower/clean the baseline with: python3 scripts/check-size.py --write-baseline")
+            print("fix violations, or lower/clean the baseline with: python3 scripts/checks/check-size.py --write-baseline")
         else:
             print(
                 f"size/ratchet check: {len(sizes)} baseline oversized files, "

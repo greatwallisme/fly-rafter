@@ -1,4 +1,4 @@
-//! The M2 TUI tmux acceptance test: drives `scripts/tui-smoke.sh` over the
+//! The M2 TUI tmux acceptance test: drives `scripts/e2e/tui-smoke.sh` over the
 //! real `fr tui` binary and the scripted Messages endpoint. Requires the
 //! workspace cdylib artifacts and tmux (both fail loud with the build or
 //! install instruction rather than skipping silently).
@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 /// The tmux scripts each spawn a real `fr tui`, a tmux server, and a
-/// scripted endpoint; running all five in parallel starves CI runners and
+/// scripted endpoint; running all four in parallel starves CI runners and
 /// turns UI waits into timeouts. Serialize the scripts inside this test
 /// binary so each run gets the full machine.
 static SMOKE_LOCK: Mutex<()> = Mutex::new(());
@@ -77,7 +77,7 @@ fn workspace_root() -> &'static Path {
 /// Runs the script with a bounded wall clock (the script's own waits are
 /// 60s each; the whole run is normally ~8s).
 fn run_smoke() -> Result<(), String> {
-    run_script("scripts/tui-smoke.sh", 180)
+    run_script("scripts/e2e/tui-smoke.sh", 180)
 }
 
 /// Runs one tmux smoke script with a bounded wall clock.
@@ -127,7 +127,7 @@ fn tmux_smoke_covers_approvals_questions_holdback_and_exit() {
 fn tmux_smoke_covers_the_terminal_page() {
     require_artifacts();
     require_tool("tmux");
-    run_script("scripts/tui-terminal-smoke.sh", 180).expect("the TUI terminal acceptance run");
+    run_script("scripts/e2e/tui-terminal-smoke.sh", 180).expect("the TUI terminal acceptance run");
 }
 
 /// The TUI `/` skill face (bug.md acceptance): the menu lists a real
@@ -139,24 +139,11 @@ fn tmux_smoke_covers_the_slash_skill_face() {
     require_artifacts();
     require_tool("tmux");
     require_tool("python3");
-    run_script("scripts/tui-skill-smoke.sh", 240).expect("the TUI skill acceptance run");
+    run_script("scripts/e2e/tui-skill-smoke.sh", 240).expect("the TUI skill acceptance run");
 }
 
-/// The TUI Agent-preset real chain (Phase 9i): the fresh session boots under
-/// the resolved default preset (footer `preset standard`), a bare `/preset`
-/// lists the roster and marks the current preset, `/preset minimal` switches
-/// the footer, and `/preset standard` restores it — the full boot → resolve →
-/// mount → footer → select → re-render chain over the real binary.
-#[test]
-fn tmux_smoke_covers_the_agent_preset_chain() {
-    require_artifacts();
-    require_tool("tmux");
-    require_tool("python3");
-    run_script("scripts/tui-preset-smoke.sh", 180).expect("the TUI preset acceptance run");
-}
-
-/// The per-preset tool-set real chain (2026-11-30 assurance): runs each of
-/// the four presets on a real turn against a provider-faithful endpoint and
+/// The per-preset real chain: checks the `/preset` roster overlay, then runs
+/// each preset on a real turn against a provider-faithful endpoint and
 /// asserts the model-facing tool set EACH preset actually ships — standard's
 /// row-driven face (no `web_search`/inspect/`run_code`), minimal
 /// `{read_image, bash}` (the persistent-shell twin in its session overlay),
@@ -169,5 +156,5 @@ fn tmux_smoke_covers_each_preset_tool_set() {
     require_artifacts();
     require_tool("tmux");
     require_tool("python3");
-    run_script("scripts/tui-preset-tools-smoke.sh", 300).expect("the per-preset tool-set run");
+    run_script("scripts/e2e/tui-preset-tools-smoke.sh", 300).expect("the per-preset tool-set run");
 }

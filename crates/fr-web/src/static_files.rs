@@ -191,7 +191,7 @@ pub fn dist_warning(config: Option<&(DistConfig, DistOrigin)>) -> Option<String>
     match config {
         None => Some(format!(
             "fr web: static UI disabled (no --dist flag, no FR_WEB_DIST, no {DEFAULT_DIST} with an index.html); \
-GET / will return 404. Build the frontend (./scripts/check-web.sh) and pass --dist {DEFAULT_DIST} or set FR_WEB_DIST={DEFAULT_DIST}."
+GET / will return 404. Build the frontend (./scripts/checks/check-web.sh) and pass --dist {DEFAULT_DIST} or set FR_WEB_DIST={DEFAULT_DIST}."
         )),
         Some((dist, origin)) if !dist.has_index() => Some(format!(
             "fr web: the dist from {} ({}) has no index.html; GET / will return 404. \

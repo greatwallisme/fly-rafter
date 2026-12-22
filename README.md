@@ -113,11 +113,11 @@ npm run test         # vitest run
 
 ## Quality gates
 
-Every change must start from `develop` and pass the local quality gate; `.github/workflows/quality.yml` mirrors the same `scripts/check.sh` + `scripts/check-web.sh` in CI on every push and pull request. Receipts are recorded in commit messages. See [`doc/develop.md`](doc/develop.md) for the mandatory development rules.
+Every change must start from `develop` and pass the local quality gate; `.github/workflows/quality.yml` mirrors the same `scripts/checks/check.sh` + `scripts/checks/check-web.sh` in CI on every push and pull request. Receipts are recorded in commit messages. See [`doc/develop.md`](doc/develop.md) for the mandatory development rules.
 
 ```sh
 # Full gate: workspace build + fmt + clippy + tests + docs + agent-spec knowledge gates
-FR_DSH_SOURCE=/path/to/deepseek-harness ./scripts/check.sh
+FR_DSH_SOURCE=/path/to/deepseek-harness ./scripts/checks/check.sh
 
 # Equivalent split commands
 cargo build --workspace
@@ -127,14 +127,13 @@ FR_DSH_SOURCE=/path/to/deepseek-harness cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # Web gates
-./scripts/check-web.sh       # npm ci -> tsc -> vitest -> vite build (single-instance flock)
-./scripts/check-web-e2e.sh   # Playwright end-to-end against a real fr --profile web host
+./scripts/checks/check-web.sh       # npm ci -> tsc -> vitest -> vite build (single-instance flock)
+./scripts/checks/check-web.sh --e2e   # Playwright end-to-end against a real fr --profile web host
 
-# Structural/debt gates (already invoked by check.sh; run individually for details)
-python3 scripts/check-size.py
-python3 scripts/check-deps.py
-python3 scripts/audit-unwraps.py
-python3 scripts/debt-report.py
+# Structural gates (already invoked by check.sh; run individually for details)
+python3 scripts/checks/check-size.py
+python3 scripts/checks/check-deps.py
+python3 scripts/checks/check_unwraps.py
 ```
 
 Knowledge and contract gates:
@@ -169,7 +168,7 @@ Notes:
 
 ## Scope and limitations
 
-- CI (`.github/workflows/quality.yml`) mirrors the local `scripts/check.sh` and `scripts/check-web.sh` gates; local receipts remain mandatory before every push.
+- CI (`.github/workflows/quality.yml`) mirrors the local `scripts/checks/check.sh` and `scripts/checks/check-web.sh` gates; local receipts remain mandatory before every push.
 - Explicitly out of scope (PRD 19.1): voice input, Agent Teams, browser/computer-use automation tools, ralph, telemetry, HMR/plugin marketplace, Electron desktop, the experimental PTC Python backend, the Python SDK, session format migration from v0–v3, the claude-code/codex subagent delegation bridges, and auto-review dynamic hooks.
 - Outside the TUI's `tui-presets` layer, several plugin rows remain dormant in the default profiles and are enabled through deployment patches: the LSP stdio provider, worktree tool, Claude Code/Codex hooks bridges, and webhooks. The MCP client row (and external ACP subagent providers) are user-inserted rather than composed by default.
 - Version 0.1.0 is pre-1.0; protocol and configuration details are governed by `doc/prd.md`.

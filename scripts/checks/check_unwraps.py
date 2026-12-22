@@ -16,7 +16,7 @@ Ratchet rules:
     and is recorded in the baseline growth_approvals ledger.
 
 Usage:
-    python3 scripts/audit-unwraps.py [--write-baseline]
+    python3 scripts/checks/check_unwraps.py [--write-baseline]
                                      [--allow-growth REASON] [--json]
 """
 
@@ -28,7 +28,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 BASELINE = ROOT / "doc" / "unwrap-baseline.json"
 PATTERN = re.compile(r"\.unwrap\(\)|\.expect\(|panic!\(|unreachable!\(|todo!\(|unimplemented!\(")
 TEST_PARTS = {"tests", "tests.rs", "test_support.rs"}
@@ -273,7 +273,7 @@ def main() -> int:
             tag = "BASELINE" if "stale" in violation else "RATCHET"
             print(f"{tag}: {violation}")
         if violations:
-            print("fix violations, or lower/clean the baseline with: python3 scripts/audit-unwraps.py --write-baseline")
+            print("fix violations, or lower/clean the baseline with: python3 scripts/checks/check_unwraps.py --write-baseline")
         else:
             print("unwrap audit: baseline exact, no regressions")
     return 1 if violations else 0

@@ -4,7 +4,7 @@
 //!
 //! The `TestVerifier` of `agent-spec` executes `cargo test` only (2026-11-24
 //! user decision: the frontend contract binds `Rust` faces; the TS logic runs
-//! behind `scripts/check-web.sh`). These probes pin the repository-level facts
+//! behind `scripts/checks/check-web.sh`). These probes pin the repository-level facts
 //! the frontend slice promises: the stylesheet import set + order, the `dsh`
 //! version baseline, the vite shape, the independent gate, and the gitignore
 //! hygiene. (The former byte-for-byte "sample page" copy face was removed
@@ -82,7 +82,7 @@ const PINNED_DEPS: [(&str, &str); 9] = [
     ("vitest", "^4.1.11"),
 ];
 
-/// Command names whose presence in `scripts/check.sh` would give the Rust
+/// Command names whose presence in `scripts/checks/check.sh` would give the Rust
 /// four-gate a node dependency (the 2026-11-24 user decision forbids all of
 /// them, not just one spelling).
 const NODE_COMMANDS: [&str; 4] = ["npm", "npx", "node ", "pnpm"];
@@ -174,7 +174,7 @@ fn vite_config_carries_the_relative_base_and_es2022_target() {
 
 #[test]
 fn the_web_gate_script_runs_the_four_steps_without_touching_check_sh() {
-    let gate = read("scripts/check-web.sh");
+    let gate = read("scripts/checks/check-web.sh");
     assert!(gate.contains("npm ci --no-audit --no-fund"));
     assert!(gate.contains("npm run typecheck"));
     assert!(gate.contains("npm run test"));
@@ -182,7 +182,7 @@ fn the_web_gate_script_runs_the_four_steps_without_touching_check_sh() {
     assert!(gate.contains("rm -rf dist"));
     assert!(gate.contains("test -f dist/index.html"));
     // The Rust gate never invokes node/npm (node stays out of cargo test).
-    let check = read("scripts/check.sh");
+    let check = read("scripts/checks/check.sh");
     for command in NODE_COMMANDS {
         assert!(
             !check.contains(command),
@@ -215,7 +215,7 @@ fn the_contract_probes_never_shell_out() {
             "this probe file must stay read-only: it would depend on host tools"
         );
     }
-    let gate = read("scripts/check-web.sh");
+    let gate = read("scripts/checks/check-web.sh");
     assert!(
         gate.contains("command -v node"),
         "the gate keeps its explicit node prerequisite check"

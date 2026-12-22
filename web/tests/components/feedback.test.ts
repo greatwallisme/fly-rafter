@@ -1,5 +1,5 @@
 /** The message-feedback controller contract (W5-e-3; the web gate owns the
- * TS face — `scripts/check-web.sh` vitest).
+ * TS face — `scripts/checks/check-web.sh` vitest).
  *
  * The controller is the dsh `ui-message-feedback/client/controller.ts`
  * transcription, so these tests pin the behaviors that transcript implies:

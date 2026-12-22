@@ -2,7 +2,7 @@
 # Fly Rafter 全量质量门：构建前置 + Rust 四关 + 合约/知识门禁。
 #
 # 用法：
-#   FR_DSH_SOURCE=<deepseek-harness checkout> ./scripts/check.sh
+#   FR_DSH_SOURCE=<deepseek-harness checkout> ./scripts/checks/check.sh
 #
 # 说明：
 # - 提示词文本与工具/CLI 目录由脚本从 dsh 源抽取生成，测试需要 FR_DSH_SOURCE
@@ -13,7 +13,7 @@
 #   真门=本脚本四关 + lifecycle 直跑；guard 单独跑并人工分类。
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 if [ -z "${FR_DSH_SOURCE:-}" ]; then
     echo "check.sh: set FR_DSH_SOURCE to a deepseek-harness checkout" >&2
@@ -32,10 +32,9 @@ step "cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
 step "structural ratchets (size / duplicate deps / unwrap audit)"
-python3 scripts/check-size.py
-python3 scripts/check-deps.py
-python3 scripts/audit-unwraps.py
-python3 scripts/debt-report.py
+python3 scripts/checks/check-size.py
+python3 scripts/checks/check-deps.py
+python3 scripts/checks/check_unwraps.py
 
 step "cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings

@@ -26,14 +26,15 @@ fn dsh_source() -> String {
 #[test]
 fn generated_catalog_matches_the_dsh_sources() {
     let status = Command::new("python3")
-        .arg("../../scripts/generate-tool-catalog.py")
+        .arg("../../scripts/source/sync-from-dsh.py")
+        .arg("tool-catalog")
         .arg("--check")
         .env("FR_DSH_SOURCE", dsh_source())
         .status()
-        .expect("python3 is available to run scripts/generate-tool-catalog.py");
+        .expect("python3 is available to run scripts/source/sync-from-dsh.py tool-catalog");
     assert!(
         status.success(),
-        "generate-tool-catalog --check reported drift: rerun scripts/generate-tool-catalog.py"
+        "sync-from-dsh.py tool-catalog --check reported drift: rerun scripts/source/sync-from-dsh.py tool-catalog"
     );
 }
 

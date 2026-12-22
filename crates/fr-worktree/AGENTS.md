@@ -36,4 +36,4 @@ Git worktree 服务插件（dsh `packages/experimental/worktree` 1:1；PRD 19.2 
 
 - `cargo test -p fr-worktree`。
 - e2e：`cargo test -p fr --test worktree_e2e`（需先 `cargo build --workspace`）。
-- 配置 schema：`fr-schema` 的 `fr-worktree` 行；catalog 常量由 `scripts/generate-tool-catalog.py` 生成。
+- 配置 schema：`fr-schema` 的 `fr-worktree` 行；catalog 常量由 `scripts/source/sync-from-dsh.py tool-catalog` 生成。

@@ -8,7 +8,7 @@ workflow 模型工具插件：注册 `workflow` 工具与 `tool:workflow` prompt
 - inject：`tools`, `workflowEngine`, `system-prompt`；listen 空。
 - 服务方法：execute=0 / render=1 / presentCall=2（`fr_wire::services::workflow_tool`）。
 - 行 config kebab-case：`tool-name`(workflow) / `max-result-chars`(50000) / `enable-run-in-background`(true)。
-- 注册面：工具参数 script/meta/args/run_in_background（关闭后台时隐藏）、output oneOf background/foreground（foreground `result` 无类型 required）、render/presentCall/execute 端点、order 2600 且 requiresTool=<tool-name> 的 `tool:<tool-name>` section（模板由 `scripts/generate-tool-catalog.py` 抽取）；setup grant `workflow-tool` 给 tools。
+- 注册面：工具参数 script/meta/args/run_in_background（关闭后台时隐藏）、output oneOf background/foreground（foreground `result` 无类型 required）、render/presentCall/execute 端点、order 2600 且 requiresTool=<tool-name> 的 `tool:<tool-name>` section（模板由 `scripts/source/sync-from-dsh.py tool-catalog` 抽取）；setup grant `workflow-tool` 给 tools。
 
 ## 关键文件
 

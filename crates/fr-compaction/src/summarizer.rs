@@ -2,7 +2,7 @@
 //! (dsh compaction-basic/src/summarizer.ts 1:1).
 //!
 //! The framing constants are script-extracted
-//! (`scripts/extract-compaction-prompts`). The `summarizeWithLlm` body — the
+//! (`scripts/source/sync-from-dsh.py compaction-prompts`). The `summarizeWithLlm` body — the
 //! LLM-seam consumer — assembles with the engine shell at 17f; the pure face
 //! (types, framing, finish mapping, and the text-only projection) is
 //! complete here.

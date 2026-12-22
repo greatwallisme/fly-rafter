@@ -1,42 +1,42 @@
 # scripts/ 索引
 
-本目录只保留有明确调用方（门禁、测试、文档或生成器链）的脚本。
-新增脚本前先确认调用方；一次性历史探针/补救脚本不要留在这里。
+本目录按职责分组；每个脚本都必须有真实调用方。新增脚本前先确认调用方，不要把一次性探针或历史补丁脚本留在这里。
 
-## 门禁（check.sh / CI / doc/develop.md）
+## checks/ — 质量门与检查
 
-- `check.sh` — 全量质量门（构建前置 + Rust 四关 + 知识三门）。
-- `check-web.sh` — Web 前端门（npm ci + typecheck + vitest + build）。
-- `check-web-e2e.sh` — Playwright 浏览器 e2e 门。
-- `check-size.py` / `check-deps.py` / `audit-unwraps.py` / `debt-report.py` — 结构、依赖、unwrap、债务 ratchet。
-- `musl-linker.sh` — musl target 发布构建链接器包装。
+- `check.sh` — 全量质量门（build 前置 + Rust 四关 + 结构 ratchet + 知识三门）。
+- `check-web.sh` — Web 前端门（npm ci + typecheck + vitest + build）；`--e2e` 追加 Playwright 浏览器 e2e。
+- `check-size.py` — 文件大小、目录结构、环境/文件/锁访问 ratchet。
+- `check-deps.py` — 重复依赖基线与 `fr-wire` 依赖白名单。
+- `check_unwraps.py` — unwrap/expect/panic 逐文件 ratchet。
 
-## 需求/合约真源生成与漂移校验
+## source/ — dsh 源同步与生成物校验
 
-- `extract-prompts` / `extract-compaction-prompts` / `extract-title-prompt`
-- `extract-headless-help.py` / `extract-session-texts.py`
-- `generate-tool-catalog.py` / `gen-config-catalog.py` / `gen-golden-session.py`
-- `generate-time-context-zones.py`
-- `check-import-drift.py` / `check-draft-specs-drift.py` / `refine-drafts.py`
-- `bind-config-tests.py` / `bind-prompt-tests.py` / `bind-session-tests.py` / `bind-tui-tests.py`
+`sync-from-dsh.py <command> [--check]`：
 
-## 真实装配 / 协议冒烟与测试夹具
+- `prompts` / `compaction-prompts` / `title-prompt` / `headless-help`
+- `session-texts`
+- `tool-catalog` / `config-catalog`
+- `golden-session` / `time-context-zones`
 
-- `tui-smoke.sh` / `tui-smoke-server.py`
-- `tui-preset-smoke.sh`
-- `tui-preset-tools-smoke.sh` / `tui-preset-tools-server.py`
-- `tui-skill-smoke.sh` / `tui-skill-smoke-server.py`
-- `tui-terminal-smoke.sh`
-- `lsp-fixture-server.py`
+## specs/ — 需求/合约维护
 
-## 项目接线审计（手动工具，不进 check.sh）
+`spec-tools.py <command>`：
 
-- `check-wiring.py` — tree-sitter Rust AST 扫描插件 descriptor
-  `provide`/`inject` 与 `require`/`grant`，校验 D31 runtime grant；
-  soft-optional require 需在调用点带
-  `// plugin-wiring-waiver: soft-optional - <reason>`。
-  运行：
-  ```bash
-  uv run scripts/check-wiring.py --root .
-  ```
-  依赖声明在脚本内联 PEP 723 头中，不依赖仓库 Python 环境。
+- `import-drift` — requirements intake 生成漂移检查/落盘
+- `draft-specs-drift` — draft-specs 再生漂移检查/落盘
+- `refine-drafts` — 精化生成的 spec 草稿
+- `bind-config` / `bind-prompt` / `bind-session` / `bind-tui` — 将 spec 场景绑定到测试选择器
+
+## e2e/ — 真实装配冒烟与夹具
+
+- `tui-smoke.sh` — 审批、提问、流式、恢复会话、命令面、退出恢复
+- `tui-preset-tools-smoke.sh` — preset 名册与各 preset 真实工具集
+- `tui-skill-smoke.sh` — `/` skill 发现、过滤与注入
+- `tui-terminal-smoke.sh` — `/terminal` 页面与 PTY 输入输出
+- `scripted-services.py` — 脚本化外部服务夹具：`tui-smoke` / `tui-preset-tools` / `tui-skill` / `lsp`
+
+## build/ — 构建与部署
+
+- `deploy-fr.sh` — 构建并安装 musl/gnu 全套件
+- `musl-linker.sh` — musl target 发布构建链接器包装

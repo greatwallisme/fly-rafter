@@ -113,11 +113,11 @@ npm run test         # vitest run
 
 ## 质量门
 
-每次改动都必须基于 `develop` 并通过本地质量门；`.github/workflows/quality.yml` 在每次 push/pull_request 时复用同一 `scripts/check.sh` + `scripts/check-web.sh`。回执写入提交说明，强制规则见 [`doc/develop.md`](doc/develop.md)。
+每次改动都必须基于 `develop` 并通过本地质量门；`.github/workflows/quality.yml` 在每次 push/pull_request 时复用同一 `scripts/checks/check.sh` + `scripts/checks/check-web.sh`。回执写入提交说明，强制规则见 [`doc/develop.md`](doc/develop.md)。
 
 ```sh
 # 全量门：workspace 构建 + fmt + clippy + tests + docs + agent-spec 知识门禁
-FR_DSH_SOURCE=/path/to/deepseek-harness ./scripts/check.sh
+FR_DSH_SOURCE=/path/to/deepseek-harness ./scripts/checks/check.sh
 
 # 等价的分拆命令
 cargo build --workspace
@@ -127,8 +127,13 @@ FR_DSH_SOURCE=/path/to/deepseek-harness cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # Web 门禁
-./scripts/check-web.sh       # npm ci -> tsc -> vitest -> vite build（flock 单实例）
-./scripts/check-web-e2e.sh   # 对着真实 fr --profile web 宿主跑 Playwright e2e
+./scripts/checks/check-web.sh       # npm ci -> tsc -> vitest -> vite build（flock 单实例）
+./scripts/checks/check-web.sh --e2e # 对着真实 fr --profile web 宿主跑 Playwright e2e
+
+# 结构门禁（check.sh 已包含；单独运行看明细）
+python3 scripts/checks/check-size.py
+python3 scripts/checks/check-deps.py
+python3 scripts/checks/check_unwraps.py
 ```
 
 知识与合约门禁：
@@ -163,7 +168,7 @@ agent-spec lifecycle <spec> --code . --format json
 
 ## 范围与已知限制
 
-- CI（`.github/workflows/quality.yml`）复用本地 `scripts/check.sh` 与 `scripts/check-web.sh` 门禁；每次 push 前本地回执仍为强制要求。
+- CI（`.github/workflows/quality.yml`）复用本地 `scripts/checks/check.sh` 与 `scripts/checks/check-web.sh` 门禁；每次 push 前本地回执仍为强制要求。
 - 明确不实现（PRD 19.1）：语音输入、Agent Teams、浏览器/计算机使用自动化工具、ralph、遥测、HMR/插件市场、Electron 桌面端、实验性 PTC Python 后端、Python SDK、会话 v0–v3 格式迁移、claude-code/codex 子代理委派桥，以及 auto-review 动态钩子。
 - 除 TUI 的 `tui-presets` 层外，若干随仓插件行在默认 profile 中处于休眠状态，经部署 patch 启用：LSP stdio provider、worktree 工具、Claude Code/Codex hooks 桥与 webhooks。MCP 客户端行（以及外部 ACP 子代理 provider）由用户插入，默认不随随仓 profile 组合。
 - 0.1.0 版本仍处于 pre-1.0 阶段；协议与配置细节以 `doc/prd.md` 为准。

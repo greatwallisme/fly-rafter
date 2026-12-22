@@ -11,8 +11,8 @@ React 18 + Vite 6 + TypeScript SPA；产物 `web/dist` 由 `fr-web` 经 `FR_WEB_
 ## 命令（均已验证）
 
 ```bash
-./scripts/check-web.sh          # web 门：npm ci → tsc → vitest → vite build（flock 单实例）
-./scripts/check-web-e2e.sh      # e2e 门：前置 cargo build --workspace + check-web.sh + npx playwright install chromium
+./scripts/checks/check-web.sh          # web 门：npm ci → tsc → vitest → vite build（flock 单实例）
+./scripts/checks/check-web.sh --e2e      # e2e 门：前置 cargo build --workspace + check-web.sh + npx playwright install chromium
 npx playwright test -g "<name>" # 单条 e2e（在 web/ 内；每用例自启 --port 0 宿主）
 node <tests/e2e/.probe-*.mjs>   # 走查探针（点前缀=gitignore；提交前必删）
 ```

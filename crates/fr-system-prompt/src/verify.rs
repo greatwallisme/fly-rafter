@@ -21,14 +21,15 @@ fn dsh_source() -> String {
 #[test]
 fn generated_constants_match_the_dsh_sources() {
     let status = Command::new("python3")
-        .arg("../../scripts/extract-prompts")
+        .arg("../../scripts/source/sync-from-dsh.py")
+        .arg("prompts")
         .arg("--check")
         .env("FR_DSH_SOURCE", dsh_source())
         .status()
-        .expect("python3 is available to run scripts/extract-prompts");
+        .expect("python3 is available to run scripts/source/sync-from-dsh.py prompts");
     assert!(
         status.success(),
-        "extract-prompts --check reported drift: rerun scripts/extract-prompts"
+        "sync-from-dsh.py prompts --check reported drift: rerun scripts/source/sync-from-dsh.py prompts"
     );
 }
 

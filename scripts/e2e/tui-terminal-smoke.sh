@@ -5,10 +5,10 @@
 # resize propagation, Ctrl+C delivery, detach, and clean exit.
 #
 # Requires: target/debug/fr (cargo build --workspace), tmux.
-# Usage: scripts/tui-terminal-smoke.sh
+# Usage: scripts/e2e/tui-terminal-smoke.sh
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 FR_BIN=${FR_BIN:-$ROOT/target/debug/fr}
 command -v tmux >/dev/null || { echo "missing tmux" >&2; exit 2; }
 [[ -x "$FR_BIN" ]] || { echo "missing fr binary at $FR_BIN; run: cargo build --workspace" >&2; exit 2; }
@@ -56,6 +56,26 @@ assert_absent() {
     if snapshot | grep -qF -- "$pattern"; then
         echo "$message" >&2
         snapshot >&2
+        exit 1
+    fi
+}
+
+
+assert_runtime_logs_clean() {
+    local log_root=$1
+    local logs=()
+    shopt -s nullglob
+    logs=("$log_root"/logs/*.log)
+    shopt -u nullglob
+    if [ "${#logs[@]}" -eq 0 ]; then
+        echo "no runtime log found under $log_root/logs" >&2
+        exit 1
+    fi
+    local bad='reentrancy_cycle|route image pricing answered|session event decode failed|output exceeds the [0-9]+ byte ABI reply ceiling|shape-dispatch-log payload is not valid|schedule: reminders .* were not acknowledged|no configurable plugin entry|missing field `(message|sub_call_id)`'
+    local hits
+    if hits=$(grep -HnE "$bad" "${logs[@]}" 2>/dev/null); then
+        echo "runtime log contains forbidden error signatures:" >&2
+        echo "$hits" >&2
         exit 1
     fi
 }
@@ -134,4 +154,5 @@ done
     exit 1
 }
 wait_for "TTY_RESTORED"
+assert_runtime_logs_clean "$WORK/home"
 echo "tui terminal smoke: ok"
