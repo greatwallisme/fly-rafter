@@ -52,6 +52,7 @@ fn test_run(id: &str) -> Run {
         attempts: Mutex::new(BTreeMap::new()),
         paused: Mutex::new(false),
         pause_cv: Condvar::new(),
+        progress_gate: Mutex::new(()),
         pending_progress: Mutex::new(Vec::new()),
         live_agents: Mutex::new(BTreeMap::new()),
         started: AtomicU64::new(0),
@@ -560,5 +561,253 @@ fn progress_validation_matches_host_messages() {
         .err()
         .unwrap(),
         "invalid workflow agent outcome"
+    );
+}
+
+#[test]
+fn settlement_wakes_a_paused_start_child_waiter() {
+    let engine = test_engine();
+    let run = Arc::new(test_run("run-paused-settle"));
+    run.set_paused(true);
+    *run.cwd
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some("/ws".to_owned());
+    insert_run(&engine, &run);
+    let worker_engine = Arc::clone(&engine);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let reply = worker_engine.guest_start_child(&json!({
+            "runTag": "run-paused-settle",
+            "args": {"prompt": "hello"},
+        }));
+        let _ = tx.send(reply.is_err());
+    });
+    let mut entered = false;
+    for _ in 0..10_000 {
+        if run
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            > 0
+        {
+            entered = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(entered, "the guest callback enters before parking");
+    let finalizer = {
+        let engine = Arc::clone(&engine);
+        let run = Arc::clone(&run);
+        std::thread::spawn(move || {
+            finalize(
+                &engine,
+                &run,
+                WorkflowResult {
+                    value: Value::Null,
+                    stop_reason: WorkflowStopReason::Cancelled,
+                    error: Some("workflow run cancelled".to_owned()),
+                    agents_started: 0,
+                },
+            );
+        })
+    };
+    while !run.is_settling() {
+        std::thread::yield_now();
+    }
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("wake on settlement"),
+        "the parked callback returns an error"
+    );
+    worker.join().expect("worker joins");
+    finalizer.join().expect("finalizer joins");
+    assert!(
+        run.outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    );
+}
+
+#[test]
+fn resume_applies_buffered_progress_and_caps_the_pending_buffer() {
+    let engine = test_engine();
+    let run = Arc::new(test_run("run-paused-progress"));
+    engine
+        .runs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert("run-paused-progress".to_owned(), Arc::clone(&run));
+    engine
+        .pause_run(&json!({"runId": "run-paused-progress"}))
+        .expect("pause");
+    engine
+        .guest_progress(&json!({
+            "runTag": "run-paused-progress",
+            "args": [
+                {"type": "phase", "title": "First"},
+                {"type": "agent-start", "info": {"seq": 1, "label": "one", "childId": "c1"}},
+            ],
+        }))
+        .expect("buffered progress");
+    assert_eq!(
+        run.pending_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        2
+    );
+    assert!(
+        run.live_agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    );
+    engine
+        .resume_run(&json!({"runId": "run-paused-progress"}))
+        .expect("resume");
+    assert!(
+        run.pending_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    );
+    assert!(
+        run.live_agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&1)
+    );
+    engine
+        .pause_run(&json!({"runId": "run-paused-progress"}))
+        .expect("pause again");
+    let logs: Vec<Value> = (0..(MAX_PENDING_PROGRESS_EVENTS + 128))
+        .map(|_| json!({"type": "log", "message": "x"}))
+        .collect();
+    engine
+        .guest_progress(&json!({"runTag": "run-paused-progress", "args": logs}))
+        .expect("capped progress");
+    assert!(
+        run.pending_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+            <= MAX_PENDING_PROGRESS_EVENTS
+    );
+}
+
+#[derive(Debug, Default)]
+struct RestartHost {
+    calls: Mutex<Vec<u32>>,
+}
+
+unsafe extern "C" fn restart_require(
+    host: *mut std::ffi::c_void,
+    service: *const u8,
+    service_len: usize,
+    method: u32,
+    _in_data: *const u8,
+    _in_len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: the host handle points at the RestartHost owned by the test.
+    let host = unsafe { &*host.cast::<RestartHost>() };
+    // SAFETY: the caller supplies a valid service-name slice.
+    let service =
+        String::from_utf8_lossy(unsafe { fr_host_link::read_host_slice(service, service_len) })
+            .into_owned();
+    host.calls.lock().expect("calls").push(method);
+    let (status, body) = if service == "subagents" && method == 1 {
+        (
+            dougong_abi::STATUS_OK,
+            br#"{"childId":"child-new"}"#.to_vec(),
+        )
+    } else if service == "subagents" && (method == 2 || method == 24) {
+        (
+            dougong_abi::STATUS_FAILED,
+            br#"{"message":"fake refusal"}"#.to_vec(),
+        )
+    } else {
+        (dougong_abi::STATUS_OK, b"{}".to_vec())
+    };
+    if body.len() > cap {
+        return dougong_abi::STATUS_CAPACITY;
+    }
+    // SAFETY: the out buffer is caller-owned and cap-sized.
+    unsafe {
+        std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len());
+        *out_len = body.len();
+    }
+    status
+}
+
+#[test]
+fn restart_failure_retires_the_new_child_for_settlement_cleanup() {
+    let host = Box::new(RestartHost::default());
+    let mut exports = fr_wire::vtable::inert_host_exports();
+    exports.host_handle = Box::into_raw(host).cast();
+    exports.require = restart_require;
+    let engine = Arc::new(Engine::new(
+        ResolvedConfig::from(RowConfig::default()),
+        Outbound::new(exports),
+    ));
+    let run = Arc::new(test_run("run-restart-failure"));
+    run.calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            1,
+            AgentCall {
+                label: "flow child 1".to_owned(),
+                child_id: "child-1".to_owned(),
+                start_request: json!({"parentId": "parent-1", "prompt": [], "cwd": "/ws"}),
+                seq: Some(1),
+                attempt: 1,
+                result_delivered: false,
+                stopped: false,
+            },
+        );
+    insert_run(&engine, &run);
+    let error = engine
+        .restart_agent(&json!({"runId": "run-restart-failure", "seq": 1}))
+        .expect_err("interrupt failure propagates");
+    assert!(error.contains("fake refusal"), "{error}");
+    assert_eq!(
+        run.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&1)
+            .map(|call| call.child_id.as_str()),
+        Some("child-1"),
+        "the original child stays assigned after a failed restart"
+    );
+    assert_eq!(
+        run.retired_children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["child-new"],
+        "the failed-cleanup child is tracked for finalize"
+    );
+    finalize(
+        &engine,
+        &run,
+        WorkflowResult {
+            value: Value::Null,
+            stop_reason: WorkflowStopReason::Cancelled,
+            error: Some("workflow run cancelled".to_owned()),
+            agents_started: 1,
+        },
+    );
+    assert!(
+        run.retired_children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "finalize drains the retired-child list"
     );
 }

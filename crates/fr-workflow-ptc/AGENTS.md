@@ -21,7 +21,7 @@ workflow 引擎插件：经共享 PTC 运行时执行脚本并扇出子代理（
 - dougong 实例锁阻止 `on_event` 监听器在工具 execute 阻塞期间重入，故 dsh 在 tool-workflow 插件里的持久记录与后台 job 镜像/结算合入引擎线程（PRD 19.2 条 140(e)）。
 - start 在任何事件/记录/作业发布前完成 meta/脚本解析/provider/cap/policy/语言校验；运行失败经 result stopReason 返回，不拒绝 Promise 载体。
 - `ptcRuntime` 回调 endpoint 以 `{runTag, args}` 封装，wait 端点 10ms 轮询 `{"pending":true}`；`agent()` 子代理以 `delivery:"caller"` 启动，结果轮询 activation-result 并在结束后 dispose。
-- 控制不变量：pause gate 在创建 child 前挂起 `guest_start_child`、扣留 `guest_child_result`、缓冲 progress 且不持锁等待，cancel/dispose 唤醒所有 waiter；restart 在 calls 锁内中断旧 child、以相同请求启动新 child 并原子替换映射，已投递/已结算拒绝且暂停中禁用；stop 以 user(parent) authority 中断 child 并记 obs control；cancel 结算首因并追加 `workflow-obs/control`(cancel)。
+- 控制不变量：pause gate 在创建 child 前挂起 `guest_start_child`、扣留 `guest_child_result`、缓冲 progress 且不持锁等待（`progress_gate` 串行 resume 排空与 progress 应用；暂停缓冲有上限），cancel/dispose 在 paused 锁下改状态并在 settlement 时唤醒所有 waiter；restart 在 calls 锁内中断旧 child、以相同请求启动新 child 并原子替换映射，已投递/已结算拒绝且暂停中禁用，失败/并发结算时把新 child 记入 `retired_children`；stop 以 user(parent) authority 中断 child 并记 obs control；cancel 结算首因并追加 `workflow-obs/control`(cancel)。
 - 取消首因生效并传播至 `ptcRuntime#cancel`；teardown 取消全部活 run 并 join 线程。
 - setup grant `ptcRuntime` 与 `jobs` 调用 `workflowEngine`（前者用于 PTC 绑定回调，后者用于后台 job kill 的 cancel 端点转发）。
 

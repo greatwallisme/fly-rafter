@@ -81,27 +81,11 @@ impl Executor {
         let Some(parsed) = parse_command(line) else {
             return Ok(None);
         };
-        if let Some(definition) = self
-            .dynamic_scoped_command(host, agent, &parsed.name)
-            .map(DynamicResolution::Scoped)
-            .or_else(|| {
-                self.registry
-                    .find(agent, &parsed.name)
-                    .map(DynamicResolution::Static)
-            })
-            .or_else(|| {
-                self.dynamic_global_command(host, &parsed.name)
-                    .map(DynamicResolution::Global)
-            })
-        {
-            return match definition {
-                DynamicResolution::Scoped(command) | DynamicResolution::Global(command) => {
-                    self.execute_dynamic(host, agent, &parsed, &command, attachments)
-                }
-                DynamicResolution::Static(definition) => {
-                    self.execute_definition(host, agent, &parsed, &definition, attachments)
-                }
-            };
+        if let Some(definition) = self.registry.find(agent, &parsed.name) {
+            return self.execute_definition(host, agent, &parsed, &definition, attachments);
+        }
+        if let Some(command) = self.dynamic_command(host, agent, &parsed.name) {
+            return self.execute_dynamic(host, agent, &parsed, &command, attachments);
         }
         Ok(None)
     }
@@ -231,11 +215,15 @@ impl Executor {
             {
                 return Err(duplicate_global(&request.name));
             }
-        } else if let Some(agent) = scope
-            && (self.registry.contains_scoped(agent, &request.name)
-                || dynamic.contains(Some(agent), &request.name))
-        {
-            return Err(duplicate_scoped(&request.name));
+        } else if let Some(agent) = scope {
+            if self.registry.contains_scoped(agent, &request.name)
+                || dynamic.contains(Some(agent), &request.name)
+            {
+                return Err(duplicate_scoped(&request.name));
+            }
+            if self.registry.contains_global(&request.name) {
+                return Err(duplicate_global(&request.name));
+            }
         }
         let token = dynamic.next_token.saturating_add(1);
         dynamic.next_token = token;
@@ -266,26 +254,29 @@ impl Executor {
             .is_some()
     }
 
-    /// Lists effective command descriptors (static + dynamic).
+    /// Lists effective command descriptors (static + dynamic). Static
+    /// definitions and scoped definitions take precedence over same-named
+    /// dynamic or global ones, matching [`Self::execute`].
     #[must_use]
     pub fn list_commands(&self, host: &dyn CommandHost, agent: &str) -> Vec<Descriptor> {
         let mut merged: BTreeMap<String, Descriptor> = BTreeMap::new();
+        {
+            let mut dynamic = self
+                .dynamic
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            dynamic.prune(host);
+            for descriptor in dynamic.descriptors(agent) {
+                merged.insert(descriptor.name.clone(), descriptor);
+            }
+        }
         for descriptor in self.registry.list(agent) {
             merged.insert(descriptor.name.clone(), descriptor);
         }
-        let mut dynamic = self
-            .dynamic
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        dynamic.prune(host);
-        for descriptor in dynamic.descriptors(agent) {
-            merged.insert(descriptor.name.clone(), descriptor);
-        }
-        drop(dynamic);
         merged.into_values().collect()
     }
 
-    fn dynamic_scoped_command(
+    fn dynamic_command(
         &self,
         host: &dyn CommandHost,
         agent: &str,
@@ -296,16 +287,10 @@ impl Executor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         dynamic.prune(host);
-        dynamic.find_scoped(agent, name).cloned()
-    }
-
-    fn dynamic_global_command(&self, host: &dyn CommandHost, name: &str) -> Option<DynamicCommand> {
-        let mut dynamic = self
-            .dynamic
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        dynamic.prune(host);
-        dynamic.find_global(name).cloned()
+        dynamic
+            .find_scoped(agent, name)
+            .or_else(|| dynamic.find_global(name))
+            .cloned()
     }
 
     fn execute_dynamic(
@@ -403,12 +388,6 @@ impl Executor {
             result,
         })
     }
-}
-
-enum DynamicResolution {
-    Scoped(DynamicCommand),
-    Static(std::sync::Arc<crate::types::CommandDefinition>),
-    Global(DynamicCommand),
 }
 
 #[derive(Debug, Clone)]

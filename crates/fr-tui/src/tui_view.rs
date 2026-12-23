@@ -58,11 +58,13 @@ pub enum FrameOutcome {
 }
 
 impl TuiViewHost {
-    /// Registers one surface (replacing a same-id registration).
+    /// Registers one surface. A same-id registration is only replaceable
+    /// by the activation that owns it; another owner is refused instead of
+    /// silently hijacking the surface id.
     ///
     /// # Errors
     ///
-    /// The descriptor validation text.
+    /// The descriptor validation or ownership refusal text.
     pub fn register(
         &mut self,
         owner: Option<u64>,
@@ -78,6 +80,17 @@ impl TuiViewHost {
                     registration.id
                 ));
             }
+        }
+        if let Some(existing) = self
+            .registrations
+            .values()
+            .find(|entry| entry.registration.id == registration.id)
+            && existing.owner != owner
+        {
+            return Err(format!(
+                "tui-view surface {} is already registered by another activation",
+                registration.id
+            ));
         }
         self.registrations
             .retain(|_, entry| entry.registration.id != registration.id);
@@ -101,8 +114,20 @@ impl TuiViewHost {
         Ok(token)
     }
 
-    /// Removes one registration by token.
-    pub fn unregister(&mut self, token: u64) -> (bool, Option<(Registration, ActiveView)>) {
+    /// Removes one registration by token; only the owning activation (or an
+    /// unknown caller/owner pair used by tests) may remove it.
+    pub fn unregister(
+        &mut self,
+        token: u64,
+        caller: Option<u64>,
+    ) -> (bool, Option<(Registration, ActiveView)>) {
+        let owned = self
+            .registrations
+            .get(&token)
+            .is_some_and(|entry| entry.owner == caller);
+        if !owned {
+            return (false, None);
+        }
         let mut removed = self.registrations.remove(&token);
         let active = if self
             .active
@@ -120,12 +145,17 @@ impl TuiViewHost {
         (was_removed, closed)
     }
 
-    /// Opens one top-level surface for a session.
+    /// Opens one top-level surface for a session on behalf of its owner.
     ///
     /// # Errors
     ///
-    /// The validation refusal when the surface is not registered.
-    pub fn open(&mut self, surface: &str, session_id: &str) -> Result<Option<ActiveView>, String> {
+    /// The validation, missing-surface, or ownership refusal text.
+    pub fn open(
+        &mut self,
+        surface: &str,
+        session_id: &str,
+        caller: Option<u64>,
+    ) -> Result<Option<ActiveView>, String> {
         if surface.trim().is_empty() || session_id.trim().is_empty() {
             return Err("tui-view open requires surface and sessionId".to_owned());
         }
@@ -137,6 +167,11 @@ impl TuiViewHost {
         else {
             return Err(format!("tui-view surface {surface} is not registered"));
         };
+        if entry.owner != caller {
+            return Err(format!(
+                "tui-view surface {surface} is owned by another activation"
+            ));
+        }
         let previous = self.active.replace(ActiveView {
             token: entry.token,
             surface: surface.to_owned(),
@@ -255,7 +290,7 @@ pub fn serve(
             let (removed, closed) = host
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .unregister(token);
+                .unregister(token, link.caller_activation());
             if let Some((registration, active)) = closed
                 && let Some(close) = registration.close
             {
@@ -271,7 +306,7 @@ pub fn serve(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.prune(link);
-                guard.open(&open.surface, &open.session_id)?
+                guard.open(&open.surface, &open.session_id, link.caller_activation())?
             };
             if let Some(previous) = previous {
                 close_previous(host, link, &previous, "replaced");
@@ -281,11 +316,24 @@ pub fn serve(
         METHOD_CLOSE => {
             let close: CloseRequest = serde_json::from_value(request)
                 .map_err(|error| format!("tui-view close decode failed: {error}"))?;
-            let closed = host
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .close(close.surface.as_deref(), close.session_id.as_deref());
+            let (closed, endpoint) = {
+                let mut guard = host
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let closed = guard.close(close.surface.as_deref(), close.session_id.as_deref());
+                let endpoint = closed.as_ref().and_then(|active| {
+                    guard
+                        .registrations
+                        .get(&active.token)
+                        .and_then(|entry| entry.registration.close.clone())
+                });
+                drop(guard);
+                (closed, endpoint)
+            };
             let changed = closed.is_some();
+            if let (Some(active), Some(endpoint)) = (closed, endpoint) {
+                notify_close(link, &endpoint, &active.session_id, "closed");
+            }
             (json!({ "closed": changed }), changed)
         }
         other => return Err(format!("unknown tui-view method {other}")),
@@ -327,6 +375,20 @@ fn notify_close(
     }))
     .unwrap_or_default();
     let _ = link.require(&endpoint.service, endpoint.method, &payload);
+}
+
+/// Clears the active surface without calling its close endpoint (used when
+/// the surface's own endpoint failed and the host must escape it).
+pub fn abort_active(shared: &Option<Arc<Mutex<TuiViewHost>>>) -> bool {
+    let Some(shared) = shared else {
+        return false;
+    };
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active
+        .take()
+        .is_some()
 }
 
 /// Whether any surface is currently active.

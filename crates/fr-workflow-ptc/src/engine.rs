@@ -34,6 +34,9 @@ pub(super) const ENGINE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// The default max rendered result length for background job outcomes.
 const DEFAULT_MAX_RESULT_CHARS: usize = 50_000;
 
+/// The cap on progress events buffered while a run is paused.
+const MAX_PENDING_PROGRESS_EVENTS: usize = 4_096;
+
 /// The resolved engine configuration.
 #[derive(Debug, Clone)]
 pub struct ResolvedConfig {
@@ -129,6 +132,7 @@ struct Run {
     cancelled: AtomicBool,
     paused: Mutex<bool>,
     pause_cv: Condvar,
+    progress_gate: Mutex<()>,
     pending_progress: Mutex<Vec<ProgressEvent>>,
     ptc_run_id: Mutex<Option<String>>,
     ptc_cancel_sent: AtomicBool,
@@ -217,13 +221,27 @@ impl Run {
     }
 
     /// Rejects new guest callbacks and waits for every admitted callback to
-    /// finish before the run publishes its terminal cleanup.
+    /// finish before the run publishes its terminal cleanup. Settlement is
+    /// announced under the paused mutex so a parked `wait_unpaused` waiter
+    /// cannot miss the wakeup.
     fn close_callbacks(&self) {
+        {
+            let _paused = self
+                .paused
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut gate = self
+                .callbacks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            gate.settling = true;
+            drop(gate);
+        }
+        self.pause_cv.notify_all();
         let mut gate = self
             .callbacks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        gate.settling = true;
         while gate.active > 0 {
             gate = self
                 .callbacks_idle
@@ -514,6 +532,7 @@ impl Engine {
             attempts: Mutex::new(BTreeMap::new()),
             paused: Mutex::new(false),
             pause_cv: Condvar::new(),
+            progress_gate: Mutex::new(()),
             pending_progress: Mutex::new(Vec::new()),
             live_agents: Mutex::new(BTreeMap::new()),
             started: AtomicU64::new(0),
@@ -928,11 +947,30 @@ impl Engine {
             .iter()
             .map(validate_progress)
             .collect::<Result<Vec<_>, _>>()?;
+        let _gate = run
+            .progress_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if run.is_paused() {
-            run.pending_progress
+            let mut pending = run
+                .pending_progress
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend(validated);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let total = pending.len().saturating_add(validated.len());
+            if total > MAX_PENDING_PROGRESS_EVENTS {
+                let overflow = total - MAX_PENDING_PROGRESS_EVENTS;
+                let drain_pending = overflow.min(pending.len());
+                pending.drain(..drain_pending);
+                let drop_new = overflow - drain_pending;
+                if drop_new > 0 {
+                    let mut validated = validated;
+                    validated.drain(..drop_new.min(validated.len()));
+                    pending.extend(validated);
+                    return Ok(Value::Null);
+                }
+            }
+            pending.extend(validated);
+            drop(pending);
             return Ok(Value::Null);
         }
         for event in validated {

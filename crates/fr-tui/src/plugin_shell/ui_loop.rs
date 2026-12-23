@@ -726,8 +726,11 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
                     }
                     Ok(crate::tui_view::FrameOutcome::Unchanged) => {}
                     Err(message) => {
-                        core.model
-                            .notice(format!("View frame failed: {message}"), Level::Error);
+                        crate::tui_view::abort_active(&core.model.tui_view);
+                        core.model.notice(
+                            format!("View frame failed: {message}; closed the view."),
+                            Level::Error,
+                        );
                         dirty = true;
                     }
                 }

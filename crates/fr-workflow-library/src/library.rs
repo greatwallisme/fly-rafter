@@ -1,7 +1,7 @@
 // Rust guideline compliant 2026-12-23
 //! The saved workflow script library domain and service face.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -16,6 +16,25 @@ use serde_json::{Value, json};
 pub const PLUGIN_NAME: &str = "fr-workflow-library";
 /// The provided service name.
 pub const SERVICE_NAME: &str = library_wire::SERVICE_NAME;
+/// The workflow name rule (shared with the capabilities-command name rule).
+pub const WORKFLOW_NAME_PATTERN: &str = "/^[a-z][a-z0-9_-]*$/u";
+/// Command names reserved by first-party workflow surfaces.
+const RESERVED_SCRIPT_NAMES: &[&str] = &["workflows"];
+
+/// Whether one workflow name is a safe file stem and slash-command name.
+#[must_use]
+pub fn name_is_valid(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+}
+
+fn reserved_script_name(name: &str) -> bool {
+    RESERVED_SCRIPT_NAMES.contains(&name)
+}
 
 /// The outbound call seam used by the library domain.
 pub trait LibraryHost {
@@ -44,7 +63,7 @@ impl<T: LibraryHost + ?Sized> LibraryHost for &T {
 pub struct WorkflowLibrary<H: LibraryHost = HostLink> {
     link: H,
     user_dir: Option<String>,
-    registered: Mutex<HashSet<String>>,
+    registered: Mutex<HashMap<String, u64>>,
 }
 
 impl<H: LibraryHost> WorkflowLibrary<H> {
@@ -57,7 +76,17 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
         Self {
             link,
             user_dir,
-            registered: Mutex::new(HashSet::new()),
+            registered: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Builds the library over an explicit user library root (tests).
+    #[cfg(test)]
+    pub(crate) fn test_with_user_dir(link: H, user_dir: Option<String>) -> Self {
+        Self {
+            link,
+            user_dir,
+            registered: Mutex::new(HashMap::new()),
         }
     }
 
@@ -110,13 +139,10 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
         ))
     }
 
-    fn resolved_user_dir(&self, request: &Value) -> Option<String> {
-        request
-            .get("userDir")
-            .and_then(Value::as_str)
-            .filter(|dir| !dir.is_empty())
-            .map(str::to_owned)
-            .or_else(|| self.user_dir.clone())
+    /// The configured user library root (`$FR_HOME/workflows`). Requests
+    /// cannot redirect it to another directory.
+    fn resolved_user_dir(&self, _request: &Value) -> Option<String> {
+        self.user_dir.clone()
     }
 
     fn fs_list_dir(&self, dir: &str, cwd: &str) -> Result<Vec<Value>, String> {
@@ -162,21 +188,32 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             .ok_or_else(|| "fs read-text reply lacks text".to_owned())
     }
 
-    /// Lists saved scripts from the project and user libraries.
-    pub fn list_scripts(&self, cwd: &str, user_dir: Option<&str>) -> Vec<Value> {
-        let project_dir = format!("{cwd}/.fly-rafter/workflows");
+    /// Lists saved scripts from the project and user libraries (project
+    /// shadows a same-named user script unless a single scope is requested).
+    ///
+    /// # Errors
+    ///
+    /// The filesystem directory scan refusal text.
+    pub fn list_scripts(
+        &self,
+        cwd: &str,
+        user_dir: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
+        let dirs: Vec<(&str, String)> = match scope {
+            None => std::iter::once(("project", format!("{cwd}/.fly-rafter/workflows")))
+                .chain(user_dir.map(|dir| ("user", format!("{dir}/workflows"))))
+                .collect(),
+            Some("project") => vec![("project", format!("{cwd}/.fly-rafter/workflows"))],
+            Some("user") => user_dir
+                .map(|dir| vec![("user", format!("{dir}/workflows"))])
+                .unwrap_or_default(),
+            Some(other) => return Err(format!("unknown workflow library scope {other}")),
+        };
         let mut scripts: Vec<Value> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        let dirs = std::iter::once(("project", project_dir))
-            .chain(user_dir.map(|dir| ("user", format!("{dir}/workflows"))));
         for (scope, dir) in dirs {
-            let entries = match self.fs_list_dir(&dir, cwd) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    eprintln!("fr: workflow-library: scan skipped {dir}: {error}");
-                    continue;
-                }
-            };
+            let entries = self.fs_list_dir(&dir, cwd)?;
             for entry in entries {
                 let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
                 if !Path::new(name)
@@ -246,31 +283,49 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             let right_name = right.get("name").and_then(Value::as_str).unwrap_or("");
             left_name.cmp(right_name)
         });
-        scripts
+        Ok(scripts)
     }
 
-    fn find_script(&self, cwd: &str, user_dir: Option<&str>, name: &str) -> Option<Value> {
-        self.list_scripts(cwd, user_dir).into_iter().find(|entry| {
-            entry.get("error").is_none() && entry.get("name").and_then(Value::as_str) == Some(name)
-        })
+    fn find_script(
+        &self,
+        cwd: &str,
+        user_dir: Option<&str>,
+        name: &str,
+    ) -> Result<Option<Value>, String> {
+        Ok(self
+            .list_scripts(cwd, user_dir, None)?
+            .into_iter()
+            .find(|entry| {
+                entry.get("error").is_none()
+                    && entry.get("name").and_then(Value::as_str) == Some(name)
+            }))
     }
 
-    fn register_script_command(&self, entry: &Value) {
+    fn register_script_command(&self, entry: &Value) -> Result<(), String> {
         let Some(name) = entry.get("name").and_then(Value::as_str) else {
-            return;
+            return Ok(());
         };
+        if reserved_script_name(name) {
+            return Ok(());
+        }
+        if !name_is_valid(name) {
+            return Err(format!(
+                "workflow name \"{name}\" must match {WORKFLOW_NAME_PATTERN}"
+            ));
+        }
         let description = entry
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or("Run a saved workflow");
-        let mut cache = self
-            .registered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !cache.insert(name.to_owned()) {
-            return;
+        {
+            let cache = self
+                .registered
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.contains_key(name) {
+                return Ok(());
+            }
         }
-        drop(cache);
         let payload = json!({
             "name": name,
             "description": description,
@@ -279,18 +334,66 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
                 "method": library_wire::METHOD_COMMAND,
             },
         });
-        if let Err(error) =
-            self.require_json(commands::SERVICE_NAME, commands::METHOD_REGISTER, &payload)
-        {
-            eprintln!("fr: workflow-library: command /{name} was not registered: {error}");
+        match self.require_json(commands::SERVICE_NAME, commands::METHOD_REGISTER, &payload) {
+            Ok(reply) => {
+                let token = reply
+                    .get("token")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("commands register reply lacks token for /{name}"))?;
+                self.registered
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(name.to_owned(), token);
+                Ok(())
+            }
+            Err(error) => {
+                if self
+                    .registered
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(name)
+                {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    fn unregister_script_command(&self, name: &str) {
+        let token = self
+            .registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name);
+        let Some(token) = token else {
+            return;
+        };
+        if let Err(error) = self.require_json(
+            commands::SERVICE_NAME,
+            commands::METHOD_UNREGISTER,
+            &json!({ "token": token }),
+        ) {
+            eprintln!("fr: workflow-library: command /{name} was not unregistered: {error}");
         }
     }
 
     fn scan_and_register(&self, cwd: &str) {
         let user_dir = self.user_dir.clone();
-        for entry in self.list_scripts(cwd, user_dir.as_deref()) {
-            if entry.get("error").is_none() {
-                self.register_script_command(&entry);
+        let scripts = match self.list_scripts(cwd, user_dir.as_deref(), None) {
+            Ok(scripts) => scripts,
+            Err(error) => {
+                eprintln!("fr: workflow-library: initial scan failed for {cwd}: {error}");
+                return;
+            }
+        };
+        for entry in scripts {
+            if entry.get("error").is_none()
+                && let Err(error) = self.register_script_command(&entry)
+                && let Some(name) = entry.get("name").and_then(Value::as_str)
+            {
+                eprintln!("fr: workflow-library: command /{name} was not registered: {error}");
             }
         }
     }
@@ -316,10 +419,25 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             library_wire::METHOD_LIST => {
                 let cwd = self.resolve_cwd(&request)?;
                 let user_dir = self.resolved_user_dir(&request);
-                let scripts = self.list_scripts(&cwd, user_dir.as_deref());
-                for entry in &scripts {
-                    if entry.get("error").is_none() {
-                        self.register_script_command(entry);
+                let scope = request.get("scope").and_then(Value::as_str);
+                let mut scripts = self.list_scripts(&cwd, user_dir.as_deref(), scope)?;
+                for entry in &mut scripts {
+                    if entry.get("error").is_some() {
+                        continue;
+                    }
+                    let result = self.register_script_command(entry);
+                    if let Err(error) = result {
+                        let name = entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        eprintln!(
+                            "fr: workflow-library: command /{name} was not registered: {error}"
+                        );
+                        if let Some(object) = entry.as_object_mut() {
+                            object.insert("commandError".to_owned(), Value::String(error));
+                        }
                     }
                 }
                 json!({ "scripts": scripts })
@@ -333,7 +451,7 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
                     .and_then(Value::as_str)
                     .filter(|name| !name.is_empty())
                     .ok_or_else(|| "workflowLibrary read requires name".to_owned())?;
-                self.find_script(&cwd, user_dir.as_deref(), name)
+                self.find_script(&cwd, user_dir.as_deref(), name)?
                     .map_or_else(|| json!({}), |script| json!({ "script": script }))
             }
             library_wire::METHOD_RUN => self.run_script(&request)?,
@@ -344,6 +462,10 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             .map_err(|error| format!("workflowLibrary reply encode failed: {error}"))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "save validates name/scope/meta, preflights registration and writes atomically in one ordered flow"
+    )]
     fn save_script(&self, request: &Value) -> Result<Value, String> {
         let cwd = self.resolve_cwd(request)?;
         let scope = request
@@ -353,6 +475,18 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
         let user_dir = self.resolved_user_dir(request);
         let meta_value = request.get("meta").cloned().unwrap_or(Value::Null);
         let meta = validate_meta(&meta_value).map_err(|error| error.message)?;
+        if !name_is_valid(&meta.name) {
+            return Err(format!(
+                "workflowLibrary save name \"{}\" must match {WORKFLOW_NAME_PATTERN}",
+                meta.name
+            ));
+        }
+        if reserved_script_name(&meta.name) {
+            return Err(format!(
+                "workflowLibrary save name \"{}\" is reserved by a first-party workflow surface",
+                meta.name
+            ));
+        }
         let script = request
             .get("script")
             .and_then(Value::as_str)
@@ -367,7 +501,7 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             "project" => format!("{cwd}/.fly-rafter/workflows"),
             "user" => {
                 let home = user_dir
-                    .ok_or_else(|| "workflowLibrary save user scope requires userDir".to_owned())?;
+                    .ok_or_else(|| "workflowLibrary save user scope requires FR_HOME".to_owned())?;
                 format!("{home}/workflows")
             }
             other => return Err(format!("unknown workflow library scope {other}")),
@@ -376,35 +510,7 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             .get("overwrite")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if let Err(error) = self.require_json(
-            fs::SERVICE_NAME,
-            fs::METHOD_MKDIR,
-            &json!({ "path": base, "cwd": cwd }),
-        ) {
-            eprintln!("fr: workflow-library: workflow library mkdir note: {error}");
-        }
         let path = format!("{base}/{}.js", meta.name);
-        let meta_json = serde_json::to_string_pretty(&meta_value)
-            .map_err(|error| format!("workflow meta encode failed: {error}"))?;
-        let content = format!("export const meta = {meta_json};\n{script}\n");
-        let resolved = self.require_json(
-            fs::SERVICE_NAME,
-            fs::METHOD_RESOLVE,
-            &json!({ "path": path, "cwd": cwd }),
-        )?;
-        let target = resolved
-            .get("target")
-            .cloned()
-            .ok_or_else(|| "fs resolve reply lacks target".to_owned())?;
-        let mut payload = json!({
-            "target": target,
-            "content": content,
-        });
-        if !overwrite {
-            payload["expected"] = json!({ "kind": "create-if-absent" });
-        }
-        self.require_json(fs::SERVICE_NAME, fs::METHOD_WRITE_TEXT, &payload)
-            .map_err(|error| format!("workflow script write failed: {error}"))?;
         let entry = json!({
             "name": meta.name,
             "description": meta.description,
@@ -413,10 +519,54 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             "path": path,
             "scope": scope,
         });
-        if let Ok(mut cache) = self.registered.lock() {
-            cache.remove(&meta.name);
+        let registered_before = self
+            .registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&meta.name);
+        if !registered_before && let Err(error) = self.register_script_command(&entry) {
+            return Err(format!(
+                "workflowLibrary save cannot register /{}: {error}",
+                meta.name
+            ));
         }
-        self.register_script_command(&entry);
+        let write_result = (|| -> Result<(), String> {
+            if let Err(error) = self.require_json(
+                fs::SERVICE_NAME,
+                fs::METHOD_MKDIR,
+                &json!({ "path": base, "cwd": cwd }),
+            ) {
+                eprintln!("fr: workflow-library: workflow library mkdir note: {error}");
+            }
+            let meta_json = serde_json::to_string_pretty(&meta_value)
+                .map_err(|error| format!("workflow meta encode failed: {error}"))?;
+            let content = format!("export const meta = {meta_json};\n{script}\n");
+            let resolved = self.require_json(
+                fs::SERVICE_NAME,
+                fs::METHOD_RESOLVE,
+                &json!({ "path": path, "cwd": cwd }),
+            )?;
+            let target = resolved
+                .get("target")
+                .cloned()
+                .ok_or_else(|| "fs resolve reply lacks target".to_owned())?;
+            let mut payload = json!({
+                "target": target,
+                "content": content,
+            });
+            if !overwrite {
+                payload["expected"] = json!({ "kind": "create-if-absent" });
+            }
+            self.require_json(fs::SERVICE_NAME, fs::METHOD_WRITE_TEXT, &payload)
+                .map_err(|error| format!("workflow script write failed: {error}"))?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            if !registered_before {
+                self.unregister_script_command(&meta.name);
+            }
+            return Err(error);
+        }
         Ok(json!({
             "path": path,
             "command": format!("/{}", meta.name),
@@ -494,7 +644,7 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             .filter(|name| !name.is_empty())
             .ok_or_else(|| "workflowLibrary run requires name".to_owned())?;
         let entry = self
-            .find_script(&cwd, user_dir.as_deref(), name)
+            .find_script(&cwd, user_dir.as_deref(), name)?
             .ok_or_else(|| format!("/{name}: saved workflow script was not found"))?;
         let raw_input = request
             .get("args")
@@ -527,11 +677,20 @@ impl<H: LibraryHost> WorkflowLibrary<H> {
             .ok_or_else(|| "workflowLibrary command requires name".to_owned())?;
         let cwd = self.resolve_cwd(request)?;
         let user_dir = self.resolved_user_dir(request);
-        let Some(entry) = self.find_script(&cwd, user_dir.as_deref(), name) else {
-            return Ok(json!({
-                "kind": "error",
-                "text": format!("/{name}: saved workflow script was not found"),
-            }));
+        let entry = match self.find_script(&cwd, user_dir.as_deref(), name) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                return Ok(json!({
+                    "kind": "error",
+                    "text": format!("/{name}: saved workflow script was not found"),
+                }));
+            }
+            Err(error) => {
+                return Ok(json!({
+                    "kind": "error",
+                    "text": format!("/{name}: {error}"),
+                }));
+            }
         };
         let raw_input = request.get("rawInput").and_then(Value::as_str);
         Ok(self.start_script(agent, &entry, raw_input))

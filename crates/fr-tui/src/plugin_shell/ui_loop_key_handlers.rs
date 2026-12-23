@@ -139,8 +139,12 @@ pub(super) fn handle_key_event(
                     }
                     Ok(None) => {}
                     Err(message) => {
-                        core.model
-                            .notice(format!("View mouse failed: {message}"), Level::Error);
+                        crate::tui_view::abort_active(&core.model.tui_view);
+                        core.model.notice(
+                            format!("View mouse failed: {message}; closed the view."),
+                            Level::Error,
+                        );
+                        *next_frame = tokio::time::Instant::now();
                         *dirty = true;
                         return Ok(KeyOutcome::Continue);
                     }
@@ -205,8 +209,12 @@ pub(super) fn handle_key_event(
                 }
                 Ok(None) => {}
                 Err(message) => {
-                    core.model
-                        .notice(format!("View key failed: {message}"), Level::Error);
+                    crate::tui_view::abort_active(&core.model.tui_view);
+                    core.model.notice(
+                        format!("View key failed: {message}; closed the view."),
+                        Level::Error,
+                    );
+                    *next_frame = tokio::time::Instant::now();
                     *dirty = true;
                     return Ok(KeyOutcome::Continue);
                 }

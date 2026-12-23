@@ -22,7 +22,7 @@
 
 ## 数据流与状态机
 
-- 输入文本 → parse → registry 解析（作用域优先；静态定义优先于同名动态命令）→ 静态 handler 或动态 endpoint `require({agent,name,rawInput})` → 服务调用产生领域效果 → 落 `command/done` → 回执。
+- 输入文本 → parse → registry 静态解析（scoped 静态优先于 global 静态）→ 动态 scoped → 动态 global；静态定义优先级高于同名动态命令（scoped 动态不得遮蔽静态 global）→ 静态 handler 或动态 endpoint `require({agent,name,rawInput})` → 服务调用产生领域效果 → 落 `command/done` → 回执；LIST 与 EXECUTE 共用同一优先级（静态描述符覆盖动态描述符）。
 - 注册变更：registry 更新 → 通知 `commands/change`，TUI 据此刷新补全与菜单。
 
 ## 失败路径与不变量

@@ -17,18 +17,23 @@ use super::{ENGINE_POLL_INTERVAL, Engine, Run};
 /// Cancels one run (first reason wins) and signals the PTC runtime.
 pub(super) fn cancel_run(engine: &Engine, run: &Run, reason: &str) {
     let first = {
+        let _paused = run
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut slot = run
             .cancel_reason
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.is_none() {
+        let first = if slot.is_none() {
             *slot = Some(reason.to_owned());
-            drop(slot);
             run.cancelled.store(true, Ordering::Release);
             true
         } else {
             false
-        }
+        };
+        drop(slot);
+        first
     };
     run.pause_cv.notify_all();
     if !first {

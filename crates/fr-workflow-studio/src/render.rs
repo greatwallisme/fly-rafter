@@ -122,7 +122,12 @@ fn progress_bar(duration: i64, max: i64, width: usize) -> String {
 
 /// Builds one complete frame for the requested viewport.
 #[must_use]
-pub fn build_frame(state: &StudioState, width: u16, height: u16, now_ms: i64) -> Vec<FrameLine> {
+pub fn build_frame(
+    state: &mut StudioState,
+    width: u16,
+    height: u16,
+    now_ms: i64,
+) -> Vec<FrameLine> {
     let width = usize::from(width);
     let height = usize::from(height);
     if width == 0 || height == 0 {
@@ -143,36 +148,37 @@ pub fn build_frame(state: &StudioState, width: u16, height: u16, now_ms: i64) ->
     lines
 }
 
-fn run_list_lines(state: &StudioState, width: usize, height: usize, now_ms: i64) -> Vec<FrameLine> {
+fn run_list_lines(
+    state: &mut StudioState,
+    width: usize,
+    height: usize,
+    now_ms: i64,
+) -> Vec<FrameLine> {
     let mut lines = vec![whole(
         truncate(" Workflow Studio · runs", width),
         Tone::Accent,
         true,
     )];
-    let sorted = {
-        let mut indices: Vec<usize> = (0..state.data.workflows.len()).collect();
-        indices.sort_by(|&left, &right| {
-            let left_run = &state.data.workflows[left];
-            let right_run = &state.data.workflows[right];
-            right_run
-                .status
-                .eq("running")
-                .cmp(&left_run.status.eq("running"))
-                .then_with(|| left.cmp(&right))
-        });
-        indices
-    };
+    let sorted = state.data.workflow_sorted_indices();
     if sorted.is_empty() {
+        state.list_selected = 0;
         lines.push(whole(
             " No workflow runs in this session.",
             Tone::Dim,
             false,
         ));
+    } else {
+        state.list_selected = state.list_selected.min(sorted.len().saturating_sub(1));
     }
     let list_rows = height.saturating_sub(2);
-    for (row, &index) in sorted.iter().take(list_rows).enumerate() {
+    let start = if list_rows == 0 {
+        0
+    } else {
+        state.list_selected.saturating_sub(list_rows - 1)
+    };
+    for (position, &index) in sorted.iter().enumerate().skip(start).take(list_rows) {
         let run = &state.data.workflows[index];
-        let selected = row == state.list_selected;
+        let selected = position == state.list_selected;
         let marker = if selected { "▸ " } else { "  " };
         let elapsed = if run.status == "running" {
             fmt_duration(now_ms.saturating_sub(run.started_ms))
@@ -185,8 +191,14 @@ fn run_list_lines(state: &StudioState, width: usize, height: usize, now_ms: i64)
         };
         let state_word = if run.paused { "paused" } else { &run.status };
         let phase = run.phase_title.as_deref().unwrap_or("-");
+        let error = run
+            .error
+            .as_deref()
+            .filter(|error| !error.trim().is_empty())
+            .map(|error| format!(" · {error}"))
+            .unwrap_or_default();
         let text = format!(
-            "{marker}{} {state_word} {elapsed}  {}/{} agents · {} failed · phase {phase}",
+            "{marker}{} {state_word} {elapsed}  {}/{} agents · {} failed · phase {phase}{error}",
             truncate(&run.name, 24),
             run.agents_done,
             run.agents_started,
@@ -216,38 +228,63 @@ fn run_list_lines(state: &StudioState, width: usize, height: usize, now_ms: i64)
     lines
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered header/body/inspector/footer frame flow"
+)]
 fn run_frame_lines(
-    state: &StudioState,
+    state: &mut StudioState,
     width: usize,
     height: usize,
     now_ms: i64,
 ) -> Vec<FrameLine> {
-    let Some(run) = state.current_run() else {
-        return vec![
-            whole(
-                truncate(" Workflow run is no longer available", width),
-                Tone::Footer,
-                false,
-            ),
-            whole(truncate(" esc back", width), Tone::Dim, false),
-        ];
-    };
     if width < 48 || height < 12 {
+        let Some(run) = state.current_run() else {
+            return vec![
+                whole(
+                    truncate(" Workflow run is no longer available", width),
+                    Tone::Footer,
+                    false,
+                ),
+                whole(truncate(" esc back", width), Tone::Dim, false),
+            ];
+        };
         return compact_lines(state, run, width, height, now_ms);
     }
-    let mut lines = Vec::with_capacity(height);
-    lines.push(studio_header(state, run, width, now_ms));
-    lines.push(phase_rail(state, run, width));
-    lines.push(whole("─".repeat(width), Tone::Dim, false));
     let body_height = height.saturating_sub(4);
-    let body_lines = match state.view {
-        WorkflowStudioView::Board => board_lines(state, run, width, now_ms),
-        WorkflowStudioView::Timeline => timeline_lines(state, run, width, now_ms),
-        WorkflowStudioView::Graph => graph_lines(state, run, width, now_ms),
+    let (mut lines, body_lines, inspector) = {
+        let Some(run) = state.current_run() else {
+            return vec![
+                whole(
+                    truncate(" Workflow run is no longer available", width),
+                    Tone::Footer,
+                    false,
+                ),
+                whole(truncate(" esc back", width), Tone::Dim, false),
+            ];
+        };
+        let mut lines = Vec::with_capacity(height);
+        lines.push(studio_header(state, run, width, now_ms));
+        lines.push(phase_rail(state, run, width));
+        lines.push(whole("─".repeat(width), Tone::Dim, false));
+        let body_lines = match state.view {
+            WorkflowStudioView::Board => board_lines(state, run, width, now_ms),
+            WorkflowStudioView::Timeline => timeline_lines(state, run, width, now_ms),
+            WorkflowStudioView::Graph => graph_lines(state, run, width, now_ms),
+        };
+        let inspector = state
+            .inspector
+            .then(|| inspector_lines(state, run, width, now_ms));
+        (lines, body_lines, inspector)
     };
-    if state.inspector {
-        let inspector = inspector_lines(state, run, width, now_ms);
+    if let Some(inspector) = inspector {
         if width >= 100 && body_height >= 4 {
+            state.scroll = state
+                .scroll
+                .min(body_lines.len().saturating_sub(body_height));
+            state.inspector_scroll = state
+                .inspector_scroll
+                .min(inspector.len().saturating_sub(body_height));
             let main_width = width.saturating_sub(34);
             let inspector_width = width - main_width;
             for row in 0..body_height {
@@ -269,6 +306,12 @@ fn run_frame_lines(
         } else {
             let inspector_height = (body_height / 2).clamp(4, 12).min(body_height);
             let main_height = body_height.saturating_sub(inspector_height);
+            state.scroll = state
+                .scroll
+                .min(body_lines.len().saturating_sub(main_height));
+            state.inspector_scroll = state
+                .inspector_scroll
+                .min(inspector.len().saturating_sub(inspector_height));
             let main_lines = body_lines
                 .into_iter()
                 .skip(state.scroll)
@@ -283,6 +326,9 @@ fn run_frame_lines(
             lines.extend(pad_lines(side_lines, inspector_height, width));
         }
     } else {
+        state.scroll = state
+            .scroll
+            .min(body_lines.len().saturating_sub(body_height));
         lines.extend(pad_lines(
             body_lines
                 .into_iter()
@@ -369,8 +415,13 @@ fn studio_header(_state: &StudioState, run: &WorkflowRun, width: usize, now_ms: 
         .phase_title
         .as_deref()
         .map_or_else(String::new, |title| format!(" · phase {title}"));
+    let error = run
+        .error
+        .as_deref()
+        .filter(|error| !error.trim().is_empty())
+        .map_or_else(String::new, |error| format!(" · error: {error}"));
     let left = format!(
-        " Workflow Studio · {}  {marker}  {elapsed}{phase}",
+        " Workflow Studio · {}  {marker}  {elapsed}{phase}{error}",
         run.name
     );
     let right = format!(
@@ -597,9 +648,11 @@ fn timeline_lines(
             let start = agent.started_ms.saturating_sub(run.started_ms).max(0);
             let end_ms = agent.ended_ms.unwrap_or(now_ms).max(agent.started_ms);
             let finish = end_ms.saturating_sub(run.started_ms).max(start);
-            let start_col = column_for(start, total_span, bar_width);
-            let end_col =
-                ceil_column_for(finish, total_span, bar_width).clamp(start_col + 1, bar_width);
+            let start_col =
+                column_for(start, total_span, bar_width).min(bar_width.saturating_sub(1));
+            let end_col = ceil_column_for(finish, total_span, bar_width)
+                .max(start_col + 1)
+                .min(bar_width);
             let mut bar = vec![' '; bar_width];
             for cell in bar.iter_mut().take(end_col).skip(start_col) {
                 *cell = if agent.outcome.is_none() {
@@ -741,8 +794,11 @@ fn graph_lines(
         return board_lines(state, run, width, now_ms);
     }
     let columns = run.phases.len();
-    let column_width =
-        ((width.saturating_sub(columns.saturating_sub(1) * 4)) / columns).clamp(14, 26);
+    let gap = columns.saturating_sub(1).saturating_mul(4);
+    let column_width = ((width.saturating_sub(gap)) / columns).clamp(14, 26);
+    if columns.saturating_mul(column_width).saturating_add(gap) > width {
+        return board_lines(state, run, width, now_ms);
+    }
     let visible_agents = filtered_agents(run, state.filter);
     let mut column_lines: Vec<Vec<String>> = Vec::new();
     for phase in &run.phases {
@@ -753,12 +809,9 @@ fn graph_lines(
             .filter(|agent| agent.phase.as_deref() == Some(phase.title.as_str()))
             .collect();
         let inner = column_width.saturating_sub(2);
-        let title = truncate(
-            &format!(" {glyph} {} {state_word} ", phase.title),
-            column_width.saturating_sub(2),
-        );
-        let mut lines = vec![format!("┌{}┐", "─".repeat(column_width.saturating_sub(2)))];
-        lines.push(format!("│{}│", truncate(&title, inner)));
+        let title = truncate(&format!(" {glyph} {} {state_word} ", phase.title), inner);
+        let mut lines = vec![format!("┌{}┐", "─".repeat(inner))];
+        lines.push(format!("│{}│", pad_to(title, inner)));
         for agent in agents.iter().take(8) {
             let (glyph, _) = agent_status(agent, run);
             let marker = if state.selected == Some(agent.seq) {
@@ -770,15 +823,13 @@ fn graph_lines(
                 &format!("{marker}{glyph} #{} {}", agent.seq, agent.label),
                 inner,
             );
-            lines.push(format!("│{label:<inner$}│"));
+            lines.push(format!("│{}│", pad_to(label, inner)));
         }
         if agents.len() > 8 {
-            lines.push(format!(
-                "│{}│",
-                truncate(&format!("  +{} more", agents.len() - 8), inner)
-            ));
+            let more = truncate(&format!("  +{} more", agents.len() - 8), inner);
+            lines.push(format!("│{}│", pad_to(more, inner)));
         }
-        lines.push(format!("└{}┘", "─".repeat(column_width.saturating_sub(2))));
+        lines.push(format!("└{}┘", "─".repeat(inner)));
         column_lines.push(lines);
     }
     let height = column_lines.iter().map(Vec::len).max().unwrap_or(0);
@@ -885,6 +936,16 @@ fn inspector_lines(
         ));
     }
     if let Some(preview) = state.previews.get(&agent.child_id) {
+        if let Some(error) = &preview.error {
+            lines.push(whole(
+                truncate(
+                    &format!("  preview unavailable: {error}"),
+                    width.saturating_sub(1),
+                ),
+                Tone::Error,
+                false,
+            ));
+        }
         for item in preview.lines.iter().take(MAX_PREVIEW_LINES) {
             lines.push(whole(
                 truncate(&format!("  {item}"), width.saturating_sub(1)),
@@ -1037,8 +1098,16 @@ fn compact_lines(
     now_ms: i64,
 ) -> Vec<FrameLine> {
     let _ = now_ms;
+    let error = run
+        .error
+        .as_deref()
+        .filter(|error| !error.trim().is_empty())
+        .map_or_else(String::new, |error| format!(" · {error}"));
     let mut lines = vec![whole(
-        truncate(&format!(" Workflow · {} · {}", run.name, run.status), width),
+        truncate(
+            &format!(" Workflow · {} · {}{error}", run.name, run.status),
+            width,
+        ),
         Tone::Accent,
         false,
     )];

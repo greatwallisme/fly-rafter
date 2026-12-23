@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use fr_commands::execute::Executor;
 use fr_commands::service;
-use fr_commands::types::CommandHost;
+use fr_commands::types::{CommandDefinition, CommandHost, CommandResult};
 
 #[derive(Debug, Default)]
 struct FakeHost {
@@ -330,4 +330,94 @@ fn scoped_dynamic_command_shadows_the_global_in_list_and_execute() {
     .expect("execute global");
     let calls = host.calls.lock().expect("calls").clone();
     assert_eq!(calls[1].1, 7, "the global endpoint serves s2");
+}
+
+fn static_definition(
+    name: &str,
+    description: &str,
+    handler: impl Fn(&fr_commands::types::Invocation<'_>) -> Result<CommandResult, String>
+    + Send
+    + Sync
+    + 'static,
+) -> CommandDefinition {
+    CommandDefinition {
+        definition_id: None,
+        name: name.to_owned(),
+        description: description.to_owned(),
+        hint: None,
+        attachments: false,
+        record_input: true,
+        handler: std::sync::Arc::new(handler),
+    }
+}
+
+#[test]
+fn scoped_dynamic_cannot_shadow_a_static_global_command() {
+    let host = FakeHost::default();
+    let mut executor = Executor::new(true);
+    executor
+        .registry_mut()
+        .register_global(static_definition("alpha", "static alpha", |_| {
+            Ok(CommandResult::success("static"))
+        }))
+        .expect("register static");
+    let mut scoped = register_payload("alpha");
+    scoped["agent"] = json!("s1");
+    let error = call(&executor, &host, service::METHOD_REGISTER, scoped)
+        .expect_err("scoped dynamic over static global refused");
+    assert!(error.contains("already registered"), "{error}");
+    let listed = call(
+        &executor,
+        &host,
+        service::METHOD_LIST,
+        json!({ "agent": "s1" }),
+    )
+    .expect("list");
+    assert_eq!(listed["commands"][0]["description"], json!("static alpha"));
+}
+
+#[test]
+fn static_scoped_command_wins_over_dynamic_global_in_list_and_execute() {
+    let host = FakeHost::default();
+    let mut executor = Executor::new(true);
+    executor
+        .registry_mut()
+        .register_scoped(
+            "s1",
+            static_definition("shared", "static scoped", |_| {
+                Ok(CommandResult::success("static"))
+            }),
+        )
+        .expect("register static scoped");
+    let mut dynamic = register_payload("shared");
+    dynamic["description"] = json!("dynamic global");
+    call(&executor, &host, service::METHOD_REGISTER, dynamic).expect("dynamic global");
+    let listed = call(
+        &executor,
+        &host,
+        service::METHOD_LIST,
+        json!({ "agent": "s1" }),
+    )
+    .expect("list s1");
+    assert_eq!(listed["commands"][0]["description"], json!("static scoped"));
+    let listed_other = call(
+        &executor,
+        &host,
+        service::METHOD_LIST,
+        json!({ "agent": "s2" }),
+    )
+    .expect("list s2");
+    assert_eq!(
+        listed_other["commands"][0]["description"],
+        json!("dynamic global")
+    );
+    let executed = call(
+        &executor,
+        &host,
+        service::METHOD_EXECUTE,
+        json!({ "agent": "s1", "rawInput": "/shared" }),
+    )
+    .expect("execute");
+    assert_eq!(executed["result"]["text"], json!("static"));
+    assert!(host.calls.lock().expect("calls").is_empty());
 }

@@ -28,11 +28,23 @@ impl Engine {
 
     pub(super) fn pause_run(&self, request: &Value) -> Result<Value, String> {
         let run = self.active_run(request, "pause")?;
+        let _callback = run.enter_callback()?;
         if run.is_cancelled() || run.is_settling() {
             return Err("workflow run has settled".to_owned());
         }
-        if !run.is_paused() {
-            run.set_paused(true);
+        let changed = {
+            let _gate = run
+                .progress_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if run.is_paused() {
+                false
+            } else {
+                run.set_paused(true);
+                true
+            }
+        };
+        if changed {
             run.append_record(
                 self,
                 workflow_wire::OBS_CONTROL,
@@ -44,9 +56,14 @@ impl Engine {
 
     pub(super) fn resume_run(&self, request: &Value) -> Result<Value, String> {
         let run = self.active_run(request, "resume")?;
+        let _callback = run.enter_callback()?;
         if run.is_cancelled() || run.is_settling() {
             return Err("workflow run has settled".to_owned());
         }
+        let _gate = run
+            .progress_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if run.is_paused() {
             run.set_paused(false);
             run.append_record(
@@ -69,6 +86,7 @@ impl Engine {
 
     pub(super) fn stop_agent(&self, request: &Value) -> Result<Value, String> {
         let run = self.active_run(request, "stop-agent")?;
+        let _callback = run.enter_callback()?;
         let seq = request
             .get("seq")
             .and_then(Value::as_u64)
@@ -128,6 +146,7 @@ impl Engine {
     )]
     pub(super) fn restart_agent(&self, request: &Value) -> Result<Value, String> {
         let run = self.active_run(request, "restart-agent")?;
+        let _callback = run.enter_callback()?;
         let seq = request
             .get("seq")
             .and_then(Value::as_u64)
@@ -186,6 +205,10 @@ impl Engine {
                 &json!({ "childId": new_child }),
             ) {
                 eprintln!("fr: workflow-ptc: restart cleanup dispose failed: {dispose_error}");
+                run.retired_children
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(new_child);
             }
             return Err(error);
         }

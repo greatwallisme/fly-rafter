@@ -1,14 +1,12 @@
 // Rust guideline compliant 2026-12-23
 //! Workflow Studio state, key handling and service-control actions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fr_host_link::HostLink;
 use fr_wire::services::tui_view::{FrameReply, Key, Mouse, ViewNotice, ViewReply};
-use fr_wire::services::{
-    session_persistence, tui_view, workflow as workflow_wire, workflow_library, working_directory,
-};
+use fr_wire::services::{tui_view, workflow as workflow_wire, workflow_library, working_directory};
 use serde_json::{Value, json};
 
 use crate::model::{
@@ -16,6 +14,8 @@ use crate::model::{
     WorkflowStudioView, filtered_agents,
 };
 use crate::render::build_frame;
+
+mod history;
 
 /// The hard cap on runs retained in one open session.
 pub const MAX_RUNS: usize = 64;
@@ -62,6 +62,8 @@ pub struct InspectorPreview {
     pub lines: Vec<String>,
     /// Last refresh timestamp.
     pub refreshed_ms: i64,
+    /// The read failure text when the preview could not be loaded.
+    pub error: Option<String>,
 }
 
 /// The open Studio state.
@@ -152,24 +154,32 @@ impl StudioState {
 
     /// Resolves the working directory for one session.
     fn resolve_cwd(link: &HostLink, agent: &str) -> Result<String, String> {
+        let mut errors = Vec::new();
         for method in [
             working_directory::METHOD_GET,
             working_directory::METHOD_ENSURE,
         ] {
-            if let Ok(reply) = require_json(
+            match require_json(
                 link,
                 working_directory::SERVICE_NAME,
                 method,
                 &json!({ "agent": agent }),
-            ) && let Some(cwd) = reply.get("cwd").and_then(Value::as_str)
-                && !cwd.is_empty()
-            {
-                return Ok(cwd.to_owned());
+            ) {
+                Ok(reply) => {
+                    if let Some(cwd) = reply.get("cwd").and_then(Value::as_str)
+                        && !cwd.is_empty()
+                    {
+                        return Ok(cwd.to_owned());
+                    }
+                    errors.push(format!("method {method} reply lacks cwd"));
+                }
+                Err(error) => errors.push(error),
             }
         }
-        std::env::current_dir()
-            .map(|path| path.display().to_string())
-            .map_err(|error| format!("workflow studio cannot resolve cwd: {error}"))
+        Err(format!(
+            "workflow studio cannot resolve the working directory for {agent}: {}",
+            errors.join("; ")
+        ))
     }
 
     /// Opens the Studio for one session and loads its durable workflow records.
@@ -183,7 +193,10 @@ impl StudioState {
         self.open = true;
         agent.clone_into(&mut self.session_id);
         self.cwd = cwd;
-        self.load_history(link, agent)?;
+        if let Err(error) = self.load_history(link, agent) {
+            self.reset();
+            return Err(error);
+        }
         self.mode = if self.data.workflows.len() == 1 {
             self.from_list = false;
             Some(StudioMode::Run {
@@ -193,7 +206,7 @@ impl StudioState {
             self.from_list = false;
             Some(StudioMode::RunList)
         };
-        require_json(
+        if let Err(error) = require_json(
             link,
             tui_view::SERVICE_NAME,
             tui_view::METHOD_OPEN,
@@ -201,8 +214,11 @@ impl StudioState {
                 "surface": "workflow-studio",
                 "sessionId": agent,
             }),
-        )
-        .map(|_| ())
+        ) {
+            self.reset();
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn fold_record(
@@ -270,63 +286,19 @@ impl StudioState {
                 run.script = None;
             }
         }
-    }
-
-    fn load_history(&mut self, link: &HostLink, agent: &str) -> Result<(), String> {
-        let types: Vec<&str> = workflow_wire::ALL_RECORD_TYPES.to_vec();
-        let live = require_json(
-            link,
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_READ,
-            &json!({
-                "id": agent,
-                "types": types,
-                "includeSurface": false,
-            }),
-        );
-        match live {
-            Ok(reply) => {
-                if let Some(events) = reply.get("events").and_then(Value::as_array) {
-                    for event in events {
-                        self.fold_record_value(event);
-                    }
+        let mut run_ids: HashSet<String> = HashSet::new();
+        let mut live_children: HashSet<String> = HashSet::new();
+        for run in &self.data.workflows {
+            run_ids.insert(run.id.clone());
+            for agent in &run.agents {
+                if !agent.child_id.is_empty() {
+                    live_children.insert(agent.child_id.clone());
                 }
-                Ok(())
-            }
-            Err(live_error) => {
-                let probe = require_json(
-                    link,
-                    session_persistence::SERVICE_NAME,
-                    session_persistence::METHOD_PERSISTED_COLD_READ,
-                    &json!({ "id": agent, "includeEvents": false }),
-                )
-                .map_err(|probe_error| format!("{live_error}; cold fallback: {probe_error}"))?;
-                let total = probe
-                    .pointer("/log/total")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let mut from = 0_u64;
-                while from < total {
-                    let to = (from + 512).min(total);
-                    let page = require_json(
-                        link,
-                        session_persistence::SERVICE_NAME,
-                        session_persistence::METHOD_PERSISTED_COLD_READ,
-                        &json!({ "id": agent, "from": from, "to": to, "includeEvents": true }),
-                    )?;
-                    if let Some(events) = page.pointer("/log/events").and_then(Value::as_array) {
-                        for event in events {
-                            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-                            if workflow_wire::ALL_RECORD_TYPES.contains(&kind) {
-                                self.fold_record_value(event);
-                            }
-                        }
-                    }
-                    from = to;
-                }
-                Ok(())
             }
         }
+        self.data.workflow_owned.retain(|id| run_ids.contains(id));
+        self.progress.retain(|id, _| live_children.contains(id));
+        self.previews.retain(|id, _| live_children.contains(id));
     }
 
     /// Folds one live kernel workflow event.
@@ -1132,19 +1104,26 @@ impl StudioState {
         };
         let path = format!("{base}/{}.js", run.name);
         let command = format!("/{}", run.name);
-        let exists = require_json(
+        let reply = match require_json(
             link,
             workflow_library::SERVICE_NAME,
             workflow_library::METHOD_LIST,
-            &json!({ "agent": self.session_id, "cwd": self.cwd }),
-        )
-        .ok()
-        .and_then(|reply| reply.get("scripts").and_then(Value::as_array).cloned())
-        .is_some_and(|scripts| {
-            scripts
-                .iter()
-                .any(|entry| entry.get("path").and_then(Value::as_str) == Some(path.as_str()))
-        });
+            &json!({ "agent": self.session_id, "cwd": self.cwd, "scope": scope }),
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.set_notice(&format!("Workflow save failed: {error}"));
+                return;
+            }
+        };
+        let exists = reply
+            .get("scripts")
+            .and_then(Value::as_array)
+            .is_some_and(|scripts| {
+                scripts
+                    .iter()
+                    .any(|entry| entry.get("path").and_then(Value::as_str) == Some(path.as_str()))
+            });
         self.save_dialog = Some(WorkflowSaveDialog {
             scope: scope.to_owned(),
             path,
@@ -1275,101 +1254,6 @@ impl StudioState {
             unchanged: false,
             revision: self.revision,
             lines,
-        }
-    }
-
-    fn maybe_refresh_preview(&mut self, link: &HostLink, now: i64) {
-        if !self.inspector {
-            return;
-        }
-        let Some(run) = self.current_run() else {
-            return;
-        };
-        let Some(seq) = self.selected else {
-            return;
-        };
-        let Some(agent) = run.agents.iter().find(|agent| agent.seq == seq) else {
-            return;
-        };
-        if agent.child_id.is_empty() {
-            return;
-        }
-        let refresh = self
-            .previews
-            .get(&agent.child_id)
-            .is_none_or(|preview| now.saturating_sub(preview.refreshed_ms) >= 500);
-        if !refresh {
-            return;
-        }
-        let preview = Self::fetch_preview(link, &agent.child_id, now);
-        self.previews.insert(agent.child_id.clone(), preview);
-    }
-
-    fn fetch_preview(link: &HostLink, child_id: &str, now: i64) -> InspectorPreview {
-        let read = require_json(
-            link,
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_READ,
-            &json!({ "id": child_id, "includeSurface": false }),
-        );
-        let events = read
-            .ok()
-            .and_then(|reply| reply.get("events").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        let mut lines = Vec::new();
-        for event in events.iter().rev().take(MAX_PREVIEW_LINES) {
-            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-            let data = event.get("data").cloned().unwrap_or(Value::Null);
-            match kind {
-                "tool/call" => {
-                    let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let arguments = data.get("arguments").and_then(Value::as_str).unwrap_or("");
-                    lines.push(format!("▸ {name}: {}", truncate_activity(arguments, 60)));
-                }
-                "tool/result" => {
-                    lines.push(if data.get("error").is_some_and(|value| !value.is_null()) {
-                        "✕ tool result (error)".to_owned()
-                    } else {
-                        "✓ tool result".to_owned()
-                    });
-                }
-                "user/message" => {
-                    if let Some(text) =
-                        data.get("content")
-                            .and_then(Value::as_array)
-                            .and_then(|blocks| {
-                                blocks
-                                    .iter()
-                                    .find_map(|block| block.get("text").and_then(Value::as_str))
-                            })
-                    {
-                        lines.push(format!("prompt: {}", truncate_activity(text, 60)));
-                    }
-                }
-                "assistant/message" => {
-                    if let Some(text) = data.get("message").and_then(|message| {
-                        message
-                            .get("content")
-                            .and_then(Value::as_array)
-                            .and_then(|blocks| {
-                                blocks
-                                    .iter()
-                                    .find_map(|block| block.get("text").and_then(Value::as_str))
-                            })
-                    }) {
-                        lines.push(format!("assistant: {}", truncate_activity(text, 60)));
-                    }
-                }
-                _ => {}
-            }
-            if lines.len() >= MAX_PREVIEW_LINES {
-                break;
-            }
-        }
-        lines.reverse();
-        InspectorPreview {
-            lines,
-            refreshed_ms: now,
         }
     }
 }

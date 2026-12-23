@@ -14,6 +14,8 @@ struct FakeHost {
     files: Mutex<HashMap<String, String>>,
     dirs: Mutex<HashMap<String, Vec<Value>>>,
     workflow_reply: Mutex<Option<Value>>,
+    fail_list_dir: Mutex<Option<String>>,
+    fail_register: Mutex<Option<String>>,
 }
 
 impl FakeHost {
@@ -44,6 +46,10 @@ impl LibraryHost for FakeHost {
             }
             ("fs", 1006) => json!({ "info": { "kind": "directory" } }),
             ("fs", 1012) => {
+                let failure = self.fail_list_dir.lock().expect("fail_list_dir").clone();
+                if let Some(message) = failure {
+                    return Err(message);
+                }
                 let target = payload["target"]["target_key"].as_str().unwrap_or("");
                 json!({ "entries": self.dirs.lock().expect("dirs").get(target).cloned().unwrap_or_default() })
             }
@@ -63,9 +69,14 @@ impl LibraryHost for FakeHost {
                 .clone()
                 .unwrap_or_else(|| json!({ "runId": "wf-1", "jobId": "job-1" })),
             ("commands", 3) => {
+                let failure = self.fail_register.lock().expect("fail_register").clone();
+                if let Some(message) = failure {
+                    return Err(message);
+                }
                 let calls = self.calls.lock().expect("calls").len();
                 json!({ "token": calls as u64 })
             }
+            ("commands", 4) => json!({ "removed": true }),
             other => return Err(format!("unexpected call {other:?}")),
         };
         serde_json::to_vec(&reply).map_err(|error| error.to_string())
@@ -266,4 +277,194 @@ fn run_and_read_resolve_saved_scripts_and_missing_names_are_explicit() {
     )
     .expect("run");
     assert_eq!(run["runId"], json!("wf-1"));
+}
+
+#[test]
+fn save_rejects_unsafe_and_reserved_names_before_writing() {
+    let host = FakeHost::default();
+    let library = library(&host);
+    for (name, expected) in [
+        ("../../pwned", "must match"),
+        ("Bad Name", "must match"),
+        ("workflows", "reserved"),
+    ] {
+        let error = call(
+            &library,
+            2,
+            json!({
+                "cwd": "/ws",
+                "scope": "project",
+                "meta": {"name": name, "description": "d"},
+                "script": "return 1;",
+                "overwrite": true,
+            }),
+        )
+        .expect_err("unsafe name refused");
+        assert!(error.contains(expected), "{name}: {error}");
+        assert!(
+            !host
+                .calls()
+                .iter()
+                .any(|(service, method, _)| service == "fs" && *method == 1013),
+            "no write for {name}"
+        );
+    }
+}
+
+#[test]
+fn scope_filtered_list_returns_a_shadowed_user_entry_and_ignores_user_dir() {
+    let host = FakeHost::default();
+    let script = |name: &str| {
+        let meta = json!({"name": name, "description": "d"});
+        format!(
+            "export const meta = {};\nreturn 1;\n",
+            serde_json::to_string(&meta).expect("meta")
+        )
+    };
+    host.files.lock().expect("files").insert(
+        "/ws/.fly-rafter/workflows/audit.js".to_owned(),
+        script("audit"),
+    );
+    host.files
+        .lock()
+        .expect("files")
+        .insert("/home/workflows/audit.js".to_owned(), script("audit"));
+    host.dirs.lock().expect("dirs").insert(
+        "/ws/.fly-rafter/workflows".to_owned(),
+        vec![json!({
+            "name": "audit.js",
+            "kind": "File",
+            "target": {
+                "target_key": "/ws/.fly-rafter/workflows/audit.js",
+                "display_path": "/ws/.fly-rafter/workflows/audit.js",
+            }
+        })],
+    );
+    host.dirs.lock().expect("dirs").insert(
+        "/home/workflows".to_owned(),
+        vec![json!({
+            "name": "audit.js",
+            "kind": "File",
+            "target": {
+                "target_key": "/home/workflows/audit.js",
+                "display_path": "/home/workflows/audit.js",
+            }
+        })],
+    );
+    let library = WorkflowLibrary::test_with_user_dir(&host, Some("/home".to_owned()));
+    let merged =
+        call(&library, 1, json!({ "cwd": "/ws", "userDir": "/evil" })).expect("merged list");
+    assert_eq!(merged["scripts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        merged["scripts"][0]["path"],
+        json!("/ws/.fly-rafter/workflows/audit.js")
+    );
+    assert!(
+        !host
+            .calls()
+            .iter()
+            .any(|(service, _, payload)| service == "fs" && payload.to_string().contains("/evil")),
+        "request userDir must be ignored"
+    );
+    let user = call(&library, 1, json!({ "cwd": "/ws", "scope": "user" })).expect("user list");
+    assert_eq!(
+        user["scripts"][0]["path"],
+        json!("/home/workflows/audit.js")
+    );
+    let bad = call(&library, 1, json!({ "cwd": "/ws", "scope": "bogus" }))
+        .expect_err("unknown scope refused");
+    assert!(bad.contains("unknown workflow library scope"));
+}
+
+#[test]
+fn list_propagates_filesystem_directory_errors() {
+    let host = FakeHost::default();
+    *host.fail_list_dir.lock().expect("fail_list_dir") =
+        Some("fs list-dir permission denied".to_owned());
+    let library = library(&host);
+    let error = call(&library, 1, json!({ "cwd": "/ws" })).expect_err("fs error surfaces");
+    assert!(error.contains("permission denied"), "{error}");
+}
+
+#[test]
+fn failed_registration_is_not_cached_and_save_refuses_before_writing() {
+    let host = FakeHost::default();
+    *host.fail_register.lock().expect("fail_register") =
+        Some("command \"audit\" is already registered".to_owned());
+    let first = library(&host);
+    let error = call(
+        &first,
+        2,
+        json!({
+            "cwd": "/ws",
+            "scope": "project",
+            "meta": {"name": "audit", "description": "audit flow"},
+            "script": "return 7;",
+        }),
+    )
+    .expect_err("save reports registration refusal");
+    assert!(error.contains("already registered"), "{error}");
+    assert!(
+        !host
+            .calls()
+            .iter()
+            .any(|(service, method, _)| service == "fs" && *method == 1013),
+        "no file written when registration is refused"
+    );
+    *host.fail_register.lock().expect("fail_register") = None;
+    let saved = call(
+        &first,
+        2,
+        json!({
+            "cwd": "/ws",
+            "scope": "project",
+            "meta": {"name": "audit", "description": "audit flow"},
+            "script": "return 7;",
+        }),
+    )
+    .expect("retry registers and saves");
+    assert_eq!(saved["command"], json!("/audit"));
+    let library = library(&host);
+    publish_project_script(&host);
+    *host.fail_register.lock().expect("fail_register") =
+        Some("transient register failure".to_owned());
+    let listed = call(&library, 1, json!({ "cwd": "/ws" })).expect("list returns rows");
+    assert_eq!(
+        listed["scripts"][0]["commandError"],
+        json!("transient register failure")
+    );
+}
+
+#[test]
+fn reserved_workflows_script_is_listed_but_not_registered_as_a_command() {
+    let host = FakeHost::default();
+    let meta = json!({"name": "workflows", "description": "a saved script"});
+    let text = format!(
+        "export const meta = {};\nreturn 1;\n",
+        serde_json::to_string(&meta).expect("meta")
+    );
+    host.files
+        .lock()
+        .expect("files")
+        .insert("/ws/.fly-rafter/workflows/workflows.js".to_owned(), text);
+    host.dirs.lock().expect("dirs").insert(
+        "/ws/.fly-rafter/workflows".to_owned(),
+        vec![json!({
+            "name": "workflows.js",
+            "kind": "File",
+            "target": {
+                "target_key": "/ws/.fly-rafter/workflows/workflows.js",
+                "display_path": "/ws/.fly-rafter/workflows/workflows.js",
+            }
+        })],
+    );
+    let library = library(&host);
+    let listed = call(&library, 1, json!({ "cwd": "/ws" })).expect("list");
+    assert_eq!(listed["scripts"][0]["name"], json!("workflows"));
+    assert!(
+        !host.calls().iter().any(|(service, method, payload)| {
+            service == "commands" && *method == 3 && payload["name"] == json!("workflows")
+        }),
+        "the Workflow Studio command name stays free"
+    );
 }
