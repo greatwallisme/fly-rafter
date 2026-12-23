@@ -729,8 +729,47 @@ fn subagent_preview_keys_message_and_interrupt() {
             plain_key(crossterm::event::KeyCode::Char('i')),
             0
         ),
+        KeyAction::None
+    );
+    assert_eq!(model.subagent_interrupt_confirm.as_deref(), Some("child-2"));
+    let frame = frame_text(&draw_terminal(&mut model, 90, 24));
+    assert!(frame.contains("interrupt? i/y confirm"), "{frame}");
+    assert_eq!(
+        handle_key(
+            &mut model,
+            plain_key(crossterm::event::KeyCode::Char('i')),
+            0
+        ),
         KeyAction::SubagentInterrupt("child-2".to_owned())
     );
+}
+
+#[test]
+fn subagent_panel_shows_interrupt_confirmation_hint() {
+    let mut model = Model::new("s", "/work");
+    model.subagents.push(crate::model::SubagentRow {
+        id: "child-1".to_owned(),
+        label: Some("research".to_owned()),
+        mode: "continuable".to_owned(),
+        created_at: 1,
+    });
+    model.subagent_panel = true;
+    model.apply_subagent_start(&serde_json::json!({
+        "id": "child-1",
+        "parent": "s",
+        "local": true,
+    }));
+    assert_eq!(
+        handle_key(
+            &mut model,
+            plain_key(crossterm::event::KeyCode::Char('i')),
+            0
+        ),
+        KeyAction::None
+    );
+    let frame = frame_text(&draw_terminal(&mut model, 90, 28));
+    assert!(frame.contains("Interrupt subagent?"), "{frame}");
+    assert!(frame.contains("i/y/enter confirm"), "{frame}");
 }
 
 #[test]

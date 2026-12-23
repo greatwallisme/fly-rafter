@@ -173,6 +173,12 @@ pub(super) fn approval_overlay_rect(area: Rect) -> Rect {
     centered_rect(area, width, height)
 }
 
+/// The question dialog's adaptive centered card rectangle (G-09: no
+/// longer clears the whole transcript; long content scrolls inside).
+pub(super) fn question_overlay_rect(area: Rect) -> Rect {
+    adaptive_overlay_rect(area, 36, 100, 20, 10, 24)
+}
+
 /// The credential prompt's outer rectangle.
 pub(super) fn secret_overlay_rect(area: Rect) -> Rect {
     if area.width == 0 || area.height == 0 {

@@ -32,7 +32,7 @@ pub const HELP_ROWS: [&str; 11] = [
     "/schedule · /jobs · /workflows · /queue · /attach · /pin · /archive",
     "/config · /plugins · /mcp  read-only management",
     "/key [<ref>|unset <ref>] · /changes · /terminal [list|new|<id>]",
-    "/details · /plan show · /files · /clear or /new · /export · /exit",
+    "/details · /plan show · /files · /tree · /clear or /new · /export · /exit",
     "/preset  picker · /preset <id> switch agent preset",
     "?  close this help",
 ];

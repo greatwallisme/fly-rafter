@@ -634,6 +634,8 @@ pub struct Model {
     pub subagent_panel: bool,
     /// The highlighted Ctrl+R row.
     pub subagent_selected: usize,
+    /// The subagent id whose interrupt is awaiting a second confirmation.
+    pub subagent_interrupt_confirm: Option<String>,
     /// The open read-only child preview, when any.
     pub subagent_preview: Option<SubagentPreview>,
     /// The open parent-to-child message composer, when any.
@@ -866,6 +868,7 @@ impl Model {
             subagent_deliveries: HashMap::new(),
             subagent_panel: false,
             subagent_selected: 0,
+            subagent_interrupt_confirm: None,
             subagent_preview: None,
             subagent_prompt: None,
             subagent_prompt_draft: None,

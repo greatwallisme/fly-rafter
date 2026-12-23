@@ -264,15 +264,35 @@ pub(super) fn render_subagent_panel(
         &truncate_to_width(&title, usize::from(inner.width)),
         dot_style,
     );
-    let hint = "↑/↓ select · enter transcript · p message · i interrupt · x clear · esc close";
-    let hint_shown = truncate_to_width(hint, usize::from(inner.width));
+    let confirming = model
+        .subagent_interrupt_confirm
+        .as_deref()
+        .is_some_and(|target| {
+            model
+                .subagents
+                .get(model.subagent_selected)
+                .is_some_and(|row| row.id == target)
+        });
+    let (hint, hint_color) = if confirming {
+        (
+            "Interrupt subagent? i/y/enter confirm · n/esc cancel".to_owned(),
+            palette.error,
+        )
+    } else {
+        (
+            "↑/↓ select · enter transcript · p message · i interrupt · x clear · esc close"
+                .to_owned(),
+            palette.dim,
+        )
+    };
+    let hint_shown = truncate_to_width(&hint, usize::from(inner.width));
     draw_inline_text(
         frame,
         area.x.saturating_add(1),
         area.y.saturating_add(area.height.saturating_sub(1)),
         inner.width,
         &hint_shown,
-        fg(palette.dim, mode),
+        fg(hint_color, mode),
     );
 }
 
@@ -291,6 +311,7 @@ pub(super) fn draw_subagent_preview(
     mode: ColorMode,
     now_ms: i64,
     meta: Option<(&str, &str, i64)>,
+    interrupt_confirm: bool,
 ) -> Option<PreviewDrawInfo> {
     if preview.heading != "Subagent" {
         let width = preview_overlay_rect(area).width.saturating_sub(2).max(1);
@@ -375,7 +396,11 @@ pub(super) fn draw_subagent_preview(
         format!(" · {short_id} "),
         fg(palette.dim, mode),
     ));
-    let right_hint = "p msg · i int";
+    let right_hint = if interrupt_confirm {
+        "interrupt? i/y confirm · n/esc cancel"
+    } else {
+        "p msg · i int"
+    };
     let right_width = u16::try_from(display_width(right_hint)).unwrap_or(0);
     let title_total: usize = title_spans
         .iter()
@@ -405,11 +430,22 @@ pub(super) fn draw_subagent_preview(
             overlay.y,
             right_width,
             right_hint,
-            fg(palette.dim, mode),
+            fg(
+                if interrupt_confirm {
+                    palette.error
+                } else {
+                    palette.dim
+                },
+                mode,
+            ),
         );
     }
     let bottom_y = overlay.y.saturating_add(overlay.height.saturating_sub(1));
-    let esc_hint = "esc close";
+    let esc_hint = if interrupt_confirm {
+        "esc cancel"
+    } else {
+        "esc close"
+    };
     let esc_width = u16::try_from(display_width(esc_hint)).unwrap_or(0);
     let show_esc = inner.width >= esc_width.saturating_add(16);
     let status_max = if show_esc {
@@ -417,7 +453,9 @@ pub(super) fn draw_subagent_preview(
     } else {
         inner.width
     };
-    let footer = if search.is_some() {
+    let footer = if interrupt_confirm {
+        "interrupt? i/y confirm · n/esc cancel".to_owned()
+    } else if search.is_some() {
         preview_footer_text(&status, search, match_rows.len())
     } else {
         status
@@ -428,7 +466,14 @@ pub(super) fn draw_subagent_preview(
         bottom_y,
         status_max,
         &truncate_to_width(&footer, usize::from(status_max)),
-        fg(palette.dim, mode),
+        fg(
+            if interrupt_confirm {
+                palette.error
+            } else {
+                palette.dim
+            },
+            mode,
+        ),
     );
     if show_esc {
         draw_inline_text(

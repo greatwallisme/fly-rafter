@@ -490,16 +490,74 @@ pub(super) fn handle_terminal_search_key(
     KeyAction::None
 }
 
+/// Arms a subagent interrupt after checking the target is still running.
+fn arm_subagent_interrupt(model: &mut Model, target: &str) -> KeyAction {
+    if !model.subagent_is_running(target) {
+        model.subagent_interrupt_confirm = None;
+        model.notice(
+            format!("Subagent {target} is not running; nothing to interrupt."),
+            crate::model::Level::Info,
+        );
+        return KeyAction::None;
+    }
+    model.subagent_interrupt_confirm = Some(target.to_owned());
+    KeyAction::None
+}
+
+/// Handles keys while a subagent interrupt confirmation is armed: `i`/`y`/
+/// Enter confirms, `n`/Esc/Ctrl+C cancels, every other key is swallowed.
+fn handle_subagent_interrupt_confirm_key(
+    model: &mut Model,
+    key: KeyEvent,
+    target: &str,
+) -> KeyAction {
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::META);
+    match key.code {
+        KeyCode::Char('i' | 'I' | 'y' | 'Y') | KeyCode::Enter if plain => {
+            model.subagent_interrupt_confirm = None;
+            if model.subagent_is_running(target) {
+                KeyAction::SubagentInterrupt(target.to_owned())
+            } else {
+                model.notice(
+                    format!("Subagent {target} is not running; nothing to interrupt."),
+                    crate::model::Level::Info,
+                );
+                KeyAction::None
+            }
+        }
+        KeyCode::Char('n' | 'N') if plain => {
+            model.subagent_interrupt_confirm = None;
+            KeyAction::None
+        }
+        KeyCode::Esc => {
+            model.subagent_interrupt_confirm = None;
+            KeyAction::None
+        }
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            model.subagent_interrupt_confirm = None;
+            KeyAction::None
+        }
+        _ => KeyAction::None,
+    }
+}
+
 /// Routes one key inside the Ctrl+R subagent catalog (docked, not modal:
 /// Esc closes it; the rest of the panel vocabulary is local).
 pub(super) fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(target) = model.subagent_interrupt_confirm.clone() {
+        return handle_subagent_interrupt_confirm_key(model, key, &target);
+    }
     match key.code {
         KeyCode::Esc => {
             model.subagent_panel = false;
+            model.subagent_interrupt_confirm = None;
             KeyAction::None
         }
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             model.subagent_panel = false;
+            model.subagent_interrupt_confirm = None;
             KeyAction::None
         }
         KeyCode::Up => {
@@ -542,14 +600,8 @@ pub(super) fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> Key
             let Some(row) = model.subagents.get(model.subagent_selected) else {
                 return KeyAction::None;
             };
-            if !model.subagent_is_running(&row.id) {
-                model.notice(
-                    format!("Subagent {} is not running; nothing to interrupt.", row.id),
-                    crate::model::Level::Info,
-                );
-                return KeyAction::None;
-            }
-            KeyAction::SubagentInterrupt(row.id.clone())
+            let target = row.id.clone();
+            arm_subagent_interrupt(model, &target)
         }
         KeyCode::Char('p') => {
             if let Some(id) = model
@@ -729,6 +781,9 @@ pub(super) fn handle_subagent_prompt_key(model: &mut Model, key: KeyEvent) -> Ke
 
 /// Routes one key inside the read-only child-session preview.
 pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+    if let Some(target) = model.subagent_interrupt_confirm.clone() {
+        return handle_subagent_interrupt_confirm_key(model, key, &target);
+    }
     if let Some(action) = handle_preview_chrome_key(model, key) {
         return action;
     }
@@ -743,14 +798,7 @@ pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> K
                 return KeyAction::None;
             }
             KeyCode::Char('i') => {
-                if model.subagent_is_running(&target) {
-                    return KeyAction::SubagentInterrupt(target);
-                }
-                model.notice(
-                    format!("Subagent {target} is not running; nothing to interrupt."),
-                    crate::model::Level::Info,
-                );
-                return KeyAction::None;
+                return arm_subagent_interrupt(model, &target);
             }
             _ => {}
         }
@@ -762,6 +810,7 @@ pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> K
         KeyCode::Esc | KeyCode::Char('q') => {
             model.subagent_preview = None;
             model.preview_search = None;
+            model.subagent_interrupt_confirm = None;
             return KeyAction::None;
         }
         KeyCode::Up => -1,

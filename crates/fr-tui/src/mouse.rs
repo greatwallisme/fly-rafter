@@ -131,11 +131,15 @@ pub fn handle_mouse_outcome(model: &mut Model, mouse: MouseEvent) -> MouseOutcom
                     .map(|&(_, index)| index);
             }
             if model.question.is_some() {
-                model.question_hover = model
-                    .question_hits
-                    .iter()
-                    .find(|entry| entry.row == mouse.row)
-                    .map(|entry| entry.hit);
+                model.question_hover = if model.frame.question.contains(mouse.column, mouse.row) {
+                    model
+                        .question_hits
+                        .iter()
+                        .find(|entry| entry.row == mouse.row)
+                        .map(|entry| entry.hit)
+                } else {
+                    None
+                };
             }
             if model.picker.is_some() {
                 model.picker_hover = picker_row_at(model, mouse.column, mouse.row);
@@ -389,7 +393,7 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
         return;
     }
     if model.question.is_some() {
-        if frame.full.contains(column, row) {
+        if frame.question.contains(column, row) {
             model.question_scroll = adjust_u16(model.question_scroll, delta);
         }
         return;
@@ -466,6 +470,9 @@ fn click_at(model: &mut Model, column: u16, row: u16) -> Option<KeyEvent> {
         return None;
     }
     if model.question.is_some() {
+        if !frame.question.contains(column, row) {
+            return None;
+        }
         let hit = model
             .question_hits
             .iter()

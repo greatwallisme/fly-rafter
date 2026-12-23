@@ -238,6 +238,7 @@ pub(super) const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("status", "Show session diagnostics"),
     ("terminal", "List, open, or close this session's terminal"),
     ("theme", "Select the terminal theme (auto/dark/light)"),
+    ("tree", "Show this folder's session lineage tree"),
     ("workflows", "List workflow runs and inspect their logs"),
     (
         "tui-mode",

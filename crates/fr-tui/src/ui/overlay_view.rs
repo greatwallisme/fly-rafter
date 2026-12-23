@@ -533,6 +533,8 @@ pub(super) fn draw_picker(
             parts.push("Path".to_owned());
         }
         parts.join(" · ")
+    } else if picker.kind == crate::picker::PickerKind::Tree {
+        format!("{} · Filter: {}", picker.title, picker.tree_filter.label())
     } else {
         picker.title.clone()
     };
@@ -617,6 +619,17 @@ pub(super) fn draw_picker(
                 "  "
             };
             let current = if row.current { " *" } else { "" };
+            let fold = if picker.kind == crate::picker::PickerKind::Tree
+                && picker.tree_has_children(&row.value)
+            {
+                if picker.is_tree_collapsed(&row.value) {
+                    " ▸"
+                } else {
+                    " ▾"
+                }
+            } else {
+                ""
+            };
             let label_style = if row.disabled {
                 fg(palette.dim, mode)
             } else if selected {
@@ -637,7 +650,7 @@ pub(super) fn draw_picker(
             };
             lines.push(Line::from(Span::styled(
                 truncate_to_width(
-                    &format!("{marker}{}{current}", row.label),
+                    &format!("{marker}{}{fold}{current}", row.label),
                     usize::from(inner.width),
                 ),
                 label_style,
@@ -942,7 +955,7 @@ pub(super) fn record_question_hit(
     }
 }
 
-/// The full-screen question dialog.
+/// The adaptive question dialog card.
 #[expect(
     clippy::too_many_lines,
     reason = "the dialog renders its per-question and review pages in one ordered pass"
@@ -953,7 +966,7 @@ pub(super) fn record_question_hit(
 )]
 pub(super) fn draw_question(
     frame: &mut Frame,
-    area: Rect,
+    overlay: Rect,
     dialog: &QuestionDialog,
     palette: &Palette,
     mode: ColorMode,
@@ -962,13 +975,13 @@ pub(super) fn draw_question(
     hardware: bool,
     hover: Option<QuestionHit>,
 ) -> QuestionDraw {
-    frame.render_widget(Clear, area);
+    frame.render_widget(Clear, overlay);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .title(Span::styled(" AskUserQuestion ", fg(palette.accent, mode)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(overlay);
+    frame.render_widget(block, overlay);
     if inner.width == 0 || inner.height == 0 {
         return QuestionDraw {
             scroll: 0,

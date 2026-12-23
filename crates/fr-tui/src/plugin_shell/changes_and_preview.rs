@@ -7,6 +7,7 @@ use crate::model::Model;
 use crate::picker::Picker;
 use crate::picker::PickerKind;
 use crate::picker::PickerRow;
+use crate::picker::TreeMeta;
 use fr_wire::event::SessionEventData;
 use serde_json::Value;
 use serde_json::json;
@@ -867,32 +868,47 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
                 if last { "└─" } else { "├─" }
             )
         };
-        let title = if id == model.session_id {
-            model
-                .title
-                .clone()
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or_else(|| "(untitled)".to_owned())
+        let raw_title = if id == model.session_id {
+            model.title.clone()
         } else {
             listed_title(link, header, false)
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or_else(|| "(untitled)".to_owned())
         };
-        let current_marker = if id == model.session_id { " *" } else { "" };
+        let named = raw_title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty());
+        let title = raw_title
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "(untitled)".to_owned());
         let id8: String = id.chars().take(8).collect();
         let mut detail = format!("{} · {id8}", relative_age(now, *created_at));
-        if header
+        let has_parent = header
             .get("parentSession")
-            .is_some_and(|value| !value.is_null())
-        {
+            .is_some_and(|value| !value.is_null());
+        if has_parent {
             detail.push_str(" · [fork]");
         }
-        if header.get("origin").and_then(Value::as_str) == Some("subagent") {
+        let subagent = header.get("origin").and_then(Value::as_str) == Some("subagent");
+        if subagent {
             detail.push_str(" · [subagent]");
         }
         let is_live = live.get(&id).and_then(Value::as_bool).unwrap_or(false);
         let disabled = is_live || id == model.session_id;
-        let mut row = PickerRow::new(id, format!("{prefix}{title}{current_marker}"), detail);
+        let parent = header
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .filter(|parent| headers.contains_key(*parent) && *parent != id.as_str())
+            .map(str::to_owned);
+        let mut row = PickerRow::new(id.clone(), title.clone(), detail).with_tree(TreeMeta {
+            parent,
+            prefix,
+            title,
+            named,
+            fork: has_parent,
+            subagent,
+        });
+        if id == model.session_id {
+            row = row.current();
+        }
         if disabled {
             row = row.disabled();
         }

@@ -16,9 +16,9 @@ pub use text_layout::format_elapsed;
 use text_layout::{
     adaptive_overlay_rect, approval_overlay_rect, bordered_inner, cell, display_width, fg,
     filter_window, picker_overlay_rect, place_focused_cursor, preview_overlay_rect,
-    render_bottom_rows, render_scrollbar, render_scrolled_rows, rule_with_hint, scroll_status,
-    search_overlay_rect, search_snippet, secret_overlay_rect, selected_style, split_boundary,
-    wrap_styled_line, wrapped_plain_preview,
+    question_overlay_rect, render_bottom_rows, render_scrollbar, render_scrolled_rows,
+    rule_with_hint, scroll_status, search_overlay_rect, search_snippet, secret_overlay_rect,
+    selected_style, split_boundary, wrap_styled_line, wrapped_plain_preview,
 };
 pub(crate) use text_layout::{truncate_to_width, wrapped_height};
 mod timeline_cache;

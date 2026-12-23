@@ -205,7 +205,8 @@ fn tree_picker_builds_parent_child_lineage_with_current_disabled() {
     let picker = tree_picker(&host, &model).expect("tree picker");
     assert_eq!(picker.kind, crate::picker::PickerKind::Tree);
     assert_eq!(picker.rows.len(), 2, "other cwd rows stay out of the tree");
-    assert!(picker.rows[0].label.contains("Current *"));
+    assert_eq!(picker.rows[0].label, "Current");
+    assert!(picker.rows[0].current);
     assert!(
         picker.rows[0].disabled,
         "the current session is not resumable"
@@ -213,6 +214,9 @@ fn tree_picker_builds_parent_child_lineage_with_current_disabled() {
     assert!(picker.rows[1].label.starts_with("└─ Child title"));
     assert!(picker.rows[1].detail.contains("[fork]"));
     assert!(!picker.rows[1].disabled);
+    let tree = picker.rows[1].tree.as_ref().expect("tree metadata");
+    assert_eq!(tree.parent.as_deref(), Some("s-current"));
+    assert!(tree.fork);
     picker.confirm().expect("child is adoptable");
 }
 

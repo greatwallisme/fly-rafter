@@ -12,6 +12,8 @@
 //! (type-to-filter, wrapping cursor, current-row marker); the rendering
 //! lives in [`crate::ui`], the key routing in [`crate::keys`].
 
+use std::collections::HashSet;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::complete::fuzzy_score;
@@ -69,7 +71,9 @@ impl PickerKind {
             Self::Resume => {
                 "tab scope · ^S/^N/^P · ^R/^D · ^V preview · ^Y copy · enter confirm · esc cancel"
             }
-            Self::Tree => "type filter · ↑/↓ · ^V preview · ^Y copy · enter open · esc cancel",
+            Self::Tree => {
+                "type filter · ↑/↓ · ^←/→ fold · ^O filter · ^R rename · ^V preview · ^Y copy · enter open · esc cancel"
+            }
             Self::Model | Self::Preset => {
                 "type to filter · ↑/↓ select · enter confirm · esc cancel"
             }
@@ -111,6 +115,85 @@ pub struct PickerRow {
     pub disabled: bool,
     /// The session cwd for resume rows (empty for non-session pickers).
     pub cwd: String,
+    /// Session-tree metadata for `/tree` rows (absent elsewhere).
+    pub tree: Option<TreeMeta>,
+}
+
+/// Rendering and filtering metadata for one session-tree row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeMeta {
+    /// The parent session id, when this node hangs below another node.
+    pub parent: Option<String>,
+    /// The branch connector prefix (`├─` / `└─` with indentation).
+    pub prefix: String,
+    /// The raw session title (used to pre-fill rename and re-render labels).
+    pub title: String,
+    /// Whether the node has a real title rather than the untitled fallback.
+    pub named: bool,
+    /// Whether the node is a fork of its parent.
+    pub fork: bool,
+    /// Whether the node is a subagent-origin session.
+    pub subagent: bool,
+}
+
+/// The `/tree` display filter mode, cycled with Ctrl+O / Ctrl+Shift+O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeFilter {
+    /// Every session in the current workspace tree.
+    All,
+    /// Hide subagent-origin sessions.
+    NoSubagent,
+    /// Keep only forked sessions.
+    Forks,
+    /// Keep only sessions with an explicit title.
+    Named,
+}
+
+impl TreeFilter {
+    const ORDER: [Self; 4] = [Self::All, Self::NoSubagent, Self::Forks, Self::Named];
+
+    /// The display label shown in the picker title.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::NoSubagent => "No subagents",
+            Self::Forks => "Forks",
+            Self::Named => "Named",
+        }
+    }
+
+    const fn next(self) -> Self {
+        let index = match self {
+            Self::All => 0,
+            Self::NoSubagent => 1,
+            Self::Forks => 2,
+            Self::Named => 3,
+        };
+        Self::ORDER[(index + 1) % Self::ORDER.len()]
+    }
+
+    const fn previous(self) -> Self {
+        let index = match self {
+            Self::All => 0,
+            Self::NoSubagent => 1,
+            Self::Forks => 2,
+            Self::Named => 3,
+        };
+        Self::ORDER[(index + Self::ORDER.len() - 1) % Self::ORDER.len()]
+    }
+
+    const fn matches(self, row: &PickerRow) -> bool {
+        let Some(tree) = row.tree.as_ref() else {
+            return true;
+        };
+        match self {
+            Self::All => true,
+            Self::NoSubagent => !tree.subagent,
+            Self::Forks => tree.fork,
+            Self::Named => tree.named,
+        }
+    }
 }
 
 /// Collapses line breaks in display text so a two-line row stays two lines
@@ -138,6 +221,7 @@ impl PickerRow {
             current: false,
             disabled: false,
             cwd: String::new(),
+            tree: None,
         }
     }
 
@@ -145,6 +229,14 @@ impl PickerRow {
     #[must_use]
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
         self.cwd = cwd.into();
+        self
+    }
+
+    /// Attaches session-tree metadata and builds the display label.
+    #[must_use]
+    pub fn with_tree(mut self, tree: TreeMeta) -> Self {
+        self.label = one_line(format!("{}{}", tree.prefix, tree.title));
+        self.tree = Some(tree);
         self
     }
 
@@ -240,6 +332,10 @@ pub struct Picker {
     pub delete_confirm: Option<String>,
     /// The current session working directory (the default resume scope).
     pub resume_cwd: String,
+    /// `/tree` display filter mode.
+    pub tree_filter: TreeFilter,
+    /// `/tree` nodes whose descendants are folded away.
+    tree_collapsed: HashSet<String>,
     /// The unfiltered open-time snapshot the filter is applied against.
     all: Vec<PickerRow>,
 }
@@ -264,6 +360,8 @@ impl Picker {
             resume_show_path: false,
             delete_confirm: None,
             resume_cwd: String::new(),
+            tree_filter: TreeFilter::All,
+            tree_collapsed: HashSet::new(),
             all: rows,
         };
         picker.refilter();
@@ -422,7 +520,12 @@ impl Picker {
     pub fn rename_value(&mut self, value: &str, label: &str) {
         for row in &mut self.all {
             if row.value == value {
-                label.clone_into(&mut row.label);
+                if let Some(tree) = row.tree.as_mut() {
+                    label.clone_into(&mut tree.title);
+                    row.label = one_line(format!("{}{}", tree.prefix, tree.title));
+                } else {
+                    label.clone_into(&mut row.label);
+                }
             }
         }
         self.refilter();
@@ -456,6 +559,80 @@ impl Picker {
     pub fn toggle_resume_path(&mut self) {
         self.resume_show_path = !self.resume_show_path;
         self.refilter();
+    }
+
+    /// Ctrl+O: cycle the `/tree` display filter forward.
+    pub fn cycle_tree_filter_forward(&mut self) {
+        self.tree_filter = self.tree_filter.next();
+        self.refilter();
+    }
+
+    /// Ctrl+Shift+O: cycle the `/tree` display filter backward.
+    pub fn cycle_tree_filter_backward(&mut self) {
+        self.tree_filter = self.tree_filter.previous();
+        self.refilter();
+    }
+
+    /// Whether one `/tree` node has visible child rows.
+    #[must_use]
+    pub fn tree_has_children(&self, value: &str) -> bool {
+        self.all
+            .iter()
+            .any(|row| row.tree.as_ref().and_then(|tree| tree.parent.as_deref()) == Some(value))
+    }
+
+    /// Whether one `/tree` node is currently folded.
+    #[must_use]
+    pub fn is_tree_collapsed(&self, value: &str) -> bool {
+        self.tree_collapsed.contains(value)
+    }
+
+    /// Ctrl+Left: fold the selected `/tree` node's descendants.
+    pub fn collapse_tree_selected(&mut self) {
+        let Some(value) = self.selected_row().map(|row| row.value.clone()) else {
+            return;
+        };
+        if self.tree_has_children(&value) && self.tree_collapsed.insert(value) {
+            self.refilter();
+        }
+    }
+
+    /// Ctrl+Right: unfold the selected `/tree` node's descendants.
+    pub fn expand_tree_selected(&mut self) {
+        let Some(value) = self.selected_row().map(|row| row.value.clone()) else {
+            return;
+        };
+        if self.tree_collapsed.remove(&value) {
+            self.refilter();
+        }
+    }
+
+    fn tree_ancestor_collapsed(&self, value: &str) -> bool {
+        if self.tree_collapsed.is_empty() {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        let mut current = self
+            .all
+            .iter()
+            .find(|row| row.value == value)
+            .and_then(|row| row.tree.as_ref())
+            .and_then(|tree| tree.parent.as_deref());
+        while let Some(parent) = current {
+            if !seen.insert(parent) {
+                break;
+            }
+            if self.tree_collapsed.contains(parent) {
+                return true;
+            }
+            current = self
+                .all
+                .iter()
+                .find(|row| row.value == parent)
+                .and_then(|row| row.tree.as_ref())
+                .and_then(|tree| tree.parent.as_deref());
+        }
+        false
     }
 
     /// The selected row, when the filtered list has one.
@@ -538,6 +715,11 @@ impl Picker {
                     if self.resume_named_only && row.label == "(untitled)" {
                         return false;
                     }
+                }
+                if self.kind == PickerKind::Tree
+                    && (self.tree_ancestor_collapsed(&row.value) || !self.tree_filter.matches(row))
+                {
+                    return false;
                 }
                 true
             })
@@ -851,5 +1033,80 @@ mod tests {
         assert_eq!(picker.rows.len(), 0, "filter no longer matches");
         picker.clear_filter();
         assert!(picker.rows.iter().any(|row| row.label == "Renamed"));
+    }
+
+    #[test]
+    fn tree_picker_filters_folds_and_renames_without_losing_prefixes() {
+        fn tree_row(
+            value: &str,
+            parent: Option<&str>,
+            prefix: &str,
+            title: &str,
+            named: bool,
+            fork: bool,
+            subagent: bool,
+        ) -> PickerRow {
+            PickerRow::new(value, title, "now").with_tree(TreeMeta {
+                parent: parent.map(str::to_owned),
+                prefix: prefix.to_owned(),
+                title: title.to_owned(),
+                named,
+                fork,
+                subagent,
+            })
+        }
+        let rows = vec![
+            tree_row("root", None, "", "Root", true, false, false).current(),
+            tree_row("child", Some("root"), "└─ ", "Child", true, true, false),
+            tree_row(
+                "grand",
+                Some("child"),
+                "  └─ ",
+                "(untitled)",
+                false,
+                false,
+                true,
+            ),
+        ];
+        let mut picker = Picker::new(PickerKind::Tree, "Session tree", rows);
+        let values = |picker: &Picker| {
+            picker
+                .rows
+                .iter()
+                .map(|row| row.value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(&picker), vec!["root", "child", "grand"]);
+        picker.collapse_tree_selected();
+        assert!(picker.is_tree_collapsed("root"));
+        assert_eq!(values(&picker), vec!["root"]);
+        picker.expand_tree_selected();
+        assert_eq!(values(&picker), vec!["root", "child", "grand"]);
+        picker.cycle_tree_filter_forward();
+        assert_eq!(values(&picker), vec!["root", "child"]);
+        picker.cycle_tree_filter_forward();
+        assert_eq!(values(&picker), vec!["child"]);
+        picker.cycle_tree_filter_forward();
+        assert_eq!(values(&picker), vec!["root", "child"]);
+        picker.cycle_tree_filter_backward();
+        assert_eq!(values(&picker), vec!["child"]);
+        picker.cycle_tree_filter_backward();
+        assert_eq!(values(&picker), vec!["root", "child"]);
+        picker.cycle_tree_filter_backward();
+        assert_eq!(values(&picker), vec!["root", "child", "grand"]);
+        picker.selected = 1;
+        picker.rename_value("child", "Renamed Child");
+        let child = picker
+            .rows
+            .iter()
+            .find(|row| row.value == "child")
+            .expect("renamed child");
+        assert_eq!(child.label, "└─ Renamed Child");
+        assert_eq!(
+            child.tree.as_ref().map(|tree| tree.title.as_str()),
+            Some("Renamed Child")
+        );
+        assert!(picker.rows[0].current, "the current marker survives rename");
+        assert_eq!(picker.rows[0].label, "Root");
     }
 }

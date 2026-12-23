@@ -12,6 +12,25 @@ fn ctrl(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
 }
 
+fn tree_row(
+    value: &str,
+    parent: Option<&str>,
+    prefix: &str,
+    title: &str,
+    named: bool,
+    fork: bool,
+    subagent: bool,
+) -> PickerRow {
+    PickerRow::new(value, title, "now").with_tree(crate::picker::TreeMeta {
+        parent: parent.map(str::to_owned),
+        prefix: prefix.to_owned(),
+        title: title.to_owned(),
+        named,
+        fork,
+        subagent,
+    })
+}
+
 #[test]
 fn enter_submits_and_slash_lines_become_commands() {
     let mut model = Model::new("s", "/w");
@@ -162,8 +181,15 @@ fn the_subagent_panel_opens_interrupts_and_composes_messages() {
     );
     assert_eq!(
         handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None,
+        "the first i only arms confirmation"
+    );
+    assert_eq!(model.subagent_interrupt_confirm.as_deref(), Some("child-2"));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
         KeyAction::SubagentInterrupt("child-2".to_owned())
     );
+    assert!(model.subagent_interrupt_confirm.is_none());
     assert_eq!(
         handle_key(&mut model, key(KeyCode::Char('p')), 0),
         KeyAction::None
@@ -736,6 +762,22 @@ fn ctrl_v_in_the_resume_picker_requests_a_preview_and_keeps_the_picker() {
         })
     );
     assert!(model.picker.is_some(), "preview leaves the picker open");
+
+    let mut tree = Model::new("s", "/w");
+    tree.open_picker(Picker::new(
+        PickerKind::Tree,
+        "Session tree",
+        vec![PickerRow::new("session-2", "Two", "2m ago")],
+    ));
+    assert_eq!(
+        handle_key(&mut tree, ctrl_v, 0),
+        KeyAction::PickerPreview(PickerChoice {
+            kind: PickerKind::Tree,
+            value: "session-2".to_owned(),
+            target: None,
+        })
+    );
+    assert!(tree.picker.is_some(), "tree preview keeps the picker open");
 
     let mut other = Model::new("s", "/w");
     other.open_picker(Picker::new(
@@ -1458,6 +1500,11 @@ fn subagent_panel_keeps_draft_and_interrupt_requires_running() {
     }));
     assert_eq!(
         handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.subagent_interrupt_confirm.as_deref(), Some("child-1"));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
         KeyAction::SubagentInterrupt("child-1".to_owned())
     );
     // PageDown/Home move the panel selection.
@@ -1471,6 +1518,153 @@ fn subagent_panel_keeps_draft_and_interrupt_requires_running() {
     assert_eq!(model.subagent_selected, 1);
     handle_key(&mut model, key(KeyCode::Home), 0);
     assert_eq!(model.subagent_selected, 0);
+}
+
+#[test]
+fn subagent_interrupt_confirmation_cancels_and_clears_on_end() {
+    let mut model = Model::new("s", "/work");
+    model.subagents.push(crate::model::SubagentRow {
+        id: "child-1".to_owned(),
+        label: Some("research".to_owned()),
+        mode: "continuable".to_owned(),
+        created_at: 1,
+    });
+    model.subagent_panel = true;
+    model.apply_subagent_start(&serde_json::json!({
+        "id": "child-1",
+        "parent": "s",
+        "local": true,
+    }));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.subagent_interrupt_confirm.as_deref(), Some("child-1"));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc), 0),
+        KeyAction::None
+    );
+    assert!(model.subagent_interrupt_confirm.is_none());
+    assert!(
+        model.subagent_panel,
+        "esc cancels the confirmation, not the panel"
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('n')), 0),
+        KeyAction::None
+    );
+    assert!(model.subagent_interrupt_confirm.is_none());
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None
+    );
+    model.apply_subagent_end(&serde_json::json!({
+        "id": "child-1",
+        "parent": "s",
+        "stopReason": "completed",
+    }));
+    assert!(
+        model.subagent_interrupt_confirm.is_none(),
+        "a finished subagent clears the pending confirmation"
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None,
+        "an idle subagent cannot arm confirmation"
+    );
+    assert!(model.subagent_interrupt_confirm.is_none());
+}
+
+#[test]
+fn tree_picker_keys_cycle_filter_fold_and_rename() {
+    let mut model = Model::new("s", "/work");
+    model.picker = Some(Picker::new(
+        PickerKind::Tree,
+        "Session tree",
+        vec![
+            tree_row("root", None, "", "Root", true, false, false),
+            tree_row("child", Some("root"), "└─ ", "Child", true, true, false),
+            tree_row(
+                "grand",
+                Some("child"),
+                "  └─ ",
+                "(untitled)",
+                false,
+                false,
+                true,
+            ),
+        ],
+    ));
+    assert_eq!(model.picker.as_ref().expect("picker").rows.len(), 3);
+    assert_eq!(
+        handle_key(&mut model, ctrl('o'), 0),
+        KeyAction::None,
+        "Ctrl+O cycles the tree filter inside the picker"
+    );
+    let picker = model.picker.as_ref().expect("picker");
+    assert_eq!(picker.tree_filter, crate::picker::TreeFilter::NoSubagent);
+    assert_eq!(picker.rows.len(), 2);
+    assert_eq!(handle_key(&mut model, ctrl('o'), 0), KeyAction::None);
+    assert_eq!(
+        model.picker.as_ref().expect("picker").tree_filter,
+        crate::picker::TreeFilter::Forks
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").rows.len(), 1);
+    let shift_ctrl_o = KeyEvent::new(
+        KeyCode::Char('O'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    );
+    assert_eq!(handle_key(&mut model, shift_ctrl_o, 0), KeyAction::None);
+    assert_eq!(
+        model.picker.as_ref().expect("picker").tree_filter,
+        crate::picker::TreeFilter::NoSubagent
+    );
+    assert_eq!(handle_key(&mut model, ctrl('o'), 0), KeyAction::None);
+    assert_eq!(
+        model.picker.as_ref().expect("picker").tree_filter,
+        crate::picker::TreeFilter::Forks
+    );
+    // Return to All isn't needed for fold; use the root's row in a fresh picker.
+    model.picker = Some(Picker::new(
+        PickerKind::Tree,
+        "Session tree",
+        vec![
+            tree_row("root", None, "", "Root", true, false, false),
+            tree_row("child", Some("root"), "└─ ", "Child", true, true, false),
+            tree_row(
+                "grand",
+                Some("child"),
+                "  └─ ",
+                "(untitled)",
+                false,
+                false,
+                true,
+            ),
+        ],
+    ));
+    assert_eq!(handle_key(&mut model, ctrl('o'), 0), KeyAction::None);
+    model
+        .picker
+        .as_mut()
+        .expect("picker")
+        .cycle_tree_filter_backward();
+    let ctrl_left = KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_left, 0), KeyAction::None);
+    let picker = model.picker.as_ref().expect("picker");
+    assert!(picker.is_tree_collapsed("root"));
+    assert_eq!(picker.rows.len(), 1);
+    let ctrl_right = KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_right, 0), KeyAction::None);
+    assert_eq!(model.picker.as_ref().expect("picker").rows.len(), 3);
+    let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_r, 0), KeyAction::None);
+    let prompt = model.rename_prompt.as_ref().expect("rename prompt");
+    assert_eq!(prompt.target, "root");
+    assert_eq!(prompt.text, "Root");
 }
 
 #[test]

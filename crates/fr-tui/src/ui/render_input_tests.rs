@@ -393,8 +393,20 @@ fn question_other_editing_draws_its_caret() {
         .backend_mut()
         .get_cursor_position()
         .expect("cursor position");
-    // inner (1,1); rows: question, option, Other; prefix "> 2. Other: ".
-    assert_eq!((cursor.x, cursor.y), (16, 3));
+    // The question is a centered adaptive card, not a full-screen clear.
+    let inner = model.frame.question_inner;
+    assert!(
+        model.frame.question.width < model.frame.full.width
+            && model.frame.question.height < model.frame.full.height,
+        "question card stays adaptive: {:?}",
+        model.frame.question
+    );
+    // rows: question, option, Other; prefix "> 2. Other: " (12) + "abc" (3).
+    assert_eq!(
+        (cursor.x, cursor.y),
+        (inner.x + 15, inner.y + 2),
+        "caret follows the adaptive question inner origin"
+    );
 
     // A plan preview opened over the question takes focus away again.
     model.plan_preview = Some(crate::model::PlanPreview {
@@ -441,8 +453,13 @@ fn question_other_caret_tracks_mid_text_position() {
         .backend_mut()
         .get_cursor_position()
         .expect("cursor position");
-    // inner (1,1); row 3; prefix "> 2. Other: " is 12 cells, caret 1 -> 13.
-    assert_eq!((cursor.x, cursor.y), (14, 3));
+    // Prefix "> 2. Other: " is 12 cells, caret 1 -> column offset 13; row 2.
+    let inner = model.frame.question_inner;
+    assert_eq!(
+        (cursor.x, cursor.y),
+        (inner.x + 13, inner.y + 2),
+        "caret follows the adaptive question inner origin"
+    );
 }
 
 #[test]

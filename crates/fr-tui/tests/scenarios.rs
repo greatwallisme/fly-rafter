@@ -2197,6 +2197,7 @@ fn help_panel_carries_the_local_command_hints() {
         "/attach",
         "/pin",
         "/archive",
+        "/tree",
     ] {
         assert!(
             rendered.contains(command),

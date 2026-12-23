@@ -472,7 +472,7 @@ pub(super) fn handle_key_event(
                 *dirty = true;
             }
             KeyAction::PickerPreview(choice) => {
-                if choice.kind == PickerKind::Resume
+                if matches!(choice.kind, PickerKind::Resume | PickerKind::Tree)
                     && let Err(message) =
                         open_session_preview(&link, &mut core.model, &choice.value)
                 {

@@ -4,11 +4,12 @@ use super::{
     draw_job_output, draw_picker, draw_plan_preview, draw_question, draw_rename_prompt,
     draw_search_panel, draw_secret_prompt, draw_settings, draw_subagent_preview,
     draw_subagent_prompt, draw_terminal, draw_workflow_overlay, fg, help_lines, job_panel_height,
-    picker_overlay_rect, place_focused_cursor, queue_band_lines, queue_band_rows,
-    render_delegation_card, render_goal_strip, render_job_panel, render_jobs_strip,
-    render_subagent_panel, render_task_panel, render_task_strip, render_timeline, rule_with_hint,
-    running_summary_rows, secret_overlay_rect, subagent_panel_height, subagent_prompt_rect,
-    subagent_prompt_rows, sync_preview_search, todo_panel_height, truncate_to_width,
+    picker_overlay_rect, place_focused_cursor, question_overlay_rect, queue_band_lines,
+    queue_band_rows, render_delegation_card, render_goal_strip, render_job_panel,
+    render_jobs_strip, render_subagent_panel, render_task_panel, render_task_strip,
+    render_timeline, rule_with_hint, running_summary_rows, secret_overlay_rect,
+    subagent_panel_height, subagent_prompt_rect, subagent_prompt_rows, sync_preview_search,
+    todo_panel_height, truncate_to_width,
 };
 use crate::env::ColorMode;
 use crate::input_layout;
@@ -269,6 +270,10 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     );
     let approval_rect = approval_overlay_rect(area);
     let secret_rect = secret_overlay_rect(area);
+    let question_rect = model.question.as_ref().map_or_else(
+        || Rect::new(area.x, area.y, 0, 0),
+        |_| question_overlay_rect(area),
+    );
     let subagent_prompt_height = model.subagent_prompt.as_ref().map_or(3, |prompt| {
         let caret = model
             .subagent_prompt_caret
@@ -286,8 +291,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         jump_latest: CellRect::default(),
         picker: cell(picker_rect),
         picker_inner: cell(bordered_inner(picker_rect)),
-        question: cell(area),
-        question_inner: cell(bordered_inner(area)),
+        question: cell(question_rect),
+        question_inner: cell(bordered_inner(question_rect)),
         approval: cell(approval_rect),
         approval_inner: cell(bordered_inner(approval_rect)),
         secret: cell(secret_rect),
@@ -714,7 +719,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     if let Some(question) = &model.question {
         let rendered = draw_question(
             frame,
-            area,
+            question_rect,
             question,
             palette,
             mode,
@@ -792,6 +797,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             mode,
             now_ms,
             meta,
+            model.subagent_interrupt_confirm.as_deref() == Some(preview.id.as_str()),
         );
         sync_preview_search(model, info);
     }

@@ -219,6 +219,23 @@ tmux send-keys -t "$SESSION" Enter
 wait_for "Reasoning blocks hidden."
 expect_absent "Unknown command"
 
+# 5b. `/tree` is advertised in the slash menu (the local command table joins
+#     the service rows) and opens the session tree overlay.
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/tree"
+sleep 0.6
+expect_visible "lineage tree"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/tree"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Session tree"
+tmux send-keys -t "$SESSION" Escape
+sleep 0.2
+expect_absent "Session tree"
+
 # 6. Clean exit and terminal restoration.
 tmux send-keys -t "$SESSION" C-c
 sleep 0.2

@@ -72,13 +72,17 @@ pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         }
         KeyCode::Char('r')
             if key.modifiers.contains(KeyModifiers::CONTROL)
-                && picker.kind == PickerKind::Resume =>
+                && matches!(picker.kind, PickerKind::Resume | PickerKind::Tree) =>
         {
             if let Some(row) = picker.selected_row() {
-                let text = if row.label == "(untitled)" {
+                let raw = row
+                    .tree
+                    .as_ref()
+                    .map_or(row.label.as_str(), |tree| tree.title.as_str());
+                let text = if raw == "(untitled)" {
                     String::new()
                 } else {
-                    row.label.clone()
+                    raw.to_owned()
                 };
                 let caret = text.len();
                 model.rename_prompt = Some(crate::model::RenamePrompt {
@@ -124,6 +128,28 @@ pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 && picker.kind == PickerKind::Resume =>
         {
             picker.toggle_resume_path();
+            KeyAction::None
+        }
+        KeyCode::Char('o' | 'O')
+            if key.modifiers.contains(KeyModifiers::CONTROL) && picker.kind == PickerKind::Tree =>
+        {
+            if key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::Char('O') {
+                picker.cycle_tree_filter_backward();
+            } else {
+                picker.cycle_tree_filter_forward();
+            }
+            KeyAction::None
+        }
+        KeyCode::Left
+            if key.modifiers.contains(KeyModifiers::CONTROL) && picker.kind == PickerKind::Tree =>
+        {
+            picker.collapse_tree_selected();
+            KeyAction::None
+        }
+        KeyCode::Right
+            if key.modifiers.contains(KeyModifiers::CONTROL) && picker.kind == PickerKind::Tree =>
+        {
+            picker.expand_tree_selected();
             KeyAction::None
         }
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {

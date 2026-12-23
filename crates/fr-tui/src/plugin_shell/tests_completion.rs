@@ -577,6 +577,21 @@ fn the_local_command_table_covers_clear_and_exit() {
 }
 
 #[test]
+fn tree_is_advertised_in_the_slash_menu() {
+    let (_, description) = LOCAL_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == "tree")
+        .expect("tree is a local command");
+    assert!(
+        description.contains("lineage tree"),
+        "tree description names the tree view: {description}"
+    );
+    let row = local_command_row("tree", description, "tr").expect("tree ranks for /tr");
+    assert_eq!(row.1, "/tree");
+    assert_eq!(row.2, *description);
+}
+
+#[test]
 fn clear_and_exit_appear_in_the_slash_menu() {
     for query in ["cl", "cle", "ex", "exi"] {
         assert!(

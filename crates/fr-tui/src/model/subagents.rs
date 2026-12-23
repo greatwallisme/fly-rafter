@@ -254,6 +254,9 @@ impl Model {
         let Some(id) = payload.get("id").and_then(Value::as_str) else {
             return;
         };
+        if self.subagent_interrupt_confirm.as_deref() == Some(id) {
+            self.subagent_interrupt_confirm = None;
+        }
         self.delegations.retain(|row| row.id != id);
         let reason = payload
             .get("stopReason")
@@ -549,6 +552,13 @@ impl Model {
         self.subagent_lineage.remove(id);
         self.subagent_deliveries.remove(id);
         self.cleared_subagents.insert(id.to_owned());
+        if self
+            .subagent_interrupt_confirm
+            .as_deref()
+            .is_some_and(|target| target == id || descendants.iter().any(|child| child == target))
+        {
+            self.subagent_interrupt_confirm = None;
+        }
         for child in descendants {
             self.subagent_lineage.remove(&child);
             self.subagent_deliveries.remove(&child);
