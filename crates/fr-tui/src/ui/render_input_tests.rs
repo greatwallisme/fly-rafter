@@ -244,6 +244,30 @@ fn overlays_suppress_the_editor_caret_and_focus_their_own_input() {
         .get_cursor_position()
         .expect("cursor position");
     assert_eq!((cursor.x, cursor.y), (inner.x + 9, inner.y));
+
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Session".to_owned(),
+        id: "session-1".to_owned(),
+        title: "One".to_owned(),
+        lines: vec!["line 1".to_owned(), "line 2".to_owned()],
+        scroll: 0,
+        follow_tail: false,
+    });
+    assert_eq!(
+        input_focus(&model),
+        InputFocus::None,
+        "a preview over the picker retires the hidden picker focus"
+    );
+    let mut terminal = draw_terminal(&mut model, 60, 30);
+    let cursor = terminal
+        .backend_mut()
+        .get_cursor_position()
+        .expect("cursor position");
+    assert_eq!(
+        (cursor.x, cursor.y),
+        (0, 0),
+        "the hidden picker must not place the hardware cursor"
+    );
 }
 
 #[test]
@@ -478,7 +502,7 @@ fn info_panel_scroll_reaches_the_wrapped_tail() {
     let terminal = draw_terminal(&mut model, 20, 10);
     assert!(!frame_text(&terminal).contains("TAIL"));
     if let Some(panel) = model.info_panel.as_mut() {
-        panel.scroll = u16::MAX;
+        panel.scroll = usize::MAX;
     }
     let terminal = draw_terminal(&mut model, 20, 10);
     let frame = frame_text(&terminal);
@@ -1052,7 +1076,7 @@ fn preview_overlays_show_scroll_range_and_percent() {
     assert!(frame.contains("/30"), "{frame}");
     assert!(frame.contains("0%"), "{frame}");
     if let Some(preview) = model.file_preview.as_mut() {
-        preview.scroll = u16::MAX;
+        preview.scroll = usize::MAX;
     }
     let terminal = draw_terminal(&mut model, 60, 12);
     let frame = frame_text(&terminal);

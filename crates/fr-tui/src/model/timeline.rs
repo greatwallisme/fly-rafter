@@ -44,8 +44,8 @@ pub struct FilePreview {
     pub path: String,
     /// The file's text lines (bounded).
     pub lines: Vec<String>,
-    /// The vertical scroll offset.
-    pub scroll: u16,
+    /// The vertical scroll offset (rows; the renderer clamps it).
+    pub scroll: usize,
 }
 
 /// The rendered-timeline cache: one entry per non-empty block, each paired
@@ -1391,7 +1391,6 @@ impl Model {
         let Some(preview) = self.plan_preview.as_mut() else {
             return;
         };
-        let next = i32::from(preview.scroll).saturating_add(delta).max(0);
-        preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+        preview.scroll = super::scroll_delta(preview.scroll, delta);
     }
 }

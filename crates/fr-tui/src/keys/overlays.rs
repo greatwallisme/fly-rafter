@@ -58,9 +58,13 @@ pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     };
     match key.code {
         KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            picker.selected_row().map_or(KeyAction::None, |row| {
-                KeyAction::CopyPicker(row.value.clone())
-            })
+            let kind = picker.kind;
+            match picker.selected_row() {
+                Some(row) if kind != PickerKind::Tree || row.tree.is_some() || !row.disabled => {
+                    KeyAction::CopyPicker(row.value.clone())
+                }
+                _ => KeyAction::None,
+            }
         }
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             match picker.confirm() {
@@ -74,7 +78,10 @@ pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(picker.kind, PickerKind::Resume | PickerKind::Tree) =>
         {
-            if let Some(row) = picker.selected_row() {
+            let kind = picker.kind;
+            if let Some(row) = picker.selected_row()
+                && (kind != PickerKind::Tree || row.tree.is_some() || !row.disabled)
+            {
                 let text = row.rename_seed();
                 let caret = text.len();
                 model.rename_prompt = Some(crate::model::RenamePrompt {
@@ -613,8 +620,16 @@ pub(super) fn handle_plan_preview_key(model: &mut Model, key: KeyEvent) -> KeyAc
         KeyCode::Down => model.scroll_plan_preview(1),
         KeyCode::PageUp => model.scroll_plan_preview(-10),
         KeyCode::PageDown => model.scroll_plan_preview(10),
-        KeyCode::Home => model.scroll_plan_preview(-i32::from(u16::MAX)),
-        KeyCode::End => model.scroll_plan_preview(i32::from(u16::MAX)),
+        KeyCode::Home => {
+            if let Some(preview) = model.plan_preview.as_mut() {
+                preview.scroll = 0;
+            }
+        }
+        KeyCode::End => {
+            if let Some(preview) = model.plan_preview.as_mut() {
+                preview.scroll = usize::MAX;
+            }
+        }
         _ => {}
     }
     KeyAction::None

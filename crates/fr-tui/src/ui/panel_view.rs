@@ -336,7 +336,7 @@ pub(super) fn draw_job_output(
     let scroll = if preview.follow_live {
         max_scroll
     } else {
-        usize::from(preview.scroll).min(max_scroll)
+        preview.scroll.min(max_scroll)
     };
     let status = scroll_status(scroll, total, usize::from(body.height));
     let visible: Vec<Line> = lines
@@ -391,7 +391,7 @@ pub(super) fn draw_file_preview(
         area,
         format!(" File · {} ", preview.path),
         lines,
-        usize::from(preview.scroll),
+        preview.scroll,
         search,
         palette,
         mode,
@@ -671,7 +671,7 @@ pub(super) fn draw_info_panel(
         .collect();
     let match_rows = apply_preview_search(&mut lines, search, palette, mode);
     let max_scroll = lines.len().saturating_sub(usize::from(body.height));
-    let scroll = usize::from(panel.scroll).min(max_scroll);
+    let scroll = panel.scroll.min(max_scroll);
     let status = scroll_status(scroll, lines.len(), usize::from(body.height));
     let visible: Vec<Line> = lines
         .iter()

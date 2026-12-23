@@ -14,6 +14,7 @@ pub use state::{
 };
 pub(crate) use state::{
     BlockHit, EditAction, FrameGeometry, InputSnapshot, JumpDirection, QuestionHit, QuestionHitRow,
+    scroll_delta,
 };
 use state::{event_epoch_ms, retry_delay_ms};
 mod timeline;

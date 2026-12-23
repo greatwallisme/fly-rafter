@@ -1365,6 +1365,32 @@ fn session_preview_end_scrolls_to_the_latest_rows() {
     let frame = frame_text(&draw_terminal(&mut model, 80, 24));
     assert!(frame.contains("line-079"), "{frame}");
     assert!(!frame.contains("line-000"), "{frame}");
+    let bottom = model.subagent_preview.as_ref().expect("open").scroll;
+    assert!(
+        bottom > 0 && bottom < 1000,
+        "End clamps to the tail: {bottom}"
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            handle_key(&mut model, plain_key(crossterm::event::KeyCode::Down), 0),
+            KeyAction::None
+        );
+    }
+    let _ = frame_text(&draw_terminal(&mut model, 80, 24));
+    assert_eq!(
+        model.subagent_preview.as_ref().expect("open").scroll,
+        bottom,
+        "rendering clamps scroll past the bottom"
+    );
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        model.subagent_preview.as_ref().expect("open").scroll,
+        bottom - 1,
+        "Up moves immediately after End or overscroll"
+    );
 }
 
 #[test]
@@ -1391,4 +1417,104 @@ fn deep_subagent_preview_follow_tail_exceeds_u16_scroll() {
     let preview = model.subagent_preview.as_ref().expect("open");
     assert!(!preview.follow_tail);
     assert_eq!(preview.scroll, bottom - 1);
+}
+
+#[test]
+fn deep_job_output_scroll_exceeds_u16() {
+    let mut model = Model::new("s", "/work");
+    model.job_output = Some(crate::model::JobOutputPreview::snapshot(
+        "j1",
+        "deep",
+        (0..66_000).map(|index| format!("row-{index:05}")).collect(),
+    ));
+    let _ = frame_text(&draw_terminal(&mut model, 80, 24));
+    let preview = model.job_output.as_ref().expect("open");
+    let bottom = preview.scroll;
+    assert!(
+        preview.max_scroll > 65_535 && bottom == preview.max_scroll,
+        "job scroll must not saturate at u16: max={} bottom={bottom}",
+        preview.max_scroll
+    );
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    let preview = model.job_output.as_ref().expect("open");
+    assert!(!preview.follow_live);
+    assert_eq!(preview.scroll, bottom - 1);
+}
+
+#[test]
+fn file_plan_and_info_previews_end_then_scroll_up() {
+    let mut model = Model::new("s", "/work");
+    model.file_preview = Some(crate::model::FilePreview {
+        path: "log.txt".to_owned(),
+        lines: (0..80).map(|index| format!("line-{index:03}")).collect(),
+        scroll: 0,
+    });
+    let _ = draw_terminal(&mut model, 80, 24);
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::End), 0),
+        KeyAction::None
+    );
+    let _ = draw_terminal(&mut model, 80, 24);
+    let bottom = model.file_preview.as_ref().expect("file preview").scroll;
+    assert!(bottom > 0 && bottom < 1000, "file End clamps: {bottom}");
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        model.file_preview.as_ref().expect("file preview").scroll,
+        bottom - 1
+    );
+    model.file_preview = None;
+
+    model.plan_preview = Some(crate::model::PlanPreview {
+        title: "Plan".to_owned(),
+        markdown: (0..80)
+            .map(|index| format!("line-{index:03}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        scroll: 0,
+    });
+    let _ = draw_terminal(&mut model, 80, 24);
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::End), 0),
+        KeyAction::None
+    );
+    let _ = draw_terminal(&mut model, 80, 24);
+    let bottom = model.plan_preview.as_ref().expect("plan preview").scroll;
+    assert!(bottom > 0 && bottom < 1000, "plan End clamps: {bottom}");
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        model.plan_preview.as_ref().expect("plan preview").scroll,
+        bottom - 1
+    );
+    model.plan_preview = None;
+
+    model.info_panel = Some(crate::model::InfoPanel {
+        title: "Info".to_owned(),
+        lines: (0..80).map(|index| format!("line-{index:03}")).collect(),
+        scroll: 0,
+    });
+    let _ = draw_terminal(&mut model, 80, 24);
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::End), 0),
+        KeyAction::None
+    );
+    let _ = draw_terminal(&mut model, 80, 24);
+    let bottom = model.info_panel.as_ref().expect("info panel").scroll;
+    assert!(bottom > 0 && bottom < 1000, "info End clamps: {bottom}");
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        model.info_panel.as_ref().expect("info panel").scroll,
+        bottom - 1
+    );
 }

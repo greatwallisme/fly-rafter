@@ -1934,6 +1934,29 @@ fn a_preview_over_a_picker_owns_the_keyboard() {
         follow_tail: false,
     });
     let selected = model.picker.as_ref().expect("picker").selected;
+    handle_paste(&mut model, "hidden", 0);
+    assert_eq!(
+        model.picker.as_ref().expect("picker").filter,
+        "",
+        "a paste must not edit the hidden picker"
+    );
+    assert_eq!(model.picker.as_ref().expect("picker").selected, selected);
+    model.preview_search = Some(crate::model::PreviewSearch {
+        editing: true,
+        ..crate::model::PreviewSearch::default()
+    });
+    handle_paste(&mut model, "li\nne", 0);
+    assert_eq!(
+        model.preview_search.as_ref().expect("search").query,
+        "li ne",
+        "preview search editing owns pasted text"
+    );
+    assert_eq!(
+        model.picker.as_ref().expect("picker").filter,
+        "",
+        "preview search paste still must not edit the hidden picker"
+    );
+    model.preview_search = None;
     assert_eq!(
         handle_key(&mut model, key(KeyCode::Down), 0),
         KeyAction::None
@@ -1958,6 +1981,26 @@ fn a_preview_over_a_picker_owns_the_keyboard() {
         KeyAction::None
     );
     assert!(model.picker.is_none());
+}
+
+#[test]
+fn tree_truncation_notice_is_not_renamable_or_copyable() {
+    let mut model = Model::new("s", "/work");
+    model.picker = Some(Picker::new(
+        PickerKind::Tree,
+        "Session tree",
+        vec![
+            PickerRow::new(
+                "tree:__truncated__",
+                "(3 more sessions not shown)",
+                "this folder has more stored sessions than the 100-row tree cap",
+            )
+            .disabled(),
+        ],
+    ));
+    assert_eq!(handle_key(&mut model, ctrl('r'), 0), KeyAction::None);
+    assert!(model.rename_prompt.is_none());
+    assert_eq!(handle_key(&mut model, ctrl('y'), 0), KeyAction::None);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use super::{KeyAction, handle_preview_chrome_key};
 use crate::model::Model;
+use crate::model::scroll_delta;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -127,28 +128,28 @@ pub(super) fn handle_job_output_key(model: &mut Model, key: KeyEvent) -> KeyActi
         }
         KeyCode::Up => {
             preview.follow_live = false;
-            preview.scroll = preview.scroll.saturating_sub(1);
+            preview.scroll = scroll_delta(preview.scroll, -1);
         }
         KeyCode::Down => {
             if !preview.follow_live {
                 let max_scroll = if preview.max_scroll > 0 {
                     preview.max_scroll
                 } else {
-                    u16::try_from(preview.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+                    preview.lines.len().saturating_sub(1)
                 };
                 preview.scroll = preview.scroll.saturating_add(1).min(max_scroll);
             }
         }
         KeyCode::PageUp => {
             preview.follow_live = false;
-            preview.scroll = preview.scroll.saturating_sub(10);
+            preview.scroll = scroll_delta(preview.scroll, -10);
         }
         KeyCode::PageDown => {
             if !preview.follow_live {
                 let max_scroll = if preview.max_scroll > 0 {
                     preview.max_scroll
                 } else {
-                    u16::try_from(preview.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+                    preview.lines.len().saturating_sub(1)
                 };
                 preview.scroll = preview.scroll.saturating_add(10).min(max_scroll);
             }

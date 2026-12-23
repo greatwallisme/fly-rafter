@@ -14,17 +14,35 @@ pub(super) fn normalize_paste(text: &str) -> String {
     paste::normalize(text)
 }
 
+/// Inserts a paste into the active preview search query while it is editing.
+fn insert_preview_search(model: &mut Model, text: &str) {
+    let Some(search) = model.preview_search.as_mut() else {
+        return;
+    };
+    if !search.editing {
+        return;
+    }
+    let mut caret = search.caret.min(search.query.len());
+    while caret > 0 && !search.query.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    let insert = text.replace('\n', " ");
+    search.query.insert_str(caret, &insert);
+    search.caret = caret + insert.len();
+    search.selected = 0;
+}
+
 /// Routes one plain-text paste chunk to the focused text input (or the
 /// attached terminal). Returns an action for the loop when the paste is not
 /// a pure local edit.
 pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
     let text = normalize_paste(text);
     // Read-only / modal overlays never leak a paste into the hidden editor.
-    if model.plan_preview.is_some()
-        || model.help
-        || model.settings.is_some()
-        || model.rename_prompt.is_some()
-    {
+    if model.plan_preview.is_some() {
+        insert_preview_search(model, &text);
+        return KeyAction::None;
+    }
+    if model.help || model.settings.is_some() || model.rename_prompt.is_some() {
         return KeyAction::None;
     }
     if model.search.is_some() {
@@ -72,25 +90,28 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         secret_insert(model, &text);
         return KeyAction::None;
     }
-    if let Some(picker) = model.picker.as_mut() {
+    if model.picker.is_some() && model.subagent_preview.is_none() {
+        let Some(picker) = model.picker.as_mut() else {
+            return KeyAction::None;
+        };
         if picker.delete_confirm.is_none() {
             picker.insert_filter(&text.replace('\n', " "));
         }
         return KeyAction::None;
     }
     if model.info_panel.is_some() || model.file_preview.is_some() {
+        insert_preview_search(model, &text);
         return KeyAction::None;
     }
     if model.subagent_prompt.is_some() {
         subagent_prompt_insert(model, &text);
         return KeyAction::None;
     }
-    if model.subagent_preview.is_some()
-        || model.subagent_panel
-        || model.job_output.is_some()
-        || model.job_panel
-        || model.workflow_overlay.is_some()
-    {
+    if model.subagent_preview.is_some() || model.job_output.is_some() {
+        insert_preview_search(model, &text);
+        return KeyAction::None;
+    }
+    if model.subagent_panel || model.job_panel || model.workflow_overlay.is_some() {
         return KeyAction::None;
     }
     if text.is_empty() {

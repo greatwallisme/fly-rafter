@@ -9,7 +9,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use crate::input_layout;
-use crate::model::{EditAction, FrameGeometry, Model, QuestionHit, Selection, SelectionPoint};
+use crate::model::{
+    EditAction, FrameGeometry, Model, QuestionHit, Selection, SelectionPoint, scroll_delta,
+};
 
 /// The result of routing one pointer event.
 #[derive(Debug, Clone, PartialEq)]
@@ -351,15 +353,7 @@ fn scroll_subagent_preview(preview: &mut crate::model::SubagentPreview, delta: i
         preview.follow_tail = false;
     }
     if !preview.follow_tail || delta < 0 {
-        preview.scroll = if delta < 0 {
-            preview
-                .scroll
-                .saturating_sub(usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX))
-        } else {
-            preview
-                .scroll
-                .saturating_add(usize::try_from(delta).unwrap_or(usize::MAX))
-        };
+        preview.scroll = scroll_delta(preview.scroll, delta);
     }
 }
 
@@ -385,7 +379,7 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
         if frame.full.contains(column, row)
             && let Some(preview) = model.file_preview.as_mut()
         {
-            preview.scroll = adjust_u16(preview.scroll, delta);
+            preview.scroll = scroll_delta(preview.scroll, delta);
         }
         return;
     }
@@ -393,7 +387,7 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
         if frame.full.contains(column, row)
             && let Some(preview) = model.job_output.as_mut()
         {
-            preview.scroll = adjust_u16(preview.scroll, delta);
+            preview.scroll = scroll_delta(preview.scroll, delta);
         }
         return;
     }
@@ -447,7 +441,7 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
         if frame.full.contains(column, row)
             && let Some(panel) = model.info_panel.as_mut()
         {
-            panel.scroll = adjust_u16(panel.scroll, delta);
+            panel.scroll = scroll_delta(panel.scroll, delta);
         }
         return;
     }

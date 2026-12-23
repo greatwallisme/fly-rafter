@@ -85,6 +85,16 @@ pub struct ContextCard {
     pub expanded: bool,
 }
 
+/// Applies a signed row delta to an unsigned scroll offset.
+#[must_use]
+pub fn scroll_delta(scroll: usize, delta: i32) -> usize {
+    if delta < 0 {
+        scroll.saturating_sub(usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        scroll.saturating_add(usize::try_from(delta).unwrap_or(usize::MAX))
+    }
+}
+
 /// One full-screen read-only plan preview (the logged `exit_plan_mode`
 /// document or the plan-review question's detail).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +104,7 @@ pub struct PlanPreview {
     /// The complete Markdown document.
     pub markdown: String,
     /// The vertical scroll offset (rows; the renderer clamps it).
-    pub scroll: u16,
+    pub scroll: usize,
 }
 
 /// One read-only management overlay (`/plugins`, `/mcp`, `/config`,
@@ -106,7 +116,7 @@ pub struct InfoPanel {
     /// Pre-rendered display lines (the host owns every word).
     pub lines: Vec<String>,
     /// The vertical scroll offset (rows; the renderer clamps it).
-    pub scroll: u16,
+    pub scroll: usize,
 }
 
 /// One masked credential prompt (`/key <ref>`).

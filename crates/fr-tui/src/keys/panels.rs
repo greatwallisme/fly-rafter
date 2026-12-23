@@ -1,6 +1,7 @@
 use super::{KeyAction, is_newline_enter, next_boundary, previous_boundary, word_left};
 use crate::model::Model;
 use crate::model::QueueMode;
+use crate::model::scroll_delta;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -35,19 +36,18 @@ pub(super) fn reveal_preview_match(model: &mut Model) {
     };
     let viewport = usize::from(search.viewport_rows.max(1));
     let top = row.saturating_sub(viewport / 3);
-    let scroll = u16::try_from(top).unwrap_or(u16::MAX);
     if let Some(preview) = model.plan_preview.as_mut() {
-        preview.scroll = scroll;
+        preview.scroll = top;
     } else if let Some(preview) = model.file_preview.as_mut() {
-        preview.scroll = scroll;
+        preview.scroll = top;
     } else if let Some(preview) = model.job_output.as_mut() {
         preview.follow_live = false;
-        preview.scroll = scroll;
+        preview.scroll = top;
     } else if let Some(preview) = model.subagent_preview.as_mut() {
         preview.follow_tail = false;
         preview.scroll = top;
     } else if let Some(panel) = model.info_panel.as_mut() {
-        panel.scroll = scroll;
+        panel.scroll = top;
     }
 }
 
@@ -213,16 +213,21 @@ pub(super) fn handle_file_preview_key(model: &mut Model, key: KeyEvent) -> KeyAc
             model.preview_search = None;
             return KeyAction::None;
         }
+        KeyCode::Home => {
+            preview.scroll = 0;
+            return KeyAction::None;
+        }
+        KeyCode::End => {
+            preview.scroll = usize::MAX;
+            return KeyAction::None;
+        }
         KeyCode::Up => -1,
         KeyCode::Down => 1,
         KeyCode::PageUp => -10,
         KeyCode::PageDown => 10,
-        KeyCode::Home => -i32::from(u16::MAX),
-        KeyCode::End => i32::from(u16::MAX),
         _ => return KeyAction::None,
     };
-    let next = i32::from(preview.scroll).saturating_add(delta).max(0);
-    preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    preview.scroll = scroll_delta(preview.scroll, delta);
     KeyAction::None
 }
 
@@ -240,16 +245,21 @@ pub(super) fn handle_info_panel_key(model: &mut Model, key: KeyEvent) -> KeyActi
             model.preview_search = None;
             return KeyAction::None;
         }
+        KeyCode::Home => {
+            panel.scroll = 0;
+            return KeyAction::None;
+        }
+        KeyCode::End => {
+            panel.scroll = usize::MAX;
+            return KeyAction::None;
+        }
         KeyCode::Up => -1,
         KeyCode::Down => 1,
         KeyCode::PageUp => -10,
         KeyCode::PageDown => 10,
-        KeyCode::Home => -i32::from(u16::MAX),
-        KeyCode::End => i32::from(u16::MAX),
         _ => return KeyAction::None,
     };
-    let next = i32::from(panel.scroll).saturating_add(delta).max(0);
-    panel.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    panel.scroll = scroll_delta(panel.scroll, delta);
     KeyAction::None
 }
 
@@ -848,14 +858,6 @@ pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> K
     if delta < 0 {
         preview.follow_tail = false;
     }
-    preview.scroll = if delta < 0 {
-        preview
-            .scroll
-            .saturating_sub(usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX))
-    } else {
-        preview
-            .scroll
-            .saturating_add(usize::try_from(delta).unwrap_or(usize::MAX))
-    };
+    preview.scroll = scroll_delta(preview.scroll, delta);
     KeyAction::None
 }

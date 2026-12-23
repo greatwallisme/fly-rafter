@@ -66,13 +66,13 @@ pub struct JobOutputPreview {
     /// The assembled output text lines (bounded to the newest 5000).
     pub lines: Vec<String>,
     /// The requested vertical scroll offset (updated by the renderer).
-    pub scroll: u16,
+    pub scroll: usize,
     /// Whether the view follows the newest output.
     pub follow_live: bool,
     /// Body height measured by the last draw.
     pub viewport_rows: u16,
     /// Maximum top scroll measured by the last draw.
-    pub max_scroll: u16,
+    pub max_scroll: usize,
     /// Whether earlier output was dropped from the retained buffer.
     pub dropped: bool,
     /// Whether the follow stream has ended.

@@ -881,7 +881,7 @@ pub(super) fn draw_plan_preview(
     let match_rows = apply_preview_search(&mut lines, search, palette, mode);
     let total = lines.len();
     let max_scroll = total.saturating_sub(usize::from(body.height));
-    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let scroll = preview.scroll.min(max_scroll);
     let status = scroll_status(scroll, total, usize::from(body.height));
     let visible: Vec<Line> = lines
         .iter()

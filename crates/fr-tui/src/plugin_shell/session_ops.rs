@@ -69,7 +69,13 @@ pub(super) fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, St
         .get("sessions")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| {
+            let detail = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("session listing reply carried no sessions array");
+            format!("session listing failed: {detail}")
+        })?;
     let mut candidates: Vec<(Value, String, i64, bool)> = Vec::new();
     for row in rows {
         let Some(header) = row.get("header").filter(|header| !header.is_null()) else {
@@ -116,13 +122,19 @@ pub(super) fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, St
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let title = listed_title(link, &header, false)
-            .ok()
-            .flatten()
+        let (title, title_failure) = match listed_title(link, &header, false) {
+            Ok(title) => (title, None),
+            Err(error) => (None, Some(error)),
+        };
+        let title = title
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| "(untitled)".to_owned());
         let id8: String = id.chars().take(8).collect();
         let mut detail = format!("{} · {id8}", relative_age(now, created_at));
+        if let Some(error) = &title_failure {
+            detail.push_str(" · title lookup failed: ");
+            detail.push_str(error);
+        }
         if forked {
             detail.push_str(" · [fork]");
         }

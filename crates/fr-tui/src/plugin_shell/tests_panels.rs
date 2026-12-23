@@ -1840,3 +1840,48 @@ fn tree_picker_marks_title_lookup_failures() {
     assert!(row.detail.contains("cache down"), "{}", row.detail);
     assert!(!row.tree.as_ref().expect("tree").named);
 }
+
+#[test]
+fn resume_picker_reports_a_listing_without_sessions() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        json!({"error": "listing failed"}),
+    );
+    let model = Model::new("s-current", "/work");
+    let error = resume_picker(&host, &model).expect_err("malformed listing must surface");
+    assert!(
+        error.contains("session listing failed: listing failed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn resume_picker_marks_title_lookup_failures() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        json!({"sessions": [
+            {"header": {
+                "version": 4, "id": "s-child", "createdAt": 1000,
+                "cwd": "/work", "isSeeded": false,
+            }},
+        ]}),
+    );
+    link.fail_with(
+        super::PROJECTION_CACHE_SERVICE,
+        super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+        "cache down",
+    );
+    let model = Model::new("s-current", "/work");
+    let picker = resume_picker(&host, &model).expect("resume picker");
+    assert_eq!(picker.rows.len(), 1);
+    let row = &picker.rows[0];
+    assert_eq!(row.label, "(untitled)");
+    assert!(row.detail.contains("title lookup failed"), "{}", row.detail);
+    assert!(row.detail.contains("cache down"), "{}", row.detail);
+}
