@@ -801,6 +801,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         );
         if let Some(info) = &info
             && let Some(preview) = model.subagent_preview.as_mut()
+            && preview.heading == "Subagent"
             && preview.follow_tail
         {
             preview.scroll = info.effective_scroll;
@@ -835,9 +836,9 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             && let Some(preview) = model.job_output.as_mut()
         {
             preview.viewport_rows = info.viewport_rows;
-            preview.max_scroll = info.max_scroll;
+            preview.max_scroll = u16::try_from(info.max_scroll).unwrap_or(u16::MAX);
             if preview.follow_live {
-                preview.scroll = info.effective_scroll;
+                preview.scroll = u16::try_from(info.effective_scroll).unwrap_or(u16::MAX);
             }
         }
         sync_preview_search(model, info);

@@ -910,8 +910,8 @@ pub(super) fn draw_plan_preview(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
-        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
-        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
+        effective_scroll: scroll,
+        max_scroll,
     })
 }
 

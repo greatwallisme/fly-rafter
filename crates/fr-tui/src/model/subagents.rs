@@ -90,7 +90,7 @@ pub struct SubagentPreview {
     /// The rendered message lines.
     pub lines: Vec<String>,
     /// The vertical scroll offset (rows; the renderer clamps it).
-    pub scroll: u16,
+    pub scroll: usize,
     /// Whether the viewport follows the newest row (the default for a
     /// freshly opened child preview; scrolling up turns it off).
     pub follow_tail: bool,

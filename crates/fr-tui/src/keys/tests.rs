@@ -1898,3 +1898,120 @@ fn click_picker_is_ignored_while_delete_confirmation_is_armed() {
     assert_eq!(picker.selected, 0, "the selected row cannot be changed");
     assert_eq!(picker.delete_confirm.as_deref(), Some("s1"));
 }
+
+#[test]
+fn tree_rename_prompt_prefills_a_sanitized_title() {
+    let mut model = Model::new("s", "/work");
+    model.picker = Some(Picker::new(
+        PickerKind::Tree,
+        "Session tree",
+        vec![tree_row("s-raw", None, "", "foo\nbar", true, false, false)],
+    ));
+    assert_eq!(handle_key(&mut model, ctrl('r'), 0), KeyAction::None);
+    let prompt = model.rename_prompt.as_ref().expect("rename prompt");
+    assert_eq!(prompt.target, "s-raw");
+    assert_eq!(prompt.text, "foo bar");
+    assert_eq!(prompt.caret, prompt.text.len());
+}
+
+#[test]
+fn a_preview_over_a_picker_owns_the_keyboard() {
+    let mut model = Model::new("s", "/w");
+    model.open_picker(Picker::new(
+        PickerKind::Resume,
+        "Resume Session",
+        vec![
+            PickerRow::new("s1", "One", "1m"),
+            PickerRow::new("s2", "Two", "2m"),
+        ],
+    ));
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Session".to_owned(),
+        id: "s1".to_owned(),
+        title: "One".to_owned(),
+        lines: vec!["line 1".to_owned(), "line 2".to_owned()],
+        scroll: 0,
+        follow_tail: false,
+    });
+    let selected = model.picker.as_ref().expect("picker").selected;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Down), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.subagent_preview.as_ref().expect("preview").scroll, 1);
+    assert_eq!(
+        model.picker.as_ref().expect("picker").selected,
+        selected,
+        "preview keys must not move the hidden picker"
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc), 0),
+        KeyAction::None
+    );
+    assert!(model.subagent_preview.is_none());
+    assert!(
+        model.picker.is_some(),
+        "closing the preview returns to the picker"
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc), 0),
+        KeyAction::None
+    );
+    assert!(model.picker.is_none());
+}
+
+#[test]
+fn subagent_interrupt_confirm_drops_when_reorder_moves_the_selection() {
+    let mut model = Model::new("s", "/work");
+    model.subagents.push(crate::model::SubagentRow {
+        id: "A".to_owned(),
+        label: Some("first".to_owned()),
+        mode: "continuable".to_owned(),
+        created_at: 1,
+    });
+    model.subagents.push(crate::model::SubagentRow {
+        id: "B".to_owned(),
+        label: Some("second".to_owned()),
+        mode: "continuable".to_owned(),
+        created_at: 2,
+    });
+    model.subagent_panel = true;
+    model.apply_subagent_start(&serde_json::json!({
+        "id": "A", "parent": "s", "local": true,
+    }));
+    model.apply_subagent_start(&serde_json::json!({
+        "id": "B", "parent": "s", "local": true,
+    }));
+    model.subagent_selected = 1;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None
+    );
+    assert_eq!(model.subagent_interrupt_confirm.as_deref(), Some("B"));
+    model.apply_descendant_rows(&[serde_json::json!({
+        "kind": "child", "id": "C", "label": "nested", "status": "running",
+        "parent": "A", "depth": 2,
+    })]);
+    assert_eq!(
+        model
+            .subagents
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A", "C", "B"]
+    );
+    assert_eq!(model.subagent_selected, 1, "selection now points at C");
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        model.subagent_interrupt_confirm.as_deref(),
+        Some("C"),
+        "the stale arm is dropped and the highlighted row is re-armed"
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('i')), 0),
+        KeyAction::SubagentInterrupt("C".to_owned())
+    );
+}

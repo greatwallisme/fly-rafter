@@ -316,7 +316,9 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if model.rename_prompt.is_some() {
         return handle_rename_prompt_key(model, key);
     }
-    if model.picker.is_some() {
+    // A read-only preview opened from a picker (Ctrl+V) leaves the picker
+    // underneath; the preview owns the keyboard until it closes.
+    if model.picker.is_some() && model.subagent_preview.is_none() {
         return handle_picker_key(model, key);
     }
     if model.info_panel.is_some() {

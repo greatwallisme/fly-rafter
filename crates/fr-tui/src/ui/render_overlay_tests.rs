@@ -1339,3 +1339,56 @@ fn subagent_preview_opens_on_the_latest_rows_and_leaves_tail_on_scroll_up() {
     );
     assert!(model.subagent_preview.as_ref().expect("open").follow_tail);
 }
+
+#[test]
+fn session_preview_end_scrolls_to_the_latest_rows() {
+    let mut model = Model::new("s", "/work");
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Session".to_owned(),
+        id: "s-2".to_owned(),
+        title: "Two".to_owned(),
+        lines: (0..80).map(|index| format!("line-{index:03}")).collect(),
+        scroll: 0,
+        follow_tail: false,
+    });
+    let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+    assert!(frame.contains("line-000"), "{frame}");
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::End), 0),
+        KeyAction::None
+    );
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(
+        !preview.follow_tail,
+        "a stored-session preview has no tail-follow"
+    );
+    let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+    assert!(frame.contains("line-079"), "{frame}");
+    assert!(!frame.contains("line-000"), "{frame}");
+}
+
+#[test]
+fn deep_subagent_preview_follow_tail_exceeds_u16_scroll() {
+    let mut model = Model::new("s", "/work");
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Subagent".to_owned(),
+        id: "child-1".to_owned(),
+        title: "deep".to_owned(),
+        lines: (0..66_000).map(|index| format!("row-{index:05}")).collect(),
+        scroll: 0,
+        follow_tail: true,
+    });
+    let _ = frame_text(&draw_terminal(&mut model, 80, 24));
+    let bottom = model.subagent_preview.as_ref().expect("open").scroll;
+    assert!(
+        bottom > 65_535,
+        "the tail position must not saturate at u16: {bottom}"
+    );
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(!preview.follow_tail);
+    assert_eq!(preview.scroll, bottom - 1);
+}

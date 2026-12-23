@@ -34,9 +34,9 @@ pub(super) struct PreviewDrawInfo {
     /// Body height of the card in rows.
     pub(super) viewport_rows: u16,
     /// Effective top scroll row of the preview at this frame.
-    pub(super) effective_scroll: u16,
+    pub(super) effective_scroll: usize,
     /// Maximum top scroll row of the preview at this frame.
-    pub(super) max_scroll: u16,
+    pub(super) max_scroll: usize,
 }
 
 /// Refreshes the cached preview search rows after a preview frame.
@@ -191,8 +191,8 @@ pub(super) fn draw_preview_card(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
-        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
-        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
+        effective_scroll: scroll,
+        max_scroll,
     })
 }
 
@@ -370,8 +370,8 @@ pub(super) fn draw_job_output(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
-        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
-        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
+        effective_scroll: scroll,
+        max_scroll,
     })
 }
 
@@ -695,8 +695,8 @@ pub(super) fn draw_info_panel(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: body.height,
-        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
-        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
+        effective_scroll: scroll,
+        max_scroll,
     })
 }
 

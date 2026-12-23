@@ -45,7 +45,7 @@ pub(super) fn reveal_preview_match(model: &mut Model) {
         preview.scroll = scroll;
     } else if let Some(preview) = model.subagent_preview.as_mut() {
         preview.follow_tail = false;
-        preview.scroll = scroll;
+        preview.scroll = top;
     } else if let Some(panel) = model.info_panel.as_mut() {
         panel.scroll = scroll;
     }
@@ -548,7 +548,17 @@ fn handle_subagent_interrupt_confirm_key(
 /// Esc closes it; the rest of the panel vocabulary is local).
 pub(super) fn handle_subagent_panel_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     if let Some(target) = model.subagent_interrupt_confirm.clone() {
-        return handle_subagent_interrupt_confirm_key(model, key, &target);
+        let selected = model
+            .subagents
+            .get(model.subagent_selected)
+            .is_some_and(|row| row.id == target);
+        if selected {
+            return handle_subagent_interrupt_confirm_key(model, key, &target);
+        }
+        // The panel list reordered under an armed confirmation: the
+        // highlighted row is no longer the confirmation target, so drop
+        // the stale arm and route this key against the visible row.
+        model.subagent_interrupt_confirm = None;
     }
     match key.code {
         KeyCode::Esc => {
@@ -818,10 +828,19 @@ pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> K
         KeyCode::Down => 1,
         KeyCode::PageUp => -10,
         KeyCode::PageDown => 10,
-        KeyCode::Home => -i32::from(u16::MAX),
-        KeyCode::End => {
-            preview.follow_tail = true;
+        KeyCode::Home => {
+            preview.follow_tail = false;
             preview.scroll = 0;
+            return KeyAction::None;
+        }
+        KeyCode::End => {
+            if preview.heading == "Subagent" {
+                preview.follow_tail = true;
+                preview.scroll = 0;
+            } else {
+                preview.follow_tail = false;
+                preview.scroll = usize::MAX;
+            }
             return KeyAction::None;
         }
         _ => return KeyAction::None,
@@ -829,7 +848,14 @@ pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> K
     if delta < 0 {
         preview.follow_tail = false;
     }
-    let next = i32::from(preview.scroll).saturating_add(delta).max(0);
-    preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+    preview.scroll = if delta < 0 {
+        preview
+            .scroll
+            .saturating_sub(usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        preview
+            .scroll
+            .saturating_add(usize::try_from(delta).unwrap_or(usize::MAX))
+    };
     KeyAction::None
 }

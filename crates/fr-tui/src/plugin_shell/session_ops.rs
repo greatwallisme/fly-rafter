@@ -117,6 +117,8 @@ pub(super) fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, St
             .unwrap_or("")
             .to_owned();
         let title = listed_title(link, &header, false)
+            .ok()
+            .flatten()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| "(untitled)".to_owned());
         let id8: String = id.chars().take(8).collect();
@@ -135,36 +137,41 @@ pub(super) fn resume_picker(link: &HostLink, model: &Model) -> Result<Picker, St
 /// live row, the projection checkpoint cache for a stored row (the web
 /// `projectionsFor` split; a cold row's title service read would fold its
 /// whole log).
-pub(super) fn listed_title(link: &HostLink, header: &Value, live: bool) -> Option<String> {
+pub(super) fn listed_title(
+    link: &HostLink,
+    header: &Value,
+    live: bool,
+) -> Result<Option<String>, String> {
     if live {
-        let id = header.get("id").and_then(Value::as_str)?;
-        let reply = link
-            .require(
-                fr_wire::services::session_title::SERVICE_NAME,
-                fr_wire::services::session_title::METHOD_GET,
-                &json!({ "id": id }).to_string().into_bytes(),
-            )
-            .ok()?;
-        let value: Value = serde_json::from_slice(&reply).ok()?;
-        return value
+        let id = header
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "session header carries no id".to_owned())?;
+        let reply = link.require(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_GET,
+            &json!({ "id": id }).to_string().into_bytes(),
+        )?;
+        let value: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("session title reply decode failed: {error}"))?;
+        return Ok(value
             .pointer("/snapshot/title")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(str::to_owned));
     }
-    let reply = link
-        .require(
-            PROJECTION_CACHE_SERVICE,
-            PROJECTION_CACHE_CACHED_SNAPSHOT,
-            &json!({ "header": header, "keys": ["title"] })
-                .to_string()
-                .into_bytes(),
-        )
-        .ok()?;
-    let value: Value = serde_json::from_slice(&reply).ok()?;
-    value
+    let reply = link.require(
+        PROJECTION_CACHE_SERVICE,
+        PROJECTION_CACHE_CACHED_SNAPSHOT,
+        &json!({ "header": header, "keys": ["title"] })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("session title snapshot decode failed: {error}"))?;
+    Ok(value
         .pointer("/snapshot/values/title")
         .and_then(Value::as_str)
-        .map(str::to_owned)
+        .map(str::to_owned))
 }
 
 /// A compact relative age (`12s`, `3m`, `2h`, `4d`).

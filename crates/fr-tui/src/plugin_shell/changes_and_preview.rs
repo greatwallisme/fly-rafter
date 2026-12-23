@@ -775,9 +775,16 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
         .get("sessions")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| {
+            let detail = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("session listing reply carried no sessions array");
+            format!("session listing failed: {detail}")
+        })?;
     let mut headers: std::collections::HashMap<String, (Value, i64, String)> =
         std::collections::HashMap::new();
+    let mut matching_sessions = 0_usize;
     for row in listed {
         let Some(header) = row.get("header").filter(|header| !header.is_null()) else {
             continue;
@@ -797,10 +804,11 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
             .get("createdAt")
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        headers.insert(id.to_owned(), (header.clone(), created_at, cwd));
+        matching_sessions += 1;
         if headers.len() >= 100 {
-            break;
+            continue;
         }
+        headers.insert(id.to_owned(), (header.clone(), created_at, cwd));
     }
     let ids: Vec<&str> = headers.keys().map(String::as_str).collect();
     let reply = link
@@ -871,10 +879,13 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
                 if last { "└─" } else { "├─" }
             )
         };
-        let raw_title = if id == model.session_id {
-            model.title.clone()
+        let (raw_title, title_failure) = if id == model.session_id {
+            (model.title.clone(), None)
         } else {
-            listed_title(link, header, false)
+            match listed_title(link, header, false) {
+                Ok(title) => (title, None),
+                Err(error) => (None, Some(error)),
+            }
         };
         let named = raw_title
             .as_deref()
@@ -884,13 +895,18 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
             .unwrap_or_else(|| "(untitled)".to_owned());
         let id8: String = id.chars().take(8).collect();
         let mut detail = format!("{} · {id8}", relative_age(now, *created_at));
+        if let Some(error) = &title_failure {
+            detail.push_str(" · title lookup failed: ");
+            detail.push_str(error);
+        }
         let has_parent = header
             .get("parentSession")
             .is_some_and(|value| !value.is_null());
-        if has_parent {
+        let subagent = header.get("origin").and_then(Value::as_str) == Some("subagent");
+        let fork = has_parent && !subagent;
+        if fork {
             detail.push_str(" · [fork]");
         }
-        let subagent = header.get("origin").and_then(Value::as_str) == Some("subagent");
         if subagent {
             detail.push_str(" · [subagent]");
         }
@@ -906,7 +922,7 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
             prefix,
             title,
             named,
-            fork: has_parent,
+            fork,
             subagent,
         });
         if id == model.session_id {
@@ -916,6 +932,17 @@ pub(super) fn tree_picker(link: &HostLink, model: &Model) -> Result<Picker, Stri
             row = row.disabled();
         }
         rows.push(row);
+    }
+    let truncated = matching_sessions.saturating_sub(headers.len());
+    if truncated > 0 {
+        rows.push(
+            PickerRow::new(
+                "tree:__truncated__",
+                format!("({truncated} more sessions not shown)"),
+                "this folder has more stored sessions than the 100-row tree cap",
+            )
+            .disabled(),
+        );
     }
     Ok(Picker::new(PickerKind::Tree, "Session tree", rows))
 }

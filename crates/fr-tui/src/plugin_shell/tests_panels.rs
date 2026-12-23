@@ -1702,3 +1702,141 @@ fn subagent_send_rejects_a_reply_without_message_id() {
     .expect_err("default empty reply has no messageId");
     assert!(error.contains("no messageId"), "{error}");
 }
+
+#[test]
+fn tree_picker_treats_subagent_children_as_non_forks() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    let header = |id: &str, created: i64, extra: Value| {
+        let mut value = json!({
+            "version": 4, "id": id, "createdAt": created,
+            "cwd": "/work", "isSeeded": false,
+        });
+        value
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        value
+    };
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        json!({"sessions": [
+            {"header": header("s-current", 1000, json!({}))},
+            {"header": header("s-fork", 2000, json!({"parentSession": "s-current"}))},
+            {"header": header("s-sub", 3000, json!({
+                "parentSession": "s-current", "origin": "subagent"
+            }))},
+        ]}),
+    );
+    let model = Model::new("s-current", "/work");
+    let mut picker = tree_picker(&host, &model).expect("tree picker");
+    assert_eq!(picker.rows.len(), 3);
+    let fork = picker
+        .rows
+        .iter()
+        .find(|row| row.value == "s-fork")
+        .expect("fork row");
+    assert!(fork.tree.as_ref().expect("tree").fork);
+    assert!(fork.detail.contains("[fork]"));
+    let subagent = picker
+        .rows
+        .iter()
+        .find(|row| row.value == "s-sub")
+        .expect("subagent row");
+    let tree = subagent.tree.as_ref().expect("tree");
+    assert!(tree.subagent);
+    assert!(!tree.fork, "a subagent child is not a fork");
+    assert!(subagent.detail.contains("[subagent]"));
+    assert!(!subagent.detail.contains("[fork]"));
+    picker.cycle_tree_filter_forward();
+    assert!(
+        !picker.rows.iter().any(|row| row.value == "s-sub"),
+        "No subagents hides the subagent child"
+    );
+    picker.cycle_tree_filter_forward();
+    assert_eq!(
+        picker
+            .rows
+            .iter()
+            .map(|row| row.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["s-fork"],
+        "Forks keeps only non-subagent forks"
+    );
+}
+
+#[test]
+fn tree_picker_reports_a_listing_without_sessions() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        json!({}),
+    );
+    let model = Model::new("s-current", "/work");
+    let error = tree_picker(&host, &model).expect_err("malformed listing must surface");
+    assert!(error.contains("sessions array"), "{error}");
+}
+
+#[test]
+fn tree_picker_marks_the_100_session_cap_as_truncated() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    let sessions: Vec<Value> = (0..103)
+        .map(|index| {
+            json!({"header": {
+                "version": 4,
+                "id": format!("s-{index:03}"),
+                "createdAt": index + 1,
+                "cwd": "/work",
+                "isSeeded": false,
+            }})
+        })
+        .collect();
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        json!({"sessions": sessions}),
+    );
+    let model = Model::new("s-current", "/work");
+    let picker = tree_picker(&host, &model).expect("tree picker");
+    assert_eq!(picker.rows.len(), 101, "100 sessions plus one notice row");
+    let last = picker.rows.last().expect("notice row");
+    assert!(last.disabled);
+    assert!(
+        last.label.contains("3 more sessions not shown"),
+        "{}",
+        last.label
+    );
+}
+
+#[test]
+fn tree_picker_marks_title_lookup_failures() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_LIST,
+        json!({"sessions": [
+            {"header": {
+                "version": 4, "id": "s-child", "createdAt": 1000,
+                "cwd": "/work", "isSeeded": false,
+            }},
+        ]}),
+    );
+    link.fail_with(
+        super::PROJECTION_CACHE_SERVICE,
+        super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+        "cache down",
+    );
+    let model = Model::new("s-current", "/work");
+    let picker = tree_picker(&host, &model).expect("tree picker");
+    assert_eq!(picker.rows.len(), 1);
+    let row = &picker.rows[0];
+    assert_eq!(row.label, "(untitled)");
+    assert!(row.detail.contains("title lookup failed"), "{}", row.detail);
+    assert!(row.detail.contains("cache down"), "{}", row.detail);
+    assert!(!row.tree.as_ref().expect("tree").named);
+}

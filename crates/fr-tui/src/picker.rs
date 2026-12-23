@@ -240,6 +240,22 @@ impl PickerRow {
         self
     }
 
+    /// The pre-filled text for the rename prompt: the row title (or label)
+    /// newline-sanitized, with the `(untitled)` fallback left blank.
+    #[must_use]
+    pub fn rename_seed(&self) -> String {
+        let raw = self
+            .tree
+            .as_ref()
+            .map_or(self.label.as_str(), |tree| tree.title.as_str());
+        let clean = one_line(raw.to_owned());
+        if clean == "(untitled)" {
+            String::new()
+        } else {
+            clean
+        }
+    }
+
     /// Marks the row as the current choice (the renderer appends `*`).
     #[must_use]
     pub const fn current(mut self) -> Self {
@@ -518,13 +534,15 @@ impl Picker {
 
     /// Renames one row's label after a successful session-title rename.
     pub fn rename_value(&mut self, value: &str, label: &str) {
+        let clean = one_line(label.to_owned());
         for row in &mut self.all {
             if row.value == value {
                 if let Some(tree) = row.tree.as_mut() {
-                    label.clone_into(&mut tree.title);
+                    tree.title.clone_from(&clean);
+                    tree.named = !clean.trim().is_empty();
                     row.label = one_line(format!("{}{}", tree.prefix, tree.title));
                 } else {
-                    label.clone_into(&mut row.label);
+                    row.label.clone_from(&clean);
                 }
             }
         }
@@ -607,7 +625,7 @@ impl Picker {
         }
     }
 
-    fn tree_ancestor_collapsed(&self, value: &str) -> bool {
+    fn tree_ancestor_collapsed(&self, value: &str, needle: &str) -> bool {
         if self.tree_collapsed.is_empty() {
             return false;
         }
@@ -622,13 +640,18 @@ impl Picker {
             if !seen.insert(parent) {
                 break;
             }
-            if self.tree_collapsed.contains(parent) {
+            let ancestor = self.all.iter().find(|row| row.value == parent);
+            // Only an ancestor that survives the active tree/text filter is
+            // actually folded in the visible list; a filtered-out ancestor's
+            // fold state must not hide its matching descendants.
+            if self.tree_collapsed.contains(parent)
+                && ancestor.is_some_and(|row| {
+                    self.tree_filter.matches(row) && row_matches_filter(row, needle)
+                })
+            {
                 return true;
             }
-            current = self
-                .all
-                .iter()
-                .find(|row| row.value == parent)
+            current = ancestor
                 .and_then(|row| row.tree.as_ref())
                 .and_then(|tree| tree.parent.as_deref());
         }
@@ -717,7 +740,8 @@ impl Picker {
                     }
                 }
                 if self.kind == PickerKind::Tree
-                    && (self.tree_ancestor_collapsed(&row.value) || !self.tree_filter.matches(row))
+                    && (self.tree_ancestor_collapsed(&row.value, needle)
+                        || !self.tree_filter.matches(row))
                 {
                     return false;
                 }
@@ -1108,5 +1132,87 @@ mod tests {
         );
         assert!(picker.rows[0].current, "the current marker survives rename");
         assert_eq!(picker.rows[0].label, "Root");
+        picker.rename_value("grand", "Grandchild");
+        let grand = picker
+            .all
+            .iter()
+            .find(|row| row.value == "grand")
+            .expect("renamed grand");
+        assert!(
+            grand.tree.as_ref().expect("tree").named,
+            "a rename promotes an untitled node to named"
+        );
+        picker.cycle_tree_filter_forward();
+        picker.cycle_tree_filter_forward();
+        picker.cycle_tree_filter_forward();
+        assert!(
+            picker.rows.iter().any(|row| row.value == "grand"),
+            "a renamed untitled node joins the Named filter"
+        );
+    }
+
+    #[test]
+    fn tree_collapsed_ancestor_hidden_by_filter_does_not_hide_matching_descendants() {
+        fn tree_row(
+            value: &str,
+            parent: Option<&str>,
+            prefix: &str,
+            title: &str,
+            named: bool,
+            fork: bool,
+        ) -> PickerRow {
+            PickerRow::new(value, title, "now").with_tree(TreeMeta {
+                parent: parent.map(str::to_owned),
+                prefix: prefix.to_owned(),
+                title: title.to_owned(),
+                named,
+                fork,
+                subagent: false,
+            })
+        }
+        let rows = vec![
+            tree_row("root", None, "", "Root", true, false),
+            tree_row("child", Some("root"), "└─ ", "Forked child", true, true),
+        ];
+        let mut picker = Picker::new(PickerKind::Tree, "Session tree", rows);
+        let values = |picker: &Picker| {
+            picker
+                .rows
+                .iter()
+                .map(|row| row.value.clone())
+                .collect::<Vec<_>>()
+        };
+        picker.collapse_tree_selected();
+        assert_eq!(values(&picker), vec!["root"]);
+        picker.cycle_tree_filter_forward();
+        assert_eq!(
+            values(&picker),
+            vec!["root"],
+            "a visible collapsed ancestor still folds its descendants"
+        );
+        picker.cycle_tree_filter_forward();
+        assert_eq!(
+            values(&picker),
+            vec!["child"],
+            "a collapsed ancestor hidden by the filter must not hide matching forks"
+        );
+        picker.cycle_tree_filter_forward();
+        picker.cycle_tree_filter_forward();
+        picker.insert_filter("child");
+        assert_eq!(
+            values(&picker),
+            vec!["child"],
+            "a text filter also bypasses a hidden collapsed ancestor"
+        );
+        let raw = PickerRow::new("raw", "foo bar", "now").with_tree(TreeMeta {
+            parent: None,
+            prefix: "└─ ".to_owned(),
+            title: "foo\nbar".to_owned(),
+            named: true,
+            fork: false,
+            subagent: false,
+        });
+        assert_eq!(raw.label, "└─ foo bar");
+        assert_eq!(raw.rename_seed(), "foo bar");
     }
 }

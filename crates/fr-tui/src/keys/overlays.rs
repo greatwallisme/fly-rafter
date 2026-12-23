@@ -75,15 +75,7 @@ pub(super) fn handle_picker_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 && matches!(picker.kind, PickerKind::Resume | PickerKind::Tree) =>
         {
             if let Some(row) = picker.selected_row() {
-                let raw = row
-                    .tree
-                    .as_ref()
-                    .map_or(row.label.as_str(), |tree| tree.title.as_str());
-                let text = if raw == "(untitled)" {
-                    String::new()
-                } else {
-                    raw.to_owned()
-                };
+                let text = row.rename_seed();
                 let caret = text.len();
                 model.rename_prompt = Some(crate::model::RenamePrompt {
                     target: row.value.clone(),

@@ -351,7 +351,15 @@ fn scroll_subagent_preview(preview: &mut crate::model::SubagentPreview, delta: i
         preview.follow_tail = false;
     }
     if !preview.follow_tail || delta < 0 {
-        preview.scroll = adjust_u16(preview.scroll, delta);
+        preview.scroll = if delta < 0 {
+            preview
+                .scroll
+                .saturating_sub(usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX))
+        } else {
+            preview
+                .scroll
+                .saturating_add(usize::try_from(delta).unwrap_or(usize::MAX))
+        };
     }
 }
 
