@@ -11,6 +11,10 @@
 
 Fly Rafter（飞椽，命令 `fr`）是以 [dougong](https://crates.io/crates/dougong) 组合内核为基座的 Rust 版 AI agent harness，行为与协议 1:1 对标 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）。全部组件均为 dougong 插件（包括 agent 主循环）；宿主二进制 `fr` 只承担声明式装配、事件泵与入口分发。
 
+<p align="center">
+  <img src="assets/tui_screenshot.png" alt="Fly Rafter TUI 截图" width="100%" />
+</p>
+
 ## 当前状态
 
 - **里程碑：** M1–M5 已交付，入口包括 headless、TUI、ACP、SDK 与 Web。

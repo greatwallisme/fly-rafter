@@ -11,6 +11,10 @@
 
 Fly Rafter (飞椽, command `fr`) is a Rust AI agent harness built on the [dougong](https://crates.io/crates/dougong) composition kernel. Behavior and protocol are aligned 1:1 with [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (dsh). Every component is a dougong plugin, including the agent loop; the host binary `fr` only performs declarative assembly, event pumping, and entry dispatch.
 
+<p align="center">
+  <img src="assets/tui_screenshot.png" alt="Fly Rafter TUI screenshot" width="100%" />
+</p>
+
 ## Status
 
 - **Milestones:** M1–M5 delivered — headless, TUI, ACP, SDK, and Web entries.
