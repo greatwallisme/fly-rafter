@@ -351,7 +351,11 @@ pub(super) fn draw_subagent_preview(
         return None;
     }
     let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
-    let scroll = usize::from(preview.scroll).min(max_scroll);
+    let scroll = if preview.follow_tail {
+        max_scroll
+    } else {
+        usize::from(preview.scroll).min(max_scroll)
+    };
     let status = scroll_status(scroll, lines.len(), usize::from(inner.height));
     let visible: Vec<Line> = lines
         .iter()
@@ -491,8 +495,8 @@ pub(super) fn draw_subagent_preview(
     Some(PreviewDrawInfo {
         match_rows,
         viewport_rows: inner.height,
-        effective_scroll: 0,
-        max_scroll: 0,
+        effective_scroll: u16::try_from(scroll).unwrap_or(u16::MAX),
+        max_scroll: u16::try_from(max_scroll).unwrap_or(u16::MAX),
     })
 }
 

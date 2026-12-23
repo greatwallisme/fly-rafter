@@ -298,6 +298,76 @@ fn schedule_picker_offers_titles_instead_of_ids() {
 }
 
 #[test]
+fn subagent_preview_follow_state_survives_refresh_and_resets_on_open() {
+    use fr_wire::content::{ContentBlock, KnownContentBlock};
+    use fr_wire::event::SessionEvent;
+    use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
+
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    let message = SessionEvent {
+        seq: SessionSeq::new(1).expect("seq"),
+        time: 1,
+        data: SessionEventData::UserMessage(Message::Known(Box::new(KnownMessage::User {
+            id: fr_wire::ids::MessageId::new("m-1"),
+            content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: "child says hi".to_owned(),
+            })],
+            source: MessageSource::Known(KnownMessageSource::User {
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        }))),
+        ignorable: None,
+        surface_op: None,
+        source_event_seqs: None,
+    };
+    link.script(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_SESSION_READ,
+        json!({
+            "header": {"version": 4, "id": "child-1", "createdAt": 1, "cwd": "/work", "isSeeded": false},
+            "events": [serde_json::to_value(message).expect("event")],
+        }),
+    );
+    let mut model = Model::new("s1", "/work");
+    model.subagents.push(crate::model::SubagentRow {
+        id: "child-1".to_owned(),
+        label: Some("first".to_owned()),
+        mode: "continuable".to_owned(),
+        created_at: 1,
+    });
+    open_subagent_preview(&host, &mut model, "child-1").expect("preview");
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(
+        preview.follow_tail,
+        "a fresh child preview follows the tail"
+    );
+    let preview = model.subagent_preview.as_mut().expect("open");
+    preview.follow_tail = false;
+    preview.scroll = 3;
+    open_subagent_preview(&host, &mut model, "child-1").expect("refresh");
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(!preview.follow_tail, "a refresh keeps the scrolled-up view");
+    assert_eq!(preview.scroll, 3);
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Session".to_owned(),
+        id: "other".to_owned(),
+        title: "other".to_owned(),
+        lines: vec!["other".to_owned()],
+        scroll: 9,
+        follow_tail: false,
+    });
+    open_subagent_preview(&host, &mut model, "child-1").expect("open fresh");
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(
+        preview.follow_tail,
+        "opening a different child starts at the tail"
+    );
+    assert_eq!(preview.scroll, 0);
+}
+
+#[test]
 fn subagent_actions_open_preview_interrupt_and_send() {
     use fr_wire::content::{ContentBlock, KnownContentBlock};
     use fr_wire::event::SessionEvent;

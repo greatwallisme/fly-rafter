@@ -344,6 +344,17 @@ fn adjust_u16(value: u16, delta: i32) -> u16 {
     u16::try_from(next).unwrap_or(u16::MAX)
 }
 
+/// Applies one wheel delta to the child preview, leaving tail-follow on
+/// wheel-up so the earlier rows become visible.
+fn scroll_subagent_preview(preview: &mut crate::model::SubagentPreview, delta: i32) {
+    if delta < 0 {
+        preview.follow_tail = false;
+    }
+    if !preview.follow_tail || delta < 0 {
+        preview.scroll = adjust_u16(preview.scroll, delta);
+    }
+}
+
 fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
     let frame = model.frame;
     if model.terminal.is_some() {
@@ -382,7 +393,7 @@ fn scroll_at(model: &mut Model, delta: i32, column: u16, row: u16) {
         if frame.full.contains(column, row)
             && let Some(preview) = model.subagent_preview.as_mut()
         {
-            preview.scroll = adjust_u16(preview.scroll, delta);
+            scroll_subagent_preview(preview, delta);
         }
         return;
     }

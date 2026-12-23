@@ -36,6 +36,6 @@ Fly Rafter 宿主二进制：装配器 + 事件泵 + 入口分发；宿主对 ag
 
 ## 测试与合约
 
-- `cargo test -p fr`（17 个集成测试文件：headless_run / host_boot / provider_wiring / tui_entry / acp_flow / sdk_flow / ptc_run / mcp_run 等）。
+- `cargo test -p fr`（18 个集成测试文件：headless_run / subagent_send_e2e / host_boot / provider_wiring / tui_entry / acp_flow / sdk_flow / ptc_run / mcp_run 等）。
 - e2e 前置：`cargo build --workspace`（真实 cdylib 工件）、`FR_DSH_SOURCE`（帮助与提示词抽取）。
 - 主合约：`task-req-fr-headless-headless.spec.md`（宿主 boot 链）；其余入口契约见 tui/acp/sdk spec 的宿主边界行。

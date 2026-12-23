@@ -713,6 +713,7 @@ fn subagent_preview_and_message_overlays_render() {
         title: "research".to_owned(),
         lines: vec!["user: go".to_owned(), "assistant: working".to_owned()],
         scroll: 0,
+        follow_tail: true,
     });
     let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
     assert!(frame.contains("Subagent · research"), "{frame}");
@@ -725,6 +726,7 @@ fn subagent_preview_and_message_overlays_render() {
         title: "candidate".to_owned(),
         lines: vec!["user: resume me".to_owned()],
         scroll: 0,
+        follow_tail: false,
     });
     let frame = screen(&mut model, 60, 24, ColorMode::None, 0);
     assert!(frame.contains("Session · candidate"), "{frame}");

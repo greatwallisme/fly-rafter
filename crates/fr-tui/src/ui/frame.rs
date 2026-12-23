@@ -799,6 +799,12 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             meta,
             model.subagent_interrupt_confirm.as_deref() == Some(preview.id.as_str()),
         );
+        if let Some(info) = &info
+            && let Some(preview) = model.subagent_preview.as_mut()
+            && preview.follow_tail
+        {
+            preview.scroll = info.effective_scroll;
+        }
         sync_preview_search(model, info);
     }
     let lower_overlay_blocked = model.plan_preview.is_some()

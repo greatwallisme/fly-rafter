@@ -44,6 +44,7 @@ pub(super) fn reveal_preview_match(model: &mut Model) {
         preview.follow_live = false;
         preview.scroll = scroll;
     } else if let Some(preview) = model.subagent_preview.as_mut() {
+        preview.follow_tail = false;
         preview.scroll = scroll;
     } else if let Some(panel) = model.info_panel.as_mut() {
         panel.scroll = scroll;
@@ -818,9 +819,16 @@ pub(super) fn handle_subagent_preview_key(model: &mut Model, key: KeyEvent) -> K
         KeyCode::PageUp => -10,
         KeyCode::PageDown => 10,
         KeyCode::Home => -i32::from(u16::MAX),
-        KeyCode::End => i32::from(u16::MAX),
+        KeyCode::End => {
+            preview.follow_tail = true;
+            preview.scroll = 0;
+            return KeyAction::None;
+        }
         _ => return KeyAction::None,
     };
+    if delta < 0 {
+        preview.follow_tail = false;
+    }
     let next = i32::from(preview.scroll).saturating_add(delta).max(0);
     preview.scroll = u16::try_from(next).unwrap_or(u16::MAX);
     KeyAction::None

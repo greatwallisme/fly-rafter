@@ -249,6 +249,7 @@ fn a_child_preview_closes_and_scrolls_without_changing_the_session() {
         title: "first".to_owned(),
         lines: (0..30).map(|index| format!("line {index}")).collect(),
         scroll: 0,
+        follow_tail: false,
     });
     assert_eq!(
         handle_key(&mut model, key(KeyCode::Down), 0),

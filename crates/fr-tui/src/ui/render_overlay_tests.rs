@@ -704,6 +704,7 @@ fn subagent_preview_keys_message_and_interrupt() {
         title: "review".to_owned(),
         lines: vec!["user: go".to_owned()],
         scroll: 0,
+        follow_tail: true,
     });
     let frame = frame_text(&draw_terminal(&mut model, 70, 24));
     assert!(frame.contains("Subagent · review"), "{frame}");
@@ -807,6 +808,7 @@ fn subagent_panel_empty_state_status_overflow_and_preview_markdown() {
         title: "research".to_owned(),
         lines: vec!["assistant: **bold** result".to_owned()],
         scroll: 0,
+        follow_tail: true,
     });
     let frame = frame_text(&draw_terminal(&mut model, 80, 24));
     assert!(frame.contains("Subagent · research"), "{frame}");
@@ -1287,4 +1289,53 @@ fn ctrl_o_toggles_per_block_reasoning_visibility() {
     let _ = crate::keys::handle_key(&mut model, ctrl_o, 0);
     let frame = frame_text(&draw_terminal(&mut model, 60, 20));
     assert!(!frame.contains("hidden thought"), "{frame}");
+}
+
+#[test]
+fn subagent_preview_opens_on_the_latest_rows_and_leaves_tail_on_scroll_up() {
+    let mut model = Model::new("s", "/work");
+    model.subagent_preview = Some(crate::model::SubagentPreview {
+        heading: "Subagent".to_owned(),
+        id: "child-1".to_owned(),
+        title: "research".to_owned(),
+        lines: (0..80).map(|index| format!("line-{index:03}")).collect(),
+        scroll: 0,
+        follow_tail: true,
+    });
+    let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+    assert!(frame.contains("line-079"), "{frame}");
+    assert!(!frame.contains("line-000"), "{frame}");
+    let bottom = model.subagent_preview.as_ref().expect("open").scroll;
+    assert!(
+        bottom > 0,
+        "the follow viewport records its effective bottom"
+    );
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::Up), 0),
+        KeyAction::None
+    );
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(!preview.follow_tail);
+    assert_eq!(preview.scroll, bottom.saturating_sub(1));
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::End), 0),
+        KeyAction::None
+    );
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(preview.follow_tail);
+    let frame = frame_text(&draw_terminal(&mut model, 80, 24));
+    assert!(frame.contains("line-079"), "{frame}");
+    let wheel_up = mouse(crossterm::event::MouseEventKind::ScrollUp, 10, 10);
+    let _ = crate::mouse::handle_mouse_outcome(&mut model, wheel_up);
+    let preview = model.subagent_preview.as_ref().expect("open");
+    assert!(
+        !preview.follow_tail,
+        "a wheel-up leaves the tail-follow view"
+    );
+    assert_eq!(preview.scroll, bottom.saturating_sub(1));
+    assert_eq!(
+        handle_key(&mut model, plain_key(crossterm::event::KeyCode::End), 0),
+        KeyAction::None
+    );
+    assert!(model.subagent_preview.as_ref().expect("open").follow_tail);
 }

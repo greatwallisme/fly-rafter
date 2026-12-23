@@ -483,6 +483,7 @@ pub(super) fn handle_key_event(
                         title,
                         lines: vec![format!("preview unavailable: {message}")],
                         scroll: 0,
+                        follow_tail: false,
                     });
                 }
                 *dirty = true;

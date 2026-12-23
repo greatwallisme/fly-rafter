@@ -1897,6 +1897,7 @@ fn preview_panels_wrap_long_lines_and_file_preview_highlights() {
         title: "child".to_owned(),
         lines: vec![format!("SUBSTART {} SUBTAIL", "z".repeat(90))],
         scroll: 0,
+        follow_tail: true,
     });
     let frame = frame_text(&draw_terminal(&mut model, 50, 20));
     assert!(frame.contains("Subagent · child"), "{frame}");

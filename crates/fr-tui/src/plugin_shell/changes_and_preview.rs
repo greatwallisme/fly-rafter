@@ -706,11 +706,13 @@ pub(super) fn open_subagent_preview(
         .subagent_preview
         .as_ref()
         .is_some_and(|preview| preview.heading == "Subagent" && preview.id == target);
-    let previous_scroll = model
+    let previous = model
         .subagent_preview
         .as_ref()
         .filter(|preview| preview.heading == "Subagent" && preview.id == target)
-        .map_or(0, |preview| preview.scroll);
+        .map(|preview| (preview.scroll, preview.follow_tail));
+    let previous_scroll = previous.map_or(0, |(scroll, _)| scroll);
+    let follow_tail = previous.is_none_or(|(_, follow_tail)| follow_tail);
     if !same_preview {
         model.preview_search = None;
     }
@@ -720,6 +722,7 @@ pub(super) fn open_subagent_preview(
         title,
         lines,
         scroll: previous_scroll,
+        follow_tail,
     });
     Ok(())
 }
@@ -946,6 +949,7 @@ pub(super) fn open_session_preview(
         title,
         lines,
         scroll: 0,
+        follow_tail: false,
     });
     Ok(())
 }
