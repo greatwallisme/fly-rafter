@@ -3,9 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fr_tui::env::ColorMode;
 use fr_tui::keys::{KeyAction, handle_key};
-use fr_tui::model::{
-    JobOutputPreview, JobRow, Level, Model, PlanPreview, WorkflowDetailView, WorkflowOverlay,
-};
+use fr_tui::model::{JobOutputPreview, JobRow, Level, Model, PlanPreview};
 use fr_tui::theme::Palette;
 use fr_tui::ui;
 use fr_wire::event::{SessionEvent, SessionEventData, UnknownEventData};
@@ -541,123 +539,6 @@ fn plan_overlay_uses_the_frozen_title_and_footer() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario covers the full workflow event lifecycle and overlay navigation"
-)]
-fn workflow_events_fill_list_detail_and_final_status() {
-    let mut model = Model::new("s1", "/work");
-    let info = json!({
-        "id": "wf-1",
-        "meta": {
-            "name": "audit",
-            "description": "audit flow",
-            "phases": [
-                {"title": "Scan"},
-                {"title": "Review"},
-            ],
-        },
-    });
-    model.apply_workflow_event("workflow/start", &info, 1_000);
-    model.apply_workflow_event(
-        "workflow/phase",
-        &json!({"info": info, "title": "Review"}),
-        2_000,
-    );
-    model.apply_workflow_event(
-        "workflow/agent-start",
-        &json!({"info": info, "agent": {"seq": 1, "label": "research", "childId": "c1"}}),
-        3_000,
-    );
-    model.apply_workflow_event(
-        "workflow/agent-end",
-        &json!({"info": info, "agent": {"seq": 1, "label": "research", "childId": "c1", "outcome": "completed"}}),
-        4_000,
-    );
-    model.workflow_overlay = Some(WorkflowOverlay {
-        selected: 0,
-        detail: None,
-    });
-    let frame = screen(&mut model, 120, 30, ColorMode::None, 6_000);
-    assert!(frame.contains("Workflows · 1 running · 1 total"), "{frame}");
-    assert!(frame.contains("● audit"), "{frame}");
-    assert!(frame.contains("running"), "{frame}");
-    assert!(frame.contains("phase 2/2: Review"), "{frame}");
-    assert!(frame.contains("1/1 agents"), "{frame}");
-    assert!(
-        frame.contains("↑/↓ select · enter details · esc close"),
-        "{frame}"
-    );
-
-    assert_eq!(
-        handle_key(&mut model, key(KeyCode::Enter), 0),
-        KeyAction::None
-    );
-    assert!(
-        model
-            .workflow_overlay
-            .as_ref()
-            .is_some_and(|o| o.detail.is_some())
-    );
-    let frame = screen(&mut model, 120, 30, ColorMode::None, 6_000);
-    assert!(frame.contains("Workflow · audit · running"), "{frame}");
-    assert!(frame.contains("── log ──"), "{frame}");
-    assert!(frame.contains("agent #1 research started"), "{frame}");
-    assert!(frame.contains("esc close"), "{frame}");
-
-    assert_eq!(
-        handle_key(&mut model, key(KeyCode::Esc), 0),
-        KeyAction::None
-    );
-    assert!(model.workflow_overlay.is_some());
-    assert!(
-        model
-            .workflow_overlay
-            .as_ref()
-            .is_some_and(|o| o.detail.is_none())
-    );
-
-    model.apply_workflow_event(
-        "workflow/end",
-        &json!({
-            "info": info,
-            "result": {"stopReason": "error", "error": "model error", "agentsStarted": 1},
-        }),
-        8_000,
-    );
-    let frame = screen(&mut model, 120, 30, ColorMode::None, 10_000);
-    assert!(frame.contains("Workflows · 0 running · 1 total"), "{frame}");
-    assert!(frame.contains("✕ audit"), "{frame}");
-    assert!(frame.contains("failed"), "{frame}");
-    assert!(frame.contains("model error"), "{frame}");
-
-    assert_eq!(
-        handle_key(&mut model, key(KeyCode::Esc), 0),
-        KeyAction::None
-    );
-    assert!(model.workflow_overlay.is_none());
-
-    let mut empty = Model::new("s2", "/work");
-    empty.workflow_overlay = Some(WorkflowOverlay {
-        selected: 0,
-        detail: Some(WorkflowDetailView {
-            run_id: "ghost".to_owned(),
-            scroll: 0,
-        }),
-    });
-    empty.workflow_overlay = Some(WorkflowOverlay {
-        selected: 0,
-        detail: None,
-    });
-    let frame = screen(&mut empty, 80, 24, ColorMode::None, 0);
-    assert!(frame.contains("Workflows · 0 running · 0 total"), "{frame}");
-    assert!(
-        frame.contains("No workflow runs in this session."),
-        "{frame}"
-    );
-}
-
-#[test]
 fn schedule_terminal_changes_and_sandbox_footer_segments() {
     let mut model = Model::new("s1", "/work");
     model.sandbox_mode = Some("workspace-write".to_owned());
@@ -1073,54 +954,6 @@ fn upsert_job_keeps_the_selected_job_by_id() {
     model.upsert_job(settled);
     assert_eq!(model.jobs[model.job_selected].id, "bash-1");
     assert_eq!(model.jobs[model.job_selected].status, "completed");
-}
-
-#[test]
-fn workflow_non_selected_rows_keep_a_single_run_name() {
-    let mut model = Model::new("s1", "/work");
-    let info = |name: &str| {
-        json!({
-            "id": format!("wf-{name}"),
-            "meta": {"name": name, "description": "flow"},
-        })
-    };
-    model.apply_workflow_event("workflow/start", &info("audit"), 1_000);
-    model.apply_workflow_event("workflow/start", &info("lint"), 2_000);
-    model.workflow_overlay = Some(WorkflowOverlay {
-        selected: 0,
-        detail: None,
-    });
-    let frame = screen(&mut model, 120, 24, ColorMode::None, 3_000);
-    assert!(frame.contains("lint · running"), "{frame}");
-    assert_eq!(frame.matches("lint").count(), 1, "{frame}");
-}
-
-#[test]
-fn workflow_overlay_blocks_paste_and_yields_to_approval() {
-    let mut model = Model::new("s1", "/work");
-    model.workflow_overlay = Some(WorkflowOverlay {
-        selected: 0,
-        detail: None,
-    });
-    assert_eq!(
-        fr_tui::keys::handle_paste(&mut model, "secret text", 0),
-        KeyAction::None
-    );
-    assert!(
-        model.input.is_empty(),
-        "paste must not reach the hidden editor"
-    );
-    model.approval = Some(fr_tui::model::ApprovalDialog {
-        tool: "bash".to_owned(),
-        kind: "command".to_owned(),
-        command: "rm -rf /tmp/x".to_owned(),
-        selected: 0,
-        queued: 1,
-        agent: "s1".to_owned(),
-    });
-    let frame = screen(&mut model, 80, 24, ColorMode::None, 0);
-    assert!(frame.contains("Yes, proceed"), "{frame}");
-    assert!(!frame.contains("Workflows ·"), "{frame}");
 }
 
 #[test]

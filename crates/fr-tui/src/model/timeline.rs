@@ -1071,18 +1071,6 @@ impl Model {
             }
             "job/registered" => self.apply_job_registered(data),
             "job/settled" => self.apply_job_settled(data),
-            "tool-workflow/run-start" => {
-                self.apply_workflow_record_start(data, event_time_ms);
-            }
-            "tool-workflow/run-end" => {
-                self.apply_workflow_record_end(data, event_time_ms);
-            }
-            "tool-workflow/agent-start" => {
-                self.apply_workflow_record_agent_start(data, event_time_ms);
-            }
-            "tool-workflow/agent-end" => {
-                self.apply_workflow_record_agent_end(data, event_time_ms);
-            }
             "todo/write" => self.apply_todos(data),
             "subagent/catalog" => self.apply_catalog_row(data),
             "agent/inbox/spliced" => self.apply_inbox_splice(data),

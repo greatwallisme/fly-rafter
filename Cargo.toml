@@ -81,6 +81,8 @@ members = [
     "crates/fr-webhook-github",
     "crates/fr-workflow",
     "crates/fr-workflow-ptc",
+    "crates/fr-workflow-library",
+    "crates/fr-workflow-studio",
     "crates/fr-tool-workflow",
     "crates/fr-ssh",
     "crates/fr-ssh-helper-runtime",

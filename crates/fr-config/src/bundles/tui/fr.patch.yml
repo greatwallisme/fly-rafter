@@ -151,6 +151,8 @@
         provider: spawn
     - id: tool-workflow
       name: fr-tool-workflow
+    - id: workflow-library
+      name: fr-workflow-library
     # The request clock (the dsh `dsh-time-context` twin): one durable,
     # source-attributed time reading per eligible step, throttled to one per
     # ten minutes by default. Its `time-zone` fallback is the process zone,
@@ -165,6 +167,8 @@
         model-selection: true
     - id: commands
       name: fr-commands
+    - id: workflow-studio
+      name: fr-workflow-studio
     # The workspace registry backs `/pin` / `/archive` (the web bundle's
     # row): `fs` comes from tools-builtin, `storage-domain` from the
     # projection-cache manifest.

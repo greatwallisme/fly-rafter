@@ -620,11 +620,185 @@ def _cmd_lsp(argv):
     finally:
         sys.argv = _saved_argv
 
+
+
+def _cmd_workflow_studio(argv):
+    """Run the scripted endpoint for the Workflow Studio tmux smoke."""
+    import sys
+    _saved_argv = sys.argv
+    sys.argv = [sys.argv[0], *argv]
+    try:
+        import argparse
+        import json
+        import threading
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        PREAMBLE = (
+            ': ping\n\n'
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}\n\n'
+        )
+
+        def text_body(text):
+            return (
+                PREAMBLE
+                + 'event: content_block_start\ndata: {"type":"content_block_start","index":0,'
+                '"content_block":{"type":"text","text":""}}\n\n'
+                + 'event: content_block_delta\ndata: '
+                + json.dumps({
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": text},
+                })
+                + "\n\n"
+                + 'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+                + 'event: message_delta\ndata: '
+                + json.dumps({
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"},
+                    "usage": {"output_tokens": 4},
+                })
+                + "\n\n"
+                + 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+            )
+
+        def workflow_tool_body(arguments):
+            return (
+                PREAMBLE
+                + 'event: content_block_start\ndata: '
+                + json.dumps({
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": "toolu_studio_wf",
+                        "name": "workflow",
+                        "input": {},
+                    },
+                })
+                + "\n\n"
+                + 'event: content_block_delta\ndata: '
+                + json.dumps({
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": json.dumps(arguments),
+                    },
+                })
+                + "\n\n"
+                + 'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+                + 'event: message_delta\ndata: '
+                + json.dumps({
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "tool_use"},
+                    "usage": {"output_tokens": 9},
+                })
+                + "\n\n"
+                + 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+            )
+
+        script = (
+            "phase('Scan')\n"
+            "const both = await parallel([() => agent('alpha task'), () => agent('beta task')])\n"
+            "phase('Review')\n"
+            "return both"
+        )
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length).decode("utf-8", "replace")
+                with self.server.lock:
+                    self.server.requests.append(body)
+                if (
+                    '"purpose":"session-title"' in body
+                    or "Create a concise title for an AI coding-assistant session" in body
+                    or "Generate the session title from this JSON array" in body
+                ):
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if "start studio workflow" in body:
+                    with self.server.lock:
+                        self.server.parent_turns += 1
+                        turn = self.server.parent_turns
+                    if turn == 1:
+                        reply = workflow_tool_body({
+                            "script": script,
+                            "meta": {
+                                "name": "audit",
+                                "description": "studio audit",
+                                "phases": [
+                                    {"title": "Scan", "detail": "collect"},
+                                    {"title": "Review", "detail": "check"},
+                                ],
+                            },
+                            "run_in_background": True,
+                        })
+                    else:
+                        reply = text_body("workflow started")
+                elif "alpha task" in body or "beta task" in body:
+                    label = "alpha" if "alpha task" in body else "beta"
+                    with self.server.lock:
+                        self.server.child_turns[label] += 1
+                        turn = self.server.child_turns[label]
+                    if turn == 1:
+                        time.sleep(30)
+                    reply = text_body(f"{label} result {turn}")
+                else:
+                    reply = text_body("workflow started")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", str(len(reply.encode())))
+                self.end_headers()
+                self.wfile.write(reply.encode())
+                self.wfile.flush()
+
+            def do_GET(self):  # noqa: N802
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def main():
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--port-file", required=True)
+            parser.add_argument("--capture", required=False)
+            args = parser.parse_args()
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            server.requests = []
+            server.lock = threading.Lock()
+            server.parent_turns = 0
+            server.child_turns = {"alpha": 0, "beta": 0}
+            with open(args.port_file, "w", encoding="utf-8") as handle:
+                handle.write(str(server.server_address[1]))
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
+            return 0
+
+        return main()
+    finally:
+        sys.argv = _saved_argv
+
 COMMANDS = {
     "tui-smoke": _cmd_tui_smoke,
     "tui-preset-tools": _cmd_tui_preset_tools,
     "tui-skill": _cmd_tui_skill,
     "lsp": _cmd_lsp,
+    "workflow-studio": _cmd_workflow_studio,
 }
 
 def main() -> int:

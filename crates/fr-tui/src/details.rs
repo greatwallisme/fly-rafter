@@ -91,8 +91,6 @@ pub enum LocalEffect {
     PlanShow,
     /// Inspect, preview, or kill one background job (`/jobs ...`).
     Jobs(Vec<String>),
-    /// Open the workflow run list overlay (`/workflows`).
-    Workflows,
     /// List a directory or preview a text file (`/files ...`).
     Files(Vec<String>),
     /// List the current profile's plugin rows (`/plugins`).
@@ -295,8 +293,7 @@ pub fn run_local_with_presets(
     };
     match word {
         "/clear" | "/new" | "/export" | "/exit" | "/status" | "/pin" | "/unpin" | "/archive"
-        | "/unarchive" | "/plugins" | "/mcp" | "/hotkeys" | "/settings" | "/tree"
-        | "/workflows" => {
+        | "/unarchive" | "/plugins" | "/mcp" | "/hotkeys" | "/settings" | "/tree" => {
             // These take no arguments, so the argument check must not consume
             // a token the `/details` arm still has to read.
             if let Some(token) = tokens.next() {
@@ -318,7 +315,6 @@ pub fn run_local_with_presets(
                 "/hotkeys" => DetailsOutcome::Effect(LocalEffect::Hotkeys),
                 "/settings" => DetailsOutcome::Effect(LocalEffect::Settings),
                 "/tree" => DetailsOutcome::Effect(LocalEffect::Tree),
-                "/workflows" => DetailsOutcome::Effect(LocalEffect::Workflows),
                 _ => DetailsOutcome::Effect(LocalEffect::Exit(0)),
             };
         }
@@ -863,7 +859,6 @@ mod tests {
             ("/key", LocalEffect::Key(Vec::new())),
             ("/changes", LocalEffect::Changes(Vec::new())),
             ("/terminal", LocalEffect::Terminal(Vec::new())),
-            ("/workflows", LocalEffect::Workflows),
         ] {
             let mut forwarded = 0;
             let (disposition, effect) = settle_command_line(&mut model, line, |_| forwarded += 1);

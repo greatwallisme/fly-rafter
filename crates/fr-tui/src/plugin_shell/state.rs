@@ -99,24 +99,10 @@ pub enum BusEvent {
         /// The raw activation payload.
         payload: Value,
     },
-    /// One kernel workflow lifecycle event.
-    Workflow {
-        /// The kernel event type name.
-        type_name: &'static str,
-        /// The event payload.
-        payload: Value,
-    },
     /// The IDE selection cache changed.
     IdeChanged,
-}
-
-/// Extracts the workflow run identity from one kernel workflow event payload.
-pub(super) fn workflow_event_run_id<'a>(type_name: &str, payload: &'a Value) -> Option<&'a str> {
-    if type_name == "workflow/start" {
-        payload.get("id").and_then(Value::as_str)
-    } else {
-        payload.pointer("/info/id").and_then(Value::as_str)
-    }
+    /// The generic `tui-view` host active surface changed (local event).
+    ViewChanged,
 }
 
 /// One ask delivered to the UI thread.
@@ -192,6 +178,8 @@ pub struct ShellState {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) ui: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub(super) answerer_tokens: Mutex<Vec<(String, u64)>>,
+    /// The generic `tui-view` host registry (shared with the UI model).
+    pub(super) tui_view: Arc<Mutex<crate::tui_view::TuiViewHost>>,
     /// The answerer wait ceiling (`INTERACTION_MAX_WAIT` by default; the
     /// tests inject a short budget instead of sleeping out the real one).
     pub(super) interaction_wait_budget: Mutex<Duration>,
@@ -225,8 +213,14 @@ impl ShellState {
             stop: Arc::new(AtomicBool::new(false)),
             ui: Mutex::new(None),
             answerer_tokens: Mutex::new(Vec::new()),
+            tui_view: Arc::new(Mutex::new(crate::tui_view::TuiViewHost::default())),
             interaction_wait_budget: Mutex::new(INTERACTION_MAX_WAIT),
         }
+    }
+
+    /// Wakes the UI loop for a `tui-view` active-surface change.
+    pub(super) fn notify_view_changed(&self) {
+        self.bus.push(BusEvent::ViewChanged, coalesce_bus);
     }
 
     /// Reads the answerer wait ceiling (a poisoned lock falls back to the
@@ -293,6 +287,7 @@ impl ShellState {
             .map_or_else(|_| crate::keymap::Bindings::new(), |slot| slot.clone());
         let interaction_timeout_ms =
             u64::try_from(self.interaction_budget().as_millis()).unwrap_or(600_000);
+        let view_host = Arc::clone(&self.tui_view);
         let spawned = std::thread::Builder::new()
             .name("fr-tui:ui".to_owned())
             .spawn(move || {
@@ -313,6 +308,7 @@ impl ShellState {
                     terminal_scrollback,
                     keybindings,
                     interaction_timeout_ms,
+                    view_host,
                 );
             });
         match spawned {
@@ -452,10 +448,14 @@ pub(super) fn fold_bus_pop(
                 | BusEvent::SubagentEnd(_)
                 | BusEvent::ScheduleChanged
                 | BusEvent::GoalActivation { .. }
-                | BusEvent::Workflow { .. }
-                | BusEvent::IdeChanged => false,
+                | BusEvent::IdeChanged
+                | BusEvent::ViewChanged => false,
             };
+            let view_changed = matches!(event, BusEvent::ViewChanged);
             core.apply_bus(event);
+            if view_changed {
+                core.view_frame_due = true;
+            }
             if refresh_pressure {
                 // The measurement crosses the LLM/file resolver and can park
                 // on plugin instance locks held across a tool approval wait.
@@ -559,30 +559,6 @@ pub(super) fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
                     session_id: value.get("sessionId")?.as_str()?.to_owned(),
                     payload: value,
                 }),
-                13 => Some(BusEvent::Workflow {
-                    type_name: "workflow/start",
-                    payload: value,
-                }),
-                14 => Some(BusEvent::Workflow {
-                    type_name: "workflow/phase",
-                    payload: value,
-                }),
-                15 => Some(BusEvent::Workflow {
-                    type_name: "workflow/log",
-                    payload: value,
-                }),
-                16 => Some(BusEvent::Workflow {
-                    type_name: "workflow/agent-start",
-                    payload: value,
-                }),
-                17 => Some(BusEvent::Workflow {
-                    type_name: "workflow/agent-end",
-                    payload: value,
-                }),
-                18 => Some(BusEvent::Workflow {
-                    type_name: "workflow/end",
-                    payload: value,
-                }),
                 19 => Some(BusEvent::IdeChanged),
                 _ => None,
             }
@@ -669,6 +645,8 @@ pub(super) struct UiCore {
     /// The IDE selection may have changed (boot, editor event, `/cd`, or
     /// session switch); the UI loop refreshes the display-only pill.
     pub(super) ide_refresh_pending: bool,
+    /// A `tui-view` key/mouse/open change asked for an immediate frame pull.
+    pub(super) view_frame_due: bool,
     last_git_branch_refresh_ms: i64,
 }
 
@@ -691,6 +669,7 @@ impl UiCore {
             changes_refresh_pending: false,
             context_pressure_pending: false,
             ide_refresh_pending: true,
+            view_frame_due: true,
             last_git_branch_refresh_ms: 0,
         }
     }
@@ -774,7 +753,9 @@ impl UiCore {
             // The registry broadcast and the submitter-side ack only; the
             // result text renders once, from the durable `command/done`
             // session event (decision 28).
-            BusEvent::CommandsChanged | BusEvent::CommandExecuted { .. } => {}
+            BusEvent::CommandsChanged
+            | BusEvent::CommandExecuted { .. }
+            | BusEvent::ViewChanged => {}
             BusEvent::SubagentStart(payload) => self.model.apply_subagent_start(&payload),
             BusEvent::SubagentEnd(payload) => self.model.apply_subagent_end(&payload),
             BusEvent::ScheduleChanged => {
@@ -789,14 +770,6 @@ impl UiCore {
             } => {
                 if session_id == self.model.session_id {
                     self.model.apply_goal_activation_bus(&payload);
-                }
-            }
-            BusEvent::Workflow { type_name, payload } => {
-                if let Some(id) = workflow_event_run_id(type_name, &payload)
-                    && self.model.owns_workflow_run(id)
-                {
-                    self.model
-                        .apply_workflow_event(type_name, &payload, current_epoch_ms());
                 }
             }
         }

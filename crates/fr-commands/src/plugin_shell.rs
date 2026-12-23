@@ -52,6 +52,14 @@ impl CommandHost for HostLink {
     fn emit(&self, event: &str, payload: &Value) {
         let _ = self.emit(event, payload.to_string().as_bytes());
     }
+
+    fn caller_activation(&self) -> Option<u64> {
+        Self::caller_activation(self)
+    }
+
+    fn activation_alive(&self, activation: u64) -> Option<bool> {
+        Self::activation_alive(self, activation)
+    }
 }
 
 /// The shell state: the copied vtable and the command executor.

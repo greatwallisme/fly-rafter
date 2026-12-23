@@ -733,6 +733,26 @@ pub mod workspace_changes {
     pub const METHOD_CAPTURE_BEFORE: u32 = 3;
 }
 
+/// The `'workflowLibrary'` service face (owner crate `fr-workflow-library`).
+///
+/// The saved workflow script library and its dynamic slash-command execution.
+pub mod workflow_library {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "workflowLibrary";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// List the project and user workflow libraries.
+    pub const METHOD_LIST: u32 = 1;
+    /// Save one workflow script into the library.
+    pub const METHOD_SAVE: u32 = 2;
+    /// Read one saved workflow script by name.
+    pub const METHOD_READ: u32 = 3;
+    /// Run one saved workflow script as a background workflow.
+    pub const METHOD_RUN: u32 = 4;
+    /// Dynamic command endpoint: execute one saved workflow script.
+    pub const METHOD_COMMAND: u32 = 5;
+}
+
 /// The `'workflowEngine'` service face (owner crate `fr-workflow-ptc`;
 /// dsh `ctx.workflowEngine` plus the fr-own dynamic-channel carrier).
 ///
@@ -761,6 +781,16 @@ pub mod workflow {
     /// `{runId}` → `{}` — cancel if needed and release the settled run
     /// record (idempotent).
     pub const METHOD_DISPOSE: u32 = 4;
+    /// `{runId}` → `{paused: true}` — pause one live run (fr-own control).
+    pub const METHOD_PAUSE: u32 = 5;
+    /// `{runId}` → `{paused: false}` — resume one paused run (fr-own control).
+    pub const METHOD_RESUME: u32 = 6;
+    /// `{runId, seq}` → `{stopped: true}` — interrupt one live agent
+    /// attempt (fr-own control).
+    pub const METHOD_STOP_AGENT: u32 = 7;
+    /// `{runId, seq}` → `{childId, attempt}` — replace one live agent
+    /// attempt with a fresh child using the same request (fr-own control).
+    pub const METHOD_RESTART_AGENT: u32 = 8;
     /// Guest binding endpoint: `{runTag, args:{}}` → the worker init JSON.
     pub const METHOD_GUEST_BEGIN: u32 = 100;
     /// Guest binding endpoint: `{runTag, args}` → `{callId, childId}`.
@@ -798,6 +828,33 @@ pub mod workflow {
         RECORD_AGENT_START,
         RECORD_AGENT_END,
         RECORD_RUN_END,
+    ];
+    /// fr-own observation record: full run meta and script (cold replay and
+    /// save source).
+    pub const OBS_RUN: &str = "workflow-obs/run";
+    /// fr-own observation record: one phase entry.
+    pub const OBS_PHASE: &str = "workflow-obs/phase";
+    /// fr-own observation record: one agent attempt start.
+    pub const OBS_AGENT: &str = "workflow-obs/agent";
+    /// fr-own observation record: one agent attempt end.
+    pub const OBS_AGENT_END: &str = "workflow-obs/agent-end";
+    /// fr-own observation record: one operator control action.
+    pub const OBS_CONTROL: &str = "workflow-obs/control";
+    /// Every fr-own observation record type.
+    pub const OBS_RECORD_TYPES: [&str; 5] =
+        [OBS_RUN, OBS_PHASE, OBS_AGENT, OBS_AGENT_END, OBS_CONTROL];
+    /// Every record type the engine declares at activation (dsh records plus
+    /// fr-own observation records).
+    pub const ALL_RECORD_TYPES: [&str; 9] = [
+        RECORD_RUN_START,
+        RECORD_AGENT_START,
+        RECORD_AGENT_END,
+        RECORD_RUN_END,
+        OBS_RUN,
+        OBS_PHASE,
+        OBS_AGENT,
+        OBS_AGENT_END,
+        OBS_CONTROL,
     ];
 }
 

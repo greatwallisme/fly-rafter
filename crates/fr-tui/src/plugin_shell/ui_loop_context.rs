@@ -10,6 +10,7 @@ use crate::env::TerminalGuard;
 use crate::theme::Palette;
 use crate::theme::Theme;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::Sender;
@@ -56,6 +57,7 @@ pub(super) struct LoopContext<'a> {
     pub(super) terminal_scrollback: usize,
     pub(super) startup_warning: Option<String>,
     pub(super) interaction_timeout_ms: u64,
+    pub(super) view_host: Arc<Mutex<crate::tui_view::TuiViewHost>>,
 }
 
 /// The state and handles one key/paste/mouse/resize event handler owns.

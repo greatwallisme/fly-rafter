@@ -180,8 +180,10 @@ fn dump_config_selects_the_acp_bundle() {
         "the mount manager row is dumped"
     );
     assert!(
-        !stdout.contains("id: commands") && !stdout.contains("fr-commands"),
-        "the acp bundle carries no command framework"
+        stdout.contains("id: commands")
+            && stdout.contains("fr-commands")
+            && stdout.contains("fr-workflow-library"),
+        "fr-commands mounts internally for the workflow script library; the ACP protocol itself exposes no slash-command methods"
     );
     assert!(
         !stdout.contains("headless-entry"),

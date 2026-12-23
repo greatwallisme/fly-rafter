@@ -46,7 +46,7 @@ pub const INTERACTION_METHOD_QUESTION: u32 = 12;
 pub(super) const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-tui\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"tui-startup\",\"tui-interaction\"],\"inject\":[\"agent\",\
+    "\",\"provide\":[\"tui-startup\",\"tui-interaction\",\"tui-view\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
      \"session-title\",\"llm\",\"skills\",\"agent-default-model\",\"agentPresets\",\
@@ -57,9 +57,7 @@ pub(super) const DESCRIPTOR: &[u8] = concat!(
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
      \"subagent/start\":9,\"subagent/end\":10,\"schedule/changed\":11,\
-     \"goal/activation-changed\":12,\"workflow/start\":13,\"workflow/phase\":14,\
-     \"workflow/log\":15,\"workflow/agent-start\":16,\"workflow/agent-end\":17,\
-     \"workflow/end\":18,\"ide/selection-changed\":19}}"
+     \"goal/activation-changed\":12,\"ide/selection-changed\":19}}"
 )
 .as_bytes();
 
@@ -268,6 +266,9 @@ pub(super) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     state.stop.store(true, Ordering::SeqCst);
     // Wake the select loop out of any bus wait so the join below converges.
     state.bus.close();
+    // Close any generic view surface so its plugin releases session state.
+    let shared = Some(std::sync::Arc::clone(&state.tui_view));
+    let _ = crate::tui_view::close_active(&shared, &state.link, "teardown");
     // Unregister the answerer endpoints (best effort: a dead provider
     // cannot hold the teardown).
     if let Ok(tokens) = state.answerer_tokens.lock() {

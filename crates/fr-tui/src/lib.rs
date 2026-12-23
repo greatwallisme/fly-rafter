@@ -31,4 +31,5 @@ pub mod search;
 pub mod sync_output;
 pub mod terminal_view;
 pub mod theme;
+pub mod tui_view;
 pub mod ui;

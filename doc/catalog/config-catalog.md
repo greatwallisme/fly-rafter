@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 58.
+Plugins: 60.
 
 ## `fr-acp`
 
@@ -93,7 +93,7 @@ Plugins: 58.
 ## `fr-commands`
 
 - 配置行 id：`commands`
-- 出现于 profile：`tui`, `web`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
@@ -871,6 +871,14 @@ section。
 | `websocket-heartbeat-interval-ms` | integer 或 null 或 表达式（!!js） | 否 | 2000 | — | Interval between WebSocket Ping control frames in milliseconds. |
 | `stream-inbox-bytes` | integer 或 null 或 表达式（!!js） | 否 | 262144 | — | Buffered uplink frame bytes one logical stream may hold before it fails with gateway/uplink-overflow. |
 
+## `fr-workflow-library`
+
+- 配置行 id：`workflow-library`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
 ## `fr-workflow-ptc`
 
 - 配置行 id：`workflow-ptc`
@@ -884,6 +892,14 @@ section。
 | `max-total-agents` | integer 或 null 或 表达式（!!js） | 否 | 1000 | — | Total agent() calls one run may start (the runaway-loop backstop). |
 | `max-items-per-call` | integer 或 null 或 表达式（!!js） | 否 | 4096 | — | Items accepted by one parallel() or pipeline() call. |
 | `sync-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | VM timeout for the script's initial synchronous slice, in milliseconds. |
+
+## `fr-workflow-studio`
+
+- 配置行 id：`workflow-studio`
+- 出现于 profile：`tui`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-workspace`
 

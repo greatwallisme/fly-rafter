@@ -2409,6 +2409,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-workflow-library"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-config",
+ "fr-host-link",
+ "fr-wire",
+ "fr-workflow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-workflow-ptc"
 version = "0.1.0"
 dependencies = [
@@ -2423,6 +2436,19 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "fr-workflow-studio"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-config",
+ "fr-host-link",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]

@@ -2,8 +2,7 @@ use super::{
     ApprovalDialog, CellRect, CompletionQuery, DelegationRow, FilePreview, JobOutputPreview,
     JobRow, PreviewSearch, QuestionDialog, RenamePrompt, Selection, SelectionPoint,
     SettingsOverlay, StreamCache, SubagentDelivery, SubagentLineage, SubagentPreview,
-    SubagentProgress, SubagentPrompt, SubagentRow, TimelineCache, WorkflowOverlay, WorkflowRun,
-    format_task_notification_lines,
+    SubagentProgress, SubagentPrompt, SubagentRow, TimelineCache, format_task_notification_lines,
 };
 use crate::complete::CompletionState;
 use crate::picker::Picker;
@@ -445,12 +444,8 @@ pub struct Model {
     pub terminal_count: usize,
     /// Latest workspace-changes summary total (`None` hides the footer).
     pub changes_total: Option<usize>,
-    /// Unified workflow runs folded from kernel workflow events.
-    pub workflows: Vec<WorkflowRun>,
-    /// Workflow run ids recorded in this session's durable records.
-    pub(super) workflow_owned: std::collections::HashSet<String>,
-    /// Open `/workflows` overlay, when any.
-    pub workflow_overlay: Option<WorkflowOverlay>,
+    /// The generic `tui-view` host shared with the plugin shell.
+    pub(crate) tui_view: Option<std::sync::Arc<std::sync::Mutex<crate::tui_view::TuiViewHost>>>,
     /// The folded session title (the `session-title` boot read; rendered as
     /// the dim subtitle segment between the brand and the session id).
     pub title: Option<String>,
@@ -789,9 +784,7 @@ impl Model {
             schedule_next_ms: None,
             terminal_count: 0,
             changes_total: None,
-            workflows: Vec::new(),
-            workflow_owned: std::collections::HashSet::new(),
-            workflow_overlay: None,
+            tui_view: None,
             title: None,
             preset: "workspace-write".to_owned(),
             agent_preset: None,

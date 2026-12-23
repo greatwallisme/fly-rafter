@@ -13,6 +13,8 @@
 //! direction: one plugin crate plus this library, never two plugin
 //! crates in one link).
 
+pub mod tui_view;
+
 #[path = "services/agent.rs"]
 mod agent_family;
 pub use agent_family::{
@@ -50,7 +52,8 @@ mod misc_family;
 pub use misc_family::{
     agent_presets, events, forwarded_events, fs_ssh, message_feedback, office_to_pdf,
     plugin_inventory, plugin_manager, ptc_runtime, sandbox_ssh, schedule, session_feedback, ssh,
-    subagent_external, subagents, subprocess_ssh, workflow, workflow_tool, workspace_changes,
+    subagent_external, subagents, subprocess_ssh, workflow, workflow_library, workflow_tool,
+    workspace_changes,
 };
 
 /// The `web/connection/attach` event name.

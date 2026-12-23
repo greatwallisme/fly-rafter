@@ -36,8 +36,6 @@ pub use pickers::{
 };
 mod settings;
 pub use settings::{SettingEntry, SettingsOverlay, THEME_CHOICES};
-mod workflow;
-pub use workflow::{WorkflowDetailView, WorkflowOverlay, WorkflowRun};
 mod subagents;
 pub use subagents::{
     DelegationRow, SubagentDelivery, SubagentLineage, SubagentPreview, SubagentProgress,

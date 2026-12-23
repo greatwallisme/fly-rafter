@@ -3,7 +3,7 @@ use super::{
     completion_label_spans, display_width, draw_approval, draw_file_preview, draw_info_panel,
     draw_job_output, draw_picker, draw_plan_preview, draw_question, draw_rename_prompt,
     draw_search_panel, draw_secret_prompt, draw_settings, draw_subagent_preview,
-    draw_subagent_prompt, draw_terminal, draw_workflow_overlay, fg, help_lines, job_panel_height,
+    draw_subagent_prompt, draw_terminal, draw_tui_view, fg, help_lines, job_panel_height,
     picker_overlay_rect, place_focused_cursor, question_overlay_rect, queue_band_lines,
     queue_band_rows, render_delegation_card, render_goal_strip, render_job_panel,
     render_jobs_strip, render_subagent_panel, render_task_panel, render_task_strip,
@@ -74,6 +74,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let palette = &display_palette;
     let area = frame.area();
     frame.buffer_mut().reset();
+    if model.approval.is_none()
+        && model.question.is_none()
+        && model.secret_prompt.is_none()
+        && crate::tui_view::is_active(&model.tui_view)
+    {
+        draw_tui_view(frame, model, palette, mode);
+        capture_frame_rows(frame, model);
+        return;
+    }
     if model
         .toast
         .as_ref()
@@ -822,10 +831,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         || model.file_preview.is_some()
         || model.subagent_prompt.is_some()
         || model.subagent_preview.is_some();
-    if !lower_overlay_blocked
-        && model.workflow_overlay.is_none()
-        && let Some(preview) = &model.job_output
-    {
+    if !lower_overlay_blocked && let Some(preview) = &model.job_output {
         let info = draw_job_output(
             frame,
             area,
@@ -875,9 +881,6 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             preview.scroll = info.effective_scroll;
         }
         sync_preview_search(model, info);
-    }
-    if !lower_overlay_blocked && let Some(overlay_state) = &model.workflow_overlay {
-        draw_workflow_overlay(frame, area, model, overlay_state, palette, mode, now_ms);
     }
     if let Some(prompt) = &model.subagent_prompt {
         let caret = model.subagent_prompt_caret.unwrap_or(prompt.text.len());
@@ -1022,11 +1025,7 @@ pub(super) const fn input_focus(model: &Model) -> InputFocus {
     if model.picker.is_some() && model.subagent_preview.is_none() {
         return InputFocus::Picker;
     }
-    if model.info_panel.is_some()
-        || model.terminal.is_some()
-        || model.file_preview.is_some()
-        || model.workflow_overlay.is_some()
-    {
+    if model.info_panel.is_some() || model.terminal.is_some() || model.file_preview.is_some() {
         return InputFocus::None;
     }
     if model.subagent_prompt.is_some() {

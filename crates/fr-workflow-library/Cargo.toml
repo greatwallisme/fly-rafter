@@ -1,0 +1,30 @@
+[package]
+name = "fr-workflow-library"
+description = "Fly Rafter saved workflow script library plugin: project/user storage, validation and dynamic /<name> command execution"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[features]
+default = ["plugin-export"]
+plugin-export = []
+
+[dependencies]
+fr-config.workspace = true
+fr-host-link.workspace = true
+dougong-abi.workspace = true
+fr-wire.workspace = true
+fr-workflow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -111,7 +111,7 @@ pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) -> KeyAction {
         insert_preview_search(model, &text);
         return KeyAction::None;
     }
-    if model.subagent_panel || model.job_panel || model.workflow_overlay.is_some() {
+    if model.subagent_panel || model.job_panel {
         return KeyAction::None;
     }
     if text.is_empty() {

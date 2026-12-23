@@ -151,6 +151,20 @@ impl Registry {
         self.scoped.len()
     }
 
+    /// Whether a global command with this name exists.
+    #[must_use]
+    pub fn contains_global(&self, name: &str) -> bool {
+        self.global.contains_key(name)
+    }
+
+    /// Whether an agent-scoped command with this name exists.
+    #[must_use]
+    pub fn contains_scoped(&self, agent: &str, name: &str) -> bool {
+        self.scoped
+            .get(agent)
+            .is_some_and(|layer| layer.contains_key(name))
+    }
+
     /// The effective definition for one agent (the scoped layer wins).
     #[must_use]
     pub fn find(&self, agent: &str, name: &str) -> Option<Arc<CommandDefinition>> {

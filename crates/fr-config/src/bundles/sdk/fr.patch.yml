@@ -157,6 +157,10 @@
         provider: spawn
     - id: tool-workflow
       name: fr-tool-workflow
+    - id: commands
+      name: fr-commands
+    - id: workflow-library
+      name: fr-workflow-library
     # The request clock (the dsh `dsh-time-context` twin): one durable,
     # source-attributed time reading per eligible step, throttled to one per
     # ten minutes by default. Its `time-zone` fallback is the process zone,

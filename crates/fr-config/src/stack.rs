@@ -1530,7 +1530,7 @@ mod tests {
         assert!(acp.contains("id: acp-entry"));
         assert!(acp.contains("name: fr-acp"));
         assert!(acp.contains("id: mcp-mount"));
-        assert!(!acp.contains("id: commands"));
+        assert!(acp.contains("id: commands") && acp.contains("id: workflow-library"));
         assert!(!acp.contains("headless-entry"));
         let tui = builtin_bundle_yaml("tui").expect("tui bundle");
         assert!(tui.contains("id: tui-entry"));

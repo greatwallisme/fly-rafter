@@ -415,14 +415,7 @@ fn the_slash_menu_follows_the_active_preset_composition() {
     };
     let (items, _) = command_completion_items_with_hints(&host, "s1", "", &minimal);
     let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
-    for hidden in [
-        "/goal",
-        "/plan",
-        "/jobs",
-        "/schedule",
-        "/workflows",
-        "/rust-guidelines",
-    ] {
+    for hidden in ["/goal", "/plan", "/jobs", "/schedule", "/rust-guidelines"] {
         assert!(
             !labels.contains(&hidden),
             "{hidden} must be hidden: {labels:?}"
@@ -485,7 +478,6 @@ fn the_slash_menu_follows_the_active_preset_composition() {
         "/compact",
         "/jobs",
         "/schedule",
-        "/workflows",
         "/rust-guidelines",
     ] {
         assert!(labels.contains(&shown), "{shown} must show: {labels:?}");
@@ -502,20 +494,19 @@ fn supplied_disabled_modules_hide_commands_without_relisting_inventory() {
         fr_wire::services::agent_presets::SERVICE_NAME,
         fr_wire::services::agent_presets::METHOD_COMPOSITIONS,
         json!({"agentPresets": [{"id": "standard", "rows": [
-            {"entryId": "workflow-ptc", "moduleName": "fr-workflow-ptc", "enabled": true},
-            {"entryId": "tool-workflow", "moduleName": "fr-tool-workflow", "enabled": true},
+            {"entryId": "tool-bash", "moduleName": "fr-shell", "enabled": true},
         ]}]}),
     );
     let hints = CompletionHints {
         agent_preset: Some("standard".to_owned()),
         disabled_modules: Some(std::sync::Arc::new(std::collections::BTreeSet::from([
-            "fr-workflow-ptc".to_owned(),
+            "fr-shell".to_owned(),
         ]))),
         ..CompletionHints::default()
     };
-    let (items, _) = command_completion_items_with_hints(&host, "s1", "workflows", &hints);
+    let (items, _) = command_completion_items_with_hints(&host, "s1", "terminal", &hints);
     let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
-    assert!(!labels.contains(&"/workflows"), "{labels:?}");
+    assert!(!labels.contains(&"/terminal"), "{labels:?}");
     let calls = link.calls();
     assert!(
         !calls.iter().any(|(service, _, _)| {

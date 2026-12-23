@@ -262,6 +262,23 @@ pub(super) unsafe extern "C" fn call(
     };
     let reply = if matches!(
         method,
+        fr_wire::services::tui_view::METHOD_DESCRIBE
+            | fr_wire::services::tui_view::METHOD_REGISTER
+            | fr_wire::services::tui_view::METHOD_UNREGISTER
+            | fr_wire::services::tui_view::METHOD_OPEN
+            | fr_wire::services::tui_view::METHOD_CLOSE
+    ) {
+        match crate::tui_view::serve(&state.tui_view, &state.link, method, payload) {
+            Ok((reply, changed)) => {
+                if changed {
+                    state.notify_view_changed();
+                }
+                Ok(reply)
+            }
+            Err(message) => Err(message),
+        }
+    } else if matches!(
+        method,
         STARTUP_METHOD_DESCRIBE | STARTUP_METHOD_ADOPT_FACTS | STARTUP_METHOD_FACTS
     ) {
         serve_startup(state, method, payload)

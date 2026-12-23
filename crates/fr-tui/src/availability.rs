@@ -77,10 +77,6 @@ impl CommandAvailability {
                 self.preset_has_row("tool-schedule") && self.module_enabled("fr-schedule")
             }
             "terminal" => self.preset_has_shell() && self.module_enabled("fr-shell"),
-            "workflows" => {
-                (self.preset_has_row("workflow-ptc") || self.preset_has_row("tool-workflow"))
-                    && self.module_enabled("fr-workflow-ptc")
-            }
             // Core TUI commands and service extension commands.
             _ => true,
         }
@@ -175,7 +171,7 @@ mod tests {
     #[test]
     fn minimal_preset_hides_commands_its_rows_do_not_declare() {
         let availability = CommandAvailability::new(Some(minimal_rows()), BTreeSet::new());
-        for hidden in ["goal", "plan", "jobs", "schedule", "workflows"] {
+        for hidden in ["goal", "plan", "jobs", "schedule"] {
             assert!(!availability.allows_command(hidden), "{hidden} must hide");
         }
         assert!(!availability.allows_skills());
@@ -194,29 +190,13 @@ mod tests {
     #[test]
     fn standard_preset_keeps_every_scoped_command() {
         let availability = CommandAvailability::new(Some(standard_rows()), BTreeSet::new());
-        for shown in [
-            "goal",
-            "plan",
-            "compact",
-            "jobs",
-            "schedule",
-            "workflows",
-            "skills",
-        ] {
+        for shown in ["goal", "plan", "compact", "jobs", "schedule", "skills"] {
             if shown == "skills" {
                 assert!(availability.allows_skills());
             } else {
                 assert!(availability.allows_command(shown), "{shown} must show");
             }
         }
-    }
-
-    #[test]
-    fn a_disabled_patch_module_hides_its_local_command() {
-        let disabled = BTreeSet::from(["fr-workflow-ptc".to_owned()]);
-        let availability = CommandAvailability::new(Some(standard_rows()), disabled);
-        assert!(!availability.allows_command("workflows"));
-        assert!(availability.allows_command("schedule"));
     }
 
     #[test]
@@ -229,7 +209,7 @@ mod tests {
     #[test]
     fn a_plain_session_without_preset_rows_stays_permissive() {
         let availability = CommandAvailability::default();
-        for shown in ["goal", "plan", "jobs", "schedule", "workflows"] {
+        for shown in ["goal", "plan", "jobs", "schedule"] {
             assert!(availability.allows_command(shown));
         }
         assert!(availability.allows_skills());

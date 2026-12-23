@@ -46,7 +46,14 @@ fn artifact_dirs() -> Vec<PathBuf> {
 
 fn require_artifacts() {
     let dirs = artifact_dirs();
-    for name in ["fr_tui", "fr_commands"] {
+    for name in [
+        "fr_tui",
+        "fr_commands",
+        "fr_workflow_library",
+        "fr_workflow_studio",
+        "fr_workflow_ptc",
+        "fr_tool_workflow",
+    ] {
         assert!(
             dirs.iter()
                 .any(|dir| dir.join(format!("lib{name}.so")).exists()),
@@ -80,13 +87,18 @@ fn run_smoke() -> Result<(), String> {
     run_script("scripts/e2e/tui-smoke.sh", 180)
 }
 
-/// Runs one tmux smoke script with a bounded wall clock.
+/// Runs one tmux smoke script with the debug binary and a bounded clock.
 fn run_script(name: &str, bound_secs: u64) -> Result<(), String> {
+    run_script_with_bin(name, bound_secs, Path::new(env!("CARGO_BIN_EXE_fr")))
+}
+
+/// Runs one tmux smoke script with an explicit binary and bounded clock.
+fn run_script_with_bin(name: &str, bound_secs: u64, binary: &Path) -> Result<(), String> {
     let _serial = SMOKE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let script = workspace_root().join(name);
     let mut child = Command::new("bash")
         .arg(&script)
-        .env("FR_BIN", env!("CARGO_BIN_EXE_fr"))
+        .env("FR_BIN", binary)
         .spawn()
         .map_err(|error| format!("the smoke script starts: {error}"))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(bound_secs);
@@ -157,4 +169,43 @@ fn tmux_smoke_covers_each_preset_tool_set() {
     require_tool("tmux");
     require_tool("python3");
     run_script("scripts/e2e/tui-preset-tools-smoke.sh", 300).expect("the per-preset tool-set run");
+}
+
+/// The Workflow Studio plugin surface: `/workflows` opens the TUI-hosted
+/// surface, pause/restart/stop/save controls run through the services,
+/// the saved script executes as `/<name>`, and a cold session reopen
+/// replays the durable observation records into the same Studio.
+#[test]
+fn tmux_smoke_covers_workflow_studio_plugin_surface() {
+    require_artifacts();
+    require_tool("tmux");
+    require_tool("python3");
+    run_script("scripts/e2e/tui-workflow-studio-smoke.sh", 240)
+        .expect("the Workflow Studio tmux acceptance run");
+}
+
+/// The `/proc` CPU/RSS budget for a live Workflow Studio surface. Release
+/// artifacts are required: debug cdylibs map far more text than the budget.
+/// Run with:
+/// `cargo build --workspace --release && cargo test -p fr --test tui_smoke -- --ignored`.
+#[test]
+#[ignore = "requires a release workspace build for the /proc CPU/RSS budget"]
+fn tmux_smoke_workflow_studio_stays_within_cpu_and_memory_budget() {
+    require_artifacts();
+    require_tool("tmux");
+    require_tool("python3");
+    let binary = std::env::var("FR_STUDIO_PERF_BIN").map_or_else(
+        |_| workspace_root().join("target/release/fr"),
+        std::path::PathBuf::from,
+    );
+    assert!(
+        binary.is_file(),
+        "missing release binary {}; run `cargo build --workspace --release`",
+        binary.display()
+    );
+    let run = run_script_with_bin("scripts/e2e/tui-workflow-studio-perf.sh", 180, &binary);
+    if let Err(error) = run {
+        eprintln!("{error}");
+        panic!("the Workflow Studio /proc budget run failed");
+    }
 }

@@ -112,6 +112,16 @@ pub trait CommandHost: std::fmt::Debug + Send + Sync {
 
     /// Publishes one kernel event (payload-free names ignore the value).
     fn emit(&self, event: &str, payload: &Value);
+
+    /// The calling plugin activation id, when the host exposes it.
+    fn caller_activation(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether one owner activation is still alive (`None` = unknown).
+    fn activation_alive(&self, _activation: u64) -> Option<bool> {
+        None
+    }
 }
 
 /// One handler invocation (frozen for the handler's lifetime).

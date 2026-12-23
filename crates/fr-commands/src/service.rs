@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use fr_wire::services::commands::RegisterRequest;
+
 use crate::execute::Executor;
 use crate::types::CommandHost;
 
@@ -13,6 +15,10 @@ pub use fr_wire::services::commands::METHOD_DESCRIBE;
 pub use fr_wire::services::commands::METHOD_EXECUTE;
 /// The descriptor list.
 pub use fr_wire::services::commands::METHOD_LIST;
+/// Register one dynamic command.
+pub use fr_wire::services::commands::METHOD_REGISTER;
+/// Remove one dynamic command.
+pub use fr_wire::services::commands::METHOD_UNREGISTER;
 /// The provided service name.
 pub use fr_wire::services::commands::SERVICE_NAME;
 
@@ -42,7 +48,7 @@ pub fn serve(
         METHOD_LIST => {
             let request = optional_object(payload, "list")?;
             let agent = request.get("agent").and_then(Value::as_str).unwrap_or("");
-            let commands = executor.registry().list(agent);
+            let commands = executor.list_commands(host, agent);
             Ok(json!({ "commands": commands }).to_string().into_bytes())
         }
         METHOD_EXECUTE => {
@@ -70,6 +76,25 @@ pub fn serve(
                 .into_bytes()),
                 None => Ok(json!({ "matched": false }).to_string().into_bytes()),
             }
+        }
+        METHOD_REGISTER => {
+            let request: RegisterRequest = serde_json::from_slice(payload)
+                .map_err(|error| format!("commands register payload decode failed: {error}"))?;
+            let token = executor.register_dynamic(host, &request)?;
+            host.emit(fr_wire::services::events::EVENT_COMMANDS_CHANGE, &json!({}));
+            Ok(json!({ "token": token }).to_string().into_bytes())
+        }
+        METHOD_UNREGISTER => {
+            let request = optional_object(payload, "unregister")?;
+            let token = request
+                .get("token")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "commands unregister requires token".to_owned())?;
+            let removed = executor.unregister_dynamic(token);
+            if removed {
+                host.emit(fr_wire::services::events::EVENT_COMMANDS_CHANGE, &json!({}));
+            }
+            Ok(json!({ "removed": removed }).to_string().into_bytes())
         }
         other => Err(format!("unknown commands method {other}")),
     }

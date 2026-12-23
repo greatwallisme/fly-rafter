@@ -7,13 +7,18 @@
 //! write nothing. A thrown handler settles as `kind: "error"` first and
 //! then propagates. The lifecycle pair never opens a turn.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fr_wire::services::commands::{CommandEndpoint, RegisterRequest};
 use serde_json::{Value, json};
 
 use crate::parse::parse_command;
-use crate::registry::Registry;
-use crate::types::{CommandExecution, CommandHost, CommandResult, Invocation};
+use crate::registry::{Registry, duplicate_global, duplicate_scoped};
+use crate::types::{
+    CommandExecution, CommandHost, CommandResult, Descriptor, Invocation, ParsedCommand,
+};
 
 /// The executor over one registry and one per-process instance token.
 #[derive(Debug)]
@@ -22,6 +27,7 @@ pub struct Executor {
     instance_token: String,
     next_seq: AtomicU64,
     has_attachment_store: bool,
+    dynamic: Mutex<DynamicRegistry>,
 }
 
 impl Executor {
@@ -35,6 +41,7 @@ impl Executor {
             instance_token: token[..8].to_owned(),
             next_seq: AtomicU64::new(0),
             has_attachment_store,
+            dynamic: Mutex::new(DynamicRegistry::default()),
         }
     }
 
@@ -74,9 +81,40 @@ impl Executor {
         let Some(parsed) = parse_command(line) else {
             return Ok(None);
         };
-        let Some(definition) = self.registry.find(agent, &parsed.name) else {
-            return Ok(None);
-        };
+        if let Some(definition) = self
+            .dynamic_scoped_command(host, agent, &parsed.name)
+            .map(DynamicResolution::Scoped)
+            .or_else(|| {
+                self.registry
+                    .find(agent, &parsed.name)
+                    .map(DynamicResolution::Static)
+            })
+            .or_else(|| {
+                self.dynamic_global_command(host, &parsed.name)
+                    .map(DynamicResolution::Global)
+            })
+        {
+            return match definition {
+                DynamicResolution::Scoped(command) | DynamicResolution::Global(command) => {
+                    self.execute_dynamic(host, agent, &parsed, &command, attachments)
+                }
+                DynamicResolution::Static(definition) => {
+                    self.execute_definition(host, agent, &parsed, &definition, attachments)
+                }
+            };
+        }
+        Ok(None)
+    }
+
+    /// Executes one statically registered definition.
+    fn execute_definition(
+        &self,
+        host: &dyn CommandHost,
+        agent: &str,
+        parsed: &ParsedCommand,
+        definition: &std::sync::Arc<crate::types::CommandDefinition>,
+        attachments: &[Value],
+    ) -> Result<Option<CommandExecution>, String> {
         let command_id = self.mint_command_id();
         let mut run = json!({
             "commandId": command_id,
@@ -140,6 +178,218 @@ impl Executor {
         }
     }
 
+    /// Registers one endpoint-backed dynamic command.
+    ///
+    /// # Errors
+    ///
+    /// The validation, duplicate, or scope refusal text.
+    pub fn register_dynamic(
+        &self,
+        host: &dyn CommandHost,
+        request: &RegisterRequest,
+    ) -> Result<u64, String> {
+        let mut dynamic = self
+            .dynamic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dynamic.prune(host);
+        if !crate::registry::name_is_valid(&request.name) {
+            return Err(format!(
+                "command name \"{}\" must match {}",
+                request.name,
+                crate::registry::COMMAND_NAME_PATTERN
+            ));
+        }
+        if request.description.trim().is_empty() {
+            return Err(format!(
+                "command \"{}\" description must not be empty",
+                request.name
+            ));
+        }
+        if request
+            .hint
+            .as_ref()
+            .is_some_and(|hint| hint.trim().is_empty())
+        {
+            return Err(format!(
+                "command \"{}\" input hint must not be empty",
+                request.name
+            ));
+        }
+        if request.endpoint.service.trim().is_empty() {
+            return Err(format!(
+                "command \"{}\" dynamic endpoint requires a service name",
+                request.name
+            ));
+        }
+        let scope = request.agent.as_deref().filter(|agent| !agent.is_empty());
+        if request.agent.as_deref().is_some_and(str::is_empty) {
+            return Err("dynamic command agent scope must not be empty".to_owned());
+        }
+        if scope.is_none() {
+            if self.registry.contains_global(&request.name) || dynamic.contains(None, &request.name)
+            {
+                return Err(duplicate_global(&request.name));
+            }
+        } else if let Some(agent) = scope
+            && (self.registry.contains_scoped(agent, &request.name)
+                || dynamic.contains(Some(agent), &request.name))
+        {
+            return Err(duplicate_scoped(&request.name));
+        }
+        let token = dynamic.next_token.saturating_add(1);
+        dynamic.next_token = token;
+        dynamic.entries.insert(
+            token,
+            DynamicCommand {
+                owner: host.caller_activation(),
+                agent: scope.map(str::to_owned),
+                name: request.name.clone(),
+                description: request.description.clone(),
+                hint: request.hint.clone(),
+                endpoint: request.endpoint.clone(),
+                record_input: request.record_input.unwrap_or(true),
+                attachments: request.attachments.unwrap_or(false),
+            },
+        );
+        drop(dynamic);
+        Ok(token)
+    }
+
+    /// Removes one dynamic command by token.
+    pub fn unregister_dynamic(&self, token: u64) -> bool {
+        self.dynamic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .remove(&token)
+            .is_some()
+    }
+
+    /// Lists effective command descriptors (static + dynamic).
+    #[must_use]
+    pub fn list_commands(&self, host: &dyn CommandHost, agent: &str) -> Vec<Descriptor> {
+        let mut merged: BTreeMap<String, Descriptor> = BTreeMap::new();
+        for descriptor in self.registry.list(agent) {
+            merged.insert(descriptor.name.clone(), descriptor);
+        }
+        let mut dynamic = self
+            .dynamic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dynamic.prune(host);
+        for descriptor in dynamic.descriptors(agent) {
+            merged.insert(descriptor.name.clone(), descriptor);
+        }
+        drop(dynamic);
+        merged.into_values().collect()
+    }
+
+    fn dynamic_scoped_command(
+        &self,
+        host: &dyn CommandHost,
+        agent: &str,
+        name: &str,
+    ) -> Option<DynamicCommand> {
+        let mut dynamic = self
+            .dynamic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dynamic.prune(host);
+        dynamic.find_scoped(agent, name).cloned()
+    }
+
+    fn dynamic_global_command(&self, host: &dyn CommandHost, name: &str) -> Option<DynamicCommand> {
+        let mut dynamic = self
+            .dynamic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dynamic.prune(host);
+        dynamic.find_global(name).cloned()
+    }
+
+    fn execute_dynamic(
+        &self,
+        host: &dyn CommandHost,
+        agent: &str,
+        parsed: &ParsedCommand,
+        command: &DynamicCommand,
+        attachments: &[Value],
+    ) -> Result<Option<CommandExecution>, String> {
+        let command_id = self.mint_command_id();
+        let mut run = json!({
+            "commandId": command_id,
+            "name": command.name,
+            "source": { "kind": "user" },
+        });
+        if command.record_input {
+            run["args"] = json!(parsed.raw_input);
+        }
+        host.append(agent, "command/run", run)?;
+        if !attachments.is_empty() {
+            let refusal = if command.attachments {
+                if self.has_attachment_store {
+                    None
+                } else {
+                    Some(format!(
+                        "/{}: attachments are unavailable because no attachment store is composed",
+                        command.name
+                    ))
+                }
+            } else {
+                Some(format!("/{} does not accept attachments", command.name))
+            };
+            if let Some(text) = refusal {
+                return Self::settle_dynamic(host, agent, &command_id, CommandResult::error(text))
+                    .map(Some);
+            }
+        }
+        let payload = json!({
+            "agent": agent,
+            "name": command.name,
+            "rawInput": parsed.raw_input,
+        });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("dynamic command payload encode failed: {error}"))?;
+        let result = match host.require(&command.endpoint.service, command.endpoint.method, &bytes)
+        {
+            Ok(reply) => match serde_json::from_slice::<CommandResult>(&reply) {
+                Ok(result) => result,
+                Err(error) => CommandResult::error(format!(
+                    "/{}: dynamic command reply decode failed: {error}",
+                    command.name
+                )),
+            },
+            Err(error) => CommandResult::error(format!(
+                "/{}: dynamic command failed: {error}",
+                command.name
+            )),
+        };
+        let execution = Self::settle_dynamic(host, agent, &command_id, result)?;
+        host.emit(
+            fr_wire::services::events::EVENT_COMMAND_EXECUTED,
+            &json!({
+                "sessionId": agent,
+                "name": command.name,
+                "result": execution.result,
+            }),
+        );
+        Ok(Some(execution))
+    }
+
+    fn settle_dynamic(
+        host: &dyn CommandHost,
+        agent: &str,
+        command_id: &str,
+        result: CommandResult,
+    ) -> Result<CommandExecution, String> {
+        host.append(agent, "command/done", done_data(command_id, &result))?;
+        Ok(CommandExecution {
+            command_id: command_id.to_owned(),
+            result,
+        })
+    }
+
     /// Appends the settlement and pairs it with the run id.
     fn settle(
         host: &dyn CommandHost,
@@ -152,6 +402,91 @@ impl Executor {
             command_id: command_id.to_owned(),
             result,
         })
+    }
+}
+
+enum DynamicResolution {
+    Scoped(DynamicCommand),
+    Static(std::sync::Arc<crate::types::CommandDefinition>),
+    Global(DynamicCommand),
+}
+
+#[derive(Debug, Clone)]
+struct DynamicCommand {
+    owner: Option<u64>,
+    agent: Option<String>,
+    name: String,
+    description: String,
+    hint: Option<String>,
+    endpoint: CommandEndpoint,
+    record_input: bool,
+    attachments: bool,
+}
+
+#[derive(Debug, Default)]
+struct DynamicRegistry {
+    next_token: u64,
+    entries: BTreeMap<u64, DynamicCommand>,
+}
+
+impl DynamicRegistry {
+    fn prune(&mut self, host: &dyn CommandHost) {
+        self.entries.retain(|_, command| {
+            command
+                .owner
+                .is_none_or(|id| host.activation_alive(id) != Some(false))
+        });
+    }
+
+    fn contains(&self, agent: Option<&str>, name: &str) -> bool {
+        self.entries
+            .values()
+            .any(|command| command.agent.as_deref() == agent && command.name == name)
+    }
+
+    fn find_scoped(&self, agent: &str, name: &str) -> Option<&DynamicCommand> {
+        self.entries
+            .values()
+            .find(|command| command.agent.as_deref() == Some(agent) && command.name == name)
+    }
+
+    fn find_global(&self, name: &str) -> Option<&DynamicCommand> {
+        self.entries
+            .values()
+            .find(|command| command.agent.is_none() && command.name == name)
+    }
+
+    fn descriptors(&self, agent: &str) -> Vec<Descriptor> {
+        let mut merged: BTreeMap<String, Descriptor> = BTreeMap::new();
+        for command in self
+            .entries
+            .values()
+            .filter(|command| command.agent.is_none())
+        {
+            merged.insert(
+                command.name.clone(),
+                Descriptor {
+                    name: command.name.clone(),
+                    description: command.description.clone(),
+                    hint: command.hint.clone(),
+                },
+            );
+        }
+        for command in self
+            .entries
+            .values()
+            .filter(|command| command.agent.as_deref() == Some(agent))
+        {
+            merged.insert(
+                command.name.clone(),
+                Descriptor {
+                    name: command.name.clone(),
+                    description: command.description.clone(),
+                    hint: command.hint.clone(),
+                },
+            );
+        }
+        merged.into_values().collect()
     }
 }
 

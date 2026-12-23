@@ -7,10 +7,12 @@
 //! extreme-short-terminal ladder drops the optional bands in order.
 
 mod frame;
+mod view_view;
 pub use frame::{MIN_INPUT_ROWS, caret_position, draw, max_input_rows, measure_input_rows};
 use frame::{
     format_activity_duration, format_relative_ms, format_token_count, permission_preset_label,
 };
+use view_view::draw_tui_view;
 mod text_layout;
 pub use text_layout::format_elapsed;
 use text_layout::{
@@ -57,7 +59,7 @@ mod panel_view;
 use panel_view::{
     PreviewDrawInfo, apply_preview_search, draw_file_preview, draw_info_panel, draw_inline_spans,
     draw_inline_text, draw_job_output, draw_preview_card, draw_secret_prompt, draw_terminal,
-    draw_workflow_overlay, preview_footer_text, sync_preview_search, truncate_line_spans,
+    preview_footer_text, sync_preview_search, truncate_line_spans,
 };
 
 #[cfg(test)]

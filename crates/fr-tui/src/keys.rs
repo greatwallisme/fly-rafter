@@ -31,7 +31,7 @@ use panels::{
     handle_subagent_prompt_key, handle_terminal_key, secret_insert, subagent_prompt_insert,
 };
 mod jobs;
-use jobs::{handle_job_output_key, handle_job_panel_key, handle_workflow_overlay_key};
+use jobs::{handle_job_output_key, handle_job_panel_key};
 
 #[cfg(test)]
 mod tests;

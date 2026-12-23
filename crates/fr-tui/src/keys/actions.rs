@@ -3,11 +3,11 @@ use super::{
     handle_file_preview_key, handle_info_panel_key, handle_job_output_key, handle_job_panel_key,
     handle_picker_key, handle_plan_preview_key, handle_question_key, handle_rename_prompt_key,
     handle_search_key, handle_secret_prompt_key, handle_settings_key, handle_subagent_panel_key,
-    handle_subagent_preview_key, handle_subagent_prompt_key, handle_terminal_key,
-    handle_workflow_overlay_key, history_next, history_previous, insert, insert_newline,
-    is_newline_enter, jump_to_char, jump_user_prompt, kill_to_line_end, kill_to_line_start,
-    move_caret, move_to_line_edge, move_vertical, next_boundary, previous_boundary, redo,
-    search_step, submit, submit_follow_up, undo, word_left, word_right, yank, yank_pop,
+    handle_subagent_preview_key, handle_subagent_prompt_key, handle_terminal_key, history_next,
+    history_previous, insert, insert_newline, is_newline_enter, jump_to_char, jump_user_prompt,
+    kill_to_line_end, kill_to_line_start, move_caret, move_to_line_edge, move_vertical,
+    next_boundary, previous_boundary, redo, search_step, submit, submit_follow_up, undo, word_left,
+    word_right, yank, yank_pop,
 };
 use crate::model::JumpDirection;
 use crate::model::Model;
@@ -335,9 +335,6 @@ pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     }
     if model.subagent_preview.is_some() {
         return handle_subagent_preview_key(model, key);
-    }
-    if model.workflow_overlay.is_some() {
-        return handle_workflow_overlay_key(model, key);
     }
     if model.subagent_panel {
         return handle_subagent_panel_key(model, key);

@@ -1,6 +1,4 @@
-use super::BusEvent;
 use super::HostLink;
-use super::UiCore;
 use super::WorkerReply;
 use super::apply_worker_reply;
 use super::attach_terminal;
@@ -1425,46 +1423,6 @@ fn panel_worker_replies_update_jobs_follow_schedule_terminals_and_changes() {
         },
     );
     assert_eq!(model.changes_total, Some(4));
-}
-
-#[test]
-fn workflow_bus_events_are_scoped_to_recorded_session_runs() {
-    let mut core = UiCore::new("s1", "/work", None, None);
-    core.apply_bus(BusEvent::Workflow {
-        type_name: "workflow/start",
-        payload: json!({"id": "wf-foreign", "meta": {"name": "foreign"}}),
-    });
-    assert!(
-        core.model.workflows.is_empty(),
-        "a foreign workflow cannot enter the current session view"
-    );
-    core.apply_bus(BusEvent::SessionEvent {
-        session_id: "s1".to_owned(),
-        event: unknown_event(
-            1,
-            "tool-workflow/run-start",
-            &json!({"runId": "wf-own", "name": "own"}),
-        ),
-    });
-    assert!(core.model.owns_workflow_run("wf-own"));
-    core.apply_bus(BusEvent::Workflow {
-        type_name: "workflow/phase",
-        payload: json!({
-            "info": {"id": "wf-own", "meta": {"name": "own"}},
-            "title": "Scan",
-        }),
-    });
-    assert_eq!(core.model.workflows.len(), 1);
-    assert_eq!(core.model.workflows[0].name, "own");
-    assert_eq!(core.model.workflows[0].phase_title.as_deref(), Some("Scan"));
-    core.apply_bus(BusEvent::Workflow {
-        type_name: "workflow/end",
-        payload: json!({
-            "info": {"id": "wf-foreign", "meta": {"name": "foreign"}},
-            "result": {"stopReason": "completed", "agentsStarted": 0},
-        }),
-    });
-    assert_eq!(core.model.workflows.len(), 1);
 }
 
 #[test]

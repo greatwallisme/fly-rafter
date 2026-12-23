@@ -408,6 +408,44 @@ pub mod commands {
     /// `{matched: false}` or `{matched: true, commandId, result: {kind,
     /// text?}}`).
     pub const METHOD_EXECUTE: u32 = 2;
+    /// Register one dynamic endpoint-backed command
+    /// (`RegisterRequest` → `{token}`).
+    pub const METHOD_REGISTER: u32 = 3;
+    /// Remove one dynamic command (`{token}` → `{removed}`).
+    pub const METHOD_UNREGISTER: u32 = 4;
+
+    /// One dynamic command endpoint reference.
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub struct CommandEndpoint {
+        /// The endpoint service name.
+        pub service: String,
+        /// The endpoint method selector.
+        pub method: u32,
+    }
+
+    /// One dynamic command registration request.
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RegisterRequest {
+        /// The command name (without the leading slash).
+        pub name: String,
+        /// The one-line description.
+        pub description: String,
+        /// The optional input hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub hint: Option<String>,
+        /// The optional per-agent scope (absent = global).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub agent: Option<String>,
+        /// The endpoint invoked as `{agent, name, rawInput}`.
+        pub endpoint: CommandEndpoint,
+        /// Whether `command/run` records the raw input as `args`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub record_input: Option<bool>,
+        /// Whether attachment blocks are accepted by the endpoint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub attachments: Option<bool>,
+    }
 }
 
 /// The `'plan-mode'` service face (owner crate `fr-tools-builtin`; the

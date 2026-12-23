@@ -531,7 +531,7 @@ fn the_skills_selector_band_dispatches_through_the_artifact_call() {
     };
     let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
     let payload = serde_json::to_vec(&serde_json::json!({ "session": "s1" })).expect("encode");
-    let mut out = vec![0u8; 4096];
+    let mut out = vec![0u8; 1 << 20]; // installed skill catalogs exceed 4 KiB
     let mut out_len = 0usize;
     // SAFETY: the handle came from `try_new` and stays alive until the
     // teardown below; the buffers follow the export-table contract.

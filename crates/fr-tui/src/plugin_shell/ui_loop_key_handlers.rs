@@ -42,6 +42,38 @@ fn open_url_notice(model: &mut crate::model::Model, url: &str, now_ms: i64) {
     model.notice(message, level);
 }
 
+const fn view_priority_clear(model: &crate::model::Model) -> bool {
+    model.plan_preview.is_none()
+        && model.question.is_none()
+        && model.approval.is_none()
+        && model.secret_prompt.is_none()
+}
+
+fn notice_level(level: Option<&str>) -> Level {
+    match level {
+        Some("error") => Level::Error,
+        Some("warn") => Level::Warn,
+        _ => Level::Info,
+    }
+}
+
+fn apply_view_reply(
+    core: &mut super::UiCore,
+    reply: &fr_wire::services::tui_view::ViewReply,
+    next_frame: &mut tokio::time::Instant,
+    dirty: &mut bool,
+) {
+    if let Some(notice) = &reply.notice {
+        core.model
+            .notice(notice.text.clone(), notice_level(notice.level.as_deref()));
+    }
+    if reply.close || reply.redraw {
+        core.view_frame_due = true;
+        *next_frame = tokio::time::Instant::now();
+        *dirty = true;
+    }
+}
+
 /// Handles one key/paste/mouse/resize event from the key lane.
 #[expect(
     clippy::too_many_lines,
@@ -80,6 +112,11 @@ pub(super) fn handle_key_event(
     *dirty = true;
     let key = match event {
         UiEvent::Paste(text) => {
+            if view_priority_clear(&core.model) && crate::tui_view::is_active(&core.model.tui_view)
+            {
+                *dirty = true;
+                return Ok(KeyOutcome::Continue);
+            }
             // Input paints immediately (DrawNow); streaming
             // events stay on the 100ms tick cadence.
             *next_frame = tokio::time::Instant::now();
@@ -90,6 +127,25 @@ pub(super) fn handle_key_event(
             None
         }
         UiEvent::Mouse(mouse) => {
+            if view_priority_clear(&core.model) && crate::tui_view::is_active(&core.model.tui_view)
+            {
+                let wire = crate::tui_view::wire_mouse(&mouse);
+                match crate::tui_view::dispatch_mouse(&core.model.tui_view, &link, &wire) {
+                    Ok(Some(reply)) => {
+                        apply_view_reply(core, &reply, next_frame, dirty);
+                        if reply.consumed {
+                            return Ok(KeyOutcome::Continue);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(message) => {
+                        core.model
+                            .notice(format!("View mouse failed: {message}"), Level::Error);
+                        *dirty = true;
+                        return Ok(KeyOutcome::Continue);
+                    }
+                }
+            }
             *next_frame = tokio::time::Instant::now();
             match crate::mouse::handle_mouse_outcome(&mut core.model, mouse) {
                 crate::mouse::MouseOutcome::Key(key) => Some(key),
@@ -135,6 +191,27 @@ pub(super) fn handle_key_event(
         UiEvent::Key(key) => Some(key),
     };
     if let Some(key) = key {
+        if key.kind == crossterm::event::KeyEventKind::Release {
+            return Ok(KeyOutcome::Continue);
+        }
+        if view_priority_clear(&core.model) && crate::tui_view::is_active(&core.model.tui_view) {
+            let wire = crate::tui_view::wire_key(&key);
+            match crate::tui_view::dispatch_key(&core.model.tui_view, &link, &wire) {
+                Ok(Some(reply)) => {
+                    apply_view_reply(core, &reply, next_frame, dirty);
+                    if reply.consumed {
+                        return Ok(KeyOutcome::Continue);
+                    }
+                }
+                Ok(None) => {}
+                Err(message) => {
+                    core.model
+                        .notice(format!("View key failed: {message}"), Level::Error);
+                    *dirty = true;
+                    return Ok(KeyOutcome::Continue);
+                }
+            }
+        }
         *next_frame = tokio::time::Instant::now();
         let action = core.apply_key(key, now_ms());
         match action {

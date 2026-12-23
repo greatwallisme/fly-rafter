@@ -11,7 +11,6 @@ use super::{
 use crate::details::LocalEffect;
 use crate::model::InfoPanel;
 use crate::model::Level;
-use crate::model::WorkflowOverlay;
 use crate::picker::PickerKind;
 use serde_json::json;
 
@@ -391,14 +390,6 @@ pub(super) fn handle_local_effect(
                 Ok(()) => {}
                 Err(message) => core.model.notice(message, Level::Error),
             }
-            *dirty = true;
-        }
-        Some(LocalEffect::Workflows) => {
-            core.model.preview_search = None;
-            core.model.workflow_overlay = Some(WorkflowOverlay {
-                selected: 0,
-                detail: None,
-            });
             *dirty = true;
         }
         Some(LocalEffect::PlanShow) => {

@@ -128,6 +128,7 @@ pub(super) fn run_ui(
     terminal_scrollback: usize,
     keybindings: crate::keymap::Bindings,
     interaction_timeout_ms: u64,
+    view_host: Arc<std::sync::Mutex<crate::tui_view::TuiViewHost>>,
 ) {
     let mut theme = theme;
     let argv: Vec<String> = facts
@@ -372,6 +373,7 @@ pub(super) fn run_ui(
         terminal_scrollback,
         startup_warning,
         interaction_timeout_ms,
+        view_host,
     }));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -473,11 +475,13 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
         startup_warning,
         interaction_timeout_ms,
         program_status_supported,
+        view_host,
     } = ctx;
     let mut palette = palette;
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
+    core.model.tui_view = Some(Arc::clone(&view_host));
     core.model.theme = theme;
     core.model.show_reasoning = show_reasoning;
     core.model.git_branch = read_git_branch(&cwd);
@@ -563,6 +567,7 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
     let mut next_frame = tokio::time::Instant::now();
+    let mut next_view_pull = std::time::Instant::now();
     // The dirty flag: frames paint only when something visible changed
     // (a bus event, a key, an ask, a command reply, or a tick that
     // advances a running clock or keeps the completion menu alive). An
@@ -593,6 +598,10 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
         if stop.load(Ordering::SeqCst) {
             exit_code = 0;
             break;
+        }
+        if crate::tui_view::close_if_session_mismatch(&core.model.tui_view, &link, &session_id) {
+            dirty = true;
+            next_frame = tokio::time::Instant::now();
         }
         if core.ide_refresh_pending {
             core.ide_refresh_pending = false;
@@ -688,6 +697,43 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
             active_follow: &mut active_follow,
             dirty: &mut dirty,
         });
+        if crate::tui_view::is_active(&core.model.tui_view) {
+            let now = std::time::Instant::now();
+            if core.view_frame_due || now >= next_view_pull {
+                core.view_frame_due = false;
+                let size = terminal.size().unwrap_or(ratatui::layout::Size {
+                    width: 80,
+                    height: 24,
+                });
+                let now_ms = i64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |duration| duration.as_millis()),
+                )
+                .unwrap_or(0);
+                match crate::tui_view::pull_frame(
+                    &core.model.tui_view,
+                    &link,
+                    size.width,
+                    size.height,
+                    now_ms,
+                ) {
+                    Ok(
+                        crate::tui_view::FrameOutcome::Changed
+                        | crate::tui_view::FrameOutcome::Inactive,
+                    ) => {
+                        dirty = true;
+                    }
+                    Ok(crate::tui_view::FrameOutcome::Unchanged) => {}
+                    Err(message) => {
+                        core.model
+                            .notice(format!("View frame failed: {message}"), Level::Error);
+                        dirty = true;
+                    }
+                }
+                next_view_pull = now + crate::tui_view::FRAME_INTERVAL;
+            }
+        }
         if !dirty {
             continue;
         }

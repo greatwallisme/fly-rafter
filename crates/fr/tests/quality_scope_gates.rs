@@ -117,9 +117,13 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "builtin-tools",
     "user-questions",
     "working-directory",
-    // The workflow engine and tool faces (PRD 19.2 entry 134).
+    // The workflow engine, library and tool faces (PRD 19.2 entry 134;
+    // plugin-first Studio decision 151).
     "workflow-tool",
     "workflowEngine",
+    "workflowLibrary",
+    // The generic full-screen surface host seam owned by fr-tui.
+    "tui-view",
     // The worktree service pair (PRD 19.2 entry 134 scope expansion).
     "worktrees",
     // The webhook runtime and GitHub adapter faces (PRD 19.2 entry 139).

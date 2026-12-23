@@ -158,13 +158,13 @@
     "crates/fr-tools-builtin/src/web_search_exa.rs": 10,
     "crates/fr-tools/src/json_schema.rs": 2,
     "crates/fr-tools/src/schema.rs": 5,
-    "crates/fr-tui/src/model/workflow.rs": 1,
     "crates/fr-tui/src/ui/timeline_cache.rs": 1,
     "crates/fr-web-connection/src/auth.rs": 1,
     "crates/fr-web-gateway/src/plugin_shell/events.rs": 1,
     "crates/fr-webhook/src/plugin_shell.rs": 1,
     "crates/fr-wire/src/inbox.rs": 9,
-    "crates/fr-workflow-ptc/src/engine.rs": 2,
+    "crates/fr-workflow-ptc/src/engine/records.rs": 2,
+    "crates/fr-workflow-studio/src/model.rs": 1,
     "crates/fr-workspace/src/support.rs": 2,
     "crates/fr/src/assembly.rs": 2,
     "crates/fr/src/diagnostics.rs": 1,
@@ -194,6 +194,14 @@
         "crates/fr-agent-loop/src/driver.rs: 5 > baseline 0"
       ],
       "reason": "pure move of LoopDriver orchestrator from driver/loop_engine.rs into driver.rs; total production sites unchanged at 397",
+      "scope": "unwrap-audit"
+    },
+    {
+      "items": [
+        "crates/fr-workflow-ptc/src/engine/records.rs: 2 > baseline 0",
+        "crates/fr-workflow-studio/src/model.rs: 1 > baseline 0"
+      ],
+      "reason": "pure move of workflow observation/records fold sites from fr-tui model/workflow.rs and fr-workflow-ptc engine.rs into fr-workflow-studio/model.rs and fr-workflow-ptc engine/records.rs; total production sites unchanged",
       "scope": "unwrap-audit"
     }
   ]

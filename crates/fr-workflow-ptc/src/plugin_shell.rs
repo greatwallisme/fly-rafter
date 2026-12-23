@@ -120,7 +120,7 @@ pub(crate) unsafe extern "C" fn setup(
     if let Err(error) = outbound.require_json(
         session_persistence::SERVICE_NAME,
         session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
-        &json!({ "types": fr_wire::services::workflow::RECORD_TYPES }),
+        &json!({ "types": workflow_wire::ALL_RECORD_TYPES }),
     ) {
         eprintln!("fr: {PLUGIN_NAME}: activation refused: declare event types: {error}");
         return std::ptr::null_mut();

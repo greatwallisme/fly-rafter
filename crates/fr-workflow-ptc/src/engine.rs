@@ -9,25 +9,27 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine as _;
-use fr_wire::services::{
-    jobs, ptc_runtime, sandbox_policy, session_persistence, subagents, workflow as workflow_wire,
-    working_directory,
-};
+use fr_wire::services::{jobs, ptc_runtime, sandbox_policy, subagents, workflow as workflow_wire};
 use fr_workflow::{
-    WorkerLimits, WorkflowAgentEndInfo, WorkflowAgentInfo, WorkflowError, WorkflowMeta,
-    WorkflowResult, WorkflowStopReason, has_meta_statement, parse_guest_result, render_result,
-    resolve_max_total_agents, resolve_provider, validate_meta,
+    WorkerLimits, WorkflowAgentInfo, WorkflowError, WorkflowMeta, WorkflowResult,
+    has_meta_statement, resolve_max_total_agents, resolve_provider, validate_meta,
 };
 use serde_json::{Value, json};
 
 use crate::config::RowConfig;
 use crate::outbound::Outbound;
 
+mod control;
+mod records;
+mod run;
+use records::{BackgroundState, ProgressEvent, RecordState, optional_text, validate_progress};
+use run::{cancel_run, drive};
+
 /// The guest program URL template (embedded self-contained ESM bundle).
 const GUEST_JS: &str = include_str!("../js/guest.js");
 
 /// The poll interval for PTC run completion and cancellation checks.
-const ENGINE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+pub(super) const ENGINE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The default max rendered result length for background job outcomes.
 const DEFAULT_MAX_RESULT_CHARS: usize = 50_000;
@@ -59,20 +61,6 @@ impl From<RowConfig> for ResolvedConfig {
     }
 }
 
-/// Per-run durable record state.
-#[derive(Debug)]
-struct RecordState {
-    session_id: String,
-    enabled: AtomicBool,
-}
-
-/// Background job mirror state.
-#[derive(Debug)]
-struct BackgroundState {
-    job_id: String,
-    max_result_chars: usize,
-}
-
 /// Admission and completion state for guest callback calls.
 #[derive(Debug, Default)]
 struct CallbackGate {
@@ -101,6 +89,25 @@ impl Drop for GuestCallbackGuard<'_> {
     }
 }
 
+/// One guest agent call's restartable request state.
+#[derive(Debug)]
+struct AgentCall {
+    /// The subagent start label (stable across restarts).
+    label: String,
+    /// The child session currently serving this call.
+    child_id: String,
+    /// The original subagent start request (prompt/routes/schema/cwd).
+    start_request: Value,
+    /// The guest-assigned sequence number, once progress reported it.
+    seq: Option<u64>,
+    /// The 1-based attempt count (incremented per restart).
+    attempt: u32,
+    /// Whether the current child's result was delivered to the guest.
+    result_delivered: bool,
+    /// Whether the operator stopped the current attempt.
+    stopped: bool,
+}
+
 /// One live-or-settled workflow run.
 #[derive(Debug)]
 struct Run {
@@ -120,10 +127,16 @@ struct Run {
     cwd: Mutex<Option<String>>,
     cancel_reason: Mutex<Option<String>>,
     cancelled: AtomicBool,
+    paused: Mutex<bool>,
+    pause_cv: Condvar,
+    pending_progress: Mutex<Vec<ProgressEvent>>,
     ptc_run_id: Mutex<Option<String>>,
     ptc_cancel_sent: AtomicBool,
     ptc_cancel_reported: AtomicBool,
     children: Mutex<BTreeMap<u64, String>>,
+    calls: Mutex<BTreeMap<u64, AgentCall>>,
+    retired_children: Mutex<Vec<String>>,
+    attempts: Mutex<BTreeMap<u64, u32>>,
     live_agents: Mutex<BTreeMap<u64, WorkflowAgentInfo>>,
     started: AtomicU64,
     record: Option<RecordState>,
@@ -139,11 +152,55 @@ impl Run {
         self.cancelled.load(Ordering::Acquire)
     }
 
+    fn is_paused(&self) -> bool {
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn is_settling(&self) -> bool {
         self.callbacks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .settling
+    }
+
+    /// Parks one guest callback while the run is paused, waking on resume,
+    /// cancellation, or settlement.
+    fn wait_unpaused(&self) -> Result<(), String> {
+        let mut paused = self
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *paused {
+            if self.is_cancelled() {
+                return Err("workflow run cancelled".to_owned());
+            }
+            if self.is_settling() {
+                return Err("workflow run has settled".to_owned());
+            }
+            paused = self
+                .pause_cv
+                .wait(paused)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(paused);
+        if self.is_cancelled() {
+            return Err("workflow run cancelled".to_owned());
+        }
+        if self.is_settling() {
+            return Err("workflow run has settled".to_owned());
+        }
+        Ok(())
+    }
+
+    fn set_paused(&self, paused: bool) {
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = paused;
+        self.pause_cv.notify_all();
     }
 
     fn enter_callback(&self) -> Result<GuestCallbackGuard<'_>, String> {
@@ -185,56 +242,6 @@ impl Run {
 
     fn started_count(&self) -> u64 {
         self.started.load(Ordering::Acquire)
-    }
-
-    fn append_record(&self, engine: &Engine, event_type: &str, data: &Value) {
-        let Some(record) = &self.record else {
-            return;
-        };
-        if !record.enabled.load(Ordering::Acquire) {
-            return;
-        }
-        let payload = json!({
-            "id": record.session_id,
-            "type": event_type,
-            "data": data,
-        });
-        if let Err(error) = engine.outbound.require_json(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_SESSION_APPEND,
-            &payload,
-        ) {
-            record.enabled.store(false, Ordering::Release);
-            eprintln!(
-                "tool-workflow: disabled durable record after {event_type} append failed: {error}"
-            );
-        }
-    }
-
-    fn mirror_append(&self, engine: &Engine, text: &str) {
-        let Some(background) = &self.background else {
-            return;
-        };
-        let _ = engine.outbound.require_json(
-            jobs::SERVICE_NAME,
-            jobs::METHOD_APPEND,
-            &json!({
-                "jobId": background.job_id,
-                "text": text,
-                "channel": "log",
-            }),
-        );
-    }
-
-    fn mirror_progress(&self, engine: &Engine, line: &str) {
-        let Some(background) = &self.background else {
-            return;
-        };
-        let _ = engine.outbound.require_json(
-            jobs::SERVICE_NAME,
-            jobs::METHOD_PROGRESS,
-            &json!({ "jobId": background.job_id, "line": line }),
-        );
     }
 }
 
@@ -294,6 +301,10 @@ impl Engine {
             workflow_wire::METHOD_POLL => self.poll(&request)?,
             workflow_wire::METHOD_CANCEL => self.cancel(&request)?,
             workflow_wire::METHOD_DISPOSE => self.dispose_run(&request)?,
+            workflow_wire::METHOD_PAUSE => self.pause_run(&request)?,
+            workflow_wire::METHOD_RESUME => self.resume_run(&request)?,
+            workflow_wire::METHOD_STOP_AGENT => self.stop_agent(&request)?,
+            workflow_wire::METHOD_RESTART_AGENT => self.restart_agent(&request)?,
             workflow_wire::METHOD_GUEST_BEGIN => self.guest_begin(&request)?,
             workflow_wire::METHOD_GUEST_START_CHILD => self.guest_start_child(&request)?,
             workflow_wire::METHOD_GUEST_CHILD_RESULT => self.guest_child_result(&request)?,
@@ -498,6 +509,12 @@ impl Engine {
             ptc_cancel_sent: AtomicBool::new(false),
             ptc_cancel_reported: AtomicBool::new(false),
             children: Mutex::new(BTreeMap::new()),
+            calls: Mutex::new(BTreeMap::new()),
+            retired_children: Mutex::new(Vec::new()),
+            attempts: Mutex::new(BTreeMap::new()),
+            paused: Mutex::new(false),
+            pause_cv: Condvar::new(),
+            pending_progress: Mutex::new(Vec::new()),
             live_agents: Mutex::new(BTreeMap::new()),
             started: AtomicU64::new(0),
             record,
@@ -516,6 +533,18 @@ impl Engine {
             self,
             workflow_wire::RECORD_RUN_START,
             &json!({ "runId": id, "name": run.meta.name }),
+        );
+        run.append_record(
+            self,
+            workflow_wire::OBS_RUN,
+            &json!({
+                "runId": id,
+                "name": run.meta.name,
+                "meta": &run.meta,
+                "script": run.body,
+                "provider": run.provider,
+                "limits": run.limits,
+            }),
         );
         if run_tx.send(Arc::clone(&run)).is_err() {
             self.runs
@@ -695,6 +724,7 @@ impl Engine {
     fn guest_start_child(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
         let _callback = run.enter_callback()?;
+        run.wait_unpaused()?;
         let args = request.get("args").cloned().unwrap_or(Value::Null);
         let Some(object) = args.as_object() else {
             return Err("workflow binding requires an object".to_owned());
@@ -757,6 +787,21 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(call_id, child_id.clone());
+        run.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                call_id,
+                AgentCall {
+                    label: format!("{} child {}", run.meta.name, call_id),
+                    child_id: child_id.clone(),
+                    start_request,
+                    seq: None,
+                    attempt: 1,
+                    result_delivered: false,
+                    stopped: false,
+                },
+            );
         if run.is_cancelled() || run.is_settling() {
             if let Err(error) = self.outbound.require_json(
                 subagents::SERVICE_NAME,
@@ -769,37 +814,52 @@ impl Engine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&call_id);
+            run.calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&call_id);
             return Err("workflow child started after cancellation".to_owned());
         }
         Ok(json!({ "callId": call_id, "childId": child_id }))
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the calls lock serializes result delivery against restart"
+    )]
     fn guest_child_result(&self, request: &Value) -> Result<Value, String> {
         let run = self.guest_run(request)?;
         let _callback = run.enter_callback()?;
-        let (call_id, child_id) = {
-            let args = request.get("args").cloned().unwrap_or(Value::Null);
-            let call_id = args
-                .get("callId")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| "workflow child call id must be an integer".to_owned())?;
-            let children = run
+        let args = request.get("args").cloned().unwrap_or(Value::Null);
+        let call_id = args
+            .get("callId")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "workflow child call id must be an integer".to_owned())?;
+        if run.is_paused() {
+            return Ok(json!({ "pending": true }));
+        }
+        let mut calls = run
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let child_id = match calls.get(&call_id) {
+            Some(call) => call.child_id.clone(),
+            None => run
                 .children
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let child_id = children
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&call_id)
                 .cloned()
-                .ok_or_else(|| "workflow child call is not active".to_owned())?;
-            drop(children);
-            (call_id, child_id)
+                .ok_or_else(|| "workflow child call is not active".to_owned())?,
         };
-        let _ = call_id;
         let reply = self.outbound.require_json(
             subagents::SERVICE_NAME,
             subagents::METHOD_ACTIVATION_RESULT,
             &json!({ "childId": child_id }),
         )?;
+        if run.is_paused() {
+            return Ok(json!({ "pending": true }));
+        }
         match reply.get("status").and_then(Value::as_str) {
             Some("pending") => Ok(json!({ "pending": true })),
             Some("done") => {
@@ -812,6 +872,9 @@ impl Engine {
                     .get("stopReason")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "subagent activation result lacks stopReason".to_owned())?;
+                if let Some(call) = calls.get_mut(&call_id) {
+                    call.result_delivered = true;
+                }
                 let mut child = json!({
                     "output": output,
                     "stopReason": stop_reason,
@@ -840,6 +903,10 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&call_id)
             .ok_or_else(|| "workflow child call is not active".to_owned())?;
+        run.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&call_id);
         if let Err(error) = self.outbound.require_json(
             subagents::SERVICE_NAME,
             subagents::METHOD_ACTIVATION_DISPOSE,
@@ -861,75 +928,17 @@ impl Engine {
             .iter()
             .map(validate_progress)
             .collect::<Result<Vec<_>, _>>()?;
+        if run.is_paused() {
+            run.pending_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(validated);
+            return Ok(Value::Null);
+        }
         for event in validated {
             self.apply_progress(&run, event);
         }
         Ok(Value::Null)
-    }
-
-    fn apply_progress(&self, run: &Run, event: ProgressEvent) {
-        match event {
-            ProgressEvent::Phase(title) => {
-                self.outbound.emit(
-                    workflow_wire::EVENT_PHASE,
-                    &json!({ "info": run.info, "title": title }),
-                );
-                run.mirror_progress(self, &title);
-                run.mirror_append(self, &format!("▸ {title}\n"));
-            }
-            ProgressEvent::Log(message) => {
-                self.outbound.emit(
-                    workflow_wire::EVENT_LOG,
-                    &json!({ "info": run.info, "message": message }),
-                );
-                run.mirror_append(self, &format!("{message}\n"));
-            }
-            ProgressEvent::AgentStart(info) => {
-                run.live_agents
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(info.seq, info.clone());
-                self.outbound.emit(
-                    workflow_wire::EVENT_AGENT_START,
-                    &json!({ "info": run.info, "agent": info }),
-                );
-                let mut data = json!({
-                    "runId": run.id,
-                    "seq": info.seq,
-                    "label": info.label,
-                    "childId": info.child_id,
-                });
-                if let Some(phase) = &info.phase {
-                    data["phase"] = Value::String(phase.clone());
-                }
-                run.append_record(self, workflow_wire::RECORD_AGENT_START, &data);
-                run.mirror_append(
-                    self,
-                    &format!("agent #{} {} started\n", info.seq, info.label),
-                );
-            }
-            ProgressEvent::AgentEnd(info) => {
-                let observed = run
-                    .live_agents
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&info.seq)
-                    .is_some();
-                if !observed {
-                    return;
-                }
-                self.outbound.emit(
-                    workflow_wire::EVENT_AGENT_END,
-                    &json!({ "info": run.info, "agent": info }),
-                );
-                run.append_record(
-                    self,
-                    workflow_wire::RECORD_AGENT_END,
-                    &json!({ "runId": run.id, "seq": info.seq, "outcome": info.outcome }),
-                );
-                run.mirror_append(self, &format!("agent #{} {}\n", info.seq, info.outcome));
-            }
-        }
     }
 
     /// Cancels every live run and joins every run thread (teardown).
@@ -969,897 +978,5 @@ struct Policy {
     session_id: Option<String>,
 }
 
-/// One validated progress event.
-enum ProgressEvent {
-    Phase(String),
-    Log(String),
-    AgentStart(WorkflowAgentInfo),
-    AgentEnd(WorkflowAgentEndInfo),
-}
-
-fn optional_text(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<String>, String> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(format!("workflow {key} must be a string")),
-    }
-}
-
-fn validate_progress(value: &Value) -> Result<ProgressEvent, String> {
-    let Some(event) = value.as_object() else {
-        return Err("workflow binding requires an object".to_owned());
-    };
-    match event.get("type").and_then(Value::as_str) {
-        Some("phase") => {
-            let title = event
-                .get("title")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "workflow phase must be a string".to_owned())?;
-            Ok(ProgressEvent::Phase(title.to_owned()))
-        }
-        Some("log") => {
-            let message = event
-                .get("message")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "workflow log must be a string".to_owned())?;
-            Ok(ProgressEvent::Log(message.to_owned()))
-        }
-        Some("agent-start") => {
-            let info = validate_agent_info(event.get("info"), false)?;
-            let WorkflowAgentEndOrInfo::Start(info) = info else {
-                unreachable!("non-end validation returns start info");
-            };
-            Ok(ProgressEvent::AgentStart(info.into_info()))
-        }
-        Some("agent-end") => {
-            let info = validate_agent_info(event.get("info"), true)?;
-            let WorkflowAgentEndOrInfo::End(info) = info else {
-                unreachable!("end validation returns end info");
-            };
-            Ok(ProgressEvent::AgentEnd(info.into_end()))
-        }
-        _ => Err("invalid workflow progress event".to_owned()),
-    }
-}
-
-enum WorkflowAgentEndOrInfo {
-    Start(AgentInfoFields),
-    End(AgentEndFields),
-}
-
-struct AgentInfoFields {
-    seq: u64,
-    label: String,
-    phase: Option<String>,
-    child_id: String,
-}
-
-impl AgentInfoFields {
-    fn into_info(self) -> WorkflowAgentInfo {
-        WorkflowAgentInfo {
-            seq: self.seq,
-            label: self.label,
-            phase: self.phase,
-            child_id: self.child_id,
-        }
-    }
-}
-
-struct AgentEndFields {
-    seq: u64,
-    label: String,
-    phase: Option<String>,
-    child_id: String,
-    outcome: String,
-}
-
-impl AgentEndFields {
-    fn into_end(self) -> WorkflowAgentEndInfo {
-        WorkflowAgentEndInfo {
-            seq: self.seq,
-            label: self.label,
-            phase: self.phase,
-            child_id: self.child_id,
-            outcome: self.outcome,
-        }
-    }
-}
-
-fn validate_agent_info(value: Option<&Value>, end: bool) -> Result<WorkflowAgentEndOrInfo, String> {
-    let Some(info) = value.and_then(Value::as_object) else {
-        return Err("workflow binding requires an object".to_owned());
-    };
-    let seq = info
-        .get("seq")
-        .and_then(Value::as_u64)
-        .filter(|seq| *seq >= 1 && *seq <= 9_007_199_254_740_991)
-        .ok_or_else(|| "workflow agent sequence must be a positive integer".to_owned())?;
-    let label = info
-        .get("label")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "workflow agent label must be a string".to_owned())?
-        .to_owned();
-    let child_id = info
-        .get("childId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "workflow child id must be a string".to_owned())?
-        .to_owned();
-    let phase = match info.get("phase") {
-        None => None,
-        Some(Value::String(phase)) => Some(phase.clone()),
-        Some(_) => return Err("workflow agent phase must be a string".to_owned()),
-    };
-    if end {
-        let outcome = match info.get("outcome").and_then(Value::as_str) {
-            Some(word @ ("completed" | "failed" | "cancelled")) => word.to_owned(),
-            _ => return Err("invalid workflow agent outcome".to_owned()),
-        };
-        Ok(WorkflowAgentEndOrInfo::End(AgentEndFields {
-            seq,
-            label,
-            phase,
-            child_id,
-            outcome,
-        }))
-    } else {
-        Ok(WorkflowAgentEndOrInfo::Start(AgentInfoFields {
-            seq,
-            label,
-            phase,
-            child_id,
-        }))
-    }
-}
-
-/// Cancels one run (first reason wins) and signals the PTC runtime.
-fn cancel_run(engine: &Engine, run: &Run, reason: &str) {
-    let first = {
-        let mut slot = run
-            .cancel_reason
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = Some(reason.to_owned());
-            drop(slot);
-            run.cancelled.store(true, Ordering::Release);
-            true
-        } else {
-            false
-        }
-    };
-    if !first {
-        return;
-    }
-    let ptc_id = run
-        .ptc_run_id
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    if let Some(ptc_id) = ptc_id {
-        send_ptc_cancel(engine, run, &ptc_id, reason);
-    }
-}
-
-fn send_ptc_cancel(engine: &Engine, run: &Run, ptc_id: &str, reason: &str) {
-    if run.ptc_cancel_sent.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    if let Err(error) = engine.outbound.require_json(
-        ptc_runtime::SERVICE_NAME,
-        ptc_runtime::METHOD_CANCEL,
-        &json!({ "run_id": ptc_id, "reason": reason }),
-    ) {
-        run.ptc_cancel_sent.store(false, Ordering::Release);
-        if !run.ptc_cancel_reported.swap(true, Ordering::AcqRel) {
-            eprintln!("fr: workflow-ptc: cancel request failed: {error}");
-        }
-    }
-}
-
-/// The run's driving thread: resolve the directory, start the PTC guest,
-/// poll until settlement, then finalize cleanup/events/records/job.
-fn drive(engine: &Engine, run: &Run) {
-    let outcome = execute_run(engine, run);
-    // dsh's catch arm lets cancellation win over every runtime error before
-    // settlement; keep that priority even when the failure happens before
-    // the poll loop.
-    let outcome = if run.is_cancelled() {
-        cancelled_result_if_any(run).unwrap_or(outcome)
-    } else {
-        outcome
-    };
-    finalize(engine, run, outcome);
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the run's directory/PTC/poll/result sequence reads as one drive flow"
-)]
-fn execute_run(engine: &Engine, run: &Run) -> WorkflowResult {
-    let cwd = match engine.outbound.require_json(
-        working_directory::SERVICE_NAME,
-        working_directory::METHOD_ENSURE,
-        &json!({ "agent": run.parent }),
-    ) {
-        Ok(reply) => match reply.get("cwd").and_then(Value::as_str) {
-            Some(cwd) => cwd.to_owned(),
-            None => {
-                return error_result(run, "working-directory reply lacks cwd");
-            }
-        },
-        Err(error) => return error_result(run, error),
-    };
-    *run.cwd
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cwd.clone());
-    if let Some(result) = cancelled_result_if_any(run) {
-        return result;
-    }
-    if run.sandbox_mode.is_none() && run.policy_mode != "danger-full-access" {
-        return error_result(
-            run,
-            format!(
-                "workflow runtime cannot enforce the {} file policy",
-                run.policy_mode
-            ),
-        );
-    }
-    let program = if run.program_format == "repl" {
-        format!("await (async () => {{\n{}\n}})()", engine.program)
-    } else {
-        engine.program.clone()
-    };
-    let start_request = json!({
-        "runTag": run.id,
-        "program": program,
-        "bindings": [{
-            "global": "workflowHost",
-            "functions": {
-                "begin": {
-                    "service": workflow_wire::SERVICE_NAME,
-                    "method": workflow_wire::METHOD_GUEST_BEGIN,
-                },
-                "startChild": {
-                    "service": workflow_wire::SERVICE_NAME,
-                    "method": workflow_wire::METHOD_GUEST_START_CHILD,
-                },
-                "childResult": {
-                    "service": workflow_wire::SERVICE_NAME,
-                    "method": workflow_wire::METHOD_GUEST_CHILD_RESULT,
-                    "wait": true,
-                },
-                "disposeChild": {
-                    "service": workflow_wire::SERVICE_NAME,
-                    "method": workflow_wire::METHOD_GUEST_DISPOSE_CHILD,
-                },
-                "progress": {
-                    "service": workflow_wire::SERVICE_NAME,
-                    "method": workflow_wire::METHOD_GUEST_PROGRESS,
-                },
-            },
-        }],
-        "cwd": cwd,
-        "timeout_ms": Value::Null,
-        "policy": {
-            "mode": run.policy_mode,
-            "workspace_root": run.policy_workspace_root,
-            "session_id": run.policy_session_id,
-        },
-    });
-    let started = match engine.outbound.require_json(
-        ptc_runtime::SERVICE_NAME,
-        ptc_runtime::METHOD_START,
-        &start_request,
-    ) {
-        Ok(reply) => reply,
-        Err(error) => return error_result(run, error),
-    };
-    let ptc_id = match started.get("run_id").and_then(Value::as_str) {
-        Some(id) => id.to_owned(),
-        None => return error_result(run, "ptcRuntime start reply lacks run_id"),
-    };
-    *run.ptc_run_id
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ptc_id.clone());
-    let ptc_outcome = loop {
-        if run.is_cancelled() {
-            send_ptc_cancel(
-                engine,
-                run,
-                &ptc_id,
-                run.cancel_reason()
-                    .as_deref()
-                    .unwrap_or("workflow cancelled"),
-            );
-        }
-        match engine.outbound.require_json(
-            ptc_runtime::SERVICE_NAME,
-            ptc_runtime::METHOD_POLL,
-            &json!({ "run_id": ptc_id }),
-        ) {
-            Ok(reply) => match reply.get("status").and_then(Value::as_str) {
-                Some("pending") => {}
-                Some("done") => break reply.get("outcome").cloned().unwrap_or(Value::Null),
-                _ => return error_result(run, "ptcRuntime poll reply is malformed"),
-            },
-            Err(error) => return error_result(run, error),
-        }
-        let _outcome = fr_timeout::WaitToken::new().wait_for(ENGINE_POLL_INTERVAL);
-    };
-    if let Some(result) = cancelled_result_if_any(run) {
-        return result;
-    }
-    if let Some(error) = ptc_outcome.get("error").and_then(Value::as_object) {
-        let kind = error
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown error");
-        return error_result(
-            run,
-            format!("workflow execution failed ({kind}): {message}"),
-        );
-    }
-    let Some(value) = ptc_outcome.get("value") else {
-        return error_result(
-            run,
-            "workflow execution failed (invalid-output): program produced no value",
-        );
-    };
-    match parse_guest_result(value) {
-        Ok(result) => result,
-        Err(error) => error_result(run, error),
-    }
-}
-
-fn cancelled_result_if_any(run: &Run) -> Option<WorkflowResult> {
-    let reason = run.cancel_reason()?;
-    Some(WorkflowResult {
-        value: Value::Null,
-        stop_reason: WorkflowStopReason::Cancelled,
-        error: Some(format!("workflow run cancelled: {reason}")),
-        agents_started: run.started_count(),
-    })
-}
-
-fn error_result(run: &Run, error: impl Into<String>) -> WorkflowResult {
-    WorkflowResult {
-        value: Value::Null,
-        stop_reason: WorkflowStopReason::Error,
-        error: Some(error.into()),
-        agents_started: run.started_count(),
-    }
-}
-
-fn finalize(engine: &Engine, run: &Run, result: WorkflowResult) {
-    run.close_callbacks();
-    let remaining: Vec<(u64, String)> = {
-        let mut children = run
-            .children
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *children).into_iter().collect()
-    };
-    for (_, child_id) in remaining {
-        if let Err(error) = engine.outbound.require_json(
-            subagents::SERVICE_NAME,
-            subagents::METHOD_ACTIVATION_DISPOSE,
-            &json!({ "childId": child_id }),
-        ) {
-            eprintln!("fr: workflow-ptc: child dispose failed: {error}");
-        }
-    }
-    let live: Vec<WorkflowAgentInfo> = {
-        let mut agents = run
-            .live_agents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *agents).into_values().collect()
-    };
-    for info in live {
-        let end = WorkflowAgentEndInfo {
-            seq: info.seq,
-            label: info.label,
-            phase: info.phase,
-            child_id: info.child_id,
-            outcome: "cancelled".to_owned(),
-        };
-        engine.outbound.emit(
-            workflow_wire::EVENT_AGENT_END,
-            &json!({ "info": run.info, "agent": end }),
-        );
-        run.append_record(
-            engine,
-            workflow_wire::RECORD_AGENT_END,
-            &json!({ "runId": run.id, "seq": end.seq, "outcome": end.outcome }),
-        );
-        run.mirror_append(engine, &format!("agent #{} {}\n", end.seq, end.outcome));
-    }
-    engine.outbound.emit(
-        workflow_wire::EVENT_END,
-        &json!({ "info": run.info, "result": result.info() }),
-    );
-    run.append_record(
-        engine,
-        workflow_wire::RECORD_RUN_END,
-        &json!({
-            "runId": run.id,
-            "stopReason": result.stop_reason.as_str(),
-        }),
-    );
-    if let Some(background) = &run.background {
-        let outcome = job_outcome(&result, &run.meta.name, background.max_result_chars);
-        if let Err(error) = engine.outbound.require_json(
-            jobs::SERVICE_NAME,
-            jobs::METHOD_SETTLE,
-            &json!({ "jobId": background.job_id, "outcome": outcome }),
-        ) {
-            eprintln!("fr: workflow-ptc: background job settle failed: {error}");
-        }
-    }
-    *run.outcome
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-    if run.background.is_some() || run.release_on_settle.load(Ordering::Acquire) {
-        engine
-            .runs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&run.id);
-    }
-}
-
-fn job_outcome(result: &WorkflowResult, name: &str, max_result_chars: usize) -> Value {
-    match result.stop_reason {
-        WorkflowStopReason::Completed => {
-            let count = result.agents_started;
-            let agents = if count == 1 { "agent" } else { "agents" };
-            json!({
-                "status": "completed",
-                "detail": format!("{count} {agents}"),
-                "result": render_result(name, count, &result.value, max_result_chars),
-            })
-        }
-        WorkflowStopReason::Cancelled => json!({ "status": "killed" }),
-        WorkflowStopReason::Error => json!({
-            "status": "failed",
-            "detail": result.error.as_deref().unwrap_or("unknown error"),
-        }),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_engine() -> Arc<Engine> {
-        Arc::new(Engine::new(
-            ResolvedConfig::from(RowConfig::default()),
-            Outbound::new(fr_wire::vtable::inert_host_exports()),
-        ))
-    }
-
-    fn test_run(id: &str) -> Run {
-        Run {
-            id: id.to_owned(),
-            info: json!({
-                "id": id,
-                "meta": {"name": "flow", "description": "test flow"},
-            }),
-            meta: WorkflowMeta {
-                name: "flow".to_owned(),
-                description: "test flow".to_owned(),
-                when_to_use: None,
-                phases: None,
-            },
-            body: "return 1".to_owned(),
-            args: Some(json!({"items": [1, 2]})),
-            parent: "parent-1".to_owned(),
-            provider: "spawn".to_owned(),
-            limits: WorkerLimits {
-                max_concurrent_agents: 2,
-                max_total_agents: 10,
-                max_items_per_call: 32,
-                sync_timeout_ms: 5_000,
-            },
-            policy_mode: "workspace-write".to_owned(),
-            policy_workspace_root: "/ws".to_owned(),
-            policy_session_id: Some("parent-1".to_owned()),
-            program_format: "function-body".to_owned(),
-            sandbox_mode: Some("workspace-write".to_owned()),
-            cwd: Mutex::new(None),
-            cancel_reason: Mutex::new(None),
-            cancelled: AtomicBool::new(false),
-            ptc_run_id: Mutex::new(None),
-            ptc_cancel_sent: AtomicBool::new(false),
-            ptc_cancel_reported: AtomicBool::new(false),
-            children: Mutex::new(BTreeMap::new()),
-            live_agents: Mutex::new(BTreeMap::new()),
-            started: AtomicU64::new(0),
-            record: None,
-            background: None,
-            callbacks: Mutex::new(CallbackGate::default()),
-            callbacks_idle: Condvar::new(),
-            release_on_settle: AtomicBool::new(false),
-            outcome: Mutex::new(None),
-        }
-    }
-
-    #[test]
-    fn early_dispose_releases_the_run_when_it_finally_settles() {
-        let engine = test_engine();
-        let run = Arc::new(test_run("run-early"));
-        engine
-            .runs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert("run-early".to_owned(), Arc::clone(&run));
-        engine
-            .dispose_run(&json!({"runId": "run-early"}))
-            .expect("early dispose");
-        assert!(
-            engine
-                .runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key("run-early"),
-            "a running run stays addressable until it settles"
-        );
-        finalize(
-            &engine,
-            &run,
-            WorkflowResult {
-                value: Value::Null,
-                stop_reason: WorkflowStopReason::Cancelled,
-                error: Some("workflow run cancelled: workflow disposed".to_owned()),
-                agents_started: 0,
-            },
-        );
-        assert!(
-            engine
-                .runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty(),
-            "the early dispose request releases the run after settlement"
-        );
-    }
-
-    #[test]
-    fn start_rejects_closed_and_malformed_requests_before_outbound_calls() {
-        let engine = test_engine();
-        assert!(
-            engine
-                .start(&json!({"script": "return 1", "meta": {"name": "a", "description": "b"}}))
-                .unwrap_err()
-                .starts_with("workflow script does not parse:")
-        );
-        // The inert host refuses the ptcRuntime parse call, which proves the
-        // request crossed the early validation ladder; the closed arm and
-        // shape/meta refusals stay synchronous.
-        let closed = test_engine();
-        closed.closed.store(true, Ordering::Release);
-        assert_eq!(
-            closed
-                .start(&json!({"script": "return 1", "meta": {"name": "a", "description": "b"}}))
-                .unwrap_err(),
-            "workflow engine is closing"
-        );
-        assert_eq!(
-            engine.start(&json!({})).unwrap_err(),
-            "workflow script must be a string"
-        );
-        assert!(
-            engine
-                .start(&json!({"script": "return 1", "meta": {"name": ""}}))
-                .unwrap_err()
-                .contains("meta.name must be a non-empty string")
-        );
-        assert_eq!(
-            engine
-                .start(&json!({
-                    "script": "export const meta = {}",
-                    "meta": {"name": "a", "description": "b"},
-                    "parent": "p",
-                }))
-                .unwrap_err(),
-            "workflow meta rides the `meta` request field, not the script: remove the `export const meta = {...}` statement from the body"
-        );
-    }
-
-    #[test]
-    fn describe_reports_provider_and_cap() {
-        let engine = test_engine();
-        let reply: Value = serde_json::from_slice(
-            &engine
-                .serve(workflow_wire::METHOD_DESCRIBE, &[])
-                .expect("describe"),
-        )
-        .expect("json");
-        assert_eq!(reply["service"], "workflowEngine");
-        assert_eq!(reply["provider"], "spawn");
-        assert_eq!(reply["maxTotalAgents"], 1_000);
-    }
-
-    #[test]
-    fn guest_begin_and_progress_expose_state_and_validate_events() {
-        let engine = test_engine();
-        let run = Arc::new(test_run("run-1"));
-        engine
-            .runs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert("run-1".to_owned(), Arc::clone(&run));
-        let init = engine
-            .guest_begin(&json!({"runTag": "run-1", "args": {}}))
-            .expect("begin");
-        assert_eq!(init["meta"]["name"], "flow");
-        assert_eq!(init["body"], "return 1");
-        assert_eq!(init["args"], json!({"items": [1, 2]}));
-        assert_eq!(init["limits"]["maxTotalAgents"], 10);
-        engine
-            .guest_progress(&json!({
-                "runTag": "run-1",
-                "args": [
-                    {"type": "phase", "title": "Scan"},
-                    {"type": "log", "message": "working"},
-                    {"type": "agent-start", "info": {"seq": 1, "label": "one", "childId": "c1"}},
-                    {"type": "agent-end", "info": {"seq": 1, "label": "one", "childId": "c1", "outcome": "completed"}},
-                ],
-            }))
-            .expect("progress");
-        assert!(
-            run.live_agents
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
-        assert_eq!(
-            engine
-                .guest_progress(&json!({"runTag": "run-1", "args": [{"type": "bogus"}]}))
-                .unwrap_err(),
-            "invalid workflow progress event"
-        );
-    }
-
-    #[test]
-    fn cancel_uses_first_reason_and_dispose_removes_settled_runs() {
-        let engine = test_engine();
-        let run = Arc::new(test_run("run-1"));
-        engine
-            .runs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert("run-1".to_owned(), run);
-        engine
-            .cancel(&json!({"runId": "run-1", "reason": "first"}))
-            .expect("cancel");
-        engine
-            .cancel(&json!({"runId": "run-2"}))
-            .expect("unknown cancel is idempotent");
-        {
-            let run = engine
-                .runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get("run-1")
-                .cloned()
-                .expect("run");
-            assert_eq!(run.cancel_reason().as_deref(), Some("first"));
-            assert!(run.is_cancelled());
-            *run.outcome
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WorkflowResult {
-                value: Value::Null,
-                stop_reason: WorkflowStopReason::Cancelled,
-                error: Some("workflow run cancelled: first".to_owned()),
-                agents_started: 0,
-            });
-        }
-        engine
-            .dispose_run(&json!({"runId": "run-1"}))
-            .expect("dispose");
-        engine
-            .dispose_run(&json!({"runId": "run-1"}))
-            .expect("idempotent dispose");
-        assert!(
-            engine
-                .runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn record_append_failure_disables_further_records() {
-        let engine = test_engine();
-        let mut run = test_run("run-1");
-        run.record = Some(RecordState {
-            session_id: "parent-1".to_owned(),
-            enabled: AtomicBool::new(true),
-        });
-        run.append_record(&engine, workflow_wire::RECORD_RUN_START, &json!({}));
-        assert!(
-            !run.record
-                .as_ref()
-                .expect("record")
-                .enabled
-                .load(Ordering::Acquire)
-        );
-    }
-
-    #[test]
-    fn cancellation_wins_over_runtime_errors() {
-        let engine = test_engine();
-        let run = Arc::new(test_run("run-cancelled"));
-        cancel_run(&engine, &run, "stop requested");
-        drive(&engine, &run);
-        let outcome = run
-            .outcome
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .expect("drive settles the run");
-        assert_eq!(outcome.stop_reason, WorkflowStopReason::Cancelled);
-        assert_eq!(
-            outcome.error.as_deref(),
-            Some("workflow run cancelled: stop requested")
-        );
-    }
-
-    #[test]
-    fn finalize_waits_for_inflight_guest_callbacks_and_rejects_new_ones() {
-        let engine = test_engine();
-        let run = Arc::new(test_run("run-callbacks"));
-        let guard = run.enter_callback().expect("callback admitted");
-        let worker_engine = Arc::clone(&engine);
-        let worker_run = Arc::clone(&run);
-        let worker = std::thread::spawn(move || {
-            finalize(
-                &worker_engine,
-                &worker_run,
-                WorkflowResult {
-                    value: json!("ok"),
-                    stop_reason: WorkflowStopReason::Completed,
-                    error: None,
-                    agents_started: 0,
-                },
-            );
-        });
-        while !run.is_settling() {
-            std::thread::yield_now();
-        }
-        assert!(
-            run.outcome
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
-            "finalize waits for the admitted callback"
-        );
-        assert!(
-            run.enter_callback().is_err(),
-            "new guest callbacks are rejected during settling"
-        );
-        drop(guard);
-        worker.join().expect("finalize worker joins");
-        assert!(
-            run.outcome
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some(),
-            "finalize completes after the callback returns"
-        );
-    }
-
-    #[test]
-    fn guest_dispose_failure_is_contained_and_removes_child() {
-        let engine = test_engine();
-        let run = Arc::new(test_run("run-dispose"));
-        run.children
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(7, "child-1".to_owned());
-        engine
-            .runs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert("run-dispose".to_owned(), Arc::clone(&run));
-        let reply = engine
-            .guest_dispose_child(&json!({"runTag": "run-dispose", "args": {"callId": 7}}))
-            .expect("child dispose failure is logged, not propagated");
-        assert_eq!(reply, Value::Null);
-        assert!(
-            run.children
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn failed_ptc_cancel_is_retried_on_the_next_loop() {
-        let engine = test_engine();
-        let run = test_run("run-cancel-retry");
-        send_ptc_cancel(&engine, &run, "ptc-1", "stop");
-        assert!(
-            !run.ptc_cancel_sent.load(Ordering::Acquire),
-            "a failed cancel stays eligible for retry"
-        );
-        assert!(
-            run.ptc_cancel_reported.load(Ordering::Acquire),
-            "the failure is reported once"
-        );
-        send_ptc_cancel(&engine, &run, "ptc-1", "stop");
-        assert!(!run.ptc_cancel_sent.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn job_outcomes_map_the_three_stop_reasons() {
-        let completed = WorkflowResult {
-            value: json!({"ok": true}),
-            stop_reason: WorkflowStopReason::Completed,
-            error: None,
-            agents_started: 1,
-        };
-        let outcome = job_outcome(&completed, "flow", 50_000);
-        assert_eq!(outcome["status"], json!("completed"));
-        assert_eq!(outcome["detail"], json!("1 agent"));
-        assert!(
-            outcome["result"]
-                .as_str()
-                .unwrap()
-                .contains("workflow \"flow\" completed (1 agent)")
-        );
-        let cancelled = WorkflowResult {
-            value: Value::Null,
-            stop_reason: WorkflowStopReason::Cancelled,
-            error: Some("why".to_owned()),
-            agents_started: 0,
-        };
-        assert_eq!(
-            job_outcome(&cancelled, "flow", 50_000),
-            json!({"status":"killed"})
-        );
-        let failed = WorkflowResult {
-            value: Value::Null,
-            stop_reason: WorkflowStopReason::Error,
-            error: Some("boom".to_owned()),
-            agents_started: 0,
-        };
-        assert_eq!(
-            job_outcome(&failed, "flow", 50_000),
-            json!({"status":"failed","detail":"boom"})
-        );
-    }
-
-    #[test]
-    fn progress_validation_matches_host_messages() {
-        assert_eq!(
-            validate_progress(&json!(null)).err().unwrap(),
-            "workflow binding requires an object"
-        );
-        assert_eq!(
-            validate_progress(&json!({"type":"unknown"})).err().unwrap(),
-            "invalid workflow progress event"
-        );
-        assert_eq!(
-            validate_progress(&json!({"type":"agent-start","info":{"seq":0}}))
-                .err()
-                .unwrap(),
-            "workflow agent sequence must be a positive integer"
-        );
-        assert_eq!(
-            validate_progress(&json!({"type":"agent-end","info":{"seq":1,"label":"x","childId":"c","outcome":"bad"}}))
-                .err()
-                .unwrap(),
-            "invalid workflow agent outcome"
-        );
-    }
-}
+mod tests;

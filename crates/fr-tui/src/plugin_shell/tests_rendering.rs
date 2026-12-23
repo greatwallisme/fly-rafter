@@ -64,7 +64,7 @@ fn descriptor_declares_the_entry_and_interaction_faces() {
     assert_eq!(parsed["name"], serde_json::json!("fr-tui"));
     assert_eq!(
         parsed["provide"],
-        serde_json::json!(["tui-startup", "tui-interaction"])
+        serde_json::json!(["tui-startup", "tui-interaction", "tui-view"])
     );
     assert_eq!(parsed["listen"]["agent/status"], serde_json::json!(1));
     assert_eq!(parsed["listen"]["command/executed"], serde_json::json!(7));
@@ -79,6 +79,13 @@ fn descriptor_declares_the_entry_and_interaction_faces() {
             .is_some_and(|rows| rows.iter().any(|row| row == "agentPresets")),
         "the TUI injects agentPresets"
     );
+    assert!(
+        parsed["inject"]
+            .as_array()
+            .is_some_and(|rows| !rows.iter().any(|row| row == "workflowEngine")),
+        "the generic TUI host does not inject workflowEngine"
+    );
+    assert!(parsed["listen"].get("workflow/start").is_none());
     for service in [
         "settings",
         "pluginInventory",
@@ -666,13 +673,21 @@ fn mode_switch_refresh_replays_unchanged_cells() {
 }
 
 #[test]
-fn descriptor_listens_to_schedule_goal_and_workflow_events() {
+fn descriptor_provides_the_generic_view_seam_and_no_workflow_events() {
     let parsed: Value = serde_json::from_slice(DESCRIPTOR).expect("descriptor json");
+    assert_eq!(
+        parsed["provide"],
+        json!(["tui-startup", "tui-interaction", "tui-view"])
+    );
+    assert!(
+        parsed["inject"]
+            .as_array()
+            .is_some_and(|list| !list.iter().any(|item| item == "workflowEngine"))
+    );
     assert_eq!(parsed["listen"]["schedule/changed"], json!(11));
     assert_eq!(parsed["listen"]["goal/activation-changed"], json!(12));
-    assert_eq!(parsed["listen"]["workflow/start"], json!(13));
-    assert_eq!(parsed["listen"]["workflow/end"], json!(18));
     assert_eq!(parsed["listen"]["ide/selection-changed"], json!(19));
+    assert!(parsed["listen"].get("workflow/start").is_none());
     assert!(matches!(
         decode_event(19, b"{}").expect("ide decoded"),
         BusEvent::IdeChanged
@@ -688,13 +703,6 @@ fn descriptor_listens_to_schedule_goal_and_workflow_events() {
         )
         .expect("goal decoded"),
         BusEvent::GoalActivation { session_id, .. } if session_id == "s1"
-    ));
-    assert!(matches!(
-        decode_event(13, br#"{"id":"wf-1","meta":{"name":"audit"}}"#).expect("workflow decoded"),
-        BusEvent::Workflow {
-            type_name: "workflow/start",
-            ..
-        }
     ));
 }
 
