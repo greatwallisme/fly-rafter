@@ -3,9 +3,10 @@
  * Stylesheet order is fixed (`tokens`, `theme`, then the component sheets in
  * the order below); six cross-sheet selector collisions resolve by that
  * order, so a sheet must never be re-ordered. The `dsh-*` token sheets ride
- * between `theme` and the component sheets, and the slice sheets
- * (`plan-goal`/`schedule`/`terminal-jobs`/`subagent`) come last so their
- * rules win deterministically.
+ * between `theme` and the component sheets; the slice sheets
+ * (`plan-goal`/`schedule`/`terminal-jobs`/`subagent`) come after them, and
+ * the fr-owned `brand.css` (2px radius/scrollbar overrides + brand mask)
+ * comes last so its token overrides win deterministically.
  */
 import { validationError } from './api/errors.ts'
 import { StrictMode } from 'react'

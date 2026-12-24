@@ -35,6 +35,8 @@ cd web && npm run test         # 只 vitest run（不产 dist）
 - `src/api/` —— RPC 面（`callApi`/session/jobs/goals/schedule…），一对一映射附录 §11 端点
 - `src/state/` —— `app-store.ts`（应用状态）+ projections/settings-mirror/config-form
 - `src/components/` —— 按域分目录（dockkit/documentpreview/composer-base/firstrun…）；App.tsx 是装配点
+- `src/components/workflow/` —— LEDGER K9 工作流运行 Chat 节点：`workflow-run-timeline.ts` 把 `tool-workflow/*` 持久记录折叠为单 run 行（阶段/成员、运行/终态、出生 turn 中断；`workflow-obs/agent` 更新 restart 后 childId）并按 run-start seq 并入 Chat 行序；尾页缺少 `run-start` 时按 pending-until-prepend 忽略后续更新（补入更早页后重建）；基础 `timeline.ts` 将 `tool-workflow/*`/`workflow/*`/`workflow-obs/*` 记录置 quiet；`WorkflowRunRow.tsx` 移植 dsh `ui-workflow-run` 状态驱动折叠；成员导航只对当前父会话的 running subagent 子会话开放（`workflowMemberAvailable`）。ChatFlow 的 workflow 折叠按 `timeline.events` memo 化（assistant 流式帧不重算；每次 durable 事件追加仍执行一次与 `deriveTimeline` 同阶的 O(N) 扫描/排序）。
+- 品牌与圆角：`src/components/BrandMark.tsx` + `src/styles/brand.css` 统一使用仓库 `assets/fr.svg`（currentColor mask，按 artwork 768/561 比例裁掉 viewBox 留白）；`brand.css` 在 `main.tsx` 最后导入，把 `--dsw-radius-*` 令牌与滚动条 thumb 覆盖为 2px（六件 dsh 令牌 CSS 保持逐字不改），所有 `50%` 圆形指示器保留 `corner-shape: round`；`vite.config.ts` 的 `server.fs.allow` 仅放行 `web/` 与仓库 `assets/` 目录以支持 dev 下读取外部 asset。此组视觉覆盖是 2026-12-24 用户指定的 fr 自有偏差，登记在 `doc/prd.md` §19.2 条 55 / §23 决策 152，不属 dsh 令牌面。
 - `src/transport/` —— mux 协议 + 恢复梯（500ms→10s 封顶，50–100% jitter）+ `$events` 唯一 generation 源；wire 层字段逐字对齐 dsh（命名约束豁免区）
 - `tests/`：`transport|api|components` 走 vitest（`include: tests/**/*.test.ts`）；`e2e/` 走 Playwright（`workers:1` 单 worker，`trace: retain-on-failure`，每用例独立宿主；fixtures：host.ts 真 `fr --profile web` 启停 + shell.ts 首跑门 seed + observers.ts 失败地板 + api.ts 页内 `/api` 直呼）
 

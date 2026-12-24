@@ -82,7 +82,7 @@ describe('BrandMark uses the repository assets/fr.svg asset', () => {
 
   it('leaves room for the out-of-root brand asset in the Vite dev server', () => {
     const vite = readFileSync(join(WEB_ROOT, 'vite.config.ts'), 'utf8')
-    expect(vite).toMatch(/fs:\s*\{[^}]*allow\s*:\s*\[[^\]]*new URL\('\.\.', import\.meta\.url\)/u)
+    expect(vite).toMatch(/fs:\s*\{[^}]*allow\s*:\s*\[[^\]]*new URL\('\.\.\/assets', import\.meta\.url\)/u)
   })
 
   it('replaces the legacy inline brand paths in Sidebar and HeroShell', () => {

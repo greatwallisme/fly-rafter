@@ -154,7 +154,7 @@
 | K6 | 轨迹 Trajectory | 📄 ui-trajectory | turn-aware 账本 + inspector + 虚拟化 | ❌ fr 无 |
 | K7 | 交付物卡 | 📄 ui-deliverables (E/G11) | 改动文件卡 + inline 引用链接 | △ |
 | K8 | skill 卡 | 📄 ui-skill | `/name` 调 + Instructions 卡 | ❌ |
-| K9 | workflow run 节点 | 📄 ui-workflow-run | phases/members 树 | ❌ |
+| K9 | workflow run 节点 | 📄 ui-workflow-run | phases/members 树 | ✅ fr 已实现（2026-12-24：`web/src/components/workflow/`；`tool-workflow/*` 折叠 + 状态折叠 + live 子会话导航） |
 | K10 | secret-mask | 📄 ui-secret-mask | 粘贴 key 渲染时打码 | ❌ |
 | K11 | reference | 📄 ui-reference | @ 原子引用 | △ |
 

@@ -144,12 +144,12 @@ export default defineConfig({
   },
   server: {
     // The brand mask reads the repository-level assets/fr.svg outside the
-    // web/ root; allow the repo root so dev /@fs URLs keep working if Vite
-    // stops inlining the asset (the build inlines or emits it normally).
+    // web/ root; allow the web root and just the repo assets directory so dev
+    // /@fs URLs keep working without exposing the rest of the repository.
     fs: {
       allow: [
         fileURLToPath(new URL('.', import.meta.url)),
-        fileURLToPath(new URL('..', import.meta.url)),
+        fileURLToPath(new URL('../assets', import.meta.url)),
       ],
     },
     // Dev proxy so `npm run dev` talks to a local `fr --profile web` host:
