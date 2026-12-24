@@ -30,11 +30,26 @@ use std::collections::HashSet;
 use fr_wire::content::{ContentBlock, KnownContentBlock};
 use fr_wire::event::{SessionEvent, SessionEventData, SurfaceOp};
 use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
-use fr_wire::services::{llm, session_persistence, session_title};
+use fr_wire::services::{llm, session_title};
 use serde_json::{Map, Value, json};
 
 use crate::model::{Block, Level, Model, Notice, tool_call_id_of};
 use crate::plugin_shell::HostLink;
+
+mod session_log;
+pub(crate) use session_log::{
+    read_session_log, read_session_log_data, read_session_prompt_log_data,
+};
+
+/// One read session log plus the envelope metadata prompt import needs.
+pub(crate) struct SessionLogRead {
+    /// The complete durable event log in ascending order.
+    pub(crate) events: Vec<SessionEvent>,
+    /// Number of leading events inherited from a fork parent.
+    pub(crate) inherited_event_count: usize,
+    /// The header's recorded workspace cwd, when present.
+    pub(crate) header_cwd: Option<String>,
+}
 
 /// The goal-change record version this decoder accepts (the dsh
 /// `GOAL_CHANGE_VERSION`, packages/goal/goal/src/runtime.ts).
@@ -47,74 +62,6 @@ const GOAL_SOURCE_KIND: &str = "goal";
 const GOAL_STATE_TAG: &str = "<goal_state>";
 /// The closing marker wrapping the model-visible goal state payload.
 const GOAL_STATE_TAG_END: &str = "</goal_state>";
-
-/// Reads one session's full log through the paged persistence read faces.
-///
-/// The live `SESSION_READ` face answers a session attached to this process
-/// and refuses a detached stored session with the store's own
-/// `is not live in this store` wording; only that refusal falls back to the
-/// durable `PERSISTED_COLD_READ` face. Both reads page under the 16 MiB
-/// ABI reply ceiling. Every other failure is fail-closed: the launch aborts
-/// instead of entering the loop.
-///
-/// # Errors
-///
-/// Returns the `session cannot be loaded: ...` refusal text.
-pub(crate) fn read_session_log(
-    link: &HostLink,
-    session_id: &str,
-) -> Result<Vec<SessionEvent>, String> {
-    read_session_log_data(link, session_id).map(|log| log.events)
-}
-
-/// One read session log plus the envelope metadata prompt import needs.
-pub(crate) struct SessionLogRead {
-    /// The complete durable event log in ascending order.
-    pub(crate) events: Vec<SessionEvent>,
-    /// Number of leading events inherited from a fork parent.
-    pub(crate) inherited_event_count: usize,
-    /// The header's recorded workspace cwd, when present.
-    pub(crate) header_cwd: Option<String>,
-}
-
-/// Reads one session's full log and its envelope metadata.
-///
-/// # Errors
-///
-/// Returns the `session cannot be loaded: ...` refusal text.
-pub(crate) fn read_session_log_data(
-    link: &HostLink,
-    session_id: &str,
-) -> Result<SessionLogRead, String> {
-    let fail = |error: String| format!("session cannot be loaded: {error}");
-    let mut require = |method: u32, payload: &[u8]| {
-        link.require(session_persistence::SERVICE_NAME, method, payload)
-    };
-    let log = match fr_wire::session_read::read_live_log(session_id, &mut require).map_err(fail)? {
-        Some(log) => log,
-        None => fr_wire::session_read::read_cold_log(session_id, &mut require)
-            .map_err(fail)?
-            .ok_or_else(|| fail("the read reply carries no events".to_owned()))?,
-    };
-    let inherited_event_count = usize::try_from(log.inherited_event_count).unwrap_or(usize::MAX);
-    let header_cwd = log
-        .header
-        .as_ref()
-        .and_then(|header| header.get("cwd"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|cwd| !cwd.trim().is_empty())
-        .map(str::to_owned);
-    let events = log
-        .events
-        .into_iter()
-        .map(|event| serde_json::from_value(event).map_err(|error| fail(error.to_string())))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(SessionLogRead {
-        events,
-        inherited_event_count,
-        header_cwd,
-    })
-}
 
 /// The registered provider route ids (the dsh `llm.listProviders` reply).
 fn registered_providers(link: &HostLink) -> Result<Vec<String>, String> {

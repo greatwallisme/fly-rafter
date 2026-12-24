@@ -71,6 +71,9 @@ pub struct ReadOutcome {
     /// Complete records a torn final zstd frame had already flushed; the
     /// write path truncates the torn bytes and rewrites them durably.
     pub recovered_tail: Vec<SessionEvent>,
+    /// The decompressed JSONL byte length decoded into this outcome; the
+    /// cold-read cache budgets retained memory from this size.
+    pub decoded_bytes: u64,
 }
 
 /// The recoverable failure policy of one scan (dsh
@@ -437,8 +440,11 @@ pub fn read_zstd_prefix(
     }
     let mut header_frame = None;
     let mut scanner: Option<SessionLogScanner> = None;
+    let mut decoded_bytes = 0_u64;
     for range in &frames {
         let plaintext = decompress_zstd_frame(&buffer[range.start..range.end])?;
+        decoded_bytes =
+            decoded_bytes.saturating_add(u64::try_from(plaintext.len()).unwrap_or(u64::MAX));
         if header_frame.is_none() {
             if plaintext.is_empty()
                 || plaintext.last() != Some(&0x0A)
@@ -483,6 +489,7 @@ pub fn read_zstd_prefix(
             events: prefix.events,
             torn_truncate_to: None,
             recovered_tail: Vec::new(),
+            decoded_bytes,
         });
     };
     // A torn final frame's append never resolved, but complete JSONL
@@ -490,6 +497,8 @@ pub fn read_zstd_prefix(
     // them, and let the write path truncate the torn bytes and rewrite
     // them durably.
     let recovered_plaintext = decompress_zstd_prefix(&buffer[torn_start..]);
+    decoded_bytes =
+        decoded_bytes.saturating_add(u64::try_from(recovered_plaintext.len()).unwrap_or(u64::MAX));
     scanner.write(&recovered_plaintext)?;
     let prefix = scanner.finish()?;
     let recovered_tail = usize::try_from(complete_rows)
@@ -503,6 +512,7 @@ pub fn read_zstd_prefix(
         events: prefix.events,
         torn_truncate_to: Some(torn_start as u64),
         recovered_tail,
+        decoded_bytes,
     })
 }
 
@@ -539,6 +549,7 @@ pub fn read_log_prefix(buffer: &[u8], known: EventVocabulary) -> Result<ReadOutc
         events: scan.events,
         torn_truncate_to,
         recovered_tail: Vec::new(),
+        decoded_bytes: u64::try_from(buffer.len()).unwrap_or(u64::MAX),
     })
 }
 

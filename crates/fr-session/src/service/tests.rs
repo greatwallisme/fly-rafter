@@ -1771,6 +1771,52 @@ fn persisted_cold_read_answers_balanced_log_and_absence() {
     assert!(outside.contains("outside the log"), "{outside}");
 }
 
+#[test]
+fn persisted_cold_read_filters_types_and_keeps_raw_total() {
+    let root = temp_root("persisted-cold-filter");
+    let mut service = make_service_at(root.path());
+    store_session(&mut service, "s1");
+    let raw = call(
+        &mut service,
+        super::METHOD_PERSISTED_COLD_READ,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("raw cold read");
+    let raw_events = raw["log"]["events"].as_array().expect("raw events");
+    let expected: Vec<serde_json::Value> = raw_events
+        .iter()
+        .filter(|event| event["type"] == "user/message")
+        .cloned()
+        .collect();
+    let filtered = call(
+        &mut service,
+        super::METHOD_PERSISTED_COLD_READ,
+        &serde_json::json!({ "id": "s1", "types": ["user/message"] }),
+    )
+    .expect("filtered cold read");
+    let events = filtered["log"]["events"]
+        .as_array()
+        .expect("filtered events");
+    assert_eq!(events, &expected);
+    assert_eq!(
+        filtered["log"]["total"],
+        serde_json::json!(raw_events.len() as u64)
+    );
+    assert!(filtered["log"]["revision"].is_string());
+
+    let probe = call(
+        &mut service,
+        super::METHOD_PERSISTED_COLD_READ,
+        &serde_json::json!({ "id": "s1", "includeEvents": false, "types": ["user/message"] }),
+    )
+    .expect("filtered probe");
+    assert_eq!(probe["log"]["events"], serde_json::json!([]));
+    assert_eq!(
+        probe["log"]["total"],
+        serde_json::json!(raw_events.len() as u64)
+    );
+}
+
 /// The cold append persists a log-only event on a stored session and
 /// the value reads back through the cold read: the messageFeedback
 /// write arm's postcondition. A declared plugin-owned type stays

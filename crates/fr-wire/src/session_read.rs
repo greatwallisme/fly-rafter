@@ -342,9 +342,105 @@ pub fn read_cold_log_from(
     }))
 }
 
+/// Reads one live session log projected to the named event types.
+///
+/// This is the single-shot filtered read used by prompt-history import: the
+/// reply carries only matching events, so a large tool-heavy session is not
+/// decoded into the client. The peer applies the same `types` filter as
+/// `SESSION_READ`; events are filtered client-side as well for peers that
+/// ignore the field.
+///
+/// # Errors
+///
+/// Returns the request encode, wire, or decode refusal; the store's
+/// `is not live in this store` refusal answers `Ok(None)`.
+pub fn read_live_log_filtered(
+    id: &str,
+    types: &[&str],
+    require: &mut RequireFn<'_>,
+) -> Result<Option<SessionLog>, String> {
+    let payload = encode_request(
+        "live filtered read",
+        &json!({
+            "id": id,
+            "types": types,
+            "includeSurface": false,
+        }),
+    )?;
+    let reply = match require(session_persistence::METHOD_SESSION_READ, &payload) {
+        Ok(reply) => reply,
+        Err(error) if error.contains("is not live in this store") => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let parsed = decode_reply("session read", &reply)?;
+    let fields = log_fields(parsed)?;
+    let events = filter_typed_events(fields.events.unwrap_or_default(), types);
+    let total = fields
+        .total
+        .unwrap_or_else(|| u64::try_from(events.len()).unwrap_or(u64::MAX));
+    Ok(Some(SessionLog {
+        header: fields.header,
+        inherited_event_count: fields.inherited_event_count,
+        events,
+        total,
+        revision: fields.revision,
+    }))
+}
+
+/// Reads one stored (cold) session log projected to the named event types.
+///
+/// Like [`read_live_log_filtered`], the peer filters the returned events to
+/// the named durable types; the cold read is one-shot and must not populate
+/// the peer's decoded-log cache with the full log.
+///
+/// # Errors
+///
+/// Returns the request encode, wire, or decode refusal; an absent log
+/// answers `Ok(None)`.
+pub fn read_cold_log_filtered(
+    id: &str,
+    types: &[&str],
+    require: &mut RequireFn<'_>,
+) -> Result<Option<SessionLog>, String> {
+    let payload = encode_request("cold filtered read", &json!({ "id": id, "types": types }))?;
+    let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &payload)?;
+    let mut parsed = decode_reply("session cold read", &reply)?;
+    let Some(log) = parsed.get_mut("log").map(Value::take) else {
+        return Ok(None);
+    };
+    let fields = log_fields(log)?;
+    let events = filter_typed_events(fields.events.unwrap_or_default(), types);
+    let total = fields
+        .total
+        .unwrap_or_else(|| u64::try_from(events.len()).unwrap_or(u64::MAX));
+    Ok(Some(SessionLog {
+        header: fields.header,
+        inherited_event_count: fields.inherited_event_count,
+        events,
+        total,
+        revision: fields.revision,
+    }))
+}
+
+/// Narrows raw event values to the named wire `type` values.
+fn filter_typed_events(events: Vec<Value>, types: &[&str]) -> Vec<Value> {
+    events
+        .into_iter()
+        .filter(|event| {
+            event
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| types.contains(&kind))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{read_cold_log, read_cold_log_from, read_live_log, read_live_log_from};
+    use super::{
+        read_cold_log, read_cold_log_filtered, read_cold_log_from, read_live_log,
+        read_live_log_filtered, read_live_log_from,
+    };
     use crate::services::session_persistence as fr_wire_services;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
@@ -576,5 +672,83 @@ mod tests {
         let mut absent =
             |_method: u32, _payload: &[u8]| Ok(serde_json::to_vec(&json!({})).expect("absence"));
         assert_eq!(read_cold_log("gone", &mut absent).expect("absence"), None);
+    }
+
+    #[test]
+    fn filtered_reads_project_to_the_requested_types() {
+        let mut payloads = Vec::new();
+        let mut live = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_SESSION_READ);
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            payloads.push(parsed);
+            Ok(serde_json::to_vec(&json!({
+                "header": {"id": "s1"},
+                "inheritedEventCount": 2,
+                "total": 7,
+                "events": [
+                    event(0),
+                    {"type": "tool/result", "seq": 1, "time": 1, "data": {}}
+                ]
+            }))
+            .expect("reply"))
+        };
+        let log = read_live_log_filtered("s1", &["user/message"], &mut live)
+            .expect("live filtered read")
+            .expect("live session");
+        assert_eq!(payloads[0]["types"], json!(["user/message"]));
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.events[0]["type"], json!("user/message"));
+        assert_eq!(log.total, 7);
+        assert_eq!(log.inherited_event_count, 2);
+
+        let mut legacy = |_method: u32, _payload: &[u8]| {
+            Ok(serde_json::to_vec(&json!({
+                "events": [
+                    event(0),
+                    {"type": "tool/result", "seq": 1, "time": 1, "data": {}}
+                ]
+            }))
+            .expect("legacy reply"))
+        };
+        let log = read_live_log_filtered("s1", &["user/message"], &mut legacy)
+            .expect("legacy filtered read")
+            .expect("live session");
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.total, 1);
+
+        let mut cold = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_PERSISTED_COLD_READ);
+            let parsed: Value = serde_json::from_slice(payload).expect("payload json");
+            assert_eq!(parsed["types"], json!(["user/message"]));
+            Ok(serde_json::to_vec(&json!({"log": {
+                "header": {"id": "s1"},
+                "inheritedEventCount": 0,
+                "total": 4,
+                "revision": "rev-9",
+                "events": [event(0)]
+            }}))
+            .expect("reply"))
+        };
+        let log = read_cold_log_filtered("s1", &["user/message"], &mut cold)
+            .expect("cold filtered read")
+            .expect("stored session");
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.total, 4);
+        assert_eq!(log.revision.as_deref(), Some("rev-9"));
+
+        let mut absent =
+            |_method: u32, _payload: &[u8]| Ok(serde_json::to_vec(&json!({})).expect("absence"));
+        assert_eq!(
+            read_cold_log_filtered("gone", &["user/message"], &mut absent).expect("absence"),
+            None
+        );
+
+        let mut not_live = |_method: u32, _payload: &[u8]| {
+            Err("session \"s1\" is not live in this store".to_owned())
+        };
+        assert_eq!(
+            read_live_log_filtered("s1", &["user/message"], &mut not_live).expect("not live"),
+            None
+        );
     }
 }

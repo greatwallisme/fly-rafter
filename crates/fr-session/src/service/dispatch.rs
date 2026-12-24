@@ -666,10 +666,21 @@ pub(super) fn service_persisted_cold_read(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
-    let loaded = service
-        .backend
-        .cold_read_with_revision(&id)
-        .map_err(persisted_cold_read_text)?;
+    let types = optional_string_list(request, "types")?;
+    let loaded = if types.is_some() {
+        // A filtered read projects a small subset of the log; populating the
+        // cold cache with the full decoded log would pin tens of MB just to
+        // serve one history-import pass.
+        service
+            .backend
+            .cold_read_with_revision_uncached(&id)
+            .map_err(persisted_cold_read_text)?
+    } else {
+        service
+            .backend
+            .cold_read_with_revision(&id)
+            .map_err(persisted_cold_read_text)?
+    };
     let Some((loaded, revision)) = loaded else {
         return reply_bytes(&serde_json::json!({}), "cold-read absence");
     };
@@ -701,7 +712,8 @@ pub(super) fn service_persisted_cold_read(
     let include_events = optional_bool(request, "includeEvents")?.unwrap_or(true);
     let paged = request.get("from").is_some()
         || request.get("to").is_some()
-        || request.get("includeEvents").is_some();
+        || request.get("includeEvents").is_some()
+        || types.is_some();
     let from_index = usize::try_from(from).map_err(|error| error.to_string())?;
     let to_index = usize::try_from(to).map_err(|error| error.to_string())?;
     let stored_len = loaded.events.len();
@@ -719,6 +731,21 @@ pub(super) fn service_persisted_cold_read(
         balanced.extend_from_slice(&closers[..to_index - stored_len]);
         &balanced
     };
+    let filtered: Option<Vec<&SessionEvent>> = if include_events {
+        types.as_ref().map(|allowed| {
+            slice
+                .iter()
+                .filter(|event| allowed.iter().any(|kind| kind == event.event_type()))
+                .collect()
+        })
+    } else {
+        None
+    };
+    let events = match filtered {
+        Some(filtered) => ColdReadEvents::Filtered(filtered),
+        None if include_events => ColdReadEvents::Slice(slice),
+        None => ColdReadEvents::Slice(&[]),
+    };
     // Serialize the balanced log slice in one pass (borrowed typed events).
     // The legacy `{id}` request keeps its exact reply shape (no `total` or
     // revision).
@@ -726,12 +753,21 @@ pub(super) fn service_persisted_cold_read(
         log: ColdReadLog {
             header: &loaded.meta,
             inherited_event_count: loaded.inherited_event_count,
-            events: slice,
+            events,
             total: paged.then_some(total),
             revision: paged.then_some(revision),
         },
     };
     serde_json::to_vec(&reply).map_err(|error| format!("cold read reply encode failed: {error}"))
+}
+
+/// The event list of a cold-read reply: a direct borrowed slice for an
+/// unfiltered read or a borrowed reference list after the `types` filter.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum ColdReadEvents<'a> {
+    Slice(&'a [SessionEvent]),
+    Filtered(Vec<&'a SessionEvent>),
 }
 
 /// The wire reply of one balanced cold log (dsh `readColdSessionLog`).
@@ -746,7 +782,7 @@ pub(super) struct ColdReadReply<'a> {
 pub(super) struct ColdReadLog<'a> {
     pub(super) header: &'a SessionHeader,
     pub(super) inherited_event_count: u64,
-    pub(super) events: &'a [SessionEvent],
+    pub(super) events: ColdReadEvents<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

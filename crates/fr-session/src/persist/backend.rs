@@ -6,7 +6,7 @@
 //! process immediately, reaches disk on its first append or flush, and
 //! never existed if the process crashes before that.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,6 +15,7 @@ use std::time::Duration;
 use fr_wire::event::{SessionEvent, SessionHeader};
 use fr_wire::ids::SessionId;
 
+use super::cold_cache::ColdCache;
 use super::filename::{self};
 use super::handle::{HandleInner, JsonlSessionHandle, SessionAccess, StorageHandleState};
 use super::io::FileIdentity;
@@ -94,50 +95,12 @@ pub struct JsonlBackend {
     /// Decoded cold-read outcomes, keyed by session id and pinned to the
     /// artifact's `FileIdentity`: a second read of an unchanged file reuses
     /// the decode+validate result instead of re-parsing the whole log
-    /// (bug.md R2 — one resume issued 15 cold reads of the same log). Bounded
-    /// to [`Self::COLD_CACHE_CAP`] entries with FIFO eviction so a long-lived
-    /// host that cold-reads many sessions cannot retain every decoded log.
+    /// (bug.md R2 — one resume issued 15 cold reads of the same log). The
+    /// cache is bounded by entry count and estimated heap bytes (see
+    /// [`ColdCache`]); a 24MB JSONL session decodes to ~66MB of typed events,
+    /// so byte-budgeting prevents a long-lived host from pinning tens of MB
+    /// per cold-read session.
     cold_cache: Mutex<ColdCache>,
-}
-
-/// The bounded cold-read cache: an id→entry map plus insertion order for
-/// FIFO eviction (a multi-MB decoded log per entry must not grow without
-/// bound when `session-query` projects arbitrary stored ids).
-#[derive(Default)]
-struct ColdCache {
-    entries: HashMap<SessionId, CachedColdRead>,
-    order: VecDeque<SessionId>,
-}
-
-impl ColdCache {
-    /// Inserts one entry, evicting the oldest when over the cap. A re-insert
-    /// of an existing id (a changed file identity) refreshes its recency.
-    fn insert(&mut self, cap: usize, id: SessionId, entry: CachedColdRead) {
-        self.order.retain(|existing| existing != &id);
-        self.order.push_back(id.clone());
-        self.entries.insert(id, entry);
-        while self.entries.len() > cap {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-    }
-
-    /// Drops one entry and its ordering slot.
-    fn remove(&mut self, id: &SessionId) {
-        self.entries.remove(id);
-        self.order.retain(|existing| existing != id);
-    }
-}
-
-/// One cached cold-read outcome plus the file identity it was decoded
-/// from; a changed identity (append, rewrite, generation swap) invalidates
-/// the entry on the next read.
-struct CachedColdRead {
-    path: PathBuf,
-    identity: FileIdentity,
-    outcome: Arc<super::read::ReadOutcome>,
 }
 
 impl fmt::Debug for JsonlBackend {
@@ -361,11 +324,6 @@ impl JsonlBackendBuilder {
 }
 
 impl JsonlBackend {
-    /// The cold-read cache cap: a small multiple of the sessions one resume
-    /// or a concurrent projection batch touches. Bounded so a long-lived host
-    /// that cold-reads arbitrary stored ids cannot pin every decoded log.
-    const COLD_CACHE_CAP: usize = 16;
-
     /// Creates a new stored session and takes its write ownership (dsh
     /// `create`): visible to this process immediately, the physical
     /// artifact appears on the first append or flush.
@@ -655,6 +613,34 @@ impl JsonlBackend {
         &self,
         id: &SessionId,
     ) -> Result<Option<(Arc<super::read::ReadOutcome>, String)>, PersistError> {
+        self.cold_read_with_revision_inner(id, true)
+    }
+
+    /// Reads one stored session like [`Self::cold_read_with_revision`] but
+    /// does not populate the cache on a miss. Filtered one-shot reads (the
+    /// TUI history importer) must not pin a multi-MB full decoded log after
+    /// returning a small projection; an already-cached unchanged outcome is
+    /// still reused.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same refusals as [`Self::cold_read`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the vocabulary lock is poisoned.
+    pub fn cold_read_with_revision_uncached(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<(Arc<super::read::ReadOutcome>, String)>, PersistError> {
+        self.cold_read_with_revision_inner(id, false)
+    }
+
+    fn cold_read_with_revision_inner(
+        &self,
+        id: &SessionId,
+        populate_cache: bool,
+    ) -> Result<Option<(Arc<super::read::ReadOutcome>, String)>, PersistError> {
         // Resolve the generation and stat the artifact, then serve the cached
         // decode if the file identity is unchanged. The decode+validate is the
         // expensive part (bug.md §4.4: ~109ms for a 2.2MB log, dominated by
@@ -669,14 +655,10 @@ impl JsonlBackend {
         Self::generation_version_gate(id, &selected)?;
         let identity = super::io::file_identity(&selected.source_path)?;
         let revision = identity.revision();
-        {
-            let cache = super::tracker::lock(&self.cold_cache);
-            if let Some(cached) = cache.entries.get(id)
-                && cached.identity == identity
-                && cached.path == selected.source_path
-            {
-                return Ok(Some((Arc::clone(&cached.outcome), revision)));
-            }
+        let hit =
+            super::tracker::lock(&self.cold_cache).lookup(id, &identity, &selected.source_path);
+        if let Some(outcome) = hit {
+            return Ok(Some((outcome, revision)));
         }
         let known = self
             .known
@@ -688,15 +670,14 @@ impl JsonlBackend {
             return Ok(None);
         };
         let outcome = Arc::new(outcome);
-        super::tracker::lock(&self.cold_cache).insert(
-            Self::COLD_CACHE_CAP,
-            id.clone(),
-            CachedColdRead {
-                path: selected.source_path,
+        if populate_cache {
+            super::tracker::lock(&self.cold_cache).store(
+                id.clone(),
                 identity,
-                outcome: Arc::clone(&outcome),
-            },
-        );
+                selected.source_path,
+                Arc::clone(&outcome),
+            );
+        }
         Ok(Some((outcome, revision)))
     }
 

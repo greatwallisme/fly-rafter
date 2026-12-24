@@ -88,7 +88,7 @@
     "crates/fr-session/src/persist/backend.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2378
+      "lines": 2359
     },
     "crates/fr-session/src/persist/v4_checks.rs": {
       "kind": "rust-production",
@@ -246,7 +246,7 @@
     "crates/fr-tui/src/backfill.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1572
+      "lines": 1519
     },
     "crates/fr-tui/src/terminal_view.rs": {
       "kind": "rust-production",

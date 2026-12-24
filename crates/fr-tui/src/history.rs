@@ -334,9 +334,10 @@ pub fn session_prompts(
     initial_cwd: &str,
     inherited_event_count: usize,
 ) -> Vec<SessionPrompt> {
+    let inherited = u64::try_from(inherited_event_count).unwrap_or(u64::MAX);
     let mut cwd = initial_cwd.to_owned();
     let mut prompts = Vec::new();
-    for (index, event) in events.iter().enumerate() {
+    for event in events {
         if let SessionEventData::Unknown(unknown) = &event.data
             && unknown.type_name == "working-directory/change"
             && let Some(next) = unknown
@@ -347,7 +348,10 @@ pub fn session_prompts(
         {
             next.clone_into(&mut cwd);
         }
-        if index < inherited_event_count {
+        // Filtered prompt imports omit non-prompt events, so the inherited
+        // prefix is recognized by the durable event sequence rather than by
+        // the position in the projected slice.
+        if event.seq.get() < inherited {
             continue;
         }
         let SessionEventData::UserMessage(message) = &event.data else {
@@ -627,6 +631,23 @@ mod tests {
         assert_eq!(prompts[1].cwd, "/c");
         assert_eq!(prompts[1].time, 40);
         assert_eq!(prompts[1].text, "gamma");
+    }
+
+    #[test]
+    fn filtered_prompt_events_keep_inherited_prefix_boundary_by_seq() {
+        // A filtered read keeps only prompts and cwd markers, so slice
+        // positions no longer equal durable event sequences.
+        let events = vec![
+            cwd_event(1, "/inherited"),
+            user_event(2, 20, "inherited prompt"),
+            cwd_event(5, "/b"),
+            user_event(10, 100, "kept"),
+        ];
+        let prompts = session_prompts(&events, "/a", 3);
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].cwd, "/b");
+        assert_eq!(prompts[0].time, 100);
+        assert_eq!(prompts[0].text, "kept");
     }
 
     #[test]

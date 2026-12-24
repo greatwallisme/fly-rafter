@@ -320,7 +320,7 @@ pub(super) fn spawn_history_import(
                 if session == current || imported.contains(&session) {
                     continue;
                 }
-                let Ok(log) = crate::backfill::read_session_log_data(&link, &session) else {
+                let Ok(log) = crate::backfill::read_session_prompt_log_data(&link, &session) else {
                     continue;
                 };
                 if stop.load(Ordering::SeqCst) {

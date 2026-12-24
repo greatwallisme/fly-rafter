@@ -93,19 +93,22 @@ const fn tune_glibc_malloc() {}
 
 /// Drops the loaded plugin cdylibs' clean executable pages after boot.
 ///
-/// The TUI profile maps ~26 plugin libraries; their text stays resident for
-/// the process lifetime even though one session exercises only a fraction.
-/// `madvise(MADV_DONTNEED)` on the `r-xp` mappings discards the clean
-/// file-backed pages; the next call re-reads them from the page cache.
-/// Measured on the TUI profile: idle RSS 74.5MB -> 29.9MB right after
-/// eviction, with the hot set faulting back during a turn. Only `r-xp`
+/// The TUI profile maps dozens of plugin libraries; their text stays
+/// resident for the process lifetime even though one session exercises only
+/// a fraction. `madvise(MADV_DONTNEED)` on the `r-xp` mappings discards the
+/// clean file-backed pages; the next call re-reads them from the page cache.
+/// Measured on the glibc TUI build: idle RSS 74.5MB -> 29.9MB right after
+/// eviction, with the hot set faulting back during a turn. Linux-only: the
+/// mapping list comes from `/proc/self/maps`, and both glibc and musl
+/// libc.so export `madvise`; other OSes keep the no-op arm (macOS has no
+/// `/proc/self/maps` and would need a Mach VM region walk). Only `r-xp`
 /// mappings of `libfr_*.so` files are touched: `r--p` pages can carry
 /// relocated pointers (`.data.rel.ro`) and discarding them corrupts the
 /// image (a probe that evicted those crashed).
 ///
 /// The two-second delay lets assembly finish and the first frame paint; the
 /// thread is a daemon, so short-lived entry points exit without waiting.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(target_os = "linux")]
 fn spawn_plugin_code_evictor() {
     let _ = std::thread::Builder::new()
         .name("fr-code-evict".to_owned())
@@ -115,12 +118,12 @@ fn spawn_plugin_code_evictor() {
         });
 }
 
-/// Non-glibc targets never map `r-xp` cdylibs through this path.
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+/// Non-Linux targets have no `/proc/self/maps` mapping list for this pass.
+#[cfg(not(target_os = "linux"))]
 const fn spawn_plugin_code_evictor() {}
 
 /// Evicts every `libfr_*.so` executable mapping's clean pages.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(target_os = "linux")]
 #[expect(
     unsafe_code,
     reason = "page eviction is only reachable through madvise; the call takes a \

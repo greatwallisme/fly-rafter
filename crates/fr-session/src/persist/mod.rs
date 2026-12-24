@@ -17,6 +17,9 @@ compile_error!(
 );
 
 pub mod backend;
+mod cold_cache;
+#[cfg(test)]
+mod cold_cache_tests;
 mod delete;
 pub mod error;
 pub mod export;
