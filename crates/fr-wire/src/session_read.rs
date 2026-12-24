@@ -242,7 +242,6 @@ fn fetch_cold_pages(
     initial_page: u64,
     start: u64,
     total: u64,
-    types: Option<&[&str]>,
     require: &mut RequireFn<'_>,
 ) -> Result<Vec<Value>, String> {
     if start > total {
@@ -255,10 +254,7 @@ fn fetch_cold_pages(
     let mut page = initial_page.min((total - start).max(1));
     while from < total {
         let to = from.saturating_add(page).min(total);
-        let mut request = json!({ "id": id, "from": from, "to": to });
-        if let Some(types) = types {
-            request["types"] = json!(types);
-        }
+        let request = json!({ "id": id, "from": from, "to": to });
         let payload = encode_request("cold read", &request)?;
         let reply = match require(session_persistence::METHOD_PERSISTED_COLD_READ, &payload) {
             Ok(reply) => reply,
@@ -276,23 +272,16 @@ fn fetch_cold_pages(
         let Some(Value::Array(raw)) = log.get_mut("events").map(Value::take) else {
             return Err("session cold read page reply requires an events array".to_owned());
         };
-        if raw.is_empty() && types.is_none() {
+        if raw.is_empty() {
             return Err(format!(
                 "session cold read page {from}..{to} returned no events (total {total})"
             ));
         }
-        if types.is_some() {
-            // A filtered page carries only matching events, so its length
-            // cannot measure the raw span; `from`/`to` index the raw log.
-            events.extend(raw);
-            from = to;
-        } else {
-            let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
-            events.extend(raw);
-            from = from.saturating_add(page_len);
-        }
+        let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
+        events.extend(raw);
+        from = from.saturating_add(page_len);
     }
-    if types.is_none() && u64::try_from(events.len()).ok() != Some(total.saturating_sub(start)) {
+    if u64::try_from(events.len()).ok() != Some(total.saturating_sub(start)) {
         return Err(format!(
             "session cold read collected {} events, expected {}",
             events.len(),
@@ -353,7 +342,7 @@ pub fn read_cold_log_from(
             revision,
         }));
     };
-    let events = fetch_cold_pages(id, PAGE_EVENTS, start, total, None, require)?;
+    let events = fetch_cold_pages(id, PAGE_EVENTS, start, total, require)?;
     Ok(Some(SessionLog {
         header,
         inherited_event_count,
@@ -428,23 +417,24 @@ pub fn read_live_log_filtered(
 
 /// Reads one stored (cold) session log projected to the named event types.
 ///
-/// Like [`read_live_log_filtered`], the peer filters the returned events to
-/// the named durable types and the read pages under the ABI reply ceiling.
-/// Every request carries `types`, so the one-shot filtered read never
-/// populates the peer's decoded-log cache with the full log.
+/// This is a single request: a cold read decodes the whole stored artifact
+/// in the peer, so paging a filtered cold log would pay that decode once
+/// per page (the 2026-12-24 CPU regression: 66 full decodes of one large
+/// log). The reply carries only the matching events; a reply that still
+/// crosses the ABI ceiling fails loudly and the caller skips that session.
+/// Events are filtered client-side as well for peers that ignore `types`.
 ///
 /// # Errors
 ///
-/// Returns the request encode, wire, decode, range, or incomplete-page
-/// refusal; an absent log answers `Ok(None)`.
+/// Returns the request encode, wire, or decode refusal, or a reply missing
+/// the events array; an absent log answers `Ok(None)`.
 pub fn read_cold_log_filtered(
     id: &str,
     types: &[&str],
     require: &mut RequireFn<'_>,
 ) -> Result<Option<SessionLog>, String> {
-    let probe_request = json!({ "id": id, "includeEvents": false, "types": types });
-    let probe = encode_request("cold filtered probe", &probe_request)?;
-    let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &probe)?;
+    let payload = encode_request("cold filtered read", &json!({ "id": id, "types": types }))?;
+    let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &payload)?;
     let mut parsed = decode_reply("session cold read", &reply)?;
     let Some(log) = parsed.get_mut("log").map(Value::take) else {
         return Ok(None);
@@ -455,10 +445,10 @@ pub fn read_cold_log_filtered(
         inherited_event_count,
         total,
         revision,
-        events: legacy_events,
+        events: raw_events,
     } = fields;
     let Some(total) = total else {
-        let events = legacy_events
+        let events = raw_events
             .ok_or_else(|| "session cold read reply requires an events array".to_owned())?;
         let (events, total) = legacy_tail("session cold read", events, 0)?;
         let events = filter_typed_events(events, types);
@@ -470,7 +460,8 @@ pub fn read_cold_log_filtered(
             revision,
         }));
     };
-    let events = fetch_cold_pages(id, PAGE_EVENTS, 0, total, Some(types), require)?;
+    let events =
+        raw_events.ok_or_else(|| "session cold read reply requires an events array".to_owned())?;
     let events = filter_typed_events(events, types);
     Ok(Some(SessionLog {
         header,
@@ -898,59 +889,41 @@ mod tests {
     }
 
     #[test]
-    fn filtered_cold_read_pages_with_types_on_every_request() {
-        let all: Vec<Value> = (0..130)
-            .map(|seq| {
-                json!({
-                    "type": if seq == 129 { "user/message" } else { "tool/result" },
-                    "seq": seq,
-                    "time": seq,
-                    "data": {},
-                })
-            })
-            .collect();
+    fn filtered_cold_read_is_one_shot_so_one_log_decodes_once() {
+        let mut calls = 0_u32;
         let mut payloads = Vec::new();
         let mut require = |method: u32, payload: &[u8]| {
+            calls += 1;
             assert_eq!(method, fr_wire_services::METHOD_PERSISTED_COLD_READ);
             let parsed: Value = serde_json::from_slice(payload).expect("payload json");
             payloads.push(parsed.clone());
             assert_eq!(parsed["types"], json!(["user/message"]));
-            if parsed.get("includeEvents") == Some(&json!(false)) {
-                return Ok(serde_json::to_vec(&json!({"log": {
-                    "header": {"id": "s1"},
-                    "total": 130,
-                    "revision": "rev-1",
-                    "events": []
-                }}))
-                .expect("probe"));
-            }
-            let from = usize::try_from(parsed["from"].as_u64().expect("from"))
-                .expect("test page from fits usize");
-            let to = usize::try_from(parsed["to"].as_u64().expect("to"))
-                .expect("test page to fits usize");
-            let matching: Vec<Value> = all[from..to]
-                .iter()
-                .filter(|event| event["type"] == json!("user/message"))
-                .cloned()
-                .collect();
+            assert!(parsed.get("from").is_none());
+            assert!(parsed.get("to").is_none());
+            assert!(parsed.get("includeEvents").is_none());
+            // The peer filters; an older peer ignoring `types` still gets
+            // narrowed client-side.
             Ok(serde_json::to_vec(&json!({"log": {
                 "header": {"id": "s1"},
                 "total": 130,
                 "revision": "rev-1",
-                "events": matching
+                "events": [
+                    {"type": "tool/result", "seq": 0, "time": 0, "data": {}},
+                    {"type": "user/message", "seq": 1, "time": 1, "data": {}},
+                    {"type": "user/message", "seq": 129, "time": 129, "data": {}}
+                ]
             }}))
-            .expect("page"))
+            .expect("filtered reply"))
         };
         let log = read_cold_log_filtered("s1", &["user/message"], &mut require)
-            .expect("filtered cold paged read")
+            .expect("filtered cold read")
             .expect("stored");
-        assert_eq!(log.events.len(), 1);
-        assert_eq!(log.events[0]["seq"], json!(129));
+        assert_eq!(calls, 1, "cold filtered read must be a single request");
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(log.events.len(), 2);
+        assert_eq!(log.events[0]["seq"], json!(1));
+        assert_eq!(log.events[1]["seq"], json!(129));
         assert_eq!(log.total, 130);
         assert_eq!(log.revision.as_deref(), Some("rev-1"));
-        assert!(payloads.len() >= 3, "the probe and both pages carry types");
-        assert_eq!(payloads[1]["to"], json!(128));
-        assert_eq!(payloads[2]["from"], json!(128));
-        assert_eq!(payloads[2]["to"], json!(130));
     }
 }
