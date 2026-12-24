@@ -34,7 +34,7 @@ fly-rafter 是字面全插件系统：agent 主循环不是宿主内置，而是
 - fiber_realm 落地 MUST（2026-11-06 18e 裁决，决策 47-1A 兑现）：fr-agent-loop 单工件双角色——加载激活为父（全局 `agent` 面：CREATE/RESUME/LIVE + 会话方法按 sessionId→(realm,child) 注册表 realm_require 原号路由）；CREATE/RESUME 臂经插件自有线程（scope spawn+join，realm-partner 判例安全条件成文：join 窗内子只触全局服务、永不 require 父 `agent`）realm_spawn 自身工件入新 realm（realm=0 取 fresh）；工件路径=镜像宿主解析器（FR_PLUGIN_PATH 各目录→exe 目录→exe 父目录找 libfr_agent_loop.so，缺席 fail-closed 拒）；spawn 后 realm_require 子 METHOD_REALM_ADOPT=13（载荷 {"role":"child"}）握手，角色采用制：Undefined 首 CREATE/RESUME→Parent、首 ADOPT→Child；未采用/父收到会话方法按 realm 查表，未注册会话拒 `agent "X" is not registered`；REALM_ADOPT 在已采用角色上拒绝（二次握手/父激活）；子在其 realm 内以本地臂服务路由进的 CREATE/RESUME（持久层+驱动 attach 不变）；子 CREATE/RESUME 失败 realm_retire 不留残（child 句柄注册表内持）；会话方法在子=今日本地快路径（wire 号与语义不变）；descriptor 共享监听，父壳幻影邮箱可忽略（每 session id 一个，teardown 随 state 释放）；teardown 内核级联处置子（子=父 fiber effect），子 teardown=广播+join 子驱动线程。循环实现仍仅在 fr-agent-loop dylib 工件，宿主零循环逻辑。wire 常量双源同增（fr-wire services.rs agent 面+agent_service.rs+互钉测试）。Allowed 不变（crates/fr-agent-loop/** 与 fr-wire/src/services.rs 已含）。
 - header 判定对齐 MUST（2026-11-06 18f Q1A 归属核对）：`log_request_header` 的 change 判定与 `tools_changed` 两处比较切换为 dsh `headerEquals` 语义（fr-session `header_equals`：tool schema JSON.stringify 键序敏感、config 四控制字段、absent≡empty）；请求 header 判定三态（initial/resume/change/series）与工具 schema 仅顺序不同=change 由 driver 测试钉住。Allowed += crates/fr-session/**（header_equals 消费面）。
 - skills 预步生产接线 MUST（2026-11-09 22h 用户裁选项1）：fr-agent-loop descriptor inject 增 `skills`（子 realm 驱动直接消费，避免 grant 只授权父激活的缺陷）；反向消费者 fr-tools-builtin / fr-working-directory / fr-approval 的 `agent` 声明 inject 移除，fr-shell 的无用 `agent` inject 移除；fr-agent-loop setup 以 D31 grant 把 `agent` 授予 builtin-tools / working-directory / approval。`production_deps.skills` 改为 `Some(SkillsClient)`，走 `require("skills", METHOD_PRE_STEP=1500)`；预步时点（waterfall 后、instructions 前，仅 Enter）与失败语义（step 边界失败，不静默）不变。Allowed += crates/fr-tools-builtin/src/plugin_shell.rs、crates/fr-working-directory/src/plugin_shell.rs、crates/fr-approval/src/plugin_shell.rs、crates/fr-shell/src/plugin_shell.rs、crates/fr/tests/skills_wiring.rs。
-- 投影注册接线 MUST（2026-11-12 用户裁载体 A+inbox 同片；dsh agent-loop/index.ts:378-380 同位注册 1:1）：fr-agent-loop descriptor inject 增 `session-projections`；`agent` 服务增 METHOD_FOLD=16 与 METHOD_FOLD_INBOX=17（各自投影一个纯折叠端点，无出站 require；relay fold 请求不携 key、冷读无 seed，同端点无法分流两投影——实现期勘误，方法号 fr 自有判例同形）；setup 注册 `turnBoundary`（stateVersion 2，fold 端点 {service:"agent",method:16}，折叠语义=turn_boundary.rs 既有纯函数）与 `inbox`（stateVersion 1，fold 端点 {service:"agent",method:17}，重建 next-turn/next-step 待领输入，无效 splice 历史报 dsh 逐字 'invalid persisted inbox splice at session seq N'）两投影，并以 grant 把 `agent` 授予 session-projections（fold-call 授权，presets 判例同形）；fold wire 契约=请求 {header,inheritedEventCount,events,seed,fromSeq}→应答 {state}（relay 判例面）；seed+fromSeq 尾折语义=全量折叠同态；driver 构造期本地 fold 保留（免 agent↔relay 互读环，两路折叠同一纯函数无分歧面）。真装配链验证=tui 冒烟 /plan 探点（plan-mode SET 经 STATE_OF→冷读→FOLD 全链）。Allowed += scripts/tui-smoke.sh、crates/fr/tests/tui_smoke.rs。
+- 投影注册接线 MUST（2026-11-12 用户裁载体 A+inbox 同片；dsh agent-loop/index.ts:378-380 同位注册 1:1）：fr-agent-loop descriptor inject 含 `session-projections` 与 `session-folds`（纯端点激活在场约束）；setup 注册 `turnBoundary`（stateVersion 2，fold 端点 {service:"session-folds",method:1}，折叠语义=turn_boundary.rs 既有纯函数）与 `inbox`（stateVersion 1，fold 端点 {service:"session-folds",method:2}、view {service:"session-folds",method:4}，重建 next-turn/next-step 待领输入，无效 splice 历史报 dsh 逐字 'invalid persisted inbox splice at session seq N'）与 `modelSelection`（fold {service:"session-folds",method:3}、view method 5，2026-12-24 补遗）；relay 不再获授权调用 `agent` 本激活（避免 relay 持锁折叠等待生命周期锁跨线程 join），`session-folds` 激活 grant session-projections←session-folds（2026-12-24）；旧 `agent` METHOD_FOLD=16/METHOD_FOLD_INBOX=17 仅保留 owner 侧服务面与测试入口；fold wire 契约=请求 {header,inheritedEventCount,events,seed,fromSeq}→应答 {state}（relay 判例面）；seed+fromSeq 尾折语义=全量折叠同态；driver 构造期本地 fold 保留（免 agent↔relay 互读环，两路折叠同一纯函数无分歧面）。真装配链验证=tui 冒烟 /plan 探点（plan-mode SET 经 STATE_OF→冷读→FOLD 全链）。Allowed += scripts/tui-smoke.sh、crates/fr/tests/tui_smoke.rs。
 - agents 配置启动 MUST（2026-11-13 36e 用户五裁 Q1b/Q2a/Q3a/Q4a；dsh agent-loop/src/index.ts:226-466 1:1）：fr-agent-loop rail 增 `agents` 行（默认 []；entry 唯 `id` 必填，可选 `session-id`/`provider`/`model`/`reasoning-effort`/`max-tokens`/`cwd`/`resume-session-id`；自有键 kebab-case、wire 键原拼写）与 `configured-agent-identities` 宿主注入键（Q1b launcher 身份机制 fr 等价物：宿主组合层注入、patch 文件不设，applyLauncherIdentities 语义=按 config id 整体替换两身份键、未命中不动）；setup 消费 config 并起插件自有启动线程（Q2a，fr-headless runner 线程判例同形）驱动三臂——无 resume-session-id 按 session-id 或生成 `${id}-session-${uuid}` 直建；有 session-id 先恢复、仅持久化 NotFound 回落同 id 直建（dsh SessionPersistenceNotFoundError 同型判定），其余错误响亮包容；有 resume-session-id 恢复该持久会话。装载期互斥+重复身份逐字拒绝先于一切启动（dsh 构造器同序）。失败包容=stderr 警告+`agent-loop/config-start-failed` 事件 {sessionId,error}（Q3a：fr-wire 事件词汇增名逐字、Outbound::emit 面，无消费者同 dsh；teardown 后抑制）。exact 身份 drain-wait 全量 1:1（Q4a：听 agent/disposed+session/disposed 释放后继续）。启动线程随 teardown join（v3 UB 纪律）。dsh FactoryOwnership 的 startupTasks/liveAgents 全等语义由启动线程 join+会话 realm 级联处置承载。Allowed += crates/fr-schema/**（事件常量落 fr-wire/src/services.rs events 模块=已 Allowed，实现期勘误）。
 
 ## Boundaries
@@ -326,21 +326,21 @@ Scenario: 工具结算拉取失败只结束一个 turn 且会话存活
 
 ### Rule: projection-registration — turnBoundary/inbox 投影注册（2026-11-12 用户裁载体 A+inbox 同片）
 
-Scenario: 激活期注册两投影并授权 relay
+Scenario: 激活期注册两投影指向纯折叠激活
   Test: setup_registers_turn_boundary_and_inbox_with_fold_grant
   假设 以 fake vtable 驱动真实 setup
   当 激活完成时
-  那么 require 面出现 turnBoundary(v2) 与 inbox(v1) 两条 REGISTER 且分别带 fold:{service:"agent",method:16} 与 fold:{service:"agent",method:17}，grant 面出现 session-projections←agent
+  那么 require 面出现 turnBoundary(v2) 与 inbox(v1) 两条 REGISTER 且分别带 fold:{service:"session-folds",method:1} 与 fold:{service:"session-folds",method:2}（inbox view method:4），grant 面不含 session-projections←agent
 
 Scenario: turnBoundary FOLD 冷读折叠
   Test: fold_endpoint_folds_the_cold_log_rows
-  假设 relay 携冷读日志行调 agent#FOLD（method 16）
+  假设 relay 携冷读日志行调 session-folds#1（turnBoundary fold，底层同 agent#FOLD 纯函数）
   当 折叠含 turn/start、turn/end、step/start、step/end 的行集时
   那么 应答 {state} 且 openTurnStartSeq/lastStepBoundary/lastTurn 与本地 fold 同态；seed+fromSeq 尾折与全量折叠同态
 
 Scenario: inbox FOLD 重建待领输入
   Test: fold_endpoint_reconstructs_pending_inbox_input
-  假设 relay 携日志行调 agent#FOLD_INBOX（method 17），行含 agent/inbox/spliced 事件
+  假设 relay 携日志行调 session-folds#2（inbox fold，底层同 agent#FOLD_INBOX 纯函数），行含 agent/inbox/spliced 事件
   当 折叠时
   那么 应答状态以 next-turn/next-step 两队列重建待领输入；无效 splice 历史拒绝并报 invalid persisted inbox splice at session seq N
 

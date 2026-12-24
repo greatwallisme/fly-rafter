@@ -6,7 +6,7 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`agent`（create/resume/send/steer/inject/followup/cancel/status/… 方法面）。
-- inject：`llm`, `tools`, `system-prompt`, `session-persistence`, `session-projections`, `skills`。
+- inject：`llm`, `tools`, `system-prompt`, `session-persistence`, `session-projections`, `session-folds`, `skills`, `agentPresets`。
 - listen：`llm/chunk-ready`, `tools/settled`。
 
 ## 关键文件
@@ -35,7 +35,7 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 - on_event 快路径禁止 `require`/阻塞；违反会破坏外来回调线程纪律。
 - maintenance 相位拒绝新 step；cancel 在 `!keep_inbox` 时先 durable clear inbox 再 arm latch；latch 本身在内存（不持久化）。
 - teardown 前必须 join 全部插件自有线程（teardown 后 vtable 调用是未定义行为）。
-- `skills` 为静态 inject（子 realm 驱动直接消费）；`agent` 能力经 D31 grant 反向授予 builtin-tools/working-directory/approval/session-projections。
+- `skills` 为静态 inject（子 realm 驱动直接消费）；`agent` 能力经 D31 grant 反向授予 builtin-tools/working-directory/approval；投影 fold/view 端点注册到纯激活 `fr-session-folds`（不指向 `agent`，避免 relay 持锁折叠等待生命周期锁跨线程 join）。
 - agent 事件经 `emit` 发布，模型历史只含已提交内容。
 - 读/结算面全部可失败（2026-11-17 doc/review M08 P1-3）：`SessionReads` 七方法与 `ToolsFace::settled`/`finish` 返回 `Result`，driver 把错误映射为 `DriverError` 走 step/turn 错误臂（`agent/error` + `turn/end { reason: error }`）——服务瞬时不可用只结束一个 turn，会话与 driver 线程存活；禁止把这类失败翻成 panic（会永久杀死该会话）。
 

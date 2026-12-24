@@ -223,6 +223,7 @@ unsafe extern "C" fn recording_grant(
 #[test]
 fn setup_registers_turn_boundary_and_inbox_with_fold_grant() {
     use dougong_abi::HostExports;
+    use fr_wire::services::session_folds;
     let recording = Box::leak(Box::new(SetupRecording::new()));
     let host = HostExports {
         host_handle: std::ptr::from_ref(recording).cast_mut().cast::<c_void>(),
@@ -250,11 +251,11 @@ fn setup_registers_turn_boundary_and_inbox_with_fold_grant() {
 
     let grants = recording.grants.lock().expect("grants lock").clone();
     assert!(
-        grants.contains(&(
+        !grants.contains(&(
             fr_wire::services::session_projections::SERVICE_NAME.to_owned(),
             "agent".to_owned()
         )),
-        "the fold-call grant is missing: {grants:?}"
+        "the relay must not fold through the stateful agent activation: {grants:?}"
     );
 
     let requires = recording.requires.lock().expect("requires lock").clone();
@@ -278,27 +279,40 @@ fn setup_registers_turn_boundary_and_inbox_with_fold_grant() {
     assert_eq!(rows[0]["stateVersion"], 2);
     assert_eq!(
         rows[0]["fold"],
-        serde_json::json!({"service": "agent", "method": super::METHOD_FOLD})
+        serde_json::json!({
+            "service": session_folds::SERVICE_NAME,
+            "method": session_folds::METHOD_AGENT_TURN_BOUNDARY_FOLD,
+        })
     );
     assert_eq!(rows[1]["key"], "inbox");
     assert_eq!(rows[1]["stateVersion"], 1);
     assert_eq!(
         rows[1]["fold"],
-        serde_json::json!({"service": "agent", "method": super::METHOD_FOLD_INBOX})
+        serde_json::json!({
+            "service": session_folds::SERVICE_NAME,
+            "method": session_folds::METHOD_AGENT_INBOX_FOLD,
+        })
+    );
+    assert_eq!(
+        rows[1]["view"],
+        serde_json::json!({
+            "service": session_folds::SERVICE_NAME,
+            "method": session_folds::METHOD_AGENT_INBOX_VIEW,
+        })
     );
     assert_eq!(rows[2]["key"], "modelSelection");
     assert_eq!(
         rows[2]["fold"],
         serde_json::json!({
-            "service": "agent",
-            "method": crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+            "service": session_folds::SERVICE_NAME,
+            "method": session_folds::METHOD_AGENT_MODEL_SELECTION_FOLD,
         })
     );
     assert_eq!(
         rows[2]["view"],
         serde_json::json!({
-            "service": "agent",
-            "method": crate::model_selection::METHOD_VIEW_MODEL_SELECTION,
+            "service": session_folds::SERVICE_NAME,
+            "method": session_folds::METHOD_AGENT_MODEL_SELECTION_VIEW,
         })
     );
 }
@@ -346,6 +360,7 @@ fn descriptor_declares_the_loop_surface() {
             "system-prompt",
             "session-persistence",
             "session-projections",
+            "session-folds",
             "skills",
             // The driver mount's edge (the 2026-11-29 preset-mode
             // slice; the projection-first resolution degrades to the

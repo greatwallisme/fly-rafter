@@ -6,7 +6,7 @@
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：`session-projections`（selectors 1000-1010，wire 常量沿用拆分前；1009 为 `RELEASE_BY_OWNER`，1010 为 `INVALIDATE`）。
-- 每个单元可声明两个 owner 端点：`fold`（全量日志 → host fold 状态）与 `view`（fold 状态 → 客户端 wire 值）。缺 `view` 即 host-only 单元（`VIEW` 跳过、不发布变更帧）。
+- 每个单元可声明两个 owner 端点：`fold`（全量日志 → host fold 状态）与 `view`（fold 状态 → 客户端 wire 值）。agent/subagent 的纯 fold/view 端点注册在独立零出站激活 `fr-session-folds` 上：relay 持锁调用它们时不会等待持有生命周期锁（含跨线程 join）的有状态激活。缺 `view` 即 host-only 单元（`VIEW` 跳过、不发布变更帧）。
 - inject：`session-persistence`（仅 cold-read 腿）。
 - listen：无。
 

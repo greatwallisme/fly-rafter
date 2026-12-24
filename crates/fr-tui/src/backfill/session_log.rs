@@ -2,9 +2,9 @@
 //! Session-log reads for TUI backfill and prompt-history import.
 //!
 //! Live reads use `SESSION_READ`; a detached stored session falls back to
-//! `PERSISTED_COLD_READ`. Full-log reads page under the 16 MiB ABI reply
-//! ceiling; the prompt-history import uses the single-shot `types` projection
-//! so a tool-heavy session never reaches the UI process whole.
+//! `PERSISTED_COLD_READ`. Full-log reads and the prompt-history import's
+//! `types` projection both page under the 16 MiB ABI reply ceiling, so a
+//! tool-heavy session never reaches the UI process whole.
 
 use fr_wire::event::SessionEvent;
 use fr_wire::services::session_persistence;
@@ -35,9 +35,10 @@ pub fn read_session_log(link: &HostLink, session_id: &str) -> Result<Vec<Session
 /// Reads the prompt-relevant events of one session log and its envelope
 /// metadata.
 ///
-/// The peer projects the stored/live log to [`PROMPT_HISTORY_TYPES`], so a
-/// large tool-heavy session is not decoded into the UI process and the cold
-/// read does not pin the full decoded log in the backend cache.
+/// The peer projects the stored/live log to [`PROMPT_HISTORY_TYPES`] and
+/// pages the projection under the reply ceiling, so a large tool-heavy
+/// session is not decoded into the UI process and the cold read does not
+/// pin the full decoded log in the backend cache.
 ///
 /// # Errors
 ///

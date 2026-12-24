@@ -26,6 +26,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-guard-repeat-reminder",
     "fr-session",
     "fr-session-projection-cache",
+    "fr-session-folds",
     "fr-system-prompt",
     "fr-tools",
     "fr-shell",

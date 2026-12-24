@@ -76,6 +76,49 @@ pub mod session_projections {
     pub const EVENT_CHANGED: &str = "session-projection/changed";
 }
 
+/// The `'session-folds'` service face (owner crate `fr-session-folds`).
+///
+/// Pure projection fold/view endpoints shared by the agent-loop and
+/// subagent projection registrations. The relay's fold/view calls run
+/// under the `session-projections` activation lock; hosting these pure
+/// endpoints in the stateful `agent`/`subagents` activations let a
+/// checkpoint fold wait on a lifecycle lock held across a thread join
+/// (realm teardown), which deadlocked the cross-instance wait graph. A
+/// dedicated zero-outbound activation gives the relay a lock that is
+/// never held across a require or a join.
+pub mod session_folds {
+    /// The provided service name the relay resolves.
+    pub const SERVICE_NAME: &str = "session-folds";
+    /// Shell metadata echo (`{}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `turnBoundary` fold (`{header, inheritedEventCount, events, seed, fromSeq}`).
+    pub const METHOD_AGENT_TURN_BOUNDARY_FOLD: u32 = 1;
+    /// `inbox` fold (the same request envelope).
+    pub const METHOD_AGENT_INBOX_FOLD: u32 = 2;
+    /// `modelSelection` fold (the same request envelope).
+    pub const METHOD_AGENT_MODEL_SELECTION_FOLD: u32 = 3;
+    /// `inbox` wire view (`{state}` → `{value}`).
+    pub const METHOD_AGENT_INBOX_VIEW: u32 = 4;
+    /// `modelSelection` wire view (`{state}` → `{value}`).
+    pub const METHOD_AGENT_MODEL_SELECTION_VIEW: u32 = 5;
+    /// `subagentCatalog` fold.
+    pub const METHOD_SUBAGENT_CATALOG_FOLD: u32 = 10;
+    /// `subagentTiming` fold.
+    pub const METHOD_SUBAGENT_TIMING_FOLD: u32 = 11;
+    /// `subagent` identity fold.
+    pub const METHOD_SUBAGENT_IDENTITY_FOLD: u32 = 12;
+    /// `agentPreset` fold.
+    pub const METHOD_SUBAGENT_AGENT_PRESET_FOLD: u32 = 13;
+    /// `subagentCatalog` wire view.
+    pub const METHOD_SUBAGENT_CATALOG_VIEW: u32 = 20;
+    /// `subagentTiming` wire view.
+    pub const METHOD_SUBAGENT_TIMING_VIEW: u32 = 21;
+    /// `subagent` identity wire view.
+    pub const METHOD_SUBAGENT_IDENTITY_VIEW: u32 = 22;
+    /// `agentPreset` wire view.
+    pub const METHOD_SUBAGENT_AGENT_PRESET_VIEW: u32 = 23;
+}
+
 /// The `'session-title'` service face (owner crate `fr-session-title`;
 /// the dsh `ctx.sessionTitle` seam, kebab per the fr-wire judgment —
 /// PRD 4.4 roster name realized by REQ-FR-SESSION-24, decision 50).

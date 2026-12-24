@@ -1,19 +1,25 @@
 // Rust guideline compliant 2026-11-12
-//! The activation-level projection fold endpoints (`METHOD_FOLD` for
-//! `turnBoundary`, `METHOD_FOLD_INBOX` for `inbox`).
+//! The activation-level projection fold endpoints (`turnBoundary`,
+//! `inbox`, and `modelSelection`).
 //!
 //! The pure cold-log faces the session-projections relay calls back
 //! (dsh agent-loop/index.ts:378-380 registers the same pair). Each
 //! registration carries its own endpoint because the relay's fold
 //! request (`{header, inheritedEventCount, events, seed, fromSeq}` →
 //! `{"state": …}`) names no key and a first cold read carries no seed,
-//! so one shared endpoint could not route between the two folds.
+//! so one shared endpoint could not route between the folds.
 //! `seed`/`fromSeq` tail-fold semantics mirror the presets precedent:
 //! a present seed replaces `init` and rows at or below `fromSeq` are
 //! already folded into it. No outbound requires inside (the
-//! `FoldEndpoint` contract); the parent activation answers for any
-//! session, including realm children — the fold reads only the
-//! supplied rows.
+//! `FoldEndpoint` contract).
+//!
+//! The registration rows point the relay at `fr-session-folds` (the
+//! zero-outbound pure-endpoint activation), not at this activation's
+//! stateful `agent` service: a checkpoint fold waiting on the agent
+//! activation lock wedged when that lock was held across child realm
+//! disposal's thread join (the cross-instance wait graph cannot see
+//! thread joins, so the lock ring hung instead of returning
+//! `reentrancy_cycle`).
 
 #![forbid(unsafe_code)]
 
@@ -25,37 +31,34 @@ use crate::model_selection;
 use crate::turn_boundary::{self, TurnBoundaryState};
 
 /// The registration rows the setup face posts to the relay
-/// (`{key, stateVersion, fold, view?}`); each endpoint is this
-/// activation's own `agent` service at its method selector.
+/// (`{key, stateVersion, fold, view?}`); each endpoint targets the
+/// pure `session-folds` activation at its method selector.
 ///
 /// `inbox` declares dsh's `view: state => state`; `turnBoundary` declares
 /// no wire at all (dsh `turnBoundaryProjectionDefinition` has no `wire`
 /// field), so it registers without a view endpoint and no delivery edge
 /// serves it. `modelSelection` declares the dsh `{lastUsed, next}` view.
 #[must_use]
-pub fn registrations(
-    method_fold: u32,
-    method_fold_inbox: u32,
-    method_fold_model_selection: u32,
-) -> Vec<Value> {
+pub fn registrations() -> Vec<Value> {
+    use fr_wire::services::session_folds;
     [
         (
             turn_boundary::PROJECTION_KEY,
             turn_boundary::STATE_VERSION,
-            method_fold,
+            session_folds::METHOD_AGENT_TURN_BOUNDARY_FOLD,
             None,
         ),
         (
             inbox::PROJECTION_KEY,
             inbox::STATE_VERSION,
-            method_fold_inbox,
-            Some(crate::agent_service::METHOD_VIEW_INBOX),
+            session_folds::METHOD_AGENT_INBOX_FOLD,
+            Some(session_folds::METHOD_AGENT_INBOX_VIEW),
         ),
         (
             model_selection::PROJECTION_KEY,
             model_selection::STATE_VERSION,
-            method_fold_model_selection,
-            Some(model_selection::METHOD_VIEW_MODEL_SELECTION),
+            session_folds::METHOD_AGENT_MODEL_SELECTION_FOLD,
+            Some(session_folds::METHOD_AGENT_MODEL_SELECTION_VIEW),
         ),
     ]
     .into_iter()
@@ -63,11 +66,11 @@ pub fn registrations(
         let mut row = json!({
             "key": key,
             "stateVersion": version,
-            "fold": { "service": crate::agent_service::SERVICE_NAME, "method": method },
+            "fold": { "service": session_folds::SERVICE_NAME, "method": method },
         });
         if let Some(view) = view {
             row["view"] = json!({
-                "service": crate::agent_service::SERVICE_NAME,
+                "service": session_folds::SERVICE_NAME,
                 "method": view,
             });
         }
@@ -122,7 +125,8 @@ pub fn serve_view(payload: &[u8]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&reply).map_err(|error| format!("view reply encode failed: {error}"))
 }
 
-/// Serves one fold call.
+/// Serves one fold call on the legacy `agent` method selectors (kept for
+/// the owner-side service face and its tests).
 ///
 /// # Errors
 ///
@@ -136,6 +140,37 @@ pub fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         model_selection::METHOD_FOLD_MODEL_SELECTION => FoldKind::ModelSelection,
         other => return Err(format!("unknown fold method {other}")),
     };
+    serve_kind(kind, payload)
+}
+
+/// Serves the `turnBoundary` fold endpoint (`session-folds` method).
+///
+/// # Errors
+///
+/// The payload decode refusal or a malformed persisted row.
+pub fn serve_turn_boundary(payload: &[u8]) -> Result<Vec<u8>, String> {
+    serve_kind(FoldKind::TurnBoundary, payload)
+}
+
+/// Serves the `inbox` fold endpoint (`session-folds` method).
+///
+/// # Errors
+///
+/// The payload decode refusal or a rejected persisted splice.
+pub fn serve_inbox(payload: &[u8]) -> Result<Vec<u8>, String> {
+    serve_kind(FoldKind::Inbox, payload)
+}
+
+/// Serves the `modelSelection` fold endpoint (`session-folds` method).
+///
+/// # Errors
+///
+/// The payload decode refusal or the model-selection state decode refusal.
+pub fn serve_model_selection(payload: &[u8]) -> Result<Vec<u8>, String> {
+    serve_kind(FoldKind::ModelSelection, payload)
+}
+
+fn serve_kind(kind: FoldKind, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: Value = serde_json::from_slice(payload)
         .map_err(|error| format!("fold payload must be JSON: {error}"))?;
     let events = request
@@ -356,17 +391,17 @@ mod tests {
 
     #[test]
     fn registrations_carry_each_owns_endpoint() {
-        let rows = registrations(
-            METHOD_FOLD,
-            METHOD_FOLD_INBOX,
-            crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
-        );
+        use fr_wire::services::session_folds;
+        let rows = registrations();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["key"], json!(turn_boundary::PROJECTION_KEY));
         assert_eq!(rows[0]["stateVersion"], json!(turn_boundary::STATE_VERSION));
         assert_eq!(
             rows[0]["fold"],
-            json!({"service": "agent", "method": METHOD_FOLD})
+            json!({
+                "service": session_folds::SERVICE_NAME,
+                "method": session_folds::METHOD_AGENT_TURN_BOUNDARY_FOLD,
+            })
         );
         assert!(
             rows[0].get("view").is_none(),
@@ -376,7 +411,17 @@ mod tests {
         assert_eq!(rows[1]["stateVersion"], json!(inbox::STATE_VERSION));
         assert_eq!(
             rows[1]["fold"],
-            json!({"service": "agent", "method": METHOD_FOLD_INBOX})
+            json!({
+                "service": session_folds::SERVICE_NAME,
+                "method": session_folds::METHOD_AGENT_INBOX_FOLD,
+            })
+        );
+        assert_eq!(
+            rows[1]["view"],
+            json!({
+                "service": session_folds::SERVICE_NAME,
+                "method": session_folds::METHOD_AGENT_INBOX_VIEW,
+            })
         );
         assert_eq!(
             rows[2]["key"],
@@ -389,15 +434,15 @@ mod tests {
         assert_eq!(
             rows[2]["fold"],
             json!({
-                "service": "agent",
-                "method": crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+                "service": session_folds::SERVICE_NAME,
+                "method": session_folds::METHOD_AGENT_MODEL_SELECTION_FOLD,
             })
         );
         assert_eq!(
             rows[2]["view"],
             json!({
-                "service": "agent",
-                "method": crate::model_selection::METHOD_VIEW_MODEL_SELECTION,
+                "service": session_folds::SERVICE_NAME,
+                "method": session_folds::METHOD_AGENT_MODEL_SELECTION_VIEW,
             })
         );
     }

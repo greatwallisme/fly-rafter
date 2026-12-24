@@ -1,7 +1,7 @@
 use super::{
-    METHOD_FOLD, METHOD_FOLD_INBOX, ParentStartupDriver, SessionMailbox, SessionMap, ShellState,
-    dispatch_lifecycle, dispatch_routed, dispose_session_record, handle_chunk_ready,
-    handle_tools_settled, is_realm_child_config,
+    ParentStartupDriver, SessionMailbox, SessionMap, ShellState, dispatch_lifecycle,
+    dispatch_routed, dispose_session_record, handle_chunk_ready, handle_tools_settled,
+    is_realm_child_config,
 };
 use crate::outbound::Outbound;
 use dougong_abi::HostExports;
@@ -30,14 +30,15 @@ pub const EV_TOOLS_SETTLED: u32 = 2;
 pub const EVENT_TOOLS_SETTLED: &str = "tools/settled";
 
 /// The descriptor the loader consumes: provides the `agent` service,
-/// injects the seven consumed services, listens for the provider stream
-/// and tool settle notifications. The version is sourced from crate
-/// metadata so it cannot drift from the artifact.
+/// injects the consumed services (including the pure `session-folds`
+/// endpoint host its projection registrations target), listens for the
+/// provider stream and tool settle notifications. The version is sourced
+/// from crate metadata so it cannot drift from the artifact.
 pub(super) const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-agent-loop\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"agent\"],\"inject\":[\"llm\",\"tools\",\"system-prompt\",",
-    "\"session-persistence\",\"session-projections\",\"skills\",\"agentPresets\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
+    "\"session-persistence\",\"session-projections\",\"session-folds\",\"skills\",\"agentPresets\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
 )
 .as_bytes();
 
@@ -173,22 +174,12 @@ pub(super) unsafe extern "C" fn setup(
     }
     // The projection registrations (the 2026-11-12 assembly-gap fix; dsh
     // agent-loop/index.ts:378-380 registers the same pair at activation).
-    // The relay cold-folds through this activation's fold endpoints, so
-    // the fold-call grant rides the committed inject — session-projections
-    // resolves before setup runs (the presets grant is the precedent).
-    if let Err(error) = outbound.grant(
-        fr_wire::services::session_projections::SERVICE_NAME,
-        fr_wire::services::agent::SERVICE_NAME,
-    ) {
-        eprintln!("fr-agent-loop: grant session-projections <- agent failed: {error:?}");
-        return std::ptr::null_mut();
-    }
+    // The relay cold-folds through the pure `session-folds` activation:
+    // pointing it at this stateful activation let a checkpoint fold wait
+    // on the agent lock held across child-realm teardown's thread join
+    // (the wait graph cannot see a join, so the ring hung).
     if !realm_child {
-        for registration in crate::fold_endpoint::registrations(
-            METHOD_FOLD,
-            METHOD_FOLD_INBOX,
-            crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
-        ) {
+        for registration in crate::fold_endpoint::registrations() {
             let Ok(bytes) = serde_json::to_vec(&registration) else {
                 return std::ptr::null_mut();
             };

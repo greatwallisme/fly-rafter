@@ -180,7 +180,7 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
                 "service": SERVICE_NAME,
                 "injects": [
                     "llm", "tools", "system-prompt", "session-persistence",
-                    "session-projections", "skills", "agentPresets"
+                    "session-projections", "session-folds", "skills", "agentPresets"
                 ],
                 "abiVersion": ABI_VERSION,
             }))

@@ -34,6 +34,7 @@ const EXPECTED_SERVICES: &[&str] = &[
     "guard-repeat-reminder",
     "session-persistence",
     "session-projections",
+    "session-folds",
     "time-context",
     "system-prompt",
     "tools",
@@ -70,6 +71,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-guard-repeat-reminder",
     "fr-session",
     "fr-session-projections",
+    "fr-session-folds",
     "fr-session-projection-cache",
     "fr-system-prompt",
     "fr-tools",
@@ -721,6 +723,31 @@ fn projections_relay_resolves_over_real_dylibs() {
             state.to_string().contains("workspace-write") || state.to_string().contains("preset"),
             "the presets fold state came through the relay: {state}"
         );
+
+        // The agent-loop fold route rides the pure session-folds
+        // activation (registration + grant over real artifacts): a
+        // state-of for turnBoundary reaches the fold endpoint without
+        // touching the stateful agent activation's lifecycle lock.
+        let reply = projections
+            .call(
+                1001,
+                serde_json::json!({ "id": session, "key": "turnBoundary" })
+                    .to_string()
+                    .into_bytes(),
+            )
+            .await
+            .expect("turnBoundary state-of relay");
+        let boundary: Value = serde_json::from_slice(&reply).expect("json boundary reply");
+        let boundary = boundary
+            .get("state")
+            .expect("turnBoundary fold answered through the pure folds activation");
+        assert!(
+            boundary.get("openTurnStartSeq").is_some(),
+            "the turnBoundary fold state came through session-folds: {boundary}"
+        );
+        live.ctx
+            .require::<Invoker>("session-folds")
+            .expect("the pure session-folds activation resolves");
 
         // The retired band: the persistence artifact no longer serves the
         // 1000+ projections selectors.

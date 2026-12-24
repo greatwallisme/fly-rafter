@@ -217,6 +217,9 @@ impl WireSeams {
         // close a lock cycle whenever the projection relay folds a subagent
         // projection while builtin tools concurrently call that projection:
         // tools-builtin -> session-projections -> subagent -> tools-builtin.
+        // The projection fold/view endpoints themselves ride the pure
+        // `session-folds` activation so a relay fold never waits on this
+        // stateful lock (which can be held across child-realm teardown).
         let mut require = |method: u32, payload: &[u8]| {
             self.outbound
                 .require(session_persistence::SERVICE_NAME, method, payload)
@@ -554,15 +557,11 @@ pub fn register_all(
             wire::SERVICE_NAME,
         )
         .map_err(|detail| format!("grant system-prompt: {detail}"))?;
-    // The projection relay materializes the four subagent folds during a
-    // checkpoint; the session-projections owner must be able to call them
-    // (the Q110′A′ fold relay, REQ-FR-SESSION-23).
-    outbound
-        .grant(
-            fr_wire::services::session_projections::SERVICE_NAME,
-            wire::SERVICE_NAME,
-        )
-        .map_err(|detail| format!("grant session-projections: {detail}"))?;
+    // The four projection fold/view endpoints are registered on the pure
+    // `session-folds` activation, whose setup grants the relay access;
+    // this stateful activation no longer grants the relay a fold-call
+    // right (a relay fold under this lock deadlocked with child-realm
+    // disposal's thread join).
     Ok(())
 }
 
@@ -597,33 +596,34 @@ fn declare_vocabulary(outbound: &Outbound) -> Result<(), String> {
 /// timing drops its host-only bookkeeping), and the relay may not call
 /// back into this activation mid-push.
 fn register_projections(outbound: &Outbound) -> Result<(), String> {
+    use fr_wire::services::session_folds;
     let folds = [
         (
             "subagentCatalog",
             6_u32,
-            wire::METHOD_FOLD_CATALOG,
-            wire::METHOD_VIEW_CATALOG,
+            session_folds::METHOD_SUBAGENT_CATALOG_FOLD,
+            session_folds::METHOD_SUBAGENT_CATALOG_VIEW,
             vec![wire::CATALOG_EVENT],
         ),
         (
             "subagentTiming",
             3,
-            wire::METHOD_FOLD_TIMING,
-            wire::METHOD_VIEW_TIMING,
+            session_folds::METHOD_SUBAGENT_TIMING_FOLD,
+            session_folds::METHOD_SUBAGENT_TIMING_VIEW,
             vec!["turn/start", "turn/end", wire::DESCRIPTOR_EVENT],
         ),
         (
             "subagent",
             2,
-            wire::METHOD_FOLD_IDENTITY,
-            wire::METHOD_VIEW_IDENTITY,
+            session_folds::METHOD_SUBAGENT_IDENTITY_FOLD,
+            session_folds::METHOD_SUBAGENT_IDENTITY_VIEW,
             vec![wire::DESCRIPTOR_EVENT],
         ),
         (
             "agentPreset",
             1,
-            wire::METHOD_FOLD_AGENT_PRESET,
-            wire::METHOD_VIEW_AGENT_PRESET,
+            session_folds::METHOD_SUBAGENT_AGENT_PRESET_FOLD,
+            session_folds::METHOD_SUBAGENT_AGENT_PRESET_VIEW,
             vec![wire::PRESET_SELECTED_EVENT],
         ),
     ];
@@ -631,8 +631,8 @@ fn register_projections(outbound: &Outbound) -> Result<(), String> {
         let bytes = serde_json::to_vec(&json!({
             "key": key,
             "stateVersion": state_version,
-            "fold": { "service": wire::SERVICE_NAME, "method": method },
-            "view": { "service": wire::SERVICE_NAME, "method": view },
+            "fold": { "service": session_folds::SERVICE_NAME, "method": method },
+            "view": { "service": session_folds::SERVICE_NAME, "method": view },
             "eventTypes": event_types,
         }))
         .map_err(|error| format!("projection encode failed: {error}"))?;
@@ -774,6 +774,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct Recorded {
         requires: Mutex<Vec<(String, u32)>>,
+        registrations: Mutex<Vec<Value>>,
         watches: Mutex<Vec<(String, u32)>>,
         refuse_watch: bool,
     }
@@ -790,8 +791,8 @@ mod tests {
         service: *const u8,
         service_len: usize,
         method: u32,
-        _in_data: *const u8,
-        _in_len: usize,
+        in_data: *const u8,
+        in_len: usize,
         out: *mut u8,
         cap: usize,
         out_len: *mut usize,
@@ -806,6 +807,16 @@ mod tests {
             String::from_utf8_lossy(fr_host_link::read_host_slice(service, service_len))
                 .into_owned()
         };
+        if service == session_projections::SERVICE_NAME
+            && method == session_projections::METHOD_REGISTER
+            && !in_data.is_null()
+        {
+            // SAFETY: the payload is valid for `in_len` bytes.
+            let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
+            if let Ok(value) = serde_json::from_slice::<Value>(payload) {
+                recorded.registrations.lock().expect("lock").push(value);
+            }
+        }
         recorded
             .requires
             .lock()
@@ -880,6 +891,52 @@ mod tests {
         _granted_len: usize,
     ) -> i32 {
         STATUS_FAILED
+    }
+
+    /// The projection registrations target the pure `session-folds`
+    /// activation, never this stateful `subagents` activation: a relay
+    /// fold holding the session-projections lock while waiting on this
+    /// lock deadlocked against child-realm disposal's thread join.
+    #[test]
+    fn projection_registrations_target_the_pure_session_folds_activation() {
+        use fr_wire::services::session_folds;
+        let recorded: &'static Recorded = Box::leak(Box::default());
+        let outbound = Outbound::new(recorded_exports(recorded));
+        register_projections(&outbound).expect("projection registration");
+        let registrations = recorded.registrations.lock().expect("lock");
+        assert_eq!(registrations.len(), 4, "all four subagent units register");
+        let services: std::collections::BTreeSet<&str> = registrations
+            .iter()
+            .flat_map(|row| [&row["fold"]["service"], &row["view"]["service"]])
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            services,
+            std::collections::BTreeSet::from([session_folds::SERVICE_NAME]),
+            "fold/view endpoints must ride the zero-outbound activation"
+        );
+        let methods: std::collections::BTreeSet<u64> = registrations
+            .iter()
+            .flat_map(|row| {
+                [
+                    row["fold"]["method"].as_u64().unwrap_or_default(),
+                    row["view"]["method"].as_u64().unwrap_or_default(),
+                ]
+            })
+            .collect();
+        drop(registrations);
+        for expected in [
+            u64::from(session_folds::METHOD_SUBAGENT_CATALOG_FOLD),
+            u64::from(session_folds::METHOD_SUBAGENT_TIMING_FOLD),
+            u64::from(session_folds::METHOD_SUBAGENT_IDENTITY_FOLD),
+            u64::from(session_folds::METHOD_SUBAGENT_AGENT_PRESET_FOLD),
+            u64::from(session_folds::METHOD_SUBAGENT_CATALOG_VIEW),
+            u64::from(session_folds::METHOD_SUBAGENT_TIMING_VIEW),
+            u64::from(session_folds::METHOD_SUBAGENT_IDENTITY_VIEW),
+            u64::from(session_folds::METHOD_SUBAGENT_AGENT_PRESET_VIEW),
+        ] {
+            assert!(methods.contains(&expected), "missing endpoint {expected}");
+        }
     }
 
     /// The depth and delegation contexts ride the owner-keyed release:

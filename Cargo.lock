@@ -1909,6 +1909,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-session-folds"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-agent-loop",
+ "fr-host-link",
+ "fr-subagent",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-session-projection-cache"
 version = "0.1.0"
 dependencies = [

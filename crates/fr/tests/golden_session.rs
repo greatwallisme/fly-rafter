@@ -38,6 +38,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-llm-retry",
     "fr-session",
     "fr-session-projection-cache",
+    "fr-session-folds",
     "fr-session-title",
     "fr-session-title-first-prompt-llm",
     "fr-system-prompt",

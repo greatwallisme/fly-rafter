@@ -125,7 +125,7 @@
     "crates/fr-subagent/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2197
+      "lines": 2007
     },
     "crates/fr-system-prompt/src/registry.rs": {
       "kind": "rust-production",

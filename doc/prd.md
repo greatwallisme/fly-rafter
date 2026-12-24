@@ -146,6 +146,7 @@ fly-rafter/
     fr-attachment       # [设施插件] 附件域（AttachmentRead 契约 + RequestImageAttachment + request-image 归一化管线，provide "attachments"；2026-10-27 Q78-A）
     fr-session          # SessionEvent 全集、JSONL+zstd 持久化（v4）、surface/replace-op、deriveMessages、fork
     fr-session-projections # 投影注册表独立激活（provide "session-projections"：register/state-of/update/checkpoint/hydrate/view 六方法；冷读经 session-persistence 读面；2026-11-12 决策 51 拆激活）
+    fr-session-folds    # 纯投影 fold/view 端点激活（provide "session-folds"：agent-loop/subagent 的 fold/view 端点；零出站，避免 relay 持锁折叠等待有状态激活生命周期锁跨线程 join；2026-12-24）
     fr-session-title    # 会话标题服务插件（dsh session-title 1:1：fallback/归一化/rename/refresh/单槽 provider 注册+title/titleInput 投影注册；2026-11-10 决策 50）
     fr-session-title-llm # [宿主无关库] 辅助标题 LLM 执行策略纯库（dsh session-title-llm 1:1：路由解析/字节帽/超时/精确日志/流装配；标题措辞与输出解释归各 provider）
     fr-session-title-first-prompt-llm # first-prompt 标题 provider 插件（dsh 同名包 1:1：五行系统提示逐字+解析+只收 stop）

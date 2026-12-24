@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 60.
+Plugins: 61.
 
 ## `fr-acp`
 
@@ -380,6 +380,14 @@ Plugins: 60.
 |---|---|---|---|---|---|
 | `root` | string 或 null 或 表达式（!!js） | 否 | — | — | Root directory for all session files; omission uses FR_SESSIONS_ROOT, then <FR_HOME>/sessions. |
 | `list-concurrency` | integer 或 null 或 表达式（!!js） | 否 | 3 | — | Maximum directory, header, and stat reads in flight across all concurrent listings. |
+
+## `fr-session-folds`
+
+- 配置行 id：`session-folds`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-session-projection-cache`
 

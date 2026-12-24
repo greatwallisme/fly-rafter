@@ -90,6 +90,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "ptcRuntime",
     "sandbox",
     "sandbox-policy",
+    "session-folds",
     "session-persistence",
     "session-projections",
     "session-query",

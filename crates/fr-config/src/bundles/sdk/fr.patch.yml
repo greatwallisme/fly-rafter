@@ -62,6 +62,11 @@
     # the session-persistence read face (single root-config source).
     - id: session-projections
       name: fr-session-projections
+    # The pure projection fold/view endpoints (the relay's call side):
+    # a zero-outbound activation so a checkpoint fold never waits on the
+    # stateful agent/subagent lock held across a child-realm teardown join.
+    - id: session-folds
+      name: fr-session-folds
     # Durable projection checkpoints (REQ-FR-SESSION-23): the two
     # write-behind throttles are required deployment choices (dsh base
     # patch 200/5000). The plugin injects storage-domain (manifest row),

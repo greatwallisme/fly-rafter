@@ -30,6 +30,7 @@ members = [
     "crates/fr-attachment",
     "crates/fr-session",
     "crates/fr-session-projections",
+    "crates/fr-session-folds",
     "crates/fr-llm",
     "crates/fr-llm-deepseek",
     "crates/fr-llm-retry",
@@ -198,6 +199,7 @@ fr-net = { path = "crates/fr-net" }
 fr-attachment = { path = "crates/fr-attachment" }
 fr-system-prompt = { path = "crates/fr-system-prompt" }
 fr-agent-loop = { path = "crates/fr-agent-loop" }
+fr-subagent = { path = "crates/fr-subagent" }
 fr-tools = { path = "crates/fr-tools" }
 fr-guard-repeat-reminder = { path = "crates/fr-guard-repeat-reminder" }
 fr-guard-timeout = { path = "crates/fr-guard-timeout" }

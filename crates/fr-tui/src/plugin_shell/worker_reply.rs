@@ -320,8 +320,14 @@ pub(super) fn spawn_history_import(
                 if session == current || imported.contains(&session) {
                     continue;
                 }
-                let Ok(log) = crate::backfill::read_session_prompt_log_data(&link, &session) else {
-                    continue;
+                let log = match crate::backfill::read_session_prompt_log_data(&link, &session) {
+                    Ok(log) => log,
+                    Err(error) => {
+                        let _ = writeln_stderr(&format!(
+                            "fr: tui: history import skipped session {session}: {error}"
+                        ));
+                        continue;
+                    }
                 };
                 if stop.load(Ordering::SeqCst) {
                     break;

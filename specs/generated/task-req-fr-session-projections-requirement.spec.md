@@ -12,7 +12,7 @@ dougong 0.9.0 lane 根修后等待图全盲区消失，正确拒绝一类真死�
 
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - `session-projections` 服务缝 MUST 由独立插件激活 fr-session-projections provide（cdylib 工件；descriptor provide ["session-projections"]、inject ["session-persistence"]、listen {}；fr-wire 常量真源不动、选择子号段不变）。fr-session 退化为纯日志插件：descriptor 仅 provide `session-persistence`，跨实例 require 面为零。
-- 六方法（register/state-of/update/checkpoint/hydrate/view）行为面与 wire 形状 MUST 不变（REQ-FR-SESSION-23 场景继续钉住）。注册表迁新激活后，全体注册族与读者的 require/grant（按目标服务名寻址）MUST 零改自动重定向：各族注册者的 grant("session-projections"→自身服务) 经内核按名解析落新激活（消费者 inject 已声明该缝，提交序保证新激活先 committed 后 grant 落位；presets plugin_shell grant 判例）。
+- 六方法（register/state-of/update/checkpoint/hydrate/view）行为面与 wire 形状 MUST 不变（REQ-FR-SESSION-23 场景继续钉住）。注册表迁新激活后，全体注册族与读者的 require/grant（按目标服务名寻址）MUST 零改自动重定向：各族注册者的 grant("session-projections"→自身服务) 经内核按名解析落新激活（消费者 inject 已声明该缝，提交序保证新激活先 committed 后 grant 落位；presets plugin_shell grant 判例）。（2026-12-24 补遗）agent-loop 与 subagent 的纯投影 fold/view 端点改注册到独立零出站激活 fr-session-folds（provide `session-folds`，选择子 1-5/10-13/20-23；inject `session-projections` 并在 setup grant `session-projections`→`session-folds`）；两 owner 的 descriptor inject 声明 `session-folds`，避免其缺席时静默注册指向缺失服务的端点；其余注册族 grant 不变。
 - 投影激活的冷读腿（STATE_OF relay 未命中与 CHECKPOINT 物化两处）MUST 经 `session-persistence` 的 persisted cold-read 读面（回复 `{log: {header, inheritedEventCount, events}}`；分页请求可带 `from`/`to`/`includeEvents` 并附 `total`，旧 `{id}` 回复保持原形；根配置单源：sp 行 root 覆盖自动生效）；投影激活不直读磁盘、不持独立词表聚合（2026-11-12 用户裁 Q1A）。
 - 装配 MUST：四个入口 bundle（headless/tui/sdk/acp）在 session-persistence 行后各增投影激活行（id: session-projections，无 config）；工件进 host_boot REQUIRED_ARTIFACTS 清单；cache 插件对投影缝的 require 零改（按名解析跟随）。
 - 反环验收 MUST：serial acp_delegate ≥6 连绿（挂死绝迹+reentrancy_cycle 快败绝迹）；golden 对拍复跑日志结构不变。
@@ -53,7 +53,7 @@ Scenario: sp 投影方法带退役
 
 Scenario: 注册族 grant 落新激活
   Test: projections_relay_resolves_over_real_dylibs
-  假设 注册族（presets/wd/token-meter/sandbox/tools-builtin/subagent）已 grant("session-projections", 自身服务)
+  假设 注册族（presets/wd/token-meter/sandbox/tools-builtin）已 grant("session-projections", 自身服务)
   当 投影激活 STATE_OF relay 调用注册族 fold 端点
   那么 调用成功且注册族代码零改
 

@@ -68,6 +68,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-approval",
     "fr-session",
     "fr-session-projections",
+    "fr-session-folds",
     "fr-session-projection-cache",
 ];
 

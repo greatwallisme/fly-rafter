@@ -33,6 +33,7 @@ pub mod manager;
 pub mod outbound;
 pub mod plugin_shell;
 pub mod projection;
+pub mod projection_endpoint;
 pub mod runtime;
 pub mod schema;
 pub mod structured;
