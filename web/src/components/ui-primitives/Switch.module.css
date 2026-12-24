@@ -10,7 +10,7 @@
   height: 20px;
   padding: 2px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: var(--dsw-alias-border-l3);
   cursor: pointer;

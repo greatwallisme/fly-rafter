@@ -155,7 +155,7 @@
   padding: 0;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
-  border-radius: 100px;
+  border-radius: 2px;
   corner-shape: round;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-button-floating-fill);
@@ -784,7 +784,7 @@ body[data-ds-dark-theme] .planCard:hover {
   width: 40px;
   height: 40px;
   border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 10px;
+  border-radius: 2px;
   background-color: color-mix(in srgb, var(--dsw-static-neutral-00) 50%, transparent);
   color: var(--dsw-alias-label-secondary);
 }

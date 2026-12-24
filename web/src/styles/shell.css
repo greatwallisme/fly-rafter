@@ -427,7 +427,7 @@
   flex-direction: column;
   width: min(880px, 100%);
   max-height: min(640px, calc(100vh - 48px));
-  border-radius: var(--dsw-radius-panel, 16px);
+  border-radius: var(--dsw-radius-panel, 2px);
   /* Opaque dialog surface, never --dsw-specific-menu: that token is the
    * translucent dropdown fill (0.58 light / 0.45 dark) meant for a blur
    * backdrop the dialog does not get, so hero content bleeds through. */

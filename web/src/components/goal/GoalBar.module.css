@@ -112,7 +112,7 @@
   height: 28px;
   padding: 0;
   border: none;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);

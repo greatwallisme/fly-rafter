@@ -378,7 +378,7 @@
   width: 24px;
   height: 24px;
   border: none;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   transform: translateY(-50%);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l2-darkmode-thin);
@@ -434,6 +434,7 @@
   border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
+  corner-shape: round;
   animation: file-card-spin 0.8s linear infinite;
 }
 
@@ -488,6 +489,7 @@
   padding: 0;
   border: none;
   border-radius: 50%;
+  corner-shape: round;
   opacity: 0;
   background-color: var(--dsw-alias-button-contrast-fill, rgba(0, 0, 0, 0.72));
   color: var(--dsw-alias-label-primary-inverted);

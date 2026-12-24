@@ -411,7 +411,7 @@ button.crumb:hover {
   margin-top: 2px;
   padding: 1px 7px 0;
   border: 0.5px solid var(--dsw-alias-interactive-bg-hover);
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: var(--dsw-alias-state-business-tertiary);
   color: var(--dsw-alias-label-primary-bluish);
@@ -672,7 +672,7 @@ button.crumb:hover {
   width: 28px;
   height: 28px;
   border: none;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: var(--dsw-specific-selector);
   color: var(--dsw-alias-label-primary);
@@ -713,7 +713,7 @@ button.crumb:hover {
   width: 34px;
   height: 34px;
   border: none;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: var(--dsw-alias-button-info-fill);
   color: #fff;
@@ -1005,7 +1005,7 @@ button.crumb:hover {
   height: 28px;
   padding: 0;
   border: none;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);

@@ -812,18 +812,18 @@
   touch-action: none;
 }
 
-/* The grip follows the floating panel's corner with a 4px inset. Pointer
-   hover and an active drag reveal it. */
+/* The grip follows the floating panel's corner with a 4px inset; its square
+   geometry stays 24px while the corner takes the shared tiny panel radius. */
 .floatResize::after {
   content: '';
   position: absolute;
   right: 4px;
   bottom: 4px;
-  width: calc(var(--dsw-radius-panel) - 4px);
-  height: calc(var(--dsw-radius-panel) - 4px);
+  width: 24px;
+  height: 24px;
   border-right: 1.5px solid var(--dsw-alias-label-caption);
   border-bottom: 1.5px solid var(--dsw-alias-label-caption);
-  border-bottom-right-radius: calc(var(--dsw-radius-panel) - 4px);
+  border-bottom-right-radius: var(--dsw-radius-panel);
   opacity: 0;
   transition: opacity 120ms ease-out;
 }

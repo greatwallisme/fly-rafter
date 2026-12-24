@@ -94,7 +94,7 @@
   gap: 1px;
   margin: 10px 0 12px;
   height: 4px;
-  border-radius: 999px;
+  border-radius: 2px;
   corner-shape: round;
   background: var(--dsw-alias-interactive-bg-hover);
   overflow: hidden;

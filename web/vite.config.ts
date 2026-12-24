@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // The PDF.js runtime's binary resources (cmaps, standard fonts, image-decoder
 // wasm) inlined as base64 at build time — the dsh ui-sidebar-documentpreview
@@ -142,6 +143,15 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
   },
   server: {
+    // The brand mask reads the repository-level assets/fr.svg outside the
+    // web/ root; allow the repo root so dev /@fs URLs keep working if Vite
+    // stops inlining the asset (the build inlines or emits it normally).
+    fs: {
+      allow: [
+        fileURLToPath(new URL('.', import.meta.url)),
+        fileURLToPath(new URL('..', import.meta.url)),
+      ],
+    },
     // Dev proxy so `npm run dev` talks to a local `fr --profile web` host:
     // /api and /connect ride the Host; WS upgrades pass through.
     proxy: {

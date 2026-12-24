@@ -1,0 +1,34 @@
+/* Fly Rafter web overrides (loaded last in main.tsx).
+ *
+ * The six dsh token sheets stay verbatim copies of the reference; this
+ * fr-owned sheet carries the user-directed 2026-12-24 theme overrides:
+ * the shared radius scale is the tiny 2px chrome radius (circular indicators
+ * keep their own `50%` + `corner-shape: round` declarations), and the pinned
+ * scrollbar capsule gets the same thumb radius here because its stylesheet is
+ * loaded earlier.
+ */
+:root {
+  --dsw-radius-xs: 2px;
+  --dsw-radius-sm: 2px;
+  --dsw-radius-md: 2px;
+  --dsw-radius-lg: 2px;
+  --dsw-radius-xl: 2px;
+  --dsw-radius-panel: 2px;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+}
+
+/* Shared Fly Rafter brand mark (repo assets/fr.svg): a currentColor mask so
+ * the asset reads on both light and dark themes. The asset's 954x954 viewBox
+ * pads the artwork (path bounds x 92..860, y 196..757), so the mask is scaled
+ * to crop the transparent padding and fill the height-sized glyph slot; the
+ * component supplies the artwork aspect ratio (768 / 561). */
+.brandLogo {
+  display: inline-block;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url('../../../assets/fr.svg') center / 124.21875% 170.053476% no-repeat;
+  mask: url('../../../assets/fr.svg') center / 124.21875% 170.053476% no-repeat;
+}

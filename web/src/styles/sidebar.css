@@ -185,7 +185,7 @@
 .sbRoot.collapsed .iconButton {
   width: 36px;
   height: 36px;
-  /* Rail hovers share the panel rows' and New Session's 12px rounding. */
+  /* Rail hovers share the panel rows' and New Session's 2px rounding. */
   border-radius: var(--dsw-radius-md);
 }
 
@@ -215,7 +215,7 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* New Session: 38px bar, 12px radius, squared-off corners; collapsed it renders
+/* New Session: 38px bar, 2px radius, squared-off corners; collapsed it renders
    as the rail's plain icon control. */
 .newSession {
   container-type: inline-size;
@@ -292,7 +292,7 @@
   height: 18px;
   margin-left: 2px;
   padding: 0 4px;
-  border-radius: 4px;
+  border-radius: 2px;
   background: var(--dsw-alias-tooltip-key-bg, var(--dsw-alias-interactive-bg-hover));
   color: var(--dsw-alias-tooltip-label, var(--dsw-alias-label-secondary));
   font-family: var(--ds-font-family-code);
@@ -308,7 +308,7 @@
   margin-bottom: 8px;
 }
 
-/* Panel entries share the New Session bar's 12px radius and 2px inset, the
+/* Panel entries share the New Session bar's 2px radius and 2px inset, the
    session rows' hover/selected surface, and the primary ink. */
 .panelRow {
   display: flex;

@@ -364,7 +364,7 @@ html[data-platform='darwin'] .msBacking {
   min-width: 16px;
   height: 16px;
   padding: 0 2px;
-  border-radius: 4px;
+  border-radius: 2px;
   border: 0;
   background: var(--dsw-alias-tooltip-key-bg);
 }
@@ -377,7 +377,7 @@ html[data-platform='darwin'] .msBacking {
   box-sizing: border-box;
   height: 16px;
   padding: 0 4px;
-  border-radius: 4px;
+  border-radius: 2px;
   background: var(--dsw-alias-tooltip-key-bg);
 }
 

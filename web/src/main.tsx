@@ -37,6 +37,7 @@ import './styles/menu.css'
 import './styles/session-actions.css'
 import './styles/settings.css'
 import './styles/shell.css'
+import './styles/brand.css'
 import { App } from './App'
 import { bootAppearance } from './components/theme.ts'
 
