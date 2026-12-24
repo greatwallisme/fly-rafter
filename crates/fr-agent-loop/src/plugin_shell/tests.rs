@@ -622,11 +622,9 @@ fn status_reply_carries_the_declared_route() {
     assert!(reply.get("model").is_none());
 }
 
-/// The whenIdle fence folds scheduled work on both legs: an undrained
-/// inbound command and an inbox message awaiting a turn boundary's
-/// claim each answer Running (the settlement-notice closing-message
-/// race — the runner's fence must not settle between the driver
-/// draining the command and the claim).
+/// The query face keeps an undrained/in-flight command visible to the
+/// whenIdle fence: the status word and the additive `scheduled` flag
+/// both hold until the command's durable effect commits.
 #[test]
 fn popped_commands_stay_visible_until_their_effect_commits() {
     let map = empty_map();
@@ -648,19 +646,25 @@ fn popped_commands_stay_visible_until_their_effect_commits() {
         "applying clears the in-flight slot"
     );
 
-    // The query face folds the in-flight command into Running: the
-    // whenIdle fence must never see scheduled work as drained
-    // mid-handoff (the settlement-notice teardown race).
+    // The query face folds the in-flight command into Running and marks
+    // scheduled work: the whenIdle fence must never see scheduled work
+    // as drained mid-handoff (the settlement-notice teardown race).
     mailbox.enqueue(InboundCommand::MaintenanceEnd);
     let _popped = mailbox.pop_command().expect("one queued command");
     let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
     let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
     assert_eq!(reply["status"], "running");
+    assert_eq!(reply["scheduled"], true);
     mailbox.command_applied();
 }
 
+/// An undrained command reports Running (the dsh synchronous wake
+/// equivalent) and is marked `scheduled`; an inbox message already
+/// spliced but parked (for example after a `keepInbox` cancel) keeps
+/// the fence fact without making an idle agent report Running (the dsh
+/// `Agent.status` phase read).
 #[test]
-fn status_query_folds_commands_and_inbox_pending_into_running() {
+fn status_query_marks_scheduled_work_without_folding_parked_inbox_into_running() {
     use fr_wire::content::RawObject;
     use fr_wire::ids::MessageId;
     use fr_wire::message::{KnownMessage, KnownMessageSource, MessageSource};
@@ -691,17 +695,19 @@ fn status_query_folds_commands_and_inbox_pending_into_running() {
     let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
     let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
     assert_eq!(reply["status"], "running");
+    assert_eq!(reply["scheduled"], true);
 
-    // The inbox leg: once the driver drained the command and
-    // published the splice, the pending inbox count alone keeps the
-    // answer at Running until the turn boundary claims the message.
+    // The inbox leg: once the driver drained the command and published
+    // the splice, the parked inbox keeps the whenIdle fence waiting but
+    // leaves the phase status Idle (the interrupt keepInbox shape).
     mailbox.drain_commands();
     mailbox
         .pending_inbox_handle()
         .store(1, std::sync::atomic::Ordering::Release);
     let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
     let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
-    assert_eq!(reply["status"], "running");
+    assert_eq!(reply["status"], "idle");
+    assert_eq!(reply["scheduled"], true);
 }
 
 /// The remote maintenance window: begin mints the capability token,

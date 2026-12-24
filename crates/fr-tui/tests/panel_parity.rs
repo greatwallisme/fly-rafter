@@ -164,7 +164,7 @@ fn todo_panel_keeps_active_rows_visible_and_summarizes_overflow() {
         frame.contains("● seven"),
         "active row stays visible: {frame}"
     );
-    assert!(frame.contains("… +3 more tasks"), "{frame}");
+    assert!(frame.contains("… +3 pending"), "{frame}");
     assert!(
         frame.contains("tasks · 0/8 done · 1 in progress"),
         "{frame}"

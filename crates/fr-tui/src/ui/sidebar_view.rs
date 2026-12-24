@@ -355,31 +355,60 @@ pub(super) fn render_delegation_card(
     }
 }
 
-/// Chooses the visible task rows for a panel of at most `max_rows`: active
-/// rows always win, then the remaining rows keep their original order.
+/// Chooses the visible task rows for a panel of at most `max_rows`.
+///
+/// Unfinished work wins the window: `in_progress` rows first, then
+/// `pending` rows in list order (so the first unfinished task is always
+/// visible and the window scrolls forward as earlier rows complete),
+/// then completed rows for context. The chosen indices are returned in
+/// original list order.
 pub(super) fn todo_panel_rows(todos: &[TodoRow], max_rows: usize) -> (Vec<usize>, usize) {
     let total = todos.len();
     if total <= max_rows {
         return ((0..total).collect(), 0);
     }
-    let mut chosen: Vec<usize> = todos
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.status == "in_progress")
-        .map(|(index, _)| index)
-        .collect();
-    for index in 0..total {
-        if chosen.len() >= max_rows {
-            break;
-        }
-        if !chosen.contains(&index) {
-            chosen.push(index);
-        }
-    }
-    chosen.truncate(max_rows);
+    let rank = |status: &str| match status {
+        "in_progress" => 0_u8,
+        "completed" => 2,
+        _ => 1,
+    };
+    let mut ordered: Vec<usize> = (0..total).collect();
+    ordered.sort_by_key(|&index| (rank(&todos[index].status), index));
+    let mut chosen: Vec<usize> = ordered.into_iter().take(max_rows).collect();
     chosen.sort_unstable();
     let hidden = total.saturating_sub(chosen.len());
     (chosen, hidden)
+}
+
+/// One-line overflow summary for hidden tasks, grouped by status (the
+/// Claude Code `TaskListV2` hidden-summary shape: hidden work stays
+/// countable even when it cannot fit in the panel).
+fn hidden_task_summary(todos: &[TodoRow], chosen: &[usize]) -> Option<String> {
+    let is_hidden = |index: usize| !chosen.contains(&index);
+    let mut in_progress = 0_usize;
+    let mut pending = 0_usize;
+    let mut completed = 0_usize;
+    for (index, row) in todos.iter().enumerate() {
+        if !is_hidden(index) {
+            continue;
+        }
+        match row.status.as_str() {
+            "in_progress" => in_progress += 1,
+            "completed" => completed += 1,
+            _ => pending += 1,
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (count, label) in [
+        (in_progress, "in progress"),
+        (pending, "pending"),
+        (completed, "completed"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {label}"));
+        }
+    }
+    (!parts.is_empty()).then(|| format!("… +{}", parts.join(", ")))
 }
 
 /// Height of the expanded task panel (borders + visible rows + overflow).
@@ -593,9 +622,12 @@ pub(super) fn render_task_panel(
     }
     let max_rows = if compact { 2 } else { 5 };
     let (chosen, hidden) = todo_panel_rows(&model.todos, max_rows);
+    let hidden_summary = (hidden > 0)
+        .then(|| hidden_task_summary(&model.todos, &chosen))
+        .flatten();
     let inner_width = usize::from(area.width.saturating_sub(2));
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for index in chosen {
+    for &index in &chosen {
         let row = &model.todos[index];
         let (marker, marker_style, content_style) = match row.status.as_str() {
             "completed" => ("✓", fg(palette.ok, mode), fg(palette.dim, mode)),
@@ -618,9 +650,9 @@ pub(super) fn render_task_panel(
             inner_width,
         )));
     }
-    if hidden > 0 {
+    if let Some(summary) = hidden_summary {
         lines.push(Line::from(Span::styled(
-            truncate_to_width(&format!("… +{hidden} more tasks"), inner_width),
+            truncate_to_width(&summary, inner_width),
             fg(palette.dim, mode),
         )));
     }

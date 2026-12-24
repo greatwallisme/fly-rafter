@@ -2277,12 +2277,47 @@ fn task_panel_shows_count_and_overflow_row() {
     let frame = frame_text(&draw_terminal(&mut model, 40, 24));
     assert!(frame.contains("tasks · 0/8 done"), "{frame}");
     assert!(frame.contains("task 0"), "{frame}");
-    assert!(frame.contains("+3 more tasks"), "{frame}");
+    assert!(frame.contains("+3 pending"), "{frame}");
     assert!(
         !frame.contains("task 7"),
         "overflow rows are summarized: {frame}"
     );
     let _ = draw_terminal(&mut model, 12, 8);
+}
+
+#[test]
+fn task_panel_scrolls_past_completed_rows_to_the_first_unfinished_task() {
+    let mut model = Model::new("s", "/work");
+    model.todos = (0..10)
+        .map(|index| crate::model::TodoRow {
+            content: format!("task {index}"),
+            status: match index.cmp(&5) {
+                std::cmp::Ordering::Less => "completed",
+                std::cmp::Ordering::Equal => "in_progress",
+                std::cmp::Ordering::Greater => "pending",
+            }
+            .to_owned(),
+        })
+        .collect();
+    model.task_panel = true;
+    let frame = frame_text(&draw_terminal(&mut model, 48, 24));
+    assert!(
+        frame.contains("tasks · 5/10 done · 1 in progress"),
+        "{frame}"
+    );
+    assert!(
+        frame.contains("task 5") && frame.contains("task 6"),
+        "the active and first pending tasks stay visible after earlier rows complete: {frame}"
+    );
+    assert!(
+        frame.contains("task 9"),
+        "all unfinished rows fit first: {frame}"
+    );
+    assert!(frame.contains("+5 completed"), "{frame}");
+    assert!(
+        !frame.contains("task 0"),
+        "older completed rows yield the window to unfinished work: {frame}"
+    );
 }
 
 #[test]

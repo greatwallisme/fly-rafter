@@ -119,13 +119,18 @@ pub(super) fn children_progressing(
 #[serde(rename_all = "camelCase")]
 pub(super) struct StatusReply {
     pub(super) status: AgentStatus,
+    /// Undrained commands or spliced inbox work still awaiting the loop;
+    /// absent on an idle reply (the additive field rides only when true).
+    #[serde(default)]
+    pub(super) scheduled: bool,
 }
 
 /// The synchronous whenIdle fence (decision 46's query face): the
 /// event-observed status lags the queue — a settlement notice enqueued
 /// between the turns publishes no new event until the queued turn's
 /// driver wakes — so the completion check must probe the agent's query
-/// face, which folds undrained inbound commands into Running.
+/// face, whose additive `scheduled` flag folds undrained commands and
+/// unclaimed inbox work into the wait.
 ///
 /// Fail-soft ONLY while the service is absent (a headless composition
 /// without the agent plugin must not hang the run). `present` caches the
@@ -155,7 +160,7 @@ pub(super) fn agent_settled(deps: &RunnerDeps, session_id: &str, present: &mut b
     // vocabulary change a compile error instead of a silent never-settles
     // hang; a reply that fails to decode holds the wait.
     serde_json::from_slice::<StatusReply>(&reply)
-        .is_ok_and(|value| value.status == AgentStatus::Idle)
+        .is_ok_and(|value| value.status == AgentStatus::Idle && !value.scheduled)
 }
 
 /// Whether the named service answers its describe face (the capability
@@ -241,11 +246,11 @@ pub(super) fn project_event<O: JsonSink>(event: &SessionEvent, sinks: &mut Sinks
 /// The word is stamped by every discarding deletion, which includes the
 /// driver's own pre-step instruction sweep (`driver.rs`'s `remove`). That is
 /// safe here only because the settle gate also reads the agent service's
-/// `status`, which folds a non-empty pending inbox into `running`
+/// additive `scheduled` flag, which covers a non-empty pending inbox
 /// (`fr-agent-loop` `METHOD_STATUS`): clearing this flag mid-turn cannot
-/// settle the run early while the inbox still holds work. If that status
-/// fold is ever removed, this predicate must learn to distinguish the
-/// driver sweep from the user cancel.
+/// settle the run early while the inbox still holds work. If that flag is
+/// ever removed, this predicate must learn to distinguish the driver sweep
+/// from the user cancel.
 pub(super) fn splice_is_canceled(event: &SessionEvent) -> bool {
     let SessionEventData::Unknown(unknown) = &event.data else {
         return false;

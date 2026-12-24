@@ -1595,6 +1595,18 @@ fn the_settle_gate_requires_the_idle_word() {
     let (deps, _bus) = rig(&host);
     assert!(!agent_settled(&deps, "s", &mut true));
 
+    // An idle phase with undrained/queued work still holds the fence:
+    // the settlement-notice closing-message race lives in this window.
+    let host = Arc::new(ScriptedHost::new());
+    host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+        Ok(br#"{"status":"idle","scheduled":true}"#.to_vec())
+    });
+    let (deps, _bus) = rig(&host);
+    assert!(
+        !agent_settled(&deps, "s", &mut true),
+        "scheduled work must hold the wait even when the phase is idle"
+    );
+
     let host = Arc::new(ScriptedHost::new());
     host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
         Ok(br#"{"status":"idle"}"#.to_vec())

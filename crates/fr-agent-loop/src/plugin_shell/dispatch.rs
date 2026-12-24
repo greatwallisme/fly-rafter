@@ -52,24 +52,35 @@ pub(super) fn enqueue_followup(sessions: &SessionMap, request: &MessageRequest) 
 
 /// Builds the `status` reply for one session.
 ///
-/// Scheduled work folds into Running on both legs: an undrained inbound
-/// command awaits the driver's wake (the dsh whenIdle contract — resolve
-/// only on drained work), and a message already spliced into the inbox
-/// awaits a turn boundary's claim — the window between the driver draining
-/// the command and the claim is exactly the settlement-notice
-/// closing-message race the whenIdle fence must cover. `cancelPending` is
-/// the additive read the compaction abort probe polls.
+/// The `status` word is the dsh `Agent.status` phase read: `running` only
+/// while a driver owns the turn cycle (undrained inbound commands that
+/// have not woken a driver yet also read as `running`, matching dsh's
+/// synchronous wake). A parked inbox — input kept after a `keepInbox`
+/// cancel for a later wake — does not make an idle agent run.
+///
+/// `scheduled` is the additive whenIdle-fence fact: an undrained command
+/// or a spliced inbox item awaiting claim holds the headless completion
+/// check on the settlement-notice closing-message race (the driver's
+/// status flip and the query can otherwise interleave). `cancelPending`
+/// is the additive read the compaction abort probe polls.
 pub(super) fn status_reply(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: StatusRequest = parse(payload, "status")?;
     let mailbox = session_mailbox(sessions, &request.session_id);
     let published = mailbox.status();
-    let status = if mailbox.has_commands() || mailbox.pending_inbox() {
+    // An undrained command (a followup/steer about to wake the driver)
+    // matches dsh's synchronous wake status; once the driver converges
+    // idle after a `keepInbox` cancel, the preserved inbox is parked and
+    // the published phase word is the truth.
+    let status = if mailbox.has_commands() {
         crate::phase::AgentStatus::Running
     } else {
         published
     };
     let route = mailbox.route();
     let mut reply = serde_json::json!({ "status": status });
+    if mailbox.has_commands() || mailbox.pending_inbox() {
+        reply["scheduled"] = serde_json::Value::Bool(true);
+    }
     if mailbox.cancel_pending() {
         reply["cancelPending"] = serde_json::Value::Bool(true);
     }
