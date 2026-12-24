@@ -108,7 +108,7 @@ pub(super) fn workflow_ptc_row() -> Schema {
             0,
             Some(MAX_SAFE_INTEGER),
             0,
-            "Concurrent agent() ceiling; 0 resolves from available CPU parallelism.",
+            "Concurrent agent() ceiling; 0 resolves from available CPU parallelism as min(16, max(1, cores - 2)). Keep the effective ceiling at or below the subagent row's max-active-subagents: excess parallel agent() starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow.",
         ),
         integer_property(
             "max-total-agents",

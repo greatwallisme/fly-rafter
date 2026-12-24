@@ -131,7 +131,7 @@ pub(super) fn subagent_row() -> Schema {
             1,
             Some(MAX_SAFE_INTEGER),
             8,
-            "Maximum live children sharing uninterrupted continuable parent links.",
+            "Maximum live children sharing uninterrupted continuable parent links (minimum 1, default 8). Workflow parallel agent() concurrency is bounded by workflow-ptc max-concurrent-agents and must not exceed this value, or excess starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow. Overriding this row's config replaces the whole config object, so keep provider and any desired optional keys.",
         ),
     ])
 }
