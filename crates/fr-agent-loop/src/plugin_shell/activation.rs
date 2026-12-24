@@ -374,4 +374,7 @@ pub(super) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
             let _joined = handle.join();
         }
     }
+    // The realm-retire workers hold a vtable copy too; join them before
+    // teardown returns (the v3 UB discipline).
+    super::lifecycle::join_retire_workers(&state);
 }

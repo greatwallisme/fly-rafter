@@ -175,6 +175,12 @@ pub struct ShellState {
     /// to finish; a stuck require cannot be interrupted, so the latch
     /// only marks a post-shutdown mount as skipped).
     pub(super) mount_shutdown: Arc<std::sync::atomic::AtomicBool>,
+    /// The realm-retire worker handles (the ABI v6 join discipline):
+    /// `realm_retire` must originate on a plugin-owned thread and must
+    /// never be joined from inside the dispose foreign entry while this
+    /// activation lock is held; `teardown` joins every worker before the
+    /// vtable is released.
+    pub(super) retire_handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 /// The registry pair behind [`ShellState::shared`].
@@ -206,6 +212,7 @@ impl ShellState {
             startup_thread: Mutex::new(None),
             mount_handles: Mutex::new(Vec::new()),
             mount_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            retire_handles: Mutex::new(Vec::new()),
         }
     }
 }

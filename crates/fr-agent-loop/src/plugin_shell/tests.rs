@@ -1375,6 +1375,10 @@ struct RealmFake {
     next_realm: std::sync::atomic::AtomicU64,
     /// When set, the routed lifecycle call answers `STATUS_FAILED`.
     fail_routed_lifecycle: bool,
+    /// Optional one-shot pair that blocks the retire worker until the test
+    /// releases it (the non-blocking dispose contract proof).
+    retire_entered: Mutex<Option<std::sync::mpsc::Sender<u64>>>,
+    retire_release: Mutex<Option<std::sync::mpsc::Receiver<u64>>>,
 }
 
 impl RealmFake {
@@ -1385,6 +1389,8 @@ impl RealmFake {
             retires: Mutex::new(Vec::new()),
             next_realm: std::sync::atomic::AtomicU64::new(41),
             fail_routed_lifecycle: false,
+            retire_entered: Mutex::new(None),
+            retire_release: Mutex::new(None),
         }
     }
 
@@ -1482,6 +1488,14 @@ unsafe extern "C" fn fake_realm_require(
 unsafe extern "C" fn fake_realm_retire(host: *mut c_void, child: u64) -> i32 {
     // SAFETY: the handle aliases the test-owned fake.
     let fake = unsafe { &*(host.cast::<RealmFake>()) };
+    let entered = fake.retire_entered.lock().expect("entered lock").take();
+    if let Some(entered) = entered {
+        let _ = entered.send(child);
+    }
+    let release = fake.retire_release.lock().expect("release lock").take();
+    if let Some(release) = release {
+        let _ = release.recv();
+    }
     fake.retires.lock().expect("retires lock").push(child);
     STATUS_OK
 }
@@ -1719,9 +1733,26 @@ fn parent_dispose_retires_the_session_realm() {
             .expect("realm registry lock")
             .is_empty()
     );
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *fake.retire_entered.lock().expect("entered lock") = Some(entered_tx);
+    *fake.retire_release.lock().expect("release lock") = Some(release_rx);
     dispatch_lifecycle(METHOD_DISPOSE, br#"{"sessionId":"s1"}"#, &state)
         .expect("the dispose arm serves")
         .expect("dispose succeeds");
+    assert_eq!(
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the retire worker starts"),
+        3,
+        "the retire worker target arrives after dispose already returned"
+    );
+    assert!(
+        fake.retires().is_empty(),
+        "dispose returns while the retire worker is still blocked"
+    );
+    release_tx.send(7).expect("release the retire worker");
+    super::lifecycle::join_retire_workers(&state);
     assert_eq!(fake.retires(), vec![3], "the child handle is retired");
     assert!(
         state

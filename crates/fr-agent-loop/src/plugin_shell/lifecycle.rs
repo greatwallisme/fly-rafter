@@ -981,8 +981,12 @@ pub(super) fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Resul
 }
 
 /// The parent-role dispose: retire the session realm on a plugin-owned
-/// thread (the ABI v6 thread discipline); the realm teardown joins the
-/// child driver.
+/// worker thread that holds no activation lock (the ABI v6 thread
+/// discipline), returning without joining it. The child driver may be in
+/// a cross-plugin `require` whose handler requires `agent` or `subagents`;
+/// joining here while holding this activation lock closes an invisible
+/// wait cycle (the teardown join is not a `require` edge). `teardown`
+/// joins the tracked workers before releasing the vtable.
 pub(super) fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: SessionRequest = parse(payload, "dispose")?;
     let entry = state
@@ -991,28 +995,70 @@ pub(super) fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<V
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&request.session_id);
-    let Some((_realm, child)) = entry else {
+    let Some((realm, child)) = entry else {
         return Err(format!(
             "agent \"{}\" is not registered",
             request.session_id
         ));
     };
+    let outbound = state.sessions.outbound;
+    let session_id = request.session_id;
+    let worker_session = session_id.clone();
+    let handle = match std::thread::Builder::new()
+        .name("fr-agent-loop:retire".to_owned())
+        .spawn(move || retire_session_realm(outbound, child, &worker_session))
+    {
+        Ok(handle) => handle,
+        Err(error) => {
+            state
+                .shared
+                .realms
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(session_id, (realm, child));
+            return Err(format!(
+                "session realm dispose thread spawn failed: {error}"
+            ));
+        }
+    };
     // The removal is the drain-wait release edge (the dsh
     // `agent/disposed`+`session/disposed` pair fires downstream of it).
     state.shared.startup.notify_release();
-    let outbound = state.sessions.outbound;
-    let retired =
-        std::thread::scope(|scope| scope.spawn(move || outbound.realm_retire(child)).join());
-    match retired {
-        Ok(Ok(())) => {
-            // The realm teardown joined the child driver, so the session log
-            // is quiet and the disposal tail can retire the store entry
-            // (without it the write lease survives and a resume refuses).
-            dispose_session_record(state.sessions.outbound, &request.session_id)?;
-            Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
+    let mut handles = state
+        .retire_handles
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    handles.retain(|handle| !handle.is_finished());
+    handles.push(handle);
+    drop(handles);
+    Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
+}
+
+/// The plugin-owned realm-retire worker body: retire the child realm,
+/// then run the session-log disposal tail once the child driver is gone.
+fn retire_session_realm(outbound: Outbound, child: u64, session_id: &str) {
+    match outbound.realm_retire(child) {
+        Ok(()) => {
+            if let Err(error) = dispose_session_record(outbound, session_id) {
+                eprintln!("fr: agent-loop: session realm dispose failed: {error}");
+            }
         }
-        Ok(Err(error)) => Err(format!("session realm dispose failed: {error}")),
-        Err(_) => Err("session realm dispose panicked".to_owned()),
+        Err(error) => {
+            eprintln!("fr: agent-loop: session realm dispose failed: {error}");
+        }
+    }
+}
+
+/// Joins every tracked realm-retire worker (`teardown` and tests).
+pub(super) fn join_retire_workers(state: &ShellState) {
+    let handles: Vec<std::thread::JoinHandle<()>> = state
+        .retire_handles
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect();
+    for handle in handles {
+        let _joined = handle.join();
     }
 }
 
