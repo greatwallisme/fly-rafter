@@ -53,8 +53,9 @@ import { ContextMeter } from '../components/stats/ContextMeter.tsx'
 import { SessionStatsPills } from '../components/stats/StatsPills.tsx'
 import { subagentChatAddress } from '../components/subagent-chat-address.ts'
 import { TrajectoryPane } from '../components/trajectory/TrajectoryPane.tsx'
+import { workflowMemberAvailable } from '../components/workflow/workflow-run-timeline.ts'
 import type { JSX } from 'react'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 
 const CENTER_VIEWS: readonly ConversationView[] = [
   { id: 'chat', label: '对话' },
@@ -88,6 +89,14 @@ function exitPlanModeFaceFactory(sessionId: string | undefined): (() => Promise<
 
 export function AppView({ view }: { view: AppViewState }): JSX.Element {
   const { appStore, activateDockSession, activeDockSessionId, answerApproval, answerQuestion, attachQuestionWait, attachmentSeat, branchAt, busyError, canAcceptDrop, cancelRun, clientRef, closeDock, composerBase, composerBaseActions, composerInputRef, convScrollRef, conversationTab, created, dockOpen, dockSessions, feedback, feedbackController, followingTail, getStartedDismissed, goalLive, headerMode, headerParentTitle, headerTitle, hero, imageLimits, imageResolver, inboxProjection, intakeState, jobStreams, loadOlderTrajectory, loadQueueImage, messageActions, newSession, newSessionShortcut, onInspectCall, openDock, openFile, openPlan, panel, pendingDockTab, pendingSubmissions, phase, pickStagedPreset, planProjection, preferences, previewImage, prompting, queueMutable, readOnlyReason, refreshSessions, rename, resolveQuestionCallId, returnToBottom, rowActions, rowMenu, running, scheduleRpc, selectSession, selectedId, selectedRow, selectedTimeline, sessionPreset, setActiveDockSessionId, setConversationTab, setDockOpen, setDockSessions, setGetStartedDismissed, setGoalLive, setPanel, setPendingDockTab, setPreviewImage, setTemporaryPlan, setTrajectoryFocus, setWelcomeOpen, settingsInvalidations, settingsShell, shortcuts, sidebarCollapse, slash, stagedPreset, state, statsFallback, submitPrompt, submittedPlans, temporaryPlan, terminalStreams, todosProjection, trajectoryFocus, turnFoot, turnProducedPaths, visiblePresetOptions, welcomeOpen } = view
+  const openWorkflowMember = useCallback((childId: string) => {
+    void selectSession(childId)
+    setPanel('chat')
+  }, [selectSession, setPanel])
+  const workflowMemberAvailability = useCallback(
+    (childId: string) => workflowMemberAvailable(state.sessions.rows, selectedId, childId),
+    [state.sessions.rows, selectedId],
+  )
   return (
     <div
       className="frame"
@@ -235,6 +244,8 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                                 onInspectCall={preferences.codingView ? onInspectCall : undefined}
                                 onOpenFile={openFile}
                                 turnProducedPaths={turnProducedPaths}
+                                onOpenWorkflowMember={openWorkflowMember}
+                                workflowMemberAvailable={workflowMemberAvailability}
                               />
                               {!followingTail
                                 ? (

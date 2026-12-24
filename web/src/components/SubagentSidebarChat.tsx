@@ -2,13 +2,14 @@
  * Only this host reads the child's live stream; App's primary view consumes
  * the retained timeline instead of opening a duplicate stream for the same id.
  */
-import { useEffect, useState, type JSX } from 'react'
+import { useCallback, useEffect, useState, type JSX } from 'react'
 import { ChatFlow } from './ChatFlow.tsx'
 import { Composer } from './Composer.tsx'
 import { appStore } from '../state/app-store.ts'
 import { useAppState, useProjection } from '../state/hooks.ts'
 import { projectionStores } from '../state/projections.ts'
 import { useComposerBase, useComposerBaseActions } from './composer-base/ComposerBase.tsx'
+import { workflowMemberAvailable } from './workflow/workflow-run-timeline.ts'
 import { clientTimeZone, randomUuid, sessionAddressOf } from '../api/index.ts'
 import { promptSubagent, interruptSubagent } from '../api/subagents.ts'
 import { selectSessionModel } from '../api/model-directory.ts'
@@ -51,8 +52,21 @@ export function SubagentSidebarChat(props: {
     return () => { controller.abort() }
   }, [id, props.client, addressKey])
   const running = props.row.running
+  const openWorkflowMember = useCallback((childId: string) => { appStore.selectSession(childId) }, [])
+  const workflowMemberAvailability = useCallback(
+    (childId: string) => workflowMemberAvailable(state.sessions.rows, id, childId),
+    [state.sessions.rows, id],
+  )
   return <div className="subagentSidebarChat" data-sidebar-chat="">
-    <div className="subagentSidebarChatFlow"><ChatFlow sessionId={id} timeline={timeline} cwd={props.row.cwd} /></div>
+    <div className="subagentSidebarChatFlow">
+      <ChatFlow
+        sessionId={id}
+        timeline={timeline}
+        cwd={props.row.cwd}
+        onOpenWorkflowMember={openWorkflowMember}
+        workflowMemberAvailable={workflowMemberAvailability}
+      />
+    </div>
     {mode === 'one-shot' || identity === null
       ? <div role="status" className="subagentComposer">一次性子智能体只读，可在这里查看完整执行记录。</div>
       : <Composer sessionId={id} connection={state.connection.state} busyError={busyError} prompting={prompting} running={running}

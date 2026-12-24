@@ -22,10 +22,17 @@ import { JsonBlock } from './ui-primitives/markdown/JsonBlock.tsx'
 import { MARKDOWN_LABELS } from './markdown-labels.ts'
 import { CHAT_LABELS, label } from './chat-labels.ts'
 import { formatExactTokens, formatMessageClock, formatRunDuration } from './timeline-format.ts'
-import { deriveTimeline, type TimelineNode, type TimelineRow, type UsageTotals } from './timeline.ts'
+import { deriveTimeline, type TimelineNode, type UsageTotals } from './timeline.ts'
 import type { TimelineState } from '../state/app-store.ts'
 import { IconThinkOutlineRegular } from './icons.tsx'
 import { shouldFoldTurn, useChatPreferences } from './chat-preferences.ts'
+import { WorkflowRunRow } from './workflow/WorkflowRunRow.tsx'
+import {
+  deriveWorkflowRunRows,
+  mergeWorkflowTimelineRows,
+  type ChatTimelineNode,
+  type ChatTimelineRow,
+} from './workflow/workflow-run-timeline.ts'
 
 /** The per-message action seat (copy plus the feedback controls). */
 export interface MessageActions {
@@ -58,6 +65,10 @@ export interface ChatFlowProps {
   /** The per-turn produced/presented file paths (the closing turn's
    * deliverables), keyed by turn — the inline-code mention vocabulary. */
   readonly turnProducedPaths?: ReadonlyMap<number, readonly string[]> | undefined
+  /** Open a live workflow member's child session (only when locally available). */
+  readonly onOpenWorkflowMember?: ((childId: string) => void) | undefined
+  /** Whether a workflow member's child session is locally available. */
+  readonly workflowMemberAvailable?: ((childId: string) => boolean) | undefined
 }
 
 /** The first non-empty line of a text (the collapsed reasoning summary). */
@@ -572,7 +583,7 @@ function UnknownRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'un
 }
 
 /** Render one node to its row body. */
-function renderNode(node: TimelineNode, ctx: {
+function renderNode(node: ChatTimelineNode, ctx: {
   readonly actions: MessageActions | undefined
   readonly loadImage: ChatFlowProps['loadImage']
   readonly cwd: ChatFlowProps['cwd']
@@ -588,6 +599,8 @@ function renderNode(node: TimelineNode, ctx: {
   readonly processOpen: boolean
   readonly setProcessOpen: (open: boolean) => void
   readonly previewReasoning: boolean
+  readonly onOpenWorkflowMember: ChatFlowProps['onOpenWorkflowMember']
+  readonly workflowMemberAvailable: ChatFlowProps['workflowMemberAvailable']
 }): JSX.Element {
   switch (node.kind) {
     case 'user': return <UserBubble text={node.text} time={node.time} variant="user" actions={ctx.actions} />
@@ -606,6 +619,15 @@ function renderNode(node: TimelineNode, ctx: {
     case 'turn-max-tokens': return <TurnMaxTokensRow />
     case 'turn-process': return <TurnProcessRow node={node} open={ctx.processOpen} setOpen={ctx.setProcessOpen} />
     case 'turn-tail': return <TurnTailRow node={node} onBranch={ctx.onBranch} branchUnavailable={ctx.branchUnavailable} />
+    case 'workflow-run':
+      return (
+        <WorkflowRunRow
+          data={node.data}
+          isMemberNavigable={(member) => member.status === 'running'
+            && ctx.workflowMemberAvailable?.(member.childId) === true}
+          onOpenMember={ctx.onOpenWorkflowMember}
+        />
+      )
     case 'unknown': return <UnknownRow node={node} />
   }
 }
@@ -662,7 +684,7 @@ function TerminalRow({ terminal }: { readonly terminal: ChatFlowProps['timeline'
  * @param node - one derived transcript row's node.
  * @returns whether the Chat flow renders it.
  */
-function visibleInChat(node: TimelineNode): boolean {
+function visibleInChat(node: ChatTimelineNode): boolean {
   if (node.kind === 'system-prompt') return false
   if (node.kind === 'context') {
     return node.content.some((block) => {
@@ -678,8 +700,14 @@ function visibleInChat(node: TimelineNode): boolean {
 export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Element {
   const preferences = useChatPreferences()
   const history = useMemo(() => todoHistoryOf(props.timeline.events), [props.timeline.events])
-  const rows = deriveTimeline(props.timeline.events, props.timeline.assistant)
-    .filter((row) => visibleInChat(row.node))
+  const workflowRows = useMemo(
+    () => deriveWorkflowRunRows(props.timeline.events),
+    [props.timeline.events],
+  )
+  const rows: readonly ChatTimelineRow[] = mergeWorkflowTimelineRows(
+    deriveTimeline(props.timeline.events, props.timeline.assistant),
+    workflowRows,
+  ).filter((row) => visibleInChat(row.node))
   // Per-turn process open state. A foldable turn starts collapsed (absent from
   // the set); the controller toggles it. A stopped/failed/open-conflict turn is
   // not collapseable, so its state is never consulted.
@@ -750,6 +778,8 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
                   processOpen: row.turn !== undefined && openTurns.has(row.turn),
                   previewReasoning: preferences.transcriptView !== 'compact',
                   setProcessOpen: (open) => { if (row.turn !== undefined) setProcessOpen(row.turn, open) },
+                  onOpenWorkflowMember: props.onOpenWorkflowMember,
+                  workflowMemberAvailable: props.workflowMemberAvailable,
                 })}
                 {node.kind === 'turn-tail' && props.turnFoot !== undefined
                   ? props.turnFoot(node.turn)

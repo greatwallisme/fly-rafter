@@ -896,8 +896,8 @@ const QUIET_TYPES: ReadonlySet<string> = new Set([
   'request/header', 'request/context', 'step/start', 'step/end', 'assistant/attempt', 'tool/result',
   'permission/preset', 'sandbox/mode', 'approval/policy', 'compaction/prune',
   'compaction/summary-error', 'feedback/message-put', 'feedback/message-delete',
-  'subagent/catalog', 'agent/inbox/spliced', 'turn/start', 'turn/end',
-  'agent-preset/selected',
+  'subagent/catalog', 'agent/inbox/spliced', 'turn/start', 'turn/end', 'agent-preset/selected',
+  'workflow/start', 'workflow/phase', 'workflow/log', 'workflow/agent-start', 'workflow/agent-end', 'workflow/end', 'tool-workflow/run-start', 'tool-workflow/agent-start', 'tool-workflow/agent-end', 'tool-workflow/run-end', 'workflow-obs/run', 'workflow-obs/phase', 'workflow-obs/agent', 'workflow-obs/agent-end', 'workflow-obs/control',
 ])
 
 /** Walk one turn's staged rows for the answer step and process boundaries. */
