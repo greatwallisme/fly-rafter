@@ -339,6 +339,19 @@ impl Model {
         }
         self.job_selected = self.job_selected.min(self.jobs.len().saturating_sub(1));
     }
+    /// Drops one job row from the visible snapshot and keeps the selection
+    /// on the previously selected row when it survives.
+    pub fn remove_job(&mut self, id: &str) {
+        let selected_id = self.jobs.get(self.job_selected).map(|job| job.id.clone());
+        self.jobs.retain(|job| job.id != id);
+        if let Some(index) = selected_id
+            .as_deref()
+            .and_then(|selected| self.jobs.iter().position(|job| job.id == selected))
+        {
+            self.job_selected = index;
+        }
+        self.job_selected = self.job_selected.min(self.jobs.len().saturating_sub(1));
+    }
     /// Sorts jobs: live first by `started_at` ascending, terminal after by
     /// `finished_at` descending (same millisecond then `started_at` ascending).
     pub fn sort_jobs(&mut self) {

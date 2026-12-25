@@ -245,9 +245,15 @@ fn jobs_panel_supports_empty_stale_and_kill_alias() {
     let frame = screen(&mut model, 80, 24, ColorMode::None, 5_000);
     assert!(frame.contains("(stale)"), "{frame}");
     assert!(frame.contains("running 5s"), "{frame}");
+    assert!(frame.contains("d remove"), "{frame}");
     assert_eq!(
         handle_key(&mut model, key(KeyCode::Char('x')), 0),
         KeyAction::JobKill("bash-1".to_owned())
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('d')), 0),
+        KeyAction::None,
+        "live rows cannot be removed"
     );
 
     let mut settled = Model::new("s2", "/work");
@@ -257,6 +263,10 @@ fn jobs_panel_supports_empty_stale_and_kill_alias() {
         handle_key(&mut settled, key(KeyCode::Char('k')), 0),
         KeyAction::None,
         "settled rows do not issue a kill"
+    );
+    assert_eq!(
+        handle_key(&mut settled, key(KeyCode::Char('d')), 0),
+        KeyAction::JobRemove("bash-2".to_owned())
     );
     assert!(settled.blocks.iter().any(
         |block| matches!(block, fr_tui::model::Block::Notice(notice)

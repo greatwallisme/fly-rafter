@@ -37,6 +37,20 @@ pub(super) fn handle_job_panel_key(model: &mut Model, key: KeyEvent) -> KeyActio
             }
             None => KeyAction::None,
         },
+        KeyCode::Char('d') => match model.jobs.get(model.job_selected) {
+            Some(row) if !row.is_live() => KeyAction::JobRemove(row.id.clone()),
+            Some(row) => {
+                model.notice(
+                    format!(
+                        "Job {} is still {}; kill it before removing.",
+                        row.id, row.status
+                    ),
+                    crate::model::Level::Info,
+                );
+                KeyAction::None
+            }
+            None => KeyAction::None,
+        },
         _ => KeyAction::None,
     }
 }

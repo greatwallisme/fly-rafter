@@ -1260,11 +1260,17 @@ Scenario: /jobs 列出、预览并 kill 后台任务
   当 输入 /jobs、/jobs show bash-1、/jobs kill bash-1
   那么 面板填充并打开；输出 overlay 拼接 chunks；KILL 载荷携 id/caller/reason 并刷新列表
 
-Scenario: jobs 面板的 Enter 与 k 键
+Scenario: /jobs 移除并清理终态任务
+  Test: the_jobs_command_removes_and_clears_settled_jobs
+  假设 jobs 面板有两条终态任务，REMOVE 成功、LIST 回复为空
+  当 输入 /jobs remove bash-1 与 /jobs clear
+  那么 分别调用 jobs REMOVE（携 id/caller）并清空面板；clear 移除全部终态行
+
+Scenario: jobs 面板的 Enter、k 与 d 键
   Test: the_jobs_panel_opens_output_and_kills_without_the_input_line
   假设 面板有两行且选中第二行
-  当 Enter、k、Esc，再打开 output 并 PageDown/Esc
-  那么 Enter 返回 JobShow(bash-2)、k 返回 JobKill(bash-2)、Esc 关面板；output scroll 增加后 Esc 关闭
+  当 Enter、k、d、Esc，再打开 output 并 PageDown/Esc
+  那么 Enter 返回 JobShow(bash-2)、k 返回 JobKill(bash-2)、d 返回 JobRemove(bash-2)、Esc 关面板；output scroll 增加后 Esc 关闭
 
 Scenario: jobs 面板与输出 overlay 渲染
   Test: the_jobs_panel_and_output_preview_render
@@ -2337,6 +2343,22 @@ Scenario: grep/glob/web/read_image 专用工具渲染
   假设 工具卡分别携带 grep/glob/web_search/web_fetch/read_image 结果
   当 以收起和展开状态渲染工具卡
   那么 grep 显示文件头/行号并高亮 pattern，glob 显示目录与文件名及溢出提示，web_search/web_fetch 显示其头部与正文，read_image 显示 ▣ 图片占位
+
+Scenario: read_image 真实结果渲染元数据卡片
+  Test:
+    Package: fr-tui
+    Filter: read_image_result_renders_only_the_metadata_card
+  假设 工具卡携真实 read_image 信封与附件占位
+  当 以收起和展开状态渲染
+  那么 只显示 ▣ 元数据卡片行，不显示 `<path>`/`<content>` 原始信封；展开附路径与缩放提示
+
+Scenario: read_image 信封无占位时合成卡片
+  Test:
+    Package: fr-tui
+    Filter: read_image_envelope_without_placeholder_synthesizes_card
+  假设 工具卡只有 `<path>`/`<type>`/`<content>` 信封
+  当 以收起状态渲染
+  那么 合成 `▣ [image: shot.png 360x240] image/png · 1536 bytes` 卡片行且不显示原始信封
 
 Scenario: 附件元数据卡片显示媒体类型与大小
   Test: attachment_cards_include_media_type_and_size_metadata

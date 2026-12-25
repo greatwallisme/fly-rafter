@@ -67,6 +67,29 @@ pub(super) fn request_kill_job(model: &mut Model, requests: &Sender<WorkerReques
     }
 }
 
+/// Requests removal for one or more settled jobs, marking nothing
+/// optimistically: the worker confirms each `jobs REMOVE` and refreshes
+/// the visible list.
+pub(super) fn request_remove_jobs(
+    model: &mut Model,
+    requests: &Sender<WorkerRequest>,
+    ids: Vec<String>,
+) {
+    if ids.is_empty() {
+        model.notice("No finished jobs to remove.".to_owned(), Level::Info);
+        return;
+    }
+    if requests
+        .try_send(WorkerRequest::RemoveJobs { ids })
+        .is_err()
+    {
+        model.notice(
+            "Job remove failed: the background worker queue is full.".to_owned(),
+            Level::Error,
+        );
+    }
+}
+
 /// Fetches the caller-visible background-job rows into the `/jobs` panel.
 #[cfg(test)]
 pub(super) fn fetch_jobs(link: &HostLink, model: &mut Model) -> Result<(), String> {
@@ -148,8 +171,28 @@ pub(super) fn run_jobs_command(
             model.job_panel = true;
             Ok(Some(format!("Job {id} kill requested.")))
         }
-        [verb] if verb == "kill" || verb == "show" => Err(format!("/jobs {verb} needs a job id.")),
-        _ => Err("/jobs takes [kill|show] <id> only.".to_owned()),
+        [verb, id] if verb == "remove" => {
+            remove_job_with_session(link, &model.session_id, id)?;
+            fetch_jobs(link, model)?;
+            Ok(Some(format!("Job {id} removed.")))
+        }
+        [verb] if verb == "clear" => {
+            let ids: Vec<String> = model
+                .jobs
+                .iter()
+                .filter(|row| !row.is_live())
+                .map(|row| row.id.clone())
+                .collect();
+            for id in &ids {
+                remove_job_with_session(link, &model.session_id, id)?;
+            }
+            fetch_jobs(link, model)?;
+            Ok(Some(format!("Removed {} finished job(s).", ids.len())))
+        }
+        [verb] if verb == "kill" || verb == "show" || verb == "remove" => {
+            Err(format!("/jobs {verb} needs a job id."))
+        }
+        _ => Err("/jobs takes [kill|show|remove] <id> or clear only.".to_owned()),
     }
 }
 
@@ -879,6 +922,22 @@ pub(super) fn kill_job_with_session(
     }))
     .map_err(|error| error.to_string())?;
     link.require(jobs::SERVICE_NAME, jobs::METHOD_KILL, &bytes)
+        .map(|_reply| ())
+}
+
+/// Drops one settled job record through `jobs REMOVE`.
+pub(super) fn remove_job_with_session(
+    link: &HostLink,
+    session: &str,
+    id: &str,
+) -> Result<(), String> {
+    use fr_wire::services::jobs;
+    let bytes = serde_json::to_vec(&json!({
+        "id": id,
+        "caller": session,
+    }))
+    .map_err(|error| error.to_string())?;
+    link.require(jobs::SERVICE_NAME, jobs::METHOD_REMOVE, &bytes)
         .map(|_reply| ())
 }
 

@@ -67,8 +67,9 @@ use changes_and_preview::{
 use panel_ops::{
     begin_job_follow, fetch_changes_total, fetch_jobs_list, fetch_schedule_snapshot,
     kill_job_with_session, lifecycle_rows, lifecycle_subscribe, open_job_follow, poll_job_follow,
-    request_kill_job, run_config, run_key, schedule_notice, schedule_picker, show_config_namespace,
-    show_mcp, show_plugins, store_credential,
+    remove_job_with_session, request_kill_job, request_remove_jobs, run_config, run_key,
+    schedule_notice, schedule_picker, show_config_namespace, show_mcp, show_plugins,
+    store_credential,
 };
 
 mod terminal_ops;

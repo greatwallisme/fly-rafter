@@ -312,6 +312,10 @@ fn the_jobs_panel_opens_output_and_kills_without_the_input_line() {
         "settled rows only report the already-finished notice"
     );
     assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('d')), 0),
+        KeyAction::JobRemove("bash-2".to_owned())
+    );
+    assert_eq!(
         handle_key(&mut model, key(KeyCode::Esc), 0),
         KeyAction::None
     );

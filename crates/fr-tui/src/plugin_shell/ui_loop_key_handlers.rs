@@ -6,10 +6,10 @@ use super::{
     dispatch_terminal_send, effort_picker, execute_command, fork_session, interrupt_subagent,
     interrupt_turn, open_files_picker, open_session_preview, open_subagent_preview, open_url,
     paste_clipboard_image, persist_tui_setting, queue_notice, read_file_preview,
-    rename_session_for, request_kill_job, restore_queue, restore_queue_item, resumed_notice,
-    run_external_editor, schedule_notice, select_agent_preset, select_model, send_subagent_message,
-    show_changes_diff, show_config_namespace, store_credential, submit_prompt, submit_prompt_mode,
-    suspend_terminal, switch_session, writeln_stderr,
+    rename_session_for, request_kill_job, request_remove_jobs, restore_queue, restore_queue_item,
+    resumed_notice, run_external_editor, schedule_notice, select_agent_preset, select_model,
+    send_subagent_message, show_changes_diff, show_config_namespace, store_credential,
+    submit_prompt, submit_prompt_mode, suspend_terminal, switch_session, writeln_stderr,
 };
 use crate::details::ModelChoice;
 use crate::details::settle_command_line_with_presets;
@@ -554,6 +554,10 @@ pub(super) fn handle_key_event(
             }
             KeyAction::JobKill(id) => {
                 request_kill_job(&mut core.model, worker_tx, &id);
+                *dirty = true;
+            }
+            KeyAction::JobRemove(id) => {
+                request_remove_jobs(&mut core.model, worker_tx, vec![id]);
                 *dirty = true;
             }
             KeyAction::PickerPreview(choice) => {

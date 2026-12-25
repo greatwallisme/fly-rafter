@@ -222,7 +222,7 @@ pub(super) const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("files", "Browse the workspace or preview a text file"),
     ("fork", "Fork this session at a durable point"),
     ("hotkeys", "Show the current keybindings"),
-    ("jobs", "Inspect, preview, or kill background jobs"),
+    ("jobs", "Inspect, preview, remove, or kill background jobs"),
     ("key", "Inspect or store a provider credential"),
     ("mcp", "List active MCP servers"),
     ("model", "Pick or switch the model route"),

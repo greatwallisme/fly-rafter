@@ -815,7 +815,70 @@ pub(super) fn web_fetch_lines(
     (!lines.is_empty()).then_some(lines)
 }
 
-/// Renders a `read_image` result as an attachment-style card line.
+/// Display metadata extracted from one `read_image` result.
+struct ImageCardMeta {
+    /// The `[image: name WxH] media · size` card tag.
+    tag: String,
+    /// The resolved image path, when the envelope or arguments carry one.
+    path: Option<String>,
+    /// The downscale advice suffix from the content line, when present.
+    note: Option<String>,
+}
+
+/// Extracts the image card metadata from the model-facing read-image
+/// envelope plus the attachment placeholder `message_text` appends.
+fn parse_image_card(card: &crate::model::ToolCard, result: &str) -> Option<ImageCardMeta> {
+    let placeholder = result
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("[image:"))
+        .map(str::to_owned);
+    let path = result
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim();
+            trimmed
+                .strip_prefix("<path>")
+                .and_then(|rest| rest.strip_suffix("</path>"))
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            serde_json::from_str::<serde_json::Value>(&card.arguments)
+                .ok()
+                .and_then(|parsed| {
+                    parsed
+                        .get("file_path")
+                        .or_else(|| parsed.get("path"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+        });
+    let content = result
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains(" image, ") && line.contains(" px, "));
+    let note = content.and_then(|line| line.find('(').map(|index| line[index..].trim().to_owned()));
+    if let Some(tag) = placeholder {
+        return Some(ImageCardMeta { tag, path, note });
+    }
+    let content = content?;
+    let mut fields = content.split(", ");
+    let media = fields.next()?.split_whitespace().next()?;
+    let dimensions = fields.next()?.strip_suffix(" px")?;
+    let bytes = fields.next()?.split_whitespace().next()?;
+    let name = path
+        .as_deref()
+        .and_then(|path| path.rsplit(['/', '\\']).next())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("image");
+    Some(ImageCardMeta {
+        tag: format!("[image: {name} {dimensions}] {media} · {bytes} bytes"),
+        path,
+        note,
+    })
+}
+
+/// Renders a `read_image` result as an attachment-style metadata card.
 pub(super) fn read_image_lines(
     card: &crate::model::ToolCard,
     palette: &Palette,
@@ -823,6 +886,38 @@ pub(super) fn read_image_lines(
     expanded: bool,
 ) -> Option<Vec<Line<'static>>> {
     let result = card.result.as_ref()?;
+    let Some(meta) = parse_image_card(card, result) else {
+        return raw_image_lines(result, palette, mode, expanded);
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        format!("  ▣ {}", meta.tag),
+        fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+    ))];
+    if expanded {
+        if let Some(path) = meta.path.as_deref().filter(|path| !path.trim().is_empty()) {
+            lines.push(Line::from(Span::styled(
+                format!("  path {path}"),
+                fg(palette.dim, mode),
+            )));
+        }
+        if let Some(note) = meta.note.as_deref().filter(|note| !note.trim().is_empty()) {
+            lines.push(Line::from(Span::styled(
+                format!("  {note}"),
+                fg(palette.dim, mode),
+            )));
+        }
+    }
+    Some(lines)
+}
+
+/// Fallback raw rendering for a read-image result without recognizable
+/// card metadata.
+fn raw_image_lines(
+    result: &str,
+    palette: &Palette,
+    mode: ColorMode,
+    expanded: bool,
+) -> Option<Vec<Line<'static>>> {
     let limit = if expanded { 40 } else { 3 };
     let total = result.lines().count();
     let mut lines = Vec::new();

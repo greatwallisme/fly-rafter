@@ -391,7 +391,7 @@ pub fn run_local_with_presets(
         "/jobs" => {
             let args: Vec<String> = tokens.map(str::to_owned).collect();
             if args.len() > 2 {
-                return local_usage(model, "/jobs takes [kill|show] <id> only.");
+                return local_usage(model, "/jobs takes [kill|show|remove] <id> or clear only.");
             }
             return DetailsOutcome::Effect(LocalEffect::Jobs(args));
         }

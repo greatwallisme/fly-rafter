@@ -1004,7 +1004,7 @@ pub(super) fn render_job_panel(
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let hint = "↑/↓ select · enter output · k kill · esc close";
+    let hint = "↑/↓ select · enter output · k kill · d remove · esc close";
     if total > 0 {
         let max_body = inner.height.saturating_sub(1);
         let lines_shown: Vec<Line> = lines.into_iter().take(usize::from(max_body)).collect();

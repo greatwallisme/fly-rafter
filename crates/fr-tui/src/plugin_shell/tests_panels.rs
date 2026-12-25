@@ -25,6 +25,7 @@ use super::parse_utc_instant_ms;
 use super::poll_job_follow;
 use super::poll_terminal;
 use super::read_file_preview;
+use super::remove_job_with_session;
 use super::rename_terminal;
 use super::resume_picker;
 use super::run_changes;
@@ -629,6 +630,68 @@ fn the_jobs_command_lists_previews_and_kills() {
             && payload["from"] == json!(0)
             && payload["caller"] == json!("s1")
     }));
+}
+
+#[test]
+fn the_jobs_command_removes_and_clears_settled_jobs() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    let settled = |id: &str, status: &str| JobRow {
+        id: id.to_owned(),
+        kind: "bash".to_owned(),
+        label: id.to_owned(),
+        status: status.to_owned(),
+        progress: None,
+        detail: Some("done".to_owned()),
+        started_at: Some(0),
+        finished_at: Some(1_000),
+        output_total: 0,
+    };
+    let mut model = Model::new("s1", "/work");
+    model.set_jobs(vec![
+        settled("bash-1", "completed"),
+        settled("bash-2", "failed"),
+    ]);
+    link.script(
+        fr_wire::services::jobs::SERVICE_NAME,
+        fr_wire::services::jobs::METHOD_REMOVE,
+        json!({}),
+    );
+    link.script(
+        fr_wire::services::jobs::SERVICE_NAME,
+        fr_wire::services::jobs::METHOD_LIST,
+        json!({"jobs": []}),
+    );
+    let notice = run_jobs_command(
+        &host,
+        &mut model,
+        &["remove".to_owned(), "bash-1".to_owned()],
+    )
+    .expect("remove");
+    assert!(notice.expect("notice").contains("removed"));
+    assert_eq!(model.jobs.len(), 0);
+
+    model.set_jobs(vec![
+        settled("bash-3", "completed"),
+        settled("bash-4", "killed"),
+    ]);
+    let notice = run_jobs_command(&host, &mut model, &["clear".to_owned()]).expect("clear");
+    assert!(notice.expect("notice").contains("2 finished job(s)"));
+    assert_eq!(model.jobs.len(), 0);
+    let calls = link.calls();
+    let removes: Vec<_> = calls
+        .iter()
+        .filter(|(service, method, _)| {
+            service == fr_wire::services::jobs::SERVICE_NAME
+                && *method == fr_wire::services::jobs::METHOD_REMOVE
+        })
+        .collect();
+    assert_eq!(removes.len(), 3);
+    assert!(
+        removes
+            .iter()
+            .all(|(_, _, payload)| payload["caller"] == json!("s1"))
+    );
 }
 
 #[test]
@@ -1378,6 +1441,22 @@ fn panel_worker_replies_update_jobs_follow_schedule_terminals_and_changes() {
 
     apply_worker_reply(
         &mut model,
+        WorkerReply::JobsRemoved {
+            removed: vec!["bash-1".to_owned()],
+            failed: Vec::new(),
+        },
+    );
+    assert_eq!(model.jobs.len(), 0);
+    assert!(
+        model
+            .blocks
+            .iter()
+            .any(|block| matches!(block, Block::Notice(notice)
+        if notice.text == "Job bash-1 removed."))
+    );
+
+    apply_worker_reply(
+        &mut model,
         WorkerReply::Schedule {
             count: 2,
             next_ms: Some(60_000),
@@ -1538,6 +1617,20 @@ fn panel_worker_helpers_fetch_job_follow_schedule_terminal_and_changes() {
         json!({"result": "requested"}),
     );
     kill_job_with_session(&host, "s1", "bash-1").expect("kill succeeds");
+
+    link.script(
+        fr_wire::services::jobs::SERVICE_NAME,
+        fr_wire::services::jobs::METHOD_REMOVE,
+        json!({}),
+    );
+    remove_job_with_session(&host, "s1", "bash-1").expect("remove succeeds");
+    let remove_calls = link.calls();
+    assert!(remove_calls.iter().any(|(service, method, payload)| {
+        service == fr_wire::services::jobs::SERVICE_NAME
+            && *method == fr_wire::services::jobs::METHOD_REMOVE
+            && payload["id"] == json!("bash-1")
+            && payload["caller"] == json!("s1")
+    }));
 
     link.script(
         fr_wire::services::schedule::SERVICE_NAME,

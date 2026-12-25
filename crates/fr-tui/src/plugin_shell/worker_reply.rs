@@ -1,7 +1,7 @@
 use super::{
     HostLink, fetch_changes_total, fetch_jobs_list, fetch_schedule_snapshot, fetch_terminal_count,
     kill_job_with_session, lifecycle_rows, lifecycle_subscribe, open_job_follow, poll_job_follow,
-    writeln_stderr,
+    remove_job_with_session, writeln_stderr,
 };
 use crate::model::JobRow;
 use crate::model::Level;
@@ -110,6 +110,23 @@ pub(super) fn apply_worker_reply(model: &mut Model, reply: WorkerReply) {
                 model.notice(format!("Job kill failed: {message}"), Level::Error);
             }
         },
+        WorkerReply::JobsRemoved { removed, failed } => {
+            for id in &removed {
+                model.remove_job(id);
+            }
+            if failed.is_empty() {
+                let message = match removed.as_slice() {
+                    [id] => format!("Job {id} removed."),
+                    ids => format!("Removed {} finished job(s).", ids.len()),
+                };
+                model.notice(message, Level::Info);
+            } else {
+                model.notice(
+                    format!("Job remove failed: {}", failed.join("; ")),
+                    Level::Error,
+                );
+            }
+        }
         WorkerReply::Schedule { count, next_ms } => {
             model.schedule_count = count;
             model.schedule_next_ms = next_ms;
@@ -149,6 +166,11 @@ pub(super) enum WorkerRequest {
         /// The status to restore when the KILL request fails.
         previous_status: String,
     },
+    /// Remove settled job records, then refresh the list.
+    RemoveJobs {
+        /// The settled job identities to drop.
+        ids: Vec<String>,
+    },
     /// Refresh the schedule count/next timestamp.
     RefreshSchedule,
     /// Refresh the retained terminal count.
@@ -182,6 +204,11 @@ pub(super) enum WorkerReply {
         id: String,
         result: Result<(), String>,
         previous_status: String,
+    },
+    /// One batch of settled-job removals settled.
+    JobsRemoved {
+        removed: Vec<String>,
+        failed: Vec<String>,
     },
     /// The active reminder count and earliest scheduled instant.
     Schedule { count: usize, next_ms: Option<i64> },
@@ -466,6 +493,23 @@ pub(super) fn spawn_aux_worker(
                                     result,
                                     previous_status,
                                 },
+                            );
+                        }
+                        WorkerRequest::RemoveJobs { ids } => {
+                            let mut removed = Vec::new();
+                            let mut failed = Vec::new();
+                            for id in ids {
+                                match remove_job_with_session(&link, &session, &id) {
+                                    Ok(()) => removed.push(id),
+                                    Err(message) => failed.push(format!("{id}: {message}")),
+                                }
+                            }
+                            baseline_pending = true;
+                            next_jobs = std::time::Instant::now();
+                            send_worker_reply(
+                                &reply_tx,
+                                &session,
+                                WorkerReply::JobsRemoved { removed, failed },
                             );
                         }
                         WorkerRequest::RefreshSchedule => {

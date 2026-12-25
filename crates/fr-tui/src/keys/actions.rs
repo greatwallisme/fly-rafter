@@ -84,6 +84,8 @@ pub enum KeyAction {
     JobShow(String),
     /// Kill one background job.
     JobKill(String),
+    /// Remove one settled job record from the visible set.
+    JobRemove(String),
     /// Confirm the open picker's selected row (the host performs the
     /// action the picker kind names).
     PickerConfirm(PickerChoice),

@@ -80,6 +80,9 @@ mod notice_render_tests;
 mod test_support;
 
 #[cfg(test)]
+mod read_image_tests;
+
+#[cfg(test)]
 mod render_input_tests;
 
 #[cfg(test)]

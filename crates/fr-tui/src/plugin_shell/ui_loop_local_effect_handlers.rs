@@ -3,10 +3,10 @@ use super::ui_loop_context::LocalEffectContext;
 use super::{
     WorkerRequest, apply_tui_mode, attach_path, begin_job_follow, clear_session, export_session,
     fork_picker, fork_session, model_picker, open_files_picker, persist_tui_setting, queue_notice,
-    queue_picker, rename_session, request_kill_job, resume_picker, resumed_notice, run_changes,
-    run_config, run_files_command, run_key, run_terminal, schedule_notice, schedule_picker,
-    select_agent_preset, select_model, set_session_archive, set_session_pin, show_mcp,
-    show_plugins, status_notice, switch_session, tree_picker,
+    queue_picker, rename_session, request_kill_job, request_remove_jobs, resume_picker,
+    resumed_notice, run_changes, run_config, run_files_command, run_key, run_terminal,
+    schedule_notice, schedule_picker, select_agent_preset, select_model, set_session_archive,
+    set_session_pin, show_mcp, show_plugins, status_notice, switch_session, tree_picker,
 };
 use crate::details::LocalEffect;
 use crate::model::InfoPanel;
@@ -341,13 +341,27 @@ pub(super) fn handle_local_effect(
             [verb, id] if verb == "kill" => {
                 request_kill_job(&mut core.model, worker_tx, id);
             }
-            [verb] if verb == "kill" || verb == "show" => {
+            [verb, id] if verb == "remove" => {
+                request_remove_jobs(&mut core.model, worker_tx, vec![id.clone()]);
+            }
+            [verb] if verb == "clear" => {
+                let ids: Vec<String> = core
+                    .model
+                    .jobs
+                    .iter()
+                    .filter(|row| !row.is_live())
+                    .map(|row| row.id.clone())
+                    .collect();
+                request_remove_jobs(&mut core.model, worker_tx, ids);
+            }
+            [verb] if verb == "kill" || verb == "show" || verb == "remove" => {
                 core.model
                     .notice(format!("/jobs {verb} needs a job id."), Level::Error);
             }
-            _ => core
-                .model
-                .notice("/jobs takes [kill|show] <id> only.", Level::Error),
+            _ => core.model.notice(
+                "/jobs takes [kill|show|remove] <id> or clear only.",
+                Level::Error,
+            ),
         },
         Some(LocalEffect::Terminal(args)) => {
             match run_terminal(&link, &mut core.model, &args) {
