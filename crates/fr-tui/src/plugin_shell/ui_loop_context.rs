@@ -38,8 +38,9 @@ pub(super) struct LoopContext<'a> {
     pub(super) bus: &'a BoundedQueue<BusEvent>,
     pub(super) ask_rx: &'a mut Receiver<Ask>,
     pub(super) key_rx: &'a mut Receiver<UiEvent>,
-    pub(super) terminal:
-        &'a mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    pub(super) terminal: &'a mut ratatui::Terminal<
+        ratatui::backend::CrosstermBackend<std::io::BufWriter<std::fs::File>>,
+    >,
     pub(super) guard: &'a mut TerminalGuard<env::CrosstermControl>,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) palette: Palette,
@@ -64,8 +65,9 @@ pub(super) struct LoopContext<'a> {
 pub(super) struct KeyHandlerContext<'a> {
     pub(super) link: HostLink,
     pub(super) core: &'a mut UiCore,
-    pub(super) terminal:
-        &'a mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    pub(super) terminal: &'a mut ratatui::Terminal<
+        ratatui::backend::CrosstermBackend<std::io::BufWriter<std::fs::File>>,
+    >,
     pub(super) guard: &'a mut TerminalGuard<env::CrosstermControl>,
     pub(super) alternate_screen: &'a mut bool,
     pub(super) palette: &'a mut Palette,
@@ -85,8 +87,9 @@ pub(super) struct KeyHandlerContext<'a> {
 pub(super) struct LocalEffectContext<'a> {
     pub(super) link: HostLink,
     pub(super) core: &'a mut UiCore,
-    pub(super) terminal:
-        &'a mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    pub(super) terminal: &'a mut ratatui::Terminal<
+        ratatui::backend::CrosstermBackend<std::io::BufWriter<std::fs::File>>,
+    >,
     pub(super) guard: &'a mut TerminalGuard<env::CrosstermControl>,
     pub(super) alternate_screen: &'a mut bool,
     pub(super) palette: &'a mut Palette,
@@ -126,7 +129,6 @@ pub(super) struct TickContext<'a> {
     pub(super) disabled_modules: &'a Arc<std::collections::BTreeSet<String>>,
     pub(super) completion_in_flight: &'a Arc<AtomicBool>,
     pub(super) completion_tx: &'a Sender<CompletionReply>,
-    pub(super) last_subagent_refresh: &'a mut std::time::Instant,
     pub(super) last_subagent_refresh_error: &'a mut Option<String>,
     pub(super) last_preview_refresh: &'a mut std::time::Instant,
     pub(super) was_running: &'a mut bool,

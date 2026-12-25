@@ -639,6 +639,13 @@ pub mod tools {
     pub struct RegisterListenerRequest {
         /// The decision stage the endpoint joins.
         pub stage: WireStage,
+        /// Optional tool-name allowlist: empty applies to every tool. The
+        /// tools pipeline skips a non-matching listener without a
+        /// cross-plugin callback, so a tool-family finalizer (`job_output`,
+        /// terminal_*, glob/grep spill) is never invoked for unrelated
+        /// tools.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub tools: Vec<String>,
         /// The callback endpoint.
         pub endpoint: WireEndpoint,
     }

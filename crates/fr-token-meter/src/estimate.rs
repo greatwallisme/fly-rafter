@@ -150,14 +150,55 @@ pub fn estimate_message(message: &Message) -> u64 {
 /// surface node; 0 when absent or empty.
 #[must_use]
 pub fn estimate_tools_tokens(header: Option<&EpochHeader>) -> u64 {
-    let Some(tools) = header.and_then(|header| header.tools.as_ref()) else {
-        return 0;
-    };
+    estimate_tools_tokens_slice(
+        header
+            .and_then(|header| header.tools.as_deref())
+            .unwrap_or(&[]),
+    )
+}
+
+/// Borrowed twin of [`estimate_tools_tokens`]: counts the exact JSON UTF-16
+/// length through a sink without materializing the serialized tool list.
+#[must_use]
+pub fn estimate_tools_tokens_slice(tools: &[fr_wire::call_config::ToolSchema]) -> u64 {
     if tools.is_empty() {
         return 0;
     }
-    let serialized = serde_json::to_string(tools).unwrap_or_default();
-    ceil_div_4(utf16_len(&serialized)).saturating_add(BLOCK_OVERHEAD)
+    let mut counter = Utf16Counter::default();
+    if serde_json::to_writer(&mut counter, tools).is_err() {
+        counter.units = 0;
+    }
+    ceil_div_4(counter.units).saturating_add(BLOCK_OVERHEAD)
+}
+
+/// Counts UTF-16 code units of a JSON stream without storing it.
+#[derive(Default)]
+struct Utf16Counter {
+    units: u64,
+}
+
+impl std::io::Write for Utf16Counter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut rest = buf;
+        while let Some((&first, tail)) = rest.split_first() {
+            let (width, units): (usize, u64) = if first < 0x80 {
+                (1, 1)
+            } else if first < 0xE0 {
+                (2, 1)
+            } else if first < 0xF0 {
+                (3, 1)
+            } else {
+                (4, 2)
+            };
+            self.units = self.units.saturating_add(units);
+            rest = tail.get(width.saturating_sub(1)..).unwrap_or(&[]);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The system prompt price of a verbatim unknown message: the same

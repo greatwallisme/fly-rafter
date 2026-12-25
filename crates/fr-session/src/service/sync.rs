@@ -25,12 +25,12 @@ impl MirrorKind {
 
 /// One outbound mirror record: a store edge, its per-session delivery
 /// cursor, and the JSON payload the host pump re-emits.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct MirrorRecord {
     pub(super) session: SessionId,
     pub(super) kind: MirrorKind,
     pub(super) cursor: u64,
-    pub(super) payload: serde_json::Value,
+    pub(super) payload: Box<serde_json::value::RawValue>,
 }
 
 /// The outbound mirror log: per-session delivery cursors plus the global
@@ -48,7 +48,7 @@ impl OutboundLog {
         &mut self,
         session: SessionId,
         kind: MirrorKind,
-        payload: serde_json::Value,
+        payload: Box<serde_json::value::RawValue>,
     ) {
         let cursor = self.cursors.entry(session.clone()).or_insert(0);
         *cursor += 1;

@@ -315,11 +315,38 @@ impl ChannelRegistry {
             .remove(&(service.to_owned(), generation_id.to_owned()));
     }
 
+    /// Adopts one proxy worker handle and reaps finished workers.
+    ///
+    /// A retained `JoinHandle` keeps its OS thread's stack mapped after the
+    /// thread exits; one proxy per LLM request otherwise accumulates
+    /// thousands of zombie stacks over a long-lived TUI (the 2026-12-25
+    /// soak: ~2.5 stacks per request, ~6 GiB VIRT and ~50 MiB RSS after
+    /// 10 hours). Joining finished handles here bounds the list to the
+    /// genuinely running requests.
     fn push_worker(&self, worker: std::thread::JoinHandle<()>) {
-        self.workers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(worker);
+        let finished = {
+            let mut workers = self
+                .workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut kept = Vec::with_capacity(workers.len());
+            let mut finished = Vec::new();
+            for handle in workers.drain(..) {
+                if handle.is_finished() {
+                    finished.push(handle);
+                } else {
+                    kept.push(handle);
+                }
+            }
+            kept.push(worker);
+            *workers = kept;
+            finished
+        };
+        for handle in finished {
+            // A panicked proxy already stopped forwarding; the join result
+            // is diagnostic only.
+            drop(handle.join());
+        }
     }
 
     /// Joins every proxy worker (the shell's teardown, after the
@@ -985,5 +1012,46 @@ mod tests {
         assert!(wake.wait());
         wake.mark_ready();
         assert!(!wake.wait(), "the stale abort was cleared");
+    }
+
+    /// Finished proxy handles are joined on the next push, so a long-lived
+    /// shell cannot retain one OS thread stack per LLM request.
+    #[test]
+    fn push_worker_reaps_finished_proxy_handles() {
+        let registry = ChannelRegistry::new();
+        let mut finished = Vec::new();
+        for _ in 0..32 {
+            finished.push(std::thread::spawn(|| {}));
+        }
+        for handle in finished {
+            registry.push_worker(handle);
+        }
+        // Wait until every adopted worker has actually exited, then push one
+        // live worker: the push must join all finished handles and keep only
+        // the live one.
+        for _ in 0..200 {
+            let all_done = registry
+                .workers
+                .lock()
+                .expect("registry lock")
+                .iter()
+                .all(std::thread::JoinHandle::is_finished);
+            if all_done {
+                break;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+        let live = std::thread::Builder::new()
+            .spawn(|| std::thread::park_timeout(std::time::Duration::from_millis(50)))
+            .expect("live worker spawn");
+        registry.push_worker(live);
+        let kept = registry.workers.lock().expect("registry lock").len();
+        assert!(kept <= 2, "finished proxy handles were not reaped: {kept}");
+        registry.join_workers();
+        assert_eq!(
+            registry.workers.lock().expect("registry lock").len(),
+            0,
+            "teardown joins every remaining worker"
+        );
     }
 }

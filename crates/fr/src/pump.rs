@@ -190,15 +190,34 @@ fn session_event_routes(payload: &serde_json::Value) -> Vec<(&'static str, serde
                 EVENT_SESSION_TURN,
                 session_event_envelope(payload, event, Some(data)),
             ));
-            routes.push((EVENT_SESSION_PROJECTION, payload.clone()));
+            routes.push((
+                EVENT_SESSION_PROJECTION,
+                projection_event_envelope(payload, event, kind),
+            ));
         }
-        "user/message" | "request/header" => {
+        "user/message" => {
             routes.push((EVENT_SESSION_TITLE, payload.clone()));
-            routes.push((EVENT_SESSION_PROJECTION, payload.clone()));
+            routes.push((
+                EVENT_SESSION_PROJECTION,
+                projection_event_envelope(payload, event, kind),
+            ));
+        }
+        "request/header" => {
+            routes.push((
+                EVENT_SESSION_TITLE,
+                session_event_envelope(payload, event, Some(title_header_data(event))),
+            ));
+            routes.push((
+                EVENT_SESSION_PROJECTION,
+                projection_event_envelope(payload, event, kind),
+            ));
         }
         "todo/write" | "goal/change" | "tool/call" | "tool/result" | "tool/ptc-dispatch"
         | "command/run" | "command/done" | "plan/mode" => {
-            routes.push((EVENT_SESSION_PROJECTION, payload.clone()));
+            routes.push((
+                EVENT_SESSION_PROJECTION,
+                projection_event_envelope(payload, event, kind),
+            ));
         }
         "sandbox/mode" => {
             let data = event
@@ -223,6 +242,159 @@ fn session_event_routes(payload: &serde_json::Value) -> Vec<(&'static str, serde
         _ => {}
     }
     routes
+}
+
+/// Copies every top-level data key outside `removed`, so producer-added
+/// fields stay verbatim even when the known bulky fields are replaced.
+fn copy_extra_fields(
+    source: &serde_json::Map<String, serde_json::Value>,
+    removed: &[&str],
+) -> serde_json::Map<String, serde_json::Value> {
+    source
+        .iter()
+        .filter(|(key, _)| !removed.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// The projection folds only read a handful of fields per event kind; this
+/// builds the narrow data object they consume instead of deep-cloning the
+/// full row (notably `request/header`'s ~58 KiB tool catalog and `tool/call`
+/// arguments for non-question tools).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the per-event-kind projection slim table mirrors the pump route match in one place"
+)]
+fn projection_data(event: &serde_json::Value, kind: &str) -> serde_json::Value {
+    let Some(data) = event.get("data").and_then(serde_json::Value::as_object) else {
+        return serde_json::json!({});
+    };
+    match kind {
+        "turn/start" | "turn/end" => data.get("turn").map_or_else(
+            || serde_json::json!({}),
+            |turn| serde_json::json!({ "turn": turn }),
+        ),
+        "todo/write" | "goal/change" | "tool/ptc-dispatch" => {
+            serde_json::Value::Object(data.clone())
+        }
+        "user/message" => {
+            let mut slim = copy_extra_fields(data, &["source", "content"]);
+            if let Some(source) = data.get("source") {
+                slim.insert("source".to_owned(), source.clone());
+            }
+            serde_json::Value::Object(slim)
+        }
+        "request/header" => {
+            let tools = event
+                .pointer("/data/header/tools")
+                .and_then(serde_json::Value::as_array)
+                .map(|tools| {
+                    tools
+                        .iter()
+                        .filter(|tool| {
+                            tool.get("name").and_then(serde_json::Value::as_str)
+                                == Some("ask_user_question")
+                        })
+                        .map(|tool| {
+                            let timed = tool
+                                .get("parameters")
+                                .and_then(|parameters| parameters.get("properties"))
+                                .and_then(|properties| properties.get("timedWait"))
+                                .is_some();
+                            let mut slim = serde_json::Map::new();
+                            slim.insert(
+                                "name".to_owned(),
+                                serde_json::Value::String("ask_user_question".to_owned()),
+                            );
+                            if timed {
+                                slim.insert(
+                                    "parameters".to_owned(),
+                                    serde_json::json!({"properties": {"timedWait": null}}),
+                                );
+                            }
+                            serde_json::Value::Object(slim)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            serde_json::json!({ "header": { "tools": tools } })
+        }
+        "tool/call" => {
+            let mut slim =
+                copy_extra_fields(data, &["name", "callId", "arguments", "turn", "step"]);
+            if let Some(name) = data.get("name") {
+                slim.insert("name".to_owned(), name.clone());
+            }
+            if data.get("name").and_then(serde_json::Value::as_str) == Some("ask_user_question") {
+                for key in ["callId", "arguments"] {
+                    if let Some(value) = data.get(key) {
+                        slim.insert(key.to_owned(), value.clone());
+                    }
+                }
+            }
+            serde_json::Value::Object(slim)
+        }
+        "tool/result" => {
+            let mut slim = copy_extra_fields(data, &["message", "error", "meta", "turn", "step"]);
+            if let Some(message) = data.get("message").and_then(serde_json::Value::as_object) {
+                let mut narrow = serde_json::Map::new();
+                for key in ["toolCallId", "isError"] {
+                    if let Some(value) = message.get(key) {
+                        narrow.insert(key.to_owned(), value.clone());
+                    }
+                }
+                if let Some(content) = message.get("content") {
+                    narrow.insert("content".to_owned(), content.clone());
+                }
+                slim.insert("message".to_owned(), serde_json::Value::Object(narrow));
+            }
+            if let Some(error) = data.get("error") {
+                slim.insert("error".to_owned(), error.clone());
+            }
+            serde_json::Value::Object(slim)
+        }
+        "command/run" | "command/done" => {
+            let mut slim = copy_extra_fields(data, &["name", "args", "commandId", "kind"]);
+            for key in ["name", "args", "commandId", "kind"] {
+                if let Some(value) = data.get(key) {
+                    slim.insert(key.to_owned(), value.clone());
+                }
+            }
+            serde_json::Value::Object(slim)
+        }
+        "plan/mode" => data.get("active").map_or_else(
+            || serde_json::json!({}),
+            |active| serde_json::json!({ "active": active }),
+        ),
+        _ => serde_json::Value::Object(data.clone()),
+    }
+}
+
+/// The title listener reads only the model route from a `request/header`
+/// row; dropping the tool catalog keeps the title mirror small.
+fn title_header_data(event: &serde_json::Value) -> serde_json::Value {
+    let config = event
+        .pointer("/data/header/config")
+        .and_then(serde_json::Value::as_object);
+    let Some(config) = config else {
+        return serde_json::json!({});
+    };
+    let mut narrow = serde_json::Map::new();
+    if let Some(provider) = config.get("provider") {
+        narrow.insert("provider".to_owned(), provider.clone());
+    }
+    if let Some(model) = config.get("model") {
+        narrow.insert("model".to_owned(), model.clone());
+    }
+    serde_json::json!({ "header": { "config": narrow } })
+}
+
+fn projection_event_envelope(
+    payload: &serde_json::Value,
+    event: &serde_json::Value,
+    kind: &str,
+) -> serde_json::Value {
+    session_event_envelope(payload, event, Some(projection_data(event, kind)))
 }
 
 /// Drains the session mirror lane into `(event name, payload)` pairs (the

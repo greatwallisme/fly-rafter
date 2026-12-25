@@ -293,6 +293,8 @@ struct RegistryState {
     next_token: u64,
     /// The reserved PTC transport, installed by the Phase 17 runtime.
     ptc_transport: Option<Arc<dyn ToolDefinition>>,
+    /// Monotonic schema-relevant mutation counter (cache invalidation key).
+    revision: u64,
 }
 
 /// Tool registry and execution pipeline.
@@ -336,6 +338,7 @@ impl Drop for ToolRegistration {
             }
         };
         if changed {
+            self.registry.bump_revision();
             self.registry.emitter.tools_change();
         }
     }
@@ -354,9 +357,14 @@ impl Drop for RestrictionRegistration {
     fn drop(&mut self) {
         let mut state = recover(&self.registry.state);
         if let Some(list) = state.restrictions.get_mut(&self.agent) {
+            let before = list.len();
             list.retain(|(id, _)| *id != self.id);
+            let removed = list.len() != before;
             if list.is_empty() {
                 state.restrictions.remove(&self.agent);
+            }
+            if removed {
+                state.revision = state.revision.wrapping_add(1);
             }
         }
     }
@@ -372,7 +380,10 @@ pub struct ModeRegistration {
 
 impl Drop for ModeRegistration {
     fn drop(&mut self) {
-        recover(&self.registry.state).modes.remove(&self.agent);
+        let mut state = recover(&self.registry.state);
+        if state.modes.remove(&self.agent).is_some() {
+            state.revision = state.revision.wrapping_add(1);
+        }
     }
 }
 
@@ -466,6 +477,7 @@ impl ToolRegistry {
                 executions: HashMap::new(),
                 next_token: 0,
                 ptc_transport: None,
+                revision: 0,
             }),
             pre_execute: Mutex::new(Vec::new()),
             execute: Mutex::new(Vec::new()),
@@ -484,7 +496,25 @@ impl ToolRegistry {
 
     /// Installs the reserved PTC transport (the Phase 17 runtime hook).
     pub fn set_ptc_transport(&self, transport: Option<Arc<dyn ToolDefinition>>) {
-        recover(&self.state).ptc_transport = transport;
+        let mut state = recover(&self.state);
+        state.ptc_transport = transport;
+        state.revision = state.revision.wrapping_add(1);
+    }
+
+    /// The current schema-relevant revision (wire-schema cache key).
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        recover(&self.state).revision
+    }
+
+    fn bump_revision(&self) {
+        let mut state = recover(&self.state);
+        state.revision = state.revision.wrapping_add(1);
+    }
+
+    fn note_tools_change(&self) {
+        self.bump_revision();
+        self.emitter.tools_change();
     }
 
     /// Lists every globally registered tool with its canonical output
@@ -715,7 +745,7 @@ impl ToolRegistry {
             }
         }
         drop(state);
-        self.emitter.tools_change();
+        self.note_tools_change();
         Ok(ToolRegistration {
             registry: Arc::clone(self),
             name,
@@ -804,7 +834,7 @@ impl ToolRegistry {
             .or_default()
             .push((id, compiled));
         drop(state);
-        self.emitter.tools_change();
+        self.note_tools_change();
         Ok(RestrictionRegistration {
             registry: Arc::clone(self),
             agent: agent.to_owned(),
@@ -965,7 +995,7 @@ impl ToolRegistry {
         }
         state.modes.insert(agent.to_owned(), mode);
         drop(state);
-        self.emitter.tools_change();
+        self.note_tools_change();
         Ok(ModeRegistration {
             registry: Arc::clone(self),
             agent: agent.to_owned(),
@@ -992,7 +1022,7 @@ impl ToolRegistry {
         let mut state = recover(&self.state);
         state.modes.insert(agent.to_owned(), mode);
         drop(state);
-        self.emitter.tools_change();
+        self.note_tools_change();
         Ok(ModeRegistration {
             registry: Arc::clone(self),
             agent: agent.to_owned(),

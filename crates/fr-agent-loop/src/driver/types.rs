@@ -589,7 +589,6 @@ pub(super) struct RequestBuild<'a> {
     pub(super) turn: u64,
     pub(super) step: u64,
     pub(super) starts_request_series: bool,
-    pub(super) baseline: Option<&'a EpochHeader>,
 }
 
 /// The enter ruling's payload.

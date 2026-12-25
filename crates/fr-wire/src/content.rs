@@ -186,31 +186,9 @@ pub enum ContentBlock {
     Other(RawObject),
 }
 
-/// The `type` tags [`KnownContentBlock`] recognizes.
-const KNOWN_CONTENT_BLOCK_TAGS: &[&str] = &[
-    "text",
-    "reasoning",
-    "image",
-    "file",
-    "tool-call",
-    "tool-addition",
-    "tool-removal",
-];
-
 impl<'de> Deserialize<'de> for ContentBlock {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let tag = value.get("type").and_then(serde_json::Value::as_str);
-        if tag.is_some_and(|tag| KNOWN_CONTENT_BLOCK_TAGS.contains(&tag)) {
-            let known = KnownContentBlock::deserialize(value).map_err(serde::de::Error::custom)?;
-            return Ok(Self::Known(known));
-        }
-        match value {
-            serde_json::Value::Object(map) => Ok(Self::Other(map)),
-            other => Err(serde::de::Error::custom(format!(
-                "a content block must be a JSON object, got {other}"
-            ))),
-        }
+        crate::stream_de::deserialize_content_block(deserializer)
     }
 }
 

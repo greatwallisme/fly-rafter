@@ -733,6 +733,41 @@ folded watermark {existing}",
             .as_ref()
             .map(|cell| cell.observed_seq)
             .filter(|seq| *seq >= 0);
+        // A seeded cell whose filtered new tail is empty needs no relay
+        // round trip: folding zero events leaves the seed state unchanged
+        // and only advances the watermark. Checkpoints run for every live
+        // session every few seconds; without this, a 6-subagent turn paid
+        // one cross-plugin fold call per registered unit even when only
+        // one or two units consumed events in the interval (the 2026-12-25
+        // synchronized checkpoint waves).
+        if let Some(cell) = &current
+            && !log.events.iter().any(|event| {
+                let after = from_seq.is_none_or(|from| {
+                    event
+                        .get("seq")
+                        .and_then(Value::as_i64)
+                        .is_none_or(|seq| seq > from)
+                });
+                let kind_ok = registration.event_types.as_deref().is_none_or(|types| {
+                    event
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| types.iter().any(|allowed| allowed == kind))
+                });
+                after && kind_ok
+            })
+        {
+            let advanced = Cell {
+                state: cell.state.clone(),
+                observed_seq: end_seq,
+                delivered: cell.delivered.clone(),
+            };
+            self.cells
+                .entry(id.to_owned())
+                .or_default()
+                .insert(key.to_owned(), advanced.clone());
+            return Ok(Some(advanced));
+        }
         let state = self.fold.call_fold_filtered(
             &fold,
             log,

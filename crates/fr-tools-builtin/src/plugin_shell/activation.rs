@@ -1247,9 +1247,9 @@ pub(super) type RegistrationRow = (
 /// `job_output`/`job_kill`; the spill-listener registration shape over
 /// the post-execute CPS face).
 pub(super) fn register_finalize_listeners(link: &HostLink) -> Option<()> {
-    for method in [
-        crate::service::METHOD_JOB_OUTPUT_FINALIZE,
-        crate::service::METHOD_JOB_KILL_FINALIZE,
+    for (method, tool_name) in [
+        (crate::service::METHOD_JOB_OUTPUT_FINALIZE, "job_output"),
+        (crate::service::METHOD_JOB_KILL_FINALIZE, "job_kill"),
     ] {
         step(
             link,
@@ -1257,6 +1257,7 @@ pub(super) fn register_finalize_listeners(link: &HostLink) -> Option<()> {
             fr_wire::services::tools::METHOD_REGISTER_LISTENER,
             serde_json::to_vec(&json!({
                 "stage": "post-execute",
+                "tools": [tool_name],
                 "endpoint": {
                     "service": crate::service::SERVICE_NAME,
                     "method": method,
@@ -1274,6 +1275,7 @@ pub(super) fn register_finalize_listeners(link: &HostLink) -> Option<()> {
         fr_wire::services::tools::METHOD_REGISTER_LISTENER,
         serde_json::to_vec(&json!({
             "stage": "post-execute",
+            "tools": crate::terminal_tools::TERMINAL_TOOL_NAMES,
             "endpoint": {
                 "service": crate::service::SERVICE_NAME,
                 "method": crate::service::METHOD_TERMINAL_FINALIZE,
@@ -1293,13 +1295,13 @@ pub(super) fn register_spill_listeners(link: &HostLink) -> Option<()> {
         (crate::service::METHOD_GLOB_SPILL, "glob"),
         (crate::service::METHOD_GREP_SPILL, "grep"),
     ] {
-        let _ = tool_name;
         step(
             link,
             fr_wire::services::tools::SERVICE_NAME,
             fr_wire::services::tools::METHOD_REGISTER_LISTENER,
             serde_json::to_vec(&json!({
                 "stage": "post-execute",
+                "tools": [tool_name],
                 "endpoint": {
                     "service": crate::service::SERVICE_NAME,
                     "method": method,

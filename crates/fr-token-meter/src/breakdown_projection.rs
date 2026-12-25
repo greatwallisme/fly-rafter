@@ -18,8 +18,7 @@
 use fr_wire::event::{SessionEvent, SessionEventData, SurfaceOp};
 use serde_json::Value;
 
-use crate::estimate::{estimate_message, estimate_tools_tokens};
-use fr_session::canonical_header;
+use crate::estimate::estimate_message;
 
 /// One surviving `system/message` node and its heuristic price (the
 /// `systemNodeSchema` shape).
@@ -246,7 +245,9 @@ pub fn apply_context_breakdown(
     let mut unclaimed = state.clone();
     unclaimed.claim = None;
     if let SessionEventData::RequestHeader(data) = &event.data {
-        let tools_tokens = estimate_tools_tokens(Some(&canonical_header(&data.header)));
+        let tools_tokens = crate::estimate::estimate_tools_tokens_slice(
+            data.header.tools.as_deref().unwrap_or(&[]),
+        );
         if tools_tokens != unclaimed.breakdown.tools_tokens {
             unclaimed.breakdown.tools_tokens = tools_tokens;
         }

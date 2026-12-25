@@ -636,6 +636,21 @@ fn taskkill_process_tree(pid: u32) {
         .status();
 }
 
+/// Fast process-group emptiness check: `kill(-pgid, 0)` returning `ESRCH`
+/// proves the group has no members, avoiding a full `/proc` scan on the
+/// normal clean-exit path. A successful probe still uses the `/proc` walk
+/// to exclude zombie-only groups.
+#[cfg(target_os = "linux")]
+fn linux_group_is_empty(process_group_id: i32) -> bool {
+    // SAFETY: `kill(-pgid, 0)` is a read-only group liveness probe with no
+    // pointer arguments.
+    let probe = unsafe { libc::kill(-process_group_id, 0) };
+    if probe == 0 {
+        return linux_group_has_live_members(process_group_id) == Some(false);
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 /// Whether any live process still belongs to the POSIX process group
 /// (the dsh `/proc` member probe, Linux only).
 ///
@@ -1386,7 +1401,7 @@ fn spawn_waiter(
             // shared-timer-clears-on-exit judgment); the Windows tier
             // keeps the outcome-slot liveness check.
             #[cfg(target_os = "linux")]
-            if linux_group_has_live_members(wait_state.group_pid) == Some(false) {
+            if linux_group_is_empty(wait_state.group_pid) {
                 wait_state.range_gone.store(true, Ordering::Release);
             }
             // The range is gone: drop the host-exit registration so the

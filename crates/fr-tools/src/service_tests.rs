@@ -379,6 +379,7 @@ fn register_without_seam_fails() {
     let mut service = ToolsService::new(registry, events);
     let request = RegisterListenerRequest {
         stage: WireStage::PreExecute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 7,
@@ -424,6 +425,7 @@ fn pre_execute_endpoint_delegates_then_transforms() {
     register(&service, echo_tool("echo"));
     let request = RegisterListenerRequest {
         stage: WireStage::PreExecute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -466,6 +468,7 @@ fn pre_execute_endpoint_veto_skips_rest() {
     // its final answer vetoes the would-run listener behind it.
     let request = RegisterListenerRequest {
         stage: WireStage::PreExecute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -494,6 +497,7 @@ fn pre_execute_endpoint_failure_denies() {
     register(&service, echo_tool("echo"));
     let request = RegisterListenerRequest {
         stage: WireStage::PreExecute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -562,6 +566,7 @@ fn execute_endpoint_arms_deadline_and_replaces() {
     register(&service, sleeping_tool("slow", None, 80));
     let request = RegisterListenerRequest {
         stage: WireStage::Execute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -603,6 +608,7 @@ fn execute_endpoint_plain_delegate_passes_through() {
     register(&service, echo_tool("echo"));
     let request = RegisterListenerRequest {
         stage: WireStage::Execute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -655,6 +661,7 @@ fn post_execute_endpoint_folds_contexts() {
     register(&service, echo_tool("echo"));
     let request = RegisterListenerRequest {
         stage: WireStage::PostExecute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -848,6 +855,7 @@ fn unregister_listener_detaches() {
     register(&service, echo_tool("echo"));
     let request = RegisterListenerRequest {
         stage: WireStage::PreExecute,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "policy".to_owned(),
             method: 9,
@@ -1495,6 +1503,7 @@ fn dispatch_log_final_answer_short_circuits_the_chain() {
     }));
     let request = RegisterListenerRequest {
         stage: WireStage::DispatchLog,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "spill".to_owned(),
             method: 1,
@@ -1540,6 +1549,7 @@ fn dispatch_log_delegate_reports_the_downstream_content() {
     }));
     let request = RegisterListenerRequest {
         stage: WireStage::DispatchLog,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "spill".to_owned(),
             method: 1,
@@ -1568,6 +1578,7 @@ fn dispatch_log_dead_endpoint_logs_the_settled_content() {
     }));
     let request = RegisterListenerRequest {
         stage: WireStage::DispatchLog,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "spill".to_owned(),
             method: 1,
@@ -1596,6 +1607,7 @@ fn dispatch_log_unregistration_drops_the_listener() {
     }));
     let request = RegisterListenerRequest {
         stage: WireStage::DispatchLog,
+        tools: Vec::new(),
         endpoint: WireEndpoint {
             service: "spill".to_owned(),
             method: 1,

@@ -53,6 +53,7 @@ use crate::persist::tracker::lock;
 use crate::store::DetachHandle;
 use crate::store::SessionStore;
 use crate::vocabulary::EventVocabulary;
+use fr_wire::event::SessionEvent;
 use fr_wire::ids::SessionId;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -63,14 +64,35 @@ use std::sync::Mutex;
 #[cfg(test)]
 use crate::persist::SessionAccess;
 #[cfg(test)]
-use fr_wire::event::SessionEvent;
-#[cfg(test)]
 use fr_wire::event::SessionEventData;
 
 mod sync;
 use sync::{MirrorKind, OutboundLog};
 mod listeners;
 use listeners::{decode_append, decode_meta, decode_seed, persistence_text, projected_read_event};
+
+/// One mirrored session event payload: serialized directly from the typed
+/// event without materializing an intermediate `Value` tree.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventMirror<'a> {
+    session_id: &'a str,
+    event: &'a SessionEvent,
+}
+
+/// The identity-only mirror payload for created/flush/disposed edges.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdMirror<'a> {
+    session_id: &'a str,
+}
+
+fn id_mirror(id: &SessionId) -> Result<Box<serde_json::value::RawValue>, String> {
+    serde_json::value::to_raw_value(&IdMirror {
+        session_id: id.as_str(),
+    })
+    .map_err(|error| format!("session mirror encode failed: {error}"))
+}
 mod lifecycle;
 use lifecycle::{
     service_create, service_dispose, service_fork, service_fork_seed, service_restore,
@@ -295,13 +317,12 @@ impl SessionService {
             if lock(&announced_event).contains(id) {
                 backend_event.route_live(id, event);
             }
-            let payload = serde_json::to_value(event)
-                .map_err(|error| format!("session mirror encode failed: {error}"))?;
-            lock(&outbound_event).push(
-                id.clone(),
-                MirrorKind::Event,
-                serde_json::json!({ "sessionId": id.as_str(), "event": payload }),
-            );
+            let payload = serde_json::value::to_raw_value(&EventMirror {
+                session_id: id.as_str(),
+                event,
+            })
+            .map_err(|error| format!("session mirror encode failed: {error}"))?;
+            lock(&outbound_event).push(id.clone(), MirrorKind::Event, payload);
             Ok(())
         }));
 
@@ -315,11 +336,7 @@ impl SessionService {
         }));
         let outbound_flush = Arc::clone(&outbound);
         store.subscribe_flush(Arc::new(move |id| {
-            lock(&outbound_flush).push(
-                id.clone(),
-                MirrorKind::Flush,
-                serde_json::json!({ "sessionId": id.as_str() }),
-            );
+            lock(&outbound_flush).push(id.clone(), MirrorKind::Flush, id_mirror(id)?);
             Ok(())
         }));
 
@@ -333,11 +350,7 @@ impl SessionService {
         store.subscribe_disposed(Arc::new(move |id| {
             lock(&announced_disposed).remove(id);
             lock(&handles_disposed).remove(id);
-            lock(&outbound_disposed).push(
-                id.clone(),
-                MirrorKind::Disposed,
-                serde_json::json!({ "sessionId": id.as_str() }),
-            );
+            lock(&outbound_disposed).push(id.clone(), MirrorKind::Disposed, id_mirror(id)?);
             backend_disposed
                 .close_session(id)
                 .map_err(|error| error.to_string())
@@ -349,11 +362,7 @@ impl SessionService {
         let outbound_created = Arc::clone(&outbound);
         store.subscribe_created(Arc::new(move |id| {
             lock(&announced_created).insert(id.clone());
-            lock(&outbound_created).push(
-                id.clone(),
-                MirrorKind::Created,
-                serde_json::json!({ "sessionId": id.as_str() }),
-            );
+            lock(&outbound_created).push(id.clone(), MirrorKind::Created, id_mirror(id)?);
             Ok(())
         }));
 

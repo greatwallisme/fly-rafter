@@ -19,7 +19,9 @@ pub struct Observation {
     /// paged cold read; live reads carry `None`.
     pub revision: Option<String>,
     /// The contiguous events at the cut (from the requested start index
-    /// through `total`).
+    /// through `total`). A filtered observation carries the `-filtered`
+    /// source suffix and only the requested event types; `total` remains
+    /// the full raw log length.
     pub events: Vec<Value>,
 }
 
@@ -177,6 +179,18 @@ pub trait Seams: Send + Sync {
     /// The observation refusal.
     fn observe(&self, id: &str) -> Result<Observation, String>;
 
+    /// Reads only one session's immutable header (the depth and delegation
+    /// context providers' read). Production overrides this with a
+    /// header-only persistence probe so prompt assembly never serializes a
+    /// child's whole transcript; the default keeps test seams on `observe`.
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal.
+    fn session_header(&self, id: &str) -> Result<Value, String> {
+        Ok(self.observe(id)?.header)
+    }
+
     /// Observes one live or stored session starting at event index
     /// `start`: the returned `events` cover exactly `start..total` and
     /// `total` is the full log length (the tail-read face the catalog
@@ -186,6 +200,21 @@ pub trait Seams: Send + Sync {
     ///
     /// The observation refusal, including a start beyond the log.
     fn observe_from(&self, id: &str, start: u64) -> Result<Observation, String>;
+
+    /// Observes one session starting at `start`, narrowed to the durable
+    /// `subagent/catalog` rows (the catalog poll's cheap tail read).
+    ///
+    /// Production reads ride the filtered persistence faces so a
+    /// descendant's appended transcript never crosses the wire for the
+    /// catalog fold. The default falls back to the full tail for test
+    /// seams and legacy providers.
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal, including a start beyond the log.
+    fn observe_catalog_from(&self, id: &str, start: u64) -> Result<Observation, String> {
+        self.observe_from(id, start)
+    }
 
     /// Reads one projection's state (dsh `sessionProjections` state-of).
     ///

@@ -155,7 +155,6 @@ pub(super) fn handle_tick(ctx: TickContext<'_>) {
         disabled_modules,
         completion_in_flight,
         completion_tx,
-        last_subagent_refresh,
         last_subagent_refresh_error,
         last_preview_refresh,
         was_running,
@@ -246,8 +245,10 @@ pub(super) fn handle_tick(ctx: TickContext<'_>) {
         sync_terminal_resize(&link, &mut core.model);
     }
     let tree_wanted = core.model.subagent_panel || !core.model.running_delegations().is_empty();
-    if tree_wanted && last_subagent_refresh.elapsed() >= std::time::Duration::from_millis(500) {
-        *last_subagent_refresh = std::time::Instant::now();
+    // Child lifecycle, session/status edges and explicit subagent start/end
+    // events mark the tree dirty; idle ticks do no catalog reads.
+    if tree_wanted && core.subagent_tree_dirty {
+        core.subagent_tree_dirty = false;
         match refresh_subagent_tree(&link, &mut core.model) {
             Ok(true) => {
                 *dirty = true;
@@ -395,7 +396,9 @@ pub(super) fn desired_program_status(model: &crate::model::Model) -> ProgramStat
     reason = "the frame renderer owns terminal, core, palette, color and transition trackers"
 )]
 pub(super) fn render_frame(
-    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
+    terminal: &mut ratatui::Terminal<
+        ratatui::backend::CrosstermBackend<std::io::BufWriter<std::fs::File>>,
+    >,
     core: &mut UiCore,
     palette: &Palette,
     color: ColorMode,

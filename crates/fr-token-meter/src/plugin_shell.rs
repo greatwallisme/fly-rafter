@@ -21,23 +21,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::file_text_cache::{FileTextCache, lock as lock_file_text_cache};
-use crate::meter::{ReplayState, RouteResolvers, fold_event, measure};
+use crate::meter::{ReplayState, RouteResolvers, fold_event};
 
 /// The provided-service name consumers inject.
 pub const SERVICE_NAME: &str = fr_wire::services::token_meter::SERVICE_NAME;
 
 const fn default_true() -> bool {
     true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MeasureRequest {
-    id: String,
-    #[serde(default)]
-    request_header: Option<fr_wire::event::EpochHeader>,
-    #[serde(default = "default_true")]
-    include_nodes: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,6 +189,10 @@ pub struct ShellState {
     /// LLM/fs path-resolution chain (whose `fr-tools-builtin` lock can be
     /// held across a TUI approval wait).
     file_text_cache: std::sync::Mutex<crate::file_text_cache::FileTextCache>,
+    /// Last raw request-header JSON and its canonical envelope, keyed by
+    /// session, so repeated measures with the same caller header compare raw
+    /// JSON instead of reparsing the full tool catalog every call.
+    canonical_headers: HashMap<String, (String, std::sync::Arc<fr_wire::event::EpochHeader>)>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -347,6 +341,7 @@ impl ShellState {
             link,
             sessions: LruSessions::default(),
             file_text_cache: std::sync::Mutex::new(FileTextCache::default()),
+            canonical_headers: HashMap::new(),
         })
     }
 }
@@ -438,16 +433,46 @@ impl ShellState {
     /// untouched, so the same malformed event fails identically on
     /// every retry.
     fn serve_measure(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let request: MeasureRequest = serde_json::from_slice(payload)
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MeasureWire<'a> {
+            id: String,
+            #[serde(default)]
+            #[serde(borrow)]
+            request_header: Option<&'a serde_json::value::RawValue>,
+            #[serde(default = "default_true")]
+            include_nodes: bool,
+        }
+        let request: MeasureWire<'_> = serde_json::from_slice(payload)
             .map_err(|error| format!("measure payload must be JSON: {error}"))?;
         let id = request.id;
-        let request_header = request.request_header;
         let include_nodes = request.include_nodes;
         let Self {
             link,
             sessions,
             file_text_cache,
+            canonical_headers,
         } = self;
+        let cached_header = match request.request_header {
+            Some(raw) => {
+                let raw = raw.get();
+                if let Some((source, canonical)) = canonical_headers.get(&id)
+                    && source == raw
+                {
+                    Some(std::sync::Arc::clone(canonical))
+                } else {
+                    let header: fr_wire::event::EpochHeader =
+                        serde_json::from_str(raw).map_err(|error| error.to_string())?;
+                    let canonical = std::sync::Arc::new(fr_session::canonical_header(&header));
+                    canonical_headers.insert(
+                        id.clone(),
+                        (raw.to_owned(), std::sync::Arc::clone(&canonical)),
+                    );
+                    Some(canonical)
+                }
+            }
+            None => None,
+        };
         let state = sessions.entry(&id);
         let from = state.consumed_events;
         let read = SessionReadRequest {
@@ -485,7 +510,8 @@ impl ShellState {
             image_prices,
             file_text,
         };
-        let mut measurement = measure(state, request_header.as_ref(), &resolvers)?;
+        let mut measurement =
+            crate::meter::measure_resolved(state, cached_header.as_ref(), &resolvers)?;
         if !include_nodes {
             measurement.nodes.clear();
         }

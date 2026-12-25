@@ -60,11 +60,11 @@ impl Error for SessionClientError {
 /// The `session.append` request body (declaration order is the wire order).
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AppendRequest<'a> {
+struct AppendRequest<'a, D: ?Sized> {
     id: &'a str,
     #[serde(rename = "type")]
     type_name: &'a str,
-    data: &'a serde_json::Value,
+    data: &'a D,
     #[serde(skip_serializing_if = "Option::is_none")]
     surface_op: Option<&'a SurfaceOp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,6 +117,32 @@ impl SessionClient {
         &self,
         type_name: &str,
         data: &serde_json::Value,
+        surface_op: Option<&SurfaceOp>,
+        source_event_seqs: Option<&[SessionSeq]>,
+    ) -> Result<SessionEvent, SessionClientError> {
+        self.append_serializable(type_name, data, surface_op, source_event_seqs)
+    }
+
+    /// Appends one typed payload without first building a `Value` tree: the
+    /// request serializer writes the typed struct directly onto the wire.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport failure or the reply contract mismatch.
+    pub fn append_typed<T: serde::Serialize + ?Sized>(
+        &self,
+        type_name: &str,
+        data: &T,
+        surface_op: Option<&SurfaceOp>,
+        source_event_seqs: Option<&[SessionSeq]>,
+    ) -> Result<SessionEvent, SessionClientError> {
+        self.append_serializable(type_name, data, surface_op, source_event_seqs)
+    }
+
+    fn append_serializable<T: serde::Serialize + ?Sized>(
+        &self,
+        type_name: &str,
+        data: &T,
         surface_op: Option<&SurfaceOp>,
         source_event_seqs: Option<&[SessionSeq]>,
     ) -> Result<SessionEvent, SessionClientError> {

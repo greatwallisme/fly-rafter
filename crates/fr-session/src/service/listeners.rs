@@ -5,6 +5,49 @@ use crate::store::SessionMeta;
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SurfaceOp;
 
+/// Decodes one `session.append` request's raw fields: the dsh
+/// `append(type, data, opts?)` contract over the wire. Routing between the
+/// plugin-record path and the typed path stays with the caller.
+pub(super) fn decode_append(request: &serde_json::Value) -> Result<AppendParts, String> {
+    let type_name = require_str(request, "type")?;
+    let data_value = request
+        .get("data")
+        .cloned()
+        .ok_or_else(|| "session service payload requires data".to_owned())?;
+    let surface_op = match request.get("surfaceOp") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(
+            serde_json::from_value::<SurfaceOp>(value.clone())
+                .map_err(|error| format!("surfaceOp must be a wire surface op: {error}"))?,
+        ),
+    };
+    let source_event_seqs = match request.get("sourceEventSeqs") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(
+            serde_json::from_value::<Vec<fr_wire::ids::SessionSeq>>(value.clone()).map_err(
+                |error| {
+                    let detail = error.to_string();
+                    if detail.contains("safe integer") {
+                        format!("sourceEventSeqs {detail}")
+                    } else {
+                        format!("sourceEventSeqs must be a seq array: {error}")
+                    }
+                },
+            )?,
+        ),
+    };
+    Ok((type_name, data_value, surface_op, source_event_seqs))
+}
+
+/// One decoded `session.append` request: type key, raw data object, and
+/// the optional surface metadata.
+pub(super) type AppendParts = (
+    String,
+    serde_json::Value,
+    Option<SurfaceOp>,
+    Option<Vec<fr_wire::ids::SessionSeq>>,
+);
+
 /// One metadata observer's projected event: the identity fields plus the
 /// requested `data` keys (empty allowlist keeps `{}` and never touches the
 /// event body). Used by `SESSION_READ`'s optional `dataFields` projection.
@@ -84,53 +127,6 @@ pub(super) fn decode_seed(request: &serde_json::Value) -> Result<Vec<SessionEven
             .map_err(|error| format!("seed events must be wire event envelopes: {error}")),
     }
 }
-
-/// Decodes one `session.append` request's raw fields: the dsh
-/// `append(type, data, opts?)` contract over the wire. Routing between the
-/// plugin-record path and the typed path stays with the caller.
-pub(super) fn decode_append(request: &serde_json::Value) -> Result<AppendParts, String> {
-    let type_name = require_str(request, "type")?;
-    let data_value = request
-        .get("data")
-        .cloned()
-        .ok_or_else(|| "session service payload requires data".to_owned())?;
-    let surface_op = match request.get("surfaceOp") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(value) => Some(
-            serde_json::from_value::<SurfaceOp>(value.clone())
-                .map_err(|error| format!("surfaceOp must be a wire surface op: {error}"))?,
-        ),
-    };
-    let source_event_seqs = match request.get("sourceEventSeqs") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(value) => Some(
-            serde_json::from_value::<Vec<fr_wire::ids::SessionSeq>>(value.clone()).map_err(
-                |error| {
-                    let detail = error.to_string();
-                    if detail.contains("safe integer") {
-                        // A member outside the dsh safe-integer domain: a
-                        // range violation, not a shape violation. The
-                        // exact value travels inside the SessionSeq
-                        // refusal text.
-                        format!("sourceEventSeqs {detail}")
-                    } else {
-                        format!("sourceEventSeqs must be a seq array: {error}")
-                    }
-                },
-            )?,
-        ),
-    };
-    Ok((type_name, data_value, surface_op, source_event_seqs))
-}
-
-/// One decoded `session.append` request: type key, raw data object, and
-/// the optional surface metadata.
-pub(super) type AppendParts = (
-    String,
-    serde_json::Value,
-    Option<SurfaceOp>,
-    Option<Vec<fr_wire::ids::SessionSeq>>,
-);
 
 pub(super) fn persistence_text(error: &PersistError) -> ListenerError {
     error.to_string()

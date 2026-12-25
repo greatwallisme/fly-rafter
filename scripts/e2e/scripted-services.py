@@ -750,7 +750,7 @@ def _cmd_workflow_studio(argv):
                     with self.server.lock:
                         self.server.child_turns[label] += 1
                         turn = self.server.child_turns[label]
-                    if turn == 1:
+                    if turn == 1 or (label == "beta" and turn == 2):
                         time.sleep(30)
                     reply = text_body(f"{label} result {turn}")
                 else:
@@ -793,12 +793,305 @@ def _cmd_workflow_studio(argv):
     finally:
         sys.argv = _saved_argv
 
+def _cmd_subagents_soak(argv):
+    """Scripted Messages endpoint for scripts/e2e/tui-subagents-soak.sh.
+
+    The parent model starts ``--children`` continuable subagents in one
+    assistant turn and then keeps doing its own tool work. Every child
+    streams text chunks and calls a short bash tool on each step, so the
+    soak exercises concurrent streaming, tool dispatch, session appends
+    and the subagent catalog/listing paths without any external provider.
+    """
+    import argparse
+    import json
+    import re
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    PREAMBLE = (
+        ': ping\n\n'
+        'event: message_start\n'
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}\n\n'
+    )
+
+    def event(name, payload):
+        return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
+
+    def tool_start(index, call_id, name, arguments):
+        return (
+            event(
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": index,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": call_id,
+                        "name": name,
+                        "input": {},
+                    },
+                },
+            )
+            + event(
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": json.dumps(arguments),
+                    },
+                },
+            )
+            + event("content_block_stop", {"type": "content_block_stop", "index": index})
+        )
+
+    def finish(stop_reason, output_tokens=9):
+        return (
+            event(
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": stop_reason},
+                    "usage": {"output_tokens": output_tokens},
+                },
+            )
+            + event("message_stop", {"type": "message_stop"})
+        )
+
+    def multi_tool_parts(calls):
+        parts = [(PREAMBLE, 0.0)]
+        for index, (call_id, name, arguments) in enumerate(calls):
+            parts.append((tool_start(index, call_id, name, arguments), 0.0))
+        parts.append((finish("tool_use"), 0.0))
+        return parts
+
+    def streaming_tool_parts(chunks, chunk_delay_ms, call_id, name, arguments):
+        parts = [(PREAMBLE, 0.0)]
+        parts.append(
+            (
+                event(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                ),
+                0.0,
+            )
+        )
+        delay = chunk_delay_ms / 1000.0
+        for chunk in chunks:
+            parts.append(
+                (
+                    event(
+                        "content_block_delta",
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": chunk},
+                        },
+                    ),
+                    delay,
+                )
+            )
+        parts.append((event("content_block_stop", {"type": "content_block_stop", "index": 0}), 0.0))
+        parts.append((tool_start(1, call_id, name, arguments), 0.0))
+        parts.append((finish("tool_use"), 0.0))
+        return parts
+
+    def text_only_parts(text):
+        return [
+            (PREAMBLE, 0.0),
+            (
+                event(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                ),
+                0.0,
+            ),
+            (
+                event(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": text},
+                    },
+                ),
+                0.0,
+            ),
+            (event("content_block_stop", {"type": "content_block_stop", "index": 0}), 0.0),
+            (finish("end_turn", 4), 0.0),
+        ]
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *_args):
+            return
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length).decode("utf-8", "replace")
+            with self.server.lock:
+                self.server.requests.append(body)
+            if (
+                '"purpose":"session-title"' in body
+                or "Create a concise title for an AI coding-assistant session" in body
+                or "Generate the session title from this JSON array" in body
+            ):
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            deadline_passed = (
+                self.server.deadline is not None
+                and time.monotonic() >= self.server.deadline
+            )
+            child = re.search(r"SOAK_CHILD:(\d+)", body)
+            if child is not None:
+                index = child.group(1)
+                with self.server.lock:
+                    self.server.child_turns[index] = (
+                        self.server.child_turns.get(index, 0) + 1
+                    )
+                    turn = self.server.child_turns[index]
+                if deadline_passed:
+                    parts = text_only_parts(f"soak child {index} done")
+                else:
+                    chunks = [
+                        f"soak child {index} step {turn} ",
+                        "streaming ",
+                        "tick ",
+                        "payload ",
+                        "still ",
+                        "working ",
+                        "on ",
+                        "it. ",
+                    ][: self.server.chunks]
+                    parts = streaming_tool_parts(
+                        chunks,
+                        self.server.chunk_delay_ms,
+                        f"call_soak_child_{index}_{turn}",
+                        "bash",
+                        {
+                            "command": f"sleep 0.6; printf soak-child-{index}-{turn}",
+                            "description": f"soak child {index} tick {turn}",
+                        },
+                    )
+            elif "SOAK_PARENT" in body:
+                with self.server.lock:
+                    self.server.parent_turns += 1
+                    turn = self.server.parent_turns
+                if deadline_passed:
+                    parts = text_only_parts("soak complete")
+                elif turn == 1:
+                    calls = [
+                        (
+                            f"call_soak_sub_{index}",
+                            "subagent",
+                            {
+                                "description": f"soak child {index}",
+                                "prompt": f"SOAK_CHILD:{index} keep working on the soak workload",
+                            },
+                        )
+                        for index in range(1, self.server.children + 1)
+                    ]
+                    parts = multi_tool_parts(calls)
+                elif turn % 3 == 0:
+                    parts = multi_tool_parts(
+                        [
+                            (
+                                f"call_soak_list_{turn}",
+                                "list_agents",
+                                {"scope": "descendants"},
+                            )
+                        ]
+                    )
+                else:
+                    parts = multi_tool_parts(
+                        [
+                            (
+                                f"call_soak_parent_{turn}",
+                                "bash",
+                                {
+                                    "command": f"sleep 0.8; printf soak-parent-{turn}",
+                                    "description": f"soak parent tick {turn}",
+                                },
+                            )
+                        ]
+                    )
+            else:
+                parts = text_only_parts("soak fallback")
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for payload, delay in parts:
+                    self.wfile.write(payload.encode())
+                    self.wfile.flush()
+                    if delay > 0:
+                        time.sleep(delay)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+        def do_GET(self):  # noqa: N802
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def main():
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--port-file", required=True)
+        parser.add_argument("--children", type=int, default=6)
+        parser.add_argument("--duration-ms", type=int, default=0)
+        parser.add_argument("--chunk-delay-ms", type=int, default=25)
+        parser.add_argument("--chunks", type=int, default=8)
+        args = parser.parse_args(argv)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.requests = []
+        server.lock = threading.Lock()
+        server.parent_turns = 0
+        server.child_turns = {}
+        server.children = max(1, args.children)
+        server.chunk_delay_ms = max(0, args.chunk_delay_ms)
+        server.chunks = max(1, args.chunks)
+        server.deadline = (
+            time.monotonic() + args.duration_ms / 1000.0
+            if args.duration_ms > 0
+            else None
+        )
+        with open(args.port_file, "w", encoding="utf-8") as handle:
+            handle.write(str(server.server_address[1]))
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return 0
+
+    return main()
+
+
 COMMANDS = {
     "tui-smoke": _cmd_tui_smoke,
     "tui-preset-tools": _cmd_tui_preset_tools,
     "tui-skill": _cmd_tui_skill,
     "lsp": _cmd_lsp,
     "workflow-studio": _cmd_workflow_studio,
+    "subagents-soak": _cmd_subagents_soak,
 }
 
 def main() -> int:

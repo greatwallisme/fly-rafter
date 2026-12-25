@@ -251,6 +251,15 @@ fn boot_usage_error() -> ExitCode {
     ExitCode::from(1)
 }
 
+/// Worker count for the host multi-thread runtime: the host CPU count, with
+/// the kernel contract's two-worker floor as the fallback when the platform
+/// cannot report parallelism.
+fn runtime_worker_threads() -> usize {
+    const MIN_MULTI_THREAD_WORKERS: usize = 2;
+    std::thread::available_parallelism()
+        .map_or(MIN_MULTI_THREAD_WORKERS, std::num::NonZeroUsize::get)
+}
+
 /// Drives the boot chain on the current-thread runtime and maps the
 /// outcome to the process exit code.
 fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
@@ -320,6 +329,7 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
     // current-thread runtime's only thread starving the driver is the
     // 2026-11-11 deadlock the kernel now refuses outright).
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(runtime_worker_threads())
         .enable_all()
         .build();
     let Ok(runtime) = runtime else {

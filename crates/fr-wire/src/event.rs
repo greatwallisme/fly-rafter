@@ -430,7 +430,7 @@ impl<'de> Deserialize<'de> for ReplaceTag {
 }
 
 /// The `turn/start` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStartData {
     /// The turn ordinal being opened.
@@ -441,7 +441,7 @@ pub struct TurnStartData {
 }
 
 /// The `turn/end` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnEndData {
     /// The turn ordinal being closed.
@@ -454,7 +454,7 @@ pub struct TurnEndData {
 }
 
 /// The `step/start` and `step/end` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepBoundsData {
     /// The owning turn ordinal.
@@ -467,7 +467,7 @@ pub struct StepBoundsData {
 }
 
 /// The `developer/message` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeveloperMessageData {
     /// The owning turn ordinal.
@@ -486,7 +486,7 @@ pub struct DeveloperMessageData {
 }
 
 /// The `system/message` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMessageData {
     /// The owning turn ordinal.
@@ -501,7 +501,7 @@ pub struct SystemMessageData {
 }
 
 /// The `assistant/message` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessageData {
     /// The owning turn ordinal.
@@ -528,7 +528,7 @@ pub struct AssistantMessageData {
 }
 
 /// The `assistant/attempt` payload (no surface message was committed).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantAttemptData {
     /// The owning turn ordinal.
@@ -544,7 +544,7 @@ pub struct AssistantAttemptData {
 }
 
 /// The `tool/call` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallData {
     /// The owning turn ordinal.
@@ -563,7 +563,7 @@ pub struct ToolCallData {
 }
 
 /// The `tool/result` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResultData {
     /// The owning turn ordinal.
@@ -585,7 +585,7 @@ pub struct ToolResultData {
 }
 
 /// The `request/header` payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestHeaderData {
     /// The full header snapshot for the next request.
@@ -602,7 +602,7 @@ pub struct RequestHeaderData {
 }
 
 /// The `session/end-seed` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EndSeedData {
     /// Marks the fork-inherited cut; only the session constructor and fork
@@ -780,6 +780,20 @@ impl SessionEventData {
     pub fn from_parts(type_name: &str, data: serde_json::Value) -> Result<Self, String> {
         deserialize_data(type_name, data)
     }
+
+    /// Typed twin of [`Self::from_parts`] that decodes the raw `data` JSON
+    /// slice directly, skipping the intermediate `Value` tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns the envelope decoder's refusal when `data` does not match
+    /// `type_name`'s payload shape.
+    pub fn from_raw_json(
+        type_name: &str,
+        data: &serde_json::value::RawValue,
+    ) -> Result<Self, String> {
+        deserialize_data_raw(type_name, data.get())
+    }
 }
 
 impl Serialize for SessionEvent {
@@ -827,50 +841,108 @@ impl Serialize for SessionEventData {
     }
 }
 
-impl<'de> Deserialize<'de> for SessionEvent {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = RawObject::deserialize(deserializer)?;
-        Self::deserialize_from_map(raw).map_err(serde::de::Error::custom)
+/// Streaming envelope decoder: known event types decode their `data` object
+/// directly into the typed payload (wire order puts `type` before `data`), so
+/// hot readers such as token-meter and subagent do not build a full `Value`
+/// tree for every session event first. Out-of-order input falls back to the
+/// value decoder after the map is read.
+struct EventDataSeed<'a>(&'a str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for EventDataSeed<'_> {
+    type Value = SessionEventData;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        fn parse<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<T, D::Error> {
+            T::deserialize(deserializer)
+        }
+        Ok(match self.0 {
+            event_type::TURN_START => SessionEventData::TurnStart(parse(deserializer)?),
+            event_type::TURN_END => SessionEventData::TurnEnd(parse(deserializer)?),
+            event_type::STEP_START => SessionEventData::StepStart(parse(deserializer)?),
+            event_type::STEP_END => SessionEventData::StepEnd(parse(deserializer)?),
+            event_type::USER_MESSAGE => SessionEventData::UserMessage(parse(deserializer)?),
+            event_type::DEVELOPER_MESSAGE => {
+                SessionEventData::DeveloperMessage(parse(deserializer)?)
+            }
+            event_type::SYSTEM_MESSAGE => SessionEventData::SystemMessage(parse(deserializer)?),
+            event_type::ASSISTANT_MESSAGE => {
+                SessionEventData::AssistantMessage(parse(deserializer)?)
+            }
+            event_type::ASSISTANT_ATTEMPT => {
+                SessionEventData::AssistantAttempt(parse(deserializer)?)
+            }
+            event_type::TOOL_CALL => SessionEventData::ToolCall(parse(deserializer)?),
+            event_type::TOOL_RESULT => SessionEventData::ToolResult(parse(deserializer)?),
+            event_type::REQUEST_HEADER => SessionEventData::RequestHeader(parse(deserializer)?),
+            event_type::REQUEST_CONTEXT => SessionEventData::RequestContext(parse(deserializer)?),
+            event_type::SESSION_END_SEED => SessionEventData::SessionEndSeed(parse(deserializer)?),
+            other => SessionEventData::Unknown(UnknownEventData {
+                type_name: other.to_owned(),
+                data: RawObject::deserialize(deserializer)?,
+            }),
+        })
     }
 }
 
-impl SessionEvent {
-    /// Rebuilds one event from its raw envelope object. The `type` key
-    /// dispatches the `data` object to its typed payload; an unrecognized
-    /// type keeps both name and data verbatim.
-    fn deserialize_from_map(mut raw: RawObject) -> Result<Self, String> {
-        let type_name = take_string(&mut raw, "type")?;
-        let seq_value = take_value(&mut raw, "seq")?;
-        let time_value = take_value(&mut raw, "time")?;
-        let data_value = take_value(&mut raw, "data")?;
-        let source_event_seqs = match raw.remove("sourceEventSeqs") {
-            Some(value) => Some(
-                serde_json::from_value::<Vec<SessionSeq>>(value).map_err(|err| err.to_string())?,
-            ),
-            None => None,
-        };
-        let surface_op = match raw.remove("surfaceOp") {
-            Some(value) => {
-                Some(serde_json::from_value::<SurfaceOp>(value).map_err(|err| err.to_string())?)
+struct SessionEventVisitor;
+
+impl<'de> serde::de::Visitor<'de> for SessionEventVisitor {
+    type Value = SessionEvent;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a session event envelope object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut type_name: Option<String> = None;
+        let mut seq: Option<SessionSeq> = None;
+        let mut time: Option<i64> = None;
+        let mut data: Option<SessionEventData> = None;
+        let mut pending_data: Option<serde_json::Value> = None;
+        let mut source_event_seqs: Option<Vec<SessionSeq>> = None;
+        let mut surface_op: Option<SurfaceOp> = None;
+        let mut ignorable: Option<TrueOnly> = None;
+        let mut unknown: Vec<String> = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "type" => type_name = Some(map.next_value()?),
+                "seq" => seq = Some(map.next_value()?),
+                "time" => time = Some(map.next_value()?),
+                "data" => {
+                    if let Some(kind) = type_name.as_deref() {
+                        data = Some(map.next_value_seed(EventDataSeed(kind))?);
+                    } else {
+                        pending_data = Some(map.next_value()?);
+                    }
+                }
+                "sourceEventSeqs" => source_event_seqs = Some(map.next_value()?),
+                "surfaceOp" => surface_op = Some(map.next_value()?),
+                "ignorable" => ignorable = Some(map.next_value()?),
+                _ => unknown.push(key),
             }
-            None => None,
-        };
-        let ignorable = match raw.remove("ignorable") {
-            Some(value) => {
-                Some(serde_json::from_value::<TrueOnly>(value).map_err(|err| err.to_string())?)
-            }
-            None => None,
-        };
-        if !raw.is_empty() {
-            return Err(format!(
-                "session event carries unknown envelope keys: {:#?}",
-                raw.keys().collect::<Vec<_>>()
-            ));
         }
-        let seq: SessionSeq = serde_json::from_value(seq_value).map_err(|err| err.to_string())?;
-        let time: i64 = serde_json::from_value(time_value).map_err(|err| err.to_string())?;
-        let data = deserialize_data(&type_name, data_value)?;
-        Ok(Self {
+        if !unknown.is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "session event carries unknown envelope keys: {unknown:?}"
+            )));
+        }
+        let type_name =
+            type_name.ok_or_else(|| serde::de::Error::custom("missing field `type`"))?;
+        let seq = seq.ok_or_else(|| serde::de::Error::custom("missing field `seq`"))?;
+        let time = time.ok_or_else(|| serde::de::Error::custom("missing field `time`"))?;
+        let data = if let Some(data) = data {
+            data
+        } else {
+            let value =
+                pending_data.ok_or_else(|| serde::de::Error::custom("missing field `data`"))?;
+            deserialize_data(&type_name, value).map_err(serde::de::Error::custom)?
+        };
+        Ok(SessionEvent {
             seq,
             time,
             data,
@@ -878,6 +950,12 @@ impl SessionEvent {
             surface_op,
             source_event_seqs,
         })
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(SessionEventVisitor)
     }
 }
 
@@ -940,16 +1018,35 @@ fn deserialize_data(type_name: &str, data: serde_json::Value) -> Result<SessionE
     })
 }
 
-fn take_string(raw: &mut RawObject, key: &str) -> Result<String, String> {
-    let value = raw
-        .remove(key)
-        .ok_or_else(|| format!("session event lacks {key}"))?;
-    serde_json::from_value::<String>(value).map_err(|err| err.to_string())
-}
-
-fn take_value(raw: &mut RawObject, key: &str) -> Result<serde_json::Value, String> {
-    raw.remove(key)
-        .ok_or_else(|| format!("session event lacks {key}"))
+/// Raw-slice twin of [`deserialize_data`]: parses each known payload directly
+/// from the JSON text without materializing an intermediate `Value` tree.
+fn deserialize_data_raw(type_name: &str, raw: &str) -> Result<SessionEventData, String> {
+    fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+        serde_json::from_str(raw).map_err(|error| error.to_string())
+    }
+    Ok(match type_name {
+        event_type::TURN_START => SessionEventData::TurnStart(parse(raw)?),
+        event_type::TURN_END => SessionEventData::TurnEnd(parse(raw)?),
+        event_type::STEP_START => SessionEventData::StepStart(parse(raw)?),
+        event_type::STEP_END => SessionEventData::StepEnd(parse(raw)?),
+        event_type::USER_MESSAGE => SessionEventData::UserMessage(parse(raw)?),
+        event_type::DEVELOPER_MESSAGE => SessionEventData::DeveloperMessage(parse(raw)?),
+        event_type::SYSTEM_MESSAGE => SessionEventData::SystemMessage(parse(raw)?),
+        event_type::ASSISTANT_MESSAGE => SessionEventData::AssistantMessage(parse(raw)?),
+        event_type::ASSISTANT_ATTEMPT => SessionEventData::AssistantAttempt(parse(raw)?),
+        event_type::TOOL_CALL => SessionEventData::ToolCall(parse(raw)?),
+        event_type::TOOL_RESULT => SessionEventData::ToolResult(parse(raw)?),
+        event_type::REQUEST_HEADER => SessionEventData::RequestHeader(parse(raw)?),
+        event_type::REQUEST_CONTEXT => SessionEventData::RequestContext(parse(raw)?),
+        event_type::SESSION_END_SEED => SessionEventData::SessionEndSeed(parse(raw)?),
+        other => SessionEventData::Unknown(UnknownEventData {
+            type_name: other.to_owned(),
+            data: match parse::<serde_json::Value>(raw)? {
+                serde_json::Value::Object(map) => map,
+                _ => return Err(format!("event type {other} data must be an object")),
+            },
+        }),
+    })
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ use fr_session::repair::ToolCallRecovery;
 use fr_tools::types::ToolRoute;
 use fr_wire::SessionSeq;
 use fr_wire::event::AppendOp;
+use fr_wire::event::EpochHeader;
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SessionEventData;
 use fr_wire::event::SurfaceOp;
@@ -158,16 +159,26 @@ impl Journal {
     /// # Errors
     ///
     /// Returns the session-client append failure.
-    pub(super) fn commit<T: Serialize>(
+    pub(super) fn commit<T: Serialize + ?Sized>(
         &mut self,
         type_name: &str,
         data: &T,
         surface_op: Option<&SurfaceOp>,
         source_event_seqs: Option<&[SessionSeq]>,
     ) -> Result<SessionEvent, DriverError> {
-        let value =
-            serde_json::to_value(data).map_err(|error| DriverError::Text(error.to_string()))?;
-        self.append_event(type_name, &value, surface_op, source_event_seqs)
+        let event = self
+            .client
+            .append_typed(type_name, data, surface_op, source_event_seqs)?;
+        Ok(self.observe_committed(event))
+    }
+
+    fn observe_committed(&mut self, event: SessionEvent) -> SessionEvent {
+        self.last_seq = event.seq.get();
+        self.runtime_context.observe(&event);
+        if let Some(recovery) = &mut self.step_recovery {
+            recovery.observe(&event);
+        }
+        event
     }
 
     /// Appends the recovery results for a failed step's unanswered tool
@@ -184,15 +195,13 @@ impl Journal {
             .results()
             .map_err(|error| DriverError::Text(error.to_string()))?
         {
-            let data = match &event.data {
-                SessionEventData::ToolResult(data) => serde_json::to_value(data)
-                    .map_err(|error| DriverError::Text(error.to_string()))?,
-                _ => continue,
+            let SessionEventData::ToolResult(data) = &event.data else {
+                continue;
             };
             let seqs = event.source_event_seqs.clone();
             self.commit(
                 event_type::TOOL_RESULT,
-                &data,
+                data,
                 Some(&SurfaceOp::Append(AppendOp)),
                 seqs.as_deref(),
             )?;
@@ -212,21 +221,23 @@ impl EventSink for Journal {
         let event = self
             .client
             .append(type_name, data, surface_op, source_event_seqs)?;
-        self.last_seq = event.seq.get();
-        self.runtime_context.observe(&event);
-        if let Some(recovery) = &mut self.step_recovery {
-            recovery.observe(&event);
-        }
-        Ok(event)
+        Ok(self.observe_committed(event))
     }
 }
 
 /// The turn/step state machine, inbox, and per-attempt bookkeeping.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the turn state mirrors independent one-shot flags from the dsh driver; folding them into enums would obscure the transitions"
+)]
 pub(super) struct TurnState {
     machine: PhaseMachine,
     inbox: LoopInbox,
     touched_paths: Vec<String>,
     request_header_logged: bool,
+    persisted_header_loaded: bool,
+    persisted_header: Option<EpochHeader>,
+    tool_history_unneeded: bool,
     request_surface_generation: u64,
     assistant_attempt_counter: u64,
     assistant_stream_revision: Arc<AtomicU64>,
@@ -245,6 +256,9 @@ impl TurnState {
             inbox,
             touched_paths: Vec::new(),
             request_header_logged: false,
+            persisted_header_loaded: false,
+            persisted_header: None,
+            tool_history_unneeded: false,
             request_surface_generation,
             assistant_attempt_counter: 0,
             assistant_stream_revision: Arc::new(AtomicU64::new(0)),
@@ -279,6 +293,36 @@ impl TurnState {
 
     pub(super) const fn mark_request_header_logged(&mut self) {
         self.request_header_logged = true;
+    }
+
+    pub(super) const fn persisted_header_loaded(&self) -> bool {
+        self.persisted_header_loaded
+    }
+
+    pub(super) const fn persisted_header(&self) -> Option<&EpochHeader> {
+        self.persisted_header.as_ref()
+    }
+
+    pub(super) fn load_persisted_header(&mut self, header: Option<EpochHeader>) {
+        self.persisted_header = header;
+        self.persisted_header_loaded = true;
+    }
+
+    pub(super) const fn take_persisted_header(&mut self) -> Option<EpochHeader> {
+        self.persisted_header.take()
+    }
+
+    pub(super) fn restore_persisted_header(&mut self, header: Option<EpochHeader>) {
+        self.persisted_header = header;
+        self.persisted_header_loaded = true;
+    }
+
+    pub(super) const fn tool_history_unneeded(&self) -> bool {
+        self.tool_history_unneeded
+    }
+
+    pub(super) const fn set_tool_history_unneeded(&mut self, unneeded: bool) {
+        self.tool_history_unneeded = unneeded;
     }
 
     pub(super) const fn request_surface_generation(&self) -> u64 {

@@ -27,7 +27,7 @@ use crate::types::{MeasurementBaseline, TokenMeasurement};
 #[derive(Debug, Clone)]
 pub struct MeasurementAnchor {
     /// The canonical envelope in force when the call was made.
-    header: Option<EpochHeader>,
+    header: Option<std::sync::Arc<EpochHeader>>,
     /// Priced surface immediately before the anchored assistant message
     /// commits.
     nodes: Vec<MeterSurfaceNode>,
@@ -44,7 +44,7 @@ pub struct ReplayState {
     /// Number of durable events already folded.
     pub consumed_events: u64,
     /// The canonical envelope in force after the last header event.
-    pub header: Option<EpochHeader>,
+    pub header: Option<std::sync::Arc<EpochHeader>>,
     /// The priced surface in model-visible order.
     pub surface: Vec<MeterSurfaceNode>,
     /// The open `step/start` bounds, when one is open.
@@ -94,7 +94,9 @@ pub fn fold_event(state: &mut ReplayState, event: &SessionEvent) -> Result<(), S
     // full header and the growing surface anchor on every folded event made
     // a long-log replay quadratic (and paid on every incremental step).
     let new_header = match &event.data {
-        SessionEventData::RequestHeader(data) => Some(fr_session::canonical_header(&data.header)),
+        SessionEventData::RequestHeader(data) => Some(std::sync::Arc::new(
+            fr_session::canonical_header(&data.header),
+        )),
         _ => None,
     };
     let next_step_start = match &event.data {
@@ -284,24 +286,48 @@ pub fn measure(
 ) -> Result<TokenMeasurement, String> {
     let header = request_header.map_or_else(
         || state.header.clone(),
-        |header| Some(fr_session::canonical_header(header)),
+        |header| Some(std::sync::Arc::new(fr_session::canonical_header(header))),
     );
+    measure_resolved(state, header.as_ref(), resolvers)
+}
+
+/// [`measure`] over an already-canonical envelope (the service caches the
+/// canonical form per session when callers pass the same request header on
+/// every step).
+///
+/// # Errors
+///
+/// Returns the same refusal texts as [`measure`].
+pub fn measure_resolved(
+    state: &ReplayState,
+    header: Option<&std::sync::Arc<EpochHeader>>,
+    resolvers: &RouteResolvers<'_>,
+) -> Result<TokenMeasurement, String> {
     let file_text = resolvers.file_text.as_deref();
-    let surface = price_current(state, header.as_ref(), resolvers, file_text)?;
+    let surface = price_current(
+        state,
+        header.map(std::sync::Arc::as_ref),
+        resolvers,
+        file_text,
+    )?;
     let anchor = state.anchor.as_ref();
 
     let baseline;
     let surface_delta_tokens;
     if let Some(anchor) = anchor {
-        if optional_header_equals(anchor.header.as_ref(), header.as_ref()) {
+        if optional_header_equals(anchor.header.as_deref(), header.map(std::sync::Arc::as_ref)) {
             // Matching headers share one route, so the anchored snapshot
             // reprices under the same pricing as the current surface and
             // the signed delta compares like with like.
-            let anchor_surface_tokens =
-                price_current_anchor(anchor, header.as_ref(), resolvers, file_text)?
-                    .saturating_add(anchor.assistant_tokens);
-            let estimated_anchor_tokens =
-                estimate_tools_tokens(header.as_ref()).saturating_add(anchor_surface_tokens);
+            let anchor_surface_tokens = price_current_anchor(
+                anchor,
+                header.map(std::sync::Arc::as_ref),
+                resolvers,
+                file_text,
+            )?
+            .saturating_add(anchor.assistant_tokens);
+            let estimated_anchor_tokens = estimate_tools_tokens(header.map(std::sync::Arc::as_ref))
+                .saturating_add(anchor_surface_tokens);
             // Provider-reported usage is authoritative for the anchored
             // request whenever it exists. The heuristic estimate can
             // overprice content the provider does not receive (for example
@@ -322,11 +348,11 @@ pub fn measure(
                 .unwrap_or(i64::MAX)
                 .saturating_sub(i64::try_from(anchor_surface_tokens).unwrap_or(i64::MAX));
         } else {
-            baseline = fallback_baseline(header.as_ref(), &surface);
+            baseline = fallback_baseline(header.map(std::sync::Arc::as_ref), &surface);
             surface_delta_tokens = 0;
         }
     } else {
-        baseline = fallback_baseline(header.as_ref(), &surface);
+        baseline = fallback_baseline(header.map(std::sync::Arc::as_ref), &surface);
         surface_delta_tokens = 0;
     }
 

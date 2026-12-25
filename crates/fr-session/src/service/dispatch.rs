@@ -135,7 +135,107 @@ pub(super) fn encode_reply<T: serde::Serialize>(
     serde_json::to_vec(value).map_err(|error| format!("{context} reply encode failed: {error}"))
 }
 
-pub(super) fn service_append(
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppendWire<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    type_name: &'a str,
+    #[serde(borrow)]
+    data: &'a serde_json::value::RawValue,
+    #[serde(default)]
+    surface_op: Option<fr_wire::event::SurfaceOp>,
+    #[serde(default)]
+    source_event_seqs: Option<Vec<fr_wire::ids::SessionSeq>>,
+    #[serde(default)]
+    item_id: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+struct AppendWireReply<'a> {
+    event: &'a SessionEvent,
+}
+
+/// Typed fast path for `session.append`: the event payload is decoded from
+/// its raw JSON slice directly, so the per-step event stream never builds an
+/// intermediate `Value` tree on either side of the session wire.
+pub(super) fn service_append_wire(
+    service: &mut SessionService,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let Ok(wire) = serde_json::from_slice::<AppendWire<'_>>(payload) else {
+        // Keep the original value-path error texts for malformed envelopes.
+        let request: serde_json::Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("session service payload must be JSON: {error}"))?;
+        return service_append_value(service, &request);
+    };
+    if wire.type_name == "agent/inbox/spliced" && wire.item_id.is_some() {
+        let request: serde_json::Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("session service payload must be JSON: {error}"))?;
+        return service_inbox_steer(service, &request);
+    }
+    let id = SessionId::new(wire.id);
+    let time = (service.clock)();
+    if crate::admission::is_plugin_record_type(wire.type_name) {
+        if wire.surface_op.is_some() || wire.source_event_seqs.is_some() {
+            return Err(format!(
+                "plugin record \"{}\" cannot carry surface metadata",
+                wire.type_name
+            ));
+        }
+        let data: serde_json::Value =
+            serde_json::from_str(wire.data.get()).map_err(|error| error.to_string())?;
+        let serde_json::Value::Object(object) = data else {
+            return Err("plugin record data must be a JSON object".to_owned());
+        };
+        service
+            .store
+            .append_record(&id, time, wire.type_name, serde_json::Value::Object(object))
+            .map_err(|error| error.to_string())?;
+    } else {
+        let data = if let Ok(data) = SessionEventData::from_raw_json(wire.type_name, wire.data) {
+            data
+        } else {
+            // Re-run the value decoder on malformed payloads so refusal
+            // messages stay byte-identical to the original path.
+            let value: serde_json::Value =
+                serde_json::from_str(wire.data.get()).map_err(|error| error.to_string())?;
+            SessionEventData::from_parts(wire.type_name, value)?
+        };
+        let intent = match (wire.surface_op, wire.source_event_seqs) {
+            (Some(surface_op), source_event_seqs) => Some(SurfaceIntent {
+                surface_op,
+                source_event_seqs,
+            }),
+            (None, None) => None,
+            (None, Some(_)) => {
+                return Err(format!(
+                    "session event \"{}\" cannot carry sourceEventSeqs without a surfaceOp",
+                    wire.type_name
+                ));
+            }
+        };
+        if let Some(intent) = intent {
+            service
+                .store
+                .append_surface(&id, time, data, intent)
+                .map_err(|error| error.to_string())?;
+        } else {
+            service
+                .store
+                .append_log_only(&id, time, data)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let committed = service
+        .store
+        .get(&id)
+        .and_then(|session| session.events().last())
+        .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
+    encode_reply(&AppendWireReply { event: committed }, "session append")
+}
+
+pub(super) fn service_append_value(
     service: &mut SessionService,
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
@@ -286,6 +386,21 @@ pub(super) fn service_flush(
     )
 }
 
+#[derive(serde::Serialize)]
+struct DrainReply<'a> {
+    records: Vec<DrainRecordWire<'a>>,
+    cursors: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DrainRecordWire<'a> {
+    session_id: &'a str,
+    kind: &'a str,
+    cursor: u64,
+    payload: &'a serde_json::value::RawValue,
+}
+
 pub(super) fn service_drain(
     service: &SessionService,
     request: &serde_json::Value,
@@ -309,19 +424,20 @@ pub(super) fn service_drain(
         }
     };
     let (records, next) = lock(&service.outbound).drain(&floors);
-    let records: Vec<serde_json::Value> = records
-        .into_iter()
-        .map(|record| {
-            serde_json::json!({
-                "sessionId": record.session.as_str(),
-                "kind": record.kind.as_str(),
-                "cursor": record.cursor,
-                "payload": record.payload,
-            })
+    let wire: Vec<DrainRecordWire<'_>> = records
+        .iter()
+        .map(|record| DrainRecordWire {
+            session_id: record.session.as_str(),
+            kind: record.kind.as_str(),
+            cursor: record.cursor,
+            payload: record.payload.as_ref(),
         })
         .collect();
-    reply_bytes(
-        &serde_json::json!({ "records": records, "cursors": next }),
+    encode_reply(
+        &DrainReply {
+            records: wire,
+            cursors: next,
+        },
         "session drain",
     )
 }
@@ -428,14 +544,14 @@ pub(super) enum ReadEvents<'a> {
 
 /// The `request-header` reply body.
 #[derive(serde::Serialize)]
-pub(super) struct RequestHeaderReply {
-    pub(super) header: Option<fr_wire::event::EpochHeader>,
+pub(super) struct RequestHeaderReply<'a> {
+    pub(super) header: Option<&'a fr_wire::event::EpochHeader>,
 }
 
 /// The `tool-history` reply body.
 #[derive(serde::Serialize)]
-pub(super) struct ToolHistoryReply {
-    pub(super) history: fr_wire::call_config::ToolHistory,
+pub(super) struct ToolHistoryReply<'a> {
+    pub(super) history: std::borrow::Cow<'a, fr_wire::call_config::ToolHistory>,
 }
 
 /// The `derive-messages` reply body.
@@ -467,7 +583,7 @@ pub(super) fn service_request_header(
         .store
         .get_mut(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
-    let header = session.request_header();
+    let header = session.request_header_ref();
     encode_reply(&RequestHeaderReply { header }, "request-header")
 }
 
@@ -484,7 +600,7 @@ pub(super) fn service_tool_history(
         .store
         .get(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
-    let history = session.tool_history();
+    let history = session.tool_history_snapshot();
     encode_reply(&ToolHistoryReply { history }, "tool-history")
 }
 
@@ -969,6 +1085,9 @@ pub fn dispatch(
     payload: &[u8],
     service: &mut SessionService,
 ) -> Result<Vec<u8>, String> {
+    if method == METHOD_SESSION_APPEND {
+        return service_append_wire(service, payload);
+    }
     let request: serde_json::Value = serde_json::from_slice(payload)
         .map_err(|error| format!("session service payload must be JSON: {error}"))?;
     // Every arm returns already-encoded wire bytes: the hot reads serialize
@@ -977,7 +1096,7 @@ pub fn dispatch(
     // measured per-step cost on long sessions).
     match method {
         METHOD_SESSION_CREATE => service_create(service, &request),
-        METHOD_SESSION_APPEND => service_append(service, &request),
+        METHOD_SESSION_APPEND => service_append_value(service, &request),
         METHOD_SESSION_FLUSH => service_flush(service, &request),
         METHOD_SESSION_FORK => service_fork(service, &request),
         METHOD_SESSION_FORK_SEED => service_fork_seed(service, &request),

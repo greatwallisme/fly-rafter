@@ -129,18 +129,26 @@ impl ToolHistoryProjection {
     /// matching updates; those fall back to the plain active declarations.
     #[must_use]
     pub fn snapshot(&self) -> ToolHistory {
+        self.snapshot_cow().into_owned()
+    }
+
+    /// Borrowing snapshot for serialization call sites: the complete case
+    /// borrows the folded history instead of deep-cloning every tool schema
+    /// on every request assembly.
+    #[must_use]
+    pub fn snapshot_cow(&self) -> std::borrow::Cow<'_, ToolHistory> {
         let complete = self.active.len() == self.available.len()
             && self
                 .active
                 .iter()
                 .all(|tool| self.available.iter().any(|name| name == &tool.name));
         if complete {
-            self.history.clone()
+            std::borrow::Cow::Borrowed(&self.history)
         } else {
-            ToolHistory {
+            std::borrow::Cow::Owned(ToolHistory {
                 tools: self.active.clone(),
                 updates: Vec::new(),
-            }
+            })
         }
     }
 }

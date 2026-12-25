@@ -50,18 +50,34 @@ pub fn max_input_rows(terminal_height: u16) -> u16 {
 
 /// Captures the final frame's cell symbols so a selection can be copied from
 /// the exact on-screen text without re-implementing ratatui word wrapping.
+///
+/// The row buffers persist across frames: a 140x40 terminal has 5600 cells at
+/// 10fps, and rebuilding them allocated ~56k strings per second (about 15% of
+/// every allocation in the 2026-12-25 multi-subagent allocation profile).
 pub(super) fn capture_frame_rows(frame: &mut Frame, model: &mut Model) {
     let area = frame.area();
     let buffer = frame.buffer_mut();
-    let mut rows = Vec::with_capacity(usize::from(area.height));
-    for y in area.y..area.y + area.height {
-        let mut row = Vec::with_capacity(usize::from(area.width));
-        for x in area.x..area.x + area.width {
-            row.push(buffer[(x, y)].symbol().to_owned());
-        }
-        rows.push(row);
+    let height = usize::from(area.height);
+    let width = usize::from(area.width);
+    model.frame_rows.truncate(height);
+    while model.frame_rows.len() < height {
+        model.frame_rows.push(Vec::with_capacity(width));
     }
-    model.frame_rows = rows;
+    for (row_index, y) in (area.y..area.y + area.height).enumerate() {
+        let row = &mut model.frame_rows[row_index];
+        if row.len() < width {
+            row.resize_with(width, String::new);
+        }
+        row.truncate(width);
+        for (column, x) in (area.x..area.x + area.width).enumerate() {
+            let symbol = buffer[(x, y)].symbol();
+            let cell = &mut row[column];
+            if cell.as_str() != symbol {
+                cell.clear();
+                cell.push_str(symbol);
+            }
+        }
+    }
 }
 
 /// Draws one frame and refreshes the model's per-frame measured extent.

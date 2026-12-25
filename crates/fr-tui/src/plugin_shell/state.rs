@@ -647,6 +647,9 @@ pub(super) struct UiCore {
     pub(super) ide_refresh_pending: bool,
     /// A `tui-view` key/mouse/open change asked for an immediate frame pull.
     pub(super) view_frame_due: bool,
+    /// A child session/status edge landed; refresh the subagent tree on the
+    /// next tick instead of polling the catalog every 500 ms while idle.
+    pub(super) subagent_tree_dirty: bool,
     last_git_branch_refresh_ms: i64,
 }
 
@@ -670,6 +673,7 @@ impl UiCore {
             context_pressure_pending: false,
             ide_refresh_pending: true,
             view_frame_due: true,
+            subagent_tree_dirty: true,
             last_git_branch_refresh_ms: 0,
         }
     }
@@ -711,6 +715,8 @@ impl UiCore {
             BusEvent::Status { session_id, status } => {
                 if session_id == self.model.session_id {
                     self.model.apply_status(&status);
+                } else {
+                    let _changed = self.model.apply_child_status(&session_id, &status);
                 }
             }
             BusEvent::Error {
@@ -756,8 +762,14 @@ impl UiCore {
             BusEvent::CommandsChanged
             | BusEvent::CommandExecuted { .. }
             | BusEvent::ViewChanged => {}
-            BusEvent::SubagentStart(payload) => self.model.apply_subagent_start(&payload),
-            BusEvent::SubagentEnd(payload) => self.model.apply_subagent_end(&payload),
+            BusEvent::SubagentStart(payload) => {
+                self.model.apply_subagent_start(&payload);
+                self.subagent_tree_dirty = true;
+            }
+            BusEvent::SubagentEnd(payload) => {
+                self.model.apply_subagent_end(&payload);
+                self.subagent_tree_dirty = true;
+            }
             BusEvent::ScheduleChanged => {
                 self.schedule_refresh_pending = true;
             }

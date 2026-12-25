@@ -75,7 +75,7 @@ pub enum KnownMessageSource {
     clippy::derive_partial_eq_without_eq,
     reason = "the Other fallback embeds serde_json::Map (f64-containing Value), so Eq is not derivable"
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum MessageSource {
     /// A known producer kind.
@@ -177,6 +177,12 @@ pub enum KnownMessage {
     },
 }
 
+impl<'de> Deserialize<'de> for MessageSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::stream_de::deserialize_message_source(deserializer)
+    }
+}
+
 /// A durable conversation message: known role, or unknown role retained
 /// verbatim (dsh message map is closed over persisted roles; the fallback
 /// exists so a newer writer's log is never silently reshaped).
@@ -190,23 +196,9 @@ pub enum Message {
     Other(RawObject),
 }
 
-/// The `role` tags [`KnownMessage`] recognizes.
-const KNOWN_MESSAGE_ROLES: &[&str] = &["system", "user", "assistant", "developer", "tool"];
-
 impl<'de> Deserialize<'de> for Message {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let role = value.get("role").and_then(serde_json::Value::as_str);
-        if role.is_some_and(|role| KNOWN_MESSAGE_ROLES.contains(&role)) {
-            let known = KnownMessage::deserialize(value).map_err(serde::de::Error::custom)?;
-            return Ok(Self::Known(Box::new(known)));
-        }
-        match value {
-            serde_json::Value::Object(map) => Ok(Self::Other(map)),
-            other => Err(serde::de::Error::custom(format!(
-                "a message must be a JSON object, got {other}"
-            ))),
-        }
+        crate::stream_de::deserialize_message(deserializer)
     }
 }
 

@@ -64,6 +64,7 @@ impl ShellState {
             .ok()?;
         let registration = fr_wire::services::tools::RegisterListenerRequest {
             stage: fr_wire::services::tools::WireStage::Execute,
+            tools: Vec::new(),
             endpoint: fr_wire::services::tools::WireEndpoint {
                 service: SERVICE_NAME.to_owned(),
                 method: METHOD_LISTENER,

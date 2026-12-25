@@ -1076,7 +1076,7 @@ impl Manager {
     ) -> Result<(Observation, Value, u64), SubagentError> {
         let observation = self
             .seams
-            .observe_from(session_id, 0)
+            .observe_catalog_from(session_id, 0)
             .map_err(|detail| SubagentError::new("SUBAGENT_CONTROL_QUERY_UNAVAILABLE", detail))?;
         let inherited = observation.inherited_event_count;
         let mut state = serde_json::json!({ "inheritedEventCount": inherited });

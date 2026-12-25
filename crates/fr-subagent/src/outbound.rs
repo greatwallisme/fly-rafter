@@ -251,6 +251,47 @@ impl WireSeams {
             events: log.events,
         })
     }
+
+    /// Observes one session starting at `start` through the filtered
+    /// persistence faces (the catalog poll's tail read).
+    fn observe_filtered_at(
+        &self,
+        id: &str,
+        start: u64,
+        types: &[&str],
+    ) -> Result<Observation, String> {
+        let mut require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| {
+                    format!(
+                        "require {}.{method} failed: {}",
+                        session_persistence::SERVICE_NAME,
+                        Outbound::message_of(&detail)
+                    )
+                })
+        };
+        let (source, log) = if let Some(log) =
+            fr_wire::session_read::read_live_log_from_filtered(id, start, types, &mut require)?
+        {
+            ("live-filtered", log)
+        } else {
+            let Some(log) =
+                fr_wire::session_read::read_cold_log_from_filtered(id, start, types, &mut require)?
+            else {
+                return Err(format!("session \"{id}\" not found"));
+            };
+            ("prepared-filtered", log)
+        };
+        Ok(Observation {
+            source: source.to_owned(),
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            total: log.total,
+            revision: log.revision,
+            events: log.events,
+        })
+    }
 }
 
 impl Seams for WireSeams {
@@ -276,6 +317,10 @@ impl Seams for WireSeams {
             revision: log.revision,
             events: log.events,
         })
+    }
+
+    fn observe_catalog_from(&self, id: &str, start: u64) -> Result<Observation, String> {
+        self.observe_filtered_at(id, start, &[crate::wire::CATALOG_EVENT])
     }
 
     fn request_header(&self, id: &str) -> Result<Option<Value>, String> {
@@ -432,6 +477,48 @@ impl Seams for WireSeams {
 
     fn observe(&self, id: &str) -> Result<Observation, String> {
         self.observe_at(id, 0)
+    }
+
+    fn session_header(&self, id: &str) -> Result<Value, String> {
+        let require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| {
+                    format!(
+                        "require {}.{method} failed: {}",
+                        session_persistence::SERVICE_NAME,
+                        Outbound::message_of(&detail)
+                    )
+                })
+        };
+        let live = serde_json::to_vec(&json!({
+            "id": id,
+            "includeEvents": false,
+            "includeSurface": false,
+        }))
+        .map_err(|error| format!("session header encode failed: {error}"))?;
+        match require(session_persistence::METHOD_SESSION_READ, &live) {
+            Ok(reply) => {
+                let parsed: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("session header decode failed: {error}"))?;
+                Ok(parsed.get("header").cloned().unwrap_or(Value::Null))
+            }
+            Err(error) if error.contains("is not live in this store") => {
+                let cold = serde_json::to_vec(&json!({
+                    "id": id,
+                    "includeEvents": false,
+                }))
+                .map_err(|error| format!("session header encode failed: {error}"))?;
+                let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &cold)?;
+                let parsed: Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("session header decode failed: {error}"))?;
+                let Some(log) = parsed.get("log") else {
+                    return Err(format!("session \"{id}\" not found"));
+                };
+                Ok(log.get("header").cloned().unwrap_or(Value::Null))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn observe_from(&self, id: &str, start: u64) -> Result<Observation, String> {

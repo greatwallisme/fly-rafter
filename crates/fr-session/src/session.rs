@@ -483,7 +483,7 @@ impl Session {
     /// The [`EpochHeader`] in force after the log's last header event, or
     /// `None` before the first `request/header`. Incremental: each header
     /// event folds once (last snapshot wins).
-    pub fn request_header(&mut self) -> Option<EpochHeader> {
+    pub fn request_header_ref(&mut self) -> Option<&EpochHeader> {
         if self.header_fold_seq < self.log.len() {
             for event in &self.log[self.header_fold_seq..] {
                 if let SessionEventData::RequestHeader(data) = &event.data {
@@ -492,7 +492,12 @@ impl Session {
             }
             self.header_fold_seq = self.log.len();
         }
-        self.header_fold.clone()
+        self.header_fold.as_ref()
+    }
+
+    /// Owned convenience twin of [`Self::request_header_ref`].
+    pub fn request_header(&mut self) -> Option<EpochHeader> {
+        self.request_header_ref().cloned()
     }
 
     /// The last `request/context` data, or `None` before any such event.
@@ -516,6 +521,13 @@ impl Session {
     #[must_use]
     pub fn tool_history(&self) -> fr_wire::call_config::ToolHistory {
         self.tool_history.snapshot()
+    }
+
+    /// Borrowed tool-history snapshot for the service encoder; the stable
+    /// case avoids cloning the full tool declaration list.
+    #[must_use]
+    pub fn tool_history_snapshot(&self) -> std::borrow::Cow<'_, fr_wire::call_config::ToolHistory> {
+        self.tool_history.snapshot_cow()
     }
 
     /// Every surviving surface node in surface order, as `(seq, event)`
@@ -652,11 +664,20 @@ fn tool_lists_equal(
     left: &[fr_wire::call_config::ToolSchema],
     right: &[fr_wire::call_config::ToolSchema],
 ) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right.iter()).all(|(left, right)| {
-            serde_json::to_string(left).unwrap_or_default()
-                == serde_json::to_string(right).unwrap_or_default()
-        })
+    if left.len() != right.len() {
+        return false;
+    }
+    // Reuse two scratch buffers across the tool list instead of allocating a
+    // fresh String per schema pair on every step's header comparison.
+    let mut left_json = Vec::new();
+    let mut right_json = Vec::new();
+    left.iter().zip(right.iter()).all(|(left, right)| {
+        left_json.clear();
+        right_json.clear();
+        serde_json::to_writer(&mut left_json, left).is_ok()
+            && serde_json::to_writer(&mut right_json, right).is_ok()
+            && left_json == right_json
+    })
 }
 
 /// Compare optional envelopes so a headerless estimate can track later

@@ -252,6 +252,30 @@ impl Model {
         "running".clone_into(&mut lineage.status);
         lineage.detail = None;
     }
+    /// Applies one `agent/status` flip for a known descendant without
+    /// polling the catalog: running flips the lineage live, and an idle
+    /// flip clears running only when no terminal lifecycle state won.
+    pub fn apply_child_status(&mut self, session_id: &str, status: &str) -> bool {
+        let Some(lineage) = self.subagent_lineage.get_mut(session_id) else {
+            return false;
+        };
+        let next = if status == "running" {
+            "running".to_owned()
+        } else if matches!(lineage.status.as_str(), "done" | "failed" | "stopped") {
+            return false;
+        } else {
+            "inactive".to_owned()
+        };
+        if lineage.status == next {
+            return false;
+        }
+        lineage.status = next;
+        if lineage.status == "running" {
+            lineage.detail = None;
+        }
+        true
+    }
+
     /// Retires one `subagent/end` edge's row.
     pub fn apply_subagent_end(&mut self, payload: &Value) {
         let Some(id) = payload.get("id").and_then(Value::as_str) else {

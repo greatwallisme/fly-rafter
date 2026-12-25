@@ -98,6 +98,14 @@ pub(super) fn parse_args(argv: &[String]) -> Result<Args, String> {
 /// The TUI usage text.
 pub(super) const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
 
+/// Worker count for the TUI multi-thread runtime: the host CPU count, with
+/// the multi-thread contract's two-worker floor as the fallback.
+fn tui_runtime_worker_threads() -> usize {
+    const MIN_MULTI_THREAD_WORKERS: usize = 2;
+    std::thread::available_parallelism()
+        .map_or(MIN_MULTI_THREAD_WORKERS, std::num::NonZeroUsize::get)
+}
+
 /// Runs the UI thread: session setup, terminal guard, and the select loop.
 #[expect(
     clippy::similar_names,
@@ -251,6 +259,7 @@ pub(super) fn run_ui(
     // on a current-thread runtime's only thread — the runtime_starvation
     // contract refuses those drives outright).
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(tui_runtime_worker_threads())
         .enable_all()
         .build()
     {
@@ -314,7 +323,13 @@ pub(super) fn run_ui(
     let program_status_supported = protocols.program_status;
     let startup_warning =
         env::tmux_extended_keys_warning(context.in_tmux, keyboard_enhanced).map(str::to_owned);
-    let backend = ratatui::backend::CrosstermBackend::new(render);
+    // Buffer the terminal writes: CrosstermBackend emits many small writes
+    // per frame (style runs and cell updates). A 6-subagent soak measured
+    // ~2 500 write syscalls/s on the UI thread with the raw handle; one
+    // flush per frame keeps the same on-screen bytes with far fewer
+    // syscalls. `draw` flushes the backend, and the direct writes below
+    // keep their explicit flush.
+    let backend = ratatui::backend::CrosstermBackend::new(std::io::BufWriter::new(render));
     let mut terminal = match open_terminal(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -582,9 +597,6 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
     let mut was_running = false;
     let mut last_trim = std::time::Instant::now();
     let mut last_preview_refresh = std::time::Instant::now();
-    let mut last_subagent_refresh = std::time::Instant::now()
-        .checked_sub(std::time::Duration::from_secs(1))
-        .unwrap_or_else(std::time::Instant::now);
     let mut last_subagent_refresh_error: Option<String> = None;
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
@@ -668,7 +680,6 @@ async fn ui_loop(ctx: context::LoopContext<'_>) -> Result<(u32, String), String>
                     disabled_modules: &disabled_modules,
                     completion_in_flight: &completion_in_flight,
                     completion_tx: &completion_tx,
-                    last_subagent_refresh: &mut last_subagent_refresh,
                     last_subagent_refresh_error: &mut last_subagent_refresh_error,
                     last_preview_refresh: &mut last_preview_refresh,
                     was_running: &mut was_running,

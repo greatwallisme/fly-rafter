@@ -195,16 +195,24 @@ impl LoopDriver {
         let rendered_prompt = enter.assembly.rendered_prompt.clone();
         let mut first_attempt = true;
         loop {
-            let (config, prepared, persisted_header) = self.prepare_request(turn, step)?;
+            let (config, prepared) = self.prepare_request(turn, step)?;
             self.state.set_current_route(fr_tools::types::ToolRoute {
                 provider: config.provider.clone(),
                 model: config.model.clone(),
             });
-            let current = self
-                .seams
-                .prompt_mut()
-                .refresh_context(&enter.assembly)
-                .map_err(DriverError::Prompt)?;
+            // `preStep` just assembled this prompt for this step; the first
+            // attempt reuses it (the context providers resolved moments ago
+            // on the same session state) instead of paying a second
+            // cross-plugin context resolution round. Retries refresh so a
+            // long backoff still re-reads dynamic context.
+            let current = if first_attempt {
+                enter.assembly.clone()
+            } else {
+                self.seams
+                    .prompt_mut()
+                    .refresh_context(&enter.assembly)
+                    .map_err(DriverError::Prompt)?
+            };
             let context = self.journal.runtime_context().project(
                 &current.joined_sections,
                 &current.context_sections,
@@ -221,10 +229,11 @@ impl LoopDriver {
                 .reads_mut()
                 .surface_generation()
                 .map_err(DriverError::Session)?;
+            let tools_changed_now = prepared_ref.is_none_or(|p| p.model.tool_update.is_none())
+                && tools_changed(self.state.persisted_header(), &enter.assembly.tools);
             let starts_series = starts_request_series
                 || self.state.request_surface_generation() != surface_generation
-                || (prepared_ref.is_none_or(|p| p.model.tool_update.is_none())
-                    && tools_changed(persisted_header.as_ref(), &enter.assembly.tools));
+                || tools_changed_now;
             self.admit_step_inputs(
                 enter,
                 &AdmissionInputs {
@@ -245,7 +254,6 @@ impl LoopDriver {
                 turn,
                 step,
                 starts_request_series,
-                baseline: persisted_header.as_ref(),
             })?;
 
             let mut live = self.begin_attempt(turn, step);

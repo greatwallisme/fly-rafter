@@ -1003,6 +1003,23 @@ pub enum LogReply {
 /// Reads the optional calling-agent scope from a read payload: the
 /// system-prompt assemble context carries `sessionId`, while direct callers
 /// may send `agent`.
+/// Decodes the optional scope and the caller's cached schema revision for
+/// `wire-schemas`; the small context object is the only payload parsed here.
+fn wire_schemas_scope(payload: &[u8]) -> Result<(Option<String>, Option<u64>), ServiceError> {
+    if payload.is_empty() {
+        return Ok((None, None));
+    }
+    let value: Value = serde_json::from_slice(payload)
+        .map_err(|error| ServiceError(format!("scope payload decode failed: {error}")))?;
+    let agent = value
+        .get("agent")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("sessionId").and_then(Value::as_str))
+        .map(str::to_owned);
+    let revision = value.get("schemaRevision").and_then(Value::as_u64);
+    Ok((agent, revision))
+}
+
 fn scoped_agent_field(payload: &[u8]) -> Result<Option<String>, ServiceError> {
     if payload.is_empty() {
         return Ok(None);
@@ -1453,6 +1470,11 @@ pub struct ToolsService {
     /// The per-agent presentation-mode records the service holds (the
     /// preset executor's ptc face over the wire; same replacement rule).
     modes: std::collections::HashMap<String, BoundMode>,
+    /// Serialized `wire-schemas` replies keyed by scope, carrying the
+    /// registry revision they were built from. Unchanged tool sets reuse the
+    /// encoded bytes instead of deep-cloning and re-serializing every schema
+    /// on every prompt assembly.
+    schema_cache: std::collections::HashMap<Option<String>, (u64, Vec<u8>)>,
 }
 
 impl std::fmt::Debug for ToolsService {
@@ -1484,6 +1506,7 @@ impl ToolsService {
             wire_registrations: std::collections::HashMap::new(),
             restrictions: std::collections::HashMap::new(),
             modes: std::collections::HashMap::new(),
+            schema_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -1788,7 +1811,19 @@ impl ToolsService {
                 encode(&result)
             }
             METHOD_WIRE_SCHEMAS => {
-                let agent = scoped_agent_field(payload)?;
+                let (agent, known_revision) = wire_schemas_scope(payload)?;
+                let revision = self.registry.revision();
+                if known_revision == Some(revision) {
+                    return encode(&serde_json::json!({
+                        "unchanged": true,
+                        "revision": revision,
+                    }));
+                }
+                if let Some((cached_revision, body)) = self.schema_cache.get(&agent)
+                    && *cached_revision == revision
+                {
+                    return Ok(body.clone());
+                }
                 let (schemas, known_names) = self
                     .registry
                     .wire_schemas_for(agent.as_deref())
@@ -1799,11 +1834,14 @@ impl ToolsService {
                 // allows even though its model-facing schemas collapse to the
                 // transport (dsh mounts the tool plugins regardless of mode).
                 let available_names = self.registry.available_tool_names(agent.as_deref());
-                encode(&serde_json::json!({
+                let body = encode(&serde_json::json!({
                     "schemas": schemas,
                     "knownNames": known_names,
                     "availableNames": available_names,
-                }))
+                    "revision": revision,
+                }))?;
+                self.schema_cache.insert(agent, (revision, body.clone()));
+                Ok(body)
             }
             METHOD_CANCEL => {
                 let request: CancelRequest = decode(payload, "cancel")?;
@@ -2092,14 +2130,24 @@ impl ToolsService {
                 "tools register-listener: no host seam attached".to_owned(),
             ));
         };
+        let tools = request.tools.clone();
         let (registration, dispatch_log) = match request.stage {
-            WireStage::PreExecute => (
-                Some(
-                    self.registry
-                        .on_pre_execute(Arc::new(mount_pre_execute(seam, request.endpoint))),
-                ),
-                None,
-            ),
+            WireStage::PreExecute => {
+                let mounted = mount_pre_execute(seam, request.endpoint);
+                let filter = tools;
+                (
+                    Some(self.registry.on_pre_execute(Arc::new(
+                        move |exec: &ToolExecution, next: &mut dyn FnMut() -> PreToolDecision| {
+                            if filter.is_empty() || filter.iter().any(|name| name == &exec.name) {
+                                mounted(exec, next)
+                            } else {
+                                next()
+                            }
+                        },
+                    ))),
+                    None,
+                )
+            }
             WireStage::Execute => (
                 Some(self.registry.on_execute(Arc::new(mount_execute(
                     Arc::clone(&self.registry),
@@ -2109,13 +2157,24 @@ impl ToolsService {
                 )))),
                 None,
             ),
-            WireStage::PostExecute => (
-                Some(
-                    self.registry
-                        .on_post_execute(Arc::new(mount_post_execute(seam, request.endpoint))),
-                ),
-                None,
-            ),
+            WireStage::PostExecute => {
+                let mounted = mount_post_execute(seam, request.endpoint);
+                let filter = tools;
+                (
+                    Some(self.registry.on_post_execute(Arc::new(
+                        move |exec: &ToolExecution,
+                              result: &ToolExecutionResult,
+                              next: &mut dyn FnMut() -> PostToolDecision| {
+                            if filter.is_empty() || filter.iter().any(|name| name == &exec.name) {
+                                mounted(exec, result, next)
+                            } else {
+                                next()
+                            }
+                        },
+                    ))),
+                    None,
+                )
+            }
             WireStage::DispatchLog => (
                 None,
                 Some(Arc::new(mount_dispatch_log(seam, request.endpoint)) as DispatchLogListener),
@@ -2191,7 +2250,20 @@ impl ToolsService {
             })
             .map_err(|error| ServiceError(format!("tools dispatch spawn: {error}")));
         if let Ok(worker) = worker {
-            self.workers.push(worker);
+            // Join finished dispatch workers so their OS thread stacks are
+            // released instead of accumulating one `JoinHandle` per historical
+            // tool call (the 2026-12-25 multi-subagent soak measured ~1 leaked
+            // stack per tool call).
+            let mut live = Vec::with_capacity(self.workers.len() + 1);
+            for handle in self.workers.drain(..) {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    live.push(handle);
+                }
+            }
+            live.push(worker);
+            self.workers = live;
         }
     }
 

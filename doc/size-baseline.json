@@ -130,12 +130,20 @@
     "crates/fr-system-prompt/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1842
+      "lines": 1920,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-system-prompt/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1658
+      "lines": 1718,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
+    },
+    "crates/fr-token-meter/src/plugin_shell.rs": {
+      "kind": "rust-production",
+      "limit": 1500,
+      "lines": 1526,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tools-builtin/src/catalog_gen.rs": {
       "kind": "rust-production",
@@ -236,12 +244,14 @@
     "crates/fr-tools/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1965
+      "lines": 1995,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tools/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2686
+      "lines": 2758,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tui/src/backfill.rs": {
       "kind": "rust-production",
@@ -281,7 +291,8 @@
     "crates/fr-wire/src/event.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1538
+      "lines": 1635,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-working-directory/src/core.rs": {
       "kind": "rust-production",
@@ -382,6 +393,35 @@
         "oversized file grew crates/fr-shell/src/jobs_local.rs: 2339 > baseline 2246",
         "oversized file grew crates/fr-shell/src/terminal_session.rs: 1913 > baseline 1893",
         "oversized file grew crates/fr-tools-builtin/src/tools.rs: 2007 > baseline 1977"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 6,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path",
+      "sample": [
+        "oversized file grew crates/fr-system-prompt/src/registry.rs: 1909 > baseline 1842",
+        "oversized file grew crates/fr-system-prompt/src/service.rs: 1718 > baseline 1658",
+        "new oversized file crates/fr-token-meter/src/plugin_shell.rs: 1525 lines > 1500",
+        "oversized file grew crates/fr-tools/src/registry.rs: 1995 > baseline 1965",
+        "oversized file grew crates/fr-tools/src/service.rs: 2758 > baseline 2686",
+        "oversized file grew crates/fr-wire/src/event.rs: 1636 > baseline 1538"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path",
+      "sample": [
+        "oversized file grew crates/fr-system-prompt/src/registry.rs: 1920 > baseline 1909"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path",
+      "sample": [
+        "oversized file grew crates/fr-token-meter/src/plugin_shell.rs: 1526 > baseline 1525"
       ],
       "scope": "size"
     }

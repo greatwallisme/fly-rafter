@@ -187,10 +187,70 @@ impl ProviderResolver for RequireSeam {
         endpoint: &EndpointRef,
         context: &WireAssembleContext,
     ) -> Result<ToolProviderResult, String> {
-        let payload = serde_json::to_vec(context).map_err(|error| error.to_string())?;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<
+            Mutex<std::collections::HashMap<String, (u64, ToolProviderResult)>>,
+        > = OnceLock::new();
+        #[derive(serde::Serialize)]
+        struct Request<'a> {
+            #[serde(flatten)]
+            context: &'a WireAssembleContext,
+            #[serde(rename = "schemaRevision", skip_serializing_if = "Option::is_none")]
+            schema_revision: Option<u64>,
+        }
+        #[derive(serde::Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct Reply {
+            #[serde(default)]
+            schemas: Vec<fr_wire::call_config::ToolSchema>,
+            #[serde(default)]
+            known_names: Option<Vec<String>>,
+            #[serde(default)]
+            available_names: Option<Vec<String>>,
+            #[serde(default)]
+            revision: Option<u64>,
+            #[serde(default)]
+            unchanged: bool,
+        }
+        let context_json = serde_json::to_string(context).map_err(|error| error.to_string())?;
+        let key = format!("{}:{}:{context_json}", endpoint.service, endpoint.method);
+        let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let known = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .map(|(revision, _)| *revision);
+        let payload = serde_json::to_vec(&Request {
+            context,
+            schema_revision: known,
+        })
+        .map_err(|error| error.to_string())?;
         let reply = self.require(&endpoint.service, endpoint.method, &payload)?;
-        serde_json::from_slice(&reply)
-            .map_err(|error| format!("tools endpoint reply is not a provider result: {error}"))
+        let decoded: Reply = serde_json::from_slice(&reply)
+            .map_err(|error| format!("tools endpoint reply is not a provider result: {error}"))?;
+        if decoded.unchanged {
+            let guard = cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return guard
+                .get(&key)
+                .map(|(_, cached)| cached.clone())
+                .ok_or_else(|| {
+                    "tools endpoint reported unchanged without a cached result".to_owned()
+                });
+        }
+        let result = ToolProviderResult {
+            schemas: decoded.schemas,
+            known_names: decoded.known_names,
+            available_names: decoded.available_names,
+        };
+        if let Some(revision) = decoded.revision {
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, (revision, result.clone()));
+        }
+        Ok(result)
     }
 }
 

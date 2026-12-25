@@ -188,16 +188,33 @@ pub fn scan_zstd_frames(
 /// (dsh `compressZstdFrame`: the checksum parameter is the only
 /// non-default option).
 ///
+/// A single process-wide bulk compressor is reused: the previous streaming
+/// encoder allocated a fresh ~3.6 MiB zstd context per durable append batch
+/// (the 2026-12-25 allocation profile: ~46 contexts in 5 seconds), while the
+/// bulk API sizes its workspace to the actual frame and keeps it warm.
+///
 /// # Errors
 ///
 /// Returns `Io` when the encoder fails.
 pub fn compress_zstd_frame(input: &[u8]) -> Result<Vec<u8>, crate::persist::PersistError> {
-    let mut buffer = Vec::with_capacity(input.len() / 2 + 64);
-    let mut encoder = zstd::stream::Encoder::new(&mut buffer, 0)?;
-    encoder.include_checksum(true)?;
-    std::io::Write::write_all(&mut encoder, input)?;
-    encoder.finish()?;
-    Ok(buffer)
+    static COMPRESSOR: std::sync::Mutex<Option<zstd::bulk::Compressor<'static>>> =
+        std::sync::Mutex::new(None);
+    let mut slot = COMPRESSOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.is_none() {
+        let mut compressor = zstd::bulk::Compressor::new(0)?;
+        compressor.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))?;
+        *slot = Some(compressor);
+    }
+    let Some(compressor) = slot.as_mut() else {
+        return Err(crate::persist::PersistError::Io(std::io::Error::other(
+            "zstd compressor initialization failed",
+        )));
+    };
+    let compressed = compressor.compress(input)?;
+    drop(slot);
+    Ok(compressed)
 }
 
 /// Decompresses one complete frame and validates its checksum (dsh

@@ -12,7 +12,7 @@ use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 
 /// The initial out buffer (the `fr_wire::outbound` table's value,
 /// carried locally per this crate's wire-constant discipline).
-const INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
+const INITIAL_REPLY_CAPACITY: usize = 16 * 1024;
 
 /// The host protocol's documented 16 MiB out-buffer ceiling (this crate has
 /// no `fr-wire` dependency, so the value is restated with the same bound).
@@ -41,15 +41,12 @@ impl Outbound {
         method: u32,
         body: &[u8],
     ) -> Result<Vec<u8>, (i32, String)> {
-        // The initial buffer is sized for the known-large replies (the
-        // tool list rides ~58 KiB today): every `STATUS_CAPACITY`
-        // doubling re-invokes the callee, so a small start multiplies
-        // the callee's work, not just the transport.
         // The initial buffer mirrors `fr_wire::outbound`'s table (this
         // crate keeps its own wire constants per the minimal-deps
-        // judgment): sized for the known-large replies (the tool list
-        // rides ~58 KiB) so the first attempt fits and the callee does
-        // not re-run on every `STATUS_CAPACITY` doubling.
+        // judgment). Small replies dominate; large replies grow through
+        // the host's deferred-reply slot without re-running the callee.
+        // 16 KiB avoids the concurrent-musl page-fault cost of a 256 KiB
+        // start on every call.
         let mut buffer = vec![0_u8; INITIAL_REPLY_CAPACITY];
         loop {
             let mut written: usize = 0;

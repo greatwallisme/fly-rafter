@@ -134,7 +134,7 @@ pub(crate) const SEND_WAIT_SLICE_MS: u64 = 30_000;
 
 /// The six tool names the finalize listener bounds (the shared
 /// `finalizeContent` const in the dsh apply).
-const TERMINAL_TOOL_NAMES: [&str; 6] = [
+pub(crate) const TERMINAL_TOOL_NAMES: [&str; 6] = [
     "terminal_open",
     "terminal_send",
     "terminal_read",

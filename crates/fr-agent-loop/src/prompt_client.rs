@@ -42,10 +42,11 @@ fn call_error(context: &str, error: impl std::fmt::Display) -> String {
 
 /// Reduces one wire assembly to the driver's render product (dsh the
 /// agent's `renderPrompt`/`renderContextSections` calls).
-fn reduce(wire: &WireAssembly) -> Result<PromptAssembly, String> {
+fn reduce(wire: &mut WireAssembly) -> Result<PromptAssembly, String> {
     let rendered_prompt = render_prompt(wire).map_err(|error| error.0)?;
     let sections = render_context_sections(wire).map_err(|error| error.0)?;
     let joined_sections = join_context_sections(&sections);
+    let tools = std::mem::take(&mut wire.tools);
     Ok(PromptAssembly {
         rendered_prompt,
         context_sections: sections
@@ -58,7 +59,7 @@ fn reduce(wire: &WireAssembly) -> Result<PromptAssembly, String> {
             )
             .collect(),
         joined_sections,
-        tools: wire.tools.clone(),
+        tools,
     })
 }
 
@@ -124,28 +125,30 @@ impl SystemPromptFace for SystemPromptClient {
     fn assemble(&mut self) -> Result<PromptAssembly, String> {
         let context = self.assemble_context();
         let reply = self.require(METHOD_ASSEMBLE, &context)?;
-        let wire: WireAssembly =
+        let mut wire: WireAssembly =
             serde_json::from_slice(&reply).map_err(|error| call_error("assemble", error))?;
-        let product = reduce(&wire)?;
+        let product = reduce(&mut wire)?;
         self.wire = Some(wire);
         Ok(product)
     }
 
-    fn refresh_context(&mut self, _assembly: &PromptAssembly) -> Result<PromptAssembly, String> {
-        // The passed product is the one `assemble` returned over this
-        // same client; the cached wire document is its full form.
-        let assembly = self
+    fn refresh_context(&mut self, assembly: &PromptAssembly) -> Result<PromptAssembly, String> {
+        // The cached wire document carries sections/variables; the product
+        // carries the tool list (moved out during `assemble`), so only this
+        // rare refresh path clones it back onto the request.
+        let mut cached = self
             .wire
             .clone()
             .ok_or_else(|| call_error("refresh_context", "no assembly to refresh"))?;
+        cached.tools.clone_from(&assembly.tools);
         let request = RefreshRequest {
-            assembly,
+            assembly: cached,
             context: self.assemble_context(),
         };
         let reply = self.require(METHOD_REFRESH_CONTEXT, &request)?;
-        let wire: WireAssembly =
+        let mut wire: WireAssembly =
             serde_json::from_slice(&reply).map_err(|error| call_error("refresh_context", error))?;
-        let product = reduce(&wire)?;
+        let product = reduce(&mut wire)?;
         self.wire = Some(wire);
         Ok(product)
     }

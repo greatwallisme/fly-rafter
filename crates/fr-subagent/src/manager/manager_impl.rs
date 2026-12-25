@@ -130,6 +130,9 @@ pub struct Manager {
     /// delegation runs). Bounded so many listed sessions cannot grow the
     /// map without limit.
     pub(super) catalog_cache: Mutex<CatalogCache>,
+    /// Immutable session headers read by the depth/delegation context
+    /// providers; caching avoids two persistence probes per child step.
+    pub(super) header_cache: Mutex<std::collections::HashMap<String, Value>>,
 }
 
 impl std::fmt::Debug for Manager {
@@ -155,6 +158,7 @@ impl Manager {
             in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
             caller_results: Mutex::new(std::collections::BTreeMap::new()),
             catalog_cache: Mutex::new(CatalogCache::default()),
+            header_cache: Mutex::new(std::collections::HashMap::new()),
         }
     }
     /// The per-child operation mutex (dsh `ChildLock.run`).
@@ -184,14 +188,38 @@ impl Manager {
     ///
     /// The observation refusal.
     pub fn header_depth(&self, session_id: &str) -> Result<u64, String> {
-        let observation = self.seams.observe(session_id)?;
+        let header = self.cached_header(session_id)?;
         crate::depth::delegation_depth_of(
-            observation
-                .header
+            header
                 .get("delegationDepth")
                 .and_then(serde_json::Value::as_u64),
             None,
         )
+    }
+
+    fn cached_header(&self, session_id: &str) -> Result<Value, String> {
+        let cached = self
+            .header_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned();
+        if let Some(header) = cached {
+            return Ok(header);
+        }
+        let header = self.seams.session_header(session_id)?;
+        let mut cache = self
+            .header_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= CATALOG_CACHE_CAP
+            && let Some(oldest) = cache.keys().next().cloned()
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(session_id.to_owned(), header.clone());
+        drop(cache);
+        Ok(header)
     }
     /// Whether one session is a delegated child (the delegation-context
     /// provider's filter).
@@ -212,8 +240,8 @@ impl Manager {
     /// panicked mid-operation.
     #[must_use]
     pub fn is_delegated_child(&self, session_id: &str) -> bool {
-        if let Ok(observation) = self.seams.observe(session_id)
-            && observation.header.get("origin").and_then(Value::as_str) == Some("subagent")
+        if let Ok(header) = self.cached_header(session_id)
+            && header.get("origin").and_then(Value::as_str) == Some("subagent")
         {
             return true;
         }
@@ -473,15 +501,26 @@ impl Manager {
         let mut tail_start = cached.as_ref().map_or(0, |entry| entry.total);
         let mut tail_error: Option<String> = None;
         let (observation, state, inherited) = match cached {
-            Some(entry) => match self.seams.observe_from(parent_session_id, entry.total) {
+            Some(entry) => match self
+                .seams
+                .observe_catalog_from(parent_session_id, entry.total)
+            {
                 Ok(observation) => {
                     let appended = u64::try_from(observation.events.len()).unwrap_or(u64::MAX);
+                    let source_live =
+                        observation.source == "live" || observation.source == "live-filtered";
+                    let span_complete = if observation.source.ends_with("-filtered") {
+                        observation.total >= entry.total
+                    } else {
+                        observation.total >= entry.total
+                            && observation.total - entry.total == appended
+                    };
                     if observation.total >= entry.total
                         && observation.inherited_event_count == entry.inherited_event_count
                         && observation.header == entry.header
                         && observation.revision == entry.revision
-                        && (observation.source == "live" || observation.revision.is_some())
-                        && observation.total - entry.total == appended
+                        && (source_live || observation.revision.is_some())
+                        && span_complete
                     {
                         let mut state = entry.state;
                         for event in &observation.events {

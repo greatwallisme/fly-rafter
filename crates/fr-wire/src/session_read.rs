@@ -472,6 +472,132 @@ pub fn read_cold_log_filtered(
     }))
 }
 
+/// Reads one live session log's matching events from `start` on.
+///
+/// One request: the peer applies `types` to the `[start, total)` slice and
+/// returns the filtered events plus `total`; a legacy peer that ignores
+/// `types` or omits `total` is sliced from `start` and filtered locally.
+/// The subagent catalog poll rides this face so a descendant's appended
+/// transcript (tool results included) no longer crosses the wire once per
+/// poll just to fold the sparse `subagent/catalog` rows.
+///
+/// # Errors
+///
+/// Returns the request encode, wire, decode, range, or missing-events
+/// refusal; the store's `is not live in this store` refusal answers
+/// `Ok(None)`.
+pub fn read_live_log_from_filtered(
+    id: &str,
+    start: u64,
+    types: &[&str],
+    require: &mut RequireFn<'_>,
+) -> Result<Option<SessionLog>, String> {
+    let payload = encode_request(
+        "live filtered read",
+        &json!({
+            "id": id,
+            "from": start,
+            "includeSurface": false,
+            "types": types,
+        }),
+    )?;
+    let reply = match require(session_persistence::METHOD_SESSION_READ, &payload) {
+        Ok(reply) => reply,
+        Err(error) if error.contains("is not live in this store") => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let parsed = decode_reply("session read", &reply)?;
+    let fields = log_fields(parsed)?;
+    let LogFields {
+        header,
+        inherited_event_count,
+        total,
+        revision,
+        events: raw_events,
+    } = fields;
+    let Some(total) = total else {
+        let events =
+            raw_events.ok_or_else(|| "session read reply requires an events array".to_owned())?;
+        let (events, total) = legacy_tail("session read", events, start)?;
+        let events = filter_typed_events(events, types);
+        return Ok(Some(SessionLog {
+            header,
+            inherited_event_count,
+            events,
+            total,
+            revision,
+        }));
+    };
+    let events =
+        raw_events.ok_or_else(|| "session read reply requires an events array".to_owned())?;
+    let events = filter_typed_events(events, types);
+    Ok(Some(SessionLog {
+        header,
+        inherited_event_count,
+        events,
+        total,
+        revision,
+    }))
+}
+
+/// Reads one stored (cold) session log's matching events from `start` on.
+///
+/// One request with `from` and `types`: the peer slices and filters in the
+/// same decode pass (the single-shot cold-filtered judgment), so a
+/// descendant poll never decodes a large cold transcript per page.
+///
+/// # Errors
+///
+/// Returns the request encode, wire, decode, range, or missing-events
+/// refusal; an absent log answers `Ok(None)`.
+pub fn read_cold_log_from_filtered(
+    id: &str,
+    start: u64,
+    types: &[&str],
+    require: &mut RequireFn<'_>,
+) -> Result<Option<SessionLog>, String> {
+    let payload = encode_request(
+        "cold filtered read",
+        &json!({ "id": id, "from": start, "types": types }),
+    )?;
+    let reply = require(session_persistence::METHOD_PERSISTED_COLD_READ, &payload)?;
+    let mut parsed = decode_reply("session cold read", &reply)?;
+    let Some(log) = parsed.get_mut("log").map(Value::take) else {
+        return Ok(None);
+    };
+    let fields = log_fields(log)?;
+    let LogFields {
+        header,
+        inherited_event_count,
+        total,
+        revision,
+        events: raw_events,
+    } = fields;
+    let Some(total) = total else {
+        let events = raw_events
+            .ok_or_else(|| "session cold read reply requires an events array".to_owned())?;
+        let (events, total) = legacy_tail("session cold read", events, start)?;
+        let events = filter_typed_events(events, types);
+        return Ok(Some(SessionLog {
+            header,
+            inherited_event_count,
+            events,
+            total,
+            revision,
+        }));
+    };
+    let events =
+        raw_events.ok_or_else(|| "session cold read reply requires an events array".to_owned())?;
+    let events = filter_typed_events(events, types);
+    Ok(Some(SessionLog {
+        header,
+        inherited_event_count,
+        events,
+        total,
+        revision,
+    }))
+}
+
 /// Narrows raw event values to the named wire `type` values.
 fn filter_typed_events(events: Vec<Value>, types: &[&str]) -> Vec<Value> {
     events
@@ -925,5 +1051,59 @@ mod tests {
         assert_eq!(log.events[1]["seq"], json!(129));
         assert_eq!(log.total, 130);
         assert_eq!(log.revision.as_deref(), Some("rev-1"));
+    }
+
+    #[test]
+    fn filtered_tail_reads_are_one_shot_and_start_at_the_requested_index() {
+        let mut live_payload = Value::Null;
+        let mut live = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_SESSION_READ);
+            live_payload = serde_json::from_slice(payload).expect("payload json");
+            Ok(serde_json::to_vec(&json!({
+                "header": {"id": "s1"},
+                "inheritedEventCount": 0,
+                "total": 10,
+                "events": [
+                    {"type": "tool/result", "seq": 8, "time": 8, "data": {}},
+                    {"type": "subagent/catalog", "seq": 9, "time": 9, "data": {}}
+                ]
+            }))
+            .expect("live reply"))
+        };
+        let log = super::read_live_log_from_filtered("s1", 7, &["subagent/catalog"], &mut live)
+            .expect("live filtered tail")
+            .expect("live session");
+        assert_eq!(live_payload["from"], json!(7));
+        assert_eq!(live_payload["types"], json!(["subagent/catalog"]));
+        assert!(live_payload.get("to").is_none());
+        assert_eq!(live_payload["includeSurface"], json!(false));
+        assert_eq!(log.total, 10);
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.events[0]["seq"], json!(9));
+
+        let mut cold_payload = Value::Null;
+        let mut cold = |method: u32, payload: &[u8]| {
+            assert_eq!(method, fr_wire_services::METHOD_PERSISTED_COLD_READ);
+            cold_payload = serde_json::from_slice(payload).expect("payload json");
+            Ok(serde_json::to_vec(&json!({"log": {
+                "header": {"id": "s1"},
+                "inheritedEventCount": 0,
+                "total": 10,
+                "revision": "rev-2",
+                "events": [
+                    {"type": "subagent/catalog", "seq": 9, "time": 9, "data": {}}
+                ]
+            }}))
+            .expect("cold reply"))
+        };
+        let log = super::read_cold_log_from_filtered("s1", 7, &["subagent/catalog"], &mut cold)
+            .expect("cold filtered tail")
+            .expect("stored session");
+        assert_eq!(cold_payload["from"], json!(7));
+        assert_eq!(cold_payload["types"], json!(["subagent/catalog"]));
+        assert!(cold_payload.get("to").is_none());
+        assert_eq!(log.total, 10);
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.revision.as_deref(), Some("rev-2"));
     }
 }

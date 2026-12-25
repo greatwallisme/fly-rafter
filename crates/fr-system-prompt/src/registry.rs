@@ -325,6 +325,11 @@ pub struct SystemPromptRegistry {
     suppressions: Vec<u64>,
     next_suppression: u64,
     waterfall: Vec<AssembleListener>,
+    /// Raw endpoint section texts keyed by section + provider + context; only
+    /// non-dynamic sections are cached and the cache clears on registrations
+    /// or tool-universe changes.
+    section_cache: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    section_tool_key: std::sync::Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for SystemPromptRegistry {
@@ -342,6 +347,8 @@ impl std::fmt::Debug for SystemPromptRegistry {
             .field("suppressions", &self.suppressions.len())
             .field("next suppression", &self.next_suppression)
             .field("listeners", &self.waterfall.len())
+            .field("section cache", &self.section_cache)
+            .field("section tool key", &self.section_tool_key)
             .finish()
     }
 }
@@ -398,6 +405,13 @@ fn resolve_context(
 }
 
 impl SystemPromptRegistry {
+    fn clear_section_cache(&self) {
+        self.section_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     /// Builds the registry and registers the harness-owned openers (dsh
     /// constructor).
     ///
@@ -491,6 +505,7 @@ impl SystemPromptRegistry {
     ///
     /// Returns the verbatim duplicate-name or non-finite-order failure.
     pub fn register_section(&mut self, spec: PromptSectionSpec) -> Result<(), PromptError> {
+        self.clear_section_cache();
         if !spec.order.is_finite() {
             return Err(PromptError::new(format!(
                 "prompt section \"{}\" order must be a finite number",
@@ -511,12 +526,14 @@ impl SystemPromptRegistry {
     /// Removes one global section registration; an absent name is a no-op
     /// (the dsh disposer is idempotent).
     pub fn unregister_section(&mut self, name: &str) {
+        self.clear_section_cache();
         self.sections.shift_remove(&section_key(name, None));
     }
 
     /// Removes one section registration in its scope; an absent entry is a
     /// no-op.
     pub fn unregister_section_scoped(&mut self, name: &str, session_id: Option<&str>) {
+        self.clear_section_cache();
         self.sections.shift_remove(&section_key(name, session_id));
     }
 
@@ -582,6 +599,7 @@ impl SystemPromptRegistry {
     /// replaces the registration instead of duplicating its schemas in
     /// every assembly.
     pub fn register_tools(&mut self, registration: ToolProviderRegistration) -> ToolProviderToken {
+        self.clear_section_cache();
         if let Some((token, _)) = self
             .tool_providers
             .iter()
@@ -599,6 +617,7 @@ impl SystemPromptRegistry {
 
     /// Removes one tool-provider registration; an absent token is a no-op.
     pub fn unregister_tools(&mut self, token: ToolProviderToken) {
+        self.clear_section_cache();
         self.tool_providers.shift_remove(&token.0);
     }
 
@@ -695,6 +714,10 @@ impl SystemPromptRegistry {
     /// # Errors
     ///
     /// Returns the first provider, ordering, or complete-section failure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the dsh assemble pipeline stays one ordered pass: tools, variables, sections, contexts, waterfall"
+    )]
     pub fn assemble(
         &self,
         context: &WireAssembleContext,
@@ -746,11 +769,66 @@ impl SystemPromptRegistry {
             )));
         }
         let mut complete_section: Option<AssembledSection> = None;
+        let context_json = serde_json::to_string(context).unwrap_or_default();
+        let tool_key = {
+            let mut names: Vec<&str> = collected.iter().map(|t| t.name.as_str()).collect();
+            names.sort_unstable();
+            let mut available: Vec<&str> = available_names
+                .as_ref()
+                .map(|set| set.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            available.sort_unstable();
+            let mut known: Vec<&str> = known_names.iter().map(String::as_str).collect();
+            known.sort_unstable();
+            format!("{names:?}|{available:?}|{known:?}")
+        };
+        let tool_key_changed = {
+            let mut last = self
+                .section_tool_key
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.as_deref() == Some(tool_key.as_str()) {
+                false
+            } else {
+                *last = Some(tool_key);
+                true
+            }
+        };
+        if tool_key_changed {
+            self.clear_section_cache();
+        }
         let mut sections = Vec::with_capacity(section_definitions.len());
         for section in section_definitions {
+            let text = match &section.text {
+                SectionText::Endpoint { text_provider } if section.name != "plan:policy" => {
+                    let key = format!(
+                        "{}:{}:{}:{}",
+                        section.name, text_provider.service, text_provider.method, context_json
+                    );
+                    let cached = self
+                        .section_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&key)
+                        .cloned();
+                    if let Some(text) = cached {
+                        text
+                    } else {
+                        let text = resolver
+                            .text(text_provider, context)
+                            .map_err(PromptError::new)?;
+                        self.section_cache
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(key, text.clone());
+                        text
+                    }
+                }
+                _ => resolve_text(&section.text, context, resolver)?,
+            };
             let assembled = AssembledSection {
                 name: section.name.clone(),
-                text: resolve_text(&section.text, context, resolver)?,
+                text,
                 interpolate: section.interpolate,
             };
             if section.complete == Some(true) {
