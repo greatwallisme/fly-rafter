@@ -552,6 +552,13 @@ button.crumb:hover {
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
+/* The no-session card acting as the workspace-picker trigger (WEB-10; the
+ * dsh `cardWorkspaceTrigger`): the whole capsule is the pick target. */
+.inputCardWorkspaceTrigger {
+  cursor: pointer;
+  user-select: none;
+}
+
 /* The draft's scrollport, and the ONLY scrolling box in the composer. */
 .inputScroll {
   max-height: var(--dsh-composer-text-max-height);

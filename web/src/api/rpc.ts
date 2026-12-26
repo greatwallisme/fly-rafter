@@ -151,8 +151,12 @@ export interface SessionApi {
   /** `session.create`: open a session; the reply carries the identity.
    * `agentPreset` names the preset the session composes (the backend
    * resolves the roster default when absent — the dsh composeAgent
-   * defaultId arm). */
-  create(args: { cwd?: string, sessionId?: string, agentPreset?: string }, signal?: AbortSignal): Promise<Record<string, unknown>>
+   * defaultId arm). `workspaceId` names the roster workspace the session
+   * binds (its path becomes the cwd — the dsh SessionCommandController
+   * location arm; the backend accepts workspaceId or cwd, never both,
+   * and refuses an unknown id as `workspace/not-found`).
+   */
+  create(args: { cwd?: string, workspaceId?: string, sessionId?: string, agentPreset?: string }, signal?: AbortSignal): Promise<Record<string, unknown>>
   /** `session.page`: one message-aligned backwards history page. */
   page(args: {
     address: SessionAddress

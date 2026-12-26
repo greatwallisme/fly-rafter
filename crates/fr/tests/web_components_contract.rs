@@ -2641,7 +2641,7 @@ fn the_web_subagent_activity_derives_from_durable_projections() {
         "promptSubagent(",
         "interruptSubagent(",
         "const addressKey = JSON.stringify(address)",
-        "...current",
+        "appStore.applySnapshot(id,", // 4966473 snapshot-merge face; replaces the retired timeline-spread pin
         "appStore.appendAssistant(id, frame.frame)",
         "controller.abort()",
     ] {

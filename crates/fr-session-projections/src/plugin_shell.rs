@@ -110,7 +110,7 @@ impl SpColdRead {
                     event
                         .get("seq")
                         .and_then(Value::as_u64)
-                        .is_none_or(|seq| seq > from)
+                        .is_none_or(|seq| seq >= from)
                 })
             })
             .collect();
@@ -547,9 +547,9 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{DESCRIPTOR, HostLink, ShellState};
+    use super::{DESCRIPTOR, HostLink, ShellState, SpColdRead};
     use crate::projections::{
-        ColdLog, FoldEndpoint, METHOD_REGISTER, METHOD_STATE_OF, SERVICE_NAME,
+        ColdLog, ColdLogRead, FoldEndpoint, METHOD_REGISTER, METHOD_STATE_OF, SERVICE_NAME,
     };
     use dougong_abi::HostExports;
     use serde_json::{Value, json};
@@ -1072,6 +1072,54 @@ mod tests {
         assert_eq!(payload["fromSeq"], 1);
         assert_eq!(payload["events"].as_array().map(Vec::len), Some(1));
         assert_eq!(payload["events"][0]["seq"], 2);
+    }
+
+    /// The tail read's boundary is INCLUSIVE — the fold contract "an existing
+    /// cell folds only the events past its watermark" passes
+    /// `from = observed + 1`, so the first unfolded event sits exactly at
+    /// `from` and an exclusive filter would drop it on every read; the cell's
+    /// watermark would then stamp past it (the early-return arm), silently
+    /// losing the transition forever (the live defect: a model pick that
+    /// never reached the composer chip because every checkpoint answered the
+    /// pre-pick cell).
+    #[test]
+    fn the_tail_read_includes_the_boundary_event() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            log: json!({
+                "header": { "id": "s1" },
+                "inheritedEventCount": 0,
+                "events": [
+                    { "type": "permission/preset", "seq": 0, "data": { "preset": "read-only" } },
+                    { "type": "permission/preset", "seq": 1, "data": { "preset": "workspace-write" } },
+                    { "type": "model/selection", "seq": 2, "data": { "provider": "p", "model": "m" } },
+                    { "type": "model/selection", "seq": 3, "data": { "provider": "p", "model": "m2" } },
+                ],
+            }),
+            state: Value::Null,
+            live: true,
+            ..ScriptedHost::default()
+        })) as &'static ScriptedHost;
+        let seam = SpColdRead {
+            link: HostLink::new(scripted_exports(host)),
+        };
+        let log = seam
+            .cold_read_from("s1", 2)
+            .expect("read")
+            .expect("the live session answers the tail read");
+        let seqs: Vec<i64> = log
+            .events
+            .iter()
+            .filter_map(|event| event.get("seq").and_then(Value::as_i64))
+            .collect();
+        assert_eq!(
+            seqs,
+            vec![2, 3],
+            "the boundary event (seq == from) must survive the tail filter"
+        );
+        // The unfocused read (no watermark) keeps the whole log.
+        let full = seam.cold_read("s1").expect("read").expect("log");
+        assert_eq!(full.events.len(), 4);
     }
 }
 

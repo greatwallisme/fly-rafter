@@ -22,7 +22,14 @@ import { railRootClassName } from '../../src/components/Sidebar.tsx'
 import { isNewSessionShortcut } from '../../src/App.tsx'
 import { localPathMediaUrl, pathImagesFor, producedFileMentions } from '../../src/components/chat-file-media.ts'
 import { deriveStats } from '../../src/components/stats/stat-format.ts'
-import { permissionLabel, type PermissionCatalog } from '../../src/api/permissions.ts'
+import { permissionLabel, displayPermissionPreset, type PermissionCatalog } from '../../src/api/permissions.ts'
+import {
+  modelChipTriggerAria,
+  modelMenuRows,
+  permissionChipAria,
+  permissionMenuRows,
+} from '../../src/components/composer-base/ComposerBase.tsx'
+import { heroWorkspaceChipTitleOf } from '../../src/components/HeroShell.tsx'
 import { displayTitleOf } from '../../src/components/presentation.ts'
 import type { ScheduleCatalogEntry } from '../../src/api/schedule.ts'
 import type { RpcCaller } from '../../src/transport/rpc.ts'
@@ -93,22 +100,113 @@ describe('displayTitleOf reads the real title field (J1)', () => {
   })
 })
 
-describe('permissionLabel (H1)', () => {
-  const catalog: PermissionCatalog = {
+describe('permissionLabel (H1; WEB-11 product labels)', () => {
+  // The fr host ships name ≡ value (raw machine ids), so the built-in
+  // product labels replace them (the dsh `displayPermissionPreset`).
+  const rawCatalog: PermissionCatalog = {
     options: [
-      { value: 'read-only', name: 'Read Only' },
-      { value: 'workspace-write', name: 'Workspace Write' },
+      { value: 'read-only', name: 'read-only' },
+      { value: 'workspace-write', name: 'workspace-write' },
+      { value: 'danger-full-access', name: 'danger-full-access' },
     ],
     defaultPreset: 'workspace-write',
   }
 
-  it('names a known preset from the catalogue', () => {
-    expect(permissionLabel(catalog, 'workspace-write')).toBe('Workspace Write')
+  it('renders the built-in product labels over raw machine values', () => {
+    expect(permissionLabel(rawCatalog, 'read-only')).toBe('仅可查看')
+    expect(permissionLabel(rawCatalog, 'workspace-write')).toBe('工作区内修改')
+    expect(permissionLabel(rawCatalog, 'danger-full-access')).toBe('完全权限')
   })
 
-  it('renders Standard mode for the standard preset and when the value is absent', () => {
-    expect(permissionLabel(catalog, 'standard')).toBe('Standard mode')
-    expect(permissionLabel(catalog, undefined)).toBe('Standard mode')
+  it('keeps a genuinely host-configured name (not the machine value or the shipped English placeholder)', () => {
+    const catalog: PermissionCatalog = {
+      options: [{ value: 'workspace-write', name: 'Team default' }],
+      defaultPreset: 'workspace-write',
+    }
+    expect(permissionLabel(catalog, 'workspace-write')).toBe('Team default')
+    // The shipped English label is a placeholder, not a configuration.
+    const english: PermissionCatalog = {
+      options: [{ value: 'read-only', name: 'Read Only' }],
+      defaultPreset: 'read-only',
+    }
+    expect(permissionLabel(english, 'read-only')).toBe('仅可查看')
+  })
+
+  it('titles an unknown kebab value and composes the catalogue default when the value is absent', () => {
+    expect(permissionLabel(rawCatalog, 'custom-preset')).toBe('Custom Preset')
+    expect(permissionLabel(rawCatalog, undefined)).toBe('工作区内修改')
+  })
+
+  it('displayPermissionPreset passes a non-kebab host label through verbatim', () => {
+    expect(displayPermissionPreset('workspace-write', 'Sandboxed to the workspace')).toBe('Sandboxed to the workspace')
+  })
+})
+
+describe('permission chip menu rows (WEB-11)', () => {
+  const rawOptions = [
+    { value: 'read-only', name: 'read-only' },
+    { value: 'workspace-write', name: 'workspace-write' },
+    { value: 'danger-full-access', name: 'danger-full-access' },
+  ]
+
+  it('localizes every option and marks the projected current value', () => {
+    const rows = permissionMenuRows(rawOptions, 'workspace-write')
+    expect(rows.map((row) => row.label)).toEqual(['仅可查看', '工作区内修改', '完全权限'])
+    expect(rows.filter((row) => row.selected).map((row) => row.value)).toEqual(['workspace-write'])
+  })
+
+  it('the trigger aria announces the current mode name (the dsh mode key)', () => {
+    expect(permissionChipAria('工作区内修改', rawOptions, 'workspace-write')).toBe('访问模式，当前：工作区内修改')
+    expect(permissionChipAria('', rawOptions, 'read-only')).toBe('访问模式，当前：仅可查看')
+  })
+})
+
+describe('model chip (WEB-12)', () => {
+  const options = [
+    { provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' },
+    { provider: 'deepseek', model: 'flash', name: 'DeepSeek-V4.1-Flash' },
+  ]
+
+  it('marks the current model row by the opaque row id', () => {
+    const rows = modelMenuRows(options, 'deepseek/flash')
+    expect(rows.find((row) => row.selected)?.id).toBe('deepseek/flash')
+    expect(rows.filter((row) => row.selected)).toHaveLength(1)
+    expect(modelMenuRows(options, undefined).every((row) => !row.selected)).toBe(true)
+  })
+
+  it('parks the trigger aria on the fallback when unset and announces the current model when set', () => {
+    expect(modelChipTriggerAria(options, undefined)).toBe('请选择模型')
+    expect(modelChipTriggerAria(options, 'deepseek/v4')).toBe('选择模型，当前 DeepSeek-V4')
+  })
+})
+
+describe('hero workspace chip title (WEB-05/10; the dsh resolution)', () => {
+  const base = {
+    pendingTitle: undefined,
+    sessionWorkspaceTitle: undefined,
+    rosterReady: true,
+    cwd: undefined,
+  }
+
+  it('a pending pick wins over the session workspace', () => {
+    expect(heroWorkspaceChipTitleOf({ ...base, hasSession: true, pendingTitle: 'ws-beta', sessionWorkspaceTitle: 'ws-alpha', cwd: '/x/ws-alpha' })).toBe('ws-beta')
+  })
+
+  it('the owning workspace title beats the cwd bridge', () => {
+    expect(heroWorkspaceChipTitleOf({ ...base, hasSession: true, sessionWorkspaceTitle: 'ws-alpha', cwd: '/x/other' })).toBe('ws-alpha')
+  })
+
+  it('the cwd basename bridges a still-loading roster', () => {
+    expect(heroWorkspaceChipTitleOf({ ...base, hasSession: true, rosterReady: false, cwd: '/home/x/fly-rafter' })).toBe('fly-rafter')
+  })
+
+  it('a loaded roster without the owner never resurrects the cwd name (the deleted-workspace placeholder arm)', () => {
+    expect(heroWorkspaceChipTitleOf({ ...base, hasSession: true, rosterReady: true, cwd: '/x/deleted-ws' })).toBeUndefined()
+  })
+
+  it('the landing no-session state renders the placeholder unless a pick is pending', () => {
+    expect(heroWorkspaceChipTitleOf({ ...base, hasSession: false })).toBeUndefined()
+    expect(heroWorkspaceChipTitleOf({ ...base, hasSession: false, pendingTitle: 'ws-beta' })).toBe('ws-beta')
   })
 })
 

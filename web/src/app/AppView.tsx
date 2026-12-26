@@ -55,7 +55,7 @@ import { subagentChatAddress } from '../components/subagent-chat-address.ts'
 import { TrajectoryPane } from '../components/trajectory/TrajectoryPane.tsx'
 import { workflowMemberAvailable } from '../components/workflow/workflow-run-timeline.ts'
 import type { JSX } from 'react'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 const CENTER_VIEWS: readonly ConversationView[] = [
   { id: 'chat', label: '对话' },
@@ -97,6 +97,15 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
     (childId: string) => workflowMemberAvailable(state.sessions.rows, selectedId, childId),
     [state.sessions.rows, selectedId],
   )
+  // The hero workspace picker's open flag (WEB-05/10): the chip button and
+  // the inert composer card raise the same menu (the dsh ConversationContent
+  // picker state), and a pick creates the session in that workspace.
+  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
+  const pickWorkspace = useCallback(async (workspaceId: string) => {
+    // A refusal surfaces through newSession's toast; re-raising reverts the
+    // seat's pending echo.
+    await newSession(undefined, workspaceId)
+  }, [newSession])
   return (
     <div
       className="frame"
@@ -116,7 +125,7 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
         selectedId={selectedId}
         error={state.sessions.error}
         onSelect={(sessionId) => { void selectSession(sessionId); setPanel('chat') }}
-        onNewSession={() => { void newSession() }}
+        onNewSession={() => { void newSession().catch(() => {}) }}
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
@@ -149,7 +158,7 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                           },
                         }
                       : undefined}
-                    onNewTask={() => { setPanel('chat'); void newSession() }}
+                    onNewTask={() => { setPanel('chat'); void newSession().catch(() => {}) }}
                   />
                 </div>
               )
@@ -226,7 +235,18 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                         ? (
                             <div className="composerStack composerHero">
                               <HeroShell />
-                              <HeroWorkspaceRow cwd={selectedRow?.cwd} modeLabel={headerMode} presetOptions={visiblePresetOptions} stagedPreset={stagedPreset} onPickPreset={pickStagedPreset} />
+                              <HeroWorkspaceRow
+                                sessionId={selectedId}
+                                cwd={selectedRow?.cwd}
+                                modeLabel={headerMode}
+                                presetOptions={visiblePresetOptions}
+                                stagedPreset={stagedPreset}
+                                onPickPreset={pickStagedPreset}
+                                pickerOpen={workspacePickerOpen}
+                                onPickerOpenChange={setWorkspacePickerOpen}
+                                onPickWorkspace={pickWorkspace}
+                                rpc={scheduleRpc}
+                              />
                             </div>
                           )
                         : null}
@@ -335,11 +355,17 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                                 base={{
                                   permissionLabel: composerBase.permissionLabelText,
                                   permissionOptions: composerBase.permissionOptions,
+                                  permissionSelectedValue: composerBase.permissionValue,
                                   modelLabel: composerBase.modelLabelText,
                                   modelOptions: composerBase.modelOptions,
+                                  modelSelectedId: composerBase.modelSelectedId,
                                   onPickPermission: composerBaseActions.onPickPermission,
                                   onPickModel: composerBaseActions.onPickModel,
                                 }}
+                                workspaceTrigger={selectedId === undefined
+                                  ? { onRequestWorkspace: () => { setWorkspacePickerOpen(true) } }
+                                  : undefined}
+                                workspacePickerOpen={workspacePickerOpen}
                               />
                             )}
                         <div className="composerStats" role="status" aria-label="会话状态">

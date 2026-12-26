@@ -40,7 +40,7 @@ export function useSessionShortcuts(input: useSessionShortcutsInput) {
         label: () => '新会话', aliases: ['new session'],
         defaults: { 'web:macos': { code: 'KeyN', modifiers: ['primary', 'alt'] }, 'web:windows': { code: 'KeyN', modifiers: ['primary', 'alt'] } },
         regions: ['page', 'editable'], modals: [],
-        resolve: () => ({ status: 'handled', run: () => { void newSession() } }),
+        resolve: () => ({ status: 'handled', run: () => { void newSession().catch(() => {}) } }),
       },
     ]
     const disposals = commands.map(command => shortcuts.register(command))
@@ -56,7 +56,7 @@ export function useSessionShortcuts(input: useSessionShortcutsInput) {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isNewSessionShortcut(event) && newSessionShortcut === undefined) {
         event.preventDefault()
-        void newSession()
+        void newSession().catch(() => {})
         return
       }
       if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return

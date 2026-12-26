@@ -14,6 +14,7 @@ import { ApiError, clientTimeZone, randomUuid, sessionAddressOf } from '../api/i
 import { walkOlderPage } from '../api/history-walk.ts'
 import { promptSubagent, interruptSubagent } from '../api/subagents.ts'
 import { selectSessionModel } from '../api/model-directory.ts'
+import { refreshSessionProjections } from '../api/projection-refresh.ts'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
 import type { WebClient } from '../api/connection.ts'
@@ -28,10 +29,31 @@ export function SubagentSidebarChat(props: {
   const [busyError, setBusyError] = useState<string>()
   const [prompting, setPrompting] = useState(false)
   const composerBase = useComposerBase({ rpc: props.rpc, sessionId: id })
-  const actions = useComposerBaseActions({ executeCommandLine: line => {
-    const target = line.replace(/^\/permission\s+/, '')
-    void props.client.interactions.commandsExecute({ agentId: id, line: `/permission ${target}` })
-  }, selectModel: (provider, model) => { void selectSessionModel(props.rpc, id, { provider, model }) } })
+  const chipWriteRefreshChain = useRef<Promise<void>>(Promise.resolve())
+  const actions = useComposerBaseActions({
+    executeCommandLine: line => {
+      const target = line.replace(/^\/permission\s+/, '')
+      return props.client.interactions.commandsExecute({ agentId: id, line: `/permission ${target}` })
+        .then(() => {})
+        .catch((error: unknown) => { appStore.toast(error instanceof Error ? error.message : String(error)) })
+    },
+    selectModel: (provider, model) => {
+      // The write promise is the actions' settle signal (the post-write
+      // projection read must start after session/selectModel landed).
+      return selectSessionModel(props.rpc, id, { provider, model })
+        .catch((error: unknown) => { appStore.toast(error instanceof Error ? error.message : String(error)) })
+    },
+    // The dock chips read the same projection cells; a settled write needs
+    // the checkpoint read to see it (the decision-51 read-path discipline,
+    // shared with the main composer's actions). The chain serializes one
+    // read per write so a coalesced in-flight read cannot answer without
+    // the last write.
+    refreshAfterWrite: () => {
+      chipWriteRefreshChain.current = chipWriteRefreshChain.current
+        .then(() => refreshSessionProjections(props.rpc, id))
+        .catch(() => {})
+    },
+  })
   const identity = useProjection(id, 'subagent')
   const mode = typeof identity === 'object' && identity !== null ? Reflect.get(identity, 'mode') : undefined
   const address = sessionAddressOf(props.row)
@@ -109,8 +131,10 @@ export function SubagentSidebarChat(props: {
             } catch (error) { setBusyError(error instanceof Error ? error.message : String(error)); return false }
             finally { setPrompting(false) }
           }} onCancel={() => { void interruptSubagent(props.rpc, id, props.parentSessionId).catch(error => setBusyError(error instanceof Error ? error.message : String(error))) }}
-          base={{ permissionLabel: composerBase.permissionLabelText, permissionOptions: composerBase.permissionOptions,
-            modelLabel: composerBase.modelLabelText, modelOptions: composerBase.modelOptions,
+          base={{ permissionLabel: composerBase.permissionLabelText, permissionSelectedValue: composerBase.permissionValue,
+            permissionOptions: composerBase.permissionOptions,
+            modelLabel: composerBase.modelLabelText, modelSelectedId: composerBase.modelSelectedId,
+            modelOptions: composerBase.modelOptions,
             onPickPermission: actions.onPickPermission, onPickModel: actions.onPickModel }} />}
   </div>
 }

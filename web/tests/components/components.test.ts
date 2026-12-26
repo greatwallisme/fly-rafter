@@ -406,6 +406,94 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(busy).toContain('取消')
   })
 
+  it('WEB-10: the no-session card is the workspace-picker trigger and names the prerequisite', () => {
+    const markup = renderToStaticMarkup(createElement(Composer, {
+      sessionId: undefined, connection: 'connected', busyError: undefined, prompting: false,
+      running: false, onPrompt: async () => true, onCancel: () => {},
+      workspaceTrigger: { onRequestWorkspace: () => {} },
+      workspacePickerOpen: false,
+    }))
+    // The whole capsule acts as the pick target (the dsh cardWorkspaceTrigger).
+    expect(markup).toContain('inputCardWorkspaceTrigger')
+    // The placeholder names the prerequisite instead of the generic invite.
+    expect(markup).toContain('选择一个工作区开始')
+    // The editor acts as the trigger (the dsh DraftEditor trigger face).
+    expect(markup).toContain('aria-label="选择工作区"')
+    expect(markup).toContain('aria-haspopup="menu"')
+    expect(markup).toContain('tabindex="0"')
+    // No session, no chips (the dsh InputBar mounts the seats per session).
+    expect(markup).not.toContain('cbChip')
+  })
+
+  it('WEB-12: a blank session keeps the model seat parked on the 请选择模型 fallback', () => {
+    const markup = renderToStaticMarkup(createElement(Composer, {
+      sessionId: 's-blank', connection: 'connected', busyError: undefined, prompting: false,
+      running: false, onPrompt: async () => true, onCancel: () => {},
+      base: {
+        permissionLabel: '工作区内修改',
+        permissionSelectedValue: 'workspace-write',
+        permissionOptions: [
+          { value: 'read-only', name: 'read-only' },
+          { value: 'workspace-write', name: 'workspace-write' },
+          { value: 'danger-full-access', name: 'danger-full-access' },
+        ],
+        modelLabel: undefined,
+        modelOptions: [{ provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' }],
+        modelSelectedId: undefined,
+        onPickPermission: () => {},
+        onPickModel: () => {},
+      },
+    }))
+    // The unset selection renders the seat with the fallback label instead
+    // of hiding it (the dsh trigger.fallback face).
+    expect(markup).toContain('请选择模型')
+    expect(markup).toContain('aria-label="请选择模型"')
+    expect(markup).toContain('cbChipModel')
+  })
+
+  it('WEB-11: the permission chip hides while its value source is unavailable (the dsh null arm)', () => {
+    // permissionLabel answers '' when neither the projection nor the
+    // catalogue can name a value — rendering the chip would be an unlabeled
+    // dead pill (the dsh PermissionSelect returns null in the same state).
+    const markup = renderToStaticMarkup(createElement(Composer, {
+      sessionId: 's1', connection: 'connected', busyError: undefined, prompting: false,
+      running: false, onPrompt: async () => true, onCancel: () => {},
+      base: {
+        permissionLabel: '',
+        permissionSelectedValue: undefined,
+        permissionOptions: [],
+        modelLabel: undefined,
+        modelOptions: [{ provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' }],
+        modelSelectedId: undefined,
+        onPickPermission: () => {},
+        onPickModel: () => {},
+      },
+    }))
+    expect(markup).not.toContain('访问模式')
+    expect(markup).toContain('cbChipModel')
+  })
+
+  it('WEB-11: the permission chip announces the current mode and the projected value rides the label', () => {
+    const markup = renderToStaticMarkup(createElement(Composer, {
+      sessionId: 's1', connection: 'connected', busyError: undefined, prompting: false,
+      running: false, onPrompt: async () => true, onCancel: () => {},
+      base: {
+        permissionLabel: '工作区内修改',
+        permissionSelectedValue: 'workspace-write',
+        permissionOptions: [{ value: 'workspace-write', name: 'workspace-write' }],
+        modelLabel: 'DeepSeek-V4 · High',
+        modelOptions: [{ provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' }],
+        modelSelectedId: 'deepseek/v4',
+        onPickPermission: () => {},
+        onPickModel: () => {},
+      },
+    }))
+    expect(markup).toContain('aria-label="访问模式，当前：工作区内修改"')
+    expect(markup).not.toContain('Standard mode')
+    expect(markup).toContain('DeepSeek-V4 · High')
+    expect(markup).toContain('aria-label="选择模型，当前 DeepSeek-V4"')
+  })
+
   it('renders the real wire event envelope (payload under data)', () => {
     const timeline = {
       events: [

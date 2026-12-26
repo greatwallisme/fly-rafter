@@ -4,6 +4,7 @@ import { messageFeedbackControllers } from '../api/feedback-controller.ts'
 import type { WebClient } from '../api/index.ts'
 import { ApiError, sessionAddressOf } from '../api/index.ts'
 import { selectSessionModel } from '../api/model-directory.ts'
+import { refreshSessionProjections } from '../api/projection-refresh.ts'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import { writeClipboardText } from '../api/session-actions.ts'
 import { walkOlderPage } from '../api/history-walk.ts'
@@ -291,16 +292,35 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
   // The composer base controls (LEDGER H1/H7): the permission + model chips and
   // the token status strip, all read from live catalogues/projections.
   const composerBase = useComposerBase({ rpc: scheduleRpc, sessionId: selectedId })
+  // The write promise is the actions' settle signal: returning it (not a
+  // void fire-and-forget) is what makes the post-write projection read
+  // start after session/selectModel has landed.
   const selectModelInSession = useCallback((provider: string, model: string) => {
-    if (selectedId === undefined) return
-    void selectSessionModel(scheduleRpc, selectedId, { provider, model })
+    if (selectedId === undefined) return Promise.resolve()
+    return selectSessionModel(scheduleRpc, selectedId, { provider, model })
       .catch((error: unknown) => {
         appStore.toast(error instanceof Error ? error.message : String(error))
       })
   }, [appStore, scheduleRpc, selectedId])
+  // A settled chip write refreshes the session's projections: fr's cells
+  // advance on the read path (the decision-51 fold discipline), so the
+  // write's projection reaches this client through the checkpoint read, not
+  // a push (the same face the SubagentLineage refresh rides). The local
+  // chain serializes one read per write: `refreshSessionProjections`
+  // coalesces concurrent calls onto the in-flight task, and a coalesced
+  // read that started before the second write would answer without it —
+  // the chain guarantees every write's read starts after the last one.
+  const chipWriteRefreshChain = useRef<Promise<void>>(Promise.resolve())
+  const refreshAfterChipWrite = useCallback(() => {
+    if (selectedId === undefined) return
+    chipWriteRefreshChain.current = chipWriteRefreshChain.current
+      .then(() => refreshSessionProjections(scheduleRpc, selectedId))
+      .catch(() => {})
+  }, [scheduleRpc, selectedId])
   const composerBaseActions = useComposerBaseActions({
-    executeCommandLine: (line) => { void executeCommandLine(line) },
+    executeCommandLine: (line) => executeCommandLine(line),
     selectModel: selectModelInSession,
+    refreshAfterWrite: refreshAfterChipWrite,
   })
   useEffect(() => {
     if (modelSelection !== undefined) slash.applyProjection(selectedId, modelSelection)

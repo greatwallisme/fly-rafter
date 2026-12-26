@@ -40,29 +40,44 @@ export function useSessionPresets(input: useSessionPresetsInput) {
     appStore.toast(`新会话将使用 preset：${presetId}`)
   }, [appStore, scheduleRpc])
 
-  const newSession = useCallback(async (agentPreset?: string) => {
+  const newSession = useCallback(async (agentPreset?: string, workspaceId?: string) => {
     const client = clientRef.current
-    if (client === undefined) return
+    // Every non-success arm raises (after its toast): the workspace picker's
+    // pending echo reverts only on a rejection, so a silent resolve would
+    // latch the picked workspace with no session behind it.
+    if (client === undefined) {
+      appStore.toast('连接尚未就绪，暂无法创建会话')
+      throw new Error('web client unavailable')
+    }
     // The hero seat's staged composition (D64) is the default the button
-    // consumes; an explicit argument (none left post-D64) still wins.
+    // consumes; an explicit argument (none left post-D64) still wins. A
+    // picked workspace names the session's cwd (WEB-05: the dsh
+    // `connectBlank` create arm `sessions.create({ workspaceId })`).
     const composed = agentPreset ?? stagedPreset
     try {
-      const createdSession = await client.sessions.create(
-        composed === undefined ? {} : { agentPreset: composed },
-      )
+      const createdSession = await client.sessions.create({
+        ...(composed === undefined ? {} : { agentPreset: composed }),
+        ...(workspaceId === undefined ? {} : { workspaceId }),
+      })
       // The pick is consumed only once the compose succeeded (a failed
       // create keeps it for the retry).
       setStagedPreset(undefined)
       const sessionId = typeof createdSession.sessionId === 'string'
         ? createdSession.sessionId
         : undefined
-      if (sessionId !== undefined) {
-        appStore.selectSession(sessionId)
-        await refreshSessions()
+      if (sessionId === undefined) {
+        appStore.toast('创建应答缺少会话 id')
+        throw new Error('session/create reply carried no session id')
       }
+      appStore.selectSession(sessionId)
+      await refreshSessions()
     } catch (error) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(reason)
+      // The picker's pending echo reverts only when the caller learns the
+      // create failed — re-raise after the toast (the dsh pick handler's
+      // catch reverts the pending workspace on the rejection).
+      throw error
     }
   }, [appStore, clientRef, refreshSessions, stagedPreset])
 

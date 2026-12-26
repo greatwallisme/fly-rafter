@@ -94,11 +94,23 @@ export interface ComposerProps {
   readonly base?: {
     readonly permissionLabel: string
     readonly permissionOptions: readonly { readonly value: string, readonly name: string }[]
+    /** The projected current permission value (the menu's check). */
+    readonly permissionSelectedValue?: string
     readonly modelLabel: string | undefined
     readonly modelOptions: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
+    /** The current model selection's row id (the menu's check). */
+    readonly modelSelectedId?: string
     readonly onPickPermission: (value: string) => void
     readonly onPickModel: (provider: string, model: string) => void
   }
+  /** The no-session workspace trigger (WEB-10; the dsh inert arm): the
+   * whole card acts as the workspace-picker trigger — the placeholder names
+   * the prerequisite and picking a workspace creates the session. */
+  readonly workspaceTrigger?: {
+    readonly onRequestWorkspace: () => void
+  }
+  /** The workspace picker's open echo (the trigger's `aria-expanded`). */
+  readonly workspacePickerOpen?: boolean
 }
 
 /** The input card (`.inputBarRoot` face). */
@@ -117,7 +129,11 @@ export function Composer(props: ComposerProps): JSX.Element {
   // "non-text part OR non-whitespace text"), so a non-empty draft set makes
   // the send button live with an empty input.
   const hasAttachments = props.attachments !== undefined && props.attachments.drafts.length > 0
-  const disabled = props.sessionId === undefined
+  const noSession = props.sessionId === undefined
+  const workspaceTrigger = noSession && props.workspaceTrigger !== undefined
+    ? props.workspaceTrigger
+    : undefined
+  const disabled = noSession
     || (empty && !hasAttachments)
     || disconnected
     || props.prompting
@@ -232,7 +248,17 @@ export function Composer(props: ComposerProps): JSX.Element {
         ? <AttachmentRail items={railItems} />
         : null}
       <div className={props.hero === true ? 'inputBarRoot hero' : 'inputBarRoot'}>
-        <div className="inputCard" id="inputCard">
+        <div
+        className={workspaceTrigger !== undefined ? 'inputCard inputCardWorkspaceTrigger' : 'inputCard'}
+        id="inputCard"
+        // The no-session state keeps the resident DOM and acts as the
+        // workspace-picker trigger (the dsh inert arm): trigger clicks land
+        // on the whole capsule — the toolbar's disabled controls would
+        // swallow them otherwise — and pointerdown stops so the picker
+        // menu's outside-close cannot race the click's reopen.
+        onClick={workspaceTrigger !== undefined ? workspaceTrigger.onRequestWorkspace : undefined}
+        onPointerDown={workspaceTrigger !== undefined ? (event) => { event.stopPropagation() } : undefined}
+      >
           <input
             ref={fileInputRef}
             type="file"
@@ -293,11 +319,27 @@ export function Composer(props: ComposerProps): JSX.Element {
                 suppressContentEditableWarning
                 role="textbox"
                 aria-multiline="true"
-                aria-label="消息输入"
+                aria-label={workspaceTrigger !== undefined ? '选择工作区' : '消息输入'}
+                aria-disabled={noSession || undefined}
+                aria-haspopup={workspaceTrigger !== undefined ? 'menu' : undefined}
+                aria-expanded={workspaceTrigger !== undefined ? (props.workspacePickerOpen === true) : undefined}
+                tabIndex={workspaceTrigger !== undefined ? 0 : undefined}
+                onKeyDown={workspaceTrigger !== undefined
+                  ? (event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        workspaceTrigger?.onRequestWorkspace()
+                      }
+                    }
+                  : undefined}
                 data-composer-input
               />
               <div className="placeholder" id="composerPlaceholder" style={placeholderVisible ? undefined : { display: 'none' }}>
-                发消息或创建任务
+                {workspaceTrigger !== undefined
+                  ? '选择一个工作区开始'
+                  : props.hero === true
+                    ? '描述你想要构建的内容, / 调用指令, @ 文件或对话'
+                    : '发消息或创建任务'}
               </div>
             </div>
           </div>
@@ -312,6 +354,7 @@ export function Composer(props: ComposerProps): JSX.Element {
                       type="button"
                       className="add"
                       aria-label="添加文件或调用指令"
+                      disabled={noSession}
                       onClick={() => { fileInputRef.current?.click() }}
                     >
                       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -323,22 +366,24 @@ export function Composer(props: ComposerProps): JSX.Element {
               {props.plan !== undefined && props.onExitPlanMode !== undefined
                 ? <PlanChip plan={props.plan} locked={props.prompting} exitPlanMode={props.onExitPlanMode} />
                 : null}
-              {props.base !== undefined
+              {props.base !== undefined && props.sessionId !== undefined && props.base.permissionLabel !== ''
                 ? (
                     <PermissionChip
                       labelText={props.base.permissionLabel}
                       options={props.base.permissionOptions}
+                      selectedValue={props.base.permissionSelectedValue}
                       onPick={props.base.onPickPermission}
                     />
                   )
                 : null}
             </div>
             <div className="trailing">
-              {props.base !== undefined && props.base.modelLabel !== undefined
+              {props.base !== undefined && props.sessionId !== undefined
                 ? (
                     <ModelChip
-                      labelText={props.base.modelLabel}
+                      labelText={props.base.modelLabel ?? '请选择模型'}
                       options={props.base.modelOptions}
+                      selectedId={props.base.modelSelectedId}
                       onPick={props.base.onPickModel}
                     />
                   )

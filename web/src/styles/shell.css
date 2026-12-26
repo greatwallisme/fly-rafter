@@ -1071,6 +1071,20 @@ body[data-ds-dark-theme] .rdGuideHero {
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* The hero workspace seat (WEB-05/10; the dsh `WorkspaceChip`): the same
+ * menu-button posture as the preset seat — always clickable. */
+.heroWorkspaceChip {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  font: inherit;
+}
+
+.heroWorkspaceChip:hover,
+.heroWorkspaceChip[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 .heroPresetItemHead {
   display: flex;
   align-items: center;
@@ -1186,6 +1200,23 @@ body[data-ds-dark-theme] .rdGuideHero {
 }
 
 .cbMenuItem:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* The chip menu's selected row (WEB-11/12; the dsh Menu check): the label
+ * takes the row's width and the check trails it. */
+.cbMenuItemLabel {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cbMenuItemCheck {
+  color: var(--dsw-alias-label-primary);
+  flex-shrink: 0;
+}
+
+.cbMenuItem[aria-checked='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 

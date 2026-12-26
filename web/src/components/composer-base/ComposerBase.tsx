@@ -22,6 +22,7 @@ import {
 } from '../stats/ContextMeter.tsx'
 import { callApi } from '../../api/rpc.ts'
 import {
+  displayPermissionPreset,
   permissionCatalog,
   permissionLabel,
   type PermissionCatalog,
@@ -29,17 +30,43 @@ import {
 import {
   modelRowId,
   type ModelCatalogValue,
+  type ModelReasoningMeta,
   type ModelSelection,
 } from '../../api/model-directory.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
 
-/** The model selection's display label: prefer the catalogue's model name,
- * else the raw model id. */
+/** One model row's reasoning metadata (the exact-route info the catalogue
+ * carries for effort-capable models). */
+export type { ModelReasoningMeta }
+
+/** The effort caption (the dsh ModelSelect effortLabel): the selected
+ * effort's catalogue name, else the provider default's name, else the
+ * literal default marker for an effort-capable model parked on its default.
+ * Without catalogue reasoning metadata the raw selected effort id shows (the
+ * dsh `retainedEffort` arm — the pick is real, the catalogue just cannot
+ * name it); `undefined` only when there is nothing to show at all. */
+function modelEffortLabel(
+  reasoning: ModelReasoningMeta | undefined,
+  selected: string | undefined,
+): string | undefined {
+  if (reasoning === undefined || reasoning.efforts === undefined) {
+    return typeof selected === 'string' ? selected : undefined
+  }
+  const effective = selected ?? reasoning.defaultEffort
+  if (effective === undefined) return 'Default'
+  return reasoning.efforts.find((level) => level.id === effective)?.name ?? effective
+}
+
+/** The model selection's display label: the catalogue's model name (else the
+ * raw model id) plus the reasoning-effort suffix (the dsh trigger's
+ * `model · effort` caption). */
 function modelLabel(catalog: ModelCatalogValue | undefined, selection: ModelSelection | null): string | undefined {
   if (selection === null) return undefined
   const group = catalog?.groups.find((row) => row.id === selection.provider)
   const model = group?.models.find((row) => row.id === selection.model)
-  return model?.name ?? selection.model
+  const base = model?.name ?? selection.model
+  const effort = modelEffortLabel(model?.reasoning, selection.reasoningEffort)
+  return effort === undefined ? base : `${base} · ${effort}`
 }
 
 /** Subscribe to `permissionPresets/catalog` (one read, no session needed). */
@@ -79,7 +106,12 @@ function useModelCatalog(rpc: RpcCaller, sessionId: string | undefined): ModelCa
 /** The composer base state the chips + status strip render. */
 export interface ComposerBaseState {
   readonly permissionLabelText: string
+  /** The projected current permission value (the menu's check). */
+  readonly permissionValue: string | undefined
   readonly modelLabelText: string | undefined
+  /** The current model selection's picker-row id (`provider/model`); absent
+   * marks the unset state the chip's fallback label parks on. */
+  readonly modelSelectedId: string | undefined
   readonly permissionOptions: readonly { readonly value: string, readonly name: string }[]
   readonly modelOptions: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
   /** The `sessionStats` projection value (the stats pills' durable totals). */
@@ -97,10 +129,19 @@ export function useComposerBase(params: {
   readonly rpc: RpcCaller
   readonly sessionId: string | undefined
 }): ComposerBaseState {
+  // The `permissions` projection value is the wire view object
+  // (`{currentValue}`); a bare string is tolerated for robustness but the
+  // wire shape is what the host folds (WEB-11: reading it as a string was
+  // the label falling to the preset-name fallback).
   const permissionsValue = useProjection(params.sessionId, 'permissions')
-  const permissions = typeof permissionsValue === 'string' ? permissionsValue : undefined
+  const permissions = typeof permissionsValue === 'string'
+    ? permissionsValue
+    : typeof permissionsValue === 'object' && permissionsValue !== null
+      && typeof (permissionsValue as { currentValue?: unknown }).currentValue === 'string'
+      ? (permissionsValue as { currentValue: string }).currentValue
+      : undefined
   const modelView = useProjection(params.sessionId, 'modelSelection')
-  const selection = (typeof modelView === 'object' && modelView !== null && 'next' in modelView)
+  const projected = (typeof modelView === 'object' && modelView !== null && 'next' in modelView)
     ? (modelView as { next: ModelSelection | null }).next
     : null
   const usageValue = useProjection(params.sessionId, 'tokenUsage')
@@ -108,9 +149,9 @@ export function useComposerBase(params: {
   const pressureValue = useProjection(params.sessionId, 'contextPressure')
   const breakdownValue = useProjection(params.sessionId, 'contextBreakdown')
 
-  // The permission catalogue is a process-level read (no session needed) and
-  // the chip must open in the hero state too, before any session exists.
-  const permCatalog = usePermissionCatalog(params.rpc, true)
+  // The permission catalogue is a process-level read (no session needed);
+  // the chips mount with a session, so the read starts with one.
+  const permCatalog = usePermissionCatalog(params.rpc, params.sessionId !== undefined)
   const modelCatalog = useModelCatalog(params.rpc, params.sessionId)
 
   const permissionOptions = useMemo(
@@ -125,9 +166,16 @@ export function useComposerBase(params: {
     return rows
   }, [modelCatalog])
 
+  // The chip's current model: the user's pick (or the last sent route), else
+  // the catalogue default — `null` parks the chip on its fallback label
+  // (the dsh directory's `intended = projected?.next ?? catalog.default`).
+  const selection = projected ?? modelCatalog?.default ?? null
+
   return {
     permissionLabelText: permissionLabel(permCatalog, permissions),
+    permissionValue: permissions,
     modelLabelText: modelLabel(modelCatalog, selection),
+    modelSelectedId: selection === null ? undefined : modelRowId(selection.provider, selection.model),
     permissionOptions,
     modelOptions,
     sessionStats: sessionStatsOf(statsValue),
@@ -137,13 +185,51 @@ export function useComposerBase(params: {
   }
 }
 
-/** The permission chip + its menu. */
+/** One permission menu row's display data (the localized label + selection). */
+export interface PermissionMenuRow {
+  readonly value: string
+  readonly label: string
+  readonly selected: boolean
+}
+
+/** The permission menu's rows (the dsh PermissionSelect `items`): every
+ * catalogue option under its product label, the projected current value
+ * marked. */
+export function permissionMenuRows(
+  options: readonly { readonly value: string, readonly name: string }[],
+  selectedValue: string | undefined,
+): readonly PermissionMenuRow[] {
+  return options.map((option) => ({
+    value: option.value,
+    label: displayPermissionPreset(option.value, option.name),
+    selected: option.value === selectedValue,
+  }))
+}
+
+/** The permission chip trigger's accessible name (the dsh
+ * `t('mode', { name })` = 访问模式，当前：{name}). */
+export function permissionChipAria(labelText: string, options: readonly { readonly value: string, readonly name: string }[], selectedValue: string | undefined): string {
+  const current = selectedValue !== undefined
+    ? options.find((option) => option.value === selectedValue)
+    : undefined
+  const currentLabel = current !== undefined
+    ? displayPermissionPreset(current.value, current.name)
+    : labelText
+  return `访问模式，当前：${currentLabel}`
+}
+
+/** The permission chip + its menu (the dsh `PermissionSelect` face): the
+ * trigger announces the current mode (访问模式，当前：{name}), the menu rows
+ * carry the product labels and the check marks the current value. */
 export function PermissionChip(props: {
   readonly labelText: string
   readonly options: readonly { readonly value: string, readonly name: string }[]
+  /** The projected current value (the menu's check). */
+  readonly selectedValue?: string
   readonly onPick: (value: string) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
+  const rows = permissionMenuRows(props.options, props.selectedValue)
   return (
     <span className="cbChipWrap">
       <button
@@ -151,6 +237,8 @@ export function PermissionChip(props: {
         className="cbChip"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={permissionChipAria(props.labelText, props.options, props.selectedValue)}
+        title={props.labelText}
         onClick={() => { setOpen((value) => !value) }}
       >
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M8 1.8 13 4.3v3.4c0 3-2.1 5.3-5 6.5-2.9-1.2-5-3.5-5-6.5V4.3L8 1.8Z" strokeLinejoin="round" /></svg>
@@ -159,16 +247,22 @@ export function PermissionChip(props: {
       </button>
       {open && props.options.length > 0
         ? (
-            <div className="cbMenu" role="menu" aria-label="权限模式">
-              {props.options.map((option) => (
+            <div className="cbMenu" role="menu" aria-label="访问模式">
+              {rows.map((row) => (
                 <button
-                  key={option.value}
+                  key={row.value}
                   type="button"
                   role="menuitem"
-                  className="cbMenuItem"
-                  onClick={() => { setOpen(false); props.onPick(option.value) }}
+                  aria-checked={row.selected}
+                  className={row.selected ? 'cbMenuItem cbMenuItemSelected' : 'cbMenuItem'}
+                  onClick={() => { setOpen(false); props.onPick(row.value) }}
                 >
-                  {option.name}
+                  <span className="cbMenuItemLabel">{row.label}</span>
+                  {row.selected
+                    ? (
+                        <svg className="cbMenuItemCheck" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                      )
+                    : null}
                 </button>
               ))}
             </div>
@@ -178,15 +272,62 @@ export function PermissionChip(props: {
   )
 }
 
-/** The model chip + its menu. The menu opens on every press and renders an
- * honest empty row over an empty catalog (the dsh ModelSelect model pane's
- * `empty.models` face) — a silent no-op would make the chip a dead control. */
+/** The model chip trigger's label pair (the dsh ModelSelect trigger): the
+ * fallback 请选择模型 parks an unset seat (WEB-12: a blank session gets its
+ * picker before the first message), and the aria name announces the current
+ * model when one is set. */
+export function modelChipTriggerAria(
+  options: readonly { readonly provider: string, readonly model: string, readonly name: string }[],
+  selectedId: string | undefined,
+): string {
+  const current = options.find(
+    (option) => modelRowId(option.provider, option.model) === selectedId,
+  )
+  return current === undefined ? '请选择模型' : `选择模型，当前 ${current.name}`
+}
+
+/** One model menu row's display data (the label + selection). */
+export interface ModelMenuRow {
+  readonly id: string
+  readonly label: string
+  readonly selected: boolean
+}
+
+/** The model menu's rows: the catalogue rows, the current selection's row
+ * id marked. */
+export function modelMenuRows(
+  options: readonly { readonly provider: string, readonly model: string, readonly name: string }[],
+  selectedId: string | undefined,
+): readonly ModelMenuRow[] {
+  return options.map((option) => {
+    const id = modelRowId(option.provider, option.model)
+    return { id, label: option.name, selected: id === selectedId }
+  })
+}
+
+/** The model chip + its menu (the dsh ModelSelect trigger face): an unset
+ * selection parks the trigger on the 请选择模型 fallback instead of hiding
+ * the seat, the trigger announces the current model, and the menu check
+ * marks it. The menu opens on every press and renders an honest empty row
+ * over an empty catalog (the dsh `empty.models` face) — a silent no-op would
+ * make the chip a dead control. */
 export function ModelChip(props: {
   readonly labelText: string
   readonly options: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
+  /** The current selection's row id (the menu's check); absent = unset. */
+  readonly selectedId?: string
   readonly onPick: (provider: string, model: string) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
+  const rows = modelMenuRows(props.options, props.selectedId)
+  // Row ids are opaque; a pick resolves back through the option list (the
+  // model-directory `selectionOfRow` rule — never parse the id).
+  const resolvePick = (id: string): void => {
+    const option = props.options.find(
+      (candidate) => modelRowId(candidate.provider, candidate.model) === id,
+    )
+    if (option !== undefined) props.onPick(option.provider, option.model)
+  }
   return (
     <span className="cbChipWrap">
       <button
@@ -194,6 +335,8 @@ export function ModelChip(props: {
         className="cbChip cbChipModel"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={modelChipTriggerAria(props.options, props.selectedId)}
+        title={props.labelText}
         onClick={() => { setOpen((value) => !value) }}
       >
         <span className="cbChipLabel">{props.labelText}</span>
@@ -202,15 +345,21 @@ export function ModelChip(props: {
       {open
         ? (
             <div className="cbMenu cbMenuEnd" role="menu" aria-label="选择模型">
-              {props.options.map((option) => (
+              {rows.map((row) => (
                 <button
-                  key={modelRowId(option.provider, option.model)}
+                  key={row.id}
                   type="button"
                   role="menuitem"
-                  className="cbMenuItem"
-                  onClick={() => { setOpen(false); props.onPick(option.provider, option.model) }}
+                  aria-checked={row.selected}
+                  className={row.selected ? 'cbMenuItem cbMenuItemSelected' : 'cbMenuItem'}
+                  onClick={() => { setOpen(false); resolvePick(row.id) }}
                 >
-                  {option.name}
+                  <span className="cbMenuItemLabel">{row.label}</span>
+                  {row.selected
+                    ? (
+                        <svg className="cbMenuItemCheck" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                      )
+                    : null}
                 </button>
               ))}
               {props.options.length === 0 && (
@@ -223,20 +372,29 @@ export function ModelChip(props: {
   )
 }
 
-/** The chip handler bindings the composer wires. */
+/** The chip handler bindings the composer wires. The write faces ride the
+ * existing command/model calls; a settled write refreshes the session's
+ * projections — fr's projection cells advance on the read path (the
+ * decision-51 fold discipline), so the chip's value source needs the
+ * explicit checkpoint read to see the write it just made. */
 export function useComposerBaseActions(params: {
-  readonly executeCommandLine: (line: string) => void
-  readonly selectModel: (provider: string, model: string) => void
+  readonly executeCommandLine: (line: string) => Promise<void> | void
+  readonly selectModel: (provider: string, model: string) => Promise<void> | void
+  readonly refreshAfterWrite?: () => void
 }): {
   readonly onPickPermission: (value: string) => void
   readonly onPickModel: (provider: string, model: string) => void
 } {
-  const { executeCommandLine, selectModel } = params
+  const { executeCommandLine, selectModel, refreshAfterWrite } = params
   const onPickPermission = useCallback((value: string) => {
-    executeCommandLine(`/permission ${value}`)
-  }, [executeCommandLine])
+    void Promise.resolve(executeCommandLine(`/permission ${value}`)).then(() => {
+      refreshAfterWrite?.()
+    })
+  }, [executeCommandLine, refreshAfterWrite])
   const onPickModel = useCallback((provider: string, model: string) => {
-    selectModel(provider, model)
-  }, [selectModel])
+    void Promise.resolve(selectModel(provider, model)).then(() => {
+      refreshAfterWrite?.()
+    })
+  }, [selectModel, refreshAfterWrite])
   return { onPickPermission, onPickModel }
 }

@@ -28,7 +28,16 @@ export interface ModelProviderGroup {
     readonly id: string
     readonly name: string
     readonly description?: string
+    /** The exact-route reasoning metadata (effort-capable models only; the
+     * dsh catalog model's `reasoning`). */
+    readonly reasoning?: ModelReasoningMeta
   }[]
+}
+
+/** One model's reasoning-effort metadata (the dsh catalog `reasoning`). */
+export interface ModelReasoningMeta {
+  readonly defaultEffort?: string
+  readonly efforts?: readonly { readonly id: string, readonly name: string }[]
 }
 
 /** One provider whose catalogue lookup failed. */
