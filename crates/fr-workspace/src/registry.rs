@@ -130,11 +130,14 @@ impl WorkspaceRegistry {
 
     /// Runs the startup sequence (the dsh `[Service.init]`): the
     /// pending-mutation recovery, the stored-state validation, the
-    /// one-time history bootstrap, and the header index rebuild.
+    /// one-time history bootstrap, the header index rebuild, and the
+    /// one-time upgrade backfill.
     ///
     /// # Errors
     ///
-    /// An inconsistent stored domain (the open refuses fail-closed).
+    /// An inconsistent stored domain (the open refuses fail-closed), or
+    /// a failed one-time history backfill (flagged for retry on the next
+    /// activation).
     pub fn start(&self) -> Result<(), RegistryError> {
         let mut state = self.state()?;
         self.recover_pending_mutation(&mut state)?;
@@ -145,6 +148,20 @@ impl WorkspaceRegistry {
         }
         self.validate_stored_state(&state)?;
         self.rebuild_session_index()?;
+        // The one-time upgrade backfill (the WEB-02 remediation; PRD
+        // 19.2 条 155): the dsh bootstrap merge runs exactly once, so a
+        // post-backfill detach or candidate prune must stay stable — the
+        // durable flag makes this a single upgrade write, not an
+        // every-boot rewrite. A failed run leaves the flag unset, so the
+        // next activation retries; the stage-labeled error is the
+        // operator's escape hatch for the fail-closed refusal.
+        if !state.history_backfill_done {
+            self.backfill_membership()
+                .map_err(|error| format!("workspace history backfill failed: {error}"))?;
+            let mut state = self.state()?;
+            state.history_backfill_done = true;
+            self.storage.global_set(&state)?;
+        }
         Ok(())
     }
 
@@ -775,6 +792,94 @@ impl WorkspaceRegistry {
         Ok(())
     }
 
+    /// Backfills historical headers into same-path workspaces exactly
+    /// once (the WEB-02 remediation; the fr upgrade over the dsh
+    /// one-time bootstrap — PRD 19.2 条 155, gated by the durable
+    /// `historyBackfillDone` flag `start()` checks): an initialized
+    /// registry predating its sessions (or sessions created outside the
+    /// attach chain) would otherwise never account them. Every indexed
+    /// header whose canonical cwd equals an existing workspace's path
+    /// joins that row's account when nothing accounts it yet, reusing
+    /// the dsh bootstrap's historical merge arm verbatim: the historical
+    /// ids sort newest-first with the id tiebreak and sit ahead of the
+    /// stored order, the row writes directly (never `mutate_record`, so
+    /// the candidate prune cannot drop a stored member during the boot
+    /// write), one upsert frame per changed row, zero writes and frames
+    /// when nothing changed, and the registry order stays untouched. A
+    /// header whose cwd matches no workspace stays unaccounted — rows
+    /// are never created here, so a deleted registration stays deleted
+    /// (the dsh delete semantics: its sessions appear under Ungrouped).
+    fn backfill_membership(&self) -> Result<(), RegistryError> {
+        let _chain = self.lock_chain();
+        let index = self
+            .session_paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut records: Vec<(String, WorkspaceRecord)> = self
+            .storage
+            .table_entries()?
+            .into_iter()
+            .filter_map(|(id, value)| {
+                WorkspaceRecord::from_value(&value)
+                    .ok()
+                    .map(|row| (id, row))
+            })
+            .collect();
+        let mut accounted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (_, record) in &records {
+            for session in &record.session_ids {
+                accounted.insert(session.clone());
+            }
+        }
+        // The unaccounted headers grouped by the workspace path they
+        // canonical-cwd match (rows only — a path with no row stays out).
+        let mut by_path: std::collections::BTreeMap<String, Vec<(String, i64)>> =
+            std::collections::BTreeMap::new();
+        for row in self.headers.list()? {
+            let Some(canonical) = index.get(&row.id) else {
+                continue;
+            };
+            if accounted.contains(&row.id)
+                || !records.iter().any(|(_, record)| &record.path == canonical)
+            {
+                continue;
+            }
+            by_path
+                .entry(canonical.clone())
+                .or_default()
+                .push((row.id.clone(), row.created_at));
+        }
+        for (path, mut historical) in by_path {
+            // The dsh `compareHeaders`: newest first, id as the tiebreak.
+            historical
+                .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+            let Some((id, record)) = records.iter_mut().find(|(_, record)| record.path == path)
+            else {
+                continue; // unreachable: by_path keys come from `records` matches
+            };
+            // The dsh bootstrap's sessionIds expression verbatim:
+            // [...historical, ...current not in historical].
+            let mut merged: Vec<String> = historical
+                .iter()
+                .map(|(session, _)| session.clone())
+                .collect();
+            for session in &record.session_ids {
+                if !merged.contains(session) {
+                    merged.push(session.clone());
+                }
+            }
+            if merged == record.session_ids {
+                continue;
+            }
+            record.session_ids = merged;
+            record.updated_at = canonical_instant(self.clock.now_ms());
+            self.storage.put_record(id, &record.to_value())?;
+            self.publish_row_upsert(id, record);
+        }
+        Ok(())
+    }
+
     /// The single record write path (the dsh `entity.mutate`): run the
     /// change, stamp `updatedAt`, prune the filtered candidates, write
     /// the row, and republish the upsert frame. A change that touches
@@ -1111,15 +1216,20 @@ impl WorkspaceRegistry {
     }
 
     /// Publishes one record upsert frame (the dsh changedWorkspaceView
-    /// shape).
+    /// shape): the session account rides the filtered view projection
+    /// (the dsh entity's `sessionIds` getter verbatim), so the frame
+    /// never disagrees with the baseline a follower reads next — the
+    /// stored row may carry members whose headers stopped resolving,
+    /// the wire view never shows them.
     fn publish_row_upsert(&self, id: &str, record: &WorkspaceRecord) {
+        let session_ids = self.filter_candidates(&record.session_ids, &record.path);
         self.publish_frame(&json!({
             "type": "upsert",
             "workspace": {
                 "workspaceId": id,
                 "path": record.path,
                 "title": record.title,
-                "sessionIds": record.session_ids,
+                "sessionIds": session_ids,
                 "createdAt": record.created_at,
                 "updatedAt": record.updated_at,
             },

@@ -164,19 +164,19 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // can be addressed, and the catalogue's dropdown is the only way in.
   const ordinaryRows = props.rows.filter((row) => row.origin !== 'subagent')
   const visibleIds = new Set(ordinaryRows.map((row) => row.sessionId))
-  // The tree face renders only when the baseline actually accounts visible
-  // rows; otherwise the flat fallback carries them (a runtime-created session
-  // in an unaccounted directory has no workspace row to hang under, and a
-  // baseline with zero workspaces must not suppress the list — the defect the
-  // roster e2e caught).
-  const treeAccountsRows = baseline !== undefined
-    && baseline.items.some((item) => item.sessionIds.some((sessionId) => visibleIds.has(sessionId)))
-  // The ids the tree face accounts (visible rows only). The flat list renders
-  // the complement (the dsh Ungrouped arm) so a session created after the
-  // baseline snapshot — or one in an unaccounted directory — still gets a row.
-  // The group-by mode (A5 view options) decides whether the tree face renders
-  // at all: `flat` collapses grouping to the single list.
-  const treeGrouped = treeAccountsRows && groupBy !== 'flat'
+  // The tree face renders whenever the workspace baseline carries at
+  // least one workspace and the group-by mode keeps grouping (WEB-03:
+  // the dsh `groupByWorkspace` pushes every caller-ordered workspace
+  // group — an empty group renders its header, and sessions outside
+  // every workspace trail in the Ungrouped arm below). A zero-workspace
+  // baseline keeps the flat fallback (the roster judgment: a baseline
+  // with no workspaces must not suppress the list — and a tree with no
+  // treeitem must not claim role=tree). The flat arm carries the rows
+  // when the baseline is unavailable (capability absence) or the user
+  // picked 单列表.
+  const treeGrouped = baseline !== undefined
+    && baseline.items.length > 0
+    && groupBy !== 'flat'
   const accountedIds = treeGrouped && baseline !== undefined
     ? new Set(baseline.items.flatMap((item) => item.sessionIds).filter((id) => visibleIds.has(id)))
     : undefined
@@ -425,7 +425,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   onSelect={props.onSelect}
                   searchQuery={searchQuery}
                   accountedSessionIds={accountedIds}
-                  unaccountedLabel={treeAccountsRows ? '未分组' : undefined}
+                  flatHeading={groupBy === 'flat' ? undefined : '未分组'}
+                  archivedSessionIds={baseline?.archivedSessionIds ?? []}
+                  orderBy={orderBy}
+                  archivedFilter={archivedFilter}
                   rowMenu={props.rowMenu === undefined
                     ? undefined
                     : (row) => props.rowMenu?.(row, membershipOf(row))}

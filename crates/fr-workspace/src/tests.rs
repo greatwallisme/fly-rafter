@@ -263,6 +263,187 @@ fn bootstrap_groups_stored_headers_by_canonical_cwd() {
 }
 
 #[test]
+fn backfill_merges_unaccounted_headers_into_matching_workspaces() {
+    // WEB-02: `create` stamps initialized=true with an empty account, so
+    // a registry that predates its sessions never bootstraps them. The
+    // activation backfill (PRD 19.2 条 155) accounts the stored headers
+    // whose canonical cwd matches the row path; a header matching no
+    // workspace stays unaccounted and creates no row (the dsh delete
+    // semantics: a deleted registration is never resurrected).
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/other");
+    let (ws, _) = t.registry.create("/tmp/ws-a").expect("ws");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/ws-a"), 200);
+    t.headers.push("s3", Some("/tmp/other"), 300);
+    let frames_after_create = t.changes.payloads.lock().expect("frames").len();
+    t.registry.start().expect("starts");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 1, "{baseline:?}");
+    // The dsh bootstrap merge arm order: historical newest-first.
+    assert_eq!(
+        baseline.items[0].session_ids,
+        vec!["s2".to_owned(), "s1".to_owned()]
+    );
+    // The stray cwd joins nothing and no row is created for it.
+    assert!(
+        baseline
+            .items
+            .iter()
+            .all(|item| !item.session_ids.contains(&"s3".to_owned())),
+        "{baseline:?}"
+    );
+    assert_eq!(
+        t.storage.table_entries().expect("rows").len(),
+        1,
+        "no workspace row is created for a stray cwd"
+    );
+    // The merge rewrote the stored row and published exactly one upsert.
+    assert_eq!(
+        t.row_of(&ws.workspace_id).expect("row")["sessionIds"],
+        json!(["s2", "s1"])
+    );
+    let frames = t.changes.payloads.lock().expect("frames")[frames_after_create..].to_vec();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(frames[0]["type"], "upsert");
+    assert_eq!(frames[0]["workspace"]["sessionIds"], json!(["s2", "s1"]));
+    assert_eq!(
+        t.global()["workspaceIds"],
+        json!([ws.workspace_id]),
+        "the registry order stays untouched"
+    );
+    // The durable upgrade flag lands with the merge (the one-time gate).
+    assert_eq!(t.global()["historyBackfillDone"], true);
+}
+
+#[test]
+fn backfill_preserves_stored_members_and_stays_idle_when_nothing_changed() {
+    // The stored members keep their relative order behind the merged
+    // historical block (the dsh [...historical, ...current] expression),
+    // and a second activation that merges nothing writes no row and
+    // emits no frame (the dsh unchanged-sentinel judgment).
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": ["s9"],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s9", Some("/tmp/ws-a"), 50);
+    t.registry.start().expect("first start backfills");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(
+        baseline.items[0].session_ids,
+        vec!["s1".to_owned(), "s9".to_owned()],
+        "historical sits ahead; the stored member keeps its slot"
+    );
+    let frames = t.changes.payloads.lock().expect("frames").len();
+    t.registry.start().expect("second start");
+    assert_eq!(
+        t.changes.payloads.lock().expect("frames").len(),
+        frames,
+        "an idle backfill writes no frame"
+    );
+    assert_eq!(
+        t.row_of("w1").expect("row")["sessionIds"],
+        json!(["s1", "s9"]),
+        "the stored row keeps the merged account"
+    );
+}
+
+#[test]
+fn backfill_runs_once_so_a_detached_member_stays_detached() {
+    // The one-time gate is the point of the upgrade: dsh's bootstrap
+    // merge runs exactly once, so an explicit detach (the fr-webhook
+    // rollback face) and any later prune stay stable across restarts —
+    // an every-boot merge would resurrect them at the account head.
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": [],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.registry.start().expect("first start backfills");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items[0].session_ids, vec!["s1".to_owned()]);
+    t.registry.detach_session("w1", "s1").expect("detaches");
+    // A late header created after the upgrade must not re-run the merge.
+    t.headers.push("s2", Some("/tmp/ws-a"), 200);
+    let frames = t.changes.payloads.lock().expect("frames").len();
+    t.registry.start().expect("second start skips the merge");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(
+        baseline.items[0].session_ids,
+        Vec::<String>::new(),
+        "the detached member stays detached; the late header stays unaccounted"
+    );
+    assert_eq!(
+        t.changes.payloads.lock().expect("frames").len(),
+        frames,
+        "the gated start writes no frame"
+    );
+    assert_eq!(t.global()["historyBackfillDone"], true);
+}
+
+#[test]
+fn backfill_frames_project_the_view_not_the_raw_account() {
+    // The upsert frame rides the dsh entity's filtered sessionIds getter
+    // (the changedWorkspaceView shape), so the frame never disagrees
+    // with the baseline a follower reads next: a stored member whose
+    // header stopped resolving stays in the row but leaves the wire.
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": ["ghost"],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    let frames_after_seed = t.changes.payloads.lock().expect("frames").len();
+    t.registry.start().expect("starts");
+    // The stored row keeps the merged raw account (the dsh bootstrap
+    // writes the merge verbatim)…
+    assert_eq!(
+        t.row_of("w1").expect("row")["sessionIds"],
+        json!(["s1", "ghost"])
+    );
+    // …while the frame and the baseline project the filtered view.
+    let frames = t.changes.payloads.lock().expect("frames")[frames_after_seed..].to_vec();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(frames[0]["workspace"]["sessionIds"], json!(["s1"]));
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items[0].session_ids, vec!["s1".to_owned()]);
+}
+
+#[test]
 fn the_follow_produces_baseline_then_order_frames() {
     let t = harness();
     t.paths.directory("/tmp/one");

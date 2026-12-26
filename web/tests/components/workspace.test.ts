@@ -161,6 +161,7 @@ describe('workspace sidebar groups', () => {
     )
     expect(noMatch).toContain('无匹配会话')
     expect(noMatch).not.toContain('sessionRow')
+    expect(noMatch).not.toContain('projectRow')
   })
 
   it('D30 the workspace-basename axis matches untitled rows (the tree.ts:529 title/workspace merge)', () => {
@@ -183,7 +184,11 @@ describe('workspace sidebar groups', () => {
     expect(markup).not.toContain('Beta task')
   })
 
-  it('renders no group when the accounted sessions are absent from session.list', () => {
+  it('WEB-03: an empty workspace group keeps its header (the dsh push-all rule)', () => {
+    // No accounted session is visible, but the workspace group renders its
+    // projectRow header (the dsh `groupByWorkspace` pushes every
+    // caller-ordered group) — a newly created workspace is visible at
+    // once, with its baseline title, not a fabricated name.
     const markup = renderToStaticMarkup(
       createElement(WorkspaceGroups, {
         baseline,
@@ -192,7 +197,56 @@ describe('workspace sidebar groups', () => {
         visibleSessionIds: new Set<string>(),
       }) as JSX.Element,
     )
+    expect(markup).toContain('projectRow')
+    expect(markup).toContain('fly-rafter')
     expect(markup).not.toContain('sessionRow')
+    // The dsh skip rule: the archived-only view of an archive-less group
+    // contributes no group (tree.ts:358-360), with the filter explanation.
+    const only = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1']),
+        archivedFilter: 'only',
+      }) as JSX.Element,
+    )
+    expect(only).not.toContain('projectRow')
+    expect(only).toContain('无已归档会话')
+  })
+
+  it('the empty-state lines agree with the stray rows the flat arm renders below them', () => {
+    // An archived stray (a session no workspace accounts) is visible in
+    // the sibling Ungrouped arm under the archived-only view, so the
+    // "no archived sessions" line must not fire.
+    const strayRow = { sessionId: 'stray-1', title: 'Loose ends', updatedAt: 5 }
+    const archivedStray = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline: { ...baseline, archivedSessionIds: ['stray-1'] },
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1', 'stray-1']),
+        rows: [strayRow],
+        archivedFilter: 'only',
+      }) as JSX.Element,
+    )
+    expect(archivedStray).not.toContain('无已归档会话')
+    // A search matching only a stray likewise keeps the no-match line
+    // silent: the flat arm shows the matching row right below the tree.
+    const straySearch = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1', 'stray-1']),
+        rows: [strayRow],
+        searchQuery: 'loose',
+      }) as JSX.Element,
+    )
+    expect(straySearch).not.toContain('无匹配会话')
+    // The accounted rows (s2/s1 of the baseline) match nothing for either
+    // query, so the group arm renders no rows of its own here.
+    expect(straySearch).not.toContain('data-id="s1"')
   })
 
   it('the flat list fallback rides the failed-baseline error path (the component never fabricates groups)', () => {

@@ -14,7 +14,7 @@ M5 Web 入口 W4-a 批（附录 v3 §8.5 workspace/workspaceFiles 两行/§9.1 f
 
 - **域形状（REQ-FR-WEB-WORKSPACE-1）**：fr-workspace setup 打开 fr-storage 域 `workspace` v2（METHOD_OPEN 两阶段：快照行验证（workspaces 表行严格键 {path,title,sessionIds,createdAt,updatedAt} + global state 五键形状 + pendingMutation 恢复臂）→ COMMIT/REFUSE；hasGlobal=true、tables=[workspaces]；无效行拒激活 fail-closed——dsh 构造器 throw 判例）。global state 初始 `{initialized:false,workspaceIds:[],archivedSessionIds:[],pinnedSessionIds:[]}`；行键=workspaceId（uuid v4），行值=WorkspaceRecord。
 - **registry 操作**：全部写操作经 `Mutex<()>` 串行链（dsh enqueueOperation 判例）+ 每操作前 pendingMutation 恢复检查；realpath canon=fs#resolve（inject fs；dsh realpathNormalize 的 fs 对位——fs#resolve 的 display_path 即规范形）；会话存在性检查=live（agent#live 或既有 ensure_known_session 对位经 session-persistence persisted-list）。错误映射：create 非目录/解析失败 → workspace/invalid-path {path}（dsh 文本 `cannot create a Workspace at "<path>": <原因>`）；rename 空白标题 → gateway/bad-request `Workspace rename requires a non-blank title`；重名 → workspace/name-conflict {name}（dsh 文本）；delete/insertBefore 未知 → workspace/not-found {workspaceId}；insertSessionBefore 非账内 → workspace/move-invalid {workspaceId,sessionId,beforeSessionId?}；archive 未知会话 → session/not-found {sessionId}；pin archived → gateway/bad-request（dsh 文本 `cannot pin session '<id>': the session is archived`）；pin 未知 → session/not-found。archive 的 session-activity waterfall/stopActivity 在 fr 无多 provider composition → 空集语义（不拒/无操作，dsh「composition without providers archives freely」逐字）；archiving 同写清 pin（setState 单写）。
-- **bootstrap 归组（REQ-FR-WEB-WORKSPACE-2）**：initialized=false 时从 session-persistence persisted-list 的 header.cwd 分组（canonical=fs#resolve 成功且为目录的 cwd 入组；missing-ENOENT 候选保留语义=组内既有成员不受影响——bootstrap 只按可解析 cwd 建**新**组）；组内 newestAt 降序 + path localeCompare；每组滤除已账会话后建行（title=最终段）；order 按 newestAt 降序落 global；落盘后 initialized=true。已初始化且表非空：重建 header 索引（候选过滤视图用，无写入）。
+- **bootstrap 归组（REQ-FR-WEB-WORKSPACE-2）**：initialized=false 时从 session-persistence persisted-list 的 header.cwd 分组（canonical=fs#resolve 成功且为目录的 cwd 入组；missing-ENOENT 候选保留语义=组内既有成员不受影响——bootstrap 只按可解析 cwd 建**新**组）；组内 newestAt 降序 + path localeCompare；每组滤除已账会话后建行（title=最终段）；order 按 newestAt 降序落 global；落盘后 initialized=true。已初始化且表非空：global 携带一次性升级旗标 `historyBackfillDone`（缺省 false=旧库升级）时执行**同路径历史回填**（WEB-02 补救，PRD 19.2 条 155，dsh 一次性 bootstrap 语义逐字）：canonical cwd 与既有行 path 相等的未账头按 recency 序（newestAt 降序 + id tiebreak）并入该行账内（dsh bootstrap merge 臂形状逐字：historical 前置 + 既有成员保持相对位、直写 put_record 不经 mutate_record 剪枝、每改行恰一帧 upsert——sessionIds 经实体过滤投影（dsh changedWorkspaceView getter 逐字，帧与 baseline 视图恒一致）、无变化零写零帧、workspaceIds 顺序不动），成功后置旗标落盘；失败不置旗标（下次激活重试）且错误带 `workspace history backfill failed` 阶段前缀；旗标在位后合并永不再跑（detach/prune 跨重启稳定）。cwd 无行匹配的游离头保持未账（前端渲染未分组桶），**不按 cwd 自动建行**——dsh delete 语义（删除工作区后其会话进 Ungrouped）不被复活破坏。
 - **候选过滤投影**：registry 列出 workspace 时 record.sessionIds 逐个校验（该会话头 cwd canonical == workspace path → 保留；头缺失/无 cwd/canonical 失配 → 滤除；dsh candidateMatches+missingSessionPaths 语义）；过滤只影响视图，不动存储；接受性写入（rename/insert 等 mutate）落盘前按同规则修剪持久行（dsh entity.mutate 逐字）。attach 面=insertSessionBefore 的身份校验读取 persist 头；create 不自动归组会话（dsh attach 语义归 session create 侧，fr session.create 的 workspaceId 参数走既有路径）。
 - **workspaceFeed follow（REQ-FR-WEB-WORKSPACE-3）**：fr-workspace listen `domain/changed`（descriptor listen 表）过滤 domain=='workspace' 维护增量队列（order 表 put→新 id upsert+order/archived/pinned 变化帧；workspaces 表 put→upsert、deleted→remove）；帧形状 dsh 逐字（baseline/upsert/remove/order/archived/pinned）；baseline=open 时全量投影。传输=adapter-poll 尾型（2026-11-26 用户裁决）：fr-wire 增 webApi::METHOD_STREAM_POLL=10 + 网关 Subscription::Adapter{cursor}（网关 mux-poll 16ms tick require webApi#stream-poll {streamId,cursor} → {frames,closed}），fr-web-api 转发到 fr-workspace `METHOD_FOLLOW_POLL`（增量读面：队列 drain + exhausted 臂）；锁序 L_gw→L_fw→L_ws 单向无环。
 - **workspaceFiles（REQ-FR-WEB-WORKSPACE-4）**：适配器纯转发 fs 面（inject fs 既有）——read=fs#stream_text 分块累积到页帽（NUL/非 UTF-8 → workspace-file/not-text；页字节超帽 → workspace-file/too-large {path,limit}）；readBytes=fs#read_bytes（整文件帽 32MiB>16MiB 单回复上限 → **帽裁定=maxFileBytes 收敛到 16 MiB 减 base64 膨胀余量（12 MiB 净字节=16 MiB base64 恰满）**，超帽 → workspace-file/too-large；窗口臂=fs#read_byte_range（窗口帽 maxBytes=2MiB）——bodyStream 游标机制本片不扩（/api/file 判例既有，workspaceFiles 走 RPC 信封）；dsh 32MiB 全文件帽与 fr 单回复上限冲突登记 PRD 19.2（帽收紧不是功能砍除：分页读窗口 2MiB 全量可用，整文件>12MiB 走 read 窗口分页）；stat=fs#lstat+stat 链（not-found/not-regular-file 判据链逐字）；list=inspect（lstat）→ 目录/symlink 门 → confine（resolve+contains 越界拒 outside-workspace）→ fs#list_dir（maxEntries 2000 截断）；path 解析=绝对直用、相对对 workspaceRoot（scope.workspaceRoot）；scope 解析=sessionId → persisted header cwd ?? working-directory defaultDirectory（session_cwd 判例既有）。
@@ -125,6 +125,38 @@ M5 Web 入口 W4-a 批（附录 v3 §8.5 workspace/workspaceFiles 两行/§9.1 f
   假设 persisted-list 有 s1(ws-a,t=100)、s2(ws-a,t=200)、s3(ws-b,t=300)
   当 首次激活（initialized=false）
   那么 建 ws-b([s3]) 与 ws-a([s2,s1])；order=[ws-b,ws-a]；createdAt 组取最新
+
+场景: 已初始化注册表的同路径历史回填（一次性）
+  测试:
+    Package: fr-workspace
+    Filter: backfill_merges_unaccounted_headers_into_matching_workspaces
+  假设 initialized=true 且无 historyBackfillDone 旗标的注册表 ws-a{sessionIds:[]}；未账头 s1(ws-a,t=100)、s2(ws-a,t=200)、s3(other)
+  当 激活 start
+  那么 ws-a.sessionIds=[s2,s1]（historical recency 序前置）；s3 不入账且不建新行；order 不变；改行恰一帧 upsert；旗标落盘（PRD 19.2 条 155）
+
+场景: 回填幂等与既有成员保位
+  测试:
+    Package: fr-workspace
+    Filter: backfill_preserves_stored_members_and_stays_idle_when_nothing_changed
+  假设 已初始化注册表 w1{sessionIds:[s9]}；未账头 s1(ws-a,t=100)、已账头 s9(ws-a,t=50)
+  当 首次激活 → 再次激活
+  那么 首次 w1.sessionIds=[s1,s9]（既有成员保持相对位）；再次激活零写入零帧
+
+场景: 回填一次性——detach 与迟到头跨重启稳定
+  测试:
+    Package: fr-workspace
+    Filter: backfill_runs_once_so_a_detached_member_stays_detached
+  假设 升级回填已把 s1 入账且旗标在位；detach s1 后又出现匹配 cwd 的迟到头 s2
+  当 再次激活
+  那么 s1 保持未账、s2 不入账、零帧
+
+场景: 回填 upsert 帧投影过滤视图
+  测试:
+    Package: fr-workspace
+    Filter: backfill_frames_project_the_view_not_the_raw_account
+  假设 w1 存储账含头已消失的 ghost；未账头 s1 匹配 cwd
+  当 激活回填
+  那么 存储行=[s1,ghost]（merge 逐字落盘）；upsert 帧与 baseline 视图均=[s1]
 
 ### Rule: follow-stream — workspace follow
 

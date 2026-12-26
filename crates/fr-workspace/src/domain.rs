@@ -130,6 +130,14 @@ pub struct WorkspaceDomainState {
     /// The interrupted two-write mutation marker.
     #[serde(rename = "pendingMutation", skip_serializing_if = "Option::is_none")]
     pub pending_mutation: Option<PendingMutation>,
+    /// The one-time upgrade backfill marker (PRD 19.2 条 155): the
+    /// initialized-registry history merge runs exactly once, the dsh
+    /// one-time bootstrap semantics, so a post-backfill detach or
+    /// candidate prune stays stable across restarts. Absent decodes to
+    /// false (pre-flag stores upgrade on the next activation); the key
+    /// serializes only when true so untouched stores keep their bytes.
+    #[serde(rename = "historyBackfillDone", default)]
+    pub history_backfill_done: bool,
 }
 
 /// The recoverable two-write mutation marker (the dsh
@@ -154,6 +162,7 @@ impl WorkspaceDomainState {
             archived_session_ids: Vec::new(),
             pinned_session_ids: Vec::new(),
             pending_mutation: None,
+            history_backfill_done: false,
         }
     }
 
@@ -218,6 +227,10 @@ impl WorkspaceDomainState {
             archived_session_ids: archived,
             pinned_session_ids: pinned,
             pending_mutation: pending,
+            history_backfill_done: object
+                .get("historyBackfillDone")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -252,6 +265,12 @@ impl WorkspaceDomainState {
                     "workspaceId": pending.workspace_id,
                 }),
             );
+        }
+        // The upgrade flag serializes only when set (absent ≡ false), so
+        // stores written before the field existed keep their bytes until
+        // the one-time backfill actually runs.
+        if self.history_backfill_done {
+            object.insert("historyBackfillDone".to_owned(), serde_json::json!(true));
         }
         Value::Object(object)
     }

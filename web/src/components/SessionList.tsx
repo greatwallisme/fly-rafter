@@ -36,16 +36,28 @@ export interface SessionListProps {
   readonly now?: () => number
   /** The workspace groups face (W4-a): when present, its groupSection
    * fragments render ahead of the flat group (the dsh sidebar shape:
-   * grouped rows first). Absent keeps the W1-e-3 flat behavior. */
+   * grouped rows first). Absent keeps the flat behavior. */
   readonly workspaceGroups?: JSX.Element
   /** The session ids the tree face accounts (D18/P1: the flat group renders
    * only the rows the tree does NOT show — the dsh Ungrouped arm — so a
    * session created after the one-shot baseline read still gets a row and an
    * archived/accounted row never renders twice). */
   readonly accountedSessionIds?: ReadonlySet<string>
-  /** The fallback group's header text: the dsh `group.ungrouped` label
-   * (未分组) while the tree accounts rows, else the legacy flat heading. */
-  readonly unaccountedLabel?: string
+  /** The flat rows' header text: the dsh `group.ungrouped` label (未分组)
+   * whenever the rows render outside the explicit flat mode — the stray
+   * bucket (WEB-02: the fabricated workspace name is gone). Undefined
+   * renders the rows bare (the dsh FlatList face, the 单列表 arm). */
+  readonly flatHeading?: string
+  /** The registry-global archive set (WEB-15): the flat arm honours the
+   * same archived filter the tree arm does (the dsh `sessionVisible`
+   * default hides them, `show` mixes them in, `only` restricts). */
+  readonly archivedSessionIds?: readonly string[]
+  /** The session-ordering mode (WEB-15; `updated` sorts newest-first with
+   * the id as the tiebreak — the dsh `orderByRecency`; `manual` keeps the
+   * backend order). */
+  readonly orderBy?: 'manual' | 'updated'
+  /** The archived-row filter (WEB-15; the dsh `ArchivedFilter`). */
+  readonly archivedFilter?: 'default' | 'show' | 'only'
   /** The row menu face (W6-c): the anchor plus dropdown for one row. Absent
    * keeps the plain row (no dead action button). */
   readonly rowMenu?: (row: SessionSummaryRow) => ReactNode
@@ -56,19 +68,47 @@ export function SessionList(props: SessionListProps): JSX.Element {
   const [watermark, setWatermark] = useState(WATERMARK_BASE)
   const now = props.now ?? (() => Date.now())
   const trimmed = (props.searchQuery ?? '').trim().toLowerCase()
+  const archivedFilter = props.archivedFilter ?? 'default'
+  const archived = new Set(props.archivedSessionIds ?? [])
+  // The archived-row visibility choice (the dsh `ArchivedFilter`): `only`
+  // restricts to archived rows, `show` includes them, `default` hides them.
+  const archivedVisible = (sessionId: string): boolean =>
+    archivedFilter === 'only'
+      ? archived.has(sessionId)
+      : archivedFilter === 'show' || !archived.has(sessionId)
   const unaccounted = props.accountedSessionIds === undefined
     ? props.rows
     : props.rows.filter((row) => !props.accountedSessionIds?.has(row.sessionId))
+  const filtered = unaccounted.filter((row) => archivedVisible(row.sessionId))
   // The search merges the row title (含未命名) and the workspace basename
   // axes (dsh tree.ts:529 "title/Workspace substring matches"), so a
   // workspace-name query still finds its untitled rows (WEB-14 population).
-  const visibleRows = trimmed === ''
-    ? unaccounted
-    : unaccounted.filter((row) =>
+  const searched = trimmed === ''
+    ? filtered
+    : filtered.filter((row) =>
       sessionRowTitleOf(row).toLowerCase().includes(trimmed)
       || (row.cwd !== undefined && workspaceTitleOf(row.cwd).toLowerCase().includes(trimmed)))
+  const visibleRows = (props.orderBy ?? 'manual') === 'updated'
+    ? [...searched].sort((left, right) =>
+      right.updatedAt - left.updatedAt
+      || (left.sessionId < right.sessionId ? -1 : 1))
+    : searched
   const shown = visibleRows.slice(0, Math.max(watermark, 0))
   const hidden = visibleRows.length - shown.length
+  // The flat arm answers a filter/search that empties a nonempty input
+  // honestly (WEB-15) — the tree arm carries its own lines, and the copy
+  // names the actual cause: a search miss, an archive-less archived-only
+  // view, or rows hidden by the default archived filter.
+  const emptyCause = props.error === undefined
+    && props.workspaceGroups === undefined
+    && props.rows.length > 0
+    && visibleRows.length === 0
+    ? (trimmed !== ''
+      ? 'search'
+      : archivedFilter === 'only'
+        ? 'none-archived'
+        : 'hidden-archived')
+    : undefined
   return (
     <div
       className="list"
@@ -93,16 +133,23 @@ export function SessionList(props: SessionListProps): JSX.Element {
             </div>
           )
         : null}
+      {emptyCause === 'search' ? <div className="searchStatus">无匹配会话</div> : null}
+      {emptyCause === 'none-archived' ? <div className="searchStatus">无已归档会话</div> : null}
+      {emptyCause === 'hidden-archived' ? <div className="searchStatus">已归档会话已隐藏</div> : null}
       {visibleRows.length === 0
         ? null
         : (
             <div className="groupSection">
-              <button type="button" className="projectRow">
-                <span className="slot">
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
-                </span>
-                <span className="rowTitle">{props.unaccountedLabel ?? 'fly-rafter'}</span>
-              </button>
+              {props.flatHeading !== undefined
+                ? (
+                    <button type="button" className="projectRow">
+                      <span className="slot">
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
+                      </span>
+                      <span className="rowTitle">{props.flatHeading}</span>
+                    </button>
+                  )
+                : null}
               {shown.map((row) => {
                 const state = rowStateOf(row)
                 return (
@@ -127,9 +174,6 @@ export function SessionList(props: SessionListProps): JSX.Element {
                       展开其余 {String(hidden)} 个会话
                     </button>
                   )
-                : null}
-              {trimmed !== '' && visibleRows.length === 0
-                ? <div className="searchStatus">无匹配会话</div>
                 : null}
             </div>
           )}

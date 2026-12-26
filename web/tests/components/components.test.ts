@@ -222,9 +222,73 @@ describe('component rendering (renderToStaticMarkup)', () => {
     // must not be mistaken for a row.
     expect((markup.match(/class="sessionRow(?: |")/g) ?? []).length).toBe(WATERMARK_BASE)
     expect(markup).toContain('sessionRow selected')
-    expect(markup).toContain('>fly-rafter</span>')
+    // WEB-02: the flat rows render bare without a header prop — the
+    // fabricated workspace name is gone; the Ungrouped label rides
+    // `flatHeading`.
+    expect(markup).not.toContain('projectRow')
+    expect(markup).not.toContain('fly-rafter')
+    const headed = renderToStaticMarkup(
+      createElement(SessionList, { ...listProps(rows), flatHeading: '未分组' } as never),
+    )
+    expect(headed).toContain('>未分组</span>')
+    expect(headed).toContain('projectRow')
     expect(markup).toContain('dotRunning')
     expect(markup).toContain('展开其余 3 个会话')
+  })
+
+  it('WEB-15: the flat arm honours the archived filter, the ordering, and answers an emptied filter honestly', () => {
+    const rows = [
+      { sessionId: 'a', updatedAt: 100, agentAvailable: false, running: false, blank: false, cwd: '/w' },
+      { sessionId: 'b', updatedAt: 300, agentAvailable: false, running: false, blank: false, cwd: '/w' },
+      { sessionId: 'c', updatedAt: 200, agentAvailable: false, running: false, blank: false, cwd: '/w' },
+    ]
+    // `updated` sorts newest-first with the id tiebreak (the dsh
+    // `orderByRecency`); `manual` keeps the backend order.
+    const updated = renderToStaticMarkup(
+      createElement(SessionList, { ...listProps(rows), orderBy: 'updated' } as never),
+    )
+    expect(updated.indexOf('data-id="b"')).toBeLessThan(updated.indexOf('data-id="c"'))
+    expect(updated.indexOf('data-id="c"')).toBeLessThan(updated.indexOf('data-id="a"'))
+    const manual = renderToStaticMarkup(createElement(SessionList, listProps(rows) as never))
+    expect(manual.indexOf('data-id="a"')).toBeLessThan(manual.indexOf('data-id="b"'))
+    // `default` hides the archived row; `only` restricts to it; `show`
+    // mixes it back in place.
+    const archivedIds = ['b']
+    const hiding = renderToStaticMarkup(
+      createElement(SessionList, { ...listProps(rows), archivedSessionIds: archivedIds } as never),
+    )
+    expect(hiding).not.toContain('data-id="b"')
+    const only = renderToStaticMarkup(
+      createElement(SessionList, {
+        ...listProps(rows), archivedSessionIds: archivedIds, archivedFilter: 'only',
+      } as never),
+    )
+    expect(only).toContain('data-id="b"')
+    expect(only).not.toContain('data-id="a"')
+    // An archived-only view with nothing archived answers honestly (WEB-15
+    // 筛选说明) instead of rendering a blank region — the same copy the
+    // tree arm uses for the identical filter state.
+    const nothingArchived = renderToStaticMarkup(
+      createElement(SessionList, { ...listProps(rows), archivedFilter: 'only' } as never),
+    )
+    expect(nothingArchived).toContain('无已归档会话')
+    expect(nothingArchived).not.toContain('data-id="a"')
+    expect(nothingArchived).not.toContain('无匹配会话')
+    // The default filter hiding every archived row names the actual cause
+    // instead of a search miss.
+    const allArchived = renderToStaticMarkup(
+      createElement(SessionList, { ...listProps(rows), archivedSessionIds: ['a', 'b', 'c'] } as never),
+    )
+    expect(allArchived).toContain('已归档会话已隐藏')
+    expect(allArchived).not.toContain('无匹配会话')
+    expect(allArchived).not.toContain('data-id="a"')
+    const showing = renderToStaticMarkup(
+      createElement(SessionList, {
+        ...listProps(rows), archivedSessionIds: archivedIds, archivedFilter: 'show',
+      } as never),
+    )
+    expect(showing).toContain('data-id="b"')
+    expect(showing).toContain('data-id="a"')
   })
 
   it('renders the backend error verbatim in the status line', () => {

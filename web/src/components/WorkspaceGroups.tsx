@@ -95,7 +95,11 @@ function treeArrowWalk(event: { key: string, currentTarget: EventTarget & Elemen
  * `groupSection` per workspace, its `projectRow` a `treeitem` with
  * folder + chevron + title, the accounted sessions as `sessionRow`
  * `treeitem`s with title + relative time). A workspace with no visible
- * sessions renders no group; with no workspaces at all the caller renders
+ * sessions still renders its group header (WEB-03, the dsh
+ * `groupByWorkspace` push-all rule) unless the archived-only view filters
+ * it out — or a search is active, where the fr tree hides bare headers
+ * (an fr deviation: the dsh search swaps to its SearchResults face; PRD
+ * 19.2 条 155). With no workspaces at all the caller renders
  * the flat list. Clicking the project row toggles its children (the dsh
  * chevron semantics); clicking a session row selects it. */
 export function WorkspaceGroups(props: {
@@ -156,14 +160,35 @@ export function WorkspaceGroups(props: {
     )),
   }))
   const anyRow = groups.some((group) => group.sessionIds.length > 0)
+  // The flat arm's strays (the rows no baseline workspace accounts),
+  // through the same archived/search filters the sibling SessionList
+  // Ungrouped arm applies — the empty-state lines must agree with what
+  // renders directly below them.
+  const strays = (props.rows ?? []).filter((row) => {
+    const accounted = props.baseline.items.some((item) => item.sessionIds.includes(row.sessionId))
+    return !accounted
+      && props.visibleSessionIds.has(row.sessionId)
+      && archivedVisible(row.sessionId)
+      && matches(row.sessionId)
+  })
   return (
     <>
-      {trimmed !== '' && !anyRow
+      {trimmed !== '' && !anyRow && strays.length === 0
         ? <div className="searchStatus">无匹配会话</div>
+        : null}
+      {archivedFilter === 'only' && trimmed === '' && !anyRow && strays.length === 0
+        ? <div className="searchStatus">无已归档会话</div>
         : null}
       {groups.map((group) => {
         const accounted = group.sessionIds
-        if (accounted.length === 0) return null
+        // WEB-03: an empty workspace group keeps its header (the dsh
+        // `groupByWorkspace` pushes every caller-ordered group; the only
+        // dsh skip is the archived-only view of an archive-less group,
+        // tree.ts:358-360). The extra search-active skip is an fr
+        // deviation (the dsh search swaps to its SearchResults face; the
+        // fr search renders this tree, where bare headers under an
+        // active query are noise) — registered in PRD 19.2 条 155.
+        if (accounted.length === 0 && (trimmed !== '' || archivedFilter === 'only')) return null
         // Pinned sessions float ahead of unpinned ones (the dsh pin
         // semantics), each set keeping its manual order.
         const ordered = [
