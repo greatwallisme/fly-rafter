@@ -278,7 +278,10 @@ test('item 3c: a real tool round renders the dispatched skill card', async ({ pa
     await expect(skillCard).toContainText('加载技能')
     await expect(skillCard).toHaveAttribute('data-state', 'error')
     await expect(skillCard).toContainText('skill 加载失败')
-    await expect(skillCard).toContainText('unknown tool')
+    // The load refusal is fr-skills' own text (skill_tools.rs): the named
+    // skill is unknown — the generic tool-route "unknown tool" wording it
+    // replaced is gone.
+    await expect(skillCard).toContainText('skill "pdf-export" is unknown or no longer available')
   } finally {
     await host.stop()
     await provider.stop()
@@ -302,6 +305,13 @@ test('item 3c: the reader away from the tail gets the back-to-bottom control (D4
     await page.locator('#sendBtn').click()
     const scroll = page.locator('#convScroll')
     await expect(scroll.locator('.assistantBody')).toContainText('line 119', { timeout: 90_000 })
+    // Pre-state gate for the scroll race: `line 119` lands while the turn is
+    // still settling (the tail row/footer render lands after the last text
+    // delta), and those late convScroll mutations re-run the tail pin — a
+    // scrollTop write racing them reads the pinned position again and the
+    // control never appears. The running control is the settle marker: it
+    // unmounts exactly when the turn's last mutation has landed.
+    await expect(page.getByRole('button', { name: '取消' })).toHaveCount(0, { timeout: 30_000 })
 
     // Following the tail (the just-arrived answer) draws no control.
     await expect(page.locator('#toBottomBtn')).toHaveCount(0)

@@ -755,24 +755,21 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
   }
 
   // The reading anchor across head insertions (the dsh `use-chat-navigation`
-  // `beginPreserving` seat contract): when a load-earlier page inserts rows
-  // above the column head, the first rendered row jumps down by the inserted
-  // height while the scroll position stays — native scroll anchoring does
-  // not compensate an insertion at the viewport's very head. Capture the
-  // head row's viewport offset after each commit; when the next commit
-  // pushes that same element down, restore it. The scroller is the nearest
-  // ancestor that actually overflows (fr embeds the flow in the page-level
-  // conversation scroller, not the dsh standalone one), and the adjust is
-  // skipped while the view follows the tail (`data-chat-following-tail`):
-  // the tail pin owns the scroll there.
+  // `beginPreserving` seat contract): a load-earlier page inserts rows above
+  // the column head and the first row jumps down while the scroll position
+  // stays — native anchoring does not compensate a head insertion. The
+  // adjust is ARMED by the load-earlier press and discharges once: firing on
+  // every commit misreads an ordinary reader scroll as an insertion and
+  // yanks the reader back (the D42 scroll race). The scroller is the nearest
+  // ancestor that actually overflows.
   const columnRef = useRef<HTMLDivElement | null>(null)
   const headAnchorRef = useRef<{ el: Element, top: number } | null>(null)
+  const anchorArmedRef = useRef(false)
   useLayoutEffect(() => {
     const column = columnRef.current
     if (column === null) return
-    const root = column.closest('.chatRoot')
     const anchor = headAnchorRef.current
-    if (anchor !== null && anchor.el.isConnected && !root?.hasAttribute('data-chat-following-tail')) {
+    if (anchorArmedRef.current && anchor !== null && anchor.el.isConnected) {
       const delta = anchor.el.getBoundingClientRect().top - anchor.top
       if (delta > 1 || delta < -1) {
         let scroller: Element | null = column.parentElement
@@ -783,10 +780,9 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
         }
         if (scroller !== null) scroller.scrollTop += delta
       }
+      anchorArmedRef.current = false
     }
-    // The measured head is the first flow row — past the load-earlier seat,
-    // which mounts and unmounts with `hasMore` and would otherwise anchor
-    // the reading position to a control that comes and goes.
+    // The measured head is the first flow row — past the load-earlier seat (which unmounts with `hasMore`).
     const seat = column.querySelector('.chatOlder')
     const head = (seat?.nextElementSibling ?? column.firstElementChild)
     headAnchorRef.current = head === null ? null : { el: head, top: head.getBoundingClientRect().top }
@@ -801,7 +797,11 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
               <button
                 type="button"
                 disabled={props.loadEarlierPending === true}
-                onClick={() => { props.onLoadEarlier?.() }}
+                onClick={() => {
+                  // Arm before the insert: the next commit restores the head offset once.
+                  anchorArmedRef.current = true
+                  props.onLoadEarlier?.()
+                }}
               >
                 {props.loadEarlierPending === true ? label(CHAT_LABELS.loading) : label(CHAT_LABELS.loadOlder)}
               </button>
