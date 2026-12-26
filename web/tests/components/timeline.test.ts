@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { deriveTimeline } from '../../src/components/timeline.ts'
+import { turnDeliverablesOf } from '../../src/api/deliverables.ts'
 import { ChatFlow } from '../../src/components/ChatFlow.tsx'
 import type { AssistantStreamFrame, SessionEventLike } from '../../src/api/stream.ts'
 
@@ -434,5 +435,22 @@ describe('command / compaction / model-retry / system-prompt / unknown', () => {
       ev(2, 'approval/policy', { policy: 'never' }),
     ]
     expect(kinds(events)).toEqual([])
+  })
+
+  it('WEB-07: the workspace/changes announce stays out of the rows but feeds the deliverables fold', () => {
+    const events = [
+      ev(0, 'turn/start', { turn: 1 }),
+      ev(1, 'user/message', { id: 'm1', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }),
+      ev(2, 'workspace/changes', { turn: 1 }),
+    ]
+    // No row carries the internal type name (the unknown card is gone).
+    const kindsList = kinds(events)
+    expect(kindsList).toEqual(['user'])
+    expect(render(events)).not.toContain('workspace/changes')
+    expect(render(events)).not.toContain('未知 surface 事件')
+    // The deliverables fold consumes the same event from the raw timeline.
+    const deliverables = turnDeliverablesOf(events)
+    expect(deliverables).toHaveLength(1)
+    expect(deliverables[0]?.changesSeq).toBe(2)
   })
 })

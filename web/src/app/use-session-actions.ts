@@ -17,6 +17,8 @@ export interface useSessionActionsInput {
   connected: boolean
   created: boolean
   newSessionShortcut: import("../components/shortcuts/types.ts").ShortcutCatalogEntry | undefined
+  /** The conversation-panel flip the shortcut-created session shows (WEB-08). */
+  onSessionCreated: () => void
   presetOptions: readonly { readonly id: string; readonly name?: string; readonly description?: string; readonly isDefault?: boolean; }[] | undefined
   queueMutable: boolean
   refreshSessions: () => Promise<void>
@@ -38,6 +40,7 @@ export function useSessionActions(input: useSessionActionsInput) {
     composerInputRef,
     newSession: presets.newSession,
     newSessionShortcut,
+    onSessionCreated: () => input.onSessionCreated(),
     queueMutable,
     running,
     scheduleRpc,

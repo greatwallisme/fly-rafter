@@ -11,6 +11,9 @@ export interface useSessionShortcutsInput {
   composerInputRef: import('react').MutableRefObject<HTMLDivElement | null>
   newSession: (agentPreset?: string) => Promise<void>
   newSessionShortcut: ShortcutCatalogEntry | undefined
+  /** Runs after a shortcut-created session commits (the WEB-08 face: the
+   * conversation panel shows the new session from any panel). */
+  onSessionCreated: () => void
   queueMutable: boolean
   running: boolean
   scheduleRpc: import('../transport/rpc.ts').RpcCaller
@@ -19,7 +22,7 @@ export interface useSessionShortcutsInput {
 
 /** Shortcut catalog installation, command registration, and global key handling. */
 export function useSessionShortcuts(input: useSessionShortcutsInput) {
-  const { appStore, composerInputRef, newSession, newSessionShortcut, queueMutable, running, scheduleRpc, shortcuts } = input
+  const { appStore, composerInputRef, newSession, newSessionShortcut, onSessionCreated, queueMutable, running, scheduleRpc, shortcuts } = input
 
   useEffect(() => shortcuts.install(), [shortcuts])
 
@@ -40,7 +43,7 @@ export function useSessionShortcuts(input: useSessionShortcutsInput) {
         label: () => '新会话', aliases: ['new session'],
         defaults: { 'web:macos': { code: 'KeyN', modifiers: ['primary', 'alt'] }, 'web:windows': { code: 'KeyN', modifiers: ['primary', 'alt'] } },
         regions: ['page', 'editable'], modals: [],
-        resolve: () => ({ status: 'handled', run: () => { void newSession().catch(() => {}) } }),
+        resolve: () => ({ status: 'handled', run: () => { void newSession().then(() => { onSessionCreated() }).catch(() => {}) } }),
       },
     ]
     const disposals = commands.map(command => shortcuts.register(command))
@@ -56,7 +59,7 @@ export function useSessionShortcuts(input: useSessionShortcutsInput) {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isNewSessionShortcut(event) && newSessionShortcut === undefined) {
         event.preventDefault()
-        void newSession().catch(() => {})
+        void newSession().then(() => { onSessionCreated() }).catch(() => {})
         return
       }
       if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return

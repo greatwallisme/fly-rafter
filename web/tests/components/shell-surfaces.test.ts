@@ -59,6 +59,39 @@ describe('SessionHeader (J1/J2/J3)', () => {
     expect(html).toContain('Workspace Write')
   })
 
+  it('WEB-06: the # crumb renders beside a present lineage seat, never replaced by it', () => {
+    const lineage = createElement('span', { 'data-lineage-seat': '' }, '切换子智能体')
+    const html = renderToStaticMarkup(createElement(SessionHeader, {
+      title: 'Alpha 历史多轮会话',
+      views,
+      view: 'chat',
+      onView: () => {},
+      lineage,
+    }))
+    // Both the crumb and the lineage seat ride the same crumbSeg (the dsh
+    // header.slot shape): the switcher never replaces the title.
+    expect(html).toContain('crumbHash')
+    expect(html).toContain('Alpha 历史多轮会话')
+    expect(html).toContain('data-lineage-seat=""')
+  })
+
+  it('WEB-06: a child session keeps the W5-e-2 dropdown instead of a duplicated title', () => {
+    const lineage = createElement('span', { 'data-lineage-seat': '' }, '切换子智能体：子标题')
+    const html = renderToStaticMarkup(createElement(SessionHeader, {
+      title: '子标题',
+      views,
+      view: 'chat',
+      onView: () => {},
+      subagent: true,
+      lineage,
+    }))
+    // The child arm replaces the crumb with the switcher (W5-e-2): no
+    // second copy of the title beside it.
+    expect(html).toContain('data-lineage-seat=""')
+    expect(html).not.toContain('crumbHash')
+    expect(html.match(/子标题/g)?.length).toBe(1)
+  })
+
   it('renders the Chat/Trajectory tab pair with the active flag on the current view', () => {
     const html = renderToStaticMarkup(createElement(SessionHeader, {
       title: 'Answer',

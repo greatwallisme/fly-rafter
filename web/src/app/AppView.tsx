@@ -125,7 +125,13 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
         selectedId={selectedId}
         error={state.sessions.error}
         onSelect={(sessionId) => { void selectSession(sessionId); setPanel('chat') }}
-        onNewSession={() => { void newSession().catch(() => {}) }}
+        onNewSession={() => {
+          // The sidebar's New Session is the conversation entry (WEB-08):
+          // the panel flips only after the create commits — newSession
+          // raises on every failure arm (with its toast), so a refused
+          // create leaves the user on the panel they were on.
+          void newSession().then(() => { setPanel('chat') }).catch(() => {})
+        }}
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}

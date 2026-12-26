@@ -59,7 +59,12 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
       <div className="titleRow">
         <div className="titleCluster">
           <nav className="crumbs" aria-label="会话层级">
-            {props.lineage !== undefined
+            {/* The child arm replaces the crumb with the lineage switcher
+               (W5-e-2: a child's breadcrumb title becomes a dropdown); the
+               root arm keeps the crumb — the switcher never erases a root
+               session's title (WEB-06) — with the count trigger riding the
+               same segment when the catalogue has children. */}
+            {props.subagent === true && props.lineage !== undefined
               ? props.lineage
               : (
                 <span className="crumbSeg">
@@ -67,6 +72,7 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
                     <span className="crumbHash" aria-hidden="true">#</span>
                     {props.title}
                   </span>
+                  {props.lineage}
                 </span>
               )}
             {props.subagent === true

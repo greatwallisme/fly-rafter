@@ -316,7 +316,8 @@
     "web/src/components/timeline.ts": {
       "kind": "web-ts-controller",
       "limit": 1000,
-      "lines": 1032
+      "lines": 1036,
+      "reason": "WEB-07: timeline.ts QUIET_TYPES gains the workspace/changes entry (+4 lines with the rationale comment) so the git-changes announce stops rendering the unknown-event card while the deliverables fold keeps consuming the raw events"
     },
     "web/src/components/trajectory/layout.ts": {
       "kind": "web-ts-controller",
@@ -456,6 +457,14 @@
       "sample": [
         "oversized file grew crates/fr-web-api/src/session/tests.rs: 3414 > baseline 3335",
         "new oversized file web/src/components/ChatFlow.tsx: 852 lines > 800"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "WEB-07: timeline.ts QUIET_TYPES gains the workspace/changes entry (+4 lines with the rationale comment) so the git-changes announce stops rendering the unknown-event card while the deliverables fold keeps consuming the raw events",
+      "sample": [
+        "oversized file grew web/src/components/timeline.ts: 1036 > baseline 1032"
       ],
       "scope": "size"
     }

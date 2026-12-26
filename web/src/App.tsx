@@ -20,7 +20,14 @@ export function App(): JSX.Element {
   const scheduleRpc = useMemo(() => createWebConnectionRpc(), [])
   const shell = useWorkspaceShell({ appStore, state })
   const stream = useSessionStream({ appStore, state, scheduleRpc, ...shell })
-  const actions = useSessionActions({ appStore, scheduleRpc, ...shell, ...stream })
+  const actions = useSessionActions({
+    appStore,
+    scheduleRpc,
+    ...shell,
+    ...stream,
+    // A shortcut-created session shows the conversation face from any panel (WEB-08).
+    onSessionCreated: () => { shell.setPanel('chat') },
+  })
   const bridge = useApprovalQuestionBridge({ appStore, ...stream })
   const surface = useSessionSurface({ appStore, state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge })
   const view = { appStore, state, scheduleRpc, ...shell, ...stream, ...actions, ...bridge, ...surface }
