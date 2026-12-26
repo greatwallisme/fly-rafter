@@ -19,8 +19,8 @@ PRD 18.5 的第 8 项「会话 fork」在 fr 只落地了**转发**：`session.f
 - **菜单原语逐源移植，样式落独立表**：样本页只有 `.menuOpen` 类钩子（`sidebar.css:817-828`），无菜单 DOM 也无菜单 CSS。按 dsh `ui-primitives/Menu.tsx`（564 行）+ `MenuSurface.tsx` + `Menu.module.css`（285 行）+ 五个支撑模块逐源移植，类名语义化转写；补样式落 `web/src/components/menu/menu.css`。**17 份样本转写样式表一字不改**。
 - **菜单 5 项顺序是固定契约**：`pin`(100) / `rename`(200) / `fork`(300) / `archive`(400) / `session-id`(450)，来自 `ui-workspace/src/client/index.ts:315-321`。归档行不渲染 pin；已置顶行显示「取消置顶」；fork 仅在该会话的 `session/fork` 访问判定允许时渲染。
 - **重命名的「未改名」不阻止提交**：dsh 对 Session rename 没有 name-conflict 规则、也不阻止 unchanged title（`RenameSession.tsx:55-58` 注释明说），与 Workspace rename 相反。空名阻止；IME composition 中的 Enter 不提交；失败在对话框内以 `role="alert"` 展示。
-- **`increaseTitle` 是 client 侧编排，rename 失败不回滚**：dsh `client/sessions/service.ts:459-483` 在 fork 成功后 `rename(childId, increasedForkTitle(sourceTitle))`，rename 失败抛错但 child 已创建。`increasedForkTitle` 逐字三条：半角括号自增、全角括号自增、否则追加 ` (1)`。
-- **fork 失败只有 `migration-required` 一支进 UI，其余静默**：dsh `ui-workspace/src/client/index.ts:224-233` 的 `.catch` 只该码发 `forkRequiresOpen`；`apply.client.spec.ts:788-800` 钉了三种失败形状（普通 `Error`、`session/fork-unavailable`、未包装的 `migration-required`）都不弹通知。fr 的 v4-only 世界不会产生 `migration-required`，故会话行 fork 的失败路径在 fr 全部静默；分支钮同（dsh 注释「Fork or child-title failure leaves the source view unchanged.」）。
+- **`increaseTitle` 是 client 侧编排，rename 失败不回滚**：dsh `client/sessions/service.ts:459-483` 在 fork 成功后 `rename(childId, increasedForkTitle(sourceTitle))`，rename 失败抛错但 child 已创建。`increasedForkTitle` 逐字三条：半角括号自增、全角括号自增、否则追加 ` (1)`。fr 的 child 标题基数改用 ui-workspace 行标题规则（`title || 未命名`，PRD 19.2 条 154(a)），无标题源的 child 为 `未命名 (1)` 而非 cwd basename；rename 失败抛 `ForkChildRenameError`（与 fork 拒绝可区分，仍不重试、child 已创建）。
+- **fork 失败进 UI（2026-12-26 评审 WEB-16 用户裁决，偏离 dsh 三形状静默，PRD 19.2 条 154(b)）**：dsh `ui-workspace/src/client/index.ts:224-233` 的 `.catch` 只对 `migration-required` 发 `forkRequiresOpen`，其余静默（`apply.client.spec.ts:788-800`）。fr 保留该 migration 分支，其余 fork 拒绝（含 `session/fork-unavailable` 的「无已完成轮次」形）以 warning toast 可见（无已完成轮次给专属文案，其余附原因），child-rename 失败单独呈报且列表仍刷新——评审 WEB-16 要求失败可见，不再静默。
 - **归档确认对话框不实现**：dsh 依据 `workspace/session-active` 的 `details.activity`；fr 的 `archive_session`（`registry.rs:512-543`）在无 provider 组合时恒不拒，`session-active` 不可达。归档直接执行 + `archived` 通知；**不伪造** `session-active`。登记 PRD 19.2。
 - **分支钮按 `turn/end` 的 seq 取分支点**：dsh `ui-chat/src/client/apply.ts:285-296` 从 timeline 找 `turn.end?.seq === seq` 的 turn 并 `fork({atSeq: seq})`；成功后 `openSession(childId)`。fr 现有 `onBranch(messageId)` 座位签名改为按 seq。
 - **W2-b 合约的 fork 场景同步修订**（2026-11-27 用户裁决）：`REQ-FR-WEB-SESSION-2` 的 fork 分句与 `task-req-fr-web-w2b-session.spec.md` 的 `fork 边界与不可用` 场景改绑新形态；旧断言「转发 boundary=3」由新断言「fork-seed 取边界再加 agent#create」取代。
@@ -460,21 +460,21 @@ PRD 18.5 的第 8 项「会话 fork」在 fr 只落地了**转发**：`session.f
   当 会话行 fork
   那么 发出 `session/rename`，目标为 child、标题为 "abc (1)"
 
-场景: 改名失败不回滚也不重试
+场景: 改名失败不回滚也不重试，且与 fork 拒绝可区分
   测试:
     Package: fr
     Filter: the_fork_front_end_increases_the_child_title
   假设 fork 成功但 rename 失败
   当 会话行 fork
-  那么 抛出错误，且不再发出第二次 fork
+  那么 抛出 `ForkChildRenameError`，且不再发出第二次 fork
 
-场景: 非迁移失败静默
+场景: 非迁移失败以 toast 可见（2026-12-26 评审 WEB-16，PRD 19.2 条 154(b) 偏离 dsh 静默）
   测试:
     Package: fr
     Filter: the_fork_front_end_increases_the_child_title
   假设 fork 答 `session/fork-unavailable`
   当 会话行 fork
-  那么 不呈现任何通知
+  那么 呈现 warning toast（无已完成轮次给专属文案，其余附原因）
 
 场景: fork 成功不切换选中
   测试:

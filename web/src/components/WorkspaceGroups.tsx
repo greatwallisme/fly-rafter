@@ -20,7 +20,7 @@ import {
   type WorkspaceDirectoryListing,
   type WorkspaceFileText,
 } from '../api/workspace.ts'
-import { displayTitleOf, dotClass, relativeTime, rowStateOf } from './presentation.ts'
+import { dotClass, relativeTime, rowStateOf, sessionRowTitleOf, workspaceTitleOf } from './presentation.ts'
 
 import type { RpcCaller } from '../transport/rpc.ts'
 
@@ -69,6 +69,9 @@ export interface WorkspaceGroupsRow {
   readonly updatedAt: number
   /** The live running fact (the dsh row's leading dot). */
   readonly running?: boolean
+  /** The list blank fact (the row-title rule's `新会话` arm; absent stays
+   * false — the dsh cold cache-miss default). */
+  readonly blank?: boolean
 }
 
 /** The tree rows' shared ArrowUp/ArrowDown walker (the `role=tree`
@@ -138,10 +141,10 @@ export function WorkspaceGroups(props: {
   const matches = (sessionId: string): boolean => {
     if (trimmed === '') return true
     const row = byId.get(sessionId)
-    const title = row === undefined
-      ? sessionId
-      : displayTitleOf(row.title, row.cwd, sessionId)
-    return title.toLowerCase().includes(trimmed)
+    if (row === undefined) return sessionId.toLowerCase().includes(trimmed)
+    // Title (含未命名) + workspace basename axes (dsh tree.ts:529 merge).
+    return sessionRowTitleOf(row).toLowerCase().includes(trimmed)
+      || (row.cwd !== undefined && workspaceTitleOf(row.cwd).toLowerCase().includes(trimmed))
   }
   const groups: WorkspaceGroup[] = props.baseline.items.map((item) => ({
     workspaceId: item.workspaceId,
@@ -239,7 +242,7 @@ function WorkspaceGroupNode(props: {
             const row = props.rows.get(sessionId)
             const title = row === undefined
               ? sessionId
-              : displayTitleOf(row.title, row.cwd, sessionId)
+              : sessionRowTitleOf(row)
             const time = row === undefined ? undefined : relativeTime(row.updatedAt, props.now())
             const state = row === undefined ? 'idle' : rowStateOf({ running: row.running === true })
             return (

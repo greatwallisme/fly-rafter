@@ -16,7 +16,8 @@ import { useState, type JSX, type ReactNode } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import {
   WATERMARK_BASE,
-  displayTitleOf,
+  sessionRowTitleOf,
+  workspaceTitleOf,
   dotClass,
   relativeTime,
   rowStateOf,
@@ -58,10 +59,14 @@ export function SessionList(props: SessionListProps): JSX.Element {
   const unaccounted = props.accountedSessionIds === undefined
     ? props.rows
     : props.rows.filter((row) => !props.accountedSessionIds?.has(row.sessionId))
+  // The search merges the row title (含未命名) and the workspace basename
+  // axes (dsh tree.ts:529 "title/Workspace substring matches"), so a
+  // workspace-name query still finds its untitled rows (WEB-14 population).
   const visibleRows = trimmed === ''
     ? unaccounted
     : unaccounted.filter((row) =>
-      displayTitleOf(row.title, row.cwd, row.sessionId).toLowerCase().includes(trimmed))
+      sessionRowTitleOf(row).toLowerCase().includes(trimmed)
+      || (row.cwd !== undefined && workspaceTitleOf(row.cwd).toLowerCase().includes(trimmed)))
   const shown = visibleRows.slice(0, Math.max(watermark, 0))
   const hidden = visibleRows.length - shown.length
   return (
@@ -143,7 +148,7 @@ function SessionRow(props: {
   readonly onSelect: (sessionId: string) => void
   readonly rowMenu: ((row: SessionSummaryRow) => ReactNode) | undefined
 }): JSX.Element {
-  const title = displayTitleOf(props.row.title, props.row.cwd, props.row.sessionId)
+  const title = sessionRowTitleOf(props.row)
   return (
     <div
       className={`sessionRowWrap${props.selected ? ' selected' : ''}`}

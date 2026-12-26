@@ -1,8 +1,8 @@
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import type { RowMembership } from '../api/session-row-menu.tsx'
 import { useRenameRequest, useRowNotice, useSessionRowMenu } from '../api/session-row-menu.tsx'
-import { SessionForkError, copySessionId, forkSession as forkSessionCall, sessionArchive, sessionPin, sessionUnarchive, sessionUnpin } from '../api/session-actions.ts'
-import { displayTitleOf } from '../components/presentation.ts'
+import { ForkChildRenameError, SessionForkError, copySessionId, forkSession as forkSessionCall, sessionArchive, sessionPin, sessionUnarchive, sessionUnpin } from '../api/session-actions.ts'
+import { sessionRowTitleOf } from '../components/presentation.ts'
 import type { RowActions } from '../components/session-actions/rows.tsx'
 import type { AppStore } from '../state/app-store.ts'
 import { useMemo } from 'react'
@@ -73,23 +73,41 @@ export function useSessionRows(input: useSessionRowsInput) {
     },
     forkSession: (sessionId: string) => {
       const row = appStore.getSnapshot().sessions.rows.find((item) => item.sessionId === sessionId)
+      // The child's durable title increases the source's row title (the
+      // ui-workspace rule): an untitled source yields `未命名 (1)`, never the
+      // cwd basename (WEB-14 on fork children).
       void forkSessionCall(
         scheduleRpc,
         { sessionId, allowMigration: false },
-        row === undefined ? undefined : displayTitleOf(row.title, row.cwd, row.sessionId),
+        row === undefined ? undefined : sessionRowTitleOf(row),
       ).then(() => {
         // The child arrives through the Host list beside its source; the
         // selection stays on the source (the dsh `forkSession` leaves the
         // child unselected).
         void refreshSessions()
       }).catch((reason: unknown) => {
-        // Only the migration gate reaches the UI in dsh; fr's v4-only world
-        // never produces it, so every fork failure stays silent (the dsh
-        // `apply.client.spec` three-shape silence).
+        // The child-title rename failing is not the fork failing: the branch
+        // exists, so the list still refreshes and the toast names the real
+        // failure (WEB-16).
+        if (reason instanceof ForkChildRenameError) {
+          void refreshSessions()
+          rowNotice.raise({ kind: 'forkChildRenameFailed', reason: reason.rpcError.message })
+          return
+        }
+        // Only the migration gate keeps its dedicated dsh-shaped notice; the
+        // review requires every other fork refusal to be visible (PRD 19.2
+        // 条 154 records the deviation from the dsh three-shape silence).
         if (reason instanceof SessionForkError
           && reason.rpcError.code === 'session/migration-required') {
           rowNotice.raise({ kind: 'forkRequiresOpen', sessionId })
+          return
         }
+        const detail = reason instanceof SessionForkError
+          ? reason.rpcError.message
+          : reason instanceof Error
+            ? reason.message
+            : String(reason)
+        rowNotice.raise({ kind: 'forkFailed', sessionId, reason: detail })
       })
     },
     copySessionId: (sessionId: string) => {

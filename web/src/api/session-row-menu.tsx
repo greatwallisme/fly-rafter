@@ -28,7 +28,7 @@ import {
   type SessionRowState,
 } from '../components/session-actions/rows.tsx'
 import type { SessionSummaryRow } from './rpc.ts'
-import { displayTitleOf } from '../components/presentation.ts'
+import { sessionRowTitleOf } from '../components/presentation.ts'
 
 /** The membership facts one row menu needs. */
 export interface RowMembership {
@@ -83,10 +83,14 @@ function SessionRowMenu(props: {
   readonly actions: RowActions
 }): JSX.Element {
   const [open, setOpen] = useState(false)
-  const displayTitle = displayTitleOf(undefined, props.row.cwd, props.row.sessionId)
+  const displayTitle = sessionRowTitleOf(props.row)
   const rowProps = {
     sessionId: props.row.sessionId,
     displayTitle,
+    // The rename dialog opens on the raw durable title (dsh Rows.tsx:642
+    // passes `row.title` verbatim): an untitled session prefills empty
+    // instead of the display fallback (WEB-13).
+    renameTitle: props.row.title ?? '',
     state: props.state,
     actions: props.actions,
     setMenuOpen: setOpen,

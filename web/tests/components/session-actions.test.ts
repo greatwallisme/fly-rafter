@@ -103,11 +103,16 @@ describe('forkSession', () => {
     expect(calls[0]?.args).toEqual({ sessionId: 's1', atSeq: 17 })
   })
 
-  it('raises SessionForkError and never re-forks when the rename fails', async () => {
+  it('raises ForkChildRenameError (carrying the ApiError) and never re-forks when the rename fails', async () => {
     const { rpc, calls } = forkCaller({
       rename: () => { throw new ApiError('session/title-invalid', 'bad title', {}) },
     })
-    await expect(forkSession(rpc, { sessionId: 's1' }, 'abc')).rejects.toBeInstanceOf(ApiError)
+    // The rename refusal is distinguishable from a fork refusal: the branch
+    // exists, so callers refresh and report the title inheritance alone.
+    await expect(forkSession(rpc, { sessionId: 's1' }, 'abc')).rejects.toMatchObject({
+      name: 'ForkChildRenameError',
+      rpcError: { code: 'session/title-invalid' },
+    })
     // The child was created once; a failed rename must not fork again.
     expect(calls.filter((call) => call.endpoint === 'session/fork')).toHaveLength(1)
   })
@@ -178,6 +183,7 @@ function rowProps(state: Partial<SessionRowState> = {}, actions: RowActions = ro
   return {
     sessionId: 's1',
     displayTitle: 'Session one',
+    renameTitle: 'Session one',
     state: { pinned: false, archived: false, forkAllowed: true, ...state },
     actions,
     setMenuOpen: vi.fn(),
@@ -279,6 +285,34 @@ describe('SessionRenameDialog', () => {
 // ---------------------------------------------------------------------------
 
 describe('presentNotice', () => {
+  it('WEB-16 forkFailed: the no-completed-turn refusal gets the tailored zh guidance and a 6s hold', () => {
+    const presented = presentNotice(
+      { kind: 'forkFailed', sessionId: 's1', reason: 'session "s1" has no completed turn to fork from' },
+      () => {},
+      actions,
+    )
+    expect(presented.text).toBe('该会话还没有可分支的已完成轮次，无法创建分支')
+    expect(presented.tone).toBe('warning')
+    expect(presented.holdMs).toBe(6000)
+  })
+
+  it('WEB-16 other fork refusals carry the reason verbatim; the child-rename failure names the branch as created', () => {
+    const refused = presentNotice(
+      { kind: 'forkFailed', sessionId: 's1', reason: 'event 5 does not exist' },
+      () => {},
+      actions,
+    )
+    expect(refused.text).toBe('分叉失败：event 5 does not exist')
+    expect(refused.holdMs).toBe(6000)
+    const renamed = presentNotice(
+      { kind: 'forkChildRenameFailed', reason: 'session "c1" is not live in this store' },
+      () => {},
+      actions,
+    )
+    expect(renamed.text).toBe('分支已创建；子会话标题改名未生效（session "c1" is not live in this store）')
+    expect(renamed.holdMs).toBe(6000)
+  })
+
   const actions = {
     undoArchive: vi.fn(),
     showArchived: vi.fn(),

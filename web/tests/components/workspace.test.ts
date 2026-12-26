@@ -60,14 +60,17 @@ describe('workspace sidebar groups', () => {
     expect(markup).toContain('slotFolder')
     expect(markup).toContain('slotChevron')
     expect(markup).toContain('fly-rafter')
-    // D18: session rows are treeitems titled by the display-title chain —
-    // never a bare id.
+    // D18: session rows are treeitems titled by the dsh ui-workspace row
+    // rule — a titled row renders its title, an untitled one renders
+    // 未命名, never the cwd basename or a bare id (WEB-14).
     expect(markup).toContain('aria-selected="false"')
     expect(markup).toContain('First session')
-    // The cwd-basename arm: s2's rowTitle is its cwd basename ('project'),
-    // asserted through a rowTitle span (a bare 'project' substring would also
-    // match the projectRow/projectText class names — the fake-assertion trap).
-    expect(markup).toMatch(/<span class="rowTitle">project<\/span>/)
+    // The untitled arm: s2's rowTitle is 未命名 through a rowTitle span (a
+    // bare '未命名' substring would also match other class names — the
+    // fake-assertion trap). The cwd basename ('project') must NOT render as
+    // the row title.
+    expect(markup).toMatch(/<span class="rowTitle">未命名<\/span>/)
+    expect(markup).not.toMatch(/<span class="rowTitle">project<\/span>/)
     expect(markup).not.toMatch(/<span class="rowTitle">s1<\/span>/)
     // The pinned session (s1) renders ahead of s2 despite the manual
     // order [s2, s1].
@@ -158,6 +161,26 @@ describe('workspace sidebar groups', () => {
     )
     expect(noMatch).toContain('无匹配会话')
     expect(noMatch).not.toContain('sessionRow')
+  })
+
+  it('D30 the workspace-basename axis matches untitled rows (the tree.ts:529 title/workspace merge)', () => {
+    // WEB-14 population: untitled rows of /work/project are searchable by
+    // the workspace basename even though their row title renders 未命名.
+    const markup = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1', 's2']),
+        rows: [
+          { sessionId: 's1', title: undefined, cwd: '/work/project', updatedAt: 1 },
+          { sessionId: 's2', title: 'Beta task', updatedAt: 1 },
+        ],
+        searchQuery: 'project',
+      }) as JSX.Element,
+    )
+    expect(markup).toContain('未命名')
+    expect(markup).not.toContain('Beta task')
   })
 
   it('renders no group when the accounted sessions are absent from session.list', () => {

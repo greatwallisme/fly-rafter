@@ -43,6 +43,16 @@ export class SessionForkError extends Error {
   }
 }
 
+/** The post-creation child-title rename rejected while the fork itself
+ * succeeded: the branch exists on the host, so callers must still refresh
+ * the list and must not report the fork as failed. */
+export class ForkChildRenameError extends Error {
+  constructor(readonly rpcError: ApiError) {
+    super(rpcError.message)
+    this.name = 'ForkChildRenameError'
+  }
+}
+
 /** One fork request (the dsh `ISessions['fork']` options, reduced to what the
  * row menu and the branch button send). */
 export interface ForkOptions {
@@ -83,11 +93,18 @@ export async function forkSession(
   }
   opts.onCreated?.(childId)
   if (sourceTitle !== undefined) {
-    const renamed = await callApi<unknown>(rpc, 'session/rename', {
-      sessionId: childId,
-      title: increasedForkTitle(sourceTitle),
-    })
-    void renamed
+    try {
+      const renamed = await callApi<unknown>(rpc, 'session/rename', {
+        sessionId: childId,
+        title: increasedForkTitle(sourceTitle),
+      })
+      void renamed
+    } catch (error) {
+      // A rename refusal is not a fork refusal: the branch exists, so the
+      // caller refreshes and reports the title inheritance failure alone.
+      if (error instanceof ApiError) throw new ForkChildRenameError(error)
+      throw error
+    }
   }
   return childId
 }

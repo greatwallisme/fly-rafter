@@ -26,6 +26,16 @@ export function displayTitleOf(title: string | undefined, cwd: string | undefine
   return id
 }
 
+/** The dsh ui-workspace sidebar row title (Rows.tsx:49 verbatim + the
+ * `session.new`/`session.untitled` locale strings): a blank row renders the
+ * new-session label, an untitled row renders 未命名 — never the workspace
+ * basename, so same-workspace untitled rows stay distinguishable (WEB-14).
+ * The page-header crumb keeps the `displayTitleOf` chain (a different dsh
+ * surface). */
+export function sessionRowTitleOf(row: { readonly blank?: boolean, readonly title?: string }): string {
+  return (row.blank ?? false) ? '新会话' : (row.title || '未命名')
+}
+
 /** The row status dot class (sample app.js `dotClass` verbatim). */
 export function dotClass(state: 'running' | 'completed' | 'waiting' | 'idle'): string {
   if (state === 'running') return 'dotRunning'

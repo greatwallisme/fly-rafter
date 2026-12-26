@@ -442,6 +442,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                           cwd: row.cwd,
                           updatedAt: row.updatedAt,
                           running: row.running,
+                          blank: row.blank,
                         }))}
                         searchQuery={searchQuery}
                         orderBy={orderBy}

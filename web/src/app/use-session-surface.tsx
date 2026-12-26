@@ -73,9 +73,10 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
   // turns, so the old `events.length === 0` test never held for a fresh
   // session and the hero group was skipped (D41). The hero renders while the
   // selected session has no turn and nothing is running; a trajectory tab
-  // keeps its own view. The `blank` listSummary field is not consumed: fr's
-  // `session.list` hardcodes it (crates/fr-web-api session.rs), so the real
-  // evidence is the projection's `turn/start`.
+  // keeps its own view. The `blank` listSummary field is consumed by the
+  // sidebar row title (`sessionRowTitleOf`'s 新会话 arm); fr's
+  // `session.list` still hardcodes false (the dsh cold cache-miss default),
+  // so the real evidence here remains the projection's `turn/start`.
   const sessionRunning = state.sessions.rows.find((row) => row.sessionId === selectedId)?.running === true
   const { hasTurn, phase, hero } = deriveConversationPhase(
     panel,

@@ -45,6 +45,9 @@ export interface RowActions {
 export interface RowActionProps {
   readonly sessionId: string
   readonly displayTitle: string
+  /** The raw durable title for the rename prefill (dsh Rows.tsx:642 passes
+   * `row.title` verbatim: an untitled session prefills empty). */
+  readonly renameTitle: string
   readonly state: SessionRowState
   readonly actions: RowActions
   /** Close the row menu (the owner's state setter). */
@@ -98,7 +101,7 @@ export function RenameSessionMenuItem(props: RowActionProps): JSX.Element {
       icon={<IconEditOutlineRegular />}
       onSelect={() => {
         props.setMenuOpen(false)
-        props.actions.requestSessionRename(props.sessionId, props.displayTitle)
+        props.actions.requestSessionRename(props.sessionId, props.renameTitle)
       }}
     >
       {props.locale?.rename ?? '重命名'}
@@ -311,6 +314,8 @@ export type RowNotice =
   | { readonly kind: 'archived', readonly sessionId: string }
   | { readonly kind: 'stoppedAndArchived', readonly sessionId: string }
   | { readonly kind: 'forkRequiresOpen', readonly sessionId: string }
+  | { readonly kind: 'forkFailed', readonly sessionId: string, readonly reason: string }
+  | { readonly kind: 'forkChildRenameFailed', readonly reason: string }
   | { readonly kind: 'sessionIdCopied' }
   | { readonly kind: 'sessionIdCopyFailed' }
   | { readonly kind: 'pinFailed' }
@@ -365,6 +370,30 @@ export function presentNotice(
           { label: '打开原会话', onClick: () => { dismiss(); actions.openForkSource(notice.sessionId) } },
         ],
       }
+    case 'forkChildRenameFailed':
+      // The branch exists; only the increased-title nicety failed (stored
+      // forks already carry the source title via the replayed seed log).
+      return {
+        text: `分支已创建；子会话标题改名未生效（${notice.reason}）`,
+        tone: 'warning',
+        holdMs: 6000,
+      }
+    case 'forkFailed': {
+      // WEB-16: a fork refusal is visible. The no-completed-turn refusal
+      // (a blank or mid-turn session) gets its own wording; fr-web-api maps
+      // both it and the boundary shape onto session/fork-unavailable, so
+      // the code alone cannot separate them — the phrase is the fr-session
+      // test-pinned discriminator. Warnings hold for 6s (the
+      // forkRequiresOpen precedent), not the 2.6s default.
+      const noTurn = notice.reason.includes('no completed turn to fork from')
+      return {
+        text: noTurn
+          ? '该会话还没有可分支的已完成轮次，无法创建分支'
+          : `分叉失败：${notice.reason}`,
+        tone: 'warning',
+        holdMs: 6000,
+      }
+    }
     case 'sessionIdCopied':
       return { text: 'Session ID 已复制', tone: 'success' }
     case 'sessionIdCopyFailed':
