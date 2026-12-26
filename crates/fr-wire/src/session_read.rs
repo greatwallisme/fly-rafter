@@ -47,7 +47,11 @@ struct LogFields {
 }
 
 /// Whether one wire refusal is the ABI reply-ceiling family.
-fn is_reply_ceiling(error: &str) -> bool {
+///
+/// The web history-window read shares this matcher: its bounded pages
+/// halve on the same refusal instead of failing the page.
+#[must_use]
+pub fn is_reply_ceiling(error: &str) -> bool {
     error.contains("ABI reply ceiling") || error.contains("reply still exceeds")
 }
 

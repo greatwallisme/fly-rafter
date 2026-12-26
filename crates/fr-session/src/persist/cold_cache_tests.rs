@@ -87,6 +87,87 @@ fn cold_cache_enforces_byte_budget_and_lru_eviction() {
 }
 
 #[test]
+fn cold_cache_oversize_tier_slices_the_retained_decode() {
+    let mut cache = ColdCache::default();
+    let big = SessionId::new("cache-big".to_owned());
+    // 12MB decoded -> 36MB estimated: over the regular budget, inside the
+    // oversize slot.
+    store(&mut cache, "cache-big", 12 * 1024 * 1024);
+    assert!(
+        cache
+            .lookup(&big, &identity(), &PathBuf::from("cache-big"))
+            .is_some(),
+        "an oversize outcome must be retained for windowed slicing"
+    );
+    // A changed identity invalidates the slot like a regular entry.
+    let mut stale = identity();
+    stale.size = 7;
+    assert!(
+        cache
+            .lookup(&big, &stale, &PathBuf::from("cache-big"))
+            .is_none()
+    );
+    // An outcome past the oversize budget is not kept at all (the heap
+    // factor is 3: this decoded size estimates just past the budget).
+    let huge = SessionId::new("cache-huge".to_owned());
+    store(
+        &mut cache,
+        "cache-huge",
+        super::cold_cache::COLD_CACHE_OVERSIZE_BYTE_BUDGET / 3 + 1,
+    );
+    assert!(
+        cache
+            .lookup(&huge, &identity(), &PathBuf::from("cache-huge"))
+            .is_none(),
+        "an outcome past the oversize budget is not kept"
+    );
+    // Removal clears the slot.
+    store(&mut cache, "cache-big", 12 * 1024 * 1024);
+    cache.remove(&big);
+    assert!(
+        cache
+            .lookup(&big, &identity(), &PathBuf::from("cache-big"))
+            .is_none()
+    );
+}
+
+#[test]
+fn cold_cache_oversize_lru_keeps_two_sessions_and_drops_the_stale_regular_entry() {
+    let mut cache = ColdCache::default();
+    // A regular-tier entry that later grows past the budget: the stale
+    // regular entry must not survive the oversize promotion.
+    let grown = SessionId::new("cache-grown".to_owned());
+    store(&mut cache, "cache-grown", 9 * 1024 * 1024);
+    store(&mut cache, "cache-grown", 12 * 1024 * 1024);
+    assert_eq!(
+        cache.len(),
+        0,
+        "the identity-dead regular entry is dropped on the oversize promotion"
+    );
+    // One interleaved large session joins it (tier holds two).
+    store(&mut cache, "cache-big", 12 * 1024 * 1024);
+    assert!(
+        cache
+            .lookup(&grown, &identity(), &PathBuf::from("cache-grown"))
+            .is_some()
+    );
+    // A third oversize store evicts the oldest slot (LRU).
+    let other = SessionId::new("cache-big2".to_owned());
+    store(&mut cache, "cache-big2", 12 * 1024 * 1024);
+    assert!(
+        cache
+            .lookup(&grown, &identity(), &PathBuf::from("cache-grown"))
+            .is_none(),
+        "the oldest oversize slot is evicted beyond the cap"
+    );
+    assert!(
+        cache
+            .lookup(&other, &identity(), &PathBuf::from("cache-big2"))
+            .is_some()
+    );
+}
+
+#[test]
 fn cold_cache_evicts_when_the_entry_cap_is_reached() {
     let mut cache = ColdCache::default();
     for index in 0..=super::cold_cache::COLD_CACHE_CAP {

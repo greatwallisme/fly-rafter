@@ -22,17 +22,40 @@ use super::read::ReadOutcome;
 pub(super) const COLD_CACHE_CAP: usize = 16;
 /// Estimated parsed-heap budget for all cached cold logs.
 pub(super) const COLD_CACHE_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
+/// The oversize tier's own budget: decoded logs too large for the regular
+/// budget (a big session's outcome alone exceeds 32MB) ride this small LRU,
+/// so windowed history reads slice the retained decode instead of
+/// re-decoding the artifact per window.
+pub(super) const COLD_CACHE_OVERSIZE_BYTE_BUDGET: u64 = 256 * 1024 * 1024;
+/// How many oversize decodes the tier retains at once. Two cover the
+/// interleaved browsing of two large sessions; more would only widen the
+/// tier's memory ceiling.
+pub(super) const COLD_CACHE_OVERSIZE_CAP: usize = 2;
 /// Measured heap amplification of the decoded event tree over its
 /// decompressed JSONL source (24.15MB JSONL -> ~66MB parsed).
 const COLD_CACHE_HEAP_FACTOR: u64 = 3;
 
+/// What one [`ColdCache::store`] did with the outcome (the backend's
+/// diagnostics face surfaces the oversize arms — the tier silently pinning
+/// ~hundreds of MB would be invisible to an operator chasing RSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColdStoreOutcome {
+    /// Retained in the regular LRU.
+    Regular,
+    /// Retained in the oversize LRU (`estimated_bytes` names the pin).
+    Oversize { estimated_bytes: u64 },
+    /// Past every budget: not retained.
+    TooLarge { estimated_bytes: u64 },
+}
+
 /// The bounded cold-read cache: an id→entry map, LRU insertion order, and
-/// the running estimated heap total.
+/// the running estimated heap total, plus the oversize LRU.
 #[derive(Default)]
 pub(super) struct ColdCache {
     entries: HashMap<SessionId, CachedColdRead>,
     order: VecDeque<SessionId>,
     estimated_bytes: u64,
+    oversize: VecDeque<(SessionId, CachedColdRead)>,
 }
 
 impl ColdCache {
@@ -44,6 +67,11 @@ impl ColdCache {
         identity: &FileIdentity,
         path: &Path,
     ) -> Option<Arc<ReadOutcome>> {
+        if let Some(slot) = self.oversize.iter_mut().rev().find(|(cached_id, cached)| {
+            cached_id == id && cached.identity == *identity && cached.path == path
+        }) {
+            return Some(Arc::clone(&slot.1.outcome));
+        }
         let matched = self
             .entries
             .get(id)
@@ -56,26 +84,40 @@ impl ColdCache {
     }
 
     /// Stores one decoded outcome under the configured entry and byte
-    /// budgets. An outcome larger than the whole byte budget is not kept.
+    /// budgets. An outcome larger than the whole regular budget rides the
+    /// oversize LRU; one larger than the oversize budget is not kept. Any
+    /// stale-tier entry for the same id is dropped first — a session whose
+    /// decode grows across the budget boundary must not leave its old
+    /// identity-dead regular entry pinning the shared budget.
     pub(super) fn store(
         &mut self,
         id: SessionId,
         identity: FileIdentity,
         path: PathBuf,
         outcome: Arc<ReadOutcome>,
-    ) {
+    ) -> ColdStoreOutcome {
         let estimated_bytes = outcome.decoded_bytes.saturating_mul(COLD_CACHE_HEAP_FACTOR);
-        self.insert(
-            COLD_CACHE_CAP,
-            COLD_CACHE_BYTE_BUDGET,
-            id,
-            CachedColdRead {
-                path,
-                identity,
-                outcome,
-                estimated_bytes,
-            },
-        );
+        // A same-id entry in the other tier can never be served again
+        // (lookup re-checks identity, but the slot still pins its budget).
+        self.remove(&id);
+        let entry = CachedColdRead {
+            path,
+            identity,
+            outcome,
+            estimated_bytes,
+        };
+        if estimated_bytes > COLD_CACHE_BYTE_BUDGET {
+            if estimated_bytes > COLD_CACHE_OVERSIZE_BYTE_BUDGET {
+                return ColdStoreOutcome::TooLarge { estimated_bytes };
+            }
+            self.oversize.push_back((id, entry));
+            while self.oversize.len() > COLD_CACHE_OVERSIZE_CAP {
+                self.oversize.pop_front();
+            }
+            return ColdStoreOutcome::Oversize { estimated_bytes };
+        }
+        self.insert(COLD_CACHE_CAP, COLD_CACHE_BYTE_BUDGET, id, entry);
+        ColdStoreOutcome::Regular
     }
 
     /// Drops one session's entry and its ordering slot.
@@ -83,6 +125,7 @@ impl ColdCache {
         if let Some(entry) = self.entries.remove(id) {
             self.estimated_bytes = self.estimated_bytes.saturating_sub(entry.estimated_bytes);
         }
+        self.oversize.retain(|(cached, _)| cached != id);
         self.order.retain(|existing| existing != id);
     }
 

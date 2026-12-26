@@ -80,7 +80,7 @@ impl Services for Scripted {
 }
 
 /// Runs one `session/*` call and unwraps the owned result.
-fn run(services: &Scripted, method: &str, args: &Value) -> RpcResult {
+fn run(services: &dyn Services, method: &str, args: &Value) -> RpcResult {
     let endpoint = format!("session/{method}");
     super::dispatch(
         services,
@@ -396,18 +396,7 @@ fn search_answers_the_provider_absent_internal_text() {
 
 #[test]
 fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&json!({ "log": {
-                "header": {"id": "s1"},
-                "events": [
-                    {"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}},
-                    {"type": "user/message", "seq": 1, "time": 2, "data": {}, "surfaceOp": "append"},
-                    {"type": "assistant/message", "seq": 2, "time": 3, "data": {}, "surfaceOp": "append"}
-                ]
-            } }))),
-    );
+    let services = stored_faces(&three_event_log());
     let page = value(run(
         &services,
         "page",
@@ -433,11 +422,17 @@ fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
 
 #[test]
 fn page_answers_not_found_for_an_absent_session() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(json!({})),
-    );
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({})),
+        );
     assert_eq!(
         code(&run(
             &services,
@@ -446,6 +441,348 @@ fn page_answers_not_found_for_an_absent_session() {
         )),
         "session/not-found"
     );
+}
+
+#[test]
+fn page_windows_a_sparse_log_and_widens_until_the_quota_is_met() {
+    // A message-sparse log: the first 512-event window cannot meet the
+    // message quota, so the stored path widens the window (probe, window,
+    // wider window) instead of answering a truncated page.
+    let mut events = Vec::new();
+    for seq in 0..1200_u64 {
+        // one user message every 300 events keeps every 512-event window
+        // quota-starved; the filler rows are turn markers (not messages)
+        if seq % 300 == 299 {
+            events.push(json!({
+                "type": "user/message", "seq": seq, "time": seq,
+                "data": {"role": "user", "id": format!("u{seq}"), "source": {"kind": "user"}},
+                "surfaceOp": "append"
+            }));
+        } else {
+            events.push(json!({
+                "type": "turn/start", "seq": seq, "time": seq, "data": {"turn": 1}
+            }));
+        }
+    }
+    let total = events.len() as u64;
+    let services = Windowed {
+        header: json!({"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"}),
+        events,
+        windows: std::sync::Mutex::new(Vec::new()),
+    };
+    let page = value(run(
+        &services,
+        "page",
+        &json!({
+            "address": {"kind": "session", "sessionId": "s1"},
+            "throughSeq": total - 1,
+            "maxMessages": 3
+        }),
+    ));
+    // The sparse messages sit far apart, so no single 512-event window
+    // holds three of them: the read must have widened at least once.
+    let windows = services.windows();
+    assert_eq!(windows[0], (0, 0), "the header probe carries no payload");
+    assert!(
+        windows.len() >= 3,
+        "the quota cannot be met inside the first window: {windows:?}"
+    );
+    let records = page["records"].as_array().expect("records");
+    let last = records
+        .last()
+        .and_then(|record| record.pointer("/event/seq"))
+        .and_then(Value::as_u64);
+    assert_eq!(last, Some(total - 1), "the page ends at the cursor");
+    let messages = records
+        .iter()
+        .filter(|record| {
+            record.pointer("/event/type").and_then(Value::as_str) == Some("user/message")
+        })
+        .count();
+    assert_eq!(
+        messages, 3,
+        "the quota cut carries exactly the requested messages"
+    );
+    assert_eq!(page["hasMore"], true);
+}
+
+/// A ceiling-windowed harness: refuses any window wider than `max_span`
+/// rows with the ABI reply-ceiling refusal text (the host's growable-call
+/// protocol), otherwise serves the `[from,to)` slice — the halving
+/// protocol's harness.
+struct CeilingWindowed {
+    header: Value,
+    events: Vec<Value>,
+    max_span: u64,
+    windows: std::sync::Mutex<Vec<(u64, u64)>>,
+}
+
+impl CeilingWindowed {
+    fn windows(&self) -> Vec<(u64, u64)> {
+        self.windows.lock().expect("lock").clone()
+    }
+}
+
+impl Services for CeilingWindowed {
+    fn fs_resolve(&self, _p: &str) -> Result<Result<FsTarget, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn fs_stat(&self, _t: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn fs_read_bytes(&self, _t: &FsTarget, _m: u64) -> Result<Result<Vec<u8>, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn max_file_bytes(&self) -> u64 {
+        0
+    }
+    fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+        Err("unused".to_owned())
+    }
+    fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn content_type(&self, _p: &str) -> String {
+        String::new()
+    }
+    fn session_export_text(&self, _id: &str) -> Result<Option<String>, String> {
+        Err("unused".to_owned())
+    }
+    fn list_session_headers(&self) -> Result<Vec<SessionHeaderRow>, String> {
+        Err("unused".to_owned())
+    }
+    fn read_file_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+        Err("unused".to_owned())
+    }
+    fn read_image_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+        Err("unused".to_owned())
+    }
+    fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        if service == agent::SERVICE_NAME && method == agent::METHOD_LIVE_SET {
+            return Ok(json!({ "live": {} }));
+        }
+        if service == session_persistence::SERVICE_NAME
+            && method == session_persistence::METHOD_PERSISTED_COLD_READ
+        {
+            let from = payload.get("from").and_then(Value::as_u64).unwrap_or(0);
+            let to = payload.get("to").and_then(Value::as_u64).unwrap_or(0);
+            if to.saturating_sub(from) > self.max_span {
+                return Err(
+                    "dylib call(method=1003) output exceeds the 16777216 byte ABI reply ceiling"
+                        .to_owned(),
+                );
+            }
+            // Served windows only: a refusal never delivered a page.
+            self.windows.lock().expect("lock").push((from, to));
+            let end = usize::try_from(to).unwrap_or(0).min(self.events.len());
+            let start = usize::try_from(from).unwrap_or(0).min(end);
+            return Ok(json!({ "log": {
+                "header": self.header.clone(),
+                "inheritedEventCount": 0,
+                "total": self.events.len(),
+                "events": Value::Array(self.events[start..end].to_vec()),
+            }}));
+        }
+        Err(format!("unused face {service}#{method}"))
+    }
+}
+
+#[test]
+fn page_halves_the_window_on_an_abi_reply_ceiling_refusal() {
+    // A byte-heavy log: every window wider than `max_span` rows refuses
+    // with the ABI reply-ceiling error. The walk must halve (probe halves
+    // its counting block; the serving fetch halves its pages) instead of
+    // failing the page or feeding the grow-retry storm.
+    let mut events = Vec::new();
+    for seq in 0..600_u64 {
+        events.push(json!({
+            "type": "turn/start", "seq": seq, "time": seq, "data": {"turn": 1}
+        }));
+    }
+    events[599] = json!({
+        "type": "user/message", "seq": 599, "time": 599,
+        "data": {"role": "user", "id": "u599", "source": {"kind": "user"}},
+        "surfaceOp": "append"
+    });
+    let services = CeilingWindowed {
+        header: json!({"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"}),
+        events,
+        max_span: 4,
+        windows: std::sync::Mutex::new(Vec::new()),
+    };
+    let page = value(run(
+        &services,
+        "page",
+        &json!({
+            "address": {"kind": "session", "sessionId": "s1"},
+            "throughSeq": 599,
+            "maxMessages": 1
+        }),
+    ));
+    // The quota boundary (the newest message at seq 599) is served with
+    // its record, through windows that never exceeded the ceiling span.
+    let windows = services.windows();
+    assert!(
+        windows.iter().all(|(from, to)| to - from <= 4),
+        "every served window respects the ceiling span: {windows:?}"
+    );
+    let records = page["records"].as_array().expect("records");
+    let last = records
+        .last()
+        .and_then(|record| record.pointer("/event/seq"))
+        .and_then(Value::as_u64);
+    assert_eq!(last, Some(599));
+    assert_eq!(page["hasMore"], true);
+}
+
+#[test]
+fn an_undeliverable_page_refuses_loudly_with_the_ceiling_guidance() {
+    // A page whose every window (even a single row) refuses with the
+    // ceiling error cannot be delivered through a unary RPC: the walk must
+    // surface the fault (with the ceiling wording an operator can act on)
+    // instead of serving a fabricated page.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Err(
+                "dylib call(method=1003) output exceeds the 16777216 byte ABI reply ceiling"
+                    .to_owned(),
+            ),
+        );
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({
+                "address": {"kind": "session", "sessionId": "s1"},
+                "throughSeq": 10,
+                "maxMessages": 1
+            })
+        )),
+        "gateway/internal"
+    );
+}
+
+#[test]
+fn a_probe_reply_without_the_total_refuses_loudly() {
+    // 绝不伪造业务值: a probe reply missing the balanced `total` is a
+    // read-face fault — it must fail the read, never synthesize an empty
+    // log (cursor -1) for a session that has rows.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({ "log": {
+                "header": {"id": "s1"},
+                "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+            }})),
+        );
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 0 })
+        )),
+        "gateway/internal"
+    );
+}
+
+#[test]
+fn page_reads_a_live_session_through_the_windowed_live_face() {
+    // The live arm rides the same bounded windows (`SESSION_READ`), so a
+    // large live session never issues the full-log observe either.
+    let services = live_faces(&three_event_log());
+    let page = value(run(
+        &services,
+        "page",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 2 }),
+    ));
+    assert_eq!(page["records"].as_array().map(Vec::len), Some(3));
+    let calls = services.calls();
+    assert!(
+        calls.iter().any(
+            |(service, method, _)| *service == session_persistence::SERVICE_NAME
+                && *method == session_persistence::METHOD_SESSION_READ
+        ),
+        "the live page rides the windowed live read: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(
+            |(service, method, _)| *service == session_query::SERVICE_NAME
+                && *method == session_query::METHOD_OBSERVE
+        ),
+        "the full-log observe is never consulted: {calls:?}"
+    );
+}
+
+#[test]
+fn page_widens_when_the_quota_cut_group_reaches_below_the_window() {
+    // The quota boundary message cites a source far below the first
+    // window: the cut keeps the projected message's sources, so the read
+    // widens past the naive cut instead of serving a truncated group.
+    let mut events = Vec::new();
+    for seq in 0..600_u64 {
+        if seq == 100 {
+            events.push(json!({
+                "type": "user/message", "seq": seq, "time": seq,
+                "data": {"role": "user", "id": "u100", "source": {"kind": "user"},
+                         "content": [{"type": "text", "text": "the cited source"}]},
+                "surfaceOp": "append"
+            }));
+        } else if seq == 599 {
+            // The quota boundary: the newest message projects from seq 100
+            // (the `sourceEventSeqs` fold is a row-level field).
+            events.push(json!({
+                "type": "assistant/message", "seq": seq, "time": seq,
+                "data": {"turn": 1, "step": 1,
+                         "message": {"role": "assistant", "id": "a599",
+                                     "source": {"kind": "model", "provider": "seed", "model": "m"}}},
+                "surfaceOp": "append",
+                "sourceEventSeqs": [100]
+            }));
+        } else {
+            events.push(json!({
+                "type": "turn/start", "seq": seq, "time": seq, "data": {"turn": 1}
+            }));
+        }
+    }
+    let services = Windowed {
+        header: json!({"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"}),
+        events,
+        windows: std::sync::Mutex::new(Vec::new()),
+    };
+    let page = value(run(
+        &services,
+        "page",
+        &json!({
+            "address": {"kind": "session", "sessionId": "s1"},
+            "throughSeq": 599,
+            "maxMessages": 1
+        }),
+    ));
+    let records = page["records"].as_array().expect("records");
+    let first = records
+        .first()
+        .and_then(|record| record.pointer("/event/seq"))
+        .and_then(Value::as_u64);
+    assert_eq!(
+        first,
+        Some(100),
+        "the cut keeps the projected message's cited source: {:?}",
+        page["records"]
+    );
+    assert_eq!(page["hasMore"], true);
 }
 
 #[test]
@@ -1602,6 +1939,143 @@ fn observation_of(stored: &Value) -> Value {
     })
 }
 
+/// Scripts the stored-session faces the windowed page/follow path rides:
+/// `agent#live-set` answers not-live, and
+/// `session-persistence#persisted-cold-read` answers one bounded window.
+/// The probe and the event window share the canned log — the probe reads
+/// the `total`, the window reads the `events` — because both carry the
+/// same reply shape and a small fixture's window never widens.
+fn stored_faces(log: &Value) -> Scripted {
+    let total = log
+        .pointer("/log/events")
+        .and_then(Value::as_array)
+        .map_or(0_u64, |rows| rows.len() as u64);
+    Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({ "log": {
+                "header": log.pointer("/log/header").cloned().unwrap_or(Value::Null),
+                "inheritedEventCount": log
+                    .pointer("/log/inheritedEventCount")
+                    .cloned()
+                    .unwrap_or_else(|| json!(0)),
+                "total": total,
+                "events": log.pointer("/log/events").cloned().unwrap_or_else(|| json!([])),
+            }})),
+        )
+}
+
+/// A windowed stored-log harness: serves the paged cold read BY ARGS from
+/// one full in-memory log (the probe `{from:0,to:0}` answers the total; a
+/// real window answers its `[from,to)` slice) and records every window —
+/// the multi-window widening's convergence harness (a single canned reply
+/// cannot vary by window, so `Scripted` stops at one).
+struct Windowed {
+    header: Value,
+    events: Vec<Value>,
+    windows: std::sync::Mutex<Vec<(u64, u64)>>,
+}
+
+impl Windowed {
+    fn windows(&self) -> Vec<(u64, u64)> {
+        self.windows.lock().expect("lock").clone()
+    }
+}
+
+impl Services for Windowed {
+    fn fs_resolve(&self, _p: &str) -> Result<Result<FsTarget, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn fs_stat(&self, _t: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn fs_read_bytes(&self, _t: &FsTarget, _m: u64) -> Result<Result<Vec<u8>, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn max_file_bytes(&self) -> u64 {
+        0
+    }
+    fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+        Err("unused".to_owned())
+    }
+    fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn content_type(&self, _p: &str) -> String {
+        String::new()
+    }
+    fn session_export_text(&self, _id: &str) -> Result<Option<String>, String> {
+        Err("unused".to_owned())
+    }
+    fn list_session_headers(&self) -> Result<Vec<SessionHeaderRow>, String> {
+        Err("unused".to_owned())
+    }
+    fn read_file_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+        Err("unused".to_owned())
+    }
+    fn read_image_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+        Err("unused".to_owned())
+    }
+    fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        if service == agent::SERVICE_NAME && method == agent::METHOD_LIVE_SET {
+            return Ok(json!({ "live": {} }));
+        }
+        if service == session_persistence::SERVICE_NAME
+            && method == session_persistence::METHOD_PERSISTED_COLD_READ
+        {
+            let from = payload.get("from").and_then(Value::as_u64).unwrap_or(0);
+            let to = payload.get("to").and_then(Value::as_u64).unwrap_or(0);
+            let end = usize::try_from(to).unwrap_or(0).min(self.events.len());
+            let start = usize::try_from(from).unwrap_or(0).min(end);
+            self.windows.lock().expect("lock").push((from, to));
+            return Ok(json!({ "log": {
+                "header": self.header.clone(),
+                "inheritedEventCount": 0,
+                "total": self.events.len(),
+                "events": Value::Array(self.events[start..end].to_vec()),
+            }}));
+        }
+        Err(format!("unused face {service}#{method}"))
+    }
+}
+
+/// Scripts the live-session faces the windowed page/follow path rides:
+/// `agent#live-set` answers live, and `session-persistence#session-read`
+/// answers one bounded window (the probe and the event window share the
+/// canned log, the same trick [`stored_faces`] uses).
+fn live_faces(log: &Value) -> Scripted {
+    let total = log
+        .pointer("/log/events")
+        .and_then(Value::as_array)
+        .map_or(0_u64, |rows| rows.len() as u64);
+    Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "s1": true } })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            Ok(json!({
+                "total": total,
+                "header": log.pointer("/log/header").cloned().unwrap_or(Value::Null),
+                "inheritedEventCount": log
+                    .pointer("/log/inheritedEventCount")
+                    .cloned()
+                    .unwrap_or_else(|| json!(0)),
+                "events": log.pointer("/log/events").cloned().unwrap_or_else(|| json!([])),
+                "surface": [],
+            })),
+        )
+}
+
 /// Runs one stream endpoint and unwraps the opening frames plus subscription.
 fn run_stream(services: &Scripted, method: &str, args: &Value) -> super::StreamOpen {
     let endpoint = format!("session/{method}");
@@ -1644,11 +2118,7 @@ fn stream_code(services: &Scripted, method: &str, args: &Value) -> String {
 
 #[test]
 fn follow_answers_a_snapshot_matching_the_page_shape() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&three_event_log())),
-    );
+    let services = stored_faces(&three_event_log());
     let open = run_stream(
         &services,
         "follow",
@@ -1675,16 +2145,22 @@ fn follow_answers_a_snapshot_matching_the_page_shape() {
 }
 
 #[test]
-fn an_absent_session_maps_the_observation_not_found_to_session_not_found() {
-    // The observation face answers a not-found ERROR (not an empty document);
-    // `read_log` must translate that one code back to `Ok(None)` so the page
-    // and follow arms keep answering `session/not-found` rather than
-    // `gateway/internal`.
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Err("SESSION_QUERY_SESSION_NOT_FOUND: session \"ghost\" not found".to_owned()),
-    );
+fn an_absent_live_session_maps_the_not_live_refusal_to_not_found() {
+    // The live window face refuses a session that left the store between
+    // the liveness probe and this read ("is not live in this store"); the
+    // page arm translates that one refusal back to `Ok(None)` so the page
+    // keeps answering `session/not-found` rather than `gateway/internal`.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "ghost": true } })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            Err("session \"ghost\" is not live in this store".to_owned()),
+        );
     assert_eq!(
         code(&run(
             &services,
@@ -1697,13 +2173,19 @@ fn an_absent_session_maps_the_observation_not_found_to_session_not_found() {
 
 #[test]
 fn a_transport_failure_still_reports_internal() {
-    // Any other observation failure is a real fault and must not be laundered
-    // into not-found.
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Err("transport down".to_owned()),
-    );
+    // Any other window-face failure is a real fault and must not be
+    // laundered into not-found.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "s1": true } })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            Err("transport down".to_owned()),
+        );
     assert_eq!(
         code(&run(
             &services,
@@ -1715,12 +2197,44 @@ fn a_transport_failure_still_reports_internal() {
 }
 
 #[test]
-fn follow_rejects_a_missing_session() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(json!({})),
+fn a_stored_absence_is_the_log_wrapper_absence() {
+    // The stored path probes the paged cold read: a session with no stored
+    // log answers the legacy empty object (no `log` wrapper) and maps to
+    // `session/not-found` like the live arm's absence.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({})),
+        );
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({ "address": {"kind": "session", "sessionId": "ghost"}, "throughSeq": 0 })
+        )),
+        "session/not-found"
     );
+}
+
+#[test]
+fn follow_rejects_a_missing_session() {
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": {} })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({})),
+        );
     let endpoint = "session/follow";
     let args = json!({ "address": {"kind": "session", "sessionId": "ghost"} });
     let error = super::dispatch_stream(
@@ -1738,14 +2252,10 @@ fn follow_rejects_a_missing_session() {
 
 #[test]
 fn follow_rejects_a_foreign_subagent_parent() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&json!({ "log": {
-                "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/", "origin": "subagent", "parentSession": "parent-a"},
-                "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-            } }))),
-    );
+    let services = stored_faces(&json!({ "log": {
+            "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/", "origin": "subagent", "parentSession": "parent-a"},
+            "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+        } }));
     let endpoint = "session/follow";
     let args = json!({
         "address": {"kind": "subagent", "childSessionId": "child", "parentSessionId": "parent-b"}
@@ -1768,22 +2278,17 @@ fn a_fork_inherited_descriptor_is_not_the_childs_own() {
     // dsh's second `validateAddress` diagnostic arm: an identity folded from an
     // inherited ancestor descriptor (`seq < inheritedEventCount`) is
     // `unsupported` until the child writes its own.
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(&json!({ "log": {
-                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
-                               "origin": "subagent", "parentSession": "parent-a"},
-                    "inheritedEventCount": 10,
-                    "events": [{"type": "turn/start", "seq": 10, "time": 1, "data": {"turn": 1}}]
-                } }))),
-        )
-        .with(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            Ok(json!({ "state": { "mode": "continuable", "label": "ancestor", "seq": 3 } })),
-        );
+    let services = stored_faces(&json!({ "log": {
+            "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                       "origin": "subagent", "parentSession": "parent-a"},
+            "inheritedEventCount": 10,
+            "events": [{"type": "turn/start", "seq": 10, "time": 1, "data": {"turn": 1}}]
+        } }))
+    .with(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        Ok(json!({ "state": { "mode": "continuable", "label": "ancestor", "seq": 3 } })),
+    );
     let args = json!({
         "address": {"kind": "subagent", "childSessionId": "child",
                     "parentSessionId": "parent-a", "mode": "continuable"}
@@ -1806,21 +2311,16 @@ fn a_identity_read_failure_is_not_reported_as_a_corrupt_child() {
     // A wiring fault (the projections relay unreachable) must stay a wiring
     // fault: reporting it as `corrupt` would point the operator at a healthy
     // log forever.
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(&json!({ "log": {
-                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
-                               "origin": "subagent", "parentSession": "parent-a"},
-                    "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-                } }))),
-        )
-        .with(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            Err("the projections relay is unavailable".to_owned()),
-        );
+    let services = stored_faces(&json!({ "log": {
+            "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                       "origin": "subagent", "parentSession": "parent-a"},
+            "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+        } }))
+    .with(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        Err("the projections relay is unavailable".to_owned()),
+    );
     let args = json!({
         "address": {"kind": "subagent", "childSessionId": "child",
                     "parentSessionId": "parent-a", "mode": "continuable"}
@@ -1873,15 +2373,11 @@ fn a_plain_address_never_names_a_subagent_child() {
     // dsh `validateAddress`: a `session` address on a child is
     // `session/agent-busy` with the routing reason — the child's timeline is
     // read through its durable parent address.
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&json!({ "log": {
-                "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
-                           "origin": "subagent", "parentSession": "parent-a"},
-                "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-            } }))),
-    );
+    let services = stored_faces(&json!({ "log": {
+            "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                       "origin": "subagent", "parentSession": "parent-a"},
+            "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+        } }));
     let args = json!({ "address": {"kind": "session", "sessionId": "child"} });
     let error = super::dispatch_stream(
         &services,
@@ -1903,21 +2399,16 @@ fn a_plain_address_never_names_a_subagent_child() {
 fn a_subagent_address_rejects_a_mode_the_descriptor_does_not_carry() {
     // dsh `validateAddress`: the address mode must match the folded
     // descriptor identity unless the caller states `unknown`.
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(&json!({ "log": {
-                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
-                               "origin": "subagent", "parentSession": "parent-a"},
-                    "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-                } }))),
-        )
-        .with(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            Ok(json!({ "state": { "mode": "continuable", "label": "worker", "seq": 2 } })),
-        );
+    let services = stored_faces(&json!({ "log": {
+            "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                       "origin": "subagent", "parentSession": "parent-a"},
+            "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+        } }))
+    .with(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        Ok(json!({ "state": { "mode": "continuable", "label": "worker", "seq": 2 } })),
+    );
     let mismatch = json!({
         "address": {"kind": "subagent", "childSessionId": "child",
                     "parentSessionId": "parent-a", "mode": "one-shot"}
@@ -1951,21 +2442,16 @@ fn a_subagent_address_rejects_a_mode_the_descriptor_does_not_carry() {
 
 #[test]
 fn a_subagent_address_without_a_descriptor_answers_the_catalog_diagnostic() {
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(&json!({ "log": {
-                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
-                               "origin": "subagent", "parentSession": "parent-a"},
-                    "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-                } }))),
-        )
-        .with(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            Ok(json!({ "state": null })),
-        );
+    let services = stored_faces(&json!({ "log": {
+            "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                       "origin": "subagent", "parentSession": "parent-a"},
+            "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+        } }))
+    .with(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        Ok(json!({ "state": null })),
+    );
     let args = json!({
         "address": {"kind": "subagent", "childSessionId": "child",
                     "parentSessionId": "parent-a", "mode": "continuable"}
@@ -1988,11 +2474,7 @@ fn follow_omits_the_assistant_stream_baseline_unless_requested() {
     // The adapter never emits the assistant baseline itself (the gateway folds it);
     // it only reports the opt-in on the subscription so the gateway knows to
     // forward assistant frames.
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&three_event_log())),
-    );
+    let services = stored_faces(&three_event_log());
     let default = run_stream(
         &services,
         "follow",
@@ -2016,11 +2498,7 @@ fn follow_omits_the_assistant_stream_baseline_unless_requested() {
 
 #[test]
 fn follow_rejects_an_invalid_history_window() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&three_event_log())),
-    );
+    let services = stored_faces(&three_event_log());
     assert_eq!(
         stream_code(
             &services,
@@ -2044,12 +2522,13 @@ fn follow_rejects_an_invalid_history_window() {
         ),
         "gateway/bad-request"
     );
-    // The window is validated before the log is read: no observation was issued.
+    // The window is validated before any log read happens.
     let reads = services
         .calls()
         .iter()
         .filter(|(service, method, _)| {
-            service == session_query::SERVICE_NAME && *method == session_query::METHOD_OBSERVE
+            service == session_persistence::SERVICE_NAME
+                && *method == session_persistence::METHOD_PERSISTED_COLD_READ
         })
         .count();
     assert_eq!(reads, 0, "a rejected window never reads the log");
@@ -2498,12 +2977,8 @@ fn attachment_has_no_write_side_effects() {
 /// a cursor the next live event then skips past (the
 /// `session event stream skipped seq N` failure the browser lane hit).
 #[test]
-fn follow_reads_the_live_first_observation_not_the_cold_read() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(&three_event_log())),
-    );
+fn follow_reads_the_live_window_not_the_cold_read() {
+    let services = live_faces(&three_event_log());
     let open = run_stream(
         &services,
         "follow",
@@ -2513,16 +2988,18 @@ fn follow_reads_the_live_first_observation_not_the_cold_read() {
     let calls = services.calls();
     assert!(
         calls.iter().any(
-            |(service, method, _)| *service == session_query::SERVICE_NAME
-                && *method == session_query::METHOD_OBSERVE
+            |(service, method, _)| *service == session_persistence::SERVICE_NAME
+                && *method == session_persistence::METHOD_SESSION_READ
         ),
-        "the follow snapshot rides the observation face: {calls:?}"
+        "the follow snapshot rides the windowed live read: {calls:?}"
     );
     assert!(
-        !calls
-            .iter()
-            .any(|(service, _, _)| *service == session_persistence::SERVICE_NAME),
-        "the cold read is never consulted: {calls:?}"
+        !calls.iter().any(|(service, method, _)| {
+            *service == session_query::SERVICE_NAME
+                || (*service == session_persistence::SERVICE_NAME
+                    && *method == session_persistence::METHOD_PERSISTED_COLD_READ)
+        }),
+        "the full-log observe and the cold read are never consulted: {calls:?}"
     );
 }
 

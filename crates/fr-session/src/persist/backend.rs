@@ -671,12 +671,36 @@ impl JsonlBackend {
         };
         let outcome = Arc::new(outcome);
         if populate_cache {
-            super::tracker::lock(&self.cold_cache).store(
+            let store_outcome = super::tracker::lock(&self.cold_cache).store(
                 id.clone(),
                 identity,
                 selected.source_path,
                 Arc::clone(&outcome),
             );
+            // The oversize tier pins a large decoded outcome for the
+            // process lifetime; an operator chasing RSS must be able to
+            // attribute the growth to it (and see it evicted).
+            match store_outcome {
+                super::cold_cache::ColdStoreOutcome::Oversize { estimated_bytes } => {
+                    if let Some(hook) = self.warn_hook.as_ref() {
+                        hook(format!(
+                            "cold-read cache: retained the oversize decode of session \"{id}\" \
+                             (~{} MiB estimated heap)",
+                            estimated_bytes / (1024 * 1024)
+                        ));
+                    }
+                }
+                super::cold_cache::ColdStoreOutcome::TooLarge { estimated_bytes } => {
+                    if let Some(hook) = self.warn_hook.as_ref() {
+                        hook(format!(
+                            "cold-read cache: the decode of session \"{id}\" (~{} MiB estimated \
+                             heap) exceeds every tier and is not cached",
+                            estimated_bytes / (1024 * 1024)
+                        ));
+                    }
+                }
+                super::cold_cache::ColdStoreOutcome::Regular => {}
+            }
         }
         Ok(Some((outcome, revision)))
     }

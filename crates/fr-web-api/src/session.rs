@@ -18,13 +18,20 @@
 
 use std::io::Write;
 
+mod history_window;
+
 use serde_json::{Value, json};
 
 use fr_wire::services::{
     agent, agent_default_model, agent_presets as agent_presets_wire, attachments, llm,
     session_persistence, session_projections, session_query, session_title, workspace,
 };
+
 use fr_wire::web_rpc::{RpcError, RpcResult};
+use history_window::{
+    HistoryFace, HistoryPage, TurnWindow, cursor_of_total, face_window, history_page,
+    session_is_live,
+};
 
 use crate::services::Services;
 
@@ -396,8 +403,27 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
     if let Err(failure) = validate_history_window(args) {
         return failure;
     }
-    let log = match read_log(services, &session_id) {
-        Ok(Some(log)) => log,
+    let through = through_seq.unwrap_or(-1);
+    let max_messages = usize::try_from(max_messages.unwrap_or(50)).unwrap_or(50);
+    let turn_window = TurnWindow::from_args(args);
+    // Both faces read bounded windows (the WEB-01 repair): a full-log read
+    // reply crosses the host's ABI reply ceiling, and the host's grow-retry
+    // protocol re-executes the whole decode per attempt, locking every
+    // other API call for minutes on a large session. A live session's
+    // windows read the in-memory `SESSION_READ` face (its persisted
+    // artifact lags the live cut); a stored session's windows read the
+    // cached cold log's paged face.
+    let face = match session_is_live(services, &session_id) {
+        Ok(true) => HistoryFace::Live,
+        Ok(false) => HistoryFace::Stored,
+        Err(error) => {
+            return internal(format!("session page liveness probe failed: {error}"));
+        }
+    };
+    let probe = match face_window(services, face, &session_id, 0, 0) {
+        Ok(Some(probe)) => probe,
+        // Absence: the stored face's legacy empty object, or a session
+        // disposed between the liveness probe and this read.
         Ok(None) => return session_not_found(&session_id),
         Err(error) => return internal(format!("session page read failed: {error}")),
     };
@@ -406,137 +432,38 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
     // and a subagent address must belong to the named parent with a matching
     // mode. Without this, the two read faces would disagree about who may
     // read a child.
-    let header = log.get("header").cloned().unwrap_or(Value::Null);
     if let Err(failure) = validate_address(
         services,
         args.get("address"),
-        &header,
-        log.get("inheritedEventCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        &probe.header,
+        probe.inherited_event_count,
         &session_id,
     ) {
         return failure;
     }
-    let events = log
-        .get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let cursor = events
-        .iter()
-        .filter_map(|event| event.get("seq").and_then(Value::as_u64))
-        .max()
-        .map_or(-1_i64, |seq| i64::try_from(seq).unwrap_or(-1));
-    let through = through_seq.unwrap_or(-1);
+    let cursor = cursor_of_total(probe.total);
     if through > cursor {
         return bad_request(format!(
             "session page through seq {through} is past cursor {cursor}"
         ));
     }
-    // dsh `SessionLogOffset(Math.min(throughSeq + 1, ...))`: `throughSeq=-1`
-    // is the empty-prefix cut (`end=0`), so the page carries no record.
-    let ceiling = usize::try_from(through.saturating_add(1).max(0)).unwrap_or(0);
-    let end = before_seq.map_or(ceiling, |before| {
-        usize::try_from(before.max(0))
-            .unwrap_or(usize::MAX)
-            .min(ceiling)
-    });
-    let max_messages = usize::try_from(max_messages.unwrap_or(50)).unwrap_or(50);
-    let (records, has_more) = paginate(&events, end, max_messages, TurnWindow::from_args(args));
+    let page = match history_page(
+        services,
+        face,
+        &session_id,
+        &probe,
+        through,
+        before_seq,
+        max_messages,
+        turn_window,
+    ) {
+        Ok(page) => page,
+        Err(error) => return internal(format!("session page read failed: {error}")),
+    };
     RpcResult::value(json!({
-        "records": records,
-        "hasMore": has_more,
+        "records": page.records,
+        "hasMore": page.has_more,
     }))
-}
-
-/// The decoded `turnWindow` request (dsh `SessionPageRequest['turnWindow']`).
-#[derive(Debug, Clone, Copy)]
-struct TurnWindow {
-    min_messages: usize,
-    min_turns: usize,
-}
-
-impl TurnWindow {
-    /// Decodes the window from the request args (`None` when absent).
-    fn from_args(args: &Value) -> Option<Self> {
-        let window = args.get("turnWindow").filter(|value| value.is_object())?;
-        Some(Self {
-            min_messages: usize::try_from(window.get("minMessages").and_then(Value::as_u64)?)
-                .ok()?,
-            min_turns: usize::try_from(window.get("minTurns").and_then(Value::as_u64)?).ok()?,
-        })
-    }
-}
-
-/// One paginated slice (the dsh `paginate`): the records plus whether an
-/// earlier cut exists.
-///
-/// The walk runs backwards over the `end` prefix, stopping at a `turn/start`
-/// once both window minima are met (`turnWindow`) or after `max_messages`
-/// append-origin messages, cutting to the group start (the lowest
-/// `sourceEventSeqs` entry) so a projected message keeps its sources.
-fn paginate(
-    events: &[Value],
-    end: usize,
-    max_messages: usize,
-    turn_window: Option<TurnWindow>,
-) -> (Vec<Value>, bool) {
-    let end = end.min(events.len());
-    let max_messages = max_messages.max(1);
-    let mut count = 0_usize;
-    let mut turns = 0_usize;
-    let mut cut = 0_usize;
-    for index in (0..end).rev() {
-        let event = &events[index];
-        let kind = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if let Some(window) = turn_window
-            && kind == "turn/start"
-        {
-            turns += 1;
-            if count >= window.min_messages && turns >= window.min_turns {
-                cut = index;
-                break;
-            }
-        }
-        if !matches!(kind, "user/message" | "assistant/message") {
-            continue;
-        }
-        if let Some(op) = event.get("surfaceOp")
-            && op.as_str() != Some("append")
-        {
-            continue;
-        }
-        count += 1;
-        if count >= max_messages {
-            cut = group_start(&events[index], index);
-            break;
-        }
-    }
-    let records: Vec<Value> = events[cut..end]
-        .iter()
-        .map(|event| json!({ "type": "event", "event": event }))
-        .collect();
-    (records, cut > 0)
-}
-
-/// The lowest index a message's `sourceEventSeqs` reaches (never above the
-/// message itself): the cut keeps a projected message's sources in the slice.
-fn group_start(event: &Value, index: usize) -> usize {
-    let mut start = index;
-    if let Some(sources) = event.get("sourceEventSeqs").and_then(Value::as_array) {
-        for source in sources.iter().filter_map(Value::as_u64) {
-            if let Ok(source) = usize::try_from(source)
-                && source < start
-            {
-                start = source;
-            }
-        }
-    }
-    start
 }
 
 /// Reads one session's exact projections (the dsh `projections` arm): a live
@@ -2161,41 +2088,59 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
             "address must carry sessionId or childSessionId",
         ));
     };
-    let log = match read_log(services, &session_id) {
-        Ok(Some(log)) => log,
-        Ok(None) => return Err(address_not_found(address, &session_id)),
-        Err(error) => return Err(internal(format!("session follow read failed: {error}"))),
-    };
-    let header = log.get("header").cloned().unwrap_or(Value::Null);
-    validate_address(
-        services,
-        address,
-        &header,
-        log.get("inheritedEventCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        &session_id,
-    )?;
-    let events = log
-        .get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let cursor = events
-        .iter()
-        .filter_map(|event| event.get("seq").and_then(Value::as_u64))
-        .max()
-        .map_or(-1_i64, |seq| i64::try_from(seq).unwrap_or(-1));
-    // The opening page uses the same pagination as `session.page` at
-    // `throughSeq=cursor` (dsh `paginate(events, undefined, maxMessages, cursor)`).
     let max_messages = usize::try_from(
         args.get("maxMessages")
             .and_then(Value::as_u64)
             .unwrap_or(50),
     )
     .unwrap_or(50);
-    let ceiling = usize::try_from(cursor.saturating_add(1).max(0)).unwrap_or(0);
-    let (records, has_more) = paginate(&events, ceiling, max_messages, TurnWindow::from_args(args));
+    let turn_window = TurnWindow::from_args(args);
+    // The same unified windowed faces as `page` (the WEB-01 repair).
+    let face = match session_is_live(services, &session_id) {
+        Ok(true) => HistoryFace::Live,
+        Ok(false) => HistoryFace::Stored,
+        Err(error) => {
+            return Err(internal(format!(
+                "session follow liveness probe failed: {error}"
+            )));
+        }
+    };
+    let probe = match face_window(services, face, &session_id, 0, 0) {
+        Ok(Some(probe)) => probe,
+        // Absence: the stored face's legacy empty object, or a session
+        // disposed between the liveness probe and this read.
+        Ok(None) => return Err(address_not_found(address, &session_id)),
+        Err(error) => return Err(internal(format!("session follow read failed: {error}"))),
+    };
+    validate_address(
+        services,
+        address,
+        &probe.header,
+        probe.inherited_event_count,
+        &session_id,
+    )?;
+    let cursor = cursor_of_total(probe.total);
+    // The opening page uses the same pagination as `session.page` at
+    // `throughSeq=cursor` (dsh `paginate(events, undefined, maxMessages, cursor)`).
+    let page = match history_page(
+        services,
+        face,
+        &session_id,
+        &probe,
+        cursor,
+        None,
+        max_messages,
+        turn_window,
+    ) {
+        Ok(page) => page,
+        Err(error) => return Err(internal(format!("session follow read failed: {error}"))),
+    };
+    let HistoryPage {
+        header,
+        cursor,
+        records,
+        has_more,
+    } = page;
     let assistant_stream = args
         .get("assistantStream")
         .and_then(Value::as_bool)
