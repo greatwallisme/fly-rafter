@@ -754,7 +754,7 @@ function expandAssistant(
     .join('\n\n')
   const message: TrajectoryCellProps = {
     index: ++index,
-    recordId: `assistant\u0000${node.turn}\u0000${node.step}`,
+    recordId: `assistant\u0000${node.turn}\u0000${node.step}\u0000${node.seq}`,
     kind: 'message',
     sourceSeq: node.seq,
     text: messageText !== '' || thinkingText !== ''

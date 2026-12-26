@@ -11,7 +11,7 @@
  * surface (a quiet JsonBlock), never a fabricated card.
  */
 
-import { Fragment, memo, useMemo, useState, type JSX } from 'react'
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react'
 import { AssistantMarkdown, type ImageAttachment } from './AssistantMarkdown.tsx'
 import { pathImagesFor, producedFileMentions } from './chat-file-media.ts'
 import { UserText } from './secret/UserText.tsx'
@@ -69,6 +69,12 @@ export interface ChatFlowProps {
   readonly onOpenWorkflowMember?: ((childId: string) => void) | undefined
   /** Whether a workflow member's child session is locally available. */
   readonly workflowMemberAvailable?: ((childId: string) => boolean) | undefined
+  /** Load one older history page into the timeline (the dsh
+   * `use-chat-navigation.loadEarlier`). Absent renders no seat — the dsh
+   * seat only mounts while the timeline reports `hasMore`. */
+  readonly onLoadEarlier?: (() => void) | undefined
+  /** Whether an older page is in flight (the dsh `loadingOlder` flag). */
+  readonly loadEarlierPending?: boolean | undefined
 }
 
 /** The first non-empty line of a text (the collapsed reasoning summary). */
@@ -748,10 +754,59 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
     }
   }
 
+  // The reading anchor across head insertions (the dsh `use-chat-navigation`
+  // `beginPreserving` seat contract): when a load-earlier page inserts rows
+  // above the column head, the first rendered row jumps down by the inserted
+  // height while the scroll position stays — native scroll anchoring does
+  // not compensate an insertion at the viewport's very head. Capture the
+  // head row's viewport offset after each commit; when the next commit
+  // pushes that same element down, restore it. The scroller is the nearest
+  // ancestor that actually overflows (fr embeds the flow in the page-level
+  // conversation scroller, not the dsh standalone one), and the adjust is
+  // skipped while the view follows the tail (`data-chat-following-tail`):
+  // the tail pin owns the scroll there.
+  const columnRef = useRef<HTMLDivElement | null>(null)
+  const headAnchorRef = useRef<{ el: Element, top: number } | null>(null)
+  useLayoutEffect(() => {
+    const column = columnRef.current
+    if (column === null) return
+    const root = column.closest('.chatRoot')
+    const anchor = headAnchorRef.current
+    if (anchor !== null && anchor.el.isConnected && !root?.hasAttribute('data-chat-following-tail')) {
+      const delta = anchor.el.getBoundingClientRect().top - anchor.top
+      if (delta > 1 || delta < -1) {
+        let scroller: Element | null = column.parentElement
+        while (scroller !== null) {
+          const overflowing = getComputedStyle(scroller).overflowY
+          if ((overflowing === 'auto' || overflowing === 'scroll') && scroller.scrollHeight > scroller.clientHeight) break
+          scroller = scroller.parentElement
+        }
+        if (scroller !== null) scroller.scrollTop += delta
+      }
+    }
+    // The measured head is the first flow row — past the load-earlier seat,
+    // which mounts and unmounts with `hasMore` and would otherwise anchor
+    // the reading position to a control that comes and goes.
+    const seat = column.querySelector('.chatOlder')
+    const head = (seat?.nextElementSibling ?? column.firstElementChild)
+    headAnchorRef.current = head === null ? null : { el: head, top: head.getBoundingClientRect().top }
+  })
+
   return (
     <div className="chatRoot">
       <div className="chatScroll">
-        <div className="chatColumn" data-chat-flow="">
+        <div className="chatColumn" data-chat-flow="" ref={columnRef}>
+          {props.timeline.hasMore && props.onLoadEarlier !== undefined && (
+            <div className="chatOlder">
+              <button
+                type="button"
+                disabled={props.loadEarlierPending === true}
+                onClick={() => { props.onLoadEarlier?.() }}
+              >
+                {props.loadEarlierPending === true ? label(CHAT_LABELS.loading) : label(CHAT_LABELS.loadOlder)}
+              </button>
+            </div>
+          )}
           {rows.map((row) => {
             const node = row.node
             // A foldable, collapsed turn hides its `process` rows.

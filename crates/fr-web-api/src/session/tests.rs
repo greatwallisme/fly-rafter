@@ -506,6 +506,85 @@ fn page_windows_a_sparse_log_and_widens_until_the_quota_is_met() {
     assert_eq!(page["hasMore"], true);
 }
 
+#[test]
+fn page_trims_a_byte_heavy_window_to_a_turn_aligned_budget() {
+    // The window rule bounds the message COUNT, not the bytes between cuts:
+    // two rounds of 5 MiB assistant texts assemble a ~10 MiB reply that would
+    // cross the kernel's 16 MiB ABI ceiling. The reply trims to the nearest
+    // `turn/start` whose suffix fits (the round-aligned head), keeps the
+    // cursor row, and reports has_more — the tail window stays the wire truth.
+    let heavy = "x".repeat(5 * 1024 * 1024);
+    let mut events = Vec::new();
+    let mut seq = 0_u64;
+    for turn in 1..=2_u64 {
+        events.push(json!({"type": "turn/start", "seq": seq, "time": seq, "data": {"turn": turn}}));
+        seq += 1;
+        events.push(json!({
+            "type": "user/message", "seq": seq, "time": seq,
+            "data": {"role": "user", "id": format!("u{turn}"), "source": {"kind": "user"},
+                     "content": [{"type": "text", "text": format!("round {turn}")}]},
+            "surfaceOp": "append"
+        }));
+        seq += 1;
+        events.push(json!({
+            "type": "assistant/message", "seq": seq, "time": seq,
+            "data": {"turn": turn, "step": 1,
+                     "message": {"role": "assistant", "id": format!("a{turn}"),
+                                 "content": [{"type": "text", "text": heavy.clone()}],
+                                 "source": {"kind": "model"}}},
+            "surfaceOp": "append"
+        }));
+        seq += 1;
+        events.push(json!({"type": "turn/end", "seq": seq, "time": seq, "data": {"turn": turn}}));
+        seq += 1;
+    }
+    let total = events.len() as u64;
+    let services = Windowed {
+        header: json!({"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"}),
+        events,
+        windows: std::sync::Mutex::new(Vec::new()),
+    };
+    let page = value(run(
+        &services,
+        "page",
+        &json!({
+            "address": {"kind": "session", "sessionId": "s1"},
+            "throughSeq": total - 1,
+            "maxMessages": 500
+        }),
+    ));
+    let records = page["records"].as_array().expect("records");
+    let first_type = records
+        .first()
+        .and_then(|record| record.pointer("/event/type"))
+        .and_then(Value::as_str);
+    assert_eq!(
+        first_type,
+        Some("turn/start"),
+        "the trim keeps a round head"
+    );
+    let first_turn = records
+        .first()
+        .and_then(|record| record.pointer("/event/data/turn"))
+        .and_then(Value::as_u64);
+    assert_eq!(
+        first_turn,
+        Some(2),
+        "the kept suffix is the last fitting round"
+    );
+    let last = records
+        .last()
+        .and_then(|record| record.pointer("/event/seq"))
+        .and_then(Value::as_u64);
+    assert_eq!(last, Some(total - 1), "the page still ends at the cursor");
+    assert_eq!(page["hasMore"], true, "a trim always leaves history below");
+    let serialized = serde_json::to_vec(&records).expect("serialize").len();
+    assert!(
+        serialized <= 8 * 1024 * 1024,
+        "the reply fits the budget: {serialized}"
+    );
+}
+
 /// A ceiling-windowed harness: refuses any window wider than `max_span`
 /// rows with the ABI reply-ceiling refusal text (the host's growable-call
 /// protocol), otherwise serves the `[from,to)` slice — the halving

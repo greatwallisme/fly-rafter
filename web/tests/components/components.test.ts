@@ -345,6 +345,31 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(withoutAction).not.toContain('userCopy')
   })
 
+  it('mounts the load-earlier seat only on a truncated timeline with a loader (WEB-04)', () => {
+    const events = [{ seq: 1, time: 2, type: 'user/message', data: { message: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'older' }], source: { kind: 'user' } } } }]
+    const truncated = { events, cursor: 120, hasMore: true, assistant: [], terminal: undefined }
+    const withSeat = renderToStaticMarkup(createElement(ChatFlow, {
+      sessionId: 's1', timeline: truncated, onLoadEarlier: () => {},
+    }))
+    expect(withSeat).toContain('chatOlder')
+    expect(withSeat).toContain('加载更早')
+    // In flight: the pending caption replaces the label and disables the button.
+    const pending = renderToStaticMarkup(createElement(ChatFlow, {
+      sessionId: 's1', timeline: truncated, onLoadEarlier: () => {}, loadEarlierPending: true,
+    }))
+    expect(pending).toContain('加载中')
+    expect(pending).toMatch(/button[^>]*disabled[^>]*>\s*加载中/)
+    // A truncated timeline without the loader renders no seat (the dock chat).
+    const seatless = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline: truncated }))
+    expect(seatless).not.toContain('chatOlder')
+    // A settled timeline renders no seat even with the loader present.
+    const settled = { events, cursor: 1, hasMore: false, assistant: [], terminal: undefined }
+    const complete = renderToStaticMarkup(createElement(ChatFlow, {
+      sessionId: 's1', timeline: settled, onLoadEarlier: () => {},
+    }))
+    expect(complete).not.toContain('chatOlder')
+  })
+
   it('renders the approval card with the exact decision words', () => {
     const markup = renderToStaticMarkup(createElement(ApprovalSeat, {
       cards: [{ eventId: 'e1', request: { toolName: 'bash' }, settled: undefined, reply: undefined }],

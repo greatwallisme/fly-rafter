@@ -205,6 +205,25 @@ export class AppStore {
     this.setTimeline(sessionId, { ...current, events: [...fresh, ...current.events], hasMore })
   }
 
+  /** Apply one follow snapshot window, re-attaching the older pages the
+   * reader already loaded (the WEB-04 `session/page` walk). dsh's Session
+   * object stays resident across view switches, so its loaded pages survive
+   * a re-open; fr re-subscribes per selection and re-attaches them here —
+   * the resident records below the snapshot window keep their place in
+   * front, and `hasMore` stays the resident chain's own answer (a chain
+   * reaching seq 0 knows there is nothing below it). */
+  applySnapshot(sessionId: string, events: readonly SessionEventLike[], cursor: number, hasMore: boolean): void {
+    const current = this.timeline(sessionId)
+    const snapshotFirst = events[0]?.seq
+    const older = snapshotFirst === undefined
+      ? []
+      : current.events.filter((event) => event.seq < snapshotFirst)
+    const mergedHasMore = older.length > 0
+      ? (current.events[0]?.seq === 0 ? false : current.hasMore)
+      : hasMore
+    this.setTimeline(sessionId, { ...current, events: [...older, ...events], cursor, hasMore: mergedHasMore })
+  }
+
   /** Append one assistant stream frame to one session's timeline. */
   appendAssistant(sessionId: string, frame: AssistantStreamFrame): void {
     const current = this.timeline(sessionId)

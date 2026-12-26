@@ -3,6 +3,7 @@ import { messageFeedbackControllers } from '../api/feedback-controller.ts'
 import type { WebClient } from '../api/index.ts'
 import { unavailableError } from '../api/errors.ts'
 import { ApiError, createWebClient, createWebConnectionRpc, sessionAddressOf } from '../api/index.ts'
+import { HISTORY_PAGE_OPTIONS } from '../api/stream.ts'
 import type { JobFollowFrame, JobListFrame, JobStreams } from '../api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from '../api/terminal.ts'
 import type { TodoItem } from '../components/TodoPanel.tsx'
@@ -161,15 +162,15 @@ export function useSessionStream(input: useSessionStreamInput) {
         for await (const frame of client.streams.follow({
           address,
           assistantStream: true,
+          // The opening window is dsh's standing history page (dsh
+          // `events.open(HISTORY_PAGE_OPTIONS)`): at least 50 messages across
+          // two `turn/start`s, capped at 500. The bare request would fall back
+          // to the backend's unaligned 50-message cut (WEB-04).
+          maxMessages: HISTORY_PAGE_OPTIONS.maxMessages,
+          turnWindow: HISTORY_PAGE_OPTIONS.turnWindow,
         }, controller.signal)) {
           if (frame.type === 'snapshot') {
-            const current = appStore.timeline(sessionId)
-            appStore.setTimeline(sessionId, {
-              ...current,
-              events: frame.records.map(record => record.event),
-              cursor: frame.cursor,
-              hasMore: frame.hasMore,
-            })
+            appStore.applySnapshot(sessionId, frame.records.map(record => record.event), frame.cursor, frame.hasMore)
             projectionStores.store(sessionId).applyCached(frame.projections.values)
           } else if (frame.type === 'event') {
             appStore.appendEvent(sessionId, frame.event)

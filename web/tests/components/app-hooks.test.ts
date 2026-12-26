@@ -32,4 +32,13 @@ describe('app hook store ownership', () => {
     expect(app).toContain("import { appStore } from './state/app-store.ts'")
     expect(app).toMatch(/useSessionActions\(\{\s*appStore/)
   })
+
+  it('opens the follow stream with the dsh standing history window (WEB-04)', () => {
+    const source = readFileSync(join(APP_DIR, 'use-session-stream.ts'), 'utf8')
+    // dsh `events.open(HISTORY_PAGE_OPTIONS)` — the snapshot window carries
+    // the 500-message cap and the 50/2 turn window; the bare request would
+    // fall back to the backend's unaligned 50-message cut.
+    expect(source).toContain('maxMessages: HISTORY_PAGE_OPTIONS.maxMessages')
+    expect(source).toContain('turnWindow: HISTORY_PAGE_OPTIONS.turnWindow')
+  })
 })

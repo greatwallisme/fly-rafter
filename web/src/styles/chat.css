@@ -59,6 +59,28 @@
   min-width: 0;
 }
 
+/* The load-earlier seat (dsh ChatView.module.css `.older`): one centered
+ * secondary button above the flow while older history remains. */
+.chatOlder {
+  display: flex;
+  justify-content: center;
+}
+
+.chatOlder button {
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+  cursor: pointer;
+}
+
+.chatOlder button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .turnSpacer {
   height: 0;
 }

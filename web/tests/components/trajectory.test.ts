@@ -102,4 +102,24 @@ describe('TrajectoryView engine render (the ported dsh view)', () => {
     expect(html).toContain('bash')
     expect(html).toContain('Done after listing.')
   })
+
+  it('keys stored assistant rows uniquely inside one turn (WEB-04)', () => {
+    // Stored ledger nodes carry `step: 0` (snapshot.ts); the row identity must
+    // still disambiguate the turn's messages — duplicate React keys make the
+    // reconciler leave stale rows behind when an older history page re-keys
+    // the ledger.
+    const multiStep: SessionEventLike[] = [
+      ev(0, 'turn/start', { turn: 1 }),
+      ev(1, 'user/message', { id: 'm1', source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] }),
+      ev(2, 'assistant/message', { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'first step answer' }] } }),
+      ev(3, 'assistant/message', { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'second step answer' }] } }),
+      ev(4, 'assistant/message', { turn: 1, step: 3, message: { content: [{ type: 'text', text: 'third step answer' }] } }),
+      ev(5, 'turn/end', { turn: 1, reason: 'completed' }),
+    ]
+    const html = renderView(buildTrajectorySnapshot(multiStep, []))
+    const keys = [...html.matchAll(/data-trajectory-row-key="([^"]+)"/g)].map(match => match[1])
+    const assistantKeys = keys.filter(key => key.startsWith('assistant'))
+    expect(assistantKeys).toHaveLength(3)
+    expect(new Set(assistantKeys).size).toBe(3)
+  })
 })

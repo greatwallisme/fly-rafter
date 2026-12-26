@@ -282,7 +282,7 @@
     "crates/fr-web-api/src/session/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 3335,
+      "lines": 3414,
       "reason": "WEB-01 \u4fee\u590d\uff1apage/follow \u5b58\u50a8\u8def\u5f84\u6539\u4e3a\u6709\u754c\u7a97\u53e3\u5316\u8bfb\u53d6\uff08\u9632\u5bbf\u4e3b ABI 16MiB \u56de\u590d\u4e0a\u9650\u7684\u91cd\u8bd5\u98ce\u66b4\u9501\u6b7b\u6574\u4e2a API\uff09\uff1b\u7a97\u53e3\u6536\u655b\u4e0e\u5206\u7ec4\u9489\u6d4b\u65b0\u589e\u4e8e session/tests.rs\uff08\u53d7 1 \u5c42\u6a21\u5757\u76ee\u5f55\u89c4\u5219\u7ea6\u675f\u4e0d\u5165\u5b50\u6a21\u5757\u6d4b\u8bd5\u6587\u4ef6\uff09\uff1b\u751f\u4ea7\u4ee3\u7801\u5df2\u62c6\u51fa session/history_window.rs\uff0csession.rs \u7531 2617 \u964d\u81f3 2606"
     },
     "crates/fr-web/src/plugin_shell.rs": {
@@ -306,6 +306,12 @@
       "limit": 2500,
       "lines": 2900,
       "reason": "web_components_contract source probe now includes the six split session-action hooks (R3)"
+    },
+    "web/src/components/ChatFlow.tsx": {
+      "kind": "web-tsx",
+      "limit": 800,
+      "lines": 852,
+      "reason": "WEB-04: tests.rs \u65b0\u589e\u5b57\u8282\u5e3d\u88c1\u526a\u9489\u6d4b(79\u884c\u6d4b\u8bd5\u4f53,Phase 2 \u5224\u4f8b); ChatFlow.tsx \u52a0\u8f7d\u66f4\u65e9\u5ea7\u4f4d(dsh .older \u79fb\u690d)+\u9605\u8bfb\u951a\u70b9\u4fdd\u6301(dsh beginPreserving \u5bf9\u4f4d)\u517152\u884c,\u89c6\u56fe\u9762\u5185\u805a\u4e0d\u62c6\u5206"
     },
     "web/src/components/timeline.ts": {
       "kind": "web-ts-controller",
@@ -441,6 +447,15 @@
       "sample": [
         "oversized file grew crates/fr-session/src/persist/backend.rs: 2383 > baseline 2359",
         "oversized file grew crates/fr-web-api/src/session/tests.rs: 3335 > baseline 3092"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 2,
+      "reason": "WEB-04: tests.rs \u65b0\u589e\u5b57\u8282\u5e3d\u88c1\u526a\u9489\u6d4b(79\u884c\u6d4b\u8bd5\u4f53,Phase 2 \u5224\u4f8b); ChatFlow.tsx \u52a0\u8f7d\u66f4\u65e9\u5ea7\u4f4d(dsh .older \u79fb\u690d)+\u9605\u8bfb\u951a\u70b9\u4fdd\u6301(dsh beginPreserving \u5bf9\u4f4d)\u517152\u884c,\u89c6\u56fe\u9762\u5185\u805a\u4e0d\u62c6\u5206",
+      "sample": [
+        "oversized file grew crates/fr-web-api/src/session/tests.rs: 3414 > baseline 3335",
+        "new oversized file web/src/components/ChatFlow.tsx: 852 lines > 800"
       ],
       "scope": "size"
     }

@@ -177,6 +177,17 @@ export interface FollowRequest {
   readonly assistantStream?: boolean
 }
 
+/** The standing history page options (dsh session-controller client
+ * `HISTORY_PAGE_OPTIONS`): every history window — the follow snapshot and
+ * each older `session.page` alike — carries at least 50 messages and two
+ * `turn/start` boundaries, capped at 500 messages. Without it the backend
+ * serves its bare fallback (50 messages, no turn alignment), which lands
+ * `beforeSeq` mid-turn and loses the round's `turn/start` context. */
+export const HISTORY_PAGE_OPTIONS = {
+  maxMessages: 500,
+  turnWindow: { minMessages: 50, minTurns: 2 },
+} as const
+
 /** The stream faces the timeline composes. */
 export interface SessionStreams {
   /**

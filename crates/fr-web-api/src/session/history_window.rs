@@ -233,15 +233,64 @@ pub(super) fn history_page(
             paginate(&rows, rows.len(), max_messages, turn_window, start);
         // A quota cut whose group reaches below the assembly lowers it.
         let Some(min_source) = boundary_min.filter(|min_source| *min_source < start) else {
+            // The window rule bounds the message COUNT, not the bytes between
+            // cuts; a byte-heavy window (multi-MB tool outputs inside 500
+            // messages) would cross the kernel reply ceiling on the assembled
+            // reply. Trim to the serialized budget, keeping the round-aligned
+            // head — the tail window and `has_more` stay the wire truth.
+            let (records, trimmed) = trim_to_reply_budget(records);
             return Ok(HistoryPage {
                 header: probe.header.clone(),
                 cursor,
                 records,
-                has_more,
+                has_more: has_more || trimmed,
             });
         };
         start = min_source;
     }
+}
+
+/// The serialized-records budget for one assembled history reply: half the
+/// kernel's 16 MiB ABI ceiling, leaving the envelope (header, cursor,
+/// projections, frame wrapper) the remainder.
+const RECORDS_REPLY_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+
+/// Trim assembled records so their serialized form fits the reply budget.
+/// The walk runs backward accumulating per-record sizes and lands on the
+/// nearest `turn/start` whose suffix still fits (the WEB-04 round-aligned
+/// head); without any fitting `turn/start` it drops the budget-breaking
+/// record and everything older. The newest record always survives. Returns
+/// the kept slice and whether a trim happened (the caller then reports
+/// `has_more` — history below the trim exists by construction).
+fn trim_to_reply_budget(mut records: Vec<Value>) -> (Vec<Value>, bool) {
+    let Some(last) = records.len().checked_sub(1) else {
+        return (records, false);
+    };
+    let mut total = 0usize;
+    let mut aligned_cut: Option<usize> = None;
+    let mut cut = 0usize;
+    for index in (0..records.len()).rev() {
+        let serialized = serde_json::to_vec(&records[index]).map_or(0, |bytes| bytes.len());
+        total += serialized;
+        if total > RECORDS_REPLY_BUDGET_BYTES {
+            // This record breaks the budget: keep from the last fitting
+            // `turn/start`, or (none seen) from the record after this one
+            // (clamped so the newest record always survives).
+            cut = aligned_cut.unwrap_or(index + 1).min(last);
+            break;
+        }
+        if records[index]
+            .pointer("/event/type")
+            .and_then(Value::as_str)
+            == Some("turn/start")
+        {
+            aligned_cut = Some(index);
+        }
+    }
+    if cut == 0 {
+        return (records, false);
+    }
+    (records.split_off(cut), true)
 }
 
 /// The rule boundary's seq for one page: the seq of the row where the

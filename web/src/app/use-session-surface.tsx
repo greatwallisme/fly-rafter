@@ -2,12 +2,11 @@ import { copyOf } from '../api/attachment-copy.ts'
 import { unavailableError } from '../api/errors.ts'
 import { messageFeedbackControllers } from '../api/feedback-controller.ts'
 import type { WebClient } from '../api/index.ts'
-import { ApiError, createWebConnectionRpc, sessionAddressOf } from '../api/index.ts'
+import { ApiError, sessionAddressOf } from '../api/index.ts'
 import { selectSessionModel } from '../api/model-directory.ts'
 import type { SessionSummaryRow } from '../api/rpc.ts'
-import { callApi } from '../api/rpc.ts'
 import { writeClipboardText } from '../api/session-actions.ts'
-import type { SessionEventLike } from '../api/stream.ts'
+import { walkOlderPage } from '../api/history-walk.ts'
 import { TurnDeliverablesCards } from '../components/DeliverablesCard.tsx'
 import { MessageFeedbackActions, useFeedbackSurface } from '../components/FeedbackActions.tsx'
 import type { SidebarPanel } from '../components/Sidebar.tsx'
@@ -93,27 +92,50 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
     setPendingDockTab({ kind: DOCUMENT_KIND, contentId: `file:${path}`, title: path.split('/').at(-1) ?? path })
   }, [selectedId])
 
+  // The one older-page walk for every surface (chat seat and trajectory
+  // pane alike): one synchronous in-flight ref guards it — the state flag
+  // alone updates a tick late, so a same-frame double click would pass both
+  // closure checks and walk the same page twice. The walk applies only
+  // while its base still matches: a follow snapshot that re-based the
+  // timeline mid-flight owns the state, and the stale response is dropped
+  // instead of overwriting the newer snapshot's hasMore (WEB-04 review).
+  const loadOlderInFlight = useRef(false)
   const loadOlderTrajectory = useCallback(async (): Promise<boolean> => {
     if (selectedId === undefined || !selectedTimeline.hasMore) return false
+    if (loadOlderInFlight.current) return false
     const row = state.sessions.rows.find((candidate) => candidate.sessionId === selectedId)
     const address = row === undefined ? { kind: 'session' as const, sessionId: selectedId } : sessionAddressOf(row)
     const firstSeq = selectedTimeline.events[0]?.seq
+    loadOlderInFlight.current = true
     try {
-      const page = await callApi<{ records: readonly { event: SessionEventLike }[]; hasMore: boolean }>(
-        createWebConnectionRpc(),
-        'session/page',
-        { address, throughSeq: selectedTimeline.cursor, ...(firstSeq === undefined ? {} : { beforeSeq: firstSeq }) },
-      )
-      if (selectedId === undefined) return false
-      const events = page.records.map((record) => record.event)
-      appStore.prependEarlier(selectedId, events, page.hasMore)
-      return events.length > 0
+      const page = await walkOlderPage({ address, cursor: selectedTimeline.cursor, firstSeq })
+      if (page === undefined) return false
+      if (appStore.timeline(selectedId).events[0]?.seq !== firstSeq) return false
+      appStore.prependEarlier(selectedId, page.events, page.hasMore)
+      return true
     } catch (error) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(`更早的历史加载失败：${reason}`)
       return false
+    } finally {
+      loadOlderInFlight.current = false
     }
   }, [appStore, selectedId, selectedTimeline.hasMore, selectedTimeline.cursor, selectedTimeline.events, state.sessions.rows])
+
+  // The Chat load-earlier seat (the dsh `use-chat-navigation.loadEarlier`).
+  // The pending state records the session that owns the walk: a page in
+  // flight for session A must not render session B's seat as loading (WEB-04
+  // review) — the seat reads pending only for its own session.
+  const [loadEarlierSession, setLoadEarlierSession] = useState<string | null>(null)
+  const loadEarlier = useCallback(async (): Promise<boolean> => {
+    if (selectedId === undefined) return false
+    setLoadEarlierSession(selectedId)
+    try {
+      return await loadOlderTrajectory()
+    } finally {
+      setLoadEarlierSession(null)
+    }
+  }, [loadOlderTrajectory, selectedId])
 
   const openPlan = useCallback((callId: string) => {
     if (selectedId !== undefined) activateDockSession(selectedId)
@@ -321,6 +343,8 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
     hero,
     intakeState,
     liveTitle,
+    loadEarlier,
+    loadEarlierSession,
     loadOlderTrajectory,
     loadQueueImage,
     messageActions,

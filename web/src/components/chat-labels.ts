@@ -92,6 +92,10 @@ export const CHAT_LABELS = {
   groupSeparator: ',',
   // Running status (whale tail)
   running: '运行中',
+  // Load-earlier seat (dsh `chat.loadOlder` ui-chat locale zh; the pending
+  // caption is dsh's shared `loading` zh key)
+  loadOlder: '加载更早',
+  loading: '加载中',
 } as const
 
 /** Fill `{name}` tokens in one label (the dsh locale interpolation). */
