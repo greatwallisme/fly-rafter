@@ -4,7 +4,10 @@
 Scans repository Markdown outside `.planning/` (historical planning logs are
 point-in-time records) and fails when a referenced local `doc/...` file or
 directory does not exist. External dougong/dsh paths under `doc/maintenance/`
-and `doc/research/` are not repository paths and are skipped.
+and `doc/research/` are not repository paths and are skipped. The `.ci/` tree
+is CI-only reference checkouts of other repositories (deepseek-harness,
+dougong); their Markdown references resolve against their own repo roots and
+are not this repository's documentation.
 
 Usage:
     python3 scripts/checks/check-doc-links.py
@@ -17,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SKIP_DIRS = {".git", "target", "node_modules", ".planning"}
+SKIP_DIRS = {".git", "target", "node_modules", ".planning", ".ci"}
 EXTERNAL_PREFIXES = ("doc/maintenance/", "doc/research/")
 REF = re.compile(r"doc/[A-Za-z0-9_./-]+")
 

@@ -1,6 +1,8 @@
 .env
 .claude/
 target/
+# CI-only 参考镜像挂载点（quality.yml 检出 deepseek-harness/dougong 到此处；永不入库）
+.ci/
 # agent-spec 运行态（manifest 与合约体系入库，运行日志/追踪不入库）
 .agent-spec/runs/
 .agent-spec/trace/
