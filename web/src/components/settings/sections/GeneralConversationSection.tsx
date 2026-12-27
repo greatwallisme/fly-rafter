@@ -19,13 +19,13 @@ export function GeneralConversationSection(): JSX.Element {
   const update = (patch: Parameters<typeof writeChatPreferences>[0]): void => { writeChatPreferences(patch) }
   return <div className="settingsConversationPreferences">
     <Row title="工作步骤展示" description="选择希望看到多少工具调用细节" labelledBy={modeId}>
-      <select aria-labelledby={modeId} className="settingsPreferenceSelector" value={preferences.transcriptView}
+      <select id={`${modeId}-select`} name="transcript-view" aria-labelledby={modeId} className="settingsPreferenceSelector" value={preferences.transcriptView}
         onChange={event => { update({ transcriptView: event.target.value as TranscriptViewMode }) }}>
         {TRANSCRIPT_VIEW_MODES.map(value => <option key={value} value={value}>{VIEWS[value]}</option>)}
       </select>
     </Row>
     <Row title="工作步骤收起时机" description="选择何时自动收起工作步骤" labelledBy={timingId}>
-      <select aria-labelledby={timingId} className="settingsPreferenceSelector" value={preferences.collapseTiming}
+      <select id={`${timingId}-select`} name="collapse-timing" aria-labelledby={timingId} className="settingsPreferenceSelector" value={preferences.collapseTiming}
         onChange={event => { update({ collapseTiming: event.target.value as CollapseTiming }) }}>
         <option value="completion">回答结束后</option><option value="next-input">下次有新消息时</option>
       </select>

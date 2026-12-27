@@ -423,9 +423,18 @@ describe('command / compaction / model-retry / system-prompt / unknown', () => {
   })
 
   it('an unknown event type renders an explicit unknown-surface row', () => {
-    const events = [ev(0, 'mystery/event', { foo: 'bar' })]
+    const events = [{ ...ev(0, 'mystery/event', { foo: 'bar' }), surfaceOp: 'append' }]
     expect(kinds(events)).toEqual(['unknown'])
     expect(render(events)).toContain('未知 surface 事件：mystery/event')
+  })
+
+  it('log-only approval audit events are quiet, not unknown rows', () => {
+    const events = [
+      ev(0, 'approval/asked', { id: 'a1', toolName: 'bash', callId: 'c1' }),
+      ev(1, 'approval/decided', { id: 'a1', outcome: 'unavailable' }),
+    ]
+    expect(kinds(events)).toEqual([])
+    expect(render(events)).not.toContain('未知 surface 事件')
   })
 
   it('session config events (sandbox/mode, approval/policy) are quiet, not unknown rows', () => {

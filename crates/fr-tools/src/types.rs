@@ -279,6 +279,7 @@ pub enum PostToolDecision {
         /// contract), or `None` to keep it.
         value: Option<Value>,
         /// Contexts attached for the next request.
+        #[serde(default)]
         additional_contexts: Vec<Message>,
     },
     /// Turn the call into an error result carrying the corrective feedback.
@@ -286,6 +287,7 @@ pub enum PostToolDecision {
         /// The corrective feedback rendered as the error content.
         feedback: Vec<ContentBlock>,
         /// Contexts attached for the next request.
+        #[serde(default)]
         additional_contexts: Vec<Message>,
     },
 }

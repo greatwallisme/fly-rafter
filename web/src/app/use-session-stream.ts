@@ -170,7 +170,7 @@ export function useSessionStream(input: useSessionStreamInput) {
           turnWindow: HISTORY_PAGE_OPTIONS.turnWindow,
         }, controller.signal)) {
           if (frame.type === 'snapshot') {
-            appStore.applySnapshot(sessionId, frame.records.map(record => record.event), frame.cursor, frame.hasMore)
+            appStore.applySnapshot(sessionId, frame.records.map(record => record.event), frame.cursor, frame.hasMore, frame.requestHeader)
             projectionStores.store(sessionId).applyCached(frame.projections.values)
           } else if (frame.type === 'event') {
             appStore.appendEvent(sessionId, frame.event)

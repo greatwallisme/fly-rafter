@@ -54,6 +54,7 @@ import { SessionStatsPills } from '../components/stats/StatsPills.tsx'
 import { subagentChatAddress } from '../components/subagent-chat-address.ts'
 import { TrajectoryPane } from '../components/trajectory/TrajectoryPane.tsx'
 import { workflowMemberAvailable } from '../components/workflow/workflow-run-timeline.ts'
+import { useComposerHeight } from './use-composer-height.ts'
 import type { JSX } from 'react'
 import { useCallback, useMemo, useState } from 'react'
 
@@ -88,7 +89,8 @@ function exitPlanModeFaceFactory(sessionId: string | undefined): (() => Promise<
 }
 
 export function AppView({ view }: { view: AppViewState }): JSX.Element {
-  const { appStore, activateDockSession, activeDockSessionId, answerApproval, answerQuestion, attachQuestionWait, attachmentSeat, branchAt, busyError, canAcceptDrop, cancelRun, clientRef, closeDock, composerBase, composerBaseActions, composerInputRef, convScrollRef, conversationTab, created, dockOpen, dockSessions, feedback, feedbackController, followingTail, getStartedDismissed, goalLive, headerMode, headerParentTitle, headerTitle, hero, imageLimits, imageResolver, inboxProjection, intakeState, jobStreams, loadEarlier, loadEarlierSession, loadOlderTrajectory, loadQueueImage, messageActions, newSession, newSessionShortcut, onInspectCall, openDock, openFile, openPlan, panel, pendingDockTab, pendingSubmissions, phase, pickStagedPreset, planProjection, preferences, previewImage, prompting, queueMutable, readOnlyReason, refreshSessions, rename, resolveQuestionCallId, returnToBottom, rowActions, rowMenu, running, scheduleRpc, selectSession, selectedId, selectedRow, selectedTimeline, sessionPreset, setActiveDockSessionId, setConversationTab, setDockOpen, setDockSessions, setGetStartedDismissed, setGoalLive, setPanel, setPendingDockTab, setPreviewImage, setTemporaryPlan, setTrajectoryFocus, setWelcomeOpen, settingsInvalidations, settingsShell, shortcuts, sidebarCollapse, slash, stagedPreset, state, statsFallback, submitPrompt, submittedPlans, temporaryPlan, terminalStreams, todosProjection, trajectoryFocus, turnFoot, turnProducedPaths, visiblePresetOptions, welcomeOpen } = view
+  const { appStore, activateDockSession, activeDockSessionId, answerApproval, answerQuestion, attachQuestionWait, attachmentSeat, branchAt, busyError, canAcceptDrop, cancelRun, clientRef, closeDock, composerBase, composerBaseActions, composerInputRef, convScrollRef, conversationTab, created, dockOpen, dockSessions, feedback, feedbackController, followingTail, getStartedDismissed, goalLive, headerMode, headerParentTitle, headerTitle, hero, imageLimits, imageResolver, inboxProjection, intakeState, jobStreams, loadEarlier, loadEarlierSession, loadOlderTrajectory, loadQueueImage, messageActions, newSession, newSessionShortcut, onInspectCall, openDock, openFile, openPlan, panel, pendingDockTab, pendingSubmissions, phase, pickStagedPreset, planProjection, preferences, previewImage, prompting, queueMutable, readOnlyReason, refreshSessions, rename, resolveQuestionCallId, returnToBottom, rowActions, rowMenu, running, scheduleRpc, selectSession, selectedId, selectedRow, selectedTimeline, setActiveDockSessionId, setConversationTab, setDockOpen, setDockSessions, setGetStartedDismissed, setGoalLive, setPanel, setPendingDockTab, setPreviewImage, setTemporaryPlan, setTrajectoryFocus, setWelcomeOpen, settingsInvalidations, settingsShell, shortcuts, sidebarCollapse, slash, stagedPreset, state, statsFallback, submitPrompt, submittedPlans, temporaryPlan, terminalStreams, todosProjection, trajectoryFocus, turnFoot, turnProducedPaths, visiblePresetOptions, welcomeOpen } = view
+  useComposerHeight(convScrollRef, panel, selectedId)
   const openWorkflowMember = useCallback((childId: string) => {
     void selectSession(childId)
     setPanel('chat')
@@ -139,6 +141,8 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
         onOpenFeedback={() => { appStore.toast('反馈：请通过 composer 的 /feedback 对具体回复评分') }}
         rowActions={rowActions}
         rowMenu={(row, membership) => rowMenu(row, membership)}
+        workspaceStreams={created ? clientRef.current?.workspaceStreams : undefined}
+        workspaceConnected={state.connection.state === 'connected'}
       />
       <div className="centerCol">
         {panel === 'plugins'
@@ -165,6 +169,7 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                         }
                       : undefined}
                     onNewTask={() => { setPanel('chat'); void newSession().catch(() => {}) }}
+                    onOpenSession={(sessionId) => { void selectSession(sessionId); setPanel('chat') }}
                   />
                 </div>
               )
@@ -174,7 +179,7 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                     title={headerTitle}
                     parentTitle={headerParentTitle}
                     subagent={selectedRow?.origin === 'subagent'}
-                    agentPreset={sessionPreset}
+                    hideChrome={hero}
                     lineage={selectedId === undefined
                       ? undefined
                       : (
@@ -234,8 +239,12 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                   />
                   <div className="body">
                     <div className="scrollBody" data-conversation-scroll="" id="convScroll" ref={convScrollRef}>
-                      {panel === 'chat' && conversationTab === 'trajectory'
-                        ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} viewRequest={trajectoryFocus === null ? null : { view: 'trajectory', focus: trajectoryFocus }} onViewRequestConsumed={() => { setTrajectoryFocus(null) }} />
+                      {!hero && panel === 'chat' && conversationTab === 'trajectory'
+                        ? (
+                            <div className="viewArea trajectoryFrame" id="viewTrajectory">
+                              <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} requestHeader={selectedTimeline.requestHeader} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} viewRequest={trajectoryFocus === null ? null : { view: 'trajectory', focus: trajectoryFocus }} onViewRequestConsumed={() => { setTrajectoryFocus(null) }} />
+                            </div>
+                          )
                         : null}
                       {hero
                         ? (
@@ -330,59 +339,66 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
                           activation={goalLive.activation}
                           onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
                         />
-                        {readOnlyReason !== undefined
-                          ? <SubagentReadOnlyComposer reason={readOnlyReason} />
-                          : (
-                              <Composer
-                                hero={hero}
-                                sessionId={selectedId}
-                                connection={state.connection.state}
-                                busyError={busyError}
-                                prompting={prompting}
-                                running={running}
-                                plan={planProjection}
-                                onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
-                                onPrompt={(text) => submitPrompt(text)}
-                                onCancel={() => { void cancelRun() }}
-                                attachments={attachmentSeat}
-                                inputRef={composerInputRef}
-                                menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
-                                  ? undefined
-                                  : {
-                                      session: slash.menuSession,
-                                      snapshot: slash.menuSnapshot,
-                                      onRefused: (message) => { appStore.toast(message) },
-                                      bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
-                                      bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
-                                    }}
-                                popup={slash.popupState === undefined || slash.popupController === undefined
-                                  ? undefined
-                                  : { controller: slash.popupController, state: slash.popupState }}
-                                base={{
-                                  permissionLabel: composerBase.permissionLabelText,
-                                  permissionOptions: composerBase.permissionOptions,
-                                  permissionSelectedValue: composerBase.permissionValue,
-                                  modelLabel: composerBase.modelLabelText,
-                                  modelOptions: composerBase.modelOptions,
-                                  modelSelectedId: composerBase.modelSelectedId,
-                                  onPickPermission: composerBaseActions.onPickPermission,
-                                  onPickModel: composerBaseActions.onPickModel,
-                                }}
-                                workspaceTrigger={selectedId === undefined
-                                  ? { onRequestWorkspace: () => { setWorkspacePickerOpen(true) } }
-                                  : undefined}
-                                workspacePickerOpen={workspacePickerOpen}
-                              />
-                            )}
-                        <div className="composerStats" role="status" aria-label="会话状态">
-                          <SessionStatsPills
-                            sessionStats={composerBase.sessionStats}
-                            tokenUsage={composerBase.tokenUsage}
-                            fallbackStats={statsFallback}
-                            mode="standard"
-                          />
-                          <ContextMeter pressure={composerBase.contextPressure} breakdown={composerBase.contextBreakdown} />
-                        </div>
+                        {conversationTab === 'chat'
+                          ? (
+                            <>
+                              {readOnlyReason !== undefined
+                                ? <SubagentReadOnlyComposer reason={readOnlyReason} />
+                                : (
+                                    <Composer
+                                      hero={hero}
+                                      sessionId={selectedId}
+                                      connection={state.connection.state}
+                                      busyError={busyError}
+                                      prompting={prompting}
+                                      running={running}
+                                      plan={planProjection}
+                                      onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
+                                      onPrompt={(text) => submitPrompt(text)}
+                                      onCancel={() => { void cancelRun() }}
+                                      attachments={attachmentSeat}
+                                      inputRef={composerInputRef}
+                                      menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
+                                        ? undefined
+                                        : {
+                                            session: slash.menuSession,
+                                            snapshot: slash.menuSnapshot,
+                                            onRefused: (message) => { appStore.toast(message) },
+                                            bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
+                                            bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
+                                          }}
+                                      popup={slash.popupState === undefined || slash.popupController === undefined
+                                        ? undefined
+                                        : { controller: slash.popupController, state: slash.popupState }}
+                                      base={{
+                                        permissionLabel: composerBase.permissionLabelText,
+                                        permissionOptions: composerBase.permissionOptions,
+                                        permissionSelectedValue: composerBase.permissionValue,
+                                        modelLabel: composerBase.modelLabelText,
+                                        modelOptions: composerBase.modelOptions,
+                                        modelSelectedId: composerBase.modelSelectedId,
+                                        modelEffort: composerBase.modelEffort,
+                                        onPickPermission: composerBaseActions.onPickPermission,
+                                        onPickModel: composerBaseActions.onPickModel,
+                                      }}
+                                      workspaceTrigger={selectedId === undefined
+                                        ? { onRequestWorkspace: () => { setWorkspacePickerOpen(true) } }
+                                        : undefined}
+                                      workspacePickerOpen={workspacePickerOpen}
+                                    />
+                                  )}
+                              <div className="composerStats" role="status" aria-label="会话状态">
+                                <SessionStatsPills
+                                  sessionStats={composerBase.sessionStats}
+                                  tokenUsage={composerBase.tokenUsage}
+                                  fallbackStats={statsFallback}
+                                  mode="standard"
+                                />
+                                <ContextMeter pressure={composerBase.contextPressure} breakdown={composerBase.contextBreakdown} />
+                              </div>
+                            </>
+                          )
+                          : null}
                       </div>
                     </div>
                   </div>

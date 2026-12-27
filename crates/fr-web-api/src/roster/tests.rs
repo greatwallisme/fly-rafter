@@ -383,7 +383,8 @@ fn the_changes_stream_refuses_with_watch_unsupported() {
         "workspaceFileScope": { "sessionId": "s1" },
         "path": "notes.md",
     });
-    let result = workspace_stream_dispatch(&services, "changes", &args).expect("owned");
+    let result =
+        workspace_stream_dispatch(&services, "workspaceFiles/changes", &args).expect("owned");
     let Err(error) = result else {
         panic!("the watch refusal answers the error frame");
     };
@@ -402,7 +403,8 @@ fn the_changes_stream_refuses_an_outside_directory_before_the_watch() {
         "workspaceFileScope": { "sessionId": "s1" },
         "path": "../outside",
     });
-    let result = workspace_stream_dispatch(&services, "changes", &args).expect("owned");
+    let result =
+        workspace_stream_dispatch(&services, "workspaceFiles/changes", &args).expect("owned");
     let Err(error) = result else {
         panic!("the escape answers the error frame");
     };
@@ -434,7 +436,8 @@ fn the_workspace_follow_answers_the_baseline_and_the_adapter_tail() {
             workspace_wire::METHOD_FOLLOW_WATERMARK,
             json!({ "watermark": 7 }),
         );
-    let result = workspace_stream_dispatch(&services, "follow", &json!({})).expect("owned");
+    let result =
+        workspace_stream_dispatch(&services, "workspace/follow", &json!({})).expect("owned");
     let Ok(open) = result else {
         panic!("the follow answers the open");
     };

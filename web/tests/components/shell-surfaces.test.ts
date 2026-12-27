@@ -31,6 +31,7 @@ import {
 } from '../../src/components/composer-base/ComposerBase.tsx'
 import { heroWorkspaceChipTitleOf } from '../../src/components/HeroShell.tsx'
 import { displayTitleOf } from '../../src/components/presentation.ts'
+import { deriveConversationPhase } from '../../src/session/timeline-view-model.ts'
 import type { ScheduleCatalogEntry } from '../../src/api/schedule.ts'
 import type { RpcCaller } from '../../src/transport/rpc.ts'
 
@@ -211,6 +212,17 @@ describe('model chip (WEB-12)', () => {
     expect(modelChipTriggerAria(options, undefined)).toBe('请选择模型')
     expect(modelChipTriggerAria(options, 'deepseek/v4')).toBe('选择模型，当前 DeepSeek-V4')
   })
+
+  it('announces the reasoning effort when the model carries reasoning metadata', () => {
+    const withReasoning = [{
+      provider: 'deepseek',
+      model: 'v4',
+      name: 'DeepSeek-V4',
+      reasoning: { defaultEffort: 'high', efforts: [{ id: 'high', name: 'High' }] },
+    }]
+    expect(modelChipTriggerAria(withReasoning, 'deepseek/v4')).toBe('选择模型，当前 DeepSeek-V4，推理等级 High')
+    expect(modelChipTriggerAria(withReasoning, 'deepseek/v4', 'high')).toBe('选择模型，当前 DeepSeek-V4，推理等级 High')
+  })
 })
 
 describe('hero workspace chip title (WEB-05/10; the dsh resolution)', () => {
@@ -372,6 +384,22 @@ describe('File mentions and path images (F5, dsh chatFileMentions/localPathMedia
   })
 })
 
+describe('conversation phase (windowed snapshot)', () => {
+  const event = (type: string) => ({ seq: 1, time: 1, type })
+  it('treats a mid-turn window without turn/start as active', () => {
+    const result = deriveConversationPhase('chat', [event('user/message'), event('assistant/message')], 0, false)
+    expect(result).toEqual({ hasTurn: true, phase: 'active', hero: false })
+  })
+  it('keeps a blank session (config-only events) on the hero', () => {
+    const result = deriveConversationPhase('chat', [event('permission/preset'), event('model/selection')], 0, false)
+    expect(result).toEqual({ hasTurn: false, phase: 'hero', hero: true })
+  })
+  it('keeps a running session active even before its first event', () => {
+    const result = deriveConversationPhase('chat', [], 0, true)
+    expect(result.phase).toBe('active')
+  })
+})
+
 describe('New Session shortcut (A2, dsh session.new)', () => {
   const key = (overrides: Partial<Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>> & { target?: EventTarget | null }) => ({
     key: 'n', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, target: null, ...overrides,
@@ -420,7 +448,7 @@ describe('PluginsMainPanel list (B2)', () => {
       invalidations: undefined,
     }))
     expect(html).toContain('内置插件设置')
-    for (const name of ['子代理', 'Web 搜索', 'Agent 循环', 'Shell']) {
+    for (const name of ['子代理', '内置工具', 'Agent 循环', 'Shell']) {
       expect(html).toContain(name)
     }
     // Install affordance is absent by construction (fr has no npm carrier).
@@ -463,5 +491,17 @@ describe('SessionList empty state (A6)', () => {
     // No invented project/session rows in the empty state.
     expect(html).not.toContain('projectRow')
     expect(html).not.toContain('fly-rafter')
+  })
+
+  it('gives the ungrouped heading treeitem semantics inside the workspace tree', () => {
+    const rows = [{ sessionId: 's1', title: 'x', updatedAt: 1 }]
+    const html = renderToStaticMarkup(createElement(SessionList, {
+      ...listProps(rows),
+      workspaceGroups: createElement('div'),
+      flatHeading: '未分组',
+    } as never))
+    expect(html).toContain('role="treeitem"')
+    expect(html).toContain('aria-level="1"')
+    expect(html).toContain('未分组')
   })
 })

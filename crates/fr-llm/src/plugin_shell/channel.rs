@@ -677,14 +677,14 @@ struct ChannelPricing {
 }
 
 impl crate::adapter::ImageRequestPricing for ChannelPricing {
-    fn price_images(&self, images: &[fr_wire::ContentBlock]) -> Vec<ImageRequestPrice> {
+    fn price_images(&self, images: &[fr_wire::ContentBlock]) -> Option<Vec<ImageRequestPrice>> {
         let payload = serde_json::json!({
             "provider": self.provider,
             "model": self.model,
             "images": images,
         });
         let Ok(bytes) = serde_json::to_vec(&payload) else {
-            return Vec::new();
+            return None;
         };
         let Ok(reply) = self
             .registry
@@ -692,29 +692,31 @@ impl crate::adapter::ImageRequestPricing for ChannelPricing {
         else {
             // The pricing face has no error channel; a failed round trip
             // prices nothing (the meter keeps its fixed heuristic).
-            return Vec::new();
+            return None;
         };
         let Ok(document) = serde_json::from_slice::<serde_json::Value>(&reply) else {
-            return Vec::new();
+            return None;
         };
-        document
-            .get("prices")
-            .and_then(serde_json::Value::as_array)
-            .map(|prices| {
-                prices
-                    .iter()
-                    .filter_map(|price| {
-                        Some(ImageRequestPrice {
-                            visual_tokens: price.get("visualTokens")?.as_u64()?,
-                            text: price
-                                .get("text")
-                                .and_then(serde_json::Value::as_str)?
-                                .to_owned(),
-                        })
-                    })
-                    .collect()
+        let prices = document.get("prices")?;
+        if prices.is_null() {
+            // The face declares no pricing for this route: keep the
+            // `undefined` arm so the meter falls back to its heuristic
+            // instead of treating an empty list as a misaligned answer.
+            return None;
+        }
+        let prices = prices.as_array()?;
+        prices
+            .iter()
+            .map(|price| {
+                Some(ImageRequestPrice {
+                    visual_tokens: price.get("visualTokens")?.as_u64()?,
+                    text: price
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)?
+                        .to_owned(),
+                })
             })
-            .unwrap_or_default()
+            .collect()
     }
 }
 

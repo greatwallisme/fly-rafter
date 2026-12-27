@@ -30,7 +30,7 @@ import type { DraftAttachment, DraftFileUpload, DraftRegistry } from '../api/dra
 import type { ImageLimits } from '../api/prompt-attachments.ts'
 import { SlashMenu } from './SlashMenu.tsx'
 import { ModelSelect } from './ModelSelect.tsx'
-import { ModelChip, PermissionChip } from './composer-base/ComposerBase.tsx'
+import { ModelChip, PermissionChip, type ModelOption } from './composer-base/ComposerBase.tsx'
 import type { MenuSession, MenuSnapshot } from './slash/session.ts'
 import type { PopupController, PopupState } from './slash/popup.ts'
 /** The composer's presentation inputs. */
@@ -97,11 +97,13 @@ export interface ComposerProps {
     /** The projected current permission value (the menu's check). */
     readonly permissionSelectedValue?: string
     readonly modelLabel: string | undefined
-    readonly modelOptions: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
+    readonly modelOptions: readonly ModelOption[]
     /** The current model selection's row id (the menu's check). */
     readonly modelSelectedId?: string
+    /** The current selection's reasoning effort id, when one is set. */
+    readonly modelEffort?: string
     readonly onPickPermission: (value: string) => void
-    readonly onPickModel: (provider: string, model: string) => void
+    readonly onPickModel: (provider: string, model: string, effort?: string) => void
   }
   /** The no-session workspace trigger (WEB-10; the dsh inert arm): the
    * whole card acts as the workspace-picker trigger — the placeholder names
@@ -261,6 +263,8 @@ export function Composer(props: ComposerProps): JSX.Element {
       >
           <input
             ref={fileInputRef}
+            id="composer-attachment-input"
+            name="attachments"
             type="file"
             multiple
             hidden
@@ -384,6 +388,7 @@ export function Composer(props: ComposerProps): JSX.Element {
                       labelText={props.base.modelLabel ?? '请选择模型'}
                       options={props.base.modelOptions}
                       selectedId={props.base.modelSelectedId}
+                      selectedEffort={props.base.modelEffort}
                       onPick={props.base.onPickModel}
                     />
                   )

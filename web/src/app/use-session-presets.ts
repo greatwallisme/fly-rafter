@@ -1,4 +1,6 @@
 import { agentPresetSelect } from '../api/agent-presets.ts'
+import { workspaceBaseline } from '../api/workspace.ts'
+import { notifyWorkspaceChanged } from '../api/workspace-events.ts'
 import type { WebClient } from '../api/index.ts'
 import { ApiError } from '../api/index.ts'
 import { useChatPreferences } from '../components/chat-preferences.ts'
@@ -55,9 +57,29 @@ export function useSessionPresets(input: useSessionPresetsInput) {
     // `connectBlank` create arm `sessions.create({ workspaceId })`).
     const composed = agentPreset ?? stagedPreset
     try {
+      // A new session created from the sidebar/automation panel has no
+      // explicit workspace pick: attach it to the selected session's
+      // workspace (matched by cwd), else the first registered workspace,
+      // instead of leaving it under Ungrouped while the hero chip shows the
+      // cwd basename.
+      let resolvedWorkspaceId = workspaceId
+      if (resolvedWorkspaceId === undefined) {
+        try {
+          const baseline = await workspaceBaseline(scheduleRpc)
+          const selectedId = appStore.getSnapshot().sessions.selectedId
+          const selectedRow = appStore.getSnapshot().sessions.rows.find(row => row.sessionId === selectedId)
+          const byCwd = selectedRow?.cwd === undefined
+            ? undefined
+            : baseline.items.find(item => item.path === selectedRow.cwd)
+          resolvedWorkspaceId = byCwd?.workspaceId ?? baseline.items[0]?.workspaceId
+        } catch {
+          // A baseline read failure leaves the create on its previous
+          // no-workspace arm; the create itself still reports its own error.
+        }
+      }
       const createdSession = await client.sessions.create({
         ...(composed === undefined ? {} : { agentPreset: composed }),
-        ...(workspaceId === undefined ? {} : { workspaceId }),
+        ...(resolvedWorkspaceId === undefined ? {} : { workspaceId: resolvedWorkspaceId }),
       })
       // The pick is consumed only once the compose succeeded (a failed
       // create keeps it for the retry).
@@ -71,6 +93,7 @@ export function useSessionPresets(input: useSessionPresetsInput) {
       }
       appStore.selectSession(sessionId)
       await refreshSessions()
+      notifyWorkspaceChanged()
     } catch (error) {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(reason)

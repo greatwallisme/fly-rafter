@@ -72,23 +72,74 @@ impl SessionReadsClient {
     }
 
     /// One fresh log slice: the events plus the ordered surface seqs.
+    ///
+    /// The log is read in bounded windows so a large session's restore never
+    /// crosses the host's 16 MiB ABI reply ceiling (the 2026-12-28 huge-session
+    /// resume fix). The probe reads the total without serializing the
+    /// transcript; each window halves on a ceiling refusal and grows back
+    /// toward the default after a successful read. The surface list is the
+    /// full ordered seq list carried by every window; the first window's copy
+    /// is kept.
     fn read_log(&self) -> Result<(Vec<SessionEvent>, Vec<SessionSeq>), SessionClientError> {
+        #[derive(serde::Deserialize)]
+        struct TotalReply {
+            total: u64,
+        }
         #[derive(serde::Deserialize)]
         struct LogReply {
             events: Vec<SessionEvent>,
             surface: Vec<u64>,
         }
-        let reply: LogReply = self.read_typed(
+        const DEFAULT_CHUNK: u64 = 256;
+        let probe: TotalReply = self.read_typed(
             wire::METHOD_SESSION_READ,
-            &serde_json::json!({ "id": self.session_id }),
+            &serde_json::json!({
+                "id": self.session_id,
+                "includeEvents": false,
+                "includeSurface": false,
+            }),
         )?;
-        let surface = reply
-            .surface
+        let total = probe.total;
+        let mut events = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
+        let mut surface: Option<Vec<u64>> = None;
+        let mut from = 0_u64;
+        let mut chunk = DEFAULT_CHUNK;
+        while from < total {
+            let to = from.saturating_add(chunk).min(total);
+            let payload = serde_json::json!({
+                "id": self.session_id,
+                "from": from,
+                "to": to,
+            });
+            match self.read_typed::<LogReply>(wire::METHOD_SESSION_READ, &payload) {
+                Ok(reply) => {
+                    events.extend(reply.events);
+                    if surface.is_none() {
+                        surface = Some(reply.surface);
+                    }
+                    from = to;
+                    if chunk < DEFAULT_CHUNK {
+                        chunk = (chunk.saturating_mul(2)).min(DEFAULT_CHUNK);
+                    }
+                }
+                Err(SessionClientError::Transport(error)) => {
+                    let detail = String::from_utf8_lossy(&error.detail);
+                    if chunk > 1 && fr_wire::session_read::is_reply_ceiling(&detail) {
+                        chunk = (chunk / 2).max(1);
+                    } else {
+                        return Err(SessionClientError::Transport(error));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let surface = surface
+            .unwrap_or_default()
             .into_iter()
             .map(SessionSeq::new)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| SessionClientError::Reply(format!("surface seq: {error}")))?;
-        Ok((reply.events, surface))
+        Ok((events, surface))
     }
 
     /// The session header as the read arm carries it (the resume
@@ -203,3 +254,6 @@ impl SessionReads for SessionReadsClient {
         Ok(system_prompt_nodes(pairs))
     }
 }
+
+#[cfg(test)]
+mod session_reads_tests;

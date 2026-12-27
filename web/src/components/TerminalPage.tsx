@@ -51,6 +51,24 @@ interface TerminalTab {
   info: WebTerminalInfo | undefined
 }
 
+/** Localized copy for the terminal service's stable English refusals (the
+ * dsh wire texts; the page renders Chinese like the rest of the terminal
+ * chrome). Unknown messages pass through verbatim. */
+const TERMINAL_ERROR_COPY: Readonly<Record<string, string>> = {
+  'the terminal spawn failed in this execution environment': '当前执行环境无法创建终端',
+  'Selected shell is not available in this execution environment': '所选 Shell 在当前执行环境中不可用',
+  'the terminal session could not be read in this execution environment': '当前执行环境无法读取终端会话',
+  'Terminal is not running': '终端未运行',
+  'Session terminal limit reached': '已达到会话终端数量上限',
+  'Invalid terminal identity': '终端标识无效',
+  'Terminal dimensions exceed the configured limits': '终端尺寸超出配置上限',
+  'Terminal title must contain 1–120 characters': '终端标题需为 1–120 个字符',
+}
+
+function terminalErrorText(message: string): string {
+  return TERMINAL_ERROR_COPY[message] ?? message
+}
+
 /** Clamps the derived dimensions inside the environment's limits (the
  * dsh resize validation bounds; floors at the create minimums). */
 function clampDimensions(
@@ -71,10 +89,13 @@ export interface TerminalPageProps {
   readonly rpc: RpcCaller
   readonly streams: TerminalStreams | undefined
   readonly sessionId: string | undefined
+  /** The guide's "New terminal" door: create one terminal when the page
+   * opens with no existing terminal to restore. */
+  readonly autoCreate?: boolean
 }
 
 /** The terminal page (the right pane's terminal tab body). */
-export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): React.ReactNode {
+export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: TerminalPageProps): React.ReactNode {
   const connection = useAppState().connection
   const connected = connection.state === 'connected'
   const connectionGeneration = connection.generation
@@ -134,6 +155,7 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
   const activeTabId = activeTab?.id
   const activeInfo = activeTab?.info
   const restored = useRef(false)
+  const [restoreDone, setRestoreDone] = useState(false)
   useEffect(() => {
     if (sessionId === undefined || restored.current) return
     restored.current = true
@@ -142,8 +164,12 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
       if (cancelled) return
       setTabs(rows.map(row => ({ id: row.id, info: row })))
       setActiveId(rows[0]?.id)
+      setRestoreDone(true)
     }, (_error: unknown) => {
-      if (!cancelled) setStateLine(zh.disconnected)
+      if (!cancelled) {
+        setStateLine(zh.disconnected)
+        setRestoreDone(true)
+      }
     })
     return () => { cancelled = true; restored.current = false }
   }, [rpc, sessionId])
@@ -241,10 +267,21 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
         setCreateError(undefined)
       } else {
         setLimitReached(false)
-        setCreateError(error instanceof Error ? error.message : String(error))
+        setCreateError(terminalErrorText(error instanceof Error ? error.message : String(error)))
       }
     }
   }
+
+  // The guide's "New terminal" door creates one terminal once the restore
+  // list has settled and found nothing to reuse.
+  const autoCreated = useRef(false)
+  const openNewRef = useRef(openNew)
+  openNewRef.current = openNew
+  useEffect(() => {
+    if (!autoCreate || autoCreated.current || !restoreDone) return
+    autoCreated.current = true
+    if (tabs.length === 0) void openNewRef.current()
+  }, [autoCreate, restoreDone, tabs.length])
 
   const closeTab = async (identity: string): Promise<void> => {
     if (sessionId === undefined) return

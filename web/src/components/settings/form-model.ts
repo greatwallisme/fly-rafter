@@ -65,6 +65,8 @@ export interface SettingsFormShell {
   readonly saving: boolean
   /** Whether the last save did not land as staged. */
   readonly failed: boolean
+  /** The host's refusal message for the last failed save, when one exists. */
+  readonly failureMessage?: string
   /** Whether the last save landed (drives the restart-to-apply notice). */
   readonly saved: boolean
 }
@@ -141,6 +143,7 @@ export class SettingsFormModel {
   private baseline: ConfigFormSnapshot | undefined
   private saving = false
   private failed = false
+  private failureMessage: string | undefined
   private saved = false
 
   constructor(
@@ -186,6 +189,7 @@ export class SettingsFormModel {
       invalid: plan.some(item => item.run === undefined && item.op === undefined),
       saving: this.saving,
       failed: this.failed,
+      ...(this.failureMessage === undefined ? {} : { failureMessage: this.failureMessage }),
       saved: this.saved,
     }
   }
@@ -246,6 +250,7 @@ export class SettingsFormModel {
     }
     this.saving = true
     this.failed = false
+    this.failureMessage = undefined
     this.saved = false
     this.publish()
     try {
@@ -253,6 +258,7 @@ export class SettingsFormModel {
       let landed = ops.length === 0 || (await this.scope.mutate(ops, this.baseline?.revision))
       if (!landed) {
         this.failed = true
+        this.failureMessage = this.scope.lastError()
         return
       }
       for (const item of plan) {
@@ -264,8 +270,9 @@ export class SettingsFormModel {
         this.saved = true
       }
       this.failed = !landed
-    } catch (_error) {
+    } catch (error) {
       this.failed = true
+      this.failureMessage = error instanceof Error ? error.message : String(error)
     } finally {
       this.saving = false
       this.publish()

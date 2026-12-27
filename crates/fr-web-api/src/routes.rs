@@ -247,9 +247,12 @@ pub fn open_deliverable(coordinates: &Coordinates) -> RouteReply {
 
 /// The `changes.summary` handler (the dsh `handleChangesSummary`).
 ///
-/// A coordinate error is `400`, a missing summary is `404`, a hit answers
-/// the five-field projection (`turn`/`files`/`total`/`added`/`deleted`;
-/// the host keeps the working directory and snapshot ids to itself) with
+/// A coordinate error is `400`, a missing summary is `204 No Content` (fr
+/// deviation, PRD 19.2 条 59: the in-memory summary is gone after a restart,
+/// and a 404 on every old `workspace/changes` event spammed the browser
+/// console; the frontend treats 204 as `missing`), a hit answers the
+/// five-field projection (`turn`/`files`/`total`/`added`/`deleted`; the host
+/// keeps the working directory and snapshot ids to itself) with
 /// `cache-control: no-store`.
 #[must_use]
 pub fn changes_summary(services: &dyn Services, coordinates: &Coordinates) -> RouteReply {
@@ -279,7 +282,7 @@ pub fn changes_summary(services: &dyn Services, coordinates: &Coordinates) -> Ro
                 .push(("Cache-Control".to_owned(), "no-store".to_owned()));
             reply
         }
-        Ok(None) => text_reply(404, "Change summary unavailable."),
+        Ok(None) => RouteReply::status_only(204),
         Err(error) => {
             // The transport failure maps through the dsh `failureStatus`
             // shape: a named missing-session/workspace-file code is 404,
@@ -786,7 +789,7 @@ mod tests {
             index: Some("0".to_owned()),
         };
         assert_eq!(open_deliverable(&good).status, 409);
-        assert_eq!(changes_summary(&services, &good).status, 404);
+        assert_eq!(changes_summary(&services, &good).status, 204);
         assert_eq!(changes_diff(&services, &good).status, 404);
         let bad = Coordinates {
             session_id: Some("s1".to_owned()),
@@ -886,14 +889,8 @@ mod tests {
             index: Some("0".to_owned()),
         };
         let summary = changes_summary(&empty, &miss);
-        assert_eq!(summary.status, 404);
-        let text =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &summary.body)
-                .expect("base64");
-        assert_eq!(
-            String::from_utf8(text).expect("utf8"),
-            "Change summary unavailable."
-        );
+        assert_eq!(summary.status, 204);
+        assert!(summary.body.is_empty(), "204 carries no body");
         let diff = changes_diff(&empty, &miss);
         assert_eq!(diff.status, 404);
         let text = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &diff.body)

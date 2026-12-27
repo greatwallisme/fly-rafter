@@ -879,6 +879,31 @@
   min-width: 0;
 }
 
+.workspaceRowMenuTrigger {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+
+.projectRow:hover .workspaceRowMenuTrigger,
+.projectRow:focus-within .workspaceRowMenuTrigger,
+.workspaceRowMenuTrigger[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.workspaceDialogInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
 /* Session cell: pad 8, a 16px status slot, then a 4px title gap. */
 .sessionRow {
   height: 32px;

@@ -45,7 +45,7 @@ export type { ModelReasoningMeta }
  * Without catalogue reasoning metadata the raw selected effort id shows (the
  * dsh `retainedEffort` arm — the pick is real, the catalogue just cannot
  * name it); `undefined` only when there is nothing to show at all. */
-function modelEffortLabel(
+export function modelEffortLabel(
   reasoning: ModelReasoningMeta | undefined,
   selected: string | undefined,
 ): string | undefined {
@@ -103,6 +103,14 @@ function useModelCatalog(rpc: RpcCaller, sessionId: string | undefined): ModelCa
   return catalog
 }
 
+/** One model picker row (the catalogue model plus its reasoning metadata). */
+export interface ModelOption {
+  readonly provider: string
+  readonly model: string
+  readonly name: string
+  readonly reasoning?: ModelReasoningMeta
+}
+
 /** The composer base state the chips + status strip render. */
 export interface ComposerBaseState {
   readonly permissionLabelText: string
@@ -112,8 +120,10 @@ export interface ComposerBaseState {
   /** The current model selection's picker-row id (`provider/model`); absent
    * marks the unset state the chip's fallback label parks on. */
   readonly modelSelectedId: string | undefined
+  /** The current selection's reasoning effort id, when one is set. */
+  readonly modelEffort: string | undefined
   readonly permissionOptions: readonly { readonly value: string, readonly name: string }[]
-  readonly modelOptions: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
+  readonly modelOptions: readonly ModelOption[]
   /** The `sessionStats` projection value (the stats pills' durable totals). */
   readonly sessionStats: WindowStats | undefined
   /** The `tokenUsage` projection view crop (the usage pill). */
@@ -158,10 +168,17 @@ export function useComposerBase(params: {
     () => (permCatalog?.options ?? []).map((row) => ({ value: row.value, name: row.name })),
     [permCatalog],
   )
-  const modelOptions = useMemo(() => {
-    const rows: { provider: string, model: string, name: string }[] = []
+  const modelOptions = useMemo<readonly ModelOption[]>(() => {
+    const rows: ModelOption[] = []
     for (const group of modelCatalog?.groups ?? []) {
-      for (const model of group.models) rows.push({ provider: group.id, model: model.id, name: model.name })
+      for (const model of group.models) {
+        rows.push({
+          provider: group.id,
+          model: model.id,
+          name: model.name,
+          ...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
+        })
+      }
     }
     return rows
   }, [modelCatalog])
@@ -176,6 +193,7 @@ export function useComposerBase(params: {
     permissionValue: permissions,
     modelLabelText: modelLabel(modelCatalog, selection),
     modelSelectedId: selection === null ? undefined : modelRowId(selection.provider, selection.model),
+    modelEffort: selection?.reasoningEffort,
     permissionOptions,
     modelOptions,
     sessionStats: sessionStatsOf(statsValue),
@@ -275,15 +293,20 @@ export function PermissionChip(props: {
 /** The model chip trigger's label pair (the dsh ModelSelect trigger): the
  * fallback 请选择模型 parks an unset seat (WEB-12: a blank session gets its
  * picker before the first message), and the aria name announces the current
- * model when one is set. */
+ * model and reasoning effort when one is set. */
 export function modelChipTriggerAria(
-  options: readonly { readonly provider: string, readonly model: string, readonly name: string }[],
+  options: readonly ModelOption[],
   selectedId: string | undefined,
+  selectedEffort?: string,
 ): string {
   const current = options.find(
     (option) => modelRowId(option.provider, option.model) === selectedId,
   )
-  return current === undefined ? '请选择模型' : `选择模型，当前 ${current.name}`
+  if (current === undefined) return '请选择模型'
+  const effort = modelEffortLabel(current.reasoning, selectedEffort)
+  return effort === undefined
+    ? `选择模型，当前 ${current.name}`
+    : `选择模型，当前 ${current.name}，推理等级 ${effort}`
 }
 
 /** One model menu row's display data (the label + selection). */
@@ -296,7 +319,7 @@ export interface ModelMenuRow {
 /** The model menu's rows: the catalogue rows, the current selection's row
  * id marked. */
 export function modelMenuRows(
-  options: readonly { readonly provider: string, readonly model: string, readonly name: string }[],
+  options: readonly ModelOption[],
   selectedId: string | undefined,
 ): readonly ModelMenuRow[] {
   return options.map((option) => {
@@ -305,28 +328,63 @@ export function modelMenuRows(
   })
 }
 
-/** The model chip + its menu (the dsh ModelSelect trigger face): an unset
- * selection parks the trigger on the 请选择模型 fallback instead of hiding
- * the seat, the trigger announces the current model, and the menu check
- * marks it. The menu opens on every press and renders an honest empty row
- * over an empty catalog (the dsh `empty.models` face) — a silent no-op would
- * make the chip a dead control. */
+/** The model chip + its menu (the dsh ModelSelect trigger face): the root
+ * pane offers the Model and Effort rows, each drilling into its own list
+ * (the dsh two-level menu). An unset selection parks the trigger on the
+ * 请选择模型 fallback instead of hiding the seat; the menu opens on every
+ * press and renders an honest empty row over an empty catalog. */
 export function ModelChip(props: {
   readonly labelText: string
-  readonly options: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
+  readonly options: readonly ModelOption[]
   /** The current selection's row id (the menu's check); absent = unset. */
   readonly selectedId?: string
-  readonly onPick: (provider: string, model: string) => void
+  /** The current selection's reasoning effort id, when one is set. */
+  readonly selectedEffort?: string
+  readonly onPick: (provider: string, model: string, effort?: string) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
-  const rows = modelMenuRows(props.options, props.selectedId)
-  // Row ids are opaque; a pick resolves back through the option list (the
-  // model-directory `selectionOfRow` rule — never parse the id).
-  const resolvePick = (id: string): void => {
-    const option = props.options.find(
-      (candidate) => modelRowId(candidate.provider, candidate.model) === id,
-    )
-    if (option !== undefined) props.onPick(option.provider, option.model)
+  const [pane, setPane] = useState<'root' | 'model' | 'effort'>('root')
+  const current = props.options.find(
+    (option) => modelRowId(option.provider, option.model) === props.selectedId,
+  )
+  const reasoning = current?.reasoning
+  const effortLabel = modelEffortLabel(reasoning, props.selectedEffort)
+  const effortChoices = useMemo(() => {
+    if (reasoning === undefined) return []
+    const choices: { readonly key: string, readonly effort: string | undefined, readonly label: string }[] = []
+    if (reasoning.defaultEffort === undefined) {
+      choices.push({ key: 'provider-default', effort: undefined, label: 'Default' })
+    }
+    for (const level of reasoning.efforts ?? []) {
+      choices.push({ key: `effort:${level.id}`, effort: level.id, label: level.name })
+    }
+    return choices
+  }, [reasoning])
+  const groups = useMemo(() => {
+    const map = new Map<string, ModelOption[]>()
+    for (const option of props.options) {
+      const list = map.get(option.provider) ?? []
+      list.push(option)
+      map.set(option.provider, list)
+    }
+    return [...map.entries()]
+  }, [props.options])
+  const close = (): void => {
+    setOpen(false)
+    setPane('root')
+  }
+  const chooseModel = (option: ModelOption): void => {
+    const sameRoute = current?.provider === option.provider && current.model === option.model
+    const nextEffort = sameRoute
+      ? (props.selectedEffort ?? option.reasoning?.defaultEffort)
+      : option.reasoning?.defaultEffort
+    close()
+    props.onPick(option.provider, option.model, nextEffort)
+  }
+  const chooseEffort = (effort: string | undefined): void => {
+    if (current === undefined) return
+    close()
+    props.onPick(current.provider, current.model, effort)
   }
   return (
     <span className="cbChipWrap">
@@ -335,35 +393,119 @@ export function ModelChip(props: {
         className="cbChip cbChipModel"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={modelChipTriggerAria(props.options, props.selectedId)}
+        aria-label={modelChipTriggerAria(props.options, props.selectedId, props.selectedEffort)}
         title={props.labelText}
-        onClick={() => { setOpen((value) => !value) }}
+        onClick={() => {
+          setOpen((value) => !value)
+          setPane('root')
+        }}
       >
         <span className="cbChipLabel">{props.labelText}</span>
         <svg className="cbChipChevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open
         ? (
-            <div className="cbMenu cbMenuEnd" role="menu" aria-label="选择模型">
-              {rows.map((row) => (
-                <button
-                  key={row.id}
-                  type="button"
-                  role="menuitem"
-                  aria-checked={row.selected}
-                  className={row.selected ? 'cbMenuItem cbMenuItemSelected' : 'cbMenuItem'}
-                  onClick={() => { setOpen(false); resolvePick(row.id) }}
-                >
-                  <span className="cbMenuItemLabel">{row.label}</span>
-                  {row.selected
-                    ? (
-                        <svg className="cbMenuItemCheck" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                      )
-                    : null}
-                </button>
-              ))}
-              {props.options.length === 0 && (
-                <div className="cbMenuEmpty" role="status">暂无可用模型</div>
+            <div className="cbMenu cbMenuEnd" role="menu" aria-label="模型与推理等级">
+              {pane === 'root' && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cbMenuItem"
+                    onClick={() => { setPane('model') }}
+                  >
+                    <span className="cbMenuItemLabel">模型</span>
+                    <span className="cbMenuValue">{current?.name ?? props.labelText}</span>
+                    <svg className="cbMenuChevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m4.5 3 3 3-3 3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  </button>
+                  {reasoning !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="cbMenuItem"
+                      onClick={() => { setPane('effort') }}
+                    >
+                      <span className="cbMenuItemLabel">推理等级</span>
+                      <span className="cbMenuValue">{effortLabel ?? 'Default'}</span>
+                      <svg className="cbMenuChevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m4.5 3 3 3-3 3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </button>
+                  )}
+                </>
+              )}
+              {pane === 'model' && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cbMenuItem cbMenuBack"
+                    onClick={() => { setPane('root') }}
+                  >
+                    <span className="cbMenuItemLabel">‹ 返回</span>
+                  </button>
+                  {groups.map(([provider, options]) => (
+                    <div key={provider}>
+                      <div className="cbMenuGroupTitle" role="presentation">{provider}</div>
+                      {options.map((option) => {
+                        const id = modelRowId(option.provider, option.model)
+                        const selected = id === props.selectedId
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            className={selected ? 'cbMenuItem cbMenuItemSelected' : 'cbMenuItem'}
+                            onClick={() => { chooseModel(option) }}
+                          >
+                            <span className="cbMenuItemLabel">{option.name}</span>
+                            {selected
+                              ? (
+                                  <svg className="cbMenuItemCheck" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                                )
+                              : null}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
+                  {props.options.length === 0 && (
+                    <div className="cbMenuEmpty" role="status">暂无可用模型</div>
+                  )}
+                </>
+              )}
+              {pane === 'effort' && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cbMenuItem cbMenuBack"
+                    onClick={() => { setPane('root') }}
+                  >
+                    <span className="cbMenuItemLabel">‹ 返回</span>
+                  </button>
+                  {effortChoices.length === 0
+                    ? <div className="cbMenuEmpty" role="status">当前模型未提供推理等级。</div>
+                    : effortChoices.map((choice) => {
+                        const selected = (props.selectedEffort ?? reasoning?.defaultEffort) === choice.effort
+                        return (
+                          <button
+                            key={choice.key}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            className={selected ? 'cbMenuItem cbMenuItemSelected' : 'cbMenuItem'}
+                            onClick={() => { chooseEffort(choice.effort) }}
+                          >
+                            <span className="cbMenuItemLabel">{choice.label}</span>
+                            {selected
+                              ? (
+                                  <svg className="cbMenuItemCheck" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                                )
+                              : null}
+                          </button>
+                        )
+                      })}
+                </>
               )}
             </div>
           )
@@ -379,11 +521,11 @@ export function ModelChip(props: {
  * explicit checkpoint read to see the write it just made. */
 export function useComposerBaseActions(params: {
   readonly executeCommandLine: (line: string) => Promise<void> | void
-  readonly selectModel: (provider: string, model: string) => Promise<void> | void
+  readonly selectModel: (provider: string, model: string, effort?: string) => Promise<void> | void
   readonly refreshAfterWrite?: () => void
 }): {
   readonly onPickPermission: (value: string) => void
-  readonly onPickModel: (provider: string, model: string) => void
+  readonly onPickModel: (provider: string, model: string, effort?: string) => void
 } {
   const { executeCommandLine, selectModel, refreshAfterWrite } = params
   const onPickPermission = useCallback((value: string) => {
@@ -391,8 +533,8 @@ export function useComposerBaseActions(params: {
       refreshAfterWrite?.()
     })
   }, [executeCommandLine, refreshAfterWrite])
-  const onPickModel = useCallback((provider: string, model: string) => {
-    void Promise.resolve(selectModel(provider, model)).then(() => {
+  const onPickModel = useCallback((provider: string, model: string, effort?: string) => {
+    void Promise.resolve(selectModel(provider, model, effort)).then(() => {
       refreshAfterWrite?.()
     })
   }, [selectModel, refreshAfterWrite])

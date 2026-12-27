@@ -853,9 +853,9 @@ export function deriveTimeline(
     // A recognized-but-unrendered durable type stays quiet (its surface is a
     // dock or pure bookkeeping). An event without an append `surfaceOp` (a
     // replacement, or a log-only record) is also quiet — dsh's unknown fallback
-    // only matches append-surface events, so feedback/compaction-prune/goal
-    // records never paint an "unknown" card.
-    const surfaceOp = typeof event.surfaceOp === 'string' ? event.surfaceOp : 'append'
+    // only matches append-surface events, so approval/asked, approval/decided,
+    // subagent/descriptor, feedback/compaction-prune/goal records stay quiet.
+    const surfaceOp = typeof event.surfaceOp === 'string' ? event.surfaceOp : undefined
     if (QUIET_TYPES.has(type) || surfaceOp !== 'append') continue
 
     stage({ kind: 'unknown', key: `x:${String(seq)}`, seq, time, typeName: type, payload }, turn, 'none')

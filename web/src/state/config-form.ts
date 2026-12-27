@@ -61,6 +61,8 @@ export class ConfigFormController {
    * mirror only folds the LATEST settlement in, so a queued successor takes
    * its fence from here first. */
   private pendingRevision: number | undefined
+  /** The last write refusal's message (the host's `settings/rejected` text). */
+  private lastErrorMessage: string | undefined
 
   constructor(
     private readonly ns: string,
@@ -96,6 +98,11 @@ export class ConfigFormController {
     return this.mutate([{ op: 'unset', path: [field] }])
   }
 
+  /** The last write refusal's message, when the host rejected a save. */
+  lastError(): string | undefined {
+    return this.lastErrorMessage
+  }
+
   /** Queue one atomic namespace mutation. */
   mutate(ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<boolean> {
     const owned = structuredClone(ops) as SettingsPathOp[]
@@ -105,10 +112,12 @@ export class ConfigFormController {
       let answer: SettingsNamespaceView
       try {
         answer = await this.write(this.ns, owned, revision)
-      } catch (_error) {
+      } catch (error) {
+        this.lastErrorMessage = error instanceof Error ? error.message : String(error)
         await this.recover(generation)
         return false
       }
+      this.lastErrorMessage = undefined
       if (this.disposed) return true
       if (generation === this.writeGeneration) {
         this.pendingRevision = undefined
@@ -163,10 +172,17 @@ export class ConfigFormController {
       this.publish({ ...this.snapshot, status: 'unavailable', writable })
       return
     }
-    // Sections are plain objects by construction; a null or an array is not a
-    // section this form can edit (the dsh `decode` refusal), so the form reports
-    // it unavailable rather than publishing a value no control can render.
-    const editable = typeof view.value === 'object' && view.value !== null && !Array.isArray(view.value)
+    // Sections are plain objects by construction; an array is not a section
+    // this form can edit (the dsh `decode` refusal). A served namespace whose
+    // composed value is null (no config row yet, e.g. agent-loop) is an empty
+    // section the schema can render defaults over — treating it as unavailable
+    // left the Agent 循环 card a dead end. A row without a schema still stays
+    // unavailable (no controls to render).
+    const hasSchema = view.schema !== null && view.schema !== undefined
+    const editable = view.value === null
+      ? hasSchema
+      : typeof view.value === 'object' && !Array.isArray(view.value)
+    const value = view.value === null ? {} : view.value
     this.publish({
       ...this.snapshot,
       revision: view.revision,
@@ -174,7 +190,7 @@ export class ConfigFormController {
       user: view.user,
       writable,
       ...editable
-        ? { status: 'ready' as const, value: view.value }
+        ? { status: 'ready' as const, value }
         : { status: 'unavailable' as const, value: undefined },
     })
   }

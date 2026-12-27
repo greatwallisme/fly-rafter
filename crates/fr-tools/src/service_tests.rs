@@ -627,6 +627,28 @@ fn execute_endpoint_plain_delegate_passes_through() {
     assert_eq!(parsed["kind"], "success", "{parsed}");
 }
 
+/// A post-execute listener may omit `additionalContexts` (the dsh
+/// optional field; the spill listener's accept spread does): the wire
+/// decode defaults it to empty instead of failing the whole tool call.
+#[test]
+fn post_execute_decision_defaults_omitted_additional_contexts() {
+    let reply: PostReply = serde_json::from_value(json!({
+        "kind": "final",
+        "decision": { "kind": "accept", "content": [{ "type": "text", "text": "bounded" }] },
+    }))
+    .expect("omitted additionalContexts decodes");
+    let PostReply::Final { decision } = reply else {
+        panic!("expected a final decision");
+    };
+    match decision {
+        crate::types::PostToolDecision::Accept {
+            additional_contexts,
+            ..
+        } => assert_eq!(additional_contexts, Vec::new()),
+        crate::types::PostToolDecision::Block { .. } => panic!("expected accept"),
+    }
+}
+
 #[test]
 fn post_execute_endpoint_folds_contexts() {
     let (_vtable, mut service) = service_with_host(Box::new(|method, payload| {

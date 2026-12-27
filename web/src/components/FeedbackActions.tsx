@@ -179,6 +179,17 @@ export function FeedbackDialog(props: {
     setFailure(null)
   }, [target])
 
+  useEffect(() => {
+    if (target === undefined) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      props.onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [target, props.onClose])
+
   if (target === undefined || props.controller === undefined) return null
 
   const submit = (): void => {

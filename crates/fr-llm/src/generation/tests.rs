@@ -954,14 +954,16 @@ fn image_request_pricing_prices_and_answers_null_without_a_route() {
         fn price_images(
             &self,
             images: &[fr_wire::content::ContentBlock],
-        ) -> Vec<crate::adapter::ImageRequestPrice> {
-            images
-                .iter()
-                .map(|_| crate::adapter::ImageRequestPrice {
-                    visual_tokens: 42,
-                    text: "T".to_owned(),
-                })
-                .collect()
+        ) -> Option<Vec<crate::adapter::ImageRequestPrice>> {
+            Some(
+                images
+                    .iter()
+                    .map(|_| crate::adapter::ImageRequestPrice {
+                        visual_tokens: 42,
+                        text: "T".to_owned(),
+                    })
+                    .collect(),
+            )
         }
     }
     struct PricingAdapter;

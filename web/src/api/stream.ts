@@ -42,6 +42,10 @@ export interface FollowSnapshot {
   readonly hasMore: boolean
   readonly projections: { readonly asOfSeq: number, readonly values: Record<string, unknown> }
   readonly assistantStream?: Record<string, unknown>
+  /** The latest `request/header` before the window (fr extension): a
+   * windowed snapshot can start mid-session and omit the initial header,
+   * so the trajectory schema map seeds from this event. */
+  readonly requestHeader?: SessionEventLike
 }
 
 /** A live durable event frame. */
@@ -108,6 +112,10 @@ export function parseFollowSnapshot(value: unknown): FollowSnapshot {
   const projections = frame.projections as Record<string, unknown>
   if (typeof projections.asOfSeq !== 'number' || typeof projections.values !== 'object' || projections.values === null) {
     throw validationError('session follow: invalid snapshot projections block')
+  }
+  if (frame.requestHeader !== undefined
+    && (typeof frame.requestHeader !== 'object' || frame.requestHeader === null)) {
+    throw validationError('session follow: invalid snapshot request header')
   }
   return frame as unknown as FollowSnapshot
 }

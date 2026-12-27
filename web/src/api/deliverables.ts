@@ -258,16 +258,17 @@ export function presentedFileUrl(sessionId: string, seq: number, index: number):
   return `/api/present.open?${query.toString()}`
 }
 
-/** Read one turn's changed-files summary (`404` is a definite "unavailable",
- * a non-OK body raises; a malformed body is `undefined` rather than a
- * fabricated summary). */
+/** Read one turn's changed-files summary (`204`/`404` is a definite
+ * "unavailable" — fr answers 204 for a missing in-memory summary so old
+ * `workspace/changes` events do not log a console 404; a non-OK body raises;
+ * a malformed body is `undefined` rather than a fabricated summary). */
 export async function fetchChangesSummary(
   sessionId: string,
   seq: number,
   fetchImpl: (input: string, init?: { credentials?: 'include' }) => Promise<Response> = fetch,
 ): Promise<ChangesSummary | 'missing'> {
   const response = await fetchImpl(changesSummaryUrl(sessionId, seq), { credentials: 'include' })
-  if (response.status === 404) return 'missing'
+  if (response.status === 204 || response.status === 404) return 'missing'
   if (!response.ok) throw transportError(`changes.summary ${String(response.status)}`)
   const summary = decodeChangesSummary(await response.json())
   if (summary === undefined) throw validationError('changes.summary: malformed body')

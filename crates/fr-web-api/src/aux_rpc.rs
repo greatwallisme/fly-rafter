@@ -168,6 +168,13 @@ fn commands_execute(services: &dyn Services, args: &Value) -> RpcResult {
         Ok(line) => line,
         Err(error) => return error,
     };
+    // The dsh `commands.execute` takes a live Agent: the typert `agent`
+    // lookup resolves (resumes) a stored Session before the command runs.
+    // Without this the command lifecycle's `command/run` append hits the
+    // live-only persistence face and fails with "is not live in this store".
+    if let Err(error) = crate::session::ensure_live(services, &agent_id) {
+        return error;
+    }
     let mut request = json!({ "agent": agent_id, "rawInput": line });
     if let Some(attachments) = args
         .get("submittedAttachments")
@@ -1081,11 +1088,17 @@ mod tests {
         );
 
         // The unmatched execute answers null (the dsh `undefined`).
-        let services = Scripted::default().with(
-            commands::SERVICE_NAME,
-            commands::METHOD_EXECUTE,
-            Ok(json!({ "matched": false })),
-        );
+        let services = Scripted::default()
+            .with(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_LIVE,
+                Ok(json!({ "live": true })),
+            )
+            .with(
+                commands::SERVICE_NAME,
+                commands::METHOD_EXECUTE,
+                Ok(json!({ "matched": false })),
+            );
         let result = run(
             &services,
             "commands/execute",
@@ -1104,15 +1117,21 @@ mod tests {
 
     #[test]
     fn interaction_commands_execute_projects_result_and_rejects_missing_agent() {
-        let services = Scripted::default().with(
-            commands::SERVICE_NAME,
-            commands::METHOD_EXECUTE,
-            Ok(json!({
-                "matched": true,
-                "commandId": "c-1",
-                "result": {"kind": "text", "text": "cleared"},
-            })),
-        );
+        let services = Scripted::default()
+            .with(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_LIVE,
+                Ok(json!({ "live": true })),
+            )
+            .with(
+                commands::SERVICE_NAME,
+                commands::METHOD_EXECUTE,
+                Ok(json!({
+                    "matched": true,
+                    "commandId": "c-1",
+                    "result": {"kind": "text", "text": "cleared"},
+                })),
+            );
         let result = run(
             &services,
             "commands/execute",
@@ -1140,6 +1159,55 @@ mod tests {
         let result = run(&services, "commands/execute", &json!({ "line": "/clear" }));
         assert_eq!(code(&result), fr_wire::web_rpc::CODE_BAD_REQUEST);
         assert!(services.calls().is_empty(), "no domain call on refusal");
+    }
+
+    #[test]
+    fn interaction_commands_execute_resumes_a_cold_session_before_the_command() {
+        // The dsh `commands.execute` takes a live Agent: the typert lookup
+        // resumes a stored Session before the command lifecycle appends
+        // `command/run`. Without the resume the append hits the live-only
+        // persistence face and fails "is not live in this store".
+        let services = Scripted::default()
+            .with(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_LIVE,
+                Ok(json!({ "live": false })),
+            )
+            .with(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_RESUME,
+                Ok(json!({ "sessionId": "s1" })),
+            )
+            .with(
+                commands::SERVICE_NAME,
+                commands::METHOD_EXECUTE,
+                Ok(json!({
+                    "matched": true,
+                    "commandId": "c-1",
+                    "result": {"kind": "success", "text": "preset read-only"},
+                })),
+            );
+        let result = run(
+            &services,
+            "commands/execute",
+            &json!({ "agentId": "s1", "line": "/permission read-only" }),
+        );
+        assert_eq!(code(&result), "ok");
+        let calls = services.calls();
+        let resume = calls
+            .iter()
+            .position(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_RESUME
+            })
+            .expect("the cold session resumes before the command");
+        let execute = calls
+            .iter()
+            .position(|(service, method, _)| {
+                service == commands::SERVICE_NAME && *method == commands::METHOD_EXECUTE
+            })
+            .expect("the command executes after the resume");
+        assert!(resume < execute, "resume precedes execute: {calls:?}");
     }
 
     #[test]

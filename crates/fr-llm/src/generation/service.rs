@@ -187,7 +187,7 @@ impl GenerationService {
     ) -> Option<Vec<crate::adapter::ImageRequestPrice>> {
         let source = lock(&self.sources).get(provider).cloned()?;
         let pricing = source.image_request_pricing(provider, model)?;
-        Some(pricing.price_images(images))
+        pricing.price_images(images)
     }
 
     /// Resolves the exact file handle text one durable file occurrence

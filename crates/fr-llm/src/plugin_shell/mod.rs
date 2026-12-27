@@ -649,8 +649,8 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
 mod tests {
     use super::{
         METHOD_BEGIN, METHOD_DESCRIBE, METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT,
-        METHOD_LIST_CONFIGURABLE, METHOD_REGISTER_DIRECTORY, METHOD_REGISTER_ROUTE, PLUGIN_NAME,
-        SERVICE_NAME, ShellFailure, ShellState, dispatch,
+        METHOD_IMAGE_REQUEST_PRICING, METHOD_LIST_CONFIGURABLE, METHOD_REGISTER_DIRECTORY,
+        METHOD_REGISTER_ROUTE, PLUGIN_NAME, SERVICE_NAME, ShellFailure, ShellState, dispatch,
     };
     use dougong_abi::{
         HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, STATUS_UNDECLARED, write_out,
@@ -1356,6 +1356,35 @@ mod tests {
         .expect_err("duplicate route");
         assert!(
             matches!(duplicate, super::ShellFailure::Text(ref text) if text.contains("already has a registered source"))
+        );
+
+        // A route whose provider face declares no image pricing keeps the
+        // dsh `undefined` arm across the channel proxy: the reply is null,
+        // not an empty price list (which the meter would reject as a
+        // misaligned answer and fail every pressure compaction).
+        let image = serde_json::json!({
+            "type": "image",
+            "attachment": {
+                "attachmentId": "a1",
+                "mediaType": "image/png",
+                "bytes": 10,
+                "width": 4,
+                "height": 4,
+            },
+        });
+        let pricing = serde_json::json!({
+            "provider": "deepseek-official",
+            "model": "m",
+            "images": [image],
+        })
+        .to_string();
+        let reply = dispatch(state, METHOD_IMAGE_REQUEST_PRICING, pricing.as_bytes())
+            .expect("image pricing through the channel");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("pricing json");
+        assert_eq!(
+            reply["prices"],
+            serde_json::Value::Null,
+            "a route without declared pricing answers null so the meter keeps its heuristic"
         );
 
         // Begin through the registered route.

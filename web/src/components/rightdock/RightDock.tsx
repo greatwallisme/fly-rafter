@@ -234,7 +234,7 @@ export function RightDock(props: RightDockProps): JSX.Element {
           <GuideBody
             onPick={(kind) => {
               if (kind === 'files') openPage(FILES_KIND, 'sidebar://files', pageTitles.files)
-              else openPage(TERMINAL_KIND, 'sidebar://terminal', pageTitles.terminal)
+              else openPage(TERMINAL_KIND, 'sidebar://terminal?new=1', pageTitles.terminal)
               dock.closeTab(tab.id)
             }}
           />
@@ -251,7 +251,14 @@ export function RightDock(props: RightDockProps): JSX.Element {
               />
             )
       case TERMINAL_KIND:
-        return <TerminalPage rpc={rpc} streams={streams} sessionId={sessionId} />
+        return (
+          <TerminalPage
+            rpc={rpc}
+            streams={streams}
+            sessionId={sessionId}
+            autoCreate={tab.contentId === 'sidebar://terminal?new=1'}
+          />
+        )
       case DOCUMENT_KIND:
         return sessionId === undefined
           ? <div className="rdStatusNote">请先选择会话。</div>

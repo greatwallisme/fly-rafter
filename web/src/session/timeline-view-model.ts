@@ -73,17 +73,36 @@ export function deriveTimelineView(timeline: TimelineState): TimelineView {
   }
 }
 
-/** The conversation phase decision (dsh `conversationPhase`). */
+/** Event types that prove a session has left the blank state. A windowed
+ * snapshot can start mid-turn and omit the original `turn/start` (the
+ * `maxMessages` cut), so any conversation event is evidence of a turn. */
+const CONVERSATION_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'turn/start',
+  'turn/end',
+  'user/message',
+  'assistant/message',
+  'assistant/attempt',
+  'tool/call',
+  'tool/result',
+])
+
+/** The conversation phase decision (dsh `conversationPhase`).
+ *
+ * The phase is a Session lifecycle fact, never an active-tab fact: a
+ * non-blank Session stays `active` while the Trajectory view is selected
+ * (dsh `conversationPhase` reads session.blank/awaitingFirstTurn/running
+ * only). Tying `hasTurn` to the Chat tab made every Trajectory tab fall
+ * back to the hero chrome and squeezed the ledger's detail panel. A
+ * windowed snapshot may start mid-turn, so `turn/start` alone is not
+ * enough: any conversation event marks the session non-blank. */
 export function deriveConversationPhase(
   panel: string,
-  conversationTab: string,
   events: TimelineState['events'],
   assistantCount: number,
   sessionRunning: boolean,
 ): { hasTurn: boolean, phase: 'hero' | 'active', hero: boolean } {
   const hasTurn = panel === 'chat'
-    && conversationTab === 'chat'
-    && events.some((event) => event.type === 'turn/start')
+    && events.some((event) => CONVERSATION_EVENT_TYPES.has(event.type))
   const phase: 'hero' | 'active' = !hasTurn && !sessionRunning && assistantCount === 0
     ? 'hero'
     : 'active'

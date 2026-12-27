@@ -26,10 +26,9 @@ export interface SessionHeaderProps {
   readonly parentTitle?: string
   /** Whether the addressed session is a subagent child (the badge arm). */
   readonly subagent?: boolean
-  /** The session's running preset id (the `agentPreset` projection); a
-   * session composing none renders no chip (the dsh `AgentPresetLabel`
-   * absent arm). */
-  readonly agentPreset?: string
+  /** Hide the title crumb and view tabs (the dsh blank-Session header:
+   * `ConversationHeader` passes `hideChrome` while the Session is blank). */
+  readonly hideChrome?: boolean
   /** The lineage switcher (a child's breadcrumb dropdown; W5-e-2). Absent
    * keeps the plain crumb — a root session renders no switcher at all. */
   readonly lineage?: ReactNode
@@ -57,65 +56,62 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
     <header className="header" id="convHeader">
       <div className="headerLeading" />
       <div className="titleRow">
-        <div className="titleCluster">
-          <nav className="crumbs" aria-label="会话层级">
-            {/* The child arm replaces the crumb with the lineage switcher
-               (W5-e-2: a child's breadcrumb title becomes a dropdown); the
-               root arm keeps the crumb — the switcher never erases a root
-               session's title (WEB-06) — with the count trigger riding the
-               same segment when the catalogue has children. */}
-            {props.subagent === true && props.lineage !== undefined
-              ? props.lineage
-              : (
-                <span className="crumbSeg">
-                  <span className="crumb crumbCurrent" id="crumbTitle">
-                    <span className="crumbHash" aria-hidden="true">#</span>
-                    {props.title}
-                  </span>
-                  {props.lineage}
-                </span>
-              )}
-            {props.subagent === true
-              ? <span className="subagentBadge" title={badgeTitle}>子代理</span>
-              : null}
-            {props.agentPreset !== undefined
-              ? (
-                  <span
-                    className="subagentBadge"
-                    data-agent-preset={props.agentPreset}
-                    title={`本会话运行 preset：${props.agentPreset}`}
-                  >
-                    {props.agentPreset}
-                  </span>
-                )
-              : null}
-            <span className="modeLabel" data-mode-label>{modeLabel}</span>
-          </nav>
-          <div className="headerActions" />
-        </div>
+        {props.hideChrome === true
+          ? null
+          : (
+            <div className="titleCluster">
+              <nav className="crumbs" aria-label="会话层级">
+                {/* The child arm replaces the crumb with the lineage switcher
+                   (W5-e-2: a child's breadcrumb title becomes a dropdown); the
+                   root arm keeps the crumb — the switcher never erases a root
+                   session's title (WEB-06) — with the count trigger riding the
+                   same segment when the catalogue has children. */}
+                {props.subagent === true && props.lineage !== undefined
+                  ? props.lineage
+                  : (
+                    <span className="crumbSeg">
+                      <span className="crumb crumbCurrent" id="crumbTitle">
+                        <span className="crumbHash" aria-hidden="true">#</span>
+                        {props.title}
+                      </span>
+                      {props.lineage}
+                    </span>
+                  )}
+                {props.subagent === true
+                  ? <span className="subagentBadge" title={badgeTitle}>子代理</span>
+                  : null}
+                <span className="modeLabel" data-mode-label>{modeLabel}</span>
+              </nav>
+              <div className="headerActions" />
+            </div>
+          )}
         <div className="headerUtilities">{props.utilities}</div>
         <div className="headerCorner">
           {props.corner}
         </div>
       </div>
-      <div className="tabs" role="tablist" data-conversation-tabs="">
-        {props.views.map((view) => {
-          const active = view.id === props.view
-          return (
-            <button
-              key={view.id}
-              type="button"
-              className={active ? 'tab tabActive' : 'tab'}
-              role="tab"
-              aria-selected={active}
-              data-view={view.id}
-              onClick={() => { props.onView(view.id) }}
-            >
-              {view.label}
-            </button>
-          )
-        })}
-      </div>
+      {props.hideChrome === true
+        ? null
+        : (
+          <div className="tabs" role="tablist" data-conversation-tabs="">
+            {props.views.map((view) => {
+              const active = view.id === props.view
+              return (
+                <button
+                  key={view.id}
+                  type="button"
+                  className={active ? 'tab tabActive' : 'tab'}
+                  role="tab"
+                  aria-selected={active}
+                  data-view={view.id}
+                  onClick={() => { props.onView(view.id) }}
+                >
+                  {view.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
     </header>
   )
 }

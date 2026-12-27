@@ -28,6 +28,9 @@ import { useSyncExternalStore } from 'react'
 export interface TrajectoryPaneProps {
   readonly events: readonly SessionEventLike[]
   readonly frames: readonly AssistantStreamFrame[]
+  /** The latest `request/header` before the snapshot window (the schema seed
+   * when the window cut omitted the initial header). */
+  readonly requestHeader?: SessionEventLike
   /** The session's history paging state (from the timeline snapshot). */
   readonly hasMore: boolean
   /** fr's synchronous image resolver. */
@@ -70,12 +73,15 @@ function renderImages(resolver: ImageResolver, owner: MessageImagesOwnerProps): 
 }
 
 /** The Trajectory pane: the ported dsh view over fr's session data. */
-export function TrajectoryPane({ events, frames, hasMore, imageResolver, loadOlder, viewRequest, onViewRequestConsumed }: TrajectoryPaneProps): JSX.Element {
+export function TrajectoryPane({ events, frames, requestHeader, hasMore, imageResolver, loadOlder, viewRequest, onViewRequestConsumed }: TrajectoryPaneProps): JSX.Element {
   const durationStore = useMemo(() => createTrajectoryDurationStore(), [])
   const actualDuration = useSyncExternalStore(durationStore.subscribe, durationStore.getSnapshot)
 
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const snapshot = useMemo<TrajectorySnapshot>(() => buildTrajectorySnapshot(events, frames), [events, frames])
+  const snapshot = useMemo<TrajectorySnapshot>(
+    () => buildTrajectorySnapshot(events, frames, requestHeader),
+    [events, frames, requestHeader],
+  )
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
   const loader = useMemo(() => bridgeImageLoader(imageResolver), [imageResolver])

@@ -29,8 +29,18 @@ export function useWorkspaceShell(input: useWorkspaceShellInput) {
   const sidebarCollapse = useSidebarCollapse()
   const { dockOpen, setDockOpen } = sidebarCollapse
   // The conversation header tab (Chat / Trajectory; only meaningful while the
-  // conversation panel is the active face).
-  const [conversationTabState, setConversationTabState] = useState('chat')
+  // conversation panel is the active face). The view is per-session (the dsh
+  // conversation store): switching sessions returns to that session's own tab
+  // instead of carrying the previous session's Trajectory selection.
+  const [conversationTabs, setConversationTabs] = useState<Record<string, string>>({})
+  const selectedSessionId = state.sessions.selectedId
+  const conversationTabState = selectedSessionId === undefined
+    ? 'chat'
+    : (conversationTabs[selectedSessionId] ?? 'chat')
+  const setConversationTabState = useCallback((tab: string) => {
+    if (selectedSessionId === undefined) return
+    setConversationTabs((current) => ({ ...current, [selectedSessionId]: tab }))
+  }, [selectedSessionId])
   const codingPreferences = useChatPreferences()
   const conversationTab = codingPreferences.codingView ? conversationTabState : 'chat'
   const setConversationTab = setConversationTabState

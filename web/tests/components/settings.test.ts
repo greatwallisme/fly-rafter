@@ -33,6 +33,10 @@ import {
   joinProviderDirectory,
 } from '../../src/components/settings/sections/ModelsSection.tsx'
 import {
+  compositionDisplayRows,
+  presetDisplay,
+} from '../../src/components/settings/sections/AgentPresetSection.tsx'
+import {
   applyAppearance,
   readAppearance,
   resolvesDark,
@@ -155,6 +159,32 @@ describe('config form', () => {
     const controller = new ConfigFormController('a', mirror, async () => view('a', {}))
     await mirror.ensure()
     expect(controller.getSnapshot().status).toBe('unavailable')
+  })
+
+  it('treats a served null section as an empty editable object', async () => {
+    const mirror = new SettingsDescribeMirror(describeQueue([{
+      writable: true,
+      hasDocument: true,
+      namespaces: [{ ...view('a', null), schema: { type: 'object', properties: {} } }],
+    }]))
+    const controller = new ConfigFormController('a', mirror, async () => view('a', {}))
+    await mirror.ensure()
+    expect(controller.getSnapshot().status).toBe('ready')
+    expect(controller.getSnapshot().value).toEqual({})
+  })
+
+  it('localizes shipped presets and deduplicates composition rows', () => {
+    expect(presetDisplay({ id: 'standard', name: 'Standard mode', description: 'English' }).name).toBe('标准模式')
+    expect(presetDisplay({ id: 'custom', name: 'My preset', description: 'Mine' })).toEqual({ name: 'My preset', description: 'Mine' })
+    const rows = compositionDisplayRows([
+      { entryId: null, moduleName: 'fr-shell', enabled: true },
+      { entryId: null, moduleName: 'fr-shell', enabled: false },
+      { entryId: null, moduleName: 'fr-time-context', enabled: true },
+    ])
+    expect(rows).toEqual([
+      { name: 'Shell', enabled: true },
+      { name: '时间上下文', enabled: true },
+    ])
   })
 
   it('fences a successor write with the superseded write revision', async () => {

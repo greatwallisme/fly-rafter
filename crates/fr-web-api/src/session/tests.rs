@@ -2224,6 +2224,47 @@ fn follow_answers_a_snapshot_matching_the_page_shape() {
 }
 
 #[test]
+fn follow_seeds_the_request_header_before_a_windowed_snapshot() {
+    // The window starts at the user message and omits the initial
+    // request/header; the snapshot must still carry the latest header before
+    // the window so the trajectory inspector can resolve tool schemas.
+    let services = Windowed {
+        header: json!({"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"}),
+        events: vec![
+            json!({
+                "type": "request/header", "seq": 0, "time": 1,
+                "data": { "header": {
+                    "config": { "provider": "p", "model": "m" },
+                    "tools": [{ "name": "bash", "description": "Run", "parameters": {"type": "object"} }]
+                } }
+            }),
+            json!({"type": "turn/start", "seq": 1, "time": 2, "data": {"turn": 1}}),
+            json!({"type": "user/message", "seq": 2, "time": 3, "data": {}, "surfaceOp": "append"}),
+            json!({"type": "tool/call", "seq": 3, "time": 4, "data": {
+                "turn": 1, "step": 1, "callId": "c1", "name": "bash", "arguments": "{}"
+            }}),
+        ],
+        windows: std::sync::Mutex::new(Vec::new()),
+    };
+    let args = json!({
+        "address": {"kind": "session", "sessionId": "s1"},
+        "maxMessages": 1,
+    });
+    let open = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &args,
+        },
+    )
+    .expect("the session namespace owns the endpoint")
+    .expect("the stream open succeeds");
+    let snapshot = &open.frames[0];
+    assert_eq!(snapshot["requestHeader"]["type"], "request/header");
+    assert_eq!(snapshot["requestHeader"]["seq"], 0);
+}
+
+#[test]
 fn an_absent_live_session_maps_the_not_live_refusal_to_not_found() {
     // The live window face refuses a session that left the store between
     // the liveness probe and this read ("is not live in this store"); the
@@ -2239,6 +2280,11 @@ fn an_absent_live_session_maps_the_not_live_refusal_to_not_found() {
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_SESSION_READ,
             Err("session \"ghost\" is not live in this store".to_owned()),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({})),
         );
     assert_eq!(
         code(&run(
@@ -2248,6 +2294,41 @@ fn an_absent_live_session_maps_the_not_live_refusal_to_not_found() {
         )),
         "session/not-found"
     );
+}
+
+#[test]
+fn a_live_read_not_live_falls_back_to_the_stored_face() {
+    // A session disposed between the liveness probe and the live read
+    // falls back to the stored cold face instead of reporting not-found.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "s1": true } })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            Err("session \"s1\" is not live in this store".to_owned()),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({
+                "log": {
+                    "header": { "id": "s1" },
+                    "events": [{ "seq": 0, "time": 1, "type": "user/message", "data": {} }],
+                    "total": 1,
+                    "inheritedEventCount": 0,
+                }
+            })),
+        );
+    let result = run(
+        &services,
+        "page",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 0 }),
+    );
+    assert_eq!(code(&result), "ok");
 }
 
 #[test]

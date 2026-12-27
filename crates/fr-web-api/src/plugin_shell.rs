@@ -1442,6 +1442,55 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_follow_stream_endpoint_opens_through_the_adapter() {
+        // The stream-open bridge passes the full wire endpoint to the roster
+        // dispatcher; `workspace/follow` must answer the baseline + adapter
+        // tail instead of `gateway/invocation-unavailable` (the 2026-12-28
+        // endpoint-contract pin).
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let reply = b"{}";
+            if reply.len() > cap {
+                return 1; // STATUS_CAPACITY
+            }
+            // SAFETY: capacity was checked; the lengths are the host's contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::new(Some(host), Value::Null);
+        let payload = serde_json::json!({
+            "endpoint": "workspace/follow",
+            "args": {},
+            "principal": {"kind": "owner"},
+            "rpcId": "r1",
+        })
+        .to_string();
+        let reply = dispatch(&state, super::METHOD_STREAM_OPEN, payload.as_bytes())
+            .expect("stream-open answers");
+        let result: Value = serde_json::from_slice(&reply).expect("result JSON");
+        assert!(result.get("error").is_none(), "no error: {result}");
+        assert_eq!(result["frames"][0]["type"], "baseline");
+        assert_eq!(result["tail"]["kind"], "adapter");
+    }
+
+    #[test]
     fn the_rpc_call_face_is_registered_after_the_grant() {
         // A real vtable with a fake grant+require: the attach must `grant`
         // `webApi` to `typertGateway` BEFORE it starts registering routes, so

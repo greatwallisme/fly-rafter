@@ -456,7 +456,11 @@ pub struct ImageRequestPrice {
 pub trait ImageRequestPricing: Send + Sync {
     /// Price every image occurrence of one request projection, aligned by
     /// index with the image blocks.
-    fn price_images(&self, images: &[ContentBlock]) -> Vec<ImageRequestPrice>;
+    ///
+    /// `None` means the route declares no pricing: the channel proxy can
+    /// only discover that on the wire, and the meter keeps the fixed
+    /// heuristic (the dsh `imageRequestPricing` `undefined` arm).
+    fn price_images(&self, images: &[ContentBlock]) -> Option<Vec<ImageRequestPrice>>;
 }
 
 /// Why a prepared call refused dispatch; both rejections carry the

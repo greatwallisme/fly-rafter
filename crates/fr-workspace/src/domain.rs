@@ -138,6 +138,13 @@ pub struct WorkspaceDomainState {
     /// serializes only when true so untouched stores keep their bytes.
     #[serde(rename = "historyBackfillDone", default)]
     pub history_backfill_done: bool,
+    /// The one-time auto-create backfill marker (the user-requested
+    /// follow-up to PRD 19.2 条 155): an initialized registry whose
+    /// sessions live in directories with no workspace row gets one row
+    /// per unaccounted canonical cwd, once. The durable flag keeps a
+    /// later workspace delete from resurrecting on the next boot.
+    #[serde(rename = "historyAutoCreateDone", default)]
+    pub history_auto_create_done: bool,
 }
 
 /// The recoverable two-write mutation marker (the dsh
@@ -163,6 +170,7 @@ impl WorkspaceDomainState {
             pinned_session_ids: Vec::new(),
             pending_mutation: None,
             history_backfill_done: false,
+            history_auto_create_done: false,
         }
     }
 
@@ -231,6 +239,10 @@ impl WorkspaceDomainState {
                 .get("historyBackfillDone")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            history_auto_create_done: object
+                .get("historyAutoCreateDone")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -271,6 +283,9 @@ impl WorkspaceDomainState {
         // the one-time backfill actually runs.
         if self.history_backfill_done {
             object.insert("historyBackfillDone".to_owned(), serde_json::json!(true));
+        }
+        if self.history_auto_create_done {
+            object.insert("historyAutoCreateDone".to_owned(), serde_json::json!(true));
         }
         Value::Object(object)
     }

@@ -159,6 +159,31 @@ impl ScheduleSeams for WireScheduleSeams {
     }
 
     fn followup(&self, session: &str, message: &Value) -> Result<(), String> {
+        // The dsh schedule delivery resolves the bound Session through
+        // `sessionController.resolveAgent`, which resumes a stored Session
+        // before the followup. Without this a reminder bound to a cold
+        // session fails with "agent ... is not registered" and stays
+        // overdue forever.
+        let live = self
+            .link
+            .require(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_LIVE,
+                &serde_json::to_vec(&json!({ "sessionId": session }))
+                    .map_err(|error| format!("live encode failed: {error}"))?,
+            )
+            .ok()
+            .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+            .and_then(|value| value.get("live").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if !live {
+            self.link.require(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_RESUME,
+                &serde_json::to_vec(&json!({ "sessionId": session }))
+                    .map_err(|error| format!("resume encode failed: {error}"))?,
+            )?;
+        }
         self.link.require(
             fr_wire::services::agent::SERVICE_NAME,
             fr_wire::services::agent::METHOD_FOLLOWUP,

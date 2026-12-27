@@ -97,6 +97,8 @@ pub struct SessionHeaderRow {
     pub cwd: Option<String>,
     /// The epoch-millisecond creation instant.
     pub created_at: i64,
+    /// The header origin (`"subagent"` for a child session), when present.
+    pub origin: Option<String>,
 }
 
 /// The durable change notification publisher (the fr-storage

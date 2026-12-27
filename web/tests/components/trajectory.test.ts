@@ -85,6 +85,53 @@ describe('buildTrajectorySnapshot (fr timeline → dsh TrajectorySnapshot)', () 
     expect(snapshot.eventNodes).toHaveLength(0)
     expect(snapshot.runningCalls).toHaveLength(0)
   })
+
+  it('maps request/header tools to callSchemas and builds the request inspector rows', () => {
+    const events: SessionEventLike[] = [
+      ev(0, 'system/message', { message: { content: [{ type: 'text', text: 'You are an AI agent.' }] } }),
+      ev(1, 'turn/start', { turn: 1 }),
+      ev(2, 'step/start', { turn: 1, step: 1 }),
+      ev(3, 'request/header', {
+        header: {
+          config: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+          tools: [{ name: 'bash', description: 'Run a command', parameters: { type: 'object' } }],
+        },
+      }),
+      ev(4, 'tool/call', { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"ls"}' }),
+      ev(5, 'tool/result', { turn: 1, step: 1, message: { toolCallId: 'c1' }, content: [{ type: 'text', text: 'ok' }] }),
+      ev(6, 'assistant/message', { turn: 1, step: 1, usage: { inputTokens: 1, outputTokens: 2 }, message: { content: [{ type: 'text', text: 'done' }] } }),
+      ev(7, 'step/end', { turn: 1, step: 1 }),
+      ev(8, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ]
+    const snapshot = buildTrajectorySnapshot(events, [])
+    expect(snapshot.callSchemas.get('c1')?.name).toBe('bash')
+    expect(snapshot.requests).toHaveLength(1)
+    const request = snapshot.requests[0]
+    expect(request?.purpose).toBe('assistant')
+    if (request?.purpose === 'assistant') {
+      expect(request.turn).toBe(1)
+      expect(request.step).toBe(1)
+      expect(request.status).toBe('complete')
+      expect(request.prompt?.config.model).toBe('m')
+      expect(request.prompt?.tools[0]?.name).toBe('bash')
+      expect(request.usage).toEqual({ inputTokens: 1, outputTokens: 2 })
+    }
+  })
+
+  it('uses the snapshot requestHeader seed when the window omits request/header', () => {
+    const seed = ev(3, 'request/header', {
+      header: {
+        config: { provider: 'p', model: 'm' },
+        tools: [{ name: 'bash', description: 'Run a command', parameters: { type: 'object' } }],
+      },
+    })
+    const events: SessionEventLike[] = [
+      ev(10, 'tool/call', { turn: 2, step: 1, callId: 'c2', name: 'bash', arguments: '{}' }),
+      ev(11, 'tool/result', { turn: 2, step: 1, message: { toolCallId: 'c2' }, content: [{ type: 'text', text: 'ok' }] }),
+    ]
+    const snapshot = buildTrajectorySnapshot(events, [], seed)
+    expect(snapshot.callSchemas.get('c2')?.name).toBe('bash')
+  })
 })
 
 describe('TrajectoryView engine render (the ported dsh view)', () => {

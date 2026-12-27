@@ -18,7 +18,7 @@ pub(super) struct RoutePricing {
 }
 
 impl ImageRequestPricing for RoutePricing {
-    fn price_images(&self, images: &[ContentBlock]) -> Vec<ImageRequestPrice> {
+    fn price_images(&self, images: &[ContentBlock]) -> Option<Vec<ImageRequestPrice>> {
         let access = self.access.clone();
         let resolve = move |reference: &ImageAttachmentRef| {
             access.as_ref().and_then(|resolve| resolve(reference))

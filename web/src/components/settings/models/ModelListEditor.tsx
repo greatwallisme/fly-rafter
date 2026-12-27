@@ -343,6 +343,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
               type="button"
               className={styles['linkButton']}
               disabled={disabled}
+              aria-label={t('resetModels')}
               onClick={props.onReset}
             >
               {t('resetModels')}
@@ -353,6 +354,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
           type="button"
           className={styles['linkButton']}
           disabled={disabled || busy || !askable || props.probeBlocked !== undefined}
+          aria-label={busy ? t('fetching') : t('fetchModels')}
           title={props.probeBlocked !== undefined
             ? t(props.probeBlocked)
             : askable ? undefined : t('fetchNeedsBaseUrl')}

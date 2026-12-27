@@ -4,16 +4,14 @@
  * TrajectoryTimeline / layout / search / virtualizer) is ported verbatim and
  * consumes a `TrajectorySnapshot`: the finalized `ConversationNode[]` the
  * conversation engine would publish, plus the request inspector's `requests`
- * and `systemPrompts`. fr publishes no such engine and records no
- * `request/header` prompt snapshots, so this adapter builds the snapshot from
- * fr's own timeline projection (`deriveTimeline`), which already folds the same
- * durable events into user / steering / context / assistant-step / tool /
- * command / compaction / turn-error / turn-max-tokens / system-prompt rows.
+ * and `systemPrompts`. fr records the same durable `request/header` /
+ * `step/start` / `step/end` / `assistant/message` events, so this adapter
+ * builds both the timeline rows (`deriveTimeline`) and the request inspector
+ * (`requests`, `callSchemas`) from the real log.
  *
- * What stays honestly absent: the request inspector (`requests`, `callSchemas`)
- * — fr records no per-request prompt snapshot; `eventLocations` — fr carries no
- * separate placement map (the layout reads locations only for steering
- * placement, which falls through safely to turn/partial when absent).
+ * What stays honestly absent: `eventLocations` — fr carries no separate
+ * placement map (the layout reads locations only for steering placement,
+ * which falls through safely to turn/partial when absent).
  */
 
 import {
@@ -22,10 +20,11 @@ import {
   type UsageTotals,
 } from '../timeline.ts'
 import type {
-  AssistantBlock, AssistantMessageNode, CompactionSummaryNode, ContentBlock, ContextMessageNode,
-  ConversationNode, ContextProducerView, ModelRetryNode, PartialAssistant, RunningToolCall,
-  SteeringMessageNode, SystemPromptNode, ToolResultNode, TurnErrorNode, TurnMaxTokensNode,
-  UserMessageNode, CommandNode, AssistantTiming,
+  AssistantBlock, AssistantMessageNode, AssistantRequestConfig, CompactionSummaryNode,
+  ContentBlock, ContextMessageNode, ConversationNode, ConversationPromptSnapshot,
+  ContextProducerView, ModelRetryNode, PartialAssistant, RequestView, RunningToolCall,
+  SteeringMessageNode, SystemPromptNode, ToolResultNode, ToolSchema, TurnErrorNode,
+  TurnMaxTokensNode, UserMessageNode, CommandNode, AssistantTiming,
 } from './deps.ts'
 import type { TrajectorySnapshot } from './trajectory-contract.ts'
 import type { SessionEventLike, AssistantStreamFrame } from '../../api/stream.ts'
@@ -134,10 +133,209 @@ function systemPromptsOf(nodes: readonly TimelineNode[]): readonly SystemPromptN
   return prompts
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function textOfContent(value: unknown): string {
+  if (!Array.isArray(value)) return ''
+  return value.map((block) => {
+    const record = asRecord(block)
+    return record.type === 'text' && typeof record.text === 'string' ? record.text : ''
+  }).join('')
+}
+
+function requestConfigOf(header: Record<string, unknown>): AssistantRequestConfig {
+  const config = asRecord(header.config)
+  const provider = str(config.provider) ?? ''
+  const model = str(config.model) ?? ''
+  const reasoningEffort = str(config.reasoningEffort)
+  return {
+    provider,
+    model,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  }
+}
+
+function toolsOf(header: Record<string, unknown>): readonly ToolSchema[] {
+  const tools = header.tools
+  if (!Array.isArray(tools)) return []
+  const out: ToolSchema[] = []
+  for (const tool of tools) {
+    const record = asRecord(tool)
+    const name = str(record.name)
+    const description = str(record.description)
+    const parameters = asRecord(record.parameters)
+    if (name === undefined || description === undefined) continue
+    out.push({ name, description, parameters })
+  }
+  return out
+}
+
+function promptOf(header: Record<string, unknown>, system: string): ConversationPromptSnapshot {
+  return { config: requestConfigOf(header), system, tools: toolsOf(header) }
+}
+
+/** Map each tool call id to the schema declared by the latest request/header
+ * before the call (the dsh `captureSchemas` over the request header's tools).
+ * A windowed snapshot can start mid-session and omit the initial header, so
+ * the snapshot's `requestHeader` seed seeds the tool table first. */
+function callSchemasOf(
+  events: readonly SessionEventLike[],
+  requestHeader?: SessionEventLike,
+): ReadonlyMap<string, ToolSchema> {
+  const schemas = new Map<string, ToolSchema>()
+  let tools = new Map<string, ToolSchema>()
+  if (requestHeader !== undefined) {
+    const data = asRecord(requestHeader.data)
+    tools = new Map(toolsOf(asRecord(data.header)).map(tool => [tool.name, tool]))
+  }
+  for (const event of events) {
+    const data = asRecord(event.data)
+    if (event.type === 'request/header') {
+      tools = new Map(toolsOf(asRecord(data.header)).map(tool => [tool.name, tool]))
+      continue
+    }
+    if (event.type === 'tool/call') {
+      const callId = str(data.callId)
+      const name = str(data.name)
+      const schema = name === undefined ? undefined : tools.get(name)
+      if (callId !== undefined && schema !== undefined) schemas.set(callId, schema)
+      continue
+    }
+    if (event.type === 'tool/ptc-dispatch' || event.type === 'tool/ptc-dispatch-start') {
+      const callId = str(data.subCallId)
+      const name = str(data.name)
+      const schema = name === undefined ? undefined : tools.get(name)
+      if (callId !== undefined && schema !== undefined) schemas.set(callId, schema)
+    }
+  }
+  return schemas
+}
+
+interface MutableRequest {
+  purpose: 'assistant'
+  turn: number
+  step: number
+  startSeq: number
+  startedAt: number
+  completedAt: number | null
+  status: 'running' | 'complete' | 'error'
+  error?: string
+  requestConfig?: AssistantRequestConfig
+  prompt?: ConversationPromptSnapshot
+  usage?: unknown
+  resultSeq?: number
+}
+
+/** Build the request inspector rows from the durable step/header/message
+ * events (the dsh request-inspection snapshot's assistant requests). */
+function requestsOf(events: readonly SessionEventLike[]): readonly RequestView[] {
+  const requests: MutableRequest[] = []
+  const byStep = new Map<string, MutableRequest>()
+  let system = ''
+  let header: Record<string, unknown> | undefined
+  for (const event of events) {
+    const data = asRecord(event.data)
+    if (event.type === 'system/message') {
+      const text = textOfContent(asRecord(data.message).content)
+      if (text !== '') system = text
+      continue
+    }
+    if (event.type === 'request/header') {
+      header = asRecord(data.header)
+      // A header may land after the step/start that opened the request
+      // (the real log order varies): attach it to the latest running
+      // request that has no prompt yet.
+      for (let index = requests.length - 1; index >= 0; index -= 1) {
+        const request = requests[index]
+        if (request === undefined || request.status !== 'running') continue
+        if (request.prompt === undefined) {
+          request.requestConfig = requestConfigOf(header)
+          request.prompt = promptOf(header, system)
+        }
+        break
+      }
+      continue
+    }
+    if (event.type === 'step/start') {
+      const turn = num(data.turn)
+      const step = num(data.step)
+      if (turn === undefined || step === undefined) continue
+      const request: MutableRequest = {
+        purpose: 'assistant',
+        turn,
+        step,
+        startSeq: event.seq,
+        startedAt: event.time,
+        completedAt: null,
+        status: 'running',
+        ...(header === undefined ? {} : {
+          requestConfig: requestConfigOf(header),
+          prompt: promptOf(header, system),
+        }),
+      }
+      requests.push(request)
+      byStep.set(`${String(turn)}:${String(step)}`, request)
+      continue
+    }
+    if (event.type === 'assistant/message') {
+      const turn = num(data.turn)
+      const step = num(data.step)
+      if (turn === undefined || step === undefined) continue
+      const key = `${String(turn)}:${String(step)}`
+      let request = byStep.get(key)
+      if (request === undefined) {
+        request = {
+          purpose: 'assistant',
+          turn,
+          step,
+          startSeq: event.seq,
+          startedAt: event.time,
+          completedAt: null,
+          status: 'running',
+          ...(header === undefined ? {} : {
+            requestConfig: requestConfigOf(header),
+            prompt: promptOf(header, system),
+          }),
+        }
+        requests.push(request)
+        byStep.set(key, request)
+      }
+      request.completedAt = event.time
+      request.status = 'complete'
+      request.usage = data.usage
+      request.resultSeq = event.seq
+      continue
+    }
+    if (event.type === 'step/end') {
+      const turn = num(data.turn)
+      const step = num(data.step)
+      if (turn === undefined || step === undefined) continue
+      const request = byStep.get(`${String(turn)}:${String(step)}`)
+      if (request === undefined) continue
+      if (request.completedAt === null) request.completedAt = event.time
+      if (request.status === 'running') request.status = 'complete'
+    }
+  }
+  return requests
+}
+
 /** Build the dsh TrajectorySnapshot from one session's events + live frames. */
 export function buildTrajectorySnapshot(
   events: readonly SessionEventLike[],
   frames: readonly AssistantStreamFrame[],
+  requestHeader?: SessionEventLike,
 ): TrajectorySnapshot {
   const rows = deriveTimeline(events, frames)
   const nodes: ConversationNode[] = []
@@ -156,8 +354,8 @@ export function buildTrajectorySnapshot(
   return {
     eventNodes: nodes,
     eventLocations: new Map(),
-    requests: [],
-    callSchemas: new Map(),
+    requests: requestsOf(events),
+    callSchemas: callSchemasOf(events, requestHeader),
     partial,
     runningCalls: runningCallsOf(raw),
     systemPrompts: systemPromptsOf(raw),

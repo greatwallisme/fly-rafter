@@ -302,7 +302,7 @@ describe('component rendering (renderToStaticMarkup)', () => {
         { seq: 0, time: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'hi' }] } },
         { seq: 1, time: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'hello' }] } } },
         { seq: 2, time: 3, type: 'tool/call', data: { name: 'read', arguments: '{}' } },
-        { seq: 3, time: 4, type: 'mystery/event' },
+        { seq: 3, time: 4, type: 'mystery/event', surfaceOp: 'append' },
       ],
       cursor: 0, hasMore: false,
       // A live attempt after a block-start keeps the running shimmer visible.

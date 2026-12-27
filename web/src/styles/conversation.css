@@ -323,6 +323,30 @@ button.crumb:hover {
   );
 }
 
+/* Views may opt into a composer overlay while ConversationRoot retains
+   ownership of the seat geometry and its active-phase precedence (dsh
+   ConversationRoot.module.css). The Trajectory view owns its own scroller,
+   so the scroll body must not scroll here and the view area fills the box. */
+.scrollBody:has([data-conversation-composer-overlay]) {
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: auto;
+}
+
+.scrollBody:has([data-conversation-composer-overlay]) > .viewArea {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.scrollBody:has([data-conversation-composer-overlay]) > .composerSeat {
+  position: absolute;
+  right: var(--dsh-scrollbar-width, 8px);
+  bottom: 0;
+  left: 0;
+}
+
 /* Hero phase: the hero chrome block (headline + workspace row) is its own
    stack child above the composer card, sharing the card width. The 8px
    bottom margin is dsh's `composerHero` stack rhythm between the workspace

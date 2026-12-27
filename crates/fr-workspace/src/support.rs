@@ -261,6 +261,16 @@ impl ScriptHeaders {
     }
 
     pub(crate) fn push(&self, id: &str, cwd: Option<&str>, created_at: i64) {
+        self.push_origin(id, cwd, created_at, None);
+    }
+
+    pub(crate) fn push_origin(
+        &self,
+        id: &str,
+        cwd: Option<&str>,
+        created_at: i64,
+        origin: Option<&str>,
+    ) {
         self.rows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -268,6 +278,7 @@ impl ScriptHeaders {
                 id: id.to_owned(),
                 cwd: cwd.map(str::to_owned),
                 created_at,
+                origin: origin.map(str::to_owned),
             });
     }
 }

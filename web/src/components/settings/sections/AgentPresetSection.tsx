@@ -19,9 +19,63 @@ import {
   agentPresetRoster,
   writeDefaultPreset,
   type AgentPresetComposition,
+  type AgentPresetCompositionRow,
   type AgentPresetRow,
 } from '../../../api/agent-presets.ts'
 import type { RpcCaller } from '../../../transport/rpc.ts'
+
+/** Localized display copy for the shipped presets (the dsh
+ * `presetDisplayText` built-in dictionary; fr's bundle carries English
+ * names/descriptions, so the UI resolves the shipped ids to Chinese). */
+const BUILT_IN_PRESET_COPY: Readonly<Record<string, { readonly name: string, readonly description: string }>> = {
+  standard: { name: '标准模式', description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。' },
+  ptc: { name: 'PTC 模式', description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。' },
+  minimal: { name: '极简模式', description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。' },
+  cordis: { name: '创造模式', description: '用对话定制 Fly Rafter：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。' },
+}
+
+/** Friendly names for the composition rows' module ids. */
+const MODULE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  'fr-time-context': '时间上下文',
+  'fr-shell': 'Shell',
+  'fr-tools': '文件工具',
+  'fr-tools-builtin': '内置工具',
+  'fr-tools-builtin/cordis': 'Cordis 工具',
+  'fr-ptc': 'PTC',
+  'fr-compaction': '上下文压缩',
+  'fr-commands': '斜杠命令',
+  'fr-subagent': '子代理',
+  'fr-workflow-ptc': 'Workflow',
+  'fr-tool-workflow': 'Workflow 工具',
+  'fr-agent-preset': 'Agent preset',
+  'fr-agent-preset/presentation': 'Preset 呈现',
+  'cordis:group': '分组',
+}
+
+/** Resolve one preset's display copy: shipped ids use the localized
+ * dictionary, user-authored presets keep their own metadata. */
+export function presetDisplay(preset: AgentPresetRow): { readonly name: string, readonly description?: string } {
+  const builtIn = BUILT_IN_PRESET_COPY[preset.id]
+  if (builtIn !== undefined) return builtIn
+  return {
+    name: preset.name ?? preset.id,
+    ...(preset.description === undefined ? {} : { description: preset.description }),
+  }
+}
+
+/** Deduplicate the composition rows by display name; a module that appears
+ * both enabled and disabled counts as enabled (the dsh composition is a
+ * multiset of mounts, the card shows the distinct capabilities). */
+export function compositionDisplayRows(
+  rows: readonly AgentPresetCompositionRow[],
+): readonly { readonly name: string, readonly enabled: boolean }[] {
+  const byName = new Map<string, boolean>()
+  for (const row of rows) {
+    const name = MODULE_DISPLAY_NAMES[row.moduleName] ?? row.moduleName
+    byName.set(name, (byName.get(name) ?? false) || row.enabled)
+  }
+  return [...byName].map(([name, enabled]) => ({ name, enabled }))
+}
 
 /** The section's read tri-state. */
 type ViewState =
@@ -120,13 +174,15 @@ export function AgentPresetSection({ rpc, codingView }: AgentPresetSectionProps)
                   {state.presets.filter(preset => codingView || !['ptc', 'minimal'].includes(preset.id)).map((preset) => {
                     const composition = state.compositions.find((row) => row.id === preset.id)
                     const rows = composition?.rows ?? []
-                    const enabledRows = rows.filter((row) => row.enabled).length
+                    const display = presetDisplay(preset)
+                    const displayRows = compositionDisplayRows(rows)
+                    const enabledRows = displayRows.filter((row) => row.enabled).length
                     return (
                       <div key={preset.id} className="invCard" data-agent-preset-id={preset.id}>
                         <div className="invCardContent">
                           <div className="invCardMainRow">
                             <span className="invCardTitle" title={preset.id}>
-                              {preset.name ?? preset.id}
+                              {display.name}
                             </span>
                             <span className="invPhaseDot">
                               {preset.broken !== undefined
@@ -137,13 +193,13 @@ export function AgentPresetSection({ rpc, codingView }: AgentPresetSectionProps)
                           <div className="invCardDescription">
                             {preset.broken !== undefined
                               ? preset.broken
-                              : preset.description !== undefined
-                                ? preset.description
-                                : `${String(rows.length)} 行 · ${String(enabledRows)} 启用`}
+                              : display.description !== undefined
+                                ? display.description
+                                : `${String(displayRows.length)} 项 · ${String(enabledRows)} 启用`}
                           </div>
                           <div className="invCardMeta">
                             <code className="invCardIdentity">
-                              {rows.map((row) => row.moduleName).join(' · ')}
+                              {displayRows.map((row) => row.name).join(' · ')}
                             </code>
                           </div>
                           <div style={{ marginTop: '8px', display: 'flex', gap: '8px' }}>
@@ -167,10 +223,10 @@ export function AgentPresetSection({ rpc, codingView }: AgentPresetSectionProps)
                             ? (
                                 <div className="invCardMeta" style={{ marginTop: '8px' }}>
                                   <code className="invCardIdentity">
-                                    {rows.length === 0
+                                    {displayRows.length === 0
                                       ? '（空组合或损坏）'
-                                      : rows.map((row) =>
-                                          `${row.moduleName}${row.enabled ? '' : '（停用）'}`,
+                                      : displayRows.map((row) =>
+                                          `${row.name}${row.enabled ? '' : '（停用）'}`,
                                         ).join(' · ')}
                                   </code>
                                 </div>

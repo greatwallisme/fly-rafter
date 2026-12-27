@@ -15,12 +15,17 @@
 
 import { useCallback, useEffect, useState, type JSX, type ReactNode } from 'react'
 import {
+  runWorkspaceFollow,
   workspaceBaseline,
   type WorkspaceBaseline,
   type WorkspaceDirectoryListing,
   type WorkspaceFileText,
+  type WorkspaceFollowIncrement,
+  type WorkspaceStreams,
 } from '../api/workspace.ts'
 import { dotClass, relativeTime, rowStateOf, sessionRowTitleOf, workspaceTitleOf } from './presentation.ts'
+import { Menu } from './ui-primitives/index.ts'
+import { WORKSPACE_CHANGED_EVENT } from '../api/workspace-events.ts'
 
 import type { RpcCaller } from '../transport/rpc.ts'
 
@@ -36,8 +41,48 @@ interface WorkspaceGroup {
   readonly sessionIds: readonly string[]
 }
 
-/** Keeps the workspace baseline state (the groups render from it). */
-export function useWorkspaceBaseline(rpc: WorkspaceCaller): {
+/** Apply one `workspace/follow` increment to the current baseline. */
+function applyWorkspaceIncrement(
+  current: WorkspaceBaseline | undefined,
+  increment: WorkspaceFollowIncrement,
+): WorkspaceBaseline | undefined {
+  if (increment.type === 'replace') return increment.value
+  if (current === undefined) return current
+  switch (increment.type) {
+    case 'upsert': {
+      const exists = current.items.some(item => item.workspaceId === increment.workspace.workspaceId)
+      const items = exists
+        ? current.items.map(item => item.workspaceId === increment.workspace.workspaceId ? increment.workspace : item)
+        : [...current.items, increment.workspace]
+      return { ...current, items }
+    }
+    case 'remove':
+      return { ...current, items: current.items.filter(item => item.workspaceId !== increment.workspaceId) }
+    case 'order': {
+      const byId = new Map(current.items.map(item => [item.workspaceId, item]))
+      const ordered = increment.workspaceIds.flatMap((id) => {
+        const item = byId.get(id)
+        return item === undefined ? [] : [item]
+      })
+      const seen = new Set(ordered.map(item => item.workspaceId))
+      return { ...current, items: [...ordered, ...current.items.filter(item => !seen.has(item.workspaceId))] }
+    }
+    case 'archived':
+      return { ...current, archivedSessionIds: increment.archivedSessionIds }
+    case 'pinned':
+      return { ...current, pinnedSessionIds: increment.pinnedSessionIds }
+  }
+}
+
+/** Keeps the workspace baseline state (the groups render from it). The
+ * `workspace/follow` stream carries the baseline plus every increment
+ * (pin/archive/upsert/order), so row actions and other clients update the
+ * sidebar without a reload; a missing stream falls back to one baseline read. */
+export function useWorkspaceBaseline(
+  rpc: WorkspaceCaller,
+  streams?: WorkspaceStreams,
+  connected = false,
+): {
   baseline: WorkspaceBaseline | undefined
   error: string | undefined
   refresh: () => Promise<void>
@@ -55,7 +100,33 @@ export function useWorkspaceBaseline(rpc: WorkspaceCaller): {
     }
   }, [rpc])
   useEffect(() => {
-    void refresh()
+    if (streams === undefined || !connected) {
+      void refresh()
+      return
+    }
+    const controller = new AbortController()
+    void runWorkspaceFollow(
+      streams,
+      controller.signal,
+      (value) => {
+        setBaseline(value)
+        setError(undefined)
+      },
+      (increment) => {
+        setBaseline(current => applyWorkspaceIncrement(current, increment))
+      },
+    ).catch((reason: unknown) => {
+      if (controller.signal.aborted) return
+      setError(reason instanceof Error && 'code' in reason
+        ? `${String(reason.code)}: ${reason.message}`
+        : String(reason))
+    })
+    return () => { controller.abort() }
+  }, [rpc, streams, connected, refresh])
+  useEffect(() => {
+    const onChanged = (): void => { void refresh() }
+    window.addEventListener(WORKSPACE_CHANGED_EVENT, onChanged)
+    return () => { window.removeEventListener(WORKSPACE_CHANGED_EVENT, onChanged) }
   }, [refresh])
   return { baseline, error, refresh }
 }
@@ -128,6 +199,9 @@ export function WorkspaceGroups(props: {
   /** The archived-row filter (A5 view options; `default` hides archived,
    * `show` includes them, `only` shows only archived). */
   archivedFilter?: 'default' | 'show' | 'only'
+  /** The workspace row menu's rename/delete actions (dsh WorkspaceBrowser). */
+  onRenameWorkspace?: (workspaceId: string, title: string) => void
+  onDeleteWorkspace?: (workspaceId: string, title: string) => void
 }): JSX.Element {
   const clock = props.now ?? (() => Date.now())
   const orderBy = props.orderBy ?? 'manual'
@@ -204,12 +278,54 @@ export function WorkspaceGroups(props: {
             selectedId={props.selectedId}
             onSelect={props.onSelect}
             rowMenu={props.rowMenu}
+            onRenameWorkspace={props.onRenameWorkspace}
+            onDeleteWorkspace={props.onDeleteWorkspace}
             searchActive={trimmed !== ''}
             now={clock}
           />
         )
       })}
     </>
+  )
+}
+
+/** The workspace row's ellipsis menu (rename/delete; the dsh
+ * WorkspaceBrowser row actions). */
+function WorkspaceRowMenu(props: {
+  readonly title: string
+  readonly onRename?: () => void
+  readonly onDelete?: () => void
+}): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const items = [
+    ...(props.onRename === undefined ? [] : [{ id: 'rename', label: '重命名' }]),
+    ...(props.onDelete === undefined ? [] : [{ id: 'delete', label: '删除', danger: true }]),
+  ]
+  return (
+    <Menu
+      open={open}
+      onClose={() => { setOpen(false) }}
+      portal
+      align="end"
+      items={items}
+      onSelect={(id) => {
+        setOpen(false)
+        if (id === 'rename') props.onRename?.()
+        else if (id === 'delete') props.onDelete?.()
+      }}
+      anchor={(
+        <button
+          type="button"
+          className="saRowButton workspaceRowMenuTrigger"
+          aria-label={`工作区“${props.title}”的操作`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => { setOpen((value) => !value) }}
+        >
+          <span aria-hidden="true">⋯</span>
+        </button>
+      )}
+    />
   )
 }
 
@@ -222,6 +338,8 @@ function WorkspaceGroupNode(props: {
   readonly selectedId: string | undefined
   readonly onSelect: (sessionId: string) => void
   readonly rowMenu?: (row: WorkspaceGroupsRow) => ReactNode
+  readonly onRenameWorkspace?: (workspaceId: string, title: string) => void
+  readonly onDeleteWorkspace?: (workspaceId: string, title: string) => void
   /** A search is active: the node stays open so matches are never hidden
    * inside a collapsed group (the silent no-feedback defect). */
   readonly searchActive?: boolean
@@ -261,6 +379,19 @@ function WorkspaceGroupNode(props: {
           </span>
           <span className="projectText"><span className="rowTitle">{props.group.title}</span></span>
         </button>
+        {(props.onRenameWorkspace !== undefined || props.onDeleteWorkspace !== undefined)
+          ? (
+              <WorkspaceRowMenu
+                title={props.group.title}
+                onRename={props.onRenameWorkspace === undefined
+                  ? undefined
+                  : () => { props.onRenameWorkspace?.(props.group.workspaceId, props.group.title) }}
+                onDelete={props.onDeleteWorkspace === undefined
+                  ? undefined
+                  : () => { props.onDeleteWorkspace?.(props.group.workspaceId, props.group.title) }}
+              />
+            )
+          : null}
       </div>
       {expanded
         ? props.ordered.map((sessionId) => {

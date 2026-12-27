@@ -106,6 +106,25 @@ export async function workspaceCreate(
   return value
 }
 
+/** Renames one workspace (the dsh `workspace.rename`). */
+export async function workspaceRename(
+  rpc: RpcCaller,
+  workspaceId: string,
+  title: string,
+): Promise<{ workspace: WorkspaceView }> {
+  return await call(rpc, 'workspace/rename', { workspaceId, title }) as {
+    workspace: WorkspaceView
+  }
+}
+
+/** Deletes one workspace registration (the dsh `workspace.delete`). */
+export async function workspaceDelete(
+  rpc: RpcCaller,
+  workspaceId: string,
+): Promise<{ deleted: boolean }> {
+  return await call(rpc, 'workspace/delete', { workspaceId }) as { deleted: boolean }
+}
+
 /** Reads the complete workspace baseline (the follow opening frame twin). */
 export async function workspaceBaseline(rpc: RpcCaller): Promise<WorkspaceBaseline> {
   return await call(rpc, 'workspace/baseline', {}) as WorkspaceBaseline

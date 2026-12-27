@@ -3,6 +3,7 @@ import type { RowMembership } from '../api/session-row-menu.tsx'
 import { useRenameRequest, useRowNotice, useSessionRowMenu } from '../api/session-row-menu.tsx'
 import { ForkChildRenameError, SessionForkError, copySessionId, forkSession as forkSessionCall, sessionArchive, sessionPin, sessionUnarchive, sessionUnpin } from '../api/session-actions.ts'
 import { sessionRowTitleOf } from '../components/presentation.ts'
+import { notifyWorkspaceChanged } from '../api/workspace-events.ts'
 import type { RowActions } from '../components/session-actions/rows.tsx'
 import type { AppStore } from '../state/app-store.ts'
 import { useMemo } from 'react'
@@ -41,12 +42,12 @@ export function useSessionRows(input: useSessionRowsInput) {
   const rowActions = useMemo<RowActions>(() => ({
     pinSession: (sessionId: string) => {
       void sessionPin(scheduleRpc, sessionId)
-        .then(() => { void refreshSessions() })
+        .then(() => { notifyWorkspaceChanged(); void refreshSessions() })
         .catch(() => { rowNotice.raise({ kind: 'pinFailed' }) })
     },
     unpinSession: (sessionId: string) => {
       void sessionUnpin(scheduleRpc, sessionId)
-        .then(() => { void refreshSessions() })
+        .then(() => { notifyWorkspaceChanged(); void refreshSessions() })
         .catch(() => { rowNotice.raise({ kind: 'unpinFailed' }) })
     },
     archiveSession: (sessionId: string) => {
@@ -58,6 +59,7 @@ export function useSessionRows(input: useSessionRowsInput) {
           if (appStore.getSnapshot().sessions.selectedId === sessionId) {
             appStore.selectSession(undefined)
           }
+          notifyWorkspaceChanged()
           void refreshSessions()
         })
         .catch((reason: unknown) => {
@@ -66,7 +68,7 @@ export function useSessionRows(input: useSessionRowsInput) {
     },
     unarchiveSession: (sessionId: string) => {
       void sessionUnarchive(scheduleRpc, sessionId)
-        .then(() => { void refreshSessions() })
+        .then(() => { notifyWorkspaceChanged(); void refreshSessions() })
         .catch((reason: unknown) => {
           appStore.toast(reason instanceof Error ? reason.message : String(reason))
         })
@@ -84,6 +86,7 @@ export function useSessionRows(input: useSessionRowsInput) {
         // The child arrives through the Host list beside its source; the
         // selection stays on the source (the dsh `forkSession` leaves the
         // child unselected).
+        notifyWorkspaceChanged()
         void refreshSessions()
       }).catch((reason: unknown) => {
         // The child-title rename failing is not the fork failing: the branch

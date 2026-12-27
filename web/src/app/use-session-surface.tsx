@@ -68,19 +68,19 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
     terminal: undefined,
   }
   // The conversation phase (dsh `conversationPhase`, snapshot.ts): a session
-  // is `blank` until its first `turn/start`. fr's session summary lists
-  // config records (agent-preset/permission/sandbox/approval) that are NOT
-  // turns, so the old `events.length === 0` test never held for a fresh
-  // session and the hero group was skipped (D41). The hero renders while the
-  // selected session has no turn and nothing is running; a trajectory tab
-  // keeps its own view. The `blank` listSummary field is consumed by the
+  // is `blank` until its first turn. fr's session summary lists config
+  // records (agent-preset/permission/sandbox/approval) that are NOT turns,
+  // so the old `events.length === 0` test never held for a fresh session and
+  // the hero group was skipped (D41). The hero renders while the selected
+  // session has no conversation event and nothing is running; a trajectory
+  // tab keeps its own view. The `blank` listSummary field is consumed by the
   // sidebar row title (`sessionRowTitleOf`'s 新会话 arm); fr's
   // `session.list` still hardcodes false (the dsh cold cache-miss default),
-  // so the real evidence here remains the projection's `turn/start`.
+  // so the real evidence here is the loaded timeline's conversation events
+  // (a windowed snapshot may start mid-turn and omit `turn/start`).
   const sessionRunning = state.sessions.rows.find((row) => row.sessionId === selectedId)?.running === true
   const { hasTurn, phase, hero } = deriveConversationPhase(
     panel,
-    conversationTab,
     selectedTimeline.events,
     selectedTimeline.assistant.length,
     sessionRunning,
@@ -295,9 +295,13 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
   // The write promise is the actions' settle signal: returning it (not a
   // void fire-and-forget) is what makes the post-write projection read
   // start after session/selectModel has landed.
-  const selectModelInSession = useCallback((provider: string, model: string) => {
+  const selectModelInSession = useCallback((provider: string, model: string, effort?: string) => {
     if (selectedId === undefined) return Promise.resolve()
-    return selectSessionModel(scheduleRpc, selectedId, { provider, model })
+    return selectSessionModel(scheduleRpc, selectedId, {
+      provider,
+      model,
+      ...(effort === undefined ? {} : { reasoningEffort: effort }),
+    })
       .catch((error: unknown) => {
         appStore.toast(error instanceof Error ? error.message : String(error))
       })
@@ -314,7 +318,7 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
   const refreshAfterChipWrite = useCallback(() => {
     if (selectedId === undefined) return
     chipWriteRefreshChain.current = chipWriteRefreshChain.current
-      .then(() => refreshSessionProjections(scheduleRpc, selectedId))
+      .then(() => refreshSessionProjections(scheduleRpc, selectedId, undefined, true))
       .catch(() => {})
   }, [scheduleRpc, selectedId])
   const composerBaseActions = useComposerBaseActions({

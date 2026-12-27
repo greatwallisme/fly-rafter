@@ -165,6 +165,10 @@ pub fn workspace_files_dispatch(
 
 /// Dispatches one `workspace/*` or `workspaceFiles/*` stream endpoint,
 /// answering the opening frames plus the adapter-poll tail.
+///
+/// The caller passes the full wire endpoint (`workspace/follow`,
+/// `workspaceFiles/changes`), matching the terminal/job stream dispatcher's
+/// endpoint contract.
 #[must_use]
 pub fn workspace_stream_dispatch(
     services: &dyn Services,
@@ -172,8 +176,8 @@ pub fn workspace_stream_dispatch(
     args: &Value,
 ) -> Option<Result<WorkspaceStreamOpen, RpcError>> {
     match method {
-        "follow" => Some(follow_open(services)),
-        "changes" => Some(changes_open(services, args)),
+        "workspace/follow" => Some(follow_open(services)),
+        "workspaceFiles/changes" => Some(changes_open(services, args)),
         _ => None,
     }
 }

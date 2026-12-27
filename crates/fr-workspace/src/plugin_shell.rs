@@ -22,6 +22,8 @@ use dougong_abi::{
 use fr_host_link::HostLink;
 use serde_json::{Value, json};
 use std::io::Write as _;
+use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, sync_channel};
 
 use crate::domain::{
     DOMAIN_NAME, DOMAIN_TABLE, DOMAIN_VERSION, WorkspaceDomainState, WorkspaceRecord,
@@ -337,6 +339,10 @@ impl SessionHeaders for HeadersWire {
                 id,
                 cwd: header.get("cwd").and_then(Value::as_str).map(str::to_owned),
                 created_at,
+                origin: header
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             });
         }
         Ok(rows)
@@ -368,7 +374,7 @@ impl Clock for WallClock {
 /// Assembles the registry singleton over the wire seams (called once
 /// from `setup`; a second activation in the same process reuses the
 /// same domain faces).
-fn build_registry(link: HostLink) -> Option<WorkspaceRegistry> {
+fn build_registry(link: HostLink) -> Option<Arc<WorkspaceRegistry>> {
     if let Err(error) = open_workspace_domain(&link) {
         let _ = writeln!(
             std::io::stderr(),
@@ -396,7 +402,7 @@ fn build_registry(link: HostLink) -> Option<WorkspaceRegistry> {
         );
         return None;
     }
-    Some(registry)
+    Some(Arc::new(registry))
 }
 
 /// Copies the link (the vtable copy is `Copy`).
@@ -410,9 +416,58 @@ pub struct ShellState {
     /// One copied host vtable (kept for the slice implementations).
     pub host: Option<HostExports>,
     /// The activation's registry (the dispatch faces read it).
-    registry: Option<WorkspaceRegistry>,
+    registry: Option<Arc<WorkspaceRegistry>>,
     /// The copied vtable the domain close drives at teardown.
     link: Option<HostLink>,
+    /// The off-lane `session/created` auto-attach worker.
+    lane: Option<SessionLane>,
+}
+
+/// The bounded worker lane for `session/created` auto-attach. The listener
+/// runs on the event pump; the attach reads the header index and storage,
+/// so it parks off the plugin lane (the permission-presets pin-lane
+/// judgment: a synchronous listener could close a cross-lane wait cycle).
+#[derive(Debug)]
+struct SessionLane {
+    tx: SyncSender<String>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SessionLane {
+    fn spawn(registry: Arc<WorkspaceRegistry>) -> Option<Self> {
+        let (tx, rx) = sync_channel::<String>(64);
+        let join = std::thread::Builder::new()
+            .name("fr-workspace-attach".to_owned())
+            .spawn(move || {
+                while let Ok(session) = rx.recv() {
+                    if let Err(error) = registry.attach_or_create_for_session(&session) {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "fr-workspace: session/created auto-attach failed for {session}: {error}"
+                        );
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            tx,
+            join: Some(join),
+        })
+    }
+
+    fn submit(&self, session: &str) -> Result<(), String> {
+        self.tx
+            .try_send(session.to_owned())
+            .map_err(|error| format!("session/created auto-attach lane refused {session}: {error}"))
+    }
+
+    fn shutdown(mut self) {
+        let (tx, join) = (self.tx, self.join.take());
+        drop(tx);
+        if let Some(join) = join {
+            let _ = join.join();
+        }
+    }
 }
 
 /// The static descriptor the loader consumes.
@@ -424,6 +479,7 @@ fn descriptor_json() -> String {
         "inject": INJECTED_SERVICES,
         "listen": {
             "domain/changed": 1,
+            "session/created": 2,
         },
     })
     .to_string()
@@ -546,6 +602,10 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
                 .ok_or_else(|| "follow poll payload requires cursor".to_owned())?;
             let (frames, next) = registry.follow_poll(cursor)?;
             json!({ "frames": frames, "cursor": next })
+        }
+        workspace_wire::METHOD_FOLLOW_WATERMARK => {
+            let watermark = registry.follow_watermark()?;
+            json!({ "watermark": watermark })
         }
         workspace_wire::METHOD_ATTACH_SESSION => {
             let id = require_str(&request, "workspaceId")?;
@@ -672,10 +732,12 @@ unsafe extern "C" fn setup(
         );
         return std::ptr::null_mut();
     };
+    let lane = SessionLane::spawn(Arc::clone(&registry));
     let state = Box::new(ShellState {
         host: copied,
         registry: Some(registry),
         link: Some(link),
+        lane,
     });
     Box::into_raw(state).cast::<std::ffi::c_void>()
 }
@@ -722,12 +784,12 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
+unsafe extern "C" fn on_event(
     handle: *mut std::os::raw::c_void,
     event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
     _out: *mut u8,
     _cap: usize,
@@ -740,6 +802,34 @@ const unsafe extern "C" fn on_event(
         // The domain/changed advisory: the registry's frames are the
         // delivery channel, so the event carries no work here.
         1 => STATUS_OK,
+        // A new session (any entry: web/TUI/headless) joins the workspace
+        // whose path matches its canonical cwd, or gets a new row. The
+        // attach parks off the event pump on the bounded lane.
+        2 => {
+            let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+                &[]
+            } else {
+                // SAFETY: `in_len` is nonzero and `in_data` non-null here,
+                // valid for `in_len` readable bytes per the host contract.
+                unsafe { fr_host_link::read_host_slice(in_data, in_len) }
+            };
+            let Ok(value) = serde_json::from_slice::<Value>(payload) else {
+                return STATUS_FAILED;
+            };
+            let Some(session) = value.get("sessionId").and_then(Value::as_str) else {
+                return STATUS_FAILED;
+            };
+            // SAFETY: the handle was produced by `setup` and is valid until
+            // the matching `teardown`.
+            let state = unsafe { &*(handle.cast::<ShellState>()) };
+            match state.lane.as_ref().map(|lane| lane.submit(session)) {
+                Some(Ok(())) | None => STATUS_OK,
+                Some(Err(error)) => {
+                    let _ = writeln!(std::io::stderr(), "fr-workspace: {error}");
+                    STATUS_FAILED
+                }
+            }
+        }
         _ => STATUS_FAILED,
     }
 }
@@ -762,7 +852,12 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
-    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    let mut state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Stop the auto-attach worker before closing the domain so an in-flight
+    // attach cannot race the close.
+    if let Some(lane) = state.lane.take() {
+        lane.shutdown();
+    }
     // Close the storage domain so a same-process re-arm reopens cleanly
     // (the fr-tools-builtin schedule teardown judgment; a refused close
     // is a warning — the domain owner retires it with the tree anyway).
@@ -801,6 +896,7 @@ mod tests {
             host: None,
             registry: None,
             link: None,
+            lane: None,
         }
     }
 
@@ -812,6 +908,7 @@ mod tests {
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
         assert_eq!(value["inject"], serde_json::json!(INJECTED_SERVICES));
         assert_eq!(value["listen"]["domain/changed"], 1);
+        assert_eq!(value["listen"]["session/created"], 2);
     }
 
     #[test]
@@ -835,6 +932,23 @@ mod tests {
         let reply = dispatch(&bare_state(), 3000, b"").expect("describe");
         let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
         assert_eq!(value["service"], "workspaceFiles");
+    }
+
+    #[test]
+    fn follow_watermark_answers_the_queue_cursor() {
+        let t = crate::support::harness();
+        t.paths.directory("/tmp/ws-a");
+        t.registry.create("/tmp/ws-a").expect("workspace");
+        t.registry.start().expect("starts");
+        let state = registry_state(t.registry);
+        let reply = dispatch(
+            &state,
+            super::workspace_wire::METHOD_FOLLOW_WATERMARK,
+            b"{}",
+        )
+        .expect("watermark");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
+        assert!(value["watermark"].as_u64().is_some(), "{value}");
     }
 
     #[test]
@@ -933,8 +1047,9 @@ mod tests {
     fn registry_state(registry: crate::registry::WorkspaceRegistry) -> super::ShellState {
         super::ShellState {
             host: None,
-            registry: Some(registry),
+            registry: Some(std::sync::Arc::new(registry)),
             link: None,
+            lane: None,
         }
     }
 }

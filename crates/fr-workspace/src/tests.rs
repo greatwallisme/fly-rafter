@@ -263,13 +263,13 @@ fn bootstrap_groups_stored_headers_by_canonical_cwd() {
 }
 
 #[test]
-fn backfill_merges_unaccounted_headers_into_matching_workspaces() {
-    // WEB-02: `create` stamps initialized=true with an empty account, so
-    // a registry that predates its sessions never bootstraps them. The
-    // activation backfill (PRD 19.2 条 155) accounts the stored headers
-    // whose canonical cwd matches the row path; a header matching no
-    // workspace stays unaccounted and creates no row (the dsh delete
-    // semantics: a deleted registration is never resurrected).
+fn backfill_merges_matching_workspaces_and_creates_stray_rows() {
+    // WEB-02 + the user-requested auto-create follow-up: `create` stamps
+    // initialized=true with an empty account, so a registry that predates
+    // its sessions never bootstraps them. The activation backfill merges
+    // headers whose canonical cwd matches an existing row, and the
+    // one-time auto-create backfill gives every remaining unaccounted cwd
+    // its own row (so TUI/CLI sessions no longer sit under Ungrouped).
     let t = harness();
     t.paths.directory("/tmp/ws-a");
     t.paths.directory("/tmp/other");
@@ -280,41 +280,54 @@ fn backfill_merges_unaccounted_headers_into_matching_workspaces() {
     let frames_after_create = t.changes.payloads.lock().expect("frames").len();
     t.registry.start().expect("starts");
     let baseline = t.registry.baseline().expect("baseline");
-    assert_eq!(baseline.items.len(), 1, "{baseline:?}");
-    // The dsh bootstrap merge arm order: historical newest-first.
+    assert_eq!(baseline.items.len(), 2, "{baseline:?}");
+    let ws_a = baseline
+        .items
+        .iter()
+        .find(|item| item.path == "/tmp/ws-a")
+        .expect("the existing row");
     assert_eq!(
-        baseline.items[0].session_ids,
-        vec!["s2".to_owned(), "s1".to_owned()]
+        ws_a.session_ids,
+        vec!["s2".to_owned(), "s1".to_owned()],
+        "the dsh bootstrap merge arm order: historical newest-first"
     );
-    // The stray cwd joins nothing and no row is created for it.
-    assert!(
-        baseline
-            .items
-            .iter()
-            .all(|item| !item.session_ids.contains(&"s3".to_owned())),
-        "{baseline:?}"
-    );
-    assert_eq!(
-        t.storage.table_entries().expect("rows").len(),
-        1,
-        "no workspace row is created for a stray cwd"
-    );
-    // The merge rewrote the stored row and published exactly one upsert.
+    let other = baseline
+        .items
+        .iter()
+        .find(|item| item.path == "/tmp/other")
+        .expect("the stray cwd gets its own row");
+    assert_eq!(other.session_ids, vec!["s3".to_owned()]);
+    assert_eq!(t.storage.table_entries().expect("rows").len(), 2);
+    // The merge rewrote the stored row; the auto-create wrote the stray
+    // row; the order frame follows the newest header time.
     assert_eq!(
         t.row_of(&ws.workspace_id).expect("row")["sessionIds"],
         json!(["s2", "s1"])
     );
     let frames = t.changes.payloads.lock().expect("frames")[frames_after_create..].to_vec();
-    assert_eq!(frames.len(), 1, "{frames:?}");
-    assert_eq!(frames[0]["type"], "upsert");
-    assert_eq!(frames[0]["workspace"]["sessionIds"], json!(["s2", "s1"]));
+    assert!(
+        frames.iter().any(|frame| frame["type"] == "upsert"
+            && frame["workspace"]["sessionIds"] == json!(["s2", "s1"])),
+        "{frames:?}"
+    );
+    assert!(
+        frames.iter().any(|frame| frame["type"] == "upsert"
+            && frame["workspace"]["path"] == "/tmp/other"
+            && frame["workspace"]["sessionIds"] == json!(["s3"])),
+        "{frames:?}"
+    );
+    assert!(
+        frames.iter().any(|frame| frame["type"] == "order"),
+        "{frames:?}"
+    );
     assert_eq!(
         t.global()["workspaceIds"],
-        json!([ws.workspace_id]),
-        "the registry order stays untouched"
+        json!([other.workspace_id, ws.workspace_id]),
+        "the registry order follows the newest header time"
     );
-    // The durable upgrade flag lands with the merge (the one-time gate).
+    // The durable upgrade flags land with the one-time passes.
     assert_eq!(t.global()["historyBackfillDone"], true);
+    assert_eq!(t.global()["historyAutoCreateDone"], true);
 }
 
 #[test]
@@ -441,6 +454,155 @@ fn backfill_frames_project_the_view_not_the_raw_account() {
     assert_eq!(frames[0]["workspace"]["sessionIds"], json!(["s1"]));
     let baseline = t.registry.baseline().expect("baseline");
     assert_eq!(baseline.items[0].session_ids, vec!["s1".to_owned()]);
+}
+
+#[test]
+fn auto_create_backfill_creates_rows_for_unaccounted_cwds_once() {
+    // The user-requested follow-up to PRD 19.2 条 155: an initialized
+    // registry whose sessions live in directories with no workspace row
+    // gets one row per unaccounted canonical cwd, newest-first members,
+    // and the registry order follows the newest header time. The durable
+    // flag keeps a later delete from resurrecting the row.
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/ws-b");
+    t.paths.directory("/tmp/ws-c");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": ["s1", "s2"],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+        "historyBackfillDone": true,
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/ws-a"), 200);
+    t.headers.push("s3", Some("/tmp/ws-b"), 300);
+    t.headers.push("s4", Some("/tmp/ws-b"), 400);
+    t.headers.push("s5", Some("/tmp/ws-c"), 500);
+    t.registry.start().expect("starts");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 3, "{baseline:?}");
+    assert_eq!(baseline.items[0].path, "/tmp/ws-c");
+    assert_eq!(baseline.items[0].session_ids, vec!["s5".to_owned()]);
+    assert_eq!(baseline.items[1].path, "/tmp/ws-b");
+    assert_eq!(
+        baseline.items[1].session_ids,
+        vec!["s4".to_owned(), "s3".to_owned()]
+    );
+    assert_eq!(baseline.items[2].path, "/tmp/ws-a");
+    assert_eq!(
+        baseline.items[2].session_ids,
+        vec!["s1".to_owned(), "s2".to_owned()]
+    );
+    assert_eq!(t.global()["historyAutoCreateDone"], true);
+    // A later delete stays deleted across the next activation.
+    let ws_b = baseline.items[1].workspace_id.clone();
+    t.registry.delete(&ws_b).expect("deletes");
+    t.registry.start().expect("second start");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 2, "{baseline:?}");
+    assert!(baseline.items.iter().all(|item| item.path != "/tmp/ws-b"));
+}
+
+#[test]
+fn session_created_auto_attach_joins_matching_and_creates_missing_rows() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/ws-b");
+    let (ws_a, _) = t.registry.create("/tmp/ws-a").expect("ws-a");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/ws-b"), 200);
+    t.registry
+        .attach_or_create_for_session("s1")
+        .expect("attaches to the existing row");
+    let baseline = t.registry.baseline().expect("baseline");
+    let row_a = baseline
+        .items
+        .iter()
+        .find(|item| item.workspace_id == ws_a.workspace_id)
+        .expect("ws-a");
+    assert_eq!(row_a.session_ids, vec!["s1".to_owned()]);
+    t.registry
+        .attach_or_create_for_session("s2")
+        .expect("creates the missing row");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 2, "{baseline:?}");
+    let row_b = baseline
+        .items
+        .iter()
+        .find(|item| item.path == "/tmp/ws-b")
+        .expect("ws-b");
+    assert_eq!(row_b.session_ids, vec!["s2".to_owned()]);
+    // Idempotent: a second event for the same session writes nothing.
+    let frames = t.changes.payloads.lock().expect("frames").len();
+    t.registry
+        .attach_or_create_for_session("s2")
+        .expect("idempotent");
+    assert_eq!(t.changes.payloads.lock().expect("frames").len(), frames);
+}
+
+#[test]
+fn auto_create_backfill_skips_subagent_sessions() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/ws-child");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": ["s1"],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+        "historyBackfillDone": true,
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers
+        .push_origin("c1", Some("/tmp/ws-child"), 200, Some("subagent"));
+    t.registry.start().expect("starts");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 1, "{baseline:?}");
+    assert_eq!(baseline.items[0].path, "/tmp/ws-a");
+}
+
+#[test]
+fn auto_create_backfill_is_idle_when_every_cwd_has_a_row() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": ["s1"],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+        "historyBackfillDone": true,
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    let frames_before = t.changes.payloads.lock().expect("frames").len();
+    t.registry.start().expect("starts");
+    assert_eq!(t.global()["historyAutoCreateDone"], true);
+    assert_eq!(
+        t.changes.payloads.lock().expect("frames").len(),
+        frames_before,
+        "no row is created and no frame is published"
+    );
 }
 
 #[test]

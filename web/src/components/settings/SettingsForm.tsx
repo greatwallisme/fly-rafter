@@ -68,7 +68,9 @@ export function SettingsForm(props: SettingsFormProps): JSX.Element {
       {state.writable ? null : <p className="settingsReadOnly" role="status">{labels.readOnly}</p>}
       {props.children}
       <div className="settingsFormFooter">
-        {state.failed ? <p className="settingsSaveFailed" role="status">{labels.saveFailed}</p> : null}
+        {state.failed
+          ? <p className="settingsSaveFailed" role="status">{state.failureMessage ?? labels.saveFailed}</p>
+          : null}
         {state.saved && !state.failed ? <p className="settingsSaved" role="status">{labels.saved}</p> : null}
         <button type="button" className="settingsSave" disabled={blocked} onClick={props.onSave}>
           {state.saving ? labels.saving : labels.save}

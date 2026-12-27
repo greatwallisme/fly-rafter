@@ -259,6 +259,7 @@ export function DeepSeekModelsEditor(props: DeepSeekModelsEditorProps): ReactNod
               type="button"
               className={styles['linkButton']}
               disabled={props.disabled}
+              aria-label={props.t('resetModels')}
               onClick={reset}
             >
               {props.t('resetModels')}

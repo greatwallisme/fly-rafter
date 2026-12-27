@@ -124,11 +124,24 @@ export function modelOptions(
  * (ids stay opaque; dsh `selectionOf`).
  * @returns the selection, or undefined for a failure row / stale id.
  */
-export function selectionOfRow(catalog: ModelCatalogValue, id: string): ModelSelection | undefined {
+export function selectionOfRow(
+  catalog: ModelCatalogValue,
+  id: string,
+  current?: ModelSelection | null,
+): ModelSelection | undefined {
   for (const group of catalog.groups) {
     for (const model of group.models) {
       if (modelRowId(group.id, model.id) !== id) continue
-      return { provider: group.id, model: model.id }
+      const sameRoute = current !== null && current !== undefined
+        && current.provider === group.id && current.model === model.id
+      const reasoningEffort = sameRoute
+        ? (current.reasoningEffort ?? model.reasoning?.defaultEffort)
+        : model.reasoning?.defaultEffort
+      return {
+        provider: group.id,
+        model: model.id,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      }
     }
   }
   return undefined
@@ -236,7 +249,9 @@ export class ModelDirectory {
    * @returns the selection, or undefined for a failure row / stale id.
    */
   resolveRow(id: string): ModelSelection | undefined {
-    return this.catalog === undefined ? undefined : selectionOfRow(this.catalog, id)
+    return this.catalog === undefined
+      ? undefined
+      : selectionOfRow(this.catalog, id, this.state.current)
   }
 
   /**

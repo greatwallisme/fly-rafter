@@ -31,7 +31,7 @@ interface BuiltInPlugin {
 /** The four built-in plugin rows (dsh B2 ↔ fr namespaces). */
 const BUILT_IN: readonly BuiltInPlugin[] = [
   { id: 'subagent', name: '子代理', description: '设置子代理的递归深度、数量与模型。', ns: 'subagent' },
-  { id: 'web-search', name: 'Web 搜索', description: '配置内置 Web 工具（搜索与抓取）。', ns: 'tools-builtin' },
+  { id: 'web-search', name: '内置工具', description: '配置文件、目标、任务、Web 与技能等内置工具。', ns: 'tools-builtin' },
   { id: 'agent-loop', name: 'Agent 循环', description: '控制 Agent 如何派发工具调用。', ns: 'agent-loop' },
   { id: 'shell', name: 'Shell', description: '限制单条命令的运行时长与输出量。', ns: 'shell' },
 ]

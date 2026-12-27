@@ -142,6 +142,27 @@ pub(super) fn face_window(
     }))
 }
 
+/// Reads the opening probe for a page/follow call. A live-face refusal
+/// (`is not live in this store`, a session disposed between the liveness
+/// probe and this read) falls back to the stored cold face instead of
+/// reporting the session absent.
+pub(super) fn probe_window(
+    services: &dyn Services,
+    face: HistoryFace,
+    session_id: &str,
+) -> Result<Option<(HistoryFace, HistoryWindow)>, String> {
+    match face_window(services, face, session_id, 0, 0)? {
+        Some(window) => Ok(Some((face, window))),
+        None if face == HistoryFace::Live => {
+            Ok(
+                face_window(services, HistoryFace::Stored, session_id, 0, 0)?
+                    .map(|window| (HistoryFace::Stored, window)),
+            )
+        }
+        None => Ok(None),
+    }
+}
+
 /// Fetches `[from, to)` of the face's balanced log in bounded forward
 /// pages, halving the page on an ABI reply-ceiling refusal (the fr-wire
 /// `fetch_cold_pages` protocol) until it fits or a single event proves the
@@ -186,6 +207,11 @@ pub(super) struct HistoryPage {
     pub(super) cursor: i64,
     pub(super) records: Vec<Value>,
     pub(super) has_more: bool,
+    /// The latest `request/header` event before the window (the tool schema
+    /// seed for a windowed snapshot that starts mid-session). The trajectory
+    /// `callSchemas` map needs the request header even when the window cut
+    /// omitted it.
+    pub(super) request_header: Option<Value>,
 }
 
 /// Reads one session's history page through bounded windows. The caller
@@ -221,6 +247,7 @@ pub(super) fn history_page(
             cursor,
             records: Vec::new(),
             has_more: false,
+            request_header: None,
         });
     }
     let boundary = count_boundary(services, face, session_id, end, max_messages, turn_window)?;
@@ -239,15 +266,56 @@ pub(super) fn history_page(
             // reply. Trim to the serialized budget, keeping the round-aligned
             // head — the tail window and `has_more` stay the wire truth.
             let (records, trimmed) = trim_to_reply_budget(records);
+            let request_header = if records_have_tool_calls(&records) {
+                latest_request_header(services, face, session_id, start)?
+            } else {
+                None
+            };
             return Ok(HistoryPage {
                 header: probe.header.clone(),
                 cursor,
                 records,
                 has_more: has_more || trimmed,
+                request_header,
             });
         };
         start = min_source;
     }
+}
+
+/// Whether one assembled window carries a tool call whose schema the
+/// trajectory inspector needs (the `request/header` seed is only read then).
+fn records_have_tool_calls(records: &[Value]) -> bool {
+    records.iter().any(|record| {
+        matches!(
+            record.pointer("/event/type").and_then(Value::as_str),
+            Some("tool/call" | "tool/ptc-dispatch" | "tool/ptc-dispatch-start")
+        )
+    })
+}
+
+/// The latest `request/header` event before `before`, scanning backward in
+/// bounded windows. A windowed snapshot that starts mid-session may omit the
+/// initial request header (fr logs it once, at the first request), so the
+/// trajectory schema map would otherwise be empty for every loaded tool call.
+fn latest_request_header(
+    services: &dyn Services,
+    face: HistoryFace,
+    session_id: &str,
+    before: u64,
+) -> Result<Option<Value>, String> {
+    let mut end = before;
+    while end > 0 {
+        let from = end.saturating_sub(WINDOW_EVENTS);
+        let rows = fetch_range(services, face, session_id, from, end)?;
+        for event in rows.iter().rev() {
+            if event.get("type").and_then(Value::as_str) == Some("request/header") {
+                return Ok(Some(event.clone()));
+            }
+        }
+        end = from;
+    }
+    Ok(None)
 }
 
 /// The serialized-records budget for one assembled history reply: half the

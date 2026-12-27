@@ -73,7 +73,7 @@ const SECTION_SPECS = [
   { id: 'agent-loop', ns: 'agent-loop', label: 'Agent 循环', order: SECTION_ORDER.agentLoop },
   { id: 'shell', ns: 'shell', label: 'Shell', order: SECTION_ORDER.shell },
   { id: 'subagent', ns: 'subagent', label: '子代理', order: SECTION_ORDER.subagent },
-  { id: 'web-tools', ns: 'tools-builtin', label: 'Web 工具', order: SECTION_ORDER.webTools },
+  { id: 'web-tools', ns: 'tools-builtin', label: '内置工具', order: SECTION_ORDER.webTools },
   { id: 'appearance', ns: undefined, label: '通用', order: SECTION_ORDER.appearance },
   { id: 'shortcuts', ns: undefined, label: '快捷键', order: SECTION_ORDER.shortcuts },
   { id: 'plugins', ns: undefined, label: '插件', order: SECTION_ORDER.plugins },

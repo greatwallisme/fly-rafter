@@ -8,9 +8,19 @@ const tasks = new Map<string, Promise<void>>()
 /** Live aggregate asOfSeq is the minimum of different per-key ages, not a per-key
  * version: use it only as the framework's cached read; the control change feed
  * owns sequenced updates. Cold reads may later be upgraded by that feed. */
-export async function refreshSessionProjections(rpc: RpcCaller, sessionId: string, signal?: AbortSignal): Promise<void> {
+export async function refreshSessionProjections(
+  rpc: RpcCaller,
+  sessionId: string,
+  signal?: AbortSignal,
+  force = false,
+): Promise<void> {
   const running = tasks.get(sessionId)
-  if (running !== undefined) return running
+  if (running !== undefined) {
+    if (!force) return running
+    // A write-triggered refresh must not coalesce onto a read that started
+    // before the write: wait for it to settle, then start a fresh read.
+    await running.catch(() => {})
+  }
   const task = (async () => {
     const value = await callApi<ProjectionSnapshot | null>(rpc, 'session/projections', { sessionId }, signal)
     if (value === null || value.values === undefined) throw unavailableError('会话投影不可用')

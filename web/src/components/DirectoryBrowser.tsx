@@ -54,9 +54,30 @@ export interface DirectoryBrowserProps {
   busy: boolean
 }
 
-/** Failure text from the injected directory operation. */
+/** Localized reasons for the directory picker's stable English refusals. */
+const DIRECTORY_ERROR_REASONS: Readonly<Record<string, string>> = {
+  FS_NOT_FOUND: '目录不存在',
+  FS_PERMISSION_DENIED: '没有权限',
+  FS_NOT_A_DIRECTORY: '不是目录',
+  'not a fully qualified path': '不是绝对路径',
+  'not found': '目录不存在',
+  'permission denied': '没有权限',
+  'not a directory': '不是目录',
+}
+
+/** Failure text from the injected directory operation. The picker's
+ * `cannot list <path>: <reason>` refusals are localized; unknown messages
+ * pass through verbatim. */
 function failureText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  const message = error instanceof Error ? error.message : String(error)
+  const prefix = 'cannot list '
+  if (!message.startsWith(prefix)) return message
+  const rest = message.slice(prefix.length)
+  const separator = rest.lastIndexOf(': ')
+  if (separator <= 0) return message
+  const target = rest.slice(0, separator).replace(/^"|"$/gu, '')
+  const reason = rest.slice(separator + 2)
+  return `无法列出目录“${target}”：${DIRECTORY_ERROR_REASONS[reason] ?? reason}`
 }
 
 const SLOW_SCAN_DELAY_MS = 300

@@ -15,6 +15,7 @@ import { appStore } from '../../state/app-store.ts'
 import { CommandCatalogue } from '../../api/commands.ts'
 import { createReferenceApi } from '../../api/references.ts'
 import { ModelDirectory } from '../../api/model-directory.ts'
+import { refreshSessionProjections } from '../../api/projection-refresh.ts'
 import { PopupController, type PopupState } from './popup.ts'
 import { MenuSession, type CandidateSource, type MenuSnapshot } from './session.ts'
 import { acceptsAttachments, createCommandSource, createContributionList } from './wiring.ts'
@@ -166,6 +167,9 @@ export function useSlashSurfaces(options: UseSlashSurfacesOptions): SlashSurface
         const selection = directory.resolveRow(option.id)
         if (selection === undefined) throw validationError('该模型不在已加载的目录中')
         await directory.select(selection)
+        // The composer chip reads the durable `modelSelection` projection;
+        // the write's read-path checkpoint must run after the select lands.
+        await refreshSessionProjections(rpc, directory.sessionIdOf(), undefined, true)
       },
       consume: () => {},
       focusComposer: () => { inputRef.current?.focus() },

@@ -18,11 +18,16 @@ import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
 import { createWebConnectionRpc } from '../api/index.ts'
 import { AccountMenu } from './account/AccountMenu.tsx'
-import { Menu } from './ui-primitives/index.ts'
+import { Menu, Modal } from './ui-primitives/index.ts'
 import {
   directoryPickerCreateDirectory, directoryPickerList,
 } from '../api/directory-picker.ts'
-import { workspaceCreate } from '../api/workspace.ts'
+import {
+  workspaceCreate,
+  workspaceDelete as deleteWorkspaceCall,
+  workspaceRename as renameWorkspaceCall,
+  type WorkspaceStreams,
+} from '../api/workspace.ts'
 import { DirectoryBrowser } from './DirectoryBrowser.tsx'
 import { BrandMark } from './BrandMark.tsx'
 import type { RowActions } from './session-actions/rows.tsx'
@@ -98,6 +103,11 @@ export interface SidebarProps {
   readonly rowActions?: RowActions
   /** The per-row menu renderer (built by the app from the baseline facts). */
   readonly rowMenu?: (row: SessionSummaryRow, membership: RowMembership) => JSX.Element
+  /** The workspace follow stream (baseline + increments); absent falls back
+   * to one baseline read. */
+  readonly workspaceStreams?: WorkspaceStreams
+  /** Whether the connection is live (the follow stream reopens on flip). */
+  readonly workspaceConnected?: boolean
 }
 
 /** The sidebar root class list (the dsh `SidebarRoot` collapse states).
@@ -138,7 +148,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // `workspace/baseline` loop that starves the event loop — the defect this
   // lane caught when a prompt never started its turn).
   const rpc = useMemo(() => createWebConnectionRpc(), [])
-  const { baseline, refresh: refreshBaseline } = useWorkspaceBaseline(rpc)
+  const { baseline, refresh: refreshBaseline } = useWorkspaceBaseline(
+    rpc,
+    props.workspaceStreams,
+    props.workspaceConnected,
+  )
   // The workspace search capsule (D30): collapsed to the lens button by
   // default; expanding mounts the input (the dsh `_5XhDoq_searchSlot`
   // geometry). The query filters the session rows through `onSearch`
@@ -159,6 +173,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerBusy, setPickerBusy] = useState(false)
   const [pickerError, setPickerError] = useState<string | null>(null)
+  // The workspace row menu's rename/delete dialogs (dsh WorkspaceBrowser).
+  const [workspaceRename, setWorkspaceRename] = useState<{ readonly id: string, readonly title: string } | null>(null)
+  const [workspaceDelete, setWorkspaceDelete] = useState<{ readonly id: string, readonly title: string } | null>(null)
+  const [workspaceTitleDraft, setWorkspaceTitleDraft] = useState('')
+  const [workspaceDialogBusy, setWorkspaceDialogBusy] = useState(false)
   // A subagent child never becomes a sidebar row (the dsh `sessionVisible`):
   // the backend lists children so their parent titles resolve and so a child
   // can be addressed, and the catalogue's dropdown is the only way in.
@@ -177,6 +196,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const treeGrouped = baseline !== undefined
     && baseline.items.length > 0
     && groupBy !== 'flat'
+  const searching = searchQuery.trim() !== ''
   const accountedIds = treeGrouped && baseline !== undefined
     ? new Set(baseline.items.flatMap((item) => item.sessionIds).filter((id) => visibleIds.has(id)))
     : undefined
@@ -223,6 +243,36 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   }, [wide, searchOpen, searchOnExpand, searchQuery])
   const railRootClass = railRootClassName(props.collapsed, settled, everWide.current)
   const buildVersion = localBuildVersion()
+  const submitWorkspaceRename = (): void => {
+    if (workspaceRename === null || workspaceDialogBusy) return
+    const title = workspaceTitleDraft.trim()
+    if (title === '') return
+    setWorkspaceDialogBusy(true)
+    setPickerError(null)
+    void renameWorkspaceCall(rpc, workspaceRename.id, title)
+      .then(async () => {
+        await refreshBaseline()
+        setWorkspaceRename(null)
+      })
+      .catch((reason: unknown) => {
+        setPickerError(reason instanceof Error ? reason.message : String(reason))
+      })
+      .finally(() => { setWorkspaceDialogBusy(false) })
+  }
+  const confirmWorkspaceDelete = (): void => {
+    if (workspaceDelete === null || workspaceDialogBusy) return
+    setWorkspaceDialogBusy(true)
+    setPickerError(null)
+    void deleteWorkspaceCall(rpc, workspaceDelete.id)
+      .then(async () => {
+        await refreshBaseline()
+        setWorkspaceDelete(null)
+      })
+      .catch((reason: unknown) => {
+        setPickerError(reason instanceof Error ? reason.message : String(reason))
+      })
+      .finally(() => { setWorkspaceDialogBusy(false) })
+  }
   return (
     <div className="sidebarCol">
       <div className={railRootClass} id="sidebarRoot">
@@ -424,8 +474,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   error={props.error}
                   onSelect={props.onSelect}
                   searchQuery={searchQuery}
-                  accountedSessionIds={accountedIds}
-                  flatHeading={groupBy === 'flat' ? undefined : '未分组'}
+                  accountedSessionIds={searching ? undefined : accountedIds}
+                  flatHeading={searching || groupBy === 'flat' ? undefined : '未分组'}
                   archivedSessionIds={baseline?.archivedSessionIds ?? []}
                   orderBy={orderBy}
                   archivedFilter={archivedFilter}
@@ -433,7 +483,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     ? undefined
                     : (row) => props.rowMenu?.(row, membershipOf(row))}
                   workspaceGroups={
-                    baseline === undefined || !treeGrouped ? undefined : (
+                    baseline === undefined || !treeGrouped || searching ? undefined : (
                       <WorkspaceGroups
                         baseline={baseline}
                         selectedId={props.selectedId}
@@ -460,6 +510,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                             row as unknown as SessionSummaryRow,
                             membershipOf(row as unknown as SessionSummaryRow),
                           )}
+                        onRenameWorkspace={(id, title) => {
+                          setWorkspaceRename({ id, title })
+                          setWorkspaceTitleDraft(title)
+                        }}
+                        onDeleteWorkspace={(id, title) => { setWorkspaceDelete({ id, title }) }}
                       />
                     )
                   }
@@ -504,6 +559,40 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           })()
         }}
       />
+      <Modal
+        open={workspaceRename !== null}
+        onClose={() => { if (!workspaceDialogBusy) setWorkspaceRename(null) }}
+        title="重命名工作区"
+        closeLabel="关闭"
+        footer={(
+          <>
+            <button type="button" className="button buttonOutline" disabled={workspaceDialogBusy} onClick={() => { setWorkspaceRename(null) }}>取消</button>
+            <button type="button" className="button" disabled={workspaceDialogBusy || workspaceTitleDraft.trim() === ''} onClick={submitWorkspaceRename}>重命名</button>
+          </>
+        )}
+      >
+        <input
+          className="workspaceDialogInput"
+          aria-label="工作区名称"
+          value={workspaceTitleDraft}
+          onChange={(event) => { setWorkspaceTitleDraft(event.currentTarget.value) }}
+          onKeyDown={(event) => { if (event.key === 'Enter') submitWorkspaceRename() }}
+        />
+      </Modal>
+      <Modal
+        open={workspaceDelete !== null}
+        onClose={() => { if (!workspaceDialogBusy) setWorkspaceDelete(null) }}
+        title="删除工作区"
+        closeLabel="关闭"
+        footer={(
+          <>
+            <button type="button" className="button buttonOutline" disabled={workspaceDialogBusy} onClick={() => { setWorkspaceDelete(null) }}>取消</button>
+            <button type="button" className="button buttonDanger" disabled={workspaceDialogBusy} onClick={confirmWorkspaceDelete}>删除</button>
+          </>
+        )}
+      >
+        <p>删除工作区“{workspaceDelete?.title ?? ''}”后，其会话将进入“未分组”。</p>
+      </Modal>
     </div>
   )
 }

@@ -29,7 +29,7 @@ use fr_wire::services::{
 
 use fr_wire::web_rpc::{RpcError, RpcResult};
 use history_window::{
-    HistoryFace, HistoryPage, TurnWindow, cursor_of_total, face_window, history_page,
+    HistoryFace, HistoryPage, TurnWindow, cursor_of_total, history_page, probe_window,
     session_is_live,
 };
 
@@ -420,8 +420,8 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
             return internal(format!("session page liveness probe failed: {error}"));
         }
     };
-    let probe = match face_window(services, face, &session_id, 0, 0) {
-        Ok(Some(probe)) => probe,
+    let (face, probe) = match probe_window(services, face, &session_id) {
+        Ok(Some((face, probe))) => (face, probe),
         // Absence: the stored face's legacy empty object, or a session
         // disposed between the liveness probe and this read.
         Ok(None) => return session_not_found(&session_id),
@@ -1258,7 +1258,7 @@ fn fork_workspace(
     clippy::result_large_err,
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
 )]
-fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(), RpcResult> {
+pub(crate) fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(), RpcResult> {
     // Subagent routing owns a child's identity: dsh's `resolveAgent` answers
     // `session/agent-busy` for `origin === 'subagent'` before any resume or
     // delivery, so generic session faces never continue a child. A child is
@@ -2105,8 +2105,8 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
             )));
         }
     };
-    let probe = match face_window(services, face, &session_id, 0, 0) {
-        Ok(Some(probe)) => probe,
+    let (face, probe) = match probe_window(services, face, &session_id) {
+        Ok(Some((face, probe))) => (face, probe),
         // Absence: the stored face's legacy empty object, or a session
         // disposed between the liveness probe and this read.
         Ok(None) => return Err(address_not_found(address, &session_id)),
@@ -2140,6 +2140,7 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
         cursor,
         records,
         has_more,
+        request_header,
     } = page;
     let assistant_stream = args
         .get("assistantStream")
@@ -2151,6 +2152,9 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
     snapshot.insert("cursor".to_owned(), json!(cursor));
     snapshot.insert("records".to_owned(), Value::Array(records));
     snapshot.insert("hasMore".to_owned(), json!(has_more));
+    if let Some(request_header) = request_header {
+        snapshot.insert("requestHeader".to_owned(), request_header);
+    }
     snapshot.insert(
         "projections".to_owned(),
         json!({ "asOfSeq": cursor.max(0), "values": {} }),

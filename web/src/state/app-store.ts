@@ -65,6 +65,9 @@ export interface TimelineState {
   readonly assistant: readonly AssistantStreamFrame[]
   /** Terminal presentation: set when the stream ended or failed. */
   readonly terminal: { readonly error?: string } | undefined
+  /** The latest `request/header` before the snapshot window (the trajectory
+   * schema seed when the window cut omitted the initial header). */
+  readonly requestHeader?: SessionEventLike
 }
 
 /** The whole application state snapshot. */
@@ -212,7 +215,13 @@ export class AppStore {
    * the resident records below the snapshot window keep their place in
    * front, and `hasMore` stays the resident chain's own answer (a chain
    * reaching seq 0 knows there is nothing below it). */
-  applySnapshot(sessionId: string, events: readonly SessionEventLike[], cursor: number, hasMore: boolean): void {
+  applySnapshot(
+    sessionId: string,
+    events: readonly SessionEventLike[],
+    cursor: number,
+    hasMore: boolean,
+    requestHeader?: SessionEventLike,
+  ): void {
     const current = this.timeline(sessionId)
     const snapshotFirst = events[0]?.seq
     const older = snapshotFirst === undefined
@@ -221,7 +230,13 @@ export class AppStore {
     const mergedHasMore = older.length > 0
       ? (current.events[0]?.seq === 0 ? false : current.hasMore)
       : hasMore
-    this.setTimeline(sessionId, { ...current, events: [...older, ...events], cursor, hasMore: mergedHasMore })
+    this.setTimeline(sessionId, {
+      ...current,
+      events: [...older, ...events],
+      cursor,
+      hasMore: mergedHasMore,
+      requestHeader,
+    })
   }
 
   /** Append one assistant stream frame to one session's timeline. */

@@ -141,40 +141,42 @@ impl ImageRequestPricing for DeepSeekImageRequestPricing<'_> {
     /// Price every image occurrence of one request projection, aligned by
     /// index with the image blocks; non-image blocks are ignored because
     /// the runtime hands the pricing only image occurrences.
-    fn price_images(&self, images: &[ContentBlock]) -> Vec<ImageRequestPrice> {
-        images
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Known(KnownContentBlock::Image {
-                    attachment,
-                    offloaded,
-                }) => Some((attachment, offloaded)),
-                _ => None,
-            })
-            .map(|(reference, offloaded)| {
-                let Some(catalog_model) = &self.catalog_model else {
-                    return ImageRequestPrice {
-                        visual_tokens: 0,
-                        text: text_only_image_text(reference),
+    fn price_images(&self, images: &[ContentBlock]) -> Option<Vec<ImageRequestPrice>> {
+        Some(
+            images
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Known(KnownContentBlock::Image {
+                        attachment,
+                        offloaded,
+                    }) => Some((attachment, offloaded)),
+                    _ => None,
+                })
+                .map(|(reference, offloaded)| {
+                    let Some(catalog_model) = &self.catalog_model else {
+                        return ImageRequestPrice {
+                            visual_tokens: 0,
+                            text: text_only_image_text(reference),
+                        };
                     };
-                };
-                if offloaded.is_some() {
-                    return ImageRequestPrice {
-                        visual_tokens: 0,
-                        text: offloaded_image_text(reference, self.access(reference).as_ref()),
-                    };
-                }
-                let target = resolve_request_image_target(catalog_model, reference);
-                ImageRequestPrice {
-                    visual_tokens: deep_seek_image_tokens(target.width, target.height),
-                    text: request_image_handle_text(
-                        reference,
-                        (target.width, target.height),
-                        self.access(reference).as_ref(),
-                    ),
-                }
-            })
-            .collect()
+                    if offloaded.is_some() {
+                        return ImageRequestPrice {
+                            visual_tokens: 0,
+                            text: offloaded_image_text(reference, self.access(reference).as_ref()),
+                        };
+                    }
+                    let target = resolve_request_image_target(catalog_model, reference);
+                    ImageRequestPrice {
+                        visual_tokens: deep_seek_image_tokens(target.width, target.height),
+                        text: request_image_handle_text(
+                            reference,
+                            (target.width, target.height),
+                            self.access(reference).as_ref(),
+                        ),
+                    }
+                })
+                .collect(),
+        )
     }
 }
 
@@ -313,7 +315,7 @@ mod tests {
         let connection = connection_with(vision_model());
         let pricing = deep_seek_image_request_pricing(&connection, "deepseek-flash", None);
         let block = image_block(reference(4096, 4096), false);
-        let prices = pricing.price_images(&[block]);
+        let prices = pricing.price_images(&[block]).expect("priced");
         assert_eq!(prices.len(), 1);
         assert_eq!(prices[0].visual_tokens, 994);
         assert_eq!(
@@ -327,7 +329,7 @@ mod tests {
 
         // Offloaded occurrences price as substitute text.
         let offloaded = image_block(reference(4096, 4096), true);
-        let prices = pricing.price_images(&[offloaded]);
+        let prices = pricing.price_images(&[offloaded]).expect("priced");
         assert_eq!(prices[0].visual_tokens, 0);
         assert_eq!(
             prices[0].text,
@@ -341,7 +343,7 @@ mod tests {
             }),
             image_block(reference(4096, 4096), false),
         ];
-        assert_eq!(pricing.price_images(&mixed).len(), 1);
+        assert_eq!(pricing.price_images(&mixed).expect("priced").len(), 1);
 
         // A text-only route substitutes every occurrence.
         let text_only = connection_with(CatalogModel {
@@ -349,7 +351,9 @@ mod tests {
             ..vision_model()
         });
         let pricing = deep_seek_image_request_pricing(&text_only, "deepseek-flash", None);
-        let prices = pricing.price_images(&[image_block(reference(4096, 4096), false)]);
+        let prices = pricing
+            .price_images(&[image_block(reference(4096, 4096), false)])
+            .expect("priced");
         assert_eq!(prices[0].visual_tokens, 0);
         assert_eq!(
             prices[0].text,

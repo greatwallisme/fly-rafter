@@ -162,6 +162,23 @@ impl WorkspaceRegistry {
             state.history_backfill_done = true;
             self.storage.global_set(&state)?;
         }
+        // The one-time auto-create backfill (the user-requested follow-up
+        // to PRD 19.2 条 155): an initialized registry whose sessions live
+        // in directories with no workspace row gets one row per
+        // unaccounted canonical cwd. The durable flag keeps a later
+        // workspace delete from resurrecting on the next boot.
+        if !state.history_auto_create_done {
+            // Merge unaccounted headers into existing rows first (sessions
+            // created after the first backfill but before this upgrade),
+            // then create rows for the remaining unmatched cwds.
+            self.backfill_membership()
+                .map_err(|error| format!("workspace history backfill failed: {error}"))?;
+            self.backfill_create_workspaces()
+                .map_err(|error| format!("workspace history auto-create failed: {error}"))?;
+            let mut state = self.state()?;
+            state.history_auto_create_done = true;
+            self.storage.global_set(&state)?;
+        }
         Ok(())
     }
 
@@ -472,6 +489,81 @@ impl WorkspaceRegistry {
             }
         })?;
         Ok(self.record_view(workspace_id, updated))
+    }
+
+    /// Attaches one newly created session to the workspace whose path
+    /// matches its canonical cwd, creating that workspace row when none
+    /// exists (the fr extension for TUI/CLI sessions, which have no
+    /// workspaceId-bearing create face). Subagent children are skipped
+    /// (the dsh session.create only attaches ordinary sessions). A
+    /// session whose cwd cannot resolve or is not a directory is skipped
+    /// without writing.
+    ///
+    /// # Errors
+    ///
+    /// A storage refusal.
+    pub fn attach_or_create_for_session(&self, session_id: &str) -> Result<(), RegistryError> {
+        let _chain = self.lock_chain();
+        let rows = self.headers.list()?;
+        let Some(header) = rows.iter().find(|row| row.id == session_id) else {
+            return Ok(());
+        };
+        if header.origin.as_deref() == Some("subagent") {
+            return Ok(());
+        }
+        let Some(cwd) = &header.cwd else {
+            return Ok(());
+        };
+        let Ok(canonical) = self.paths.canonicalize(cwd) else {
+            return Ok(());
+        };
+        if !self.paths.is_directory(&canonical).unwrap_or(false) {
+            return Ok(());
+        }
+        self.session_paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.to_owned(), canonical.clone());
+        let records: Vec<(String, WorkspaceRecord)> = self
+            .storage
+            .table_entries()?
+            .into_iter()
+            .filter_map(|(id, value)| {
+                WorkspaceRecord::from_value(&value)
+                    .ok()
+                    .map(|row| (id, row))
+            })
+            .collect();
+        if let Some((workspace_id, record)) = records
+            .iter()
+            .find(|(_, record)| record.path == canonical)
+            .cloned()
+        {
+            if record.session_ids.iter().any(|id| id == session_id) {
+                return Ok(());
+            }
+            self.mutate_record(&workspace_id, record, |record| {
+                record.session_ids.insert(0, session_id.to_owned());
+            })?;
+            return Ok(());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let created_at = canonical_instant(header.created_at);
+        let now = canonical_instant(self.clock.now_ms());
+        let record = WorkspaceRecord {
+            path: canonical.clone(),
+            title: self.paths.default_title(&canonical),
+            session_ids: vec![session_id.to_owned()],
+            created_at,
+            updated_at: now,
+        };
+        self.storage.put_record(&id, &record.to_value())?;
+        self.publish_row_upsert(&id, &record);
+        let mut state = self.state()?;
+        state.workspace_ids.insert(0, id);
+        self.storage.global_set(&state)?;
+        self.publish_order_frame(&state.workspace_ids);
+        Ok(())
     }
 
     /// Removes one session from a workspace's account (the dsh
@@ -837,6 +929,9 @@ impl WorkspaceRegistry {
         let mut by_path: std::collections::BTreeMap<String, Vec<(String, i64)>> =
             std::collections::BTreeMap::new();
         for row in self.headers.list()? {
+            if row.origin.as_deref() == Some("subagent") {
+                continue;
+            }
             let Some(canonical) = index.get(&row.id) else {
                 continue;
             };
@@ -876,6 +971,147 @@ impl WorkspaceRegistry {
             record.updated_at = canonical_instant(self.clock.now_ms());
             self.storage.put_record(id, &record.to_value())?;
             self.publish_row_upsert(id, record);
+        }
+        Ok(())
+    }
+
+    /// Creates one workspace row per unaccounted canonical cwd exactly
+    /// once (the user-requested follow-up to PRD 19.2 条 155): the
+    /// initialized registry's sessions created outside the attach chain
+    /// (TUI/CLI) live in directories with no row, so the sidebar shows
+    /// them under Ungrouped forever. This one-time upgrade groups the
+    /// unaccounted headers by canonical cwd, creates a row per group
+    /// (newest-first members, the dsh bootstrap shape), publishes one
+    /// upsert per row, and re-orders the registry by newest header time
+    /// (the dsh bootstrap order). The durable `historyAutoCreateDone`
+    /// flag keeps a later workspace delete from resurrecting.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the one-time auto-create backfill is one transaction (group, create, publish, reorder); splitting it would obscure the atomic flag semantics"
+    )]
+    fn backfill_create_workspaces(&self) -> Result<(), RegistryError> {
+        let _chain = self.lock_chain();
+        let index = self
+            .session_paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let rows = self.headers.list()?;
+        let mut records: Vec<(String, WorkspaceRecord)> = self
+            .storage
+            .table_entries()?
+            .into_iter()
+            .filter_map(|(id, value)| {
+                WorkspaceRecord::from_value(&value)
+                    .ok()
+                    .map(|row| (id, row))
+            })
+            .collect();
+        let mut by_path: std::collections::BTreeMap<String, String> = records
+            .iter()
+            .map(|(id, record)| (record.path.clone(), id.clone()))
+            .collect();
+        let mut accounted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (_, record) in &records {
+            for session in &record.session_ids {
+                accounted.insert(session.clone());
+            }
+        }
+        let mut newest_by_path: std::collections::BTreeMap<String, i64> =
+            std::collections::BTreeMap::new();
+        let mut groups: std::collections::BTreeMap<String, Vec<(String, i64)>> =
+            std::collections::BTreeMap::new();
+        for row in &rows {
+            if row.origin.as_deref() == Some("subagent") {
+                continue;
+            }
+            let Some(canonical) = index.get(&row.id) else {
+                continue;
+            };
+            newest_by_path
+                .entry(canonical.clone())
+                .and_modify(|newest| *newest = (*newest).max(row.created_at))
+                .or_insert(row.created_at);
+            if accounted.contains(&row.id) || by_path.contains_key(canonical) {
+                continue;
+            }
+            groups
+                .entry(canonical.clone())
+                .or_default()
+                .push((row.id.clone(), row.created_at));
+        }
+        let mut created = false;
+        for (path, mut headers) in groups {
+            headers.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+            let session_ids: Vec<String> = headers.iter().map(|(id, _)| id.clone()).collect();
+            if session_ids.is_empty() {
+                continue;
+            }
+            let newest = headers
+                .iter()
+                .map(|(_, created_at)| *created_at)
+                .max()
+                .unwrap_or(0);
+            let created_at = canonical_instant(newest);
+            let id = uuid::Uuid::new_v4().to_string();
+            let record = WorkspaceRecord {
+                path: path.clone(),
+                title: self.paths.default_title(&path),
+                session_ids,
+                created_at: created_at.clone(),
+                updated_at: created_at,
+            };
+            self.storage.put_record(&id, &record.to_value())?;
+            self.publish_row_upsert(&id, &record);
+            by_path.insert(path, id);
+            created = true;
+        }
+        if !created {
+            return Ok(());
+        }
+        // Re-order by newest header time (the dsh bootstrap order), with
+        // the prior registry order as the tiebreak for rows with no
+        // headers (e.g. an explicitly created empty workspace).
+        let mut state = self.state()?;
+        let prior: std::collections::BTreeMap<String, usize> = state
+            .workspace_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.clone(), index))
+            .collect();
+        records = self
+            .storage
+            .table_entries()?
+            .into_iter()
+            .filter_map(|(id, value)| {
+                WorkspaceRecord::from_value(&value)
+                    .ok()
+                    .map(|row| (id, row))
+            })
+            .collect();
+        let mut order: Vec<(String, i64, usize)> = records
+            .into_iter()
+            .map(|(id, record)| {
+                let rank = newest_by_path
+                    .get(&record.path)
+                    .copied()
+                    .unwrap_or(i64::MIN);
+                let prior_rank = prior.get(&id).copied().unwrap_or(usize::MAX);
+                (id, rank, prior_rank)
+            })
+            .collect();
+        order.sort_by(|left, right| {
+            right
+                .1
+                .cmp(&left.1)
+                .then_with(|| left.2.cmp(&right.2))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        let workspace_ids: Vec<String> = order.into_iter().map(|(id, _, _)| id).collect();
+        if workspace_ids != state.workspace_ids {
+            state.workspace_ids.clone_from(&workspace_ids);
+            self.storage.global_set(&state)?;
+            self.publish_order_frame(&state.workspace_ids);
         }
         Ok(())
     }

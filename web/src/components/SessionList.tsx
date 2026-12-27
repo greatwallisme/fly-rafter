@@ -142,7 +142,12 @@ export function SessionList(props: SessionListProps): JSX.Element {
             <div className="groupSection">
               {props.flatHeading !== undefined
                 ? (
-                    <button type="button" className="projectRow">
+                    <button
+                      type="button"
+                      className="projectRow"
+                      role={props.workspaceGroups !== undefined ? 'treeitem' : undefined}
+                      aria-level={props.workspaceGroups !== undefined ? 1 : undefined}
+                    >
                       <span className="slot">
                         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
                       </span>
