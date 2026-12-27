@@ -3,13 +3,14 @@ use super::instruction_flow::{InstructionFlow, tools_changed};
 use super::retry::AttemptEnd;
 use super::turn_boundary::decode_pre_step_decision;
 use super::{
-    AdmissionInputs, DriverError, EVENT_PRE_STEP, EnterStep, PreparedStep, RequestBuild,
-    StepEndReason, is_runtime_context_message, is_user_message,
+    AdmissionInputs, AgentOptions, DriverError, EVENT_PRE_STEP, EnterStep, PreparedStep,
+    RequestBuild, StepEndReason, is_runtime_context_message, is_user_message,
 };
 use crate::agent_events::PreStepDecision;
 use crate::agent_events::PreStepEventPayload;
 use crate::agent_events::PreStepPayload;
 use crate::inbox::InboxTarget;
+use crate::model_selection::{logged_route, same_route, selection_route, switch_notice};
 use crate::outbound::WATERFALL_MODE;
 use crate::runtime_context::SystemPromptDecisionInput;
 use crate::runtime_context::project_system_prompt;
@@ -40,9 +41,21 @@ impl LoopDriver {
             .claim(target, turn)
             .map_err(DriverError::Inbox)?;
         // The admitted follow-up selection pins this turn (dsh
-        // `onInboxClaimed` + `pinTurn`); a later `SET_OPTIONS` only
-        // affects the next turn.
+        // `onInboxClaimed` + `pinTurn`): a later `SET_OPTIONS` cannot
+        // touch the pinned turn and applies from the next step's snapshot
+        // once the pin releases.
         self.io.mailbox().pin_selection(turn, &claimed);
+        // The step's request selection is read once here (dsh
+        // `selection.assembled`, captured at prompt assembly): the
+        // route-change notice below and every attempt's request seed
+        // consume the same snapshot, so a `SET_OPTIONS` landing mid-step
+        // applies from the next step and can never split the two surfaces.
+        // The logged header the notice compares against is the same
+        // session-read snapshot the seed baselines on.
+        let options = self.io.mailbox().effective_options(turn);
+        self.state.set_assembled_options(options.clone());
+        self.ensure_persisted_header()?;
+        let claimed_count = claimed.len();
         let assembly = self
             .seams
             .prompt_mut()
@@ -174,6 +187,7 @@ impl LoopDriver {
                 folded?
             }
         };
+        let decision = self.append_route_change_notice(decision, &options, claimed_count, step);
         Ok(match decision {
             PreStepDecision::Reject => PreparedStep::Reject,
             PreStepDecision::Enter {
@@ -185,6 +199,55 @@ impl LoopDriver {
                 assembly,
             }),
         })
+    }
+
+    /// Appends the model-selection notice to an admitted batch (dsh
+    /// `installModelSelection`'s `agent/pre-step` prepend listener,
+    /// core/agent/src/model-selection.ts:113-131).
+    ///
+    /// The listener is outermost, so its post-`next` append lands after
+    /// every inner listener: the runtime context, the skill injections and
+    /// the instructions fold. The batch's last message then tells the
+    /// model the turns above it came from another route; the first
+    /// request a switched route serves carries it, and a failure before
+    /// the header commits repeats it on the next request because the
+    /// comparison reads the logged header.
+    ///
+    /// An empty batch the loop would skip stays empty — a notice never
+    /// buys a request (dsh `decision.messages.length === 0 && (step === 1
+    /// || messages.length > 0)`: the empty first step and the emptied
+    /// offered continuation).
+    fn append_route_change_notice(
+        &self,
+        decision: PreStepDecision,
+        options: &AgentOptions,
+        claimed_count: usize,
+        step: u64,
+    ) -> PreStepDecision {
+        let (mut messages, starts_request_series) = match decision {
+            PreStepDecision::Enter {
+                messages,
+                starts_request_series,
+            } => (messages, starts_request_series),
+            PreStepDecision::Reject => return decision,
+        };
+        if messages.is_empty() && (step == 1 || claimed_count > 0) {
+            return PreStepDecision::Enter {
+                messages,
+                starts_request_series,
+            };
+        }
+        let previous = self.state.persisted_header().and_then(logged_route);
+        let selected = selection_route(options);
+        if let (Some(previous), Some(selected)) = (previous, selected)
+            && !same_route(previous, selected)
+        {
+            messages.push(switch_notice(self.io.next_id(), previous, selected));
+        }
+        PreStepDecision::Enter {
+            messages,
+            starts_request_series,
+        }
     }
     /// Executes one admitted step (dsh `step`): render once, then retry
     /// the request loop until one attempt settles.

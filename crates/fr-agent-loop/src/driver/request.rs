@@ -1,6 +1,7 @@
 use super::LoopDriver;
 use super::{
-    DriverError, PreparedCall, RequestBuild, developer_message, request_proposal, to_wire_config,
+    AgentOptions, DriverError, PreparedCall, RequestBuild, developer_message, request_proposal,
+    to_wire_config,
 };
 use crate::agent_events::RequestPayload;
 use fr_llm::adapter::GenerateOptions;
@@ -23,19 +24,82 @@ use fr_wire::event::SurfaceOp;
 use fr_wire::event::event_type;
 use std::collections::HashSet;
 
+/// The inputs of one request seed (dsh `prepareRequest`'s `seedConfig`).
+#[derive(Clone, Copy)]
+pub(super) struct RequestSeed<'a> {
+    /// The selection effective for this step: the pre-step snapshot of
+    /// the pin-then-declared read.
+    pub(super) options: &'a AgentOptions,
+    /// The session's latest request header (a resumed conversation's
+    /// baseline); `None` on a fresh session.
+    pub(super) header: Option<&'a EpochHeader>,
+    /// Whether this instance already published a header: then `header`
+    /// is the seed baseline instead of the selection alone.
+    pub(super) header_logged: bool,
+}
+
+/// The config one request proposes: dsh `prepareRequest` composed with
+/// the `installModelSelection` `agent/request` override.
+///
+/// dsh agent-loop/src/agent.ts:583-590 and core/agent/src/model-selection.ts:97-112;
+/// fr inlines the override at the seed because no plugin listens to
+/// `agent/request`.
+///
+/// The first request of an instance seeds from the selection alone: its
+/// route, its explicit effort, and its output cap. A resumed instance
+/// restores only an effort the logged header owns explicitly for that
+/// exact model (dsh `persistedReasoningEffort`). Every later request seeds
+/// from the logged header minus the adapter-derived values and then
+/// overlays the selection's route and effort — so a `/model` switch
+/// reaches the next request instead of riding the previous header, the
+/// previous model's explicit effort never follows a switched route, and a
+/// selection declaring no route keeps the logged one (the middleware
+/// route tolerance).
+#[must_use]
+pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
+    let provider = seed.options.provider.clone().unwrap_or_default();
+    let model = seed.options.model.clone().unwrap_or_default();
+    let persisted_effort = seed
+        .header
+        .filter(|header| header.config.provider == provider && header.config.model == model)
+        .filter(|header| {
+            header
+                .adapter_defaults
+                .as_ref()
+                .is_none_or(|defaults| defaults.reasoning_effort.is_none())
+        })
+        .and_then(|header| header.config.controls.reasoning_effort.clone());
+    let effort = seed.options.reasoning_effort.clone().or(persisted_effort);
+    let Some(header) = seed.header.filter(|_| seed.header_logged) else {
+        return LlmCallConfig {
+            provider,
+            model,
+            controls: CallControls {
+                reasoning_effort: effort,
+                max_tokens: seed.options.max_tokens,
+                ..CallControls::default()
+            },
+            agent_loop: false,
+        };
+    };
+    let mut config = request_proposal(header);
+    if seed.options.provider.is_some() {
+        config.provider = provider;
+    }
+    if seed.options.model.is_some() {
+        config.model = model;
+    }
+    config.controls.reasoning_effort = effort;
+    config
+}
+
 impl LoopDriver {
-    /// Resolves the request config and binds its adapter (dsh
-    /// `prepareRequest`), tolerating `NO_ADAPTER` for middleware-proposed
-    /// routes.
-    pub(super) fn prepare_request(
-        &mut self,
-        turn: u64,
-        step: u64,
-    ) -> Result<(LlmCallConfig, Option<PreparedCall>), DriverError> {
-        // The persisted header is the session's single-writer baseline. Read
-        // it once per driver lifetime (resume/first step); daemon steps reuse
-        // the cached snapshot instead of serializing the full tool declaration
-        // list over the session wire every step.
+    /// Loads the session's logged header once per driver lifetime. dsh
+    /// reads `session.requestHeader()` per step; the fr seam caches the
+    /// snapshot because the full tool declaration list crosses the session
+    /// wire. The pre-step route-change notice and the request seed read
+    /// the same snapshot.
+    pub(super) fn ensure_persisted_header(&mut self) -> Result<(), DriverError> {
         if !self.state.persisted_header_loaded() {
             let header = self
                 .seams
@@ -44,49 +108,35 @@ impl LoopDriver {
                 .map_err(DriverError::Session)?;
             self.state.load_persisted_header(header);
         }
-        // The effective route: the turn-pinned selection first, then the
-        // live declared options (the M3 ACP model-control face).
-        let options = self
-            .io
-            .mailbox()
-            .pinned_selection(turn)
-            .unwrap_or_else(|| self.io.mailbox().declared_options());
-        let route = LlmCallConfig {
-            provider: options.provider.clone().unwrap_or_default(),
-            model: options.model.clone().unwrap_or_default(),
-            controls: CallControls::default(),
-            agent_loop: false,
-        };
-        // A loop instance starts from its declared route, restoring only
-        // an explicit effort owned by that exact model.
-        let persisted_effort = self
-            .state
-            .persisted_header()
-            .filter(|header| {
-                header.config.provider == route.provider && header.config.model == route.model
-            })
-            .filter(|header| {
-                header
-                    .adapter_defaults
-                    .as_ref()
-                    .is_none_or(|defaults| defaults.reasoning_effort.is_none())
-            })
-            .and_then(|header| header.config.controls.reasoning_effort.clone());
-        let effort = options.reasoning_effort.clone().or(persisted_effort);
-        let seed = if self.state.request_header_logged() {
-            let Some(persisted) = self.state.persisted_header() else {
-                return Err(DriverError::Text(format!(
-                    "agent \"{}\": logged request header is missing from the session read",
-                    self.io.session_id()
-                )));
-            };
-            request_proposal(persisted)
-        } else {
-            let mut seed = route;
-            seed.controls.reasoning_effort = effort;
-            seed.controls.max_tokens = options.max_tokens;
-            seed
-        };
+        Ok(())
+    }
+
+    /// Resolves the request config and binds its adapter (dsh
+    /// `prepareRequest`), tolerating `NO_ADAPTER` for middleware-proposed
+    /// routes.
+    ///
+    /// The seed reads the step's pre-step selection snapshot
+    /// (`TurnState::assembled_options`), so every attempt of one step
+    /// routes the same.
+    pub(super) fn prepare_request(
+        &mut self,
+        turn: u64,
+        step: u64,
+    ) -> Result<(LlmCallConfig, Option<PreparedCall>), DriverError> {
+        self.ensure_persisted_header()?;
+        // An instance that logged a header holds its snapshot: the seed
+        // baseline is a logged fact, never a stale guess.
+        if self.state.request_header_logged() && self.state.persisted_header().is_none() {
+            return Err(DriverError::Text(format!(
+                "agent \"{}\": logged request header is missing from the session read",
+                self.io.session_id()
+            )));
+        }
+        let seed = request_seed(RequestSeed {
+            options: self.state.assembled_options(),
+            header: self.state.persisted_header(),
+            header_logged: self.state.request_header_logged(),
+        });
         let proposed = self
             .io
             .events()

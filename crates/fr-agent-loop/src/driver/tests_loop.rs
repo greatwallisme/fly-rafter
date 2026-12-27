@@ -6,9 +6,11 @@ use super::is_user_message;
 use super::test_support::*;
 use crate::agent_events::ErrorPayload;
 use crate::plugin_shell::InboundCommand;
+use fr_llm::adapter::RequestMessage;
 use fr_wire::ContentBlock;
 use fr_wire::KnownContentBlock;
 use fr_wire::event::EpochHeader;
+use fr_wire::event::RequestHeaderReason;
 use fr_wire::event::SessionEventData;
 use fr_wire::event::ToolResultError;
 use fr_wire::message::Message;
@@ -1377,4 +1379,219 @@ fn user_source_predicate() {
     let other_envelope: Message =
         serde_json::from_value(serde_json::json!({ "role": "custom" })).expect("fixture message");
     assert!(!is_user_message(&other_envelope));
+}
+
+/// Whether one message source is the `model-selection` notice kind.
+fn is_model_selection_source(source: &fr_wire::message::MessageSource) -> bool {
+    matches!(
+        source,
+        fr_wire::message::MessageSource::Other(raw)
+            if raw.get("kind").and_then(serde_json::Value::as_str)
+                == Some(crate::model_selection::NOTICE_SOURCE_KIND)
+    )
+}
+
+/// The `model-selection` notice texts of one model-visible batch (the
+/// user-role messages whose source rides the `model-selection` kind).
+fn model_selection_notices(batch: &[RequestMessage]) -> Vec<String> {
+    batch
+        .iter()
+        .filter_map(|message| match message {
+            RequestMessage::Durable(message @ Message::Known(known)) => {
+                let fr_wire::message::KnownMessage::User { source, .. } = known.as_ref() else {
+                    return None;
+                };
+                is_model_selection_source(source).then(|| single_text(message).unwrap_or_default())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `(reason, provider, model)` triples of the logged request headers.
+fn logged_headers(session: &Arc<Mutex<TestSession>>) -> Vec<(RequestHeaderReason, String, String)> {
+    session
+        .lock()
+        .expect("test session lock")
+        .typed("request/header")
+        .iter()
+        .map(|event| match &event.data {
+            SessionEventData::RequestHeader(data) => (
+                data.reason,
+                data.header.config.provider.clone(),
+                data.header.config.model.clone(),
+            ),
+            _ => panic!("a request/header event"),
+        })
+        .collect()
+}
+
+/// The `(provider, model, effort)` triples the LLM double was asked to
+/// prepare, in request order.
+fn prepared_routes(llm: &Arc<Mutex<ScriptedLlm>>) -> Vec<(String, String, Option<String>)> {
+    llm.lock()
+        .expect("llm lock")
+        .prepared
+        .iter()
+        .map(|config| {
+            (
+                config.provider.clone(),
+                config.model.clone(),
+                config
+                    .controls
+                    .reasoning_effort
+                    .as_ref()
+                    .map(|effort| effort.as_str().to_owned()),
+            )
+        })
+        .collect()
+}
+
+/// Switches the declared route through the `SET_OPTIONS` face.
+fn select_route(mailbox: &Arc<crate::plugin_shell::SessionMailbox>, effort: Option<&str>) {
+    mailbox.apply_selection(&crate::plugin_shell::RouteSelection {
+        provider: Some("q".to_owned()),
+        model: Some("n".to_owned()),
+        reasoning_effort: effort.map(fr_wire::ReasoningEffortId::new),
+    });
+}
+
+/// Submits one next-turn prompt and waits for the given number of ended
+/// turns.
+fn run_turn(
+    mailbox: &Arc<crate::plugin_shell::SessionMailbox>,
+    session: &Arc<Mutex<TestSession>>,
+    id: &str,
+    ended: usize,
+) {
+    mailbox.enqueue(InboundCommand::Input {
+        target: crate::inbox::InboxTarget::NextTurn,
+        message: user_message(id, "task"),
+        wakeup: true,
+    });
+    wait_for(
+        session,
+        |session| session.typed("turn/end").len() >= ended,
+        "the turn ends",
+    );
+}
+
+/// A `SET_OPTIONS` landing between turns reaches the next request (the M3
+/// ACP model-control face; dsh `installModelSelection`): the second
+/// `prepare_call` carries the switched route and effort, and the header
+/// change is logged with the new route. Before the fix the seed rode the
+/// previous header and the switch only reached the status face.
+#[test]
+fn a_live_selection_switch_routes_the_next_request() {
+    let harness = harness(vec![
+        ScriptedLlm::text_generation("one"),
+        ScriptedLlm::text_generation("two"),
+    ]);
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    run_turn(&harness.mailbox, &harness.session, "m1", 1);
+    select_route(&harness.mailbox, Some("low"));
+    run_turn(&harness.mailbox, &harness.session, "m2", 2);
+    assert_eq!(
+        prepared_routes(&harness.llm),
+        [
+            ("p".to_owned(), "m".to_owned(), None),
+            ("q".to_owned(), "n".to_owned(), Some("low".to_owned())),
+        ]
+    );
+    assert_eq!(
+        logged_headers(&harness.session),
+        [
+            (RequestHeaderReason::Initial, "p".to_owned(), "m".to_owned()),
+            (RequestHeaderReason::Change, "q".to_owned(), "n".to_owned()),
+        ],
+        "the switched route is a logged header change"
+    );
+    drop(thread);
+}
+
+/// The first request a switched route serves ends with the durable
+/// `[model changed: …]` notice (dsh `installModelSelection`'s pre-step
+/// listener): it is the batch's last message, it is logged as a
+/// `user/message` whose source is the `model-selection` kind, and the
+/// unchanged first request carries none.
+#[test]
+fn a_switched_route_appends_the_model_changed_notice() {
+    let harness = harness(vec![
+        ScriptedLlm::text_generation("one"),
+        ScriptedLlm::text_generation("two"),
+    ]);
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    run_turn(&harness.mailbox, &harness.session, "m1", 1);
+    select_route(&harness.mailbox, None);
+    run_turn(&harness.mailbox, &harness.session, "m2", 2);
+    let requests = harness.llm.lock().expect("llm lock").requests.clone();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        model_selection_notices(&requests[0]).is_empty(),
+        "an unchanged route appends no notice"
+    );
+    assert_eq!(
+        model_selection_notices(&requests[1]),
+        [
+            "[model changed: assistant turns above this point were generated by p/m; the session continues with q/n]"
+        ]
+    );
+    assert!(
+        matches!(requests[1].last(), Some(RequestMessage::Durable(_))),
+        "the notice is the batch's last message"
+    );
+    // The notice is durable: one logged `user/message` carries the
+    // `model-selection` source, so deriveMessages keeps it in the history.
+    let session = harness.session.lock().expect("test session lock");
+    let logged_notices = session
+        .typed("user/message")
+        .iter()
+        .filter(|event| match &event.data {
+            SessionEventData::UserMessage(Message::Known(known)) => {
+                is_model_selection_source(known.source())
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(logged_notices, 1);
+    drop(session);
+    drop(thread);
+}
+
+/// The follow-up selection carrier pins its turn (dsh `onInboxClaimed` +
+/// `pinTurn`): the pinned route wins over the declared one for exactly
+/// that turn, and the next turn falls back to the declared route.
+#[test]
+fn a_pinned_selection_routes_its_turn_then_releases() {
+    let harness = harness(vec![
+        ScriptedLlm::text_generation("one"),
+        ScriptedLlm::text_generation("two"),
+        ScriptedLlm::text_generation("three"),
+    ]);
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    run_turn(&harness.mailbox, &harness.session, "m1", 1);
+    harness.mailbox.queue_selection(
+        "m2",
+        super::AgentOptions {
+            provider: Some("r".to_owned()),
+            model: Some("x".to_owned()),
+            reasoning_effort: None,
+            max_tokens: None,
+        },
+    );
+    run_turn(&harness.mailbox, &harness.session, "m2", 2);
+    run_turn(&harness.mailbox, &harness.session, "m3", 3);
+    let routes: Vec<(String, String)> = prepared_routes(&harness.llm)
+        .into_iter()
+        .map(|(provider, model, _)| (provider, model))
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("p".to_owned(), "m".to_owned()),
+            ("r".to_owned(), "x".to_owned()),
+            ("p".to_owned(), "m".to_owned()),
+        ]
+    );
+    drop(thread);
 }

@@ -243,6 +243,11 @@ pub(super) struct TurnState {
     assistant_stream_revision: Arc<AtomicU64>,
     kick_pending: bool,
     current_route: Option<ToolRoute>,
+    /// The selection this step's requests run under (dsh
+    /// `selection.assembled`): the pre-step snapshot every attempt of the
+    /// step reuses, so a `SET_OPTIONS` landing mid-step applies from the
+    /// next step and never splits the admitted notice from the request.
+    assembled_options: AgentOptions,
 }
 
 impl TurnState {
@@ -264,6 +269,7 @@ impl TurnState {
             assistant_stream_revision: Arc::new(AtomicU64::new(0)),
             kick_pending: false,
             current_route: None,
+            assembled_options: AgentOptions::default(),
         }
     }
 
@@ -366,6 +372,17 @@ impl TurnState {
 
     pub(super) fn current_route(&self) -> Option<ToolRoute> {
         self.current_route.clone()
+    }
+
+    /// Records the step's request selection snapshot (the pre-step read of
+    /// the mailbox's effective options).
+    pub(super) fn set_assembled_options(&mut self, options: AgentOptions) {
+        self.assembled_options = options;
+    }
+
+    /// The selection this step's requests run under.
+    pub(super) const fn assembled_options(&self) -> &AgentOptions {
+        &self.assembled_options
     }
 }
 

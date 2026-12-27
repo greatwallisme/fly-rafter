@@ -358,6 +358,23 @@ impl SessionMailbox {
             .clone()
     }
 
+    /// The options one turn's requests assemble under (the dsh
+    /// `selection.current` read).
+    ///
+    /// The selection pinned for that exact turn wins while it runs, else
+    /// the live declared options apply. The driver snapshots this once per
+    /// step so the admitted notice and the request config can never
+    /// disagree.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shared lock is poisoned (a holder panicked).
+    #[must_use]
+    pub fn effective_options(&self, turn: u64) -> AgentOptions {
+        self.pinned_selection(turn)
+            .unwrap_or_else(|| self.declared_options())
+    }
+
     /// Applies one live `SET_OPTIONS` selection: present fields replace
     /// the declared values, absent fields stay (the dsh
     /// `set_config_option` single-field mutation), and the query route

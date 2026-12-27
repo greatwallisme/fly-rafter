@@ -68,11 +68,15 @@ pub mod agent {
     /// scope, fr mounts it per session in a dougong realm).
     pub const METHOD_REALM_ADOPT: u32 = 13;
     /// `{sessionId, provider?, model?, reasoningEffort?}` → `{}` — apply
-    /// one live selection to the session's future turns.
+    /// one live selection to the session's future requests.
     ///
     /// This is the M3 ACP `session/set_config_option` face. Absent fields
-    /// stay unchanged; a concurrent option change lands on the next turn,
-    /// while the current turn keeps its admitted pin.
+    /// stay unchanged. The selection is read per step at prompt assembly
+    /// (the dsh `selection.assembled` snapshot): it lands on the next
+    /// request of an idle agent or the next step of a running one, while a
+    /// turn holding an admitted follow-up selection pin keeps that pin
+    /// until the turn ends. The first request a switched route serves
+    /// carries the dsh `[model changed: …]` notice.
     pub const METHOD_SET_OPTIONS: u32 = 14;
     /// `{sessionId}` → `{}` — dispose one live session's scope.
     ///

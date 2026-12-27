@@ -674,3 +674,6 @@ mod tests_instructions;
 
 #[cfg(test)]
 mod tests_dispatch_retry;
+
+#[cfg(test)]
+mod tests_request_seed;
