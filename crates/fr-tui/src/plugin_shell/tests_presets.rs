@@ -222,6 +222,81 @@ fn select_model_without_an_explicit_effort_resolves_the_route_default() {
     }));
 }
 
+/// The pick's effort is exactly what it names (the dsh pick rule): after a
+/// previous `max`, a `/model` pick without an effort drops the stale effort
+/// from the projection — the new route's declared default fills the footer
+/// when it has one, and a route without one hides the segment — so the
+/// footer and the border colour match the effort the agent actually runs
+/// with instead of the previous pick.
+#[test]
+fn select_model_without_an_effort_drops_the_previous_effort() {
+    let link = FakeLink::default();
+    let host = HostLink::new(host_exports(&link));
+    link.script(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+        json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+    );
+    link.script(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_LIST_MODELS,
+        json!({"models": [
+            {"id": "deepseek-flash", "name": "DeepSeek Flash"},
+            {"id": "deepseek-pro", "name": "DeepSeek Pro"},
+        ]}),
+    );
+    link.script(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+        json!({
+            "context": {"contextWindow": 128_000},
+            "reasoning": {"defaultEffort": "high"},
+        }),
+    );
+    let mut model = Model::new("s1", "/work");
+    model.reasoning_effort = Some("max".to_owned());
+    let choice = crate::details::ModelChoice {
+        provider: "deepseek-official".to_owned(),
+        model: "deepseek-pro".to_owned(),
+        reasoning_effort: None,
+    };
+    let notice = select_model(&host, &mut model, &choice, false).expect("selection applies");
+    assert_eq!(
+        model.reasoning_effort.as_deref(),
+        Some("high"),
+        "the previous pick's effort does not survive the pick; the route default fills"
+    );
+    assert!(!notice.contains("(effort max)"), "{notice}");
+    // A route that declares no default effort hides the segment instead of
+    // keeping the stale one (the catalog scripts are one-shot per call).
+    link.script(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+        json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+    );
+    link.script(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_LIST_MODELS,
+        json!({"models": [
+            {"id": "deepseek-flash", "name": "DeepSeek Flash"},
+            {"id": "deepseek-pro", "name": "DeepSeek Pro"},
+        ]}),
+    );
+    link.script(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+        json!({"context": {"contextWindow": 64_000}}),
+    );
+    let choice = crate::details::ModelChoice {
+        provider: "deepseek-official".to_owned(),
+        model: "deepseek-flash".to_owned(),
+        reasoning_effort: None,
+    };
+    let notice = select_model(&host, &mut model, &choice, false).expect("selection applies");
+    assert_eq!(model.reasoning_effort, None, "no stale effort remains");
+    assert!(!notice.contains("effort"), "{notice}");
+}
+
 #[test]
 fn select_model_applies_the_live_options_and_durable_pick() {
     let link = FakeLink::default();

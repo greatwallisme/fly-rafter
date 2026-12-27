@@ -313,14 +313,17 @@ pub(super) fn select_model(
     link.require(agent::SERVICE_NAME, agent::METHOD_SET_OPTIONS, &bytes)?;
     model.provider = Some(choice.provider.clone());
     model.model = Some(choice.model.clone());
-    if let Some(effort) = &choice.reasoning_effort {
-        model.reasoning_effort = Some(effort.clone());
-    }
+    // The pick's effort is exactly what it names (the dsh pick rule): a
+    // selection without one runs the route at the provider default, so
+    // the projection must not keep the previous effort either.
+    choice
+        .reasoning_effort
+        .clone_into(&mut model.reasoning_effort);
     // A route switch invalidates the old window denominator; resolve the
     // new route's declaration (a route without one stays hidden). When the
-    // selection carried no effort and none was set before, the route's
-    // declared default fills it so the border colour and footer follow the
-    // adapter's actual default.
+    // selection carried no effort, the route's declared default fills the
+    // footer so the border colour and the `effort` segment follow the
+    // adapter's actual default instead of the previous pick.
     model.ctx_window = 0;
     crate::backfill::resolve_route_info(link, model);
     // The durable pick (the dsh `selectForNextRequest` record): a failed

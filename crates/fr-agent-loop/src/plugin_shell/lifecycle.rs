@@ -558,6 +558,50 @@ pub(super) fn create_session_driver(state: &ShellState, payload: &[u8]) -> Resul
     )
 }
 
+/// The effort a resumed session continues on when the resume names a
+/// route but no effort.
+///
+/// dsh: a resume's options are not a pick — `selection.current = picked
+/// ?? loggedHeader.config` keeps the logged selection, effort included.
+/// Only an effort the logged header owns explicitly for the route the
+/// resume will run under continues (an adapter-defaulted effort is not a
+/// conversation choice; another route's effort is not this one's). A
+/// missing header or a failed read continues nothing: the first-request
+/// seed still restores the same-route explicit effort (dsh
+/// `persistedReasoningEffort`).
+fn continued_effort(
+    outbound: &Outbound,
+    session_id: &str,
+    options: &AgentOptions,
+) -> Option<fr_wire::ReasoningEffortId> {
+    if options.reasoning_effort.is_some() {
+        return None;
+    }
+    let body = serde_json::to_vec(&serde_json::json!({ "id": session_id })).ok()?;
+    let reply = outbound
+        .require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+            &body,
+        )
+        .ok()?;
+    let reply: serde_json::Value = serde_json::from_slice(&reply).ok()?;
+    let header: fr_wire::event::EpochHeader =
+        serde_json::from_value(reply.get("header")?.clone()).ok()?;
+    let (provider, model) = crate::model_selection::effective_route(options, Some(&header));
+    if header.config.provider != provider || header.config.model != model {
+        return None;
+    }
+    if header
+        .adapter_defaults
+        .as_ref()
+        .is_some_and(|defaults| defaults.reasoning_effort.is_some())
+    {
+        return None;
+    }
+    header.config.controls.reasoning_effort
+}
+
 /// The realm-local RESUME arm (the dsh `agents.resume` wire face),
 /// served by a [`Role::Child`] activation: guard the local registry,
 /// take the persistence write claim and crash-repair closers
@@ -601,18 +645,21 @@ pub(super) fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Resul
             },
             Ok,
         )?;
-    attach_session_driver(
-        state,
-        &request.session_id,
-        &cwd,
-        AgentOptions {
-            provider: request.provider,
-            model: request.model,
-            reasoning_effort: request.reasoning_effort,
-            max_tokens: validated_max_tokens(request.max_tokens)?,
-        },
-        "resume",
-    )
+    let session_id = request.session_id;
+    let mut options = AgentOptions {
+        provider: request.provider,
+        model: request.model,
+        reasoning_effort: request.reasoning_effort,
+        max_tokens: validated_max_tokens(request.max_tokens)?,
+    };
+    // dsh: a resumed session continues on the effort it last ran with
+    // when the resume names the route but no effort — the resume's
+    // options are not a pick, and `selection.current = picked ??
+    // loggedHeader.config` keeps the logged selection, effort included.
+    if let Some(effort) = continued_effort(&outbound, &session_id, &options) {
+        options.reasoning_effort = Some(effort);
+    }
+    attach_session_driver(state, &session_id, &cwd, options, "resume")
 }
 
 /// Publishes the serial `agent/created` lifecycle event after the

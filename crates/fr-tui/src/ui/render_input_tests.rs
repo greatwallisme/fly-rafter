@@ -797,6 +797,13 @@ fn help_panel_is_dynamic_scrollable_and_lists_bindings() {
     let frame = frame_text(&draw_terminal(&mut model, 100, 24));
     assert!(frame.contains(HELP_ROWS[0]), "{frame}");
     assert!(frame.contains("/details"), "{frame}");
+    // The help rows list only commands the TUI owns: `/workflows` left
+    // with the panel-parity split (1b50957 — the workflow surface is the
+    // fr-workflow-studio plugin's), so a stale pointer is a defect.
+    assert!(
+        !HELP_ROWS.iter().any(|row| row.contains("/workflows")),
+        "{HELP_ROWS:?}"
+    );
     let page_down = crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::PageDown,
         crossterm::event::KeyModifiers::NONE,

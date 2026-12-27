@@ -100,8 +100,19 @@ pub(super) fn status_reply(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<
 
 /// Applies one live selection to a registered session (the M3 ACP
 /// `SET_OPTIONS` arm); unknown sessions refuse without minting a mailbox.
+/// An empty route half refuses by name: it would otherwise ride every
+/// later request's seed and trip the loop's "has no provider/model"
+/// diagnostic, which names neither the empty field nor the declared route.
 pub(super) fn set_options(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: SetOptionsRequest = parse(payload, "set-options")?;
+    for (field, half) in [
+        ("provider", &request.selection.provider),
+        ("model", &request.selection.model),
+    ] {
+        if half.as_deref() == Some("") {
+            return Err(format!("set-options: {field} must not be empty"));
+        }
+    }
     let mailbox = {
         sessions
             .sessions

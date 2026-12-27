@@ -1716,6 +1716,266 @@ fn pinned_selection_lives_for_one_turn() {
     assert!(mailbox.pinned_selection(2).is_none());
 }
 
+/// The dsh pick rule: an effort the pick names installs; a pick without
+/// one runs at the provider default — the previous effort never outlives
+/// the pick that set it, whether the route changed or not. An effort-only
+/// or partial pick leaves the other declared route fields alone.
+#[test]
+fn apply_selection_follows_the_dsh_pick_rule() {
+    let map = empty_map();
+    let mailbox = session_mailbox(&map, "s1");
+    let effort = |value: &str| Some(fr_wire::ReasoningEffortId::new(value));
+    mailbox.set_declared_options(AgentOptions {
+        provider: Some("p".to_owned()),
+        model: Some("m".to_owned()),
+        reasoning_effort: effort("high"),
+        max_tokens: Some(64),
+    });
+    // An effort-only pick keeps the route and the cap.
+    mailbox.apply_selection(&crate::plugin_shell::RouteSelection {
+        reasoning_effort: effort("low"),
+        ..Default::default()
+    });
+    assert_eq!(
+        mailbox.declared_options(),
+        AgentOptions {
+            provider: Some("p".to_owned()),
+            model: Some("m".to_owned()),
+            reasoning_effort: effort("low"),
+            max_tokens: Some(64),
+        }
+    );
+    // A same-route re-pick without an effort is the provider default: the
+    // previous pick's effort does not survive it (dsh `selectModel` builds
+    // `selected` without an effort and the override drops the inherited
+    // one — the ACP "provider default" choice lands here too).
+    mailbox.apply_selection(&crate::plugin_shell::RouteSelection {
+        provider: Some("p".to_owned()),
+        model: Some("m".to_owned()),
+        reasoning_effort: None,
+    });
+    assert_eq!(
+        mailbox.declared_options(),
+        AgentOptions {
+            provider: Some("p".to_owned()),
+            model: Some("m".to_owned()),
+            reasoning_effort: None,
+            max_tokens: Some(64),
+        },
+        "a pick without an effort clears the previous effort on the same route"
+    );
+    // A route change naming an effort installs it; a half pick without one
+    // clears it as well (the pick is the whole selection's effort).
+    mailbox.apply_selection(&crate::plugin_shell::RouteSelection {
+        provider: Some("r".to_owned()),
+        model: Some("x".to_owned()),
+        reasoning_effort: effort("max"),
+    });
+    assert_eq!(mailbox.declared_options().reasoning_effort, effort("max"));
+    mailbox.apply_selection(&crate::plugin_shell::RouteSelection {
+        provider: Some("r".to_owned()),
+        reasoning_effort: None,
+        ..Default::default()
+    });
+    assert_eq!(
+        mailbox.declared_options(),
+        AgentOptions {
+            provider: Some("r".to_owned()),
+            model: Some("x".to_owned()),
+            reasoning_effort: None,
+            max_tokens: Some(64),
+        },
+        "a half pick keeps the other route half and names no effort"
+    );
+    assert!(mailbox.route().is_some(), "the query route facts follow");
+}
+
+/// One logged `request/header` payload as a previous instance wrote it.
+fn resumed_header_data(
+    provider: &str,
+    model: &str,
+    effort: Option<&str>,
+    defaulted: bool,
+) -> serde_json::Value {
+    serde_json::to_value(fr_wire::event::RequestHeaderData {
+        header: fr_wire::event::EpochHeader {
+            config: fr_wire::call_config::CallConfig {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                controls: fr_wire::call_config::CallControls {
+                    reasoning_effort: effort.map(fr_wire::ReasoningEffortId::new),
+                    ..fr_wire::call_config::CallControls::default()
+                },
+            },
+            adapter_defaults: defaulted.then_some(fr_wire::call_config::AdapterDefaults {
+                reasoning_effort: Some(fr_wire::TrueOnly),
+                max_tokens: None,
+            }),
+            tools: None,
+        },
+        reason: fr_wire::event::RequestHeaderReason::Initial,
+        starts_series: None,
+        extra: fr_wire::RawObject::new(),
+    })
+    .expect("request header data")
+}
+
+/// Seeds one persisted session whose previous instance ran turn 1 under
+/// the given request header (a header sits inside an open turn).
+fn seed_resumed_session(
+    root: &std::path::Path,
+    vocabulary: &fr_session::vocabulary::EventVocabulary,
+    id: &str,
+    data: serde_json::Value,
+) {
+    let service = fr_session::service::SessionService::new(
+        root,
+        vocabulary.clone(),
+        Arc::new(|| 1_700_000_000_000_i64),
+        Arc::new(|_warning: String| {}),
+    )
+    .expect("assemble the seeding service");
+    let mut service = service;
+    fr_session::service::dispatch(
+        fr_session::service::METHOD_SESSION_CREATE,
+        format!(r#"{{"id":"{id}","meta":{{"cwd":"/repo"}}}}"#).as_bytes(),
+        &mut service,
+    )
+    .expect("seed create");
+    let turn_start = serde_json::to_value(fr_wire::event::TurnStartData {
+        turn: 1,
+        extra: fr_wire::RawObject::new(),
+    })
+    .expect("turn start data");
+    let turn_end = serde_json::to_value(fr_wire::event::TurnEndData {
+        turn: 1,
+        reason: fr_wire::event::TurnEndReason::Known(fr_wire::event::TurnEndReasonKind::Completed),
+        extra: fr_wire::RawObject::new(),
+    })
+    .expect("turn end data");
+    for (type_name, event) in [
+        ("turn/start", turn_start),
+        ("request/header", data),
+        ("turn/end", turn_end),
+    ] {
+        fr_session::service::dispatch(
+            fr_session::service::METHOD_SESSION_APPEND,
+            &serde_json::to_vec(&serde_json::json!({
+                "id": id, "type": type_name, "data": event,
+            }))
+            .expect("append payload"),
+            &mut service,
+        )
+        .unwrap_or_else(|error| panic!("seed {type_name}: {error}"));
+    }
+    service.teardown().expect("release the write claims");
+}
+
+/// A resume that names the route but no effort continues the effort the
+/// session last ran with explicitly (dsh: a resume's options are not a
+/// pick; `selection.current = picked ?? loggedHeader.config` keeps the
+/// logged selection, effort included). An adapter-defaulted logged effort
+/// and another route's effort continue nothing.
+#[test]
+fn resume_continues_the_logged_explicit_effort() {
+    let root = std::env::temp_dir().join(format!(
+        "fr-agent-loop-resume-effort-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _guard = LifecycleTempRoot(root.clone());
+    let vocabulary = fr_session::vocabulary::EventVocabulary::core();
+    seed_resumed_session(
+        &root,
+        &vocabulary,
+        "r-explicit",
+        resumed_header_data("p", "m", Some("high"), false),
+    );
+    seed_resumed_session(
+        &root,
+        &vocabulary,
+        "r-defaulted",
+        resumed_header_data("p", "m", Some("high"), true),
+    );
+    seed_resumed_session(
+        &root,
+        &vocabulary,
+        "r-other",
+        resumed_header_data("p", "other", Some("high"), false),
+    );
+    let (state, service) = lifecycle_state(&root);
+    let declared = |id: &str, provider: Option<&str>, model: Option<&str>| {
+        let payload = serde_json::json!({
+            "sessionId": id,
+            "provider": provider,
+            "model": model,
+            "reasoningEffort": null,
+            "maxTokens": null,
+        });
+        dispatch_lifecycle(METHOD_RESUME, payload.to_string().as_bytes(), &state)
+            .expect("the resume arm serves")
+            .expect("the resume arm succeeds");
+        state
+            .sessions
+            .sessions
+            .lock()
+            .expect("session map lock")
+            .get(id)
+            .expect("the resumed session's mailbox")
+            .declared_options()
+    };
+    assert_eq!(
+        declared("r-explicit", Some("p"), Some("m")).reasoning_effort,
+        Some(fr_wire::ReasoningEffortId::new("high")),
+        "the same route's explicit effort continues"
+    );
+    assert_eq!(
+        declared("r-defaulted", Some("p"), Some("m")).reasoning_effort,
+        None,
+        "an adapter-defaulted effort is not a conversation choice"
+    );
+    assert_eq!(
+        declared("r-other", Some("p"), Some("m")).reasoning_effort,
+        None,
+        "another route's effort does not follow the resume"
+    );
+    lifecycle_teardown(&state, service);
+}
+
+/// An empty route half refuses by name at the boundary: it would ride
+/// every later request's seed and trip the loop's "has no provider/model"
+/// diagnostic, which names neither the empty field nor the declared route.
+#[test]
+fn set_options_refuses_an_empty_route_half() {
+    let map = empty_map();
+    let _mailbox = session_mailbox(&map, "s1");
+    let error = dispatch(
+        METHOD_SET_OPTIONS,
+        br#"{"sessionId":"s1","provider":"p","model":""}"#,
+        &map,
+    )
+    .expect_err("an empty model refuses");
+    assert_eq!(error, "set-options: model must not be empty");
+    let error = dispatch(
+        METHOD_SET_OPTIONS,
+        br#"{"sessionId":"s1","provider":""}"#,
+        &map,
+    )
+    .expect_err("an empty provider refuses");
+    assert_eq!(error, "set-options: provider must not be empty");
+    let status: serde_json::Value = serde_json::from_slice(
+        &dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status"),
+    )
+    .expect("json");
+    assert!(
+        status.get("model").is_none() && status.get("provider").is_none(),
+        "the refusal changes no declared field"
+    );
+}
+
 /// The parent dispose retires the session realm and drops the
 /// registry entry; a second dispose fails closed.
 #[test]

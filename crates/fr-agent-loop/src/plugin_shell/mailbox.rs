@@ -128,8 +128,12 @@ pub struct RouteFacts {
     pub model: Option<String>,
 }
 
-/// One live model-selection update (the M3 ACP `SET_OPTIONS` face and the
-/// follow-up selection carrier); absent fields stay unchanged.
+/// One live model-selection update.
+///
+/// The M3 ACP `SET_OPTIONS` face and the follow-up selection carrier:
+/// present route fields replace the declared ones and absent route fields
+/// stay; the effort is exactly what the update names — absent means the
+/// provider default (see [`SessionMailbox::apply_selection`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteSelection {
@@ -375,10 +379,20 @@ impl SessionMailbox {
             .unwrap_or_else(|| self.declared_options())
     }
 
-    /// Applies one live `SET_OPTIONS` selection: present fields replace
-    /// the declared values, absent fields stay (the dsh
-    /// `set_config_option` single-field mutation), and the query route
-    /// facts follow.
+    /// Applies one live `SET_OPTIONS` selection — the dsh pick rule.
+    ///
+    /// Present route fields replace the declared ones and absent route
+    /// fields stay (the dsh `set_config_option` single-field mutation).
+    /// The effort is exactly what the pick names: a pick carrying an
+    /// effort installs it, and a pick without one runs the route at the
+    /// provider default — the previous effort never outlives the pick
+    /// that set it, whether or not the route changed (`selectModel` builds
+    /// `selected` from `resolveCallConfig({provider, model, ...effort?})`
+    /// and `installModelSelection` drops the inherited effort before
+    /// re-adding only `selected.reasoningEffort`). The logged Change
+    /// header then matches a `{provider, model}` pick, so the
+    /// `modelSelection` pending slot retires. The query route facts
+    /// follow.
     ///
     /// # Panics
     ///
@@ -394,9 +408,9 @@ impl SessionMailbox {
         if let Some(model) = &selection.model {
             options.model = Some(model.clone());
         }
-        if let Some(effort) = &selection.reasoning_effort {
-            options.reasoning_effort = Some(effort.clone());
-        }
+        selection
+            .reasoning_effort
+            .clone_into(&mut options.reasoning_effort);
         let mut route = self
             .route
             .lock()

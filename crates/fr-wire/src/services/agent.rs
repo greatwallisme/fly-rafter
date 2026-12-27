@@ -53,7 +53,16 @@ pub mod agent {
     ///
     /// `{sessionId, provider?, model?, reasoningEffort?, maxTokens?}` →
     /// `{sessionId}`; the route fields are the same `agentOptions`
-    /// projection (Q9A).
+    /// projection (Q9A). A resumed session continues where it stopped
+    /// (dsh `selection.current = picked ?? loggedHeader.config`): a
+    /// resume naming the logged route but no effort continues that
+    /// route's explicit effort, and a resume naming no route at all runs
+    /// the logged route and its effort from the first request on. A
+    /// resume naming a *different* route runs that route from the first
+    /// request and appends the `[model changed: …]` notice — fr honors
+    /// the explicit route (the TUI's `/resume` passes the footer's model;
+    /// dsh's resume options are controller defaults, not a pick — 2026-12-27
+    /// ruling: keep fr's semantics).
     pub const METHOD_RESUME: u32 = 11;
     /// `{sessionId}` → `{live}` — liveness probe; never creates the
     /// session mailbox (the dsh `agents.get` liveness read).
@@ -70,13 +79,19 @@ pub mod agent {
     /// `{sessionId, provider?, model?, reasoningEffort?}` → `{}` — apply
     /// one live selection to the session's future requests.
     ///
-    /// This is the M3 ACP `session/set_config_option` face. Absent fields
-    /// stay unchanged. The selection is read per step at prompt assembly
-    /// (the dsh `selection.assembled` snapshot): it lands on the next
-    /// request of an idle agent or the next step of a running one, while a
-    /// turn holding an admitted follow-up selection pin keeps that pin
-    /// until the turn ends. The first request a switched route serves
-    /// carries the dsh `[model changed: …]` notice.
+    /// This is the M3 ACP `session/set_config_option` face. Present route
+    /// fields replace the declared ones; absent route fields stay. The
+    /// effort is exactly what the selection names (the dsh pick rule): a
+    /// selection without one runs the route at the provider default, so
+    /// the previous effort never outlives the pick that set it — whether
+    /// or not the route changed. An empty `provider`/`model` string
+    /// refuses with `set-options: <field> must not be empty`. The
+    /// selection is read per step at prompt assembly (the dsh
+    /// `selection.assembled` snapshot): it lands on the next request of
+    /// an idle agent or the next step of a running one, while a turn
+    /// holding an admitted follow-up selection pin keeps that pin until
+    /// the turn ends. The first request a switched route serves carries
+    /// the dsh `[model changed: …]` notice.
     pub const METHOD_SET_OPTIONS: u32 = 14;
     /// `{sessionId}` → `{}` — dispose one live session's scope.
     ///

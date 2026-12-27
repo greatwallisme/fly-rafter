@@ -4,6 +4,7 @@ use super::{
     to_wire_config,
 };
 use crate::agent_events::RequestPayload;
+use crate::model_selection::effective_route;
 use fr_llm::adapter::GenerateOptions;
 use fr_llm::adapter::LlmCallConfig;
 use fr_llm::adapter::RequestMessage;
@@ -45,20 +46,39 @@ pub(super) struct RequestSeed<'a> {
 /// fr inlines the override at the seed because no plugin listens to
 /// `agent/request`.
 ///
-/// The first request of an instance seeds from the selection alone: its
-/// route, its explicit effort, and its output cap. A resumed instance
-/// restores only an effort the logged header owns explicitly for that
-/// exact model (dsh `persistedReasoningEffort`). Every later request seeds
-/// from the logged header minus the adapter-derived values and then
-/// overlays the selection's route and effort — so a `/model` switch
-/// reaches the next request instead of riding the previous header, the
-/// previous model's explicit effort never follows a switched route, and a
-/// selection declaring no route keeps the logged one (the middleware
-/// route tolerance).
+/// The route is the effective one ([`effective_route`]): a declared half
+/// wins, an undeclared half falls back to the session's latest logged
+/// header (dsh `selection.current = picked ?? loggedHeader.config`), so a
+/// resumed instance continues on the route it last ran and a fresh
+/// session without a route still trips the loop's own diagnostic.
+///
+/// The effort follows the dsh split between `prepareRequest` and the
+/// `installModelSelection` override:
+///
+/// - The first request of an instance seeds from the selection alone —
+///   its effort, else the logged header's explicit effort for the same
+///   route (dsh `persistedReasoningEffort`) — plus its output cap.
+/// - A later request under a live selection (`SET_OPTIONS`, a follow-up
+///   pin, a resume that named a route) runs at exactly the effort the
+///   selection names: a pick without an effort is the provider default,
+///   and the logged effort never leaks back through the header.
+/// - A later request under no selection runs the logged header's
+///   selection: its route and its explicit effort (the middleware route
+///   tolerance).
+///
+/// Every later request seeds from the logged header minus the
+/// adapter-derived values and then overlays the effective route and
+/// effort — so a `/model` switch reaches the next request instead of
+/// riding the previous header, and the previous pick's effort never
+/// outlives it.
 #[must_use]
 pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
-    let provider = seed.options.provider.clone().unwrap_or_default();
-    let model = seed.options.model.clone().unwrap_or_default();
+    // The header is the seed baseline only once this instance logged one;
+    // a resumed instance's first request seeds from the selection alone.
+    let logged = seed.header.filter(|_| seed.header_logged);
+    let (provider, model) = effective_route(seed.options, seed.header);
+    // The logged selection's explicit effort for the effective route (an
+    // adapter-defaulted effort is not a conversation choice).
     let persisted_effort = seed
         .header
         .filter(|header| header.config.provider == provider && header.config.model == model)
@@ -69,8 +89,13 @@ pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
                 .is_none_or(|defaults| defaults.reasoning_effort.is_none())
         })
         .and_then(|header| header.config.controls.reasoning_effort.clone());
-    let effort = seed.options.reasoning_effort.clone().or(persisted_effort);
-    let Some(header) = seed.header.filter(|_| seed.header_logged) else {
+    let declares_route = seed.options.provider.is_some() || seed.options.model.is_some();
+    let effort = match (seed.header_logged, declares_route) {
+        (false, _) => seed.options.reasoning_effort.clone().or(persisted_effort),
+        (true, true) => seed.options.reasoning_effort.clone(),
+        (true, false) => persisted_effort,
+    };
+    let Some(header) = logged else {
         return LlmCallConfig {
             provider,
             model,
@@ -83,12 +108,8 @@ pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
         };
     };
     let mut config = request_proposal(header);
-    if seed.options.provider.is_some() {
-        config.provider = provider;
-    }
-    if seed.options.model.is_some() {
-        config.model = model;
-    }
+    config.provider = provider;
+    config.model = model;
     config.controls.reasoning_effort = effort;
     config
 }
@@ -98,9 +119,11 @@ impl LoopDriver {
     /// reads `session.requestHeader()` per step; the fr seam caches the
     /// snapshot because the full tool declaration list crosses the session
     /// wire. The pre-step route-change notice and the request seed read
-    /// the same snapshot.
+    /// the same snapshot. A snapshot a failed step took and never
+    /// restored is re-read (`TurnState::persisted_header_missing`): the
+    /// session still holds the header this instance logged.
     pub(super) fn ensure_persisted_header(&mut self) -> Result<(), DriverError> {
-        if !self.state.persisted_header_loaded() {
+        if self.state.persisted_header_missing() {
             let header = self
                 .seams
                 .reads_mut()

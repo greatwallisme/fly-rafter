@@ -53,6 +53,10 @@ pub(super) struct TestSession {
     pub(super) next_seq: u64,
     pub(super) events: Vec<fr_wire::event::SessionEvent>,
     pub(super) begins: usize,
+    /// A one-shot append refusal (the seam-fault probe for a journal
+    /// commit failure): the next append of the armed event type fails
+    /// without committing, then the cell clears.
+    pub(super) fail_append: Option<String>,
 }
 
 impl TestSession {
@@ -61,7 +65,44 @@ impl TestSession {
             next_seq: 0,
             events: Vec::new(),
             begins: 0,
+            fail_append: None,
         }
+    }
+
+    /// Arms the one-shot refusal for the named event type.
+    pub(super) fn refuse_next_append(&mut self, type_name: &str) {
+        self.fail_append = Some(type_name.to_owned());
+    }
+
+    /// Consumes the armed refusal when the payload's type matches.
+    fn refuses(&mut self, payload: &serde_json::Value) -> bool {
+        match (&self.fail_append, payload["type"].as_str()) {
+            (Some(armed), Some(type_name)) if armed == type_name => {
+                self.fail_append = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Appends one typed `request/header` event as a previous instance
+    /// would have logged it (the resumed-session fixture).
+    pub(super) fn log_header(&mut self, header: EpochHeader) {
+        self.events.push(fr_wire::event::SessionEvent {
+            seq: fr_wire::SessionSeq::new(self.next_seq)
+                .expect("fixture seqs stay within the safe-integer domain"),
+            time: 1_700_000_000_000,
+            data: SessionEventData::RequestHeader(fr_wire::event::RequestHeaderData {
+                header,
+                reason: fr_wire::event::RequestHeaderReason::Initial,
+                starts_series: None,
+                extra: fr_wire::RawObject::new(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        });
+        self.next_seq += 1;
     }
 
     pub(super) fn append(&mut self, payload: &serde_json::Value) -> fr_wire::event::SessionEvent {
@@ -172,7 +213,13 @@ pub(super) unsafe extern "C" fn serving_require(
     let reply = if method == fr_wire::services::session_projections::METHOD_UPDATE {
         serde_json::Value::Null
     } else {
-        let event = session.lock().expect("test session lock").append(&payload);
+        let event = {
+            let mut session = session.lock().expect("test session lock");
+            if session.refuses(&payload) {
+                return dougong_abi::STATUS_FAILED;
+            }
+            session.append(&payload)
+        };
         serde_json::json!({
             "event": {
                 "type": payload["type"],

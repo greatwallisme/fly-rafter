@@ -220,6 +220,53 @@ pub fn same_route(left: Route<'_>, right: Route<'_>) -> bool {
     left.0 == right.0 && left.1 == right.1
 }
 
+/// The route one request runs under.
+///
+/// dsh `selection.current = picked ?? loggedHeader.config` for the route
+/// pair: a declared half wins and an undeclared half falls back to the
+/// session's latest logged header, so a resumed instance continues on the
+/// route it last ran (a resume that names no route, or only one half),
+/// the middleware route tolerance keeps the logged route, and a fresh
+/// session names no route to fall back on (`fallback: None`) so the
+/// loop's own diagnostic fires.
+#[must_use]
+pub fn effective_route(options: &AgentOptions, fallback: Option<&EpochHeader>) -> (String, String) {
+    let logged = fallback.map(|header| {
+        (
+            header.config.provider.as_str(),
+            header.config.model.as_str(),
+        )
+    });
+    (
+        options.provider.clone().unwrap_or_else(|| {
+            logged.map_or_else(String::new, |(provider, _)| provider.to_owned())
+        }),
+        options
+            .model
+            .clone()
+            .unwrap_or_else(|| logged.map_or_else(String::new, |(_, model)| model.to_owned())),
+    )
+}
+
+/// The switch notice one admitted batch appends, if any.
+///
+/// dsh `installModelSelection`'s pre-step listener decision: the effective
+/// route against the logged one. An unchanged route (effort-only change
+/// included) appends nothing; a half-declared selection is judged on the
+/// route it actually runs under (the same fallback the request seed
+/// applies), so a provider-only switch still tells the model.
+#[must_use]
+pub fn route_change_notice(
+    options: &AgentOptions,
+    logged: &EpochHeader,
+    id: MessageId,
+) -> Option<Message> {
+    let (provider, model) = effective_route(options, Some(logged));
+    let previous = logged_route(logged)?;
+    let selected = route_of(Some(provider.as_str()), Some(model.as_str()))?;
+    (!same_route(previous, selected)).then(|| switch_notice(id, previous, selected))
+}
+
 /// dsh `routeLabel`: the model alone while both routes share a provider,
 /// else the qualified `provider/model`.
 #[must_use]
@@ -276,10 +323,13 @@ pub fn switch_notice(id: MessageId, previous: Route<'_>, selected: Route<'_>) ->
 mod tests {
     use super::{
         ModelSelectionState, NOTICE_SOURCE_KIND, NOTICE_SUMMARY_MAX_CHARS, apply, bound_summary,
-        decode_state, encode_state, init, route_label, route_of, same_route, selection_route,
-        switch_notice, view,
+        decode_state, effective_route, encode_state, init, route_change_notice, route_label,
+        route_of, same_route, selection_route, switch_notice, view,
     };
     use crate::driver::AgentOptions;
+    use fr_wire::call_config::CallConfig;
+    use fr_wire::call_config::CallControls;
+    use fr_wire::event::EpochHeader;
     use fr_wire::ids::MessageId;
     use fr_wire::message::KnownMessage;
     use fr_wire::message::Message;
@@ -500,5 +550,93 @@ mod tests {
             .expect("the notice carries a summary");
         assert_eq!(summary.chars().count(), NOTICE_SUMMARY_MAX_CHARS);
         assert!(summary.ends_with('…'));
+    }
+
+    /// A logged header fixture carrying only a route.
+    fn logged_header(provider: &str, model: &str) -> EpochHeader {
+        EpochHeader {
+            config: CallConfig {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                controls: CallControls::default(),
+            },
+            adapter_defaults: None,
+            tools: None,
+        }
+    }
+
+    /// A selection fixture naming only a route.
+    fn declared(provider: Option<&str>, model: Option<&str>) -> AgentOptions {
+        AgentOptions {
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+            ..AgentOptions::default()
+        }
+    }
+
+    /// The `summary` one notice carries, if any.
+    fn notice_summary(notice: &Message) -> Option<String> {
+        let Message::Known(known) = notice else {
+            return None;
+        };
+        let KnownMessage::User { source, .. } = known.as_ref() else {
+            return None;
+        };
+        let MessageSource::Other(raw) = source else {
+            return None;
+        };
+        raw.get("summary")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    }
+
+    /// The effective route: a declared half wins, an undeclared half
+    /// falls back to the logged header's; with no header (an instance's
+    /// first request) an undeclared half names no route.
+    #[test]
+    fn effective_route_prefers_the_declared_half() {
+        let logged = logged_header("p", "m");
+        assert_eq!(
+            effective_route(&declared(Some("q"), Some("n")), Some(&logged)),
+            ("q".to_owned(), "n".to_owned())
+        );
+        assert_eq!(
+            effective_route(&declared(None, None), Some(&logged)),
+            ("p".to_owned(), "m".to_owned()),
+            "an undeclared selection is the logged route"
+        );
+        assert_eq!(
+            effective_route(&declared(Some("q"), None), Some(&logged)),
+            ("q".to_owned(), "m".to_owned()),
+            "a half-declared selection keeps the logged other half"
+        );
+        assert_eq!(
+            effective_route(&declared(None, None), None),
+            (String::new(), String::new())
+        );
+    }
+
+    /// The notice decision: a switched route (full or half) appends, an
+    /// unchanged or effort-only route does not, and an undeclared selection
+    /// is the logged route — on a resumed instance's first request as on
+    /// every later one.
+    #[test]
+    fn route_change_notice_follows_the_effective_route() {
+        let logged = logged_header("p", "m");
+        let id = || MessageId::new("id-n".to_owned());
+        let switched = route_change_notice(&declared(Some("q"), Some("n")), &logged, id())
+            .expect("a switched route appends");
+        assert_eq!(notice_summary(&switched).as_deref(), Some("p/m → q/n"));
+        let half = route_change_notice(&declared(Some("q"), None), &logged, id())
+            .expect("a half switch appends on the route it runs under");
+        assert_eq!(notice_summary(&half).as_deref(), Some("p/m → q/m"));
+        assert!(
+            route_change_notice(&declared(Some("p"), Some("m")), &logged, id()).is_none(),
+            "an unchanged route appends nothing"
+        );
+        assert!(
+            route_change_notice(&declared(None, None), &logged, id()).is_none(),
+            "an undeclared selection is the logged route (a resume without a route)"
+        );
     }
 }

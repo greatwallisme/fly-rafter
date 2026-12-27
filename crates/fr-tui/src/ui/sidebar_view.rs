@@ -29,7 +29,7 @@ pub const HELP_ROWS: [&str; 11] = [
     "Ctrl+C interrupt/clear · Esc close/clear · Ctrl+D exit · Ctrl+W/K/U/Y kill/yank",
     "Shift+Tab permission · Ctrl+O/T/R card/task/subagent · Ctrl+Home/End top/bottom · Alt+Up restore queue · Ctrl+Shift+F search",
     "/model · /status · /resume · /rename <title> · /hotkeys · /settings · /theme",
-    "/schedule · /jobs · /workflows · /queue · /attach · /pin · /archive",
+    "/schedule · /jobs · /queue · /attach · /pin · /archive",
     "/config · /plugins · /mcp  read-only management",
     "/key [<ref>|unset <ref>] · /changes · /terminal [list|new|<id>]",
     "/details · /plan show · /files · /tree · /clear or /new · /export · /exit",

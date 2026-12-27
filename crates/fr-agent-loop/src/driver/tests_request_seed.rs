@@ -155,10 +155,13 @@ fn a_later_request_overlays_the_switched_route_on_the_logged_header() {
     assert_eq!(config.controls.temperature, Some(0.2));
 }
 
-/// An unchanged route keeps the logged explicit effort (the resumed
-/// conversation's choice) and a selected effort replaces it.
+/// An unchanged route under a live selection (dsh `installModelSelection`
+/// drops the inherited effort before re-adding only
+/// `selected.reasoningEffort`): a selected effort replaces the logged one,
+/// and a same-route pick without one is the provider default — the logged
+/// effort does not survive the pick.
 #[test]
-fn an_unchanged_route_keeps_or_replaces_the_logged_effort() {
+fn an_unchanged_route_runs_the_pick_s_effort() {
     let logged = header("a", "x", effort("high"), None);
     let unchanged = options(Some("a"), Some("x"), None);
     let config = request_seed(RequestSeed {
@@ -166,7 +169,11 @@ fn an_unchanged_route_keeps_or_replaces_the_logged_effort() {
         header: Some(&logged),
         header_logged: true,
     });
-    assert_eq!(route(&config).2.as_deref(), Some("high"));
+    assert_eq!(
+        route(&config).2,
+        None,
+        "a same-route pick without an effort is the provider default"
+    );
 
     let lowered = options(Some("a"), Some("x"), Some("low"));
     let config = request_seed(RequestSeed {
@@ -199,26 +206,157 @@ fn a_later_request_drops_an_adapter_defaulted_effort() {
     assert_eq!(route(&config).2, None);
 }
 
-/// A selection that declares no route keeps the logged one (the
-/// middleware route tolerance); the empty first-request seed still names
-/// no route so the loop's own diagnostic fires.
+/// A selection that declares no route keeps the logged one (dsh
+/// `selection.current = picked ?? loggedHeader.config`): a later request
+/// rides the logged provider/model and their explicit effort, and so does
+/// a resumed instance's first request — a resume without a route
+/// continues the session where it stopped instead of tripping the
+/// diagnostic.
 #[test]
 fn an_undeclared_route_keeps_the_logged_one() {
-    let logged = header("a", "x", CallControls::default(), None);
+    let logged = header("a", "x", effort("high"), None);
     let selection = options(None, None, None);
     let config = request_seed(RequestSeed {
         options: &selection,
         header: Some(&logged),
         header_logged: true,
     });
-    assert_eq!(route(&config).0, "a");
-    assert_eq!(route(&config).1, "x");
+    assert_eq!(
+        route(&config),
+        (
+            "a".to_owned(),
+            "x".to_owned(),
+            Some("high".to_owned()),
+            None
+        ),
+        "the undeclared selection keeps the logged route and its explicit effort"
+    );
 
     let config = request_seed(RequestSeed {
         options: &selection,
         header: Some(&logged),
         header_logged: false,
     });
+    assert_eq!(
+        route(&config),
+        (
+            "a".to_owned(),
+            "x".to_owned(),
+            Some("high".to_owned()),
+            None
+        ),
+        "a resume without a route continues the logged selection"
+    );
+}
+
+/// A fresh session has no header to fall back on: an undeclared selection
+/// names no route, so the loop's own diagnostic fires.
+#[test]
+fn an_undeclared_route_on_a_fresh_session_names_none() {
+    let config = request_seed(RequestSeed {
+        options: &options(None, None, None),
+        header: None,
+        header_logged: false,
+    });
     assert_eq!(route(&config).0, "");
     assert_eq!(route(&config).1, "");
+}
+
+/// A resume naming a different route runs that route from the first
+/// request (fr honors the explicit route — the 2026-12-27 ruling; dsh's
+/// resume options are not a pick and would keep the logged one): the old
+/// route's explicit effort does not follow, and the pre-step notice tells
+/// the model about the switch.
+#[test]
+fn a_resume_naming_another_route_runs_it() {
+    let logged = header("p", "m", effort("high"), None);
+    let resumed = options(Some("q"), Some("n"), None);
+    let config = request_seed(RequestSeed {
+        options: &resumed,
+        header: Some(&logged),
+        header_logged: false,
+    });
+    assert_eq!(
+        route(&config),
+        ("q".to_owned(), "n".to_owned(), None, None),
+        "the named route runs from the first request without the old effort"
+    );
+    assert!(
+        crate::model_selection::route_change_notice(
+            &resumed,
+            &logged,
+            fr_wire::ids::MessageId::new("id-resume".to_owned())
+        )
+        .is_some(),
+        "the model is told the route changed"
+    );
+}
+
+/// dsh `installModelSelection`'s override: under a live selection a later
+/// request runs at exactly the effort the selection names — a pick without
+/// one is the provider default, and the logged effort never leaks back
+/// through the header on the same route. Under no selection the logged
+/// header's selection (route and explicit effort) is the selection.
+#[test]
+fn a_later_request_runs_the_pick_s_effort_exactly() {
+    let logged = header("a", "x", effort("high"), None);
+    let repick = options(Some("a"), Some("x"), None);
+    let config = request_seed(RequestSeed {
+        options: &repick,
+        header: Some(&logged),
+        header_logged: true,
+    });
+    assert_eq!(
+        route(&config).2,
+        None,
+        "a same-route pick without an effort is the provider default"
+    );
+
+    let lowered = options(Some("a"), Some("x"), Some("low"));
+    let config = request_seed(RequestSeed {
+        options: &lowered,
+        header: Some(&logged),
+        header_logged: true,
+    });
+    assert_eq!(route(&config).2.as_deref(), Some("low"));
+
+    let none = options(None, None, None);
+    let config = request_seed(RequestSeed {
+        options: &none,
+        header: Some(&logged),
+        header_logged: true,
+    });
+    assert_eq!(
+        route(&config).2.as_deref(),
+        Some("high"),
+        "without a selection the logged header's selection runs"
+    );
+}
+
+/// A half-declared selection changes exactly the half it names; the other
+/// half falls back to the logged header's. The route changed, so the
+/// previous route's explicit effort does not follow it.
+#[test]
+fn a_half_declared_route_changes_exactly_that_half() {
+    let logged = header("a", "x", effort("high"), None);
+    let provider_only = options(Some("b"), None, None);
+    let config = request_seed(RequestSeed {
+        options: &provider_only,
+        header: Some(&logged),
+        header_logged: true,
+    });
+    assert_eq!(
+        route(&config),
+        ("b".to_owned(), "x".to_owned(), None, None),
+        "the logged model half stays and the switched route drops the old effort"
+    );
+
+    let model_only = options(None, Some("y"), None);
+    let config = request_seed(RequestSeed {
+        options: &model_only,
+        header: Some(&logged),
+        header_logged: true,
+    });
+    assert_eq!(route(&config).0, "a", "the logged provider half stays");
+    assert_eq!(route(&config).1, "y");
 }

@@ -10,7 +10,7 @@ use crate::agent_events::PreStepDecision;
 use crate::agent_events::PreStepEventPayload;
 use crate::agent_events::PreStepPayload;
 use crate::inbox::InboxTarget;
-use crate::model_selection::{logged_route, same_route, selection_route, switch_notice};
+use crate::model_selection::route_change_notice;
 use crate::outbound::WATERFALL_MODE;
 use crate::runtime_context::SystemPromptDecisionInput;
 use crate::runtime_context::project_system_prompt;
@@ -237,12 +237,16 @@ impl LoopDriver {
                 starts_request_series,
             };
         }
-        let previous = self.state.persisted_header().and_then(logged_route);
-        let selected = selection_route(options);
-        if let (Some(previous), Some(selected)) = (previous, selected)
-            && !same_route(previous, selected)
-        {
-            messages.push(switch_notice(self.io.next_id(), previous, selected));
+        // The same effective route and header fallback the request seed
+        // applies, so the notice names the route the request runs under.
+        let Some(logged) = self.state.persisted_header() else {
+            return PreStepDecision::Enter {
+                messages,
+                starts_request_series,
+            };
+        };
+        if let Some(notice) = route_change_notice(options, logged, self.io.next_id()) {
+            messages.push(notice);
         }
         PreStepDecision::Enter {
             messages,

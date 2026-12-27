@@ -301,8 +301,16 @@ impl TurnState {
         self.request_header_logged = true;
     }
 
-    pub(super) const fn persisted_header_loaded(&self) -> bool {
-        self.persisted_header_loaded
+    /// Whether the cached header snapshot must be (re)read: never loaded,
+    /// or lost after a `take_persisted_header` on a step that failed
+    /// before restoring it while this instance already logged a header.
+    ///
+    /// Without the re-read every later request would fail on the stale
+    /// "logged header is missing from the session read" check although
+    /// the session still holds the header.
+    pub(super) const fn persisted_header_missing(&self) -> bool {
+        !self.persisted_header_loaded
+            || (self.request_header_logged && self.persisted_header.is_none())
     }
 
     pub(super) const fn persisted_header(&self) -> Option<&EpochHeader> {

@@ -593,10 +593,10 @@ Scenario: tmux 实机验证 `/` skill 面
   那么 capture-pane 断言 `/` 列出该 skill、前缀模糊过滤命中、选中行与手敲 `/name` 各起一个 turn，且模型请求体携带 `<skill_content>` 注入；本地命令仍只走本地结算
 
 Scenario: tmux 实机验证 Agent preset 全链
-  Test: tmux_smoke_covers_the_agent_preset_chain
+  Test: tmux_smoke_covers_each_preset_tool_set
   假设 mock SSE 模型与 tmux 环境，五入口 bundle 携带 fr-agent-preset 注册表行
-  当 运行 scripts/tui-preset-smoke.sh
-  那么 capture-pane 断言新会话 footer 携带 `preset standard`、裸 `/preset` 列出四份名册并标当前、`/preset minimal` 后 footer 切到 `preset minimal`、`/preset standard` 复原；全程 stdout 零字节且干净退出（boot 解析默认 preset → 驱动挂载 → footer 折入 → select 写链 → 重渲染的全链）；脚本不设 FR_HOME（走 OS-home 回退的真实用户路径）
+  当 运行 scripts/e2e/tui-preset-tools-smoke.sh
+  那么 capture-pane 断言新会话 footer 携带 `preset standard`、裸 `/preset` 列出名册并标当前、`/preset <id>` 后 footer 切到该 preset 且其声明的工具集在真实 turn 上生效（模型请求体只携该 preset 的工具）、`/preset standard` 复原；全程 stdout 零字节且干净退出（boot 解析默认 preset → 驱动挂载 → footer 折入 → select 写链 → 重渲染的全链）；脚本不设 FR_HOME（走 OS-home 回退的真实用户路径）
 
 Scenario: tmux 逐个 preset 验证真实 turn 的工具集
   Test: tmux_smoke_covers_each_preset_tool_set
@@ -1055,6 +1055,12 @@ Scenario: /model <route> 切换当前模型路由
   假设 agent SET_OPTIONS 接受新 route，llm RESOLVE_MODEL_INFO 答 contextWindow
   当 输入 /model deepseek-official/deepseek-pro max
   那么 SET_OPTIONS 载荷携 provider/model/reasoningEffort，Model 的 provider/model/effort 与 ctx_window 更新，`model/selection` best-effort 追加；运行中提示下一 turn 生效
+
+Scenario: /model <route> 不带 effort 时 footer 跟随 pick 而非残留旧 effort
+  Test: select_model_without_an_effort_drops_the_previous_effort
+  假设 此前 pick 过 effort max，用户 /model 切到另一模型且不带 effort
+  当 select_model 应用 SET_OPTIONS 后解析新路由声明
+  那么 Model.reasoning_effort 变为新路由的声明默认 effort（路由无声明则为 None、footer 隐藏 effort 段），notice 不再显示旧的 max——与 agent 侧「不带 effort 的 pick 即 provider 默认」（dsh pick 规则）一致，footer/边框颜色不与实际请求的 effort 撕裂
 
 Scenario: /status 输出只读诊断摘要
   Test: status_notice_reports_the_authoritative_status_and_usage
@@ -2508,14 +2514,6 @@ Scenario: Plan overlay 冻结标题与 footer
   当 绘制 overlay
   那么 显示 `Plan · Ship it` 与 `ctrl+f find · ctrl+x copy · esc close`，不新增常驻 dock
 
-Scenario: Workflow 事件填充列表、详情与终态
-  Test:
-    Package: fr-tui
-    Filter: workflow_events_fill_list_detail_and_final_status
-  假设 workflow/start|phase|agent-start|agent-end/end 依次折入并打开 /workflows overlay
-  当 绘制列表、Enter 详情、逐级 Esc，并结束为 error
-  那么 列表标题/行显示 running、phase 2/2: Review、1/1 agents；详情显示 log；结束后显示 failed+error；空态显示 `No workflow runs in this session.`
-
 Scenario: Schedule/Terminal/Changes/Sandbox footer 段
   Test:
     Package: fr-tui
@@ -2532,13 +2530,13 @@ Scenario: Sandbox/审批事件 live 与 resync last-wins
   当 应用并 resync
   那么 footer/模型按最后一条记录，事件缺失不伪造默认值
 
-Scenario: 后台 worker 监听 schedule/goal/workflow 事件
+Scenario: 后台 worker 监听 schedule/goal 事件（workflow/* 不监听）
   Test:
     Package: fr-tui
-    Filter: descriptor_listens_to_schedule_goal_and_workflow_events
+    Filter: descriptor_provides_the_generic_view_seam_and_no_workflow_events
   假设 检查 TUI descriptor 与 decode_event
-  当 解码 11..18 号监听事件
-  那么 schedule/changed、goal/activation-changed、workflow/* 均映射为对应 BusEvent
+  当 读取 listen 表并解码 schedule/changed（11）、goal/activation-changed（12）
+  那么 两者映射为对应 BusEvent；descriptor 不登记任何 workflow/* 监听（workflow 面由 fr-workflow-studio 独立插件承载，TUI 不含 workflow 代码——1b50957 起的设计，2026-12-27 用户裁定合约跟上）；sidebar 帮助行不再列出 `/workflows`
 
 Scenario: UTC schedule 时刻解析
   Test:
