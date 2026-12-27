@@ -18,14 +18,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dougong::{Context, Invoker, LoggerHandle};
-use dougong_loader::{Config, Reconciler};
+use dougong::{Context, FiberState, Invoker, LoggerHandle};
+use dougong_loader::{Config, Live, Reconciler};
 use fr_config::{
     EntryKind, EvalContext, FlatRow, PathResolver, StackRequest, compile_to_loader_doc, compose,
     load_stack, schema_lookup,
 };
 use serde_json::{Value, json};
 
+use crate::boot_progress::{BootProgressHandle, BootSlot, BootSnapshot};
 use crate::diagnostics::BootFatal;
 use crate::exit_watcher;
 use crate::manifest;
@@ -558,6 +559,22 @@ pub async fn boot_and_serve(
     home: &std::path::Path,
     environment: &fr_config::EnvSnapshot,
 ) -> Result<RunningBoot, BootFatal> {
+    boot_and_serve_observed(invocation, home, environment, None).await
+}
+
+/// [`boot_and_serve`] with a join observer: the TUI's single-line boot
+/// status rides this face while the join waits; every other entry stays
+/// silent (`None`).
+///
+/// # Errors
+///
+/// Returns [`BootFatal`] when any boot stage fails closed.
+pub async fn boot_and_serve_observed(
+    invocation: &BootInvocation,
+    home: &std::path::Path,
+    environment: &fr_config::EnvSnapshot,
+    progress: Option<BootProgressHandle>,
+) -> Result<RunningBoot, BootFatal> {
     // Register the handlers before the boot chain: a supervisor's SIGTERM
     // during startup must map to 0, not the kernel's default 143
     // (dsh registers at `profile-boot.ts:296-308`, before the composition
@@ -565,7 +582,10 @@ pub async fn boot_and_serve(
     // is raced against the wait below — an earlier signal then acts
     // instead of being swallowed for up to the join bound.
     let mut signals = signals::ShutdownSignals::register()?;
-    let mut live = match signals.race_boot(boot(invocation, home, environment)).await {
+    let mut live = match signals
+        .race_boot(boot_observed(invocation, home, environment, progress))
+        .await
+    {
         signals::BootRace::Ready(booted) => booted?,
         signals::BootRace::Signalled(reason) => {
             // The stop request arrived mid-boot: exit immediately with the
@@ -605,6 +625,22 @@ pub async fn boot(
     invocation: &BootInvocation,
     home: &std::path::Path,
     environment: &fr_config::EnvSnapshot,
+) -> Result<LiveTree, BootFatal> {
+    boot_observed(invocation, home, environment, None).await
+}
+
+/// [`boot`] with a join observer (see [`boot_and_serve_observed`]).
+///
+/// # Errors
+///
+/// Returns [`BootFatal`] when any boot stage fails closed; the observer
+/// is `finish`ed on that path too, so its surface never outlives the
+/// fatal report.
+pub async fn boot_observed(
+    invocation: &BootInvocation,
+    home: &std::path::Path,
+    environment: &fr_config::EnvSnapshot,
+    progress: Option<BootProgressHandle>,
 ) -> Result<LiveTree, BootFatal> {
     let fatal = |summary: String| BootFatal {
         detail: summary.clone(),
@@ -677,8 +713,22 @@ pub async fn boot(
         )));
     }
     let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
-    join_tree(&reconciler, entry, deadline).await?;
-    rearm_parked(&reconciler, entry, deadline).await?;
+    let joined_at = std::time::Instant::now();
+    let join = async {
+        join_tree(reconciler.live(), entry, deadline).await?;
+        rearm_parked(&reconciler, entry, deadline).await
+    };
+    match progress.as_ref() {
+        Some(progress) => {
+            observed_join(
+                join,
+                || boot_snapshot(reconciler.live(), entry, joined_at.elapsed()),
+                progress,
+            )
+            .await?;
+        }
+        None => join.await?,
+    }
     let exit = exit_watcher::spawn_watcher(&kernel_ctx, deadline).await?;
     relay_facts(&kernel_ctx, invocation, entry).await?;
     if entry == EntryKind::Web {
@@ -693,62 +743,118 @@ pub async fn boot(
     })
 }
 
-/// Bounded join of the whole live tree: any timeout or activation
-/// failure fails the boot closed.
+/// The bounded activation window a non-required row gets before the
+/// tolerance arm applies (the 2026-11-25 W3-c boot-order finding). One
+/// absolute end shared by every non-required row of a boot, not a per-row
+/// slice (the 2026-12-27 startup finding).
+const NON_REQUIRED_WINDOW: Duration = Duration::from_secs(2);
+
+/// How often the join reports a [`BootSnapshot`] to its observer.
+const BOOT_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Bounded join of the whole live tree, in two phases over absolute
+/// window ends (the 2026-12-27 startup finding): any timeout or
+/// activation failure of a required row fails the boot closed.
+///
+/// Phase A joins the required rows first, each to the one boot deadline.
+/// The previous loop walked the live map in hash order and handed every
+/// non-required row it met first up to [`NON_REQUIRED_WINDOW`] of the same
+/// budget, so a starved boot could spend the whole deadline on tolerated
+/// rows before `agent-loop` got its turn (four 2026-12-27 boots died that
+/// way under a 391 MB test link on a swapped machine).
+///
+/// Phase B then waits on every other row until one shared end
+/// (`min(deadline, phase start + window)`): an already-Active row answers
+/// at once, a parked row parks until that end, and every row after it
+/// inherits the same (already elapsed) end — the join therefore costs at
+/// most one window in total however many rows are still converging,
+/// which is exactly what a concurrent join would observe.
 ///
 /// # Errors
 ///
-/// Returns [`BootFatal`] when a slot fails to activate within
-/// [`BOOT_JOIN_BOUND`]; parked slots are left to [`rearm_parked`].
-/// The bounded activation window a non-required row gets before the
-/// tolerance arm applies (the 2026-11-25 W3-c boot-order finding).
-const NON_REQUIRED_WINDOW: Duration = Duration::from_secs(2);
-
+/// Returns [`BootFatal`] when a required row is not `Active` by the
+/// deadline; parked rows are left to [`rearm_parked`].
 async fn join_tree(
-    reconciler: &Reconciler,
+    live: &HashMap<String, Live>,
     kind: EntryKind,
     deadline: tokio::time::Instant,
 ) -> Result<(), BootFatal> {
     let mut failed: Vec<String> = Vec::new();
-    // The late-provider window (the 2026-11-25 W3-c boot-order finding): a
-    // non-required row spawned before its provider commits parks Pending,
-    // and the provide notification that arrives microseconds later would
-    // converge it — but the old join returned the moment the drive task
-    // settled its *first* (inactive) epoch, so the facts relay raced the
-    // activation and the carrier grant read the row as INACTIVE. Every row
-    // therefore gets one bounded activation window: required rows to the
-    // full deadline, non-required rows to a fixed slice, `wait_active` —
-    // a row that converges inside the window joins as Active; a row whose
-    // providers genuinely never land stays Pending and the tolerance arm
-    // below (PRD 6.3 missing-inject) still applies.
-    for (name, entry) in reconciler.live() {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let window = if is_required_row(kind, name) {
-            remaining
-        } else {
-            remaining.min(NON_REQUIRED_WINDOW)
-        };
-        let wait_until = deadline.min(tokio::time::Instant::now() + window);
-        match entry.handle.wait_active(wait_until).await {
-            dougong::FiberState::Active => {}
-            state if is_required_row(kind, name) => {
-                let error = format!("slot did not activate: {state:?}");
-                failed.push(format!("{name}: {error}"));
-            }
-            // A non-required row that never converged: tolerated (its drive
-            // task has settled — the join arm of the old shape — and the
-            // park is a composition judgment, not a wake race).
-            _ => {}
+    // Phase A: the required rows, each to the boot deadline.
+    for (name, entry) in live {
+        if !is_required_row(kind, name) {
+            continue;
+        }
+        let state = entry.handle.wait_active(deadline).await;
+        if state != FiberState::Active {
+            failed.push(format!("{name}: slot did not activate: {state:?}"));
         }
     }
-    if failed.is_empty() {
-        return Ok(());
+    if !failed.is_empty() {
+        failed.sort();
+        let summary = format!("fr: required slots failed: {}", failed.join("; "));
+        return Err(BootFatal {
+            detail: summary.clone(),
+            summary,
+        });
     }
-    let summary = format!("fr: required slots failed: {}", failed.join("; "));
-    Err(BootFatal {
-        detail: summary.clone(),
-        summary,
-    })
+    // Phase B: every other row to one shared window end. The late-provider
+    // window still applies (the 2026-11-25 W3-c boot-order finding): a
+    // non-required row spawned before its provider commits parks Pending,
+    // and the provide notification that arrives microseconds later
+    // converges it inside the window; a row whose providers genuinely never
+    // land stays Pending and the tolerance arm (PRD 6.3 missing-inject)
+    // still applies.
+    let shared_end = deadline.min(tokio::time::Instant::now() + NON_REQUIRED_WINDOW);
+    for (_name, entry) in live.iter().filter(|(name, _)| !is_required_row(kind, name)) {
+        // Tolerated whatever the state: Active at once, otherwise parked
+        // until the shared end (the drive task has settled its first
+        // epoch and the park is a composition judgment, not a wake race).
+        let _state = entry.handle.wait_active(shared_end).await;
+    }
+    Ok(())
+}
+
+/// Builds one join-time snapshot of the live tree (sorted by row id).
+fn boot_snapshot(live: &HashMap<String, Live>, kind: EntryKind, elapsed: Duration) -> BootSnapshot {
+    let mut slots: Vec<BootSlot> = live
+        .iter()
+        .map(|(name, entry)| BootSlot {
+            name: name.clone(),
+            state: entry.handle.state(),
+            required: is_required_row(kind, name),
+        })
+        .collect();
+    slots.sort_by(|a, b| a.name.cmp(&b.name));
+    BootSnapshot { elapsed, slots }
+}
+
+/// Runs the join under its observer: reports a snapshot every
+/// [`BOOT_PROGRESS_INTERVAL`] while the join waits and `finish`es the
+/// observer on every exit path (the fatal one included, so the status
+/// line never outlives the fatal report).
+async fn observed_join<F>(
+    join: F,
+    mut snapshot: impl FnMut() -> BootSnapshot,
+    progress: &BootProgressHandle,
+) -> Result<(), BootFatal>
+where
+    F: Future<Output = Result<(), BootFatal>>,
+{
+    tokio::pin!(join);
+    let mut ticker = tokio::time::interval(BOOT_PROGRESS_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // `interval`'s first tick completes at once: consume it so the first
+    // report lands one cadence in rather than at the join's start.
+    ticker.tick().await;
+    let outcome = loop {
+        tokio::select! {
+            outcome = &mut join => break outcome,
+            _ = ticker.tick() => progress.report(&snapshot()),
+        }
+    };
+    progress.finish();
+    outcome
 }
 
 /// One deterministic re-arm sweep: a parked slot whose provider has since
@@ -1041,8 +1147,11 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{bake_entry_facts, profile_environment};
+    use super::{Live, bake_entry_facts, join_tree, profile_environment};
     use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn profile_environment_publishes_both_launcher_facts() {
@@ -1156,6 +1265,184 @@ mod tests {
         assert!(
             slot.get("show-reasoning").is_none(),
             "the top-level key does not survive the bake"
+        );
+    }
+
+    // ---- The boot join (the 2026-12-27 startup finding) ----
+
+    /// One in-process fiber of the join fixture: a plugin without injects
+    /// activates at once; one injecting a never-provided service parks
+    /// Pending for good (the PRD 6.3 missing-inject shape).
+    fn join_fixture_fiber(ctx: &dougong::Context, name: &'static str, parked: bool) -> Live {
+        let inject = if parked {
+            vec![dougong::Injection::new("join-fixture-never-provided")]
+        } else {
+            Vec::new()
+        };
+        let plugin = dougong::plugin(name, inject, |_, _| Box::pin(async { Ok(()) }));
+        let handle = ctx
+            .plugin(Arc::clone(&plugin), None)
+            .expect("the fixture fiber spawns");
+        Live {
+            plugin,
+            handle,
+            fingerprint: String::new(),
+            isolate: None,
+        }
+    }
+
+    async fn dispose_fixture(live: &HashMap<String, Live>) {
+        for entry in live.values() {
+            let () = entry.handle.dispose().await;
+        }
+    }
+
+    /// Three parked non-required rows cost the join one shared window,
+    /// not one window each: the hash-order loop spent 3 × 2 s here before
+    /// `agent-loop` (randomly placed) even got its turn.
+    #[tokio::test]
+    async fn parked_non_required_rows_share_one_join_window() {
+        let ctx = dougong::Context::new();
+        let mut live: HashMap<String, Live> = HashMap::new();
+        live.insert(
+            "agent-loop".to_owned(),
+            join_fixture_fiber(&ctx, "agent-loop", false),
+        );
+        live.insert(
+            "headless-entry".to_owned(),
+            join_fixture_fiber(&ctx, "headless-entry", false),
+        );
+        for name in ["parked-a", "parked-b", "parked-c"] {
+            live.insert(name.to_owned(), join_fixture_fiber(&ctx, name, true));
+        }
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        join_tree(&live, fr_config::EntryKind::Headless, deadline)
+            .await
+            .expect("parked non-required rows are tolerated");
+        let elapsed = started.elapsed();
+        dispose_fixture(&live).await;
+        assert!(
+            elapsed >= super::NON_REQUIRED_WINDOW.saturating_sub(Duration::from_millis(500)),
+            "the late-provider window still applies to the parked rows: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "three parked rows share one window (the hash-order loop spent 6 s here): {elapsed:?}"
+        );
+    }
+
+    /// A parked required row still fails the join closed, by name, after
+    /// its whole deadline: the required window is never shortened.
+    #[tokio::test]
+    async fn a_parked_required_row_fails_the_join_by_name() {
+        let ctx = dougong::Context::new();
+        let mut live: HashMap<String, Live> = HashMap::new();
+        live.insert(
+            "agent-loop".to_owned(),
+            join_fixture_fiber(&ctx, "agent-loop", true),
+        );
+        live.insert(
+            "parked-a".to_owned(),
+            join_fixture_fiber(&ctx, "parked-a", true),
+        );
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+        let error = join_tree(&live, fr_config::EntryKind::Headless, deadline)
+            .await
+            .expect_err("a parked required row is fatal");
+        let elapsed = started.elapsed();
+        dispose_fixture(&live).await;
+        assert!(
+            error
+                .summary
+                .contains("agent-loop: slot did not activate: Pending"),
+            "the failure names the row and its state: {}",
+            error.summary
+        );
+        assert!(
+            elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(2),
+            "the required row keeps its deadline and the join stops there: {elapsed:?}"
+        );
+    }
+
+    /// Records the observer calls of one join.
+    #[derive(Default)]
+    struct Recorder {
+        reports: std::sync::atomic::AtomicUsize,
+        finishes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::boot_progress::BootProgress for Recorder {
+        fn report(&self, _snapshot: &crate::boot_progress::BootSnapshot) {
+            self.reports
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn finish(&self) {
+            self.finishes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The observer reports on the fixed cadence while the join waits and
+    /// is finished exactly once, on the success and the fatal path alike;
+    /// a join shorter than one cadence reports nothing (fast boots stay
+    /// silent).
+    #[tokio::test]
+    async fn the_join_observer_reports_on_cadence_and_finishes_once() {
+        use crate::boot_progress::{BootProgressHandle, BootSnapshot};
+
+        let recorder = Arc::new(Recorder::default());
+        let progress = Arc::clone(&recorder) as BootProgressHandle;
+        let empty = || BootSnapshot {
+            elapsed: Duration::ZERO,
+            slots: Vec::new(),
+        };
+        let outcome = super::observed_join(
+            async {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                Ok(())
+            },
+            empty,
+            &progress,
+        )
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "the success arm passes the outcome through"
+        );
+        let reports = recorder.reports.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (1..=3).contains(&reports),
+            "a 1.2 s join reports on the 500 ms cadence: {reports}"
+        );
+        assert_eq!(
+            recorder.finishes.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "finished once on success"
+        );
+        let error = super::observed_join(
+            async {
+                Err::<(), _>(crate::diagnostics::BootFatal {
+                    summary: "x".to_owned(),
+                    detail: "x".to_owned(),
+                })
+            },
+            empty,
+            &progress,
+        )
+        .await;
+        assert!(error.is_err(), "the fatal arm passes the error through");
+        assert_eq!(
+            recorder.finishes.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "finished on the fatal path too"
+        );
+        assert_eq!(
+            recorder.reports.load(std::sync::atomic::Ordering::SeqCst),
+            reports,
+            "a join shorter than one cadence reports nothing"
         );
     }
 }

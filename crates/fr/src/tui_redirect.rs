@@ -8,13 +8,23 @@
 //! before any plugin or child exists, redirects descriptor 2 onto the log,
 //! and hands the render descriptor number and log path to the TUI plugin
 //! through the process environment.
+//!
+//! The preserved descriptor also carries the boot's single-line status
+//! (the 2026-12-27 startup finding): a join that outlives its grace
+//! refreshes one line in place there instead of leaving the terminal
+//! blank, and clears it before the entry takes over.
 
 use std::path::{Path, PathBuf};
+
+use fr::boot_progress::TerminalStatus;
 
 /// The environment variable carrying the original-stderr descriptor number.
 pub const RENDER_FD_ENV: &str = "FR_TUI_RENDER_FD";
 /// The environment variable carrying the diagnostics log path.
 pub const DIAGNOSTICS_LOG_ENV: &str = "FR_TUI_DIAGNOSTICS_LOG";
+
+/// The terminal column count assumed when the size cannot be read.
+const DEFAULT_TERMINAL_WIDTH: usize = 80;
 
 /// One early capture: the render descriptor and the log path.
 #[derive(Debug)]
@@ -47,6 +57,23 @@ impl TuiCapture {
         }
     }
 
+    /// The single-line boot status writer over the preserved terminal
+    /// (`None` when the descriptor face or its clone is unavailable).
+    #[must_use]
+    pub fn boot_status(&self) -> Option<TerminalStatus<std::fs::File>> {
+        #[cfg(unix)]
+        {
+            self.original.as_ref().and_then(|file| {
+                let sink = file.try_clone().ok()?;
+                Some(TerminalStatus::new(sink, terminal_width(file)))
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
     /// Restores descriptor 2 onto the original stderr (idempotent).
     ///
     /// The host calls this when boot returns so a fatal report and any
@@ -70,6 +97,38 @@ impl TuiCapture {
 impl Drop for TuiCapture {
     fn drop(&mut self) {
         self.restore();
+    }
+}
+
+/// The terminal column count of `file`, or [`DEFAULT_TERMINAL_WIDTH`] when
+/// the size cannot be read (a pipe, a non-unix platform).
+#[cfg(unix)]
+fn terminal_width(file: &std::fs::File) -> usize {
+    use std::os::fd::AsRawFd as _;
+    #[expect(
+        unsafe_code,
+        reason = "reading the terminal width needs the TIOCGWINSZ ioctl"
+    )]
+    let columns = {
+        let mut winsize = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `winsize` is a live, writable C struct for the call and
+        // `TIOCGWINSZ` only writes into it; the descriptor is open.
+        let read = unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCGWINSZ, &mut winsize) };
+        if read == 0 {
+            usize::from(winsize.ws_col)
+        } else {
+            0
+        }
+    };
+    if columns > 0 {
+        columns
+    } else {
+        DEFAULT_TERMINAL_WIDTH
     }
 }
 

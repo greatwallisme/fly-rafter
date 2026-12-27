@@ -129,6 +129,8 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 
 - 面板与状态显示 parity（2026-12-19 用户裁「开始实现目标」，实现依据 PRD 19.2 条 88 / `crates/fr-tui/tests/panel_parity.rs` 冻结范围）：band-stack 固定为 Goal strip → tasks dock → subagent → jobs dock → composer；新增单行无边框 compact strip（Todo 折叠条、Job 运行条、Goal 条）与既有 plain 边框 dock。P-01 Todo：首个非空 `todo/write` 自动展开，`Ctrl+T` 在同一进程内记忆显式折叠并显示 `{marker} {current}  ·  {done}/{total} tasks  ·  ctrl+t expand` 折叠条；展开面板标题 ` tasks · done/total done[ · active in progress] `、最多 5 行、活动行优先、溢出 `… +N more tasks`；空清单不显示任何 todo 元素。P-02 Job：UI 线程不阻塞 require，由后台 `fr-tui:aux-worker` 线程以 `LIFECYCLE_SUBSCRIBE`(1009)+`ROWS`(1010) 驱动列表（≤200ms 轮询）、`jobs LIST` 基线、`FOLLOW_OPEN`(1011)+`FOLLOW_POLL`(1012) 每 100ms 跟随输出、`KILL`(1005) 后刷新；模型同时 fold durable `job/registered`/`job/settled` 供回填与历史；列表排序 live 先按 start 升序、终态按 finished 降序；运行中自动 jobs strip、footer `jobs N`、`/jobs` 展开面板（无 sort 字段顺序、空态、stale 标记、k/x kill、所选行保持可见）、Enter 输出 overlay（5000 行帽、dropped 标记、follow/paused/live ended footer、搜索/复制保留）；settled 行 kill 只发 notice；kill 失败回滚乐观 stopping 状态；`Ctrl+B` 维持 readline 左移不改。P-03 `tool-jobs` notice 折为 2 行任务通知卡（`{marker} Task completed/failed/killed · kind "label" · duration · detail` + `ctrl+o expand · /jobs show id`），Ctrl+O/点击展开全文，不走 `Context · tool-jobs`。P-04 fold `working-directory/change` 更新 cwd、header 叶子/分支（非 git 清分支）、`/status`、`@` 补全/mention；切换/clear/fork 使用当前 cwd。P-05 Goal 条显示 phase/round/disarmed/objective，blocked 显示 message(code），complete 隐藏 strip 与 footer goal；`goal/activation-changed` 进程边更新 disarmed。P-06 不新增 Plan dock，冻结 `/plan show`/Ctrl+P overlay 标题与 footer。P-07 `/workflows` 本地命令打开 Workflows 列表/详情 modal，监听 `workflow/start|phase|log|agent-start|agent-end|end` 折 run 状态/phase/agent 计数/500 行 log/error，后台 workflow 仍由 jobs 面显示。P-08 footer `schedule N[ · next t]`（≤5m warn，past 不显示过时 next），监听 `schedule/changed` 与本地命令后后台刷新。P-09 footer `terminals N`，attach 边框标题 `Terminal · shell · title · short-id`（width≥50 附 `esc detach`），后台 pty-send 走 jobs。P-10 marker 经后台 SUMMARY 刷新 footer `changes N`（total>0）。P-11 fold `sandbox/mode`/`approval/policy`，footer 固定 `perm → (sandbox 仅偏离/未知预设时) → approval → preset → plan → goal → schedule → jobs → terminals → changes → ctx...`，`/status` 增 sandbox/approval 行（缺失 `(default)`）。P-12 保留 subagent card/Ctrl+R 基线且 jobs 面板覆盖后台 subagent job 行。全局：`ColorMode::None` 保留图标/文案；tight(<8) 隐藏新 strip/dock 但 footer 计数兜底；8..11 正文最多 2 行、超预算按 goal→todo→job 隐藏自动 strip；width<24 退化为图标/计数单行；所有截断保留 `…` 不 panic。
 
+- TUI 启动期单行状态（2026-12-27 用户裁决 P3，PRD 19.2 条 56）：boot 超过 1.5 s 宽限后，宿主 MUST 经 TUI 早接管保留的原始终端描述符**原位刷新一行**状态（`\r` + 整行擦除 + 文本，按终端列宽截断加 `…`，绝不逐行追加、绝不换行）：`fr: starting (<s>s) · waiting for <必需行 状态>… · N plugin(s) still starting (至多 3 个名字)`，停泊的非必需行（PRD 6.3）不上行；文本未变不重写；join 结束（成功或致命）时擦除该行恰好一次，快速启动零字节输出。fd 2 仍重定向到 tui-*.log，插件诊断与状态行互不交错。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -159,6 +161,36 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 不得引入 PRD 19.1 排除清单条目
 
 ## Completion Criteria
+
+Scenario: 启动状态原位刷新且收尾擦除
+  Test:
+    Package: fr
+    Filter: the_line_refreshes_in_place_and_clears_at_finish
+  层级: unit
+  替身: 共享缓冲 sink（逐字节断言）
+  假设 boot 已超宽限，快照含 Loading 的 agent-loop、Pending 的 tui-entry、两个 Loading 与一个 Pending 的非必需行
+  当 投递未变快照、再投递变化快照、再 finish 两次时
+  那么 首行逐字 `\r\x1b[2Kfr: starting (2s) · waiting for agent-loop Loading, tui-entry Pending · 2 plugins still starting (mcp-webmcp, lsp-stdio)`，未变不重写，变化以擦除序列前缀原位刷新且全程无换行，finish 擦除一次且幂等
+
+Scenario: 快速启动零输出
+  Test:
+    Package: fr
+    Filter: a_fast_boot_writes_nothing
+  层级: unit
+  替身: 共享缓冲 sink
+  假设 boot 未超 1.5 s 宽限
+  当 投递快照并 finish 时
+  那么 终端零字节
+
+Scenario: 长行按终端列宽截断
+  Test:
+    Package: fr
+    Filter: a_long_line_truncates_to_the_terminal_width
+  层级: unit
+  替身: 共享缓冲 sink（40 列）
+  假设 渲染文本超过列宽
+  当 写出该行时
+  那么 字符数不超过列宽且以 … 结尾（绝不折行）
 
 Scenario: 事件 fold 进状态只读渲染
   Test: event_fold_renders_only_from_the_event_sequence

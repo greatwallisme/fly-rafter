@@ -11,6 +11,7 @@ MCP 连接核心：协议、传输、配置与连接监督线程；由 `fr-mcp`�
 
 - `src/protocol.rs` — initialize 版本协商、分页 `tools/list`、调用/取消。
 - `src/connection.rs` — 连接监督线程：connect → handshake → sync → 监督关闭信号 → 有界指数退避重连。
+- `src/connection/startup.rs` — 三个构造面（`start`/`start_scoped`/`start_deferred`）、有界等待 `startup_within(grace)`、延迟激活的指令段发布（世代首次 live 时 `publish_instructions`，每连接一次）。
 - `src/config.rs` — 每服务器连接配置（kebab-case 键）与重连策略校验。
 - `src/naming.rs` — 模型可见工具名 `mcp__<server>__<raw>` → 64 字符 `[A-Za-z0-9_-]`。
 - `src/admission.rs` — 图片准入：解码预检、路由门、`SAVE_IMAGE` 保存循环、有序内容投影。
@@ -20,7 +21,7 @@ MCP 连接核心：协议、传输、配置与连接监督线程；由 `fr-mcp`�
 
 ## 数据流与状态机
 
-- 每服务器一个插件自有线程：连接 → initialize 握手 → `tools/list` 分页同步 → 注册工具 → 阻塞监督关闭 → 退避重连 → 重新同步。
+- 每服务器一个插件自有线程：连接 → initialize 握手 → `tools/list` 分页同步 → 注册工具 →（延迟激活：世代首次 live 发布 `mcp:<server>` 段）→ 阻塞监督关闭 → 退避重连 → 重新同步。`publish_on_live=false` 的调用方（`fail-on-startup-error` 行、运行时挂载）自行在 `startup()` 后发布段，监督线程不代发。
 - 工具调用：模型 → 工具注册面 → connection → MCP 请求 → 内容投影 → 回包。
 - 图片内容走 admission 管道；文本走 bridge_text。
 

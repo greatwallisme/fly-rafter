@@ -339,8 +339,17 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
         eprintln!("fr: cannot build the boot runtime");
         return ExitCode::from(1);
     };
-    let outcome = runtime
-        .block_on(async { fr::assembly::boot_and_serve(invocation, &home, &environment).await });
+    // The TUI boot's single-line status (the 2026-12-27 startup finding):
+    // a join that outlives its grace refreshes one line on the preserved
+    // terminal instead of leaving it blank; every other entry stays
+    // silent.
+    let progress: Option<fr::boot_progress::BootProgressHandle> = tui_capture
+        .as_ref()
+        .and_then(tui_redirect::TuiCapture::boot_status)
+        .map(|status| std::sync::Arc::new(status) as fr::boot_progress::BootProgressHandle);
+    let outcome = runtime.block_on(async {
+        fr::assembly::boot_and_serve_observed(invocation, &home, &environment, progress).await
+    });
     // Restore the invoking shell's stderr before any fatal report so boot
     // errors remain visible outside the diagnostics log.
     if let Some(capture) = tui_capture.as_mut() {

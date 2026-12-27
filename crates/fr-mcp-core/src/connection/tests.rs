@@ -1014,6 +1014,133 @@ fn instructions_captured_published_and_capped() {
     connection.dispose();
 }
 
+/// The deferred activation (the 2026-12-27 non-blocking form): the
+/// supervisor publishes the `mcp:<server>` section once the first live
+/// generation carries instructions — a healthy server lands inside the
+/// bounded wait, a stalled one lands later; either way exactly once.
+#[test]
+fn a_deferred_connection_publishes_the_section_when_the_generation_goes_live() {
+    // Inside the grace: the settled attempt answers and the section is up.
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        single_tool_list(),
+        Some("Use the demo tools."),
+    ));
+    let connection = Connection::start_deferred(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    let outcome = connection
+        .startup_within(Duration::from_secs(2))
+        .expect("a healthy server settles inside the grace");
+    assert!(
+        outcome.error.is_none(),
+        "the first attempt is live: {outcome:?}"
+    );
+    wait_until(Duration::from_secs(2), "the section publish", || {
+        !seams
+            .sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    });
+    assert_eq!(
+        seams
+            .sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        [(
+            "demo".to_owned(),
+            "### MCP server: demo\n\nUse the demo tools.".to_owned()
+        )],
+        "the attributed instructions publish once, verbatim"
+    );
+    connection.dispose();
+
+    // Past the grace: the wait answers `None` while the attempt is in
+    // flight, the activation proceeds, and the section lands with the
+    // generation when the stalled handshake finally completes.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(
+        single_tool_list(),
+        Some("Late but welcome."),
+    ));
+    transport.set_delay(Duration::from_millis(400));
+    let connection = Connection::start_deferred(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(
+        connection
+            .startup_within(Duration::from_millis(50))
+            .is_none(),
+        "a stalled first attempt outlives the grace without an outcome"
+    );
+    wait_until(Duration::from_secs(5), "the late section publish", || {
+        !seams
+            .sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    });
+    assert_eq!(
+        seams
+            .sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1,
+        "the late generation publishes the section once"
+    );
+    connection.dispose();
+    assert_eq!(
+        seams
+            .unsections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"],
+        "dispose withdraws the section the supervisor published"
+    );
+}
+
+/// The awaiting callers (`fail-on-startup-error`, the runtime mounts) keep
+/// the dsh activation shape: they publish the section themselves, so the
+/// supervisor must not publish it for them.
+#[test]
+fn an_awaiting_caller_publishes_nothing_from_the_supervisor() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        single_tool_list(),
+        Some("Published by the caller."),
+    ));
+    let connection = Connection::start(
+        stdio_config("demo", true, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    // The supervisor publishes (when asked) before it settles `startup`,
+    // so a wrong publish would already be visible here.
+    assert!(
+        seams
+            .sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "the supervisor leaves the section to the awaiting caller"
+    );
+    assert_eq!(
+        connection.instructions(),
+        "### MCP server: demo\n\nPublished by the caller.",
+        "the caller still reads the captured text to publish"
+    );
+    connection.dispose();
+}
+
 #[test]
 fn backoff_doubles_and_stable_window_resets() {
     let ladder = policy(true, 500.0, 10);
@@ -2063,6 +2190,8 @@ fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -
         policy,
         seams,
         scope: None,
+        publish_on_live: false,
+        section_published: AtomicBool::new(false),
         snapshot: Mutex::new(Snapshot {
             generation: None,
             instructions: String::new(),

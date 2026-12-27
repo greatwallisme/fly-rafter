@@ -14,17 +14,23 @@
 //! events.
 //!
 //! The activation parses the loader row config (ABI v7 config channel,
-//! D34), starts the supervised connection, blocks on the first attempt
-//! the dsh `connection.ready` way, and fails the activation when the
-//! server refuses and `fail-on-startup-error` is set. The
-//! `mcp:<server>` prompt section publishes the attributed instructions
-//! (dsh `server-context.ts` shape, order `MCP_SERVERS` = 3100).
+//! D34) and starts the supervised connection. The default fail-soft form
+//! waits a bounded grace for the first attempt and then answers anyway
+//! (PRD 19.2 条 56, the 2026-12-27 startup finding): a healthy server is
+//! fully ready — tools and instructions in place — when the slot activates
+//! (the dsh shape), a slow one no longer holds the slot in `Loading` for
+//! its handshake; the supervisor publishes the `mcp:<server>` prompt
+//! section when the attempt lands (dsh `server-context.ts` shape, order
+//! `MCP_SERVERS` = 3100). With `fail-on-startup-error` set the activation
+//! keeps the dsh `connection.ready` shape (awaits the first attempt and
+//! fails when the server refuses).
 //!
 //! The shell is the crate's only `dougong-abi` consumer. Teardown
 //! disposes the connection (joining the supervisor thread before the
 //! copied vtable dies) and removes the prompt section.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::Value;
@@ -39,6 +45,14 @@ const PLUGIN_NAME: &str = "fr-mcp";
 const LISTEN_ID_TOOLS_ROUTE: u32 = 1;
 /// The resource-routing event listen id.
 const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
+
+/// How long the fail-soft activation waits for the first attempt before
+/// answering anyway (PRD 19.2 条 56): a healthy server answers its
+/// handshake well inside, so its tools and instructions are in place when
+/// the slot activates (the dsh shape); a stalled one (a cold `npx`
+/// download, a 30 s handshake timeout) stops holding the slot in
+/// `Loading` — and the boot's join window — at this bound instead.
+const FAIL_SOFT_STARTUP_GRACE: Duration = Duration::from_secs(2);
 
 /// The descriptor the loader consumes: no provides, five injected
 /// faces, the two routing events (ids pinned to [`crate::wire`].
@@ -151,9 +165,11 @@ pub(crate) unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut u
 }
 
 /// The activation entry: parses the loader row config (the ABI v7
-/// config channel), starts the supervised connection, blocks on the
-/// first attempt, publishes the instructions section, and answers the
+/// config channel), starts the supervised connection, and answers the
 /// state (null signals initialization failure, the `setup` contract).
+/// The fail-soft default waits a bounded grace for the first attempt;
+/// the `fail-on-startup-error` arm awaits it unbounded and fails the
+/// activation when the server refuses.
 ///
 /// # Safety
 ///
@@ -200,33 +216,45 @@ pub(crate) unsafe extern "C" fn setup(
     };
     let server = config.server_name().to_owned();
     let fail_on_startup_error = config.fail_on_startup_error();
-    let connection = Connection::start(config, policy, Arc::new(WireSeams::new(vtable)));
-    // dsh `apply` blocks on `connection.ready`; a refused first attempt
-    // fails the activation only when fail-on-startup-error is set
-    // (default false, dsh `index.ts:128`), otherwise the supervisor logs
-    // each failed attempt and keeps retrying.
-    let StartupOutcome { error } = connection.startup();
-    if error.is_some() && fail_on_startup_error {
-        fr_mcp_core::diagnostics::line(format!(
-            "mcp-client({server}): initial connection or tool synchronization failed"
-        ));
-        connection.dispose();
-        return std::ptr::null_mut();
-    }
-    if !connection.instructions().is_empty() {
-        // The section registration is advisory: a refusal leaves the
-        // connection serving without its instructions section (the
-        // unregister at dispose is idempotent). It must still reach the
-        // sink: a silent refusal leaves a zero-section session with no
-        // explanation.
-        if let Err(reason) =
-            WireSeams::new(vtable).register_section(&server, &connection.instructions(), None)
-        {
+    // dsh `apply` blocks on `connection.ready` (`index.ts:199`); fr keeps
+    // that unbounded arm only for `fail-on-startup-error`. The fail-soft
+    // default waits a bounded grace for the first attempt and then answers
+    // anyway: the supervisor owns the attempt, the tool sync, and the
+    // instructions section (`Connection::start_deferred`), whatever the
+    // grace saw.
+    let connection = if fail_on_startup_error {
+        let connection = Connection::start(config, policy, Arc::new(WireSeams::new(vtable)));
+        let StartupOutcome { error } = connection.startup();
+        if error.is_some() {
             fr_mcp_core::diagnostics::line(format!(
-                "fr: mcp-client({server}): instructions section registration was refused: {reason}"
+                "mcp-client({server}): initial connection or tool synchronization failed"
             ));
+            connection.dispose();
+            return std::ptr::null_mut();
         }
-    }
+        if !connection.instructions().is_empty() {
+            // The section registration is advisory: a refusal leaves the
+            // connection serving without its instructions section (the
+            // unregister at dispose is idempotent). It must still reach the
+            // sink: a silent refusal leaves a zero-section session with no
+            // explanation.
+            if let Err(reason) =
+                WireSeams::new(vtable).register_section(&server, &connection.instructions(), None)
+            {
+                fr_mcp_core::diagnostics::line(format!(
+                    "fr: mcp-client({server}): instructions section registration was refused: {reason}"
+                ));
+            }
+        }
+        connection
+    } else {
+        let connection =
+            Connection::start_deferred(config, policy, Arc::new(WireSeams::new(vtable)));
+        // A settled first failure is the supervisor's to report and retry
+        // (the fail-soft arm); `None` means the attempt outlived the grace.
+        let _first_attempt = connection.startup_within(FAIL_SOFT_STARTUP_GRACE);
+        connection
+    };
     Box::into_raw(Box::new(ShellState { connection })).cast()
 }
 
@@ -414,6 +442,53 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("initial-delay-ms must be less than or equal to")),
             "the reconnect refusal must reach the sink: {lines:?}"
+        );
+    }
+
+    /// A real stdio server that stalls past the grace (`sh -c 'sleep 3'`
+    /// never answers the handshake, then closes): the fail-soft activation
+    /// answers at the grace and the slot stops holding `Loading`; the
+    /// `fail-on-startup-error` arm keeps the dsh shape, awaits the attempt
+    /// and refuses with the verbatim line (PRD 19.2 条 56).
+    #[test]
+    fn a_stalled_server_outlives_the_fail_soft_grace_but_not_fail_on_startup_error() {
+        let host = fr_wire::vtable::inert_host_exports();
+        let stalled = br#"{"transport":"stdio","server-name":"stalled","command":"/bin/sh","args":["-c","sleep 3"]}"#;
+        let grace = std::time::Duration::from_millis(500);
+
+        fr_mcp_core::diagnostics::capture::start();
+        let started = std::time::Instant::now();
+        // SAFETY: the inert vtable lives for the call and the bytes are
+        // readable for their stated length.
+        let handle = unsafe { setup(&raw const host, stalled.as_ptr(), stalled.len()) };
+        let elapsed = started.elapsed();
+        assert!(!handle.is_null(), "the fail-soft activation succeeds");
+        assert!(
+            elapsed >= FAIL_SOFT_STARTUP_GRACE && elapsed < FAIL_SOFT_STARTUP_GRACE + grace,
+            "the activation answers at the grace, not at the handshake: {elapsed:?}"
+        );
+        // SAFETY: the handle came from this setup and is torn down once.
+        unsafe { teardown(handle) };
+
+        let refusing = br#"{"transport":"stdio","server-name":"stalled","command":"/bin/sh","args":["-c","sleep 3"],"fail-on-startup-error":true}"#;
+        fr_mcp_core::diagnostics::capture::start();
+        let started = std::time::Instant::now();
+        // SAFETY: same inert vtable and readable bytes.
+        let refused = unsafe { setup(&raw const host, refusing.as_ptr(), refusing.len()) };
+        let elapsed = started.elapsed();
+        assert!(
+            refused.is_null(),
+            "fail-on-startup-error refuses a failed first attempt"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_secs(3),
+            "the awaiting arm waits for the whole attempt: {elapsed:?}"
+        );
+        let lines = fr_mcp_core::diagnostics::capture::lines();
+        assert!(
+            lines.iter().any(|line| line
+                == "mcp-client(stalled): initial connection or tool synchronization failed"),
+            "the verbatim refusal line reaches the sink: {lines:?}"
         );
     }
 }

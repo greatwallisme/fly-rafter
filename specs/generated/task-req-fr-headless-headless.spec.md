@@ -37,6 +37,9 @@ headless 是第一个交付入口（M1）：一次性任务、`--json` 事件流
 - `--json` schema 工件 MUST（2026-11-04 18b Q5A 裁决，M1 验收 2）：fr-schema 增 json-stream schema 模块（八帧 schema 文档常量+校验器）；fr-headless 测试以真实事件流校验（dsh 无 schema 工件=fr 自有增补面）。
 - 绑定与测试形态（2026-11-04 18b Q6 批准）：TTY 判定=注入判定单测（dsh startup.spec.ts:135 mock 判例同形）+进程级管道用例；场景 9=attempt 序列夹具投影级绑定（流错误重试 e2e 须 fr-llm-retry=18c，跨切片备案）；场景 21 四拒=夹具会话冷读+live 探测臂单测复合（fr 恒不发射 agent-preset/selected，preset 推进投影恒=header 值，损坏记录臂夹具构造）；场景 23=final 来源 e2e+提前唤醒抑制判定单测复合；help 文本=dsh cli-help.md 脚本抽取+品牌替换（fr-system-prompt extract 判例同轨，FR_DSH_SOURCE 缺席按设计 fail）。
 
+- 启动 join 两阶段（2026-12-27 用户裁决 P1，PRD 19.2 条 56）：宿主对 live 树的有界 join MUST 先以同一 boot deadline 等必需行（agent-loop 与当前入口行，各拿满预算，与 HashMap 迭代序无关），再让全部非必需行共享同一个绝对窗口终点 `min(deadline, 阶段起点 + 2 s)`（W3-c 晚到 provider 窗口语义不变：已 Active 立即返回，停泊行等到窗口终点）；旧形按 hash 序串行分配同一预算，资源饥饿时非必需慢槽可先吃光 30 s 再轮到 agent-loop（2026-12-27 四次 `agent-loop: slot did not activate: Loading` 启动失败的直接形状）。必需行非 Active 仍按 deadline fail-closed。
+- 启动 join 观察面（2026-12-27 用户裁决 P3）：宿主 MUST 在 join 等待期每 500 ms 向可选观察者投递一份 `BootSnapshot`（全部槽位状态、是否必需、已耗时），join 结束（成功或致命）时 `finish` 恰好一次；无观察者的入口保持静默。TUI 的单行启动状态由 `crates/fr/tests/boot_status.rs` 钉测。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -57,6 +60,36 @@ headless 是第一个交付入口（M1）：一次性任务、`--json` 事件流
 - 不得引入 PRD 19.1 排除清单条目
 
 ## Completion Criteria
+
+Scenario: 停泊的非必需槽位共享一个激活窗口
+  Test:
+    Package: fr
+    Filter: parked_non_required_rows_share_one_join_window
+  层级: unit
+  替身: 真实 dougong 内核 fiber（无 inject 即 Active、inject 永不提供的服务即停泊 Pending）
+  假设 live 树含 agent-loop 与入口行（Active）和三个永不收敛的非必需行
+  当 join 以 30 s deadline 执行时
+  那么 耗时不少于一个非必需窗口（2 s − 容差）且小于 4 s（旧 hash 序串行形在此至少 6 s），join 成功
+
+Scenario: 停泊的必需行按名 fail-closed 且拿满 deadline
+  Test:
+    Package: fr
+    Filter: a_parked_required_row_fails_the_join_by_name
+  层级: unit
+  替身: 真实 dougong 内核 fiber（agent-loop 停泊 Pending）
+  假设 live 树含停泊的 agent-loop 与一个停泊的非必需行
+  当 join 以 300 ms deadline 执行时
+  那么 返回致命错误且摘要含 agent-loop: slot did not activate: Pending，耗时不少于 250 ms（必需行拿满 deadline）且小于 2 s（不在非必需行上继续等待）
+
+Scenario: join 观察者按节奏报告且恰好收尾一次
+  Test:
+    Package: fr
+    Filter: the_join_observer_reports_on_cadence_and_finishes_once
+  层级: unit
+  替身: 记录型观察者
+  假设 join 分别耗时 1.2 s 与立即失败
+  当 观察者被投递时
+  那么 1.2 s 的 join 产生 1–3 次报告且 finish 一次，立即失败的 join 零报告且 finish 一次
 
 Scenario: 裸连字符从 stdin 读整段任务
   Test: stdin_task_flows_when_the_argument_is_the_bare_hyphen

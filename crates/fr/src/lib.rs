@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod assembly;
+pub mod boot_progress;
 pub mod diagnostics;
 pub mod exit_watcher;
 pub mod lane;

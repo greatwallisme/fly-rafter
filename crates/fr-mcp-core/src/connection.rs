@@ -226,6 +226,12 @@ pub struct Connection {
     /// The owning session scope of a runtime mount (`None` for the static
     /// loader-row connection).
     scope: Option<String>,
+    /// Whether the supervisor publishes the instructions section when a
+    /// generation first goes live (the deferred activation); a caller that
+    /// awaits `startup()` publishes the section itself.
+    publish_on_live: bool,
+    /// Whether the instructions section was published (once per connection).
+    section_published: AtomicBool,
     /// The live snapshot.
     snapshot: Mutex<Snapshot>,
     /// The supervisor control.
@@ -292,58 +298,6 @@ impl AbortWatcher {
 }
 
 impl Connection {
-    /// Starts the supervised connection: the thread begins its first
-    /// attempt immediately; `startup()` reports the first outcome.
-    #[must_use]
-    pub fn start(
-        config: ServerConfig,
-        policy: ResolvedReconnectPolicy,
-        seams: Arc<dyn ConnSeams>,
-    ) -> Arc<Self> {
-        Self::start_scoped(config, policy, seams, None)
-    }
-
-    /// Starts the supervised connection with one owning session scope (the
-    /// M3 ACP runtime mounts); `None` is the static loader-row form.
-    #[must_use]
-    pub fn start_scoped(
-        config: ServerConfig,
-        policy: ResolvedReconnectPolicy,
-        seams: Arc<dyn ConnSeams>,
-        scope: Option<String>,
-    ) -> Arc<Self> {
-        let connection = Arc::new(Self {
-            config,
-            policy,
-            seams,
-            scope,
-            snapshot: Mutex::new(Snapshot {
-                generation: None,
-                instructions: String::new(),
-                startup: None,
-            }),
-            control: Mutex::new(Control {
-                stopping: false,
-                down: false,
-                done: false,
-                resync_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            }),
-            wakeup: Condvar::new(),
-            thread: Mutex::new(None),
-            routes: Mutex::new(None),
-            canceled: Mutex::new(std::collections::HashMap::new()),
-            projections: Mutex::new(std::collections::HashMap::new()),
-            degraded_render_reports: AtomicUsize::new(0),
-        });
-        let worker = Arc::clone(&connection);
-        let handle = std::thread::spawn(move || worker.run());
-        *connection
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
-        connection
-    }
-
     /// Blocks until the first attempt settles (success or failure), the
     /// dsh `connection.ready` semantics the activation awaits.
     #[must_use]
@@ -1049,12 +1003,14 @@ impl Connection {
                     snapshot.instructions.clone_from(&live.instructions);
                     drop(snapshot);
                     self.wakeup.notify_all();
+                    // The deferred activation's section lands with the first
+                    // live generation (the shell returned before the attempt).
+                    if self.publish_on_live {
+                        self.publish_instructions(&live.instructions);
+                    }
                     // Settle the startup await on the first attempt only
-                    // (the dsh `ready` promise); a later attempt never
-                    // rewrites it. The settle runs AFTER the commit: dsh
-                    // resolves `ready` from a microtask after
-                    // `connectGeneration` fully finished, so a ready
-                    // observer always sees the committed generation.
+                    // (the dsh `ready` promise, after the commit: a ready
+                    // observer always sees the committed generation).
                     if !first_settled {
                         first_settled = true;
                         self.settle_startup(&AttemptOutcome::Live(Arc::clone(&live)));
@@ -1725,6 +1681,8 @@ fn validate_call_result(result: &Value, raw_name: &str) -> Value {
     }
     wire::body_value(&value)
 }
+
+mod startup;
 
 #[cfg(test)]
 mod tests;

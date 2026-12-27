@@ -5,7 +5,7 @@ satisfies: [REQ-FR-MCP]
 ---
 
 <!-- lint-ack: output-mode-coverage — 文件输出面由「headless 装配 MCP 全链」场景的 v4 会话日志文件断言覆盖（落盘+内容），linter 未识别该场景键 -->
-<!-- lint-ack: bdd-rule-grouping — 27 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
+<!-- lint-ack: bdd-rule-grouping — 30 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
 
 ## Intent
 
@@ -17,14 +17,14 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - 协议栈手搓：JSON-RPC 2.0 + stdio（行分隔）+ Streamable HTTP（POST + SSE 响应）+initialize 握手+tools/list 分页聚合+tools/list_changed 通知+调用方取消透传+CallToolResult 校验器；不引入 rmcp 等 tokio 族依赖（dougong 同步 require 架构+fr-net ureq 唯一 HTTP 站点约束），SSE 解析判例 fr-llm-deepseek。
 - initialize 协议版本钉 SDK 2.2.0 LATEST 常量（实现期取），auto 协商形=发钉死值、收服务器选定并沿用。
 - hub 注册表 realm-keyed from day one：ambient label=全局服务器，父链合并=未来 agent-scoped 服务器（dsh ScopedLayers 语义载体=dougong (name,label) 槽位）；M1 仅走全局路径。
-- 每服务器一 loader slot=dsh 1:1 生命周期：apply 阻塞该行 connection.ready、failOnStartupError 每行生效、dispose 每行、HMR=行更新；serverName 活跃重名装载失败逐字 `mcp-client: serverName "X" is already in use...` 由 fr-mcp 实例间守卫（per-realm 活跃集）。
+- 每服务器一 loader slot=dsh 生命周期：apply 以有界宽限等待该行 connection.ready（fail-soft 默认 2 s 即返回，PRD 19.2 条 56；failOnStartupError 行无界等待=dsh 原路径）、failOnStartupError 每行生效、dispose 每行、HMR=行更新；serverName 活跃重名装载失败逐字 `mcp-client: serverName "X" is already in use...` 由 fr-mcp 实例间守卫（per-realm 活跃集）。
 - 配置键 kebab-case（server-name/tool-call-timeout-ms/fail-on-startup-error/max-instruction-bytes/reconnect.initial-delay-ms/max-delay-ms/max-attempts/enabled）；serverName 等协议值域逐字不动。
 - 图片准入消费面：fr-attachment SAVE_IMAGE 循环代 dsh saveImages+fr-llm resolveModelInfo input-modalities 门+执行信号取消检。
 - D2（2026-11-07 用户裁决，AskUserQuestion「图片准入门控」选项 1）图片准入腿落地为全链实现：①模型路由载体=WireExecution 增 `route: {provider, model}` 可选字段（ToolExecution/ToolExecutionInput/WireCall 同步增员；fr-agent-loop driver 每 attempt 记 current_route 随 PlannedCall  stamp——dsh request-header config 的 per-request 语义等价，规避全局路由表的并发子 realm 错门）；②hub 每服务器路由三元组（execute/render/project-content；kind=偏移%3；AllocatedRoute 增 project_method）；③fr-mcp 注册文档增 projectContent 端点+execute 期 decode 预检（PNG/JPEG/WebP/GIF+canonical base64 正则与往返）+SAVE_IMAGE 循环+input-modalities 门+取消检+按执行 token 暂存投影（dsh projections WeakMap 孪生）；projectContent 路由腿带三守卫（failure 臂/value 等值/fallback 等值）；④传输死亡信号=Transport.set_down_hook（stdio 读线程 EOF、HTTP 连接级失败/SSE 流断、显式 close 三臂触发；连接侧按世代指针守卫防陈旧唤醒）；⑤give-up 臂全注销（工具+段+hub 公告）+diagnostics::line stderr 沉槽（dougong ABI 无日志出口，fr-llm-retry eprintln 判例；fr: mcp-client(<server>): 前缀+dsh 消息逐字）；reconnected 与 giving-up 与 fail-on-startup-error 三文案逐字 dsh connection.ts/tools.ts；⑥合同 Allowed Changes 扩 crates/fr-tools/src/{types.rs,service.rs}、crates/fr-agent-loop/src/{driver.rs,tools_client.rs}、crates/fr-guard-repeat-reminder/src/{lib.rs,plugin_shell.rs}、crates/fr-guard-timeout/src/{lib.rs,plugin_shell.rs}（route 字段机械补 None/clone，fake 与映射点）。
 - fr-mcp MUST 支持 stdio 与 Streamable HTTP 两种 transport：stdio 子进程环境 = 净化父环境 + 配置 env；http 携 url/headers（对齐 dsh mcp-client/index.ts:119-142、transport.ts:22-36）。
 - 服务器名 MUST 匹配 [A-Za-z0-9_-]{1,32} 且实例间唯一，活跃重名装载失败 "mcp-client: serverName \"X\" is already in use..."；MCP 工具 MUST 以 raw JSON Schema 动态注册进 tools 注册表：公名 `mcp__<server>__<raw>` 归一到 64 字符上限 [A-Za-z0-9_-]，有损变更追加 `_<12hex sha256("server\0raw")>`；raw 名仅上 wire tools/call；description/inputSchema 透传（description 缺省空串）、outputSchema 仅在支持时保留。
 - 资源工具 3 件 MUST 提供：list_mcp_resources / read_mcp_resource / list_mcp_resource_templates；渲染逐字 `MCP server: <server>\n<JSON>`、blob 字段替换 `[binary resource: N base64 characters; available to programmatic callers]`；系统提示词 section 'mcp-resource-servers' 文本逐字 `## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: ["a","b"].`；未知/越权 server → `MCP resource server "X" is unavailable in this agent's scope`；资源操作共用 toolCallTimeoutMs。
-- 生命周期 MUST：apply 阻塞于 connection.ready（首连+同步，成败都返回）；failOnStartupError 默认 false，true → 抛 `mcp-client(<server>): initial connection or tool synchronization failed`；首次同步 registrationFailure 仅 failOnStartupError 时 throw、此后一律 contain；dispose 停重连、5s 关闭确认、等在途尝试与同步链、注销全部工具。
+- 生命周期 MUST（PRD 19.2 条 56，2026-12-27 用户裁决）：apply 等待 connection.ready（首连+同步，成败都返回）至多 FAIL_SOFT_STARTUP_GRACE=2 s——首连在宽限内结算则 dsh 形状不变（工具与 `mcp:<server>` 段就位后槽位才激活）；超时即返回激活（槽位不再 Loading 等握手），监督线程完成首连与工具同步，并在世代首次 live 且带指令时发布 `mcp:<server>` 段（每连接至多一次；首代无指令则后续非空代仍发布）；failOnStartupError 默认 false，true → 无界等待首连并抛 `mcp-client(<server>): initial connection or tool synchronization failed`；首次同步 registrationFailure 仅 failOnStartupError 时 throw、此后一律 contain；dispose 停重连、5s 关闭确认、等在途尝试与同步链、注销全部工具与指令段。
 - 服务器指令 MUST：捕获为 `### MCP server: <serverName>\n\n<trim 文本>`（无则空串）；超 maxInstructionBytes（默认 32768）该次尝试失败；发布为系统提示词 section `mcp:<server>`、order MCP_SERVERS、interpolate:false。
 - 重连 MUST：默认 enabled、initialDelayMs 500、maxDelayMs 30000、maxAttempts 10；延迟 = min(maxDelayMs, initialDelayMs × 2^(失败次数−1))；预算仅在连接存活 ≥ maxDelayMs（稳定窗）后掉线才重置；超限 → 注销全部工具、清指令、日志 `giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect`，仅插件重载可再连；enabled=false → 工具持续失败或永不注册；失败尝试 5s 内无法确认 transport 关闭 → 停止重连；断连期间工具保持注册、资源请求抛 `mcp-client(<server>): server is disconnected`、死代在途调用作废；重连成功日志 `reconnected and re-synced tools (attempt N/M)`。
 - 工具同步 MUST 两段式：先取完整新代（失败旧代不动）；raw 重名 → `server listed tool "X" more than once — invalid tool list`；换装先 dispose 旧代再注册新代；注册表冲突回滚该服务器全部工具并 contain（启动时 throw）；tools/list_changed 触发串行重同步（cacheMode 'refresh'）。
@@ -163,6 +163,36 @@ Scenario: 启动失败双形态
   假设 首连失败且分别以 failOnStartupError false 与 true 部署
   当 apply 结算时
   那么 false 时含错返回不影响装配其余部分，true 时抛 mcp-client(<server>): initial connection or tool synchronization failed
+
+Scenario: fail-soft 激活宽限有界
+  Test:
+    Package: fr-mcp
+    Filter: a_stalled_server_outlives_the_fail_soft_grace_but_not_fail_on_startup_error
+  层级: unit
+  替身: 真实 stdio 子进程（sh -c 'sleep 3'，不应答握手后关闭）
+  假设 服务器停顿超过宽限且分别以 fail-on-startup-error false 与 true 部署
+  当 setup 结算时
+  那么 false 时约 2 s 返回非空句柄（槽位不再 Loading 等握手），true 时等满首次尝试并以逐字 mcp-client(stalled): initial connection or tool synchronization failed 拒绝
+
+Scenario: 指令段随首连落地发布
+  Test:
+    Package: fr-mcp-core
+    Filter: a_deferred_connection_publishes_the_section_when_the_generation_goes_live
+  层级: unit
+  替身: 脚本化假 transport（一具即时应答、一具延迟 400 ms）
+  假设 延迟激活的连接首连分别落在宽限内与宽限外
+  当 世代首次 live 时
+  那么 监督线程以逐字 ### MCP server: <server> 头发布 mcp:<server> 段恰好一次；宽限内 startup_within 回结算结果、宽限外回 None；dispose 注销该段
+
+Scenario: 等待型调用方自行发布指令段
+  Test:
+    Package: fr-mcp-core
+    Filter: an_awaiting_caller_publishes_nothing_from_the_supervisor
+  层级: unit
+  替身: 脚本化假 transport（initialize 带 instructions）
+  假设 以 Connection::start 启动并等待 startup() 的调用方（fail-on-startup-error 行、运行时挂载）
+  当 首连 live 时
+  那么 监督线程不发布指令段（调用方自发布），instructions() 仍返回捕获文本
 
 Scenario: dispose 语义
   Test:
