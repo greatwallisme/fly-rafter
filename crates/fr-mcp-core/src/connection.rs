@@ -995,13 +995,11 @@ impl Connection {
             let outcome = self.attempt(&mut failed_attempts, &mut connected_at);
             match outcome {
                 AttemptOutcome::Live(live) => {
-                    let mut snapshot = self
-                        .snapshot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    snapshot.generation = Some(Arc::clone(&live));
-                    snapshot.instructions.clone_from(&live.instructions);
-                    drop(snapshot);
+                    // A generation landing after disposal is discarded
+                    // under the wakeup mutex (`connection/lifecycle.rs`).
+                    if !self.land_generation(&live) {
+                        break;
+                    }
                     self.wakeup.notify_all();
                     // The deferred activation's section lands with the first
                     // live generation (the shell returned before the attempt).
@@ -1573,23 +1571,6 @@ impl Connection {
             .unregister_section(self.config.server_name(), self.scope.as_deref())
             .unwrap_or(());
     }
-
-    /// Settles the startup await with the first attempt's outcome (the
-    /// dsh `ready` semantics): a live generation answers no error, a
-    /// failed attempt answers its reason. Wakes every startup waiter.
-    fn settle_startup(&self, outcome: &AttemptOutcome) {
-        let startup = match outcome {
-            AttemptOutcome::Live(_) => StartupOutcome { error: None },
-            AttemptOutcome::Failed { reason } => StartupOutcome {
-                error: Some(reason.clone()),
-            },
-        };
-        self.snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .startup = Some(startup);
-        self.wakeup.notify_all();
-    }
 }
 
 /// The attempt outcome the supervisor loop consumes.
@@ -1682,7 +1663,10 @@ fn validate_call_result(result: &Value, raw_name: &str) -> Value {
     wire::body_value(&value)
 }
 
+mod lifecycle;
 mod startup;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lifecycle;

@@ -23,7 +23,7 @@ use crate::protocol::{NotificationListener, Transport};
 type Responder = Box<dyn Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync>;
 
 /// The in-memory transport the fake seams hand out.
-struct ConnTransport {
+pub(super) struct ConnTransport {
     /// The responder for request frames.
     responder: Mutex<Responder>,
     /// The installed notification listener.
@@ -71,12 +71,12 @@ impl ConnTransport {
     }
 
     /// The initialize calls this transport observed.
-    fn initialize_counter(&self) -> Arc<AtomicUsize> {
+    pub(super) fn initialize_counter(&self) -> Arc<AtomicUsize> {
         Arc::clone(&self.initialize_calls)
     }
 
     /// Arms the per-request delay.
-    fn set_delay(self: &Arc<Self>, delay: Duration) {
+    pub(super) fn set_delay(self: &Arc<Self>, delay: Duration) {
         *self
             .delay
             .lock()
@@ -196,25 +196,27 @@ type SaveImageHandler = Box<dyn Fn(&Value) -> Result<Value, String> + Send>;
 type ModelInfoHandler = Box<dyn Fn(&str, &str) -> Result<Value, String> + Send>;
 
 /// The scripted seams the connection consumes.
-struct FakeSeams {
+pub(super) struct FakeSeams {
     /// The queued transports per spawn attempt.
     transports: Mutex<VecDeque<Result<Arc<ConnTransport>, String>>>,
     /// The observed tool registrations.
     registered: Mutex<Vec<Value>>,
     /// The observed tool unregistrations.
-    unregistered: Mutex<Vec<String>>,
+    pub(super) unregistered: Mutex<Vec<String>>,
     /// The observed hub announcements.
-    hub_registered: Mutex<Vec<String>>,
+    pub(super) hub_registered: Mutex<Vec<String>>,
     /// The observed hub withdrawals.
-    hub_unregistered: Mutex<Vec<String>>,
+    pub(super) hub_unregistered: Mutex<Vec<String>>,
     /// The live hub announcements (a name set): `hub_register` refuses a
     /// name already present, so a re-announce violates the real hub's
     /// duplicate-server refusal instead of passing a tautological log.
     hub_live: Mutex<std::collections::BTreeSet<String>>,
     /// The observed section publications.
-    sections: Mutex<Vec<(String, String)>>,
+    pub(super) sections: Mutex<Vec<(String, String)>>,
     /// The observed section removals.
-    unsections: Mutex<Vec<String>>,
+    pub(super) unsections: Mutex<Vec<String>>,
+    /// How many upcoming `register_section` calls refuse (the retry arm).
+    pub(super) section_refusals: Mutex<usize>,
     /// The scripted registration guard (the conflict arm).
     register_tool_guard: Mutex<RegisterGuard>,
     /// The scripted unregister guard (the exclusive-registry arm).
@@ -231,7 +233,7 @@ struct FakeSeams {
 
 impl FakeSeams {
     /// One empty seams set.
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             transports: Mutex::new(VecDeque::new()),
             registered: Mutex::new(Vec::new()),
@@ -241,6 +243,7 @@ impl FakeSeams {
             hub_live: Mutex::new(std::collections::BTreeSet::new()),
             sections: Mutex::new(Vec::new()),
             unsections: Mutex::new(Vec::new()),
+            section_refusals: Mutex::new(0),
             register_tool_guard: Mutex::new(Box::new(|_| Ok(()))),
             unregister_tool_guard: Mutex::new(Box::new(|_| Ok(()))),
             save_image_handler: Mutex::new(Box::new(|_| Err("save-image not scripted".to_owned()))),
@@ -254,7 +257,7 @@ impl FakeSeams {
 
     /// Queues one scripted transport the next spawn attempt receives;
     /// answers the transport and its initialize counter.
-    fn queue_transport(
+    pub(super) fn queue_transport(
         self: &Arc<Self>,
         responder: impl Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync + 'static,
     ) -> Arc<ConnTransport> {
@@ -275,14 +278,14 @@ impl FakeSeams {
     }
 
     /// The type-erased seam handle the connection consumes.
-    fn erased(self: &Arc<Self>) -> Arc<dyn ConnSeams> {
+    pub(super) fn erased(self: &Arc<Self>) -> Arc<dyn ConnSeams> {
         let cloned: Arc<Self> = Arc::clone(self);
         let erased: Arc<dyn ConnSeams> = cloned;
         erased
     }
 
     /// The registered tool names in order.
-    fn registered_names(&self) -> Vec<String> {
+    pub(super) fn registered_names(&self) -> Vec<String> {
         self.registered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -368,6 +371,17 @@ impl ConnSeams for FakeSeams {
         text: &str,
         _scope: Option<&str>,
     ) -> Result<(), String> {
+        let mut refusals = self
+            .section_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *refusals > 0 {
+            *refusals -= 1;
+            return Err(format!(
+                "mcp:{server}: scripted refusal (duplicate id or provider restart)"
+            ));
+        }
+        drop(refusals);
         self.sections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -436,7 +450,11 @@ impl ConnSeams for FakeSeams {
 }
 
 /// One stdio config with the test's knobs.
-fn stdio_config(server: &str, fail_on_startup_error: bool, timeout_ms: f64) -> ServerConfig {
+pub(super) fn stdio_config(
+    server: &str,
+    fail_on_startup_error: bool,
+    timeout_ms: f64,
+) -> ServerConfig {
     ServerConfig::Stdio {
         server_name: server.to_owned(),
         command: "fake-server".to_owned(),
@@ -451,7 +469,11 @@ fn stdio_config(server: &str, fail_on_startup_error: bool, timeout_ms: f64) -> S
 }
 
 /// One reconnect policy with the test's knobs.
-fn policy(enabled: bool, initial_delay_ms: f64, max_attempts: u64) -> ResolvedReconnectPolicy {
+pub(super) fn policy(
+    enabled: bool,
+    initial_delay_ms: f64,
+    max_attempts: u64,
+) -> ResolvedReconnectPolicy {
     ResolvedReconnectPolicy {
         enabled,
         initial_delay_ms,
@@ -462,7 +484,7 @@ fn policy(enabled: bool, initial_delay_ms: f64, max_attempts: u64) -> ResolvedRe
 
 /// The happy-path responder: one tool `alpha` plus the requested
 /// variant tools, with optional instructions.
-fn happy_responder(
+pub(super) fn happy_responder(
     tools: Vec<Value>,
     instructions: Option<&str>,
 ) -> impl Fn(&str, &Value) -> Result<Value, (i64, String)> {
@@ -485,7 +507,7 @@ fn happy_responder(
 }
 
 /// One tool list with a single plain tool.
-fn single_tool_list() -> Vec<Value> {
+pub(super) fn single_tool_list() -> Vec<Value> {
     vec![json!({
         "name": "alpha",
         "description": "does alpha",
@@ -2184,7 +2206,10 @@ fn image_refusal_projection_carries_the_verbatim_notice() {
 
 /// Builds a supervisor-less connection (private-field access for the
 /// pure schedule tests; no thread spawns).
-fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -> Arc<Connection> {
+pub(super) fn detached_connection(
+    seams: Arc<FakeSeams>,
+    policy: ResolvedReconnectPolicy,
+) -> Arc<Connection> {
     Arc::new(Connection {
         config: stdio_config("demo", false, 60_000.0),
         policy,
@@ -2213,7 +2238,7 @@ fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -
 }
 
 /// Polls one predicate until it holds or the budget expires.
-fn wait_for(budget: Duration, mut condition: impl FnMut() -> bool) {
+pub(super) fn wait_for(budget: Duration, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + budget;
     while Instant::now() < deadline {
         if condition() {
@@ -2227,7 +2252,7 @@ fn wait_for(budget: Duration, mut condition: impl FnMut() -> bool) {
 /// `label` when it never does (the supervisor notifies on every state
 /// flip, so an observed effect lands long before this budget; the wait
 /// only exists to tolerate thread scheduling, never a real delay).
-fn wait_until(budget: Duration, label: &str, mut condition: impl FnMut() -> bool) {
+pub(super) fn wait_until(budget: Duration, label: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + budget;
     let mut held = false;
     while Instant::now() < deadline {
@@ -2252,7 +2277,7 @@ fn resync_pending_of(connection: &Connection) -> bool {
 }
 
 /// Whether one connection's supervisor has parked or exited.
-fn control_done_of(connection: &Connection) -> bool {
+pub(super) fn control_done_of(connection: &Connection) -> bool {
     connection
         .control
         .lock()

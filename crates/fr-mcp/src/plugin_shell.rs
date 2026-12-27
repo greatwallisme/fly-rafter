@@ -68,8 +68,11 @@ const DESCRIPTOR: &[u8] = concat!(
 
 /// The activation-owned state behind the opaque setup handle.
 struct ShellState {
-    /// The supervised connection (its supervisor thread is joined by
-    /// `Connection::dispose` before this state drops).
+    /// The supervised connection. `Connection::dispose` joins its
+    /// supervisor thread within the close barrier before this state
+    /// drops; a thread detached past the barrier discards whatever its
+    /// in-flight attempt lands (tools, announcement, section) instead of
+    /// leaving registrations behind in the disposed composition.
     connection: Arc<Connection>,
 }
 

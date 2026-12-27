@@ -1,6 +1,7 @@
-//! The supervisor constructors, the bounded startup wait, and the deferred
-//! activation's instructions publication (the 2026-12-27 non-blocking
-//! activation, PRD 19.2 条 56).
+// Rust guideline compliant 2026-12-27
+//! The supervisor constructors, the bounded startup wait, the startup
+//! settle that wakes it, and the deferred activation's instructions
+//! publication (the 2026-12-27 non-blocking activation, PRD 19.2 条 56).
 //!
 //! dsh's `boot()` waits for the whole tree to settle and its mcp-client
 //! `apply` awaits `connection.ready`, so a slow server holds dsh's startup
@@ -14,10 +15,10 @@
 //! publish the section themselves and keep the dsh activation shape.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ConnSeams, Connection, Control, Snapshot, StartupOutcome};
+use super::{AttemptOutcome, ConnSeams, Connection, Control, Snapshot, StartupOutcome};
 use crate::config::{ResolvedReconnectPolicy, ServerConfig};
 
 impl Connection {
@@ -147,7 +148,11 @@ impl Connection {
     /// reads the live text through a getter; fr registers a fixed body, so
     /// an empty first generation publishes nothing and a later non-empty
     /// one still lands). A refused registration reaches the diagnostic
-    /// sink: the connection keeps serving without its section.
+    /// sink and does not spend the publication: the connection keeps
+    /// serving without its section until a later live generation retries
+    /// (a refusal here is a registry- or provider-side condition the next
+    /// attempt may no longer hit; a permanent one re-logs per generation,
+    /// like a failed tool sync).
     pub(super) fn publish_instructions(&self, instructions: &str) {
         if instructions.is_empty() || self.section_published.swap(true, Ordering::SeqCst) {
             return;
@@ -157,10 +162,39 @@ impl Connection {
             instructions,
             self.scope.as_deref(),
         ) {
+            self.section_published.store(false, Ordering::SeqCst);
             crate::diagnostics::line(format!(
                 "fr: mcp-client({}): instructions section registration was refused: {reason}",
                 self.config.server_name()
             ));
         }
+    }
+
+    /// Settles the startup await with the first attempt's outcome (the
+    /// dsh `ready` semantics): a live generation answers no error, a
+    /// failed attempt answers its reason. Wakes every startup waiter.
+    ///
+    /// The outcome is written under the condvar's own mutex: the settler
+    /// and the waiter read the same `stopping` flag there, so a settler
+    /// that arrives while a waiter holds the mutex (predicate read as
+    /// `None`, not yet parked) waits for it and then wakes it. A notify
+    /// from outside that window would be lost — the waiter would sleep
+    /// to its deadline ([`Connection::startup_within`]) or until the next
+    /// state flip ([`Connection::startup`]).
+    pub(super) fn settle_startup(&self, outcome: &AttemptOutcome) {
+        let startup = match outcome {
+            AttemptOutcome::Live(_) => StartupOutcome { error: None },
+            AttemptOutcome::Failed { reason } => StartupOutcome {
+                error: Some(reason.clone()),
+            },
+        };
+        {
+            let _control = self.control.lock().unwrap_or_else(PoisonError::into_inner);
+            self.snapshot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .startup = Some(startup);
+        }
+        self.wakeup.notify_all();
     }
 }

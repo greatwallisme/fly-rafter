@@ -10,6 +10,8 @@ use std::io::Write as _;
 mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dougong::Invoker;
@@ -434,6 +436,98 @@ fn startup_failure_writes_diagnostic_log() {
     assert!(
         body.starts_with(WARNING_HEADER),
         "the report carries the verbatim warning header"
+    );
+}
+
+/// Records the observer calls of one boot.
+#[derive(Default)]
+struct FinishCounter(AtomicUsize);
+
+impl fr::boot_progress::BootProgress for FinishCounter {
+    fn report(&self, _snapshot: &fr::boot_progress::BootSnapshot) {}
+
+    fn finish(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A boot cancelled mid-join — the shape `race_boot` gives a Ctrl-C: the
+/// boot future is dropped when the signal wins — must still `finish` its
+/// observer exactly once, or the TUI's status line outlives the process
+/// on the user's terminal (the 2026-12-27 review).
+#[test]
+fn a_signal_cancelled_boot_finishes_its_observer_once() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("cancel");
+    let counter = Arc::new(FinishCounter::default());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let invocation = invocation(&[]);
+        let environment = fr_config::EnvSnapshot::neutral();
+        {
+            let boot = fr::assembly::boot_observed(
+                &invocation,
+                home.path(),
+                &environment,
+                Some(Arc::clone(&counter) as fr::boot_progress::BootProgressHandle),
+            );
+            tokio::pin!(boot);
+            tokio::select! {
+                biased;
+                output = &mut boot => panic!("the headless boot finished before the cancellation: {output:?}"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            // Leaving the block drops the pinned future — exactly what
+            // `race_any`'s select does to the losing boot branch; the
+            // half-built tree drops with it.
+        }
+        // Plugin worker threads may still be winding down under the temp
+        // home, so let them settle before the home goes away.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    });
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "the cancelled boot finished its observer exactly once"
+    );
+}
+
+/// A boot that fails closed before the join (a required row dropped from
+/// the composition by a patch) still `finish`es its observer exactly
+/// once: the guard covers the stage failures the join's runner never
+/// reaches.
+#[test]
+fn a_pre_join_fatal_boot_finishes_its_observer_once() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("fatal");
+    let patch = home.path().join("overlay.yml");
+    std::fs::write(&patch, "- id: agent-loop\n  disabled: true\n").expect("overlay patch written");
+    let counter = Arc::new(FinishCounter::default());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let outcome = runtime.block_on(fr::assembly::boot_observed(
+        &BootInvocation::new("headless", None, vec![patch]),
+        home.path(),
+        &fr_config::EnvSnapshot::neutral(),
+        Some(Arc::clone(&counter) as fr::boot_progress::BootProgressHandle),
+    ));
+    let error = outcome.expect_err("a composition without agent-loop fails the boot");
+    assert!(
+        error.summary.contains("agent-loop") && !error.summary.contains("slot did not activate"),
+        "the fatal is the pre-join required-row check, not a join-time activation failure: {}",
+        error.summary
+    );
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "the fatal boot finished its observer exactly once"
     );
 }
 

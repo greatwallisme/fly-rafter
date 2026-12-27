@@ -57,20 +57,30 @@ impl TuiCapture {
         }
     }
 
-    /// The single-line boot status writer over the preserved terminal
-    /// (`None` when the descriptor face or its clone is unavailable).
-    #[must_use]
-    pub fn boot_status(&self) -> Option<TerminalStatus<std::fs::File>> {
+    /// The single-line boot status writer over the preserved terminal.
+    ///
+    /// # Errors
+    ///
+    /// The preserved descriptor is absent (a capture without a render
+    /// face, or one already restored) or its clone failed (a descriptor
+    /// limit); the reason names which, so the caller can log it — a
+    /// silently missing status line is the blank terminal this feature
+    /// exists to fix.
+    pub fn boot_status(&self) -> Result<TerminalStatus<std::fs::File>, String> {
         #[cfg(unix)]
         {
-            self.original.as_ref().and_then(|file| {
-                let sink = file.try_clone().ok()?;
-                Some(TerminalStatus::new(sink, terminal_width(file)))
-            })
+            let file = self
+                .original
+                .as_ref()
+                .ok_or_else(|| "the original stderr descriptor was not preserved".to_owned())?;
+            let sink = file.try_clone().map_err(|error| {
+                format!("cannot clone the preserved terminal descriptor: {error}")
+            })?;
+            Ok(TerminalStatus::new(sink, terminal_width(file)))
         }
         #[cfg(not(unix))]
         {
-            None
+            Err("the boot status needs the unix terminal descriptor face".to_owned())
         }
     }
 

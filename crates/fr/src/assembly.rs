@@ -26,7 +26,7 @@ use fr_config::{
 };
 use serde_json::{Value, json};
 
-use crate::boot_progress::{BootProgressHandle, BootSlot, BootSnapshot};
+use crate::boot_progress::{BootProgressHandle, BootSlot, BootSnapshot, FinishOnDrop};
 use crate::diagnostics::BootFatal;
 use crate::exit_watcher;
 use crate::manifest;
@@ -633,15 +633,18 @@ pub async fn boot(
 ///
 /// # Errors
 ///
-/// Returns [`BootFatal`] when any boot stage fails closed; the observer
-/// is `finish`ed on that path too, so its surface never outlives the
-/// fatal report.
+/// Returns [`BootFatal`] when any boot stage fails closed. The observer
+/// is `finish`ed exactly once on every exit — the join's runner finishes
+/// it when the join ends, and the [`FinishOnDrop`] guard covers the stage
+/// failures before the join and a shutdown signal dropping this future
+/// mid-join — so its surface never outlives the fatal report or a Ctrl-C.
 pub async fn boot_observed(
     invocation: &BootInvocation,
     home: &std::path::Path,
     environment: &fr_config::EnvSnapshot,
     progress: Option<BootProgressHandle>,
 ) -> Result<LiveTree, BootFatal> {
+    let mut finish = progress.as_ref().map(FinishOnDrop::arm);
     let fatal = |summary: String| BootFatal {
         detail: summary.clone(),
         summary,
@@ -718,17 +721,23 @@ pub async fn boot_observed(
         join_tree(reconciler.live(), entry, deadline).await?;
         rearm_parked(&reconciler, entry, deadline).await
     };
-    match progress.as_ref() {
+    let joined = match progress.as_ref() {
         Some(progress) => {
             observed_join(
                 join,
                 || boot_snapshot(reconciler.live(), entry, joined_at.elapsed()),
                 progress,
             )
-            .await?;
+            .await
         }
-        None => join.await?,
+        None => join.await,
+    };
+    // The join's runner finished the observer itself (success or fatal
+    // alike); only the exits around the join finish it through the guard.
+    if let Some(finish) = finish.as_mut() {
+        finish.disarm();
     }
+    joined?;
     let exit = exit_watcher::spawn_watcher(&kernel_ctx, deadline).await?;
     relay_facts(&kernel_ctx, invocation, entry).await?;
     if entry == EntryKind::Web {

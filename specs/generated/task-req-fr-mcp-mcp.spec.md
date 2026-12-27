@@ -5,7 +5,7 @@ satisfies: [REQ-FR-MCP]
 ---
 
 <!-- lint-ack: output-mode-coverage — 文件输出面由「headless 装配 MCP 全链」场景的 v4 会话日志文件断言覆盖（落盘+内容），linter 未识别该场景键 -->
-<!-- lint-ack: bdd-rule-grouping — 30 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
+<!-- lint-ack: bdd-rule-grouping — 51 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
 
 ## Intent
 
@@ -24,7 +24,7 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - fr-mcp MUST 支持 stdio 与 Streamable HTTP 两种 transport：stdio 子进程环境 = 净化父环境 + 配置 env；http 携 url/headers（对齐 dsh mcp-client/index.ts:119-142、transport.ts:22-36）。
 - 服务器名 MUST 匹配 [A-Za-z0-9_-]{1,32} 且实例间唯一，活跃重名装载失败 "mcp-client: serverName \"X\" is already in use..."；MCP 工具 MUST 以 raw JSON Schema 动态注册进 tools 注册表：公名 `mcp__<server>__<raw>` 归一到 64 字符上限 [A-Za-z0-9_-]，有损变更追加 `_<12hex sha256("server\0raw")>`；raw 名仅上 wire tools/call；description/inputSchema 透传（description 缺省空串）、outputSchema 仅在支持时保留。
 - 资源工具 3 件 MUST 提供：list_mcp_resources / read_mcp_resource / list_mcp_resource_templates；渲染逐字 `MCP server: <server>\n<JSON>`、blob 字段替换 `[binary resource: N base64 characters; available to programmatic callers]`；系统提示词 section 'mcp-resource-servers' 文本逐字 `## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: ["a","b"].`；未知/越权 server → `MCP resource server "X" is unavailable in this agent's scope`；资源操作共用 toolCallTimeoutMs。
-- 生命周期 MUST（PRD 19.2 条 56，2026-12-27 用户裁决）：apply 等待 connection.ready（首连+同步，成败都返回）至多 FAIL_SOFT_STARTUP_GRACE=2 s——首连在宽限内结算则 dsh 形状不变（工具与 `mcp:<server>` 段就位后槽位才激活）；超时即返回激活（槽位不再 Loading 等握手），监督线程完成首连与工具同步，并在世代首次 live 且带指令时发布 `mcp:<server>` 段（每连接至多一次；首代无指令则后续非空代仍发布）；failOnStartupError 默认 false，true → 无界等待首连并抛 `mcp-client(<server>): initial connection or tool synchronization failed`；首次同步 registrationFailure 仅 failOnStartupError 时 throw、此后一律 contain；dispose 停重连、5s 关闭确认、等在途尝试与同步链、注销全部工具与指令段。
+- 生命周期 MUST（PRD 19.2 条 56，2026-12-27 用户裁决）：apply 等待 connection.ready（首连+同步，成败都返回）至多 FAIL_SOFT_STARTUP_GRACE=2 s——首连在宽限内结算则 dsh 形状不变（工具与 `mcp:<server>` 段就位后槽位才激活）；超时即返回激活（槽位不再 Loading 等握手），监督线程完成首连与工具同步，并在世代首次 live 且带指令时发布 `mcp:<server>` 段（每连接至多一次；首代无指令则后续非空代仍发布；注册被拒绝不消耗这次发布——下一个 live 世代重试，每次拒绝各出一行诊断）；failOnStartupError 默认 false，true → 无界等待首连并抛 `mcp-client(<server>): initial connection or tool synchronization failed`；首次同步 registrationFailure 仅 failOnStartupError 时 throw、此后一律 contain；dispose 停重连、5s 关闭确认、等在途尝试与同步链、注销全部工具与指令段；dispose 之后到达的世代 MUST 不落地（关闭确认上限过期而被分离的监督线程若随后完成握手，其工具、hub 公告与指令段全部撤回并出 `connection attempt landed after disposal` 诊断，替代实例不被陈旧公告拒住）；`startup()`/`startup_within()` 的结算 MUST 在唤醒锁下写谓词（等待方读到 None 后不会被丢失的唤醒拖到 deadline）。
 - 服务器指令 MUST：捕获为 `### MCP server: <serverName>\n\n<trim 文本>`（无则空串）；超 maxInstructionBytes（默认 32768）该次尝试失败；发布为系统提示词 section `mcp:<server>`、order MCP_SERVERS、interpolate:false。
 - 重连 MUST：默认 enabled、initialDelayMs 500、maxDelayMs 30000、maxAttempts 10；延迟 = min(maxDelayMs, initialDelayMs × 2^(失败次数−1))；预算仅在连接存活 ≥ maxDelayMs（稳定窗）后掉线才重置；超限 → 注销全部工具、清指令、日志 `giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect`，仅插件重载可再连；enabled=false → 工具持续失败或永不注册；失败尝试 5s 内无法确认 transport 关闭 → 停止重连；断连期间工具保持注册、资源请求抛 `mcp-client(<server>): server is disconnected`、死代在途调用作废；重连成功日志 `reconnected and re-synced tools (attempt N/M)`。
 - 工具同步 MUST 两段式：先取完整新代（失败旧代不动）；raw 重名 → `server listed tool "X" more than once — invalid tool list`；换装先 dispose 旧代再注册新代；注册表冲突回滚该服务器全部工具并 contain（启动时 throw）；tools/list_changed 触发串行重同步（cacheMode 'refresh'）。
@@ -193,6 +193,46 @@ Scenario: 等待型调用方自行发布指令段
   假设 以 Connection::start 启动并等待 startup() 的调用方（fail-on-startup-error 行、运行时挂载）
   当 首连 live 时
   那么 监督线程不发布指令段（调用方自发布），instructions() 仍返回捕获文本
+
+Scenario: dispose 后到达的世代被丢弃
+  Test:
+    Package: fr-mcp-core
+    Filter: a_generation_landing_after_disposal_is_discarded
+  层级: unit
+  替身: 脚本化假 transport（握手延迟 300 ms）
+  假设 延迟激活的连接首连在途时处置方置 stopping（关闭确认上限过期后监督线程被分离的形状）
+  当 握手完成、世代落地时
+  那么 世代不成为 live：已注册的工具被撤回、hub 公告被撤回、不发布指令段，监督线程退出
+
+Scenario: 指令段注册被拒绝后由下一世代重试
+  Test:
+    Package: fr-mcp-core
+    Filter: a_refused_section_registration_is_retried_once_on_the_next_generation
+  层级: unit
+  替身: 脚本化假 seams（首次 register_section 拒绝）+ 假 transport 重连
+  假设 首代 live 时指令段注册被拒绝，随后重连两代
+  当 第二、三代 live 时
+  那么 第二代重试并恰好发布一次（逐字 ### MCP server: demo 头），第三代不再发布
+
+Scenario: 首代无指令则后续非空代发布
+  Test:
+    Package: fr-mcp-core
+    Filter: an_empty_first_generation_leaves_the_publication_to_a_later_one
+  层级: unit
+  替身: 脚本化假 transport（首代无 instructions，重连带 instructions）
+  假设 首代 live 无指令
+  当 重连后的非空代 live 时
+  那么 首代零发布，非空代发布恰好一次
+
+Scenario: 启动结算在唤醒锁下串行
+  Test:
+    Package: fr-mcp-core
+    Filter: the_startup_settle_serializes_on_the_wakeup_mutex
+  层级: unit
+  替身: 无监督线程的分离连接夹具
+  假设 测试线程持有唤醒互斥锁（等待方已读 None 未 park 的形状）
+  当 另一线程调用 settle_startup 时
+  那么 结算阻塞直至锁释放，随后写出结果并完成
 
 Scenario: dispose 语义
   Test:

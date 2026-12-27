@@ -342,11 +342,21 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
     // The TUI boot's single-line status (the 2026-12-27 startup finding):
     // a join that outlives its grace refreshes one line on the preserved
     // terminal instead of leaving it blank; every other entry stays
-    // silent.
-    let progress: Option<fr::boot_progress::BootProgressHandle> = tui_capture
+    // silent. A status face that cannot be built is named on fd 2 — the
+    // TUI diagnostics log by now — so a missing line is never unexplained.
+    let progress: Option<fr::boot_progress::BootProgressHandle> = match tui_capture
         .as_ref()
-        .and_then(tui_redirect::TuiCapture::boot_status)
-        .map(|status| std::sync::Arc::new(status) as fr::boot_progress::BootProgressHandle);
+        .map(tui_redirect::TuiCapture::boot_status)
+    {
+        Some(Ok(status)) => {
+            Some(std::sync::Arc::new(status) as fr::boot_progress::BootProgressHandle)
+        }
+        Some(Err(reason)) => {
+            eprintln!("fr: TUI boot status unavailable: {reason}");
+            None
+        }
+        None => None,
+    };
     let outcome = runtime.block_on(async {
         fr::assembly::boot_and_serve_observed(invocation, &home, &environment, progress).await
     });

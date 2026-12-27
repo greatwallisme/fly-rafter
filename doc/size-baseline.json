@@ -43,7 +43,7 @@
     "crates/fr-mcp-core/src/connection.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1688
+      "lines": 1672
     },
     "crates/fr-permission-presets/src/lib.rs": {
       "kind": "rust-production",

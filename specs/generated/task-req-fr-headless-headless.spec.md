@@ -38,7 +38,7 @@ headless 是第一个交付入口（M1）：一次性任务、`--json` 事件流
 - 绑定与测试形态（2026-11-04 18b Q6 批准）：TTY 判定=注入判定单测（dsh startup.spec.ts:135 mock 判例同形）+进程级管道用例；场景 9=attempt 序列夹具投影级绑定（流错误重试 e2e 须 fr-llm-retry=18c，跨切片备案）；场景 21 四拒=夹具会话冷读+live 探测臂单测复合（fr 恒不发射 agent-preset/selected，preset 推进投影恒=header 值，损坏记录臂夹具构造）；场景 23=final 来源 e2e+提前唤醒抑制判定单测复合；help 文本=dsh cli-help.md 脚本抽取+品牌替换（fr-system-prompt extract 判例同轨，FR_DSH_SOURCE 缺席按设计 fail）。
 
 - 启动 join 两阶段（2026-12-27 用户裁决 P1，PRD 19.2 条 56）：宿主对 live 树的有界 join MUST 先以同一 boot deadline 等必需行（agent-loop 与当前入口行，各拿满预算，与 HashMap 迭代序无关），再让全部非必需行共享同一个绝对窗口终点 `min(deadline, 阶段起点 + 2 s)`（W3-c 晚到 provider 窗口语义不变：已 Active 立即返回，停泊行等到窗口终点）；旧形按 hash 序串行分配同一预算，资源饥饿时非必需慢槽可先吃光 30 s 再轮到 agent-loop（2026-12-27 四次 `agent-loop: slot did not activate: Loading` 启动失败的直接形状）。必需行非 Active 仍按 deadline fail-closed。
-- 启动 join 观察面（2026-12-27 用户裁决 P3）：宿主 MUST 在 join 等待期每 500 ms 向可选观察者投递一份 `BootSnapshot`（全部槽位状态、是否必需、已耗时），join 结束（成功或致命）时 `finish` 恰好一次；无观察者的入口保持静默。TUI 的单行启动状态由 `crates/fr/tests/boot_status.rs` 钉测。
+- 启动 join 观察面（2026-12-27 用户裁决 P3）：宿主 MUST 在 join 等待期每 500 ms 向可选观察者投递一份 `BootSnapshot`（全部槽位状态、是否必需、已耗时），join 结束（成功或致命）时 `finish` 恰好一次；join 之前致命或 boot 被关停信号取消（boot future 被 drop，`race_boot` 让信号胜出的形状）时 MUST 经 `FinishOnDrop` 守卫同样 `finish` 恰好一次（TUI 状态行不残留）；无观察者的入口保持静默。TUI 的单行启动状态由 `crates/fr/tests/boot_status.rs` 钉测，两条非 join 出口由 `crates/fr/tests/host_boot.rs` 钉测。
 
 ## Boundaries
 
@@ -90,6 +90,26 @@ Scenario: join 观察者按节奏报告且恰好收尾一次
   假设 join 分别耗时 1.2 s 与立即失败
   当 观察者被投递时
   那么 1.2 s 的 join 产生 1–3 次报告且 finish 一次，立即失败的 join 零报告且 finish 一次
+
+Scenario: 信号取消的 boot 恰好收尾观察者
+  Test:
+    Package: fr
+    Filter: a_signal_cancelled_boot_finishes_its_observer_once
+  层级: e2e
+  替身: 真实 headless 装配（真实 cdylib）+ 计数型观察者
+  假设 boot_observed 启动 50 ms 后其 future 被 drop（race_boot 让信号胜出时的形状）
+  当 boot future 被 drop 时
+  那么 finish 恰好一次（TUI 状态行不残留在用户终端）
+
+Scenario: join 前致命的 boot 恰好收尾观察者
+  Test:
+    Package: fr
+    Filter: a_pre_join_fatal_boot_finishes_its_observer_once
+  层级: e2e
+  替身: 真实 headless 装配 + 计数型观察者 + 禁用 agent-loop 的 patch
+  假设 必需行 agent-loop 被 patch 移除（join 之前的必需行检查致命）
+  当 boot_observed 返回致命错误时
+  那么 摘要含 agent-loop 且非 join 期激活失败，finish 恰好一次
 
 Scenario: 裸连字符从 stdin 读整段任务
   Test: stdin_task_flows_when_the_argument_is_the_bare_hyphen

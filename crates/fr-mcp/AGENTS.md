@@ -27,7 +27,7 @@ MCP 客户端插件：每个 loader 槽连接一个配置的 MCP server（stdio 
 
 - 不可提供 per-instance 服务：所有权路由必须走 waterfall continuation。
 - 激活失败语义由 `fail-on-startup-error` 决定；不得静默忽略首次连接失败（fail-soft 超时返回后由监督线程逐次写 `connection attempt failed` 诊断）。
-- teardown 先 join supervisor 线程再移除 prompt section。
+- teardown 先 join supervisor 线程再移除 prompt section；关闭确认上限（5 s）过期后被分离的监督线程若随后完成握手，其世代被丢弃（工具/hub 公告/指令段全部撤回并出 `connection attempt landed after disposal` 诊断），不会在已处置的组合里留下注册。
 - 诊断只写 stderr（fr-mcp-core 判定）。
 
 ## 测试与合约
