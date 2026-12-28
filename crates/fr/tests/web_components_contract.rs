@@ -2550,7 +2550,7 @@ fn the_settings_sections_are_built_from_fr_row_ids() {
         "{ id: 'agent-loop', ns: 'agent-loop', label: 'Agent 循环', order: SECTION_ORDER.agentLoop }",
         "{ id: 'shell', ns: 'shell', label: 'Shell', order: SECTION_ORDER.shell }",
         "{ id: 'subagent', ns: 'subagent', label: '子代理', order: SECTION_ORDER.subagent }",
-        "{ id: 'web-tools', ns: 'tools-builtin', label: 'Web 工具', order: SECTION_ORDER.webTools }",
+        "{ id: 'web-tools', ns: 'tools-builtin', label: '内置工具', order: SECTION_ORDER.webTools }",
     ] {
         assert!(
             page.contains(anchor),
@@ -2855,14 +2855,14 @@ fn the_settings_modules_export_through_the_barrel_files() {
     );
 }
 
-/// The config form derives only object sections: a null or an array value is
-/// reported unavailable instead of publishing a value no control can render.
+/// The config form derives only object sections: a null value is editable
+/// only with a schema; an array value is reported unavailable.
 #[test]
 fn the_config_form_derives_only_object_sections() {
     let form = read_web("src/state/config-form.ts");
     for anchor in [
-        "const editable = typeof view.value === 'object' && view.value !== null && !Array.isArray(view.value)",
-        "? { status: 'ready' as const, value: view.value }",
+        "const hasSchema = view.schema !== null && view.schema !== undefined\n    const editable = view.value === null\n      ? hasSchema\n      : typeof view.value === 'object' && !Array.isArray(view.value)\n    const value = view.value === null ? {} : view.value",
+        "? { status: 'ready' as const, value }",
         ": { status: 'unavailable' as const, value: undefined }",
         "if (view === undefined) {\n      this.publish({ ...this.snapshot, status: 'unavailable', writable })",
     ] {
