@@ -2,17 +2,20 @@
 /** The right-pane terminal page (W4-c; the sample's `rightTerminal`
  * geometry in roster.css — `dkStrip`/`dkTab`/`dkTabActive`/`dkTabClose`/
  * `dkStripFill`/`dkStripChrome`/`dkAddTab` plus `termRoot`/`termScreen`/
- * `termCursor`/`termStatus`).
+ * `termStatus`).
  *
  * The data flow: environment read (cwd + limits) → create (dimensions
  * derived from the container, clamped inside the limits) → attach
- * stream (snapshot first, uplink write/resize, polled output) with
- * plain-text rendering (the PRD 19.2 W4-c deviation: no xterm.js). A
- * broken stream shows the disconnected line and reconnect recovers
+ * stream (snapshot first, uplink write/resize, polled output) rendered by
+ * xterm.js over the backend's raw ANSI projection (`projection: "ansi"`).
+ * A broken stream shows the disconnected line and reconnect recovers
  * from the screen snapshot (list → attach, never a duplicate process).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
 import {
   terminalClose,
   terminalCreate,
@@ -50,6 +53,11 @@ interface TerminalTab {
   info: WebTerminalInfo | undefined
 }
 
+/** One input command before the attach generation stamps its sequence. */
+type TerminalInputCommand =
+  | { readonly type: 'write'; readonly data: string }
+  | { readonly type: 'resize'; readonly cols: number; readonly rows: number }
+
 /** Localized copy for the terminal service's stable English refusals (the
  * dsh wire texts; the page renders Chinese like the rest of the terminal
  * chrome). Unknown messages pass through verbatim. */
@@ -71,9 +79,9 @@ function terminalErrorText(message: string): string {
 /** Clamps the derived dimensions inside the environment's limits (the
  * dsh resize validation bounds; floors at the create minimums). */
 function clampDimensions(
-  container: { width: number, height: number },
+  container: { width: number; height: number },
   environment: TerminalEnvironment,
-): { cols: number, rows: number } {
+): { cols: number; rows: number } {
   const charWidth = 8
   const lineHeight = 18
   const cols = Math.min(environment.maxCols, Math.max(2, Math.floor(container.width / charWidth)))
@@ -97,53 +105,25 @@ export interface TerminalPageProps {
 export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: TerminalPageProps): React.ReactNode {
   const connection = useAppState().connection
   const connected = connection.state === 'connected'
-  const connectionGeneration = connection.generation
   const [environment, setEnvironment] = useState<TerminalEnvironment | undefined>(undefined)
   const [tabs, setTabs] = useState<readonly TerminalTab[]>([])
   const [activeId, setActiveId] = useState<string | undefined>(undefined)
-  const [screen, setScreen] = useState('')
   const [stateLine, setStateLine] = useState<string | undefined>(undefined)
   const [disconnected, setDisconnected] = useState(false)
   const [limitReached, setLimitReached] = useState(false)
   const [createError, setCreateError] = useState<string | undefined>(undefined)
-  const screenRef = useRef<HTMLDivElement | null>(null)
+  const [reconnectNonce, setReconnectNonce] = useState(0)
+  const termHostRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
-  const sequenceRef = useRef(0)
-  const pendingRef = useRef<Array<TerminalInput>>([])
-  const resolversRef = useRef<Array<(value: IteratorResult<TerminalInput>) => void>>([])
+  const termRef = useRef<Terminal | null>(null)
+  const fitNowRef = useRef<(() => void) | null>(null)
+  const pushInputRef = useRef<((command: TerminalInputCommand) => void) | null>(null)
+  const pendingInputRef = useRef<TerminalInputCommand[]>([])
 
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.id === activeId),
     [tabs, activeId],
   )
-
-  // The attach pump: the uplink queue feeds the write/resize commands
-  // with consecutive sequences; the caller's push resolves one pending
-  // read (the transport ClientUplinkQueue judgment).
-  const pushInput = useCallback((command: TerminalInput): void => {
-    const resolve = resolversRef.current.shift()
-    if (resolve === undefined) {
-      pendingRef.current.push(command)
-      return
-    }
-    resolve({ value: command, done: false })
-  }, [])
-
-  const uplink = useMemo<AsyncIterable<TerminalInput>>(() => ({
-    [Symbol.asyncIterator](): AsyncIterator<TerminalInput> {
-      return {
-        next: (): Promise<IteratorResult<TerminalInput>> => {
-          const pending = pendingRef.current.shift()
-          if (pending !== undefined) return Promise.resolve({ value: pending, done: false })
-          return new Promise((resolve) => { resolversRef.current.push(resolve) })
-        },
-        return: (): Promise<IteratorResult<TerminalInput>> => {
-          resolversRef.current.length = 0
-          return Promise.resolve({ value: undefined, done: true })
-        },
-      }
-    },
-  }), [])
 
   // The attach generation loop: reopen on flip, recover from the list
   // (never a duplicate create). The attach binds to the tab's IDENTITY: its
@@ -152,7 +132,6 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
   // reopen the stream on each of those (a self-abort loop that outran the
   // snapshot on every generation).
   const activeTabId = activeTab?.id
-  const activeInfo = activeTab?.info
   const restored = useRef(false)
   const [restoreDone, setRestoreDone] = useState(false)
   useEffect(() => {
@@ -170,27 +149,151 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
         setRestoreDone(true)
       }
     })
+    // The environment read supplies the scrollback budget for restored
+    // terminals; a failure leaves the xterm default in place.
+    void terminalEnvironment(rpc, sessionId).then((read) => {
+      if (!cancelled) setEnvironment(read)
+    }, () => {})
     return () => { cancelled = true; restored.current = false }
   }, [rpc, sessionId])
+
+  // The xterm instance owns the screen, cursor, ANSI parsing and key
+  // encoding (Backspace, Ctrl+C, Tab, arrows, paste, IME). It lives for
+  // the active tab, not for one attach generation: a connection flip
+  // re-attaches the stream without discarding the screen or the input
+  // handler.
   useEffect(() => {
-    if (!connected || streams === undefined || activeTabId === undefined || activeInfo === undefined) return
+    if (activeTabId === undefined) return
+    const host = termHostRef.current
+    if (host === null) return
+    let disposed = false
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      scrollback: environment?.scrollback ?? 1000,
+      convertEol: false,
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    term.open(host)
+    const textarea = term.textarea
+    if (textarea !== undefined) {
+      textarea.setAttribute('role', 'terminal')
+      textarea.setAttribute('aria-label', zh.title)
+    }
+    // Match the terminal surface to the page's light/dark tokens.
+    const style = getComputedStyle(host)
+    term.options.theme = {
+      background: style.backgroundColor,
+      foreground: style.color,
+      cursor: style.color,
+    }
+    const dataDisposable = term.onData((data) => {
+      const push = pushInputRef.current
+      if (push === null) pendingInputRef.current.push({ type: 'write', data })
+      else push({ type: 'write', data })
+    })
+    const resizeDisposable = term.onResize(({ cols, rows }) => {
+      const push = pushInputRef.current
+      if (push === null) pendingInputRef.current.push({ type: 'resize', cols, rows })
+      else push({ type: 'resize', cols, rows })
+    })
+    const fitNow = (): void => {
+      if (disposed || host.clientWidth === 0 || host.clientHeight === 0) return
+      try {
+        fit.fit()
+      } catch {
+        // A hidden or zero-sized host cannot be measured; the next
+        // ResizeObserver tick retries.
+      }
+    }
+    fitNow()
+    const observer = new ResizeObserver(fitNow)
+    observer.observe(host)
+    termRef.current = term
+    fitNowRef.current = fitNow
+    return () => {
+      disposed = true
+      observer.disconnect()
+      dataDisposable.dispose()
+      resizeDisposable.dispose()
+      term.dispose()
+      if (termRef.current === term) termRef.current = null
+      if (fitNowRef.current === fitNow) fitNowRef.current = null
+    }
+  }, [activeTabId])
+
+  // The attach generation loop: reopen on flip, recover from the list
+  // (never a duplicate create). The attach binds to the tab's IDENTITY: its
+  // deps carry the tab id, not the `activeTab` object — `consumeFrame` folds
+  // every info update into `tabs`, and an object dep here would abort and
+  // reopen the stream on each of those (a self-abort loop that outran the
+  // snapshot on every generation).
+  useEffect(() => {
+    if (!connected || streams === undefined || activeTabId === undefined || sessionId === undefined) return
+    const term = termRef.current
+    if (term === null) return
+    const xterm = term
     const controller = new AbortController()
-    const info = activeInfo
-    setScreen('')
+    let disposed = false
     setDisconnected(false)
     setStateLine(zh.connecting)
+
+    // Per-generation uplink: the backend expects consecutive input
+    // sequences starting at 1 for every attach generation, so the queue
+    // and counter belong to this generation, not the page.
+    let sequence = 0
+    const pending: TerminalInput[] = []
+    const resolvers: Array<(value: IteratorResult<TerminalInput>) => void> = []
+    const enqueue = (command: TerminalInputCommand): void => {
+      sequence += 1
+      const item: TerminalInput = command.type === 'write'
+        ? { type: 'write', sequence, data: command.data }
+        : { type: 'resize', sequence, cols: command.cols, rows: command.rows }
+      const resolve = resolvers.shift()
+      if (resolve === undefined) {
+        pending.push(item)
+        return
+      }
+      resolve({ value: item, done: false })
+    }
+    // Carry over input typed before this generation attached (a connection
+    // flip can re-run the attach while the user is already typing); the new
+    // generation re-stamps the sequences.
+    const carried = pendingInputRef.current
+    pendingInputRef.current = []
+    for (const command of carried) enqueue(command)
+    const pushInput = (command: TerminalInputCommand): void => { enqueue(command) }
+    pushInputRef.current = pushInput
+    const uplink: AsyncIterable<TerminalInput> = {
+      [Symbol.asyncIterator](): AsyncIterator<TerminalInput> {
+        return {
+          next: (): Promise<IteratorResult<TerminalInput>> => {
+            const queued = pending.shift()
+            if (queued !== undefined) return Promise.resolve({ value: queued, done: false })
+            return new Promise((resolve) => { resolvers.push(resolve) })
+          },
+          return: (): Promise<IteratorResult<TerminalInput>> => {
+            resolvers.length = 0
+            return Promise.resolve({ value: undefined, done: true })
+          },
+        }
+      },
+    }
+
     void (async () => {
       try {
         for await (const frame of streams.openTerminalStream(
           'terminal/attach',
-          { agentId: sessionId, id: info.id },
+          { agentId: sessionId, id: activeTabId, projection: 'ansi' },
           controller.signal,
           uplink,
         )) {
           consumeFrame(frame)
         }
       } catch (error) {
-        if (controller.signal.aborted || error instanceof DOMException && error.name === 'AbortError') return
+        if (disposed || controller.signal.aborted || error instanceof DOMException && error.name === 'AbortError') return
         const detail = typeof error === 'object' && error !== null && 'details' in error
           ? JSON.stringify(error.details)
           : undefined
@@ -202,20 +305,35 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
         setStateLine(zh.disconnected)
       }
     })()
-    return () => controller.abort()
-    // The frame consumer appends output and folds state into the tab.
+    return () => {
+      disposed = true
+      controller.abort()
+      if (pushInputRef.current === pushInput) pushInputRef.current = null
+      if (pending.length > 0) {
+        pendingInputRef.current = pending.map((item) => item.type === 'write'
+          ? { type: 'write' as const, data: item.data }
+          : { type: 'resize' as const, cols: item.cols, rows: item.rows })
+        pending.length = 0
+      }
+    }
+    // The frame consumer writes raw ANSI to xterm and folds state into the tab.
     function consumeFrame(frame: TerminalFrame): void {
+      if (disposed) return
       switch (frame.type) {
         case 'snapshot':
-          setScreen(frame.screen)
+          xterm.options.disableStdin = !frame.writable
+          xterm.resize(frame.info.cols, frame.info.rows)
+          xterm.write(frame.screen)
           setTabs((current) => current.map((tab) =>
             tab.id === frame.info.id ? { ...tab, info: frame.info } : tab))
           setStateLine(undefined)
+          fitNowRef.current?.()
           break
         case 'output':
-          setScreen((current) => current + frame.data)
+          xterm.write(frame.data)
           break
         case 'state':
+          xterm.options.disableStdin = !frame.writable
           setTabs((current) => current.map((tab) =>
             tab.id === frame.info.id ? { ...tab, info: frame.info } : tab))
           if (frame.info.state === 'exited') setStateLine(zh.exited(frame.info.exitCode))
@@ -227,13 +345,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
           break
       }
     }
-  }, [connected, connectionGeneration, streams, activeTabId, sessionId, uplink])
-
-  // Autoscroll the plain-text screen on append.
-  useEffect(() => {
-    const node = screenRef.current
-    if (node !== null) node.scrollTop = node.scrollHeight
-  }, [screen])
+  }, [connected, streams, activeTabId, sessionId, reconnectNonce])
 
   const openNew = async (): Promise<void> => {
     if (sessionId === undefined || sessionId === '' || streams === undefined) return
@@ -311,14 +423,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
     setTabs((current) => current.map((tab) =>
       tab.id === recovered.id ? { ...tab, info: recovered } : tab))
     setDisconnected(false)
-  }
-
-  const onKey = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (activeTab === undefined || event.key.length !== 1 && event.key !== 'Enter' && event.key !== 'Backspace') return
-    event.preventDefault()
-    sequenceRef.current += 1
-    const data = event.key === 'Enter' ? '\r' : event.key === 'Backspace' ? '\u007f' : event.key
-    pushInput({ type: 'write', sequence: sequenceRef.current, data })
+    setReconnectNonce((value) => value + 1)
   }
 
   return (
@@ -351,19 +456,7 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
           </button>
         </div>
       </div>
-      <div
-        className="termScreen"
-        ref={screenRef}
-        tabIndex={0}
-        role="terminal"
-        aria-label={zh.title}
-        onKeyDown={onKey}
-      >
-        {screen}
-        {activeTab !== undefined && activeTab.info?.state === 'running' && !disconnected
-          ? <span className="termCursor" aria-hidden="true">▍</span>
-          : null}
-      </div>
+      <div className="termScreen" ref={termHostRef} />
       {limitReached ? <p className="termError">{zh.terminalLimit}</p> : null}
       {createError !== undefined ? <p className="termError">{createError}</p> : null}
       <div className="termStatus">

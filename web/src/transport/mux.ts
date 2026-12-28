@@ -145,11 +145,22 @@ export class RemoteStreamMuxClient {
       this.streams.set(streamId, stream)
       this.send(socket, { type: 'open', streamId, endpoint, payload })
       opened = true
-      if (uplink !== undefined) stream.pump = this.pumpUplink(socket, streamId, uplink, signal, inbox)
+      // Start the uplink pump only after the Host's first downlink frame:
+      // the gateway registers an adapter stream while handling the open
+      // frame, and an item sent before that registration is dropped as an
+      // unknown stream. Queued input waits in the caller's iterator until
+      // the opening frame proves the stream is live.
+      let pumpStarted = false
+      const startPump = (): void => {
+        if (pumpStarted || uplink === undefined) return
+        pumpStarted = true
+        stream.pump = this.pumpUplink(socket, streamId, uplink, signal, inbox)
+      }
       while (true) {
         const frame = await inbox.next()
         signal.throwIfAborted()
         if (frame.type === 'item') {
+          startPump()
           yield frame.value
           continue
         }

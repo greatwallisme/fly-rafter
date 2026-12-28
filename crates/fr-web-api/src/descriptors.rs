@@ -663,7 +663,11 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         )),
         ("terminal", "attach") => Some((
             "stream",
-            vec![text("agentId", true), text("id", true)],
+            vec![
+                text("agentId", true),
+                text("id", true),
+                text("projection", false),
+            ],
             true,
         )),
         // The W4-c job rows: the roster/observation streams and the

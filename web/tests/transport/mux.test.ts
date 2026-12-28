@@ -271,6 +271,10 @@ describe('mux contract (REQ-FR-WEB-TRANSPORT-2)', () => {
       await until(() => FakeWebSocket.current.sent.length >= 1, 2000, 'the first frame goes out')
       const socket = FakeWebSocket.current
       const id = openFrame(socket, 0).streamId
+      // The Host's opening downlink frame proves the stream is registered;
+      // the uplink pump starts only after it (an item before registration
+      // is dropped by the gateway as an unknown stream).
+      socket.serverMessage(JSON.stringify({ type: 'item', streamId: id, value: { opened: true } }))
       uplink.push({ seq: 1 })
       uplink.push({ seq: 2 })
       uplink.end()

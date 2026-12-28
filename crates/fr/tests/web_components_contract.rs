@@ -1060,11 +1060,10 @@ fn the_web_components_contract_pins_the_schedule_catalog_anchors() {
 // Rule: w4c-terminal-jobs — the terminal page and jobs menu faces (W4-c)
 // ---------------------------------------------------------------------------
 
-/// The W4-c faces: the terminal page carries the sample dockkit geometry
-/// and the zh dictionary lines; the jobs menu carries the trigger/menu
-/// anchors and the ui-jobs dictionary lines (the vitest half pins the
-/// behavior; this Rust face pins the sources exist and name the sample
-/// classes — the cargo-only `TestVerifier` judgment).
+/// The W4-c faces: the terminal page carries the sample dockkit geometry,
+/// the zh dictionary lines and the xterm ANSI projection; the jobs menu
+/// carries the trigger/menu anchors and the ui-jobs dictionary lines (the
+/// vitest half pins behavior; this Rust face pins the sources).
 #[test]
 fn the_web_components_contract_pins_the_terminal_page_anchors() {
     let page = read_web("src/components/TerminalPage.tsx");
@@ -1078,7 +1077,8 @@ fn the_web_components_contract_pins_the_terminal_page_anchors() {
         "dkAddTab",
         "termRoot",
         "termScreen",
-        "termCursor",
+        "@xterm/xterm",
+        "projection: 'ansi'",
         "termStatus",
         "termError",
         "新建终端",

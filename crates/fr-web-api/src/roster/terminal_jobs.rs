@@ -291,6 +291,7 @@ pub fn terminal_attach_open(
                 .cloned()
                 .unwrap_or(Value::Null),
             "id": args.get("id").cloned().unwrap_or(Value::Null),
+            "projection": args.get("projection").cloned().unwrap_or(Value::Null),
         }),
     );
     let document = match reply {
