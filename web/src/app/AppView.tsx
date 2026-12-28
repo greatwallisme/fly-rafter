@@ -45,7 +45,7 @@ import { exitPlanModeFace } from '../components/plan/PlanChip.tsx'
 import { PluginsMainPanel } from '../components/plugins/PluginsMainPanel.tsx'
 import { QuestionSeat } from '../components/questions/QuestionSeat.tsx'
 import { QueueDock } from '../components/queue/QueueDock.tsx'
-import { PLAN_KIND, RightDock } from '../components/rightdock/RightDock.tsx'
+import { PLAN_KIND, RightDock, TERMINAL_KIND } from '../components/rightdock/RightDock.tsx'
 import { SessionRenameDialog } from '../components/session-actions/rows.tsx'
 import { SettingsPage } from '../components/settings/SettingsPage.tsx'
 import { ShortcutShell } from '../components/shortcuts/ShortcutShell.tsx'
@@ -137,6 +137,14 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
+        onOpenTerminal={() => {
+          if (selectedId === undefined) {
+            appStore.toast('请先选择一个会话')
+            return
+          }
+          openDock()
+          setPendingDockTab({ kind: TERMINAL_KIND, contentId: 'sidebar://terminal?new=1', title: '终端' })
+        }}
         onOpenSettings={() => { settingsShell.openPanel('appearance') }}
         onOpenFeedback={() => { appStore.toast('反馈：请通过 composer 的 /feedback 对具体回复评分') }}
         rowActions={rowActions}

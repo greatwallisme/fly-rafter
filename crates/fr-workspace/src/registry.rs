@@ -179,6 +179,20 @@ impl WorkspaceRegistry {
             state.history_auto_create_done = true;
             self.storage.global_set(&state)?;
         }
+        // The one-time membership reconcile (the `session/created`
+        // auto-attach listener landed after the auto-create upgrade): attach
+        // any ordinary session created before that listener to its existing
+        // same-path row. Rows are never created here, so a deleted
+        // registration stays deleted; the durable flag keeps a later
+        // explicit detach from resurrecting.
+        let state = self.state()?;
+        if !state.history_reconcile_done {
+            self.backfill_membership()
+                .map_err(|error| format!("workspace history reconcile failed: {error}"))?;
+            let mut state = self.state()?;
+            state.history_reconcile_done = true;
+            self.storage.global_set(&state)?;
+        }
         Ok(())
     }
 

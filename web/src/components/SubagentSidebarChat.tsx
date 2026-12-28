@@ -37,10 +37,14 @@ export function SubagentSidebarChat(props: {
         .then(() => {})
         .catch((error: unknown) => { appStore.toast(error instanceof Error ? error.message : String(error)) })
     },
-    selectModel: (provider, model) => {
+    selectModel: (provider, model, effort) => {
       // The write promise is the actions' settle signal (the post-write
       // projection read must start after session/selectModel landed).
-      return selectSessionModel(props.rpc, id, { provider, model })
+      return selectSessionModel(props.rpc, id, {
+        provider,
+        model,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+      })
         .catch((error: unknown) => { appStore.toast(error instanceof Error ? error.message : String(error)) })
     },
     // The dock chips read the same projection cells; a settled write needs
@@ -50,7 +54,7 @@ export function SubagentSidebarChat(props: {
     // the last write.
     refreshAfterWrite: () => {
       chipWriteRefreshChain.current = chipWriteRefreshChain.current
-        .then(() => refreshSessionProjections(props.rpc, id))
+        .then(() => refreshSessionProjections(props.rpc, id, undefined, true))
         .catch(() => {})
     },
   })
@@ -134,6 +138,7 @@ export function SubagentSidebarChat(props: {
           base={{ permissionLabel: composerBase.permissionLabelText, permissionSelectedValue: composerBase.permissionValue,
             permissionOptions: composerBase.permissionOptions,
             modelLabel: composerBase.modelLabelText, modelSelectedId: composerBase.modelSelectedId,
+            modelEffort: composerBase.modelEffort,
             modelOptions: composerBase.modelOptions,
             onPickPermission: actions.onPickPermission, onPickModel: actions.onPickModel }} />}
   </div>

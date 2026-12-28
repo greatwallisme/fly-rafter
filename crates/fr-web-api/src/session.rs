@@ -1259,18 +1259,13 @@ fn fork_workspace(
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
 )]
 pub(crate) fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(), RpcResult> {
-    // Subagent routing owns a child's identity: dsh's `resolveAgent` answers
-    // `session/agent-busy` for `origin === 'subagent'` before any resume or
-    // delivery, so generic session faces never continue a child. A child is
-    // continued only through `subagents.prompt`, which carries the durable
-    // parent authority.
-    if header_origin(services, session_id).as_deref() == Some("subagent") {
-        return Err(failure(
-            "session/agent-busy",
-            format!("session \"{session_id}\" is owned by subagent routing"),
-            json!({ "reason": "use subagent delivery for this child session" }),
-        ));
-    }
+    // A live Agent is usable regardless of its origin: dsh's `resolveAgent`
+    // returns the live Agent first (so a live continuable subagent can switch
+    // its model/permission through the same session-scoped faces), and only
+    // rejects a subagent-owned identity when it would have to resume or
+    // deliver to a child. A cold child is still refused with
+    // `session/agent-busy`; it is continued only through `subagents.prompt`,
+    // which carries the durable parent authority.
     let live = services
         .call(
             agent::SERVICE_NAME,
@@ -1282,6 +1277,13 @@ pub(crate) fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(
         .unwrap_or(false);
     if live {
         return Ok(());
+    }
+    if header_origin(services, session_id).as_deref() == Some("subagent") {
+        return Err(failure(
+            "session/agent-busy",
+            format!("session \"{session_id}\" is owned by subagent routing"),
+            json!({ "reason": "use subagent delivery for this child session" }),
+        ));
     }
     let mut resume = json!({ "sessionId": session_id });
     if let Ok(header) = services.call(

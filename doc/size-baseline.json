@@ -267,7 +267,7 @@
     "crates/fr-web-api/src/aux_rpc.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1810,
+      "lines": 1854,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/plugin_shell.rs": {
@@ -279,13 +279,13 @@
     "crates/fr-web-api/src/session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2566,
+      "lines": 2568,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 3495,
+      "lines": 3537,
       "reason": "WEB-01 \u4fee\u590d\uff1apage/follow \u5b58\u50a8\u8def\u5f84\u6539\u4e3a\u6709\u754c\u7a97\u53e3\u5316\u8bfb\u53d6\uff08\u9632\u5bbf\u4e3b ABI 16MiB \u56de\u590d\u4e0a\u9650\u7684\u91cd\u8bd5\u98ce\u66b4\u9501\u6b7b\u6574\u4e2a API\uff09\uff1b\u7a97\u53e3\u6536\u655b\u4e0e\u5206\u7ec4\u9489\u6d4b\u65b0\u589e\u4e8e session/tests.rs\uff08\u53d7 1 \u5c42\u6a21\u5757\u76ee\u5f55\u89c4\u5219\u7ea6\u675f\u4e0d\u5165\u5b50\u6a21\u5757\u6d4b\u8bd5\u6587\u4ef6\uff09\uff1b\u751f\u4ea7\u4ee3\u7801\u5df2\u62c6\u51fa session/history_window.rs\uff0csession.rs \u7531 2617 \u964d\u81f3 2606"
     },
     "crates/fr-web/src/plugin_shell.rs": {
@@ -307,7 +307,7 @@
     "crates/fr-workspace/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1527,
+      "lines": 1541,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr/tests/web_components_contract.rs": {
@@ -502,6 +502,24 @@
       "reason": "web audit 2026-12-28: token-meter chunked session read (16MiB ABI ceiling fix) + test",
       "sample": [
         "oversized file grew crates/fr-token-meter/src/plugin_shell.rs: 1635 > baseline 1526"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 3,
+      "reason": "2026-12-28 web fixes: live-first ensure_live for live subagent model/permission switch (+2), its regression test (+42), and the one-time workspace membership reconcile flag/block (+14)",
+      "sample": [
+        "oversized file grew crates/fr-web-api/src/session.rs: 2568 > baseline 2566",
+        "oversized file grew crates/fr-web-api/src/session/tests.rs: 3537 > baseline 3495",
+        "oversized file grew crates/fr-workspace/src/registry.rs: 1541 > baseline 1527"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "2026-12-28 web fixes: live-first ensure_live for live subagent model/permission switch (+2), its session/aux regression tests (+42/+44), and the one-time workspace membership reconcile flag/block (+14)",
+      "sample": [
+        "oversized file grew crates/fr-web-api/src/aux_rpc.rs: 1854 > baseline 1810"
       ],
       "scope": "size"
     }

@@ -92,6 +92,9 @@ export interface SidebarProps {
    * keeps the chat-only nav). */
   readonly panel?: SidebarPanel
   readonly onPanel?: (panel: SidebarPanel) => void
+  /** Opens the right dock's terminal page for the selected session (the
+   * restored sidebar terminal entry; the dock owns the actual terminal). */
+  readonly onOpenTerminal?: () => void
   /** Opens the floating settings overlay (the `More` account menu's Settings
    * row; the overlay owns the open flag, this only raises the intent). */
   /** Effective new-session keys; absent means Linux's fixed legacy chord. */
@@ -345,6 +348,17 @@ export function Sidebar(props: SidebarProps): JSX.Element {
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="8" cy="8" r="5.8" /><path d="M8 5v3.2l2.2 1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </span>
             {wide && <span className="panelTitle wide">自动化任务</span>}
+          </button>
+          <button
+            type="button"
+            className="panelRow"
+            data-panel="terminal"
+            onClick={() => props.onOpenTerminal?.()}
+          >
+            <span className="panelGlyph" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="m3 4.5 3.5 3.5L3 11.5M8.5 11.5h4.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </span>
+            {wide && <span className="panelTitle wide">终端</span>}
           </button>
         </nav>
 

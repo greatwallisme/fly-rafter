@@ -137,7 +137,9 @@ export function useSessionCommands(input: useSessionCommandsInput) {
       }
       if (name === 'export' && result?.kind === 'success') {
         await exportSession(sessionId)
-      } else if (result?.text !== undefined && result.text !== '') {
+      } else if (name !== 'permission' && result?.text !== undefined && result.text !== '') {
+        // The permission chip is a direct control (dsh PermissionSelect has no
+        // success toast); its `/permission` command still reports errors above.
         appStore.toast(result.text)
       }
     } catch (error) {

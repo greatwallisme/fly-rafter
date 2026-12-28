@@ -606,6 +606,49 @@ fn auto_create_backfill_is_idle_when_every_cwd_has_a_row() {
 }
 
 #[test]
+fn reconcile_attaches_pre_listener_sessions_once() {
+    // The `session/created` auto-attach listener landed after the auto-create
+    // upgrade: an ordinary session created before it (the TUI/CLI path) is
+    // still unaccounted even though its cwd matches an existing row. The
+    // one-time reconcile attaches it; a later explicit detach stays detached.
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.storage.set_row(
+        "w1",
+        json!({
+            "path": "/tmp/ws-a", "title": "ws-a", "sessionIds": ["s1"],
+            "createdAt": "t", "updatedAt": "t",
+        }),
+    );
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+        "historyBackfillDone": true,
+        "historyAutoCreateDone": true,
+    }));
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/ws-a"), 200);
+    t.registry.start().expect("reconciles");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(
+        baseline.items[0].session_ids,
+        vec!["s2".to_owned(), "s1".to_owned()],
+        "the pre-listener session joins its existing row"
+    );
+    assert_eq!(t.global()["historyReconcileDone"], true);
+    t.registry.detach_session("w1", "s2").expect("detaches");
+    t.registry.start().expect("second start skips reconcile");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(
+        baseline.items[0].session_ids,
+        vec!["s1".to_owned()],
+        "the explicit detach stays detached"
+    );
+}
+
+#[test]
 fn the_follow_produces_baseline_then_order_frames() {
     let t = harness();
     t.paths.directory("/tmp/one");

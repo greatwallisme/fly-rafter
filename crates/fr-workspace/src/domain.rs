@@ -112,6 +112,10 @@ impl WorkspaceRecord {
 /// recovery marker. The archived and pinned sets default to empty so
 /// rows written before the fields existed parse unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the booleans are independent durable upgrade markers (initialized + three one-time history passes); each is its own wire key and folding them into an enum would change the stored shape"
+)]
 pub struct WorkspaceDomainState {
     /// The bootstrap completion marker.
     pub initialized: bool,
@@ -145,6 +149,13 @@ pub struct WorkspaceDomainState {
     /// later workspace delete from resurrecting on the next boot.
     #[serde(rename = "historyAutoCreateDone", default)]
     pub history_auto_create_done: bool,
+    /// The one-time membership reconcile marker: an initialized registry
+    /// whose sessions were created before the `session/created` auto-attach
+    /// listener existed gets one final merge into same-path rows (rows are
+    /// never created here, so a deleted registration stays deleted). The
+    /// durable flag keeps a later explicit detach from resurrecting.
+    #[serde(rename = "historyReconcileDone", default)]
+    pub history_reconcile_done: bool,
 }
 
 /// The recoverable two-write mutation marker (the dsh
@@ -171,6 +182,7 @@ impl WorkspaceDomainState {
             pending_mutation: None,
             history_backfill_done: false,
             history_auto_create_done: false,
+            history_reconcile_done: false,
         }
     }
 
@@ -243,6 +255,10 @@ impl WorkspaceDomainState {
                 .get("historyAutoCreateDone")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            history_reconcile_done: object
+                .get("historyReconcileDone")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -286,6 +302,9 @@ impl WorkspaceDomainState {
         }
         if self.history_auto_create_done {
             object.insert("historyAutoCreateDone".to_owned(), serde_json::json!(true));
+        }
+        if self.history_reconcile_done {
+            object.insert("historyReconcileDone".to_owned(), serde_json::json!(true));
         }
         Value::Object(object)
     }

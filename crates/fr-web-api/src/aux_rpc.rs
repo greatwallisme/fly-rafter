@@ -1211,6 +1211,50 @@ mod tests {
     }
 
     #[test]
+    fn interaction_commands_execute_allows_a_live_subagent_child() {
+        // dsh's `resolveAgent` returns a live Agent before the subagent
+        // ownership check: a live continuable child can switch permission
+        // through `commands.execute` without a resume.
+        let services = Scripted::default()
+            .with(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_LIST,
+                Ok(json!({
+                    "sessions": [{"header": {"id": "child", "createdAt": 1, "cwd": "/a",
+                                             "origin": "subagent", "parentSession": "parent-a"}}]
+                })),
+            )
+            .with(
+                fr_wire::services::agent::SERVICE_NAME,
+                fr_wire::services::agent::METHOD_LIVE,
+                Ok(json!({ "live": true })),
+            )
+            .with(
+                commands::SERVICE_NAME,
+                commands::METHOD_EXECUTE,
+                Ok(json!({
+                    "matched": true,
+                    "commandId": "c-1",
+                    "result": {"kind": "success", "text": "preset read-only"},
+                })),
+            );
+        let result = run(
+            &services,
+            "commands/execute",
+            &json!({ "agentId": "child", "line": "/permission read-only" }),
+        );
+        assert_eq!(code(&result), "ok");
+        let calls = services.calls();
+        assert!(
+            !calls.iter().any(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_RESUME
+            }),
+            "a live child never resumes: {calls:?}"
+        );
+    }
+
+    #[test]
     fn interaction_goals_get_answers_view_and_remote_export_create_answers_ref() {
         let view = json!({
             "id": "goal-1", "revision": 2, "objective": "ship",

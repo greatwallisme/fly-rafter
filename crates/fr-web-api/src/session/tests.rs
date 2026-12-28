@@ -2529,6 +2529,48 @@ fn a_child_prompt_is_refused_by_the_generic_session_face() {
 }
 
 #[test]
+fn a_live_subagent_child_can_switch_its_model() {
+    // dsh's `resolveAgent` returns a live Agent before the subagent-ownership
+    // check, so a live continuable child can use the session-scoped model /
+    // permission faces; only a cold child is refused.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [{"header": {"id": "child", "createdAt": 1, "cwd": "/a",
+                                         "origin": "subagent", "parentSession": "parent-a"}}]
+            })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": true })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_SET_OPTIONS,
+            Ok(json!({})),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            Ok(json!({ "seq": 1 })),
+        );
+    let result = run(
+        &services,
+        "selectModel",
+        &json!({ "sessionId": "child", "provider": "deepseek", "model": "v4",
+                 "reasoningEffort": "high" }),
+    );
+    assert_eq!(code(&result), "ok");
+    assert_eq!(
+        value(result)["selected"],
+        json!({ "provider": "deepseek", "model": "v4", "reasoningEffort": "high" })
+    );
+}
+
+#[test]
 fn a_plain_address_never_names_a_subagent_child() {
     // dsh `validateAddress`: a `session` address on a child is
     // `session/agent-busy` with the routing reason — the child's timeline is
