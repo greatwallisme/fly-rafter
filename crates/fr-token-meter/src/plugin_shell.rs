@@ -34,14 +34,80 @@ const fn default_true() -> bool {
 struct ReadReply {
     #[serde(default)]
     events: Vec<SessionEvent>,
+    total: u64,
 }
 
 #[derive(Debug, serde::Serialize)]
 struct SessionReadRequest<'a> {
     id: &'a str,
     from: u64,
+    to: u64,
+    #[serde(rename = "includeEvents")]
+    include_events: bool,
     #[serde(rename = "includeSurface")]
     include_surface: bool,
+}
+
+/// Reads the session's durable tail from `from` in bounded windows (the
+/// 2026-12-28 huge-session fix: a full-log reply crosses the host's 16 MiB
+/// ABI ceiling). The probe reads the total without serializing the
+/// transcript; each window halves on a ceiling refusal and grows back
+/// toward the default after a successful read.
+fn read_session_events<F>(mut require: F, id: &str, from: u64) -> Result<Vec<SessionEvent>, String>
+where
+    F: FnMut(u32, &[u8]) -> Result<Vec<u8>, String>,
+{
+    const DEFAULT_CHUNK: u64 = 256;
+    let probe = SessionReadRequest {
+        id,
+        from: 0,
+        to: 0,
+        include_events: false,
+        include_surface: false,
+    };
+    let probe_bytes = serde_json::to_vec(&probe)
+        .map_err(|error| format!("session read encode failed: {error}"))?;
+    let probe_reply = require(
+        fr_wire::services::session_persistence::METHOD_SESSION_READ,
+        &probe_bytes,
+    )?;
+    let probe: ReadReply = serde_json::from_slice(&probe_reply)
+        .map_err(|error| format!("session read reply decode failed: {error}"))?;
+    let total = probe.total;
+    let mut events = Vec::new();
+    let mut cursor = from;
+    let mut chunk = DEFAULT_CHUNK;
+    while cursor < total {
+        let to = cursor.saturating_add(chunk).min(total);
+        let read = SessionReadRequest {
+            id,
+            from: cursor,
+            to,
+            include_events: true,
+            include_surface: false,
+        };
+        let bytes = serde_json::to_vec(&read)
+            .map_err(|error| format!("session read encode failed: {error}"))?;
+        match require(
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            &bytes,
+        ) {
+            Ok(reply) => {
+                let decoded: ReadReply = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("session read reply decode failed: {error}"))?;
+                events.extend(decoded.events);
+                cursor = to;
+                if chunk < DEFAULT_CHUNK {
+                    chunk = (chunk.saturating_mul(2)).min(DEFAULT_CHUNK);
+                }
+            }
+            Err(error) if chunk > 1 && fr_wire::session_read::is_reply_ceiling(&error) => {
+                chunk = (chunk / 2).max(1);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(events)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -474,22 +540,18 @@ impl ShellState {
             None => None,
         };
         let state = sessions.entry(&id);
-        let from = state.consumed_events;
-        let read = SessionReadRequest {
-            id: &id,
-            from,
-            include_surface: false,
-        };
-        let bytes = serde_json::to_vec(&read)
-            .map_err(|error| format!("session read encode failed: {error}"))?;
-        let reply = link.require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_SESSION_READ,
-            &bytes,
+        let events = read_session_events(
+            |method, payload| {
+                link.require(
+                    fr_wire::services::session_persistence::SERVICE_NAME,
+                    method,
+                    payload,
+                )
+            },
+            &id,
+            state.consumed_events,
         )?;
-        let decoded: ReadReply = serde_json::from_slice(&reply)
-            .map_err(|error| format!("session read reply decode failed: {error}"))?;
-        for event in decoded.events {
+        for event in events {
             fold_event(state, &event)?;
             state.consumed_events += 1;
         }
@@ -1522,5 +1584,52 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&breakdown).expect("json");
         assert_eq!(parsed["value"]["messageTokens"], json!(3));
         assert!(parsed["value"].get("systems").is_none());
+    }
+
+    #[test]
+    fn read_session_events_chunks_under_the_reply_ceiling() {
+        let events: Vec<Value> = (0..20)
+            .map(|seq| {
+                json!({
+                    "type": "x/test", "seq": seq, "time": seq + 1,
+                    "data": { "text": "x".repeat(100) }
+                })
+            })
+            .collect();
+        let mut calls = Vec::new();
+        let result = super::read_session_events(
+            |_method, payload| {
+                let request: Value = serde_json::from_slice(payload).expect("payload");
+                let include_events = request
+                    .get("includeEvents")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let total = events.len() as u64;
+                let reply = if include_events {
+                    let from = request.get("from").and_then(Value::as_u64).unwrap_or(0);
+                    let to = request.get("to").and_then(Value::as_u64).unwrap_or(total);
+                    calls.push((from, to));
+                    json!({
+                        "events": events[usize::try_from(from).unwrap_or(0)..usize::try_from(to).unwrap_or(events.len())],
+                        "total": total,
+                    })
+                } else {
+                    json!({ "events": [], "total": total })
+                };
+                let bytes = serde_json::to_vec(&reply).expect("encode");
+                if bytes.len() > 900 {
+                    return Err(
+                        "dylib call(method=9) output exceeds the 16777216 byte ABI reply ceiling"
+                            .to_owned(),
+                    );
+                }
+                Ok(bytes)
+            },
+            "s1",
+            0,
+        )
+        .expect("chunked read");
+        assert_eq!(result.len(), 20);
+        assert!(calls.len() > 1, "the read must chunk: {calls:?}");
     }
 }

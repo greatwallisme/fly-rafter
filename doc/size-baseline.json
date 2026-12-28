@@ -143,7 +143,7 @@
     "crates/fr-token-meter/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1526,
+      "lines": 1635,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tools-builtin/src/catalog_gen.rs": {
@@ -494,6 +494,14 @@
       "reason": "web audit 2026-12-27/28: clippy too_many_lines expect on the one-time workspace auto-create backfill",
       "sample": [
         "oversized file grew crates/fr-workspace/src/registry.rs: 1527 > baseline 1523"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "web audit 2026-12-28: token-meter chunked session read (16MiB ABI ceiling fix) + test",
+      "sample": [
+        "oversized file grew crates/fr-token-meter/src/plugin_shell.rs: 1635 > baseline 1526"
       ],
       "scope": "size"
     }

@@ -138,30 +138,93 @@ impl PersistClient {
             .map_err(|(_, detail)| format!("append: {detail}"))
     }
 
-    /// Cold-reads the session's log events (the `{"id"}` request; the
-    /// reply's `events` array feeds the fold).
+    /// Cold-reads the session's log events in bounded windows (the 2026-12-28
+    /// huge-session fix: a full-log reply crosses the host's 16 MiB ABI
+    /// ceiling). The probe reads the total without serializing the
+    /// transcript; each window halves on a ceiling refusal and grows back
+    /// toward the default after a successful read.
     ///
     /// # Errors
     ///
     /// The transport or persistence refusal.
     pub fn read_events(&self) -> Result<Vec<serde_json::Value>, String> {
-        let reply = self
-            .outbound
-            .require(
-                fr_wire::services::session_persistence::SERVICE_NAME,
-                fr_wire::services::session_persistence::METHOD_SESSION_READ,
-                &serde_json::to_vec(&serde_json::json!({ "id": self.session }))
-                    .map_err(|error| format!("read encode: {error}"))?,
-            )
-            .map_err(|(_, detail)| format!("read: {detail}"))?;
-        let reply: serde_json::Value =
-            serde_json::from_slice(&reply).map_err(|error| format!("read decode: {error}"))?;
-        reply
-            .get("events")
-            .and_then(serde_json::Value::as_array)
-            .map_or_else(
-                || Err("read reply carries no events array".to_owned()),
-                |events| Ok(events.clone()),
-            )
+        read_events_chunked(
+            |method, payload| {
+                self.outbound
+                    .require(
+                        fr_wire::services::session_persistence::SERVICE_NAME,
+                        method,
+                        payload,
+                    )
+                    .map_err(|(_, detail)| detail)
+            },
+            &self.session,
+        )
     }
 }
+
+/// Reads the session's log events in bounded windows (the 2026-12-28
+/// huge-session fix). The probe reads the total without serializing the
+/// transcript; each window halves on a ceiling refusal and grows back
+/// toward the default after a successful read.
+fn read_events_chunked<F>(mut require: F, session: &str) -> Result<Vec<serde_json::Value>, String>
+where
+    F: FnMut(u32, &[u8]) -> Result<Vec<u8>, String>,
+{
+    const DEFAULT_CHUNK: u64 = 256;
+    let probe_payload = serde_json::to_vec(&serde_json::json!({
+        "id": session,
+        "includeEvents": false,
+        "includeSurface": false,
+    }))
+    .map_err(|error| format!("read encode: {error}"))?;
+    let probe = require(
+        fr_wire::services::session_persistence::METHOD_SESSION_READ,
+        &probe_payload,
+    )?;
+    let probe: serde_json::Value =
+        serde_json::from_slice(&probe).map_err(|error| format!("read decode: {error}"))?;
+    let total = probe
+        .get("total")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "read reply carries no total".to_owned())?;
+    let mut events = Vec::new();
+    let mut from = 0_u64;
+    let mut chunk = DEFAULT_CHUNK;
+    while from < total {
+        let to = from.saturating_add(chunk).min(total);
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": session,
+            "from": from,
+            "to": to,
+            "includeSurface": false,
+        }))
+        .map_err(|error| format!("read encode: {error}"))?;
+        match require(
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            &payload,
+        ) {
+            Ok(reply) => {
+                let reply: serde_json::Value = serde_json::from_slice(&reply)
+                    .map_err(|error| format!("read decode: {error}"))?;
+                let slice = reply
+                    .get("events")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| "read reply carries no events array".to_owned())?;
+                events.extend(slice.iter().cloned());
+                from = to;
+                if chunk < DEFAULT_CHUNK {
+                    chunk = (chunk.saturating_mul(2)).min(DEFAULT_CHUNK);
+                }
+            }
+            Err(detail) if chunk > 1 && fr_wire::session_read::is_reply_ceiling(&detail) => {
+                chunk = (chunk / 2).max(1);
+            }
+            Err(detail) => return Err(format!("read: {detail}")),
+        }
+    }
+    Ok(events)
+}
+
+#[cfg(test)]
+mod persist_tests;
