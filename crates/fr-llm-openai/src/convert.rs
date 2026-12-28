@@ -257,16 +257,13 @@ fn convert_assistant(
     params: &mut Vec<Value>,
 ) {
     let initial_content = if ctx.compat.requires_assistant_after_tool_result {
-        ""
+        Value::String(String::new())
     } else {
-        "null"
+        Value::Null
     };
     let mut message = Map::new();
     message.insert("role".to_owned(), Value::String("assistant".to_owned()));
-    message.insert(
-        "content".to_owned(),
-        Value::String(initial_content.to_owned()),
-    );
+    message.insert("content".to_owned(), initial_content);
     let text_parts: Vec<&str> = content
         .iter()
         .filter_map(|block| match block {
@@ -764,6 +761,63 @@ mod tests {
         );
         let params = convert_messages(&turns, &ctx);
         assert_eq!(params[0]["reasoning"], Value::String("ponder".to_owned()));
+    }
+
+    /// An assistant turn with only tool calls carries JSON null content
+    /// (not the literal string "null") when the provider does not require
+    /// an empty string; the literal string leaked into the model's next
+    /// output as a spurious `null` text/reasoning block.
+    #[test]
+    fn tool_only_assistant_content_is_json_null() {
+        let assistant = KnownMessage::Assistant {
+            id: MessageId::new("a"),
+            content: vec![ContentBlock::Known(KnownContentBlock::ToolCall {
+                id: ToolCallId::new("c1"),
+                name: "sh".to_owned(),
+                arguments: r#"{"cmd":"ls"}"#.to_owned(),
+            })],
+            source: MessageSource::Known(KnownMessageSource::Model {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+                replay_state: None,
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        };
+        let options = GenerateOptions {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            reasoning_effort: None,
+            messages: vec![RequestMessage::Durable(fr_wire::Message::Known(Box::new(
+                assistant,
+            )))],
+            system: None,
+            tools: None,
+            tool_history: None,
+            temperature: None,
+            max_tokens: None,
+            stop: None,
+            signal: None,
+            session_id: None,
+            purpose: None,
+        };
+        let folded = fold_transcript(&options);
+        let mut profile = compat();
+        profile.requires_assistant_after_tool_result = false;
+        let ctx = ConvertContext {
+            route: route(),
+            compat: &profile,
+            reasoning: true,
+            images: &no_images,
+        };
+        let turns = transform_history(
+            &folded.messages,
+            &ctx.route,
+            true,
+            crate::history_transform::IdNormalization::Completions,
+        );
+        let params = convert_messages(&turns, &ctx);
+        assert_eq!(params[0]["content"], Value::Null);
     }
 
     /// `convert_tools`: plain function schemas; `strict: false` appears
