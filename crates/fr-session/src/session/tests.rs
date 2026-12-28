@@ -70,6 +70,9 @@ fn system_message_with(turn: u64, step: u64) -> SessionEventData {
             id: MessageId::new("sys-1"),
             content: vec![],
             source: MessageSource::Known(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
                 extra: RawObject::new(),
             }),
             extra: RawObject::new(),
@@ -933,6 +936,9 @@ fn system_message_round_trips() {
                 text: "prompt".to_owned(),
             })],
             source: MessageSource::Known(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
                 extra: RawObject::new(),
             }),
             extra: RawObject::new(),
@@ -1324,6 +1330,9 @@ fn system_message_data() -> SessionEventData {
             id: MessageId::new("sys-1"),
             content: universal_blocks(),
             source: MessageSource::Known(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
                 extra: RawObject::new(),
             }),
             extra: RawObject::new(),

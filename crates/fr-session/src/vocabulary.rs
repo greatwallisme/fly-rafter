@@ -40,6 +40,7 @@ impl EventVocabulary {
                 event_type::REQUEST_HEADER,
                 event_type::REQUEST_CONTEXT,
                 event_type::SESSION_END_SEED,
+                event_type::ENVIRONMENT_CHANGE,
             ]
             .iter()
             .map(ToString::to_string)

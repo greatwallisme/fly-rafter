@@ -77,7 +77,7 @@ pub fn frame_summary(summary: &[ContentBlock]) -> Vec<ContentBlock> {
 #[must_use]
 pub fn finish_error(finish: &FinishReason) -> Option<CompactionFailure> {
     match finish {
-        FinishReason::Known(fr_wire::call_config::FinishReasonKind::MaxTokens) => {
+        FinishReason::Known(fr_wire::call_config::FinishReasonKind::MaxTokens { .. }) => {
             Some(CompactionFailure::Llm {
                 message: "summarization truncated at the token cap (incomplete checkpoint)"
                     .to_owned(),
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn maps_finish_faces_to_fail_closed_errors() {
-        let max_tokens = FinishReason::Known(FinishReasonKind::MaxTokens);
+        let max_tokens = FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None });
         assert_eq!(
             finish_error(&max_tokens).expect("max tokens"),
             CompactionFailure::Llm {
@@ -230,6 +230,7 @@ mod tests {
                 provider_retry_after_ms: None,
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         });
         assert_eq!(
@@ -244,6 +245,7 @@ mod tests {
                     provider_retry_after_ms: None,
                     request_id: None,
                     offload_images: None,
+                    trace_id: None,
                 })),
             }
         );

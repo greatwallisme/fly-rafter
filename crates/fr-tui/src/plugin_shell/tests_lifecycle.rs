@@ -1237,7 +1237,7 @@ fn fork_creates_a_seeded_child_and_switches_to_it() {
             && payload["sessionId"] == json!(child)
             && payload["cwd"] == json!("/current-cwd")
             && payload["meta"]["cwd"] == json!("/current-cwd")
-            && payload["meta"]["parentSession"] == json!("s1")
+            && payload["meta"].get("parentSession").is_none()
             && payload["meta"]["isSeeded"] == json!(true)
             && payload["inheritedEventCount"] == json!(0)
     }));

@@ -59,8 +59,7 @@ pub fn to_header_line(
     }
     line.insert("isSeeded".to_owned(), json!(header.is_seeded));
     if let Some(origin) = header.origin {
-        let Origin::Subagent = origin;
-        line.insert("origin".to_owned(), json!("subagent"));
+        line.insert("origin".to_owned(), json!(origin.as_str()));
     }
     line.insert(
         "delegationDepth".to_owned(),
@@ -206,7 +205,7 @@ pub fn is_header_line(value: &Value) -> bool {
         return false;
     }
     if let Some(origin) = object.get("origin")
-        && origin.as_str() != Some("subagent")
+        && origin.as_str().and_then(Origin::from_wire).is_none()
     {
         return false;
     }
@@ -232,7 +231,7 @@ pub fn from_header_line(line: &Value) -> SessionHeader {
             .get("isSeeded")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
-        origin: get_string("origin").map(|_| Origin::Subagent),
+        origin: get_string("origin").as_deref().and_then(Origin::from_wire),
         delegation_depth: line.get("delegationDepth").and_then(Value::as_u64),
         agent_preset: get_string("agentPreset"),
     }
@@ -290,8 +289,8 @@ pub fn logical_header_value(header: &SessionHeader) -> Value {
         value.insert("parentSession".to_owned(), json!(parent.as_str()));
     }
     value.insert("isSeeded".to_owned(), json!(header.is_seeded));
-    if header.origin.is_some() {
-        value.insert("origin".to_owned(), json!("subagent"));
+    if let Some(origin) = header.origin {
+        value.insert("origin".to_owned(), json!(origin.as_str()));
     }
     value.insert(
         "delegationDepth".to_owned(),
@@ -499,6 +498,39 @@ mod tests {
                 "agentPreset": "preset"
             })
         );
+    }
+
+    #[test]
+    fn header_line_maps_side_and_rewind_origins_and_refuses_other_values() {
+        for (wire, origin) in [
+            ("subagent", Origin::Subagent),
+            ("side", Origin::Side),
+            ("rewind", Origin::Rewind),
+        ] {
+            let mut source = header();
+            source.origin = Some(origin);
+            let line = to_header_line(&source, None).expect("line");
+            assert!(is_header_line(&line), "{wire} is a header shape");
+            assert_eq!(line["origin"], json!(wire));
+            let restored = from_header_line(&line);
+            assert_eq!(restored.origin, Some(origin), "{wire} maps by value");
+            assert_eq!(logical_header_value(&restored)["origin"], json!(wire));
+            // The physical line round-trips through the record parser too.
+            let mut record = line.to_string();
+            record.push('\n');
+            let parsed = parse_header_record(record.as_bytes()).expect("record");
+            assert_eq!(parsed.origin, Some(origin));
+        }
+        // A header without origin keeps the key absent.
+        let plain = to_header_line(&header(), None).expect("line");
+        assert!(plain.get("origin").is_none());
+        assert_eq!(from_header_line(&plain).origin, None);
+        // Any other value is refused at the shape gate rather than read as
+        // a subagent header.
+        let mut object = plain.as_object().expect("object").clone();
+        object.insert("origin".to_owned(), json!("other"));
+        let other = Value::Object(object);
+        assert!(!is_header_line(&other));
     }
 }
 

@@ -238,7 +238,7 @@ export function createSessionStreams(mux: RemoteStreamMuxClient, rpc: RpcCaller)
         yield parseControlFrame(value)
       }
     },
-    page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/page', args, signal),
+    page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/events', args, signal),
   }
 }
 

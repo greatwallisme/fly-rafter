@@ -16,7 +16,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 - `src/tools.rs` — 六个模型工具（`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`, `list_agents`, `list_subagent_models`）。
 - `src/structured.rs` — 每子代理作用域的 structured-output 运行时（D1-B）。
 - `src/descriptor.rs` / `src/projection.rs` — durable 子代理描述符与纯投影。
-- `src/catalog.rs` — 父持有的 durable catalog（chunked list）。
+- `src/catalog.rs` — 父持有的 durable catalog（chunked list）：v3 行（`CATALOG_VERSION=3`）为每个子代带 `name`（`is_agent_name` 语法、同一创建者子代间唯一），v0/1/2 继续可读为无名子代；默认名 `agent-N` 由 Manager 的 `catalog_names` 登记表（已提交目录名 + 在飞预留）经 `reserve_child_name` 分配。
 - `src/depth.rs` — 委托深度记账（持久 header 是单调下限）。
 - `src/assistant_output.rs` — 子代理最终输出的规范选择。
 - `src/schema.rs` — 强制 JSON Schema 子集（与 tools 同源语义）。
@@ -25,7 +25,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 ## 数据流与状态机
 
 - 父调用 `subagent`/`subagent_fork` → manager 创建子会话（fork 复制精确前缀）→ 子 loop 运行 → 结算监听器（`agent/status` 翻转 + `agent/error` 边界）投递结果。
-- 结算文本：最后一个非空 assistant message 优先；否则流式累计文本；再否则无。`delivery:"caller"` 的 workflow 子代理结算时不给父会话发 `subagent-settled` 通知/返回指引，结果单元格保留到 dispose。
+- 结算文本：最后一个非空 assistant message 优先；否则流式累计文本；再否则无。`subagent-settled` 来源始终记录捕获的 `stopReason`（dsh `2026-10-27-subagent-settlement-attribution`）。`delivery:"caller"` 的 workflow 子代理结算时不给父会话发 `subagent-settled` 通知/返回指引，结果单元格保留到 dispose。
 - 冷恢复：从 descriptor 重建子代理身份与组合字段；深度取持久 header 的下限。
 
 ## 失败路径与不变量

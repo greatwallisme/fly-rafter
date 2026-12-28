@@ -17,6 +17,7 @@ pub mod discovery;
 pub mod error;
 pub mod generation;
 pub mod js_string;
+pub mod output_cap;
 pub mod plugin_shell;
 pub mod projection;
 pub mod retry_policy;

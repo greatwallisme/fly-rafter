@@ -297,6 +297,8 @@ pub(super) fn settle_event(
     let _ = sender.send(StreamChunk::Known(KnownStreamChunk::Finish {
         reason: settle_failure(&settlement),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     }));
 }
 
@@ -937,7 +939,7 @@ pub(super) fn apply_done_settlement(
         };
         let stop: &'static str = match reason {
             FinishReason::Known(FinishReasonKind::Stop) => "stop",
-            FinishReason::Known(FinishReasonKind::MaxTokens) => "length",
+            FinishReason::Known(FinishReasonKind::MaxTokens { .. }) => "length",
             FinishReason::Known(FinishReasonKind::ToolCalls) => "toolUse",
             // The translators' success faces never carry these two; the
             // mapping keeps the settlement total.

@@ -130,6 +130,12 @@ pub struct Manager {
     /// delegation runs). Bounded so many listed sessions cannot grow the
     /// map without limit.
     pub(super) catalog_cache: Mutex<CatalogCache>,
+    /// Sibling-unique child names per creator (dsh `SiblingNameReservations`):
+    /// the committed catalog names merged with in-flight reservations, so
+    /// two concurrent creations never reserve the same default `agent-N`.
+    /// Names are permanent and append-only like the catalog itself.
+    pub(super) catalog_names:
+        Mutex<std::collections::HashMap<String, std::collections::BTreeSet<String>>>,
     /// Immutable session headers read by the depth/delegation context
     /// providers; caching avoids two persistence probes per child step.
     pub(super) header_cache: Mutex<std::collections::HashMap<String, Value>>,
@@ -158,6 +164,7 @@ impl Manager {
             in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
             caller_results: Mutex::new(std::collections::BTreeMap::new()),
             catalog_cache: Mutex::new(CatalogCache::default()),
+            catalog_names: Mutex::new(std::collections::HashMap::new()),
             header_cache: Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -1046,5 +1053,70 @@ impl Manager {
         roots.retain(|_, pool| {
             pool.live_slots() > 0 || shared.iter().any(|candidate| Arc::ptr_eq(candidate, pool))
         });
+    }
+}
+
+/// The parent-owned catalog writers (dsh `establishCatalogChild` and the
+/// `SiblingNameReservations` default-name registry).
+impl Manager {
+    /// Reserves a sibling-unique child name for `parent_id` (dsh
+    /// `SiblingNameReservations.reserve`): the parent's committed catalog
+    /// names merged with this manager's in-flight reservations pick the
+    /// first free default `agent-N`.
+    ///
+    /// # Errors
+    ///
+    /// `CATALOG_UNAVAILABLE` when the parent's committed catalog cannot be
+    /// read (a blind reservation could duplicate a committed name). Crate
+    /// visible so the restart arm (an empty in-flight registry seeding from
+    /// the committed catalog) is testable without a provider registry.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the committed catalog names merge under the registry lock so a concurrent creation cannot reserve the same default name between the read and the pick"
+    )]
+    pub(crate) fn reserve_child_name(&self, parent_id: &str) -> Result<String, SubagentError> {
+        // Read the committed catalog before taking the registry lock: the
+        // two locks never nest.
+        let committed = self
+            .list_children(parent_id)
+            .map_err(|error| SubagentError::new("CATALOG_UNAVAILABLE", error.to_string()))?;
+        let name = {
+            let mut names = self
+                .catalog_names
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let used = names.entry(parent_id.to_owned()).or_default();
+            for entry in &committed {
+                if let Some(name) = &entry.name {
+                    used.insert(name.clone());
+                }
+            }
+            let name = crate::catalog::next_default_name(used.iter().map(String::as_str));
+            used.insert(name.clone());
+            name
+        };
+        Ok(name)
+    }
+    /// Appends the durable direct-child fact to the parent log (dsh
+    /// `establishCatalogChild`): a version-3 row carrying the reserved name.
+    pub(super) fn establish_catalog(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        label: &str,
+    ) -> Result<(), SubagentError> {
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis());
+        let name = self.reserve_child_name(parent_id)?;
+        let row = crate::catalog::local_row(
+            child_id,
+            u64::try_from(created_at).unwrap_or(0),
+            label,
+            &name,
+        );
+        self.seams
+            .session_append(parent_id, crate::wire::CATALOG_EVENT, &row)
+            .map_err(|detail| SubagentError::new("CATALOG_UNAVAILABLE", detail))
     }
 }

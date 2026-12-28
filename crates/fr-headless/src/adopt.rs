@@ -210,6 +210,26 @@ mod tests {
         }
     }
 
+    /// dsh 0.4 independent forks: a normal fork records no lineage and the
+    /// one-shot runner adopts it; `side` and `rewind` are classified children
+    /// (`rewind` names its archived source) and stay refused.
+    #[test]
+    fn adopt_accepts_an_ordinary_fork_and_refuses_a_classified_child() {
+        let ordinary = header();
+        assert_adoptable(&ordinary, &[], "session-fork", "/repo")
+            .expect("an ordinary fork is an independent Session the runner adopts");
+        for origin in [fr_wire::event::Origin::Side, fr_wire::event::Origin::Rewind] {
+            let mut child = header();
+            child.origin = Some(origin);
+            if origin == fr_wire::event::Origin::Rewind {
+                child.parent_session = Some(fr_wire::SessionId::new("session-source"));
+            }
+            let error = assert_adoptable(&child, &[], "session-x", "/repo")
+                .expect_err("a classified child stays refused");
+            assert_eq!(error, refusals::subagent_or_fork("session-x"));
+        }
+    }
+
     #[test]
     fn subagent_and_fork_lineages_are_refused() {
         let mut subagent = header();

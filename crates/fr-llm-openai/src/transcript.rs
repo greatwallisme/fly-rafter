@@ -86,6 +86,9 @@ mod tests {
             id: MessageId::new("m1"),
             content: vec![text_block(text)],
             source: MessageSource::Known(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
                 extra: RawObject::new(),
             }),
             extra: RawObject::new(),

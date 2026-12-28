@@ -247,7 +247,7 @@ fn terminal_finish(finish: FinishReason) -> Result<TitleFinish, TitleLlmError> {
     match finish {
         FinishReason::Known(FinishReasonKind::Stop) => Ok(TitleFinish::Stop),
         FinishReason::Known(FinishReasonKind::ToolCalls) => Ok(TitleFinish::ToolCalls),
-        FinishReason::Known(FinishReasonKind::MaxTokens) => Ok(TitleFinish::MaxTokens),
+        FinishReason::Known(FinishReasonKind::MaxTokens { .. }) => Ok(TitleFinish::MaxTokens),
         FinishReason::Known(
             FinishReasonKind::Aborted { failure } | FinishReasonKind::Error { failure },
         ) => Err(TitleLlmError {
@@ -633,6 +633,8 @@ mod tests {
             StreamChunk::Known(KnownStreamChunk::Finish {
                 reason,
                 replay_state: None,
+                request_id: None,
+                trace_id: None,
             }),
         ]
     }
@@ -953,7 +955,7 @@ mod tests {
                 Ok(TitleFinish::ToolCalls),
             ),
             (
-                FinishReason::Known(FinishReasonKind::MaxTokens),
+                FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
                 Ok(TitleFinish::MaxTokens),
             ),
             (

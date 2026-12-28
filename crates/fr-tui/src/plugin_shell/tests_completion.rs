@@ -628,7 +628,7 @@ fn working_directory_change_drives_file_completion_from_new_cwd() {
     let mut model = Model::new("s1", &old.to_string_lossy());
     model.apply_event(&unknown_event(
         1,
-        "working-directory/change",
+        "workspace-root/change",
         &json!({"cwd": new.to_string_lossy()}),
     ));
     assert_eq!(model.cwd, new.to_string_lossy());

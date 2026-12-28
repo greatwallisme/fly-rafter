@@ -576,7 +576,7 @@ impl JsonlBackend {
     ///
     /// Returns the persistence refusal family or the I/O failure while
     /// removing the session directory.
-    pub fn delete(&self, id: &SessionId) -> Result<bool, PersistError> {
+    pub fn delete(self: &Arc<Self>, id: &SessionId) -> Result<bool, PersistError> {
         super::delete::delete_session(self, id)
     }
 

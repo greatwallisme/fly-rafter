@@ -1,8 +1,6 @@
 // Rust guideline compliant 2026-11-06
-//! The continuation manager's fake-seams scenario tests (the subagent
-//! contract's 20 bound manager scenarios): every cross-plugin seam is
-//! scripted in memory, and each test drives the manager through one
-//! dsh-faithful admission, delivery, settlement, or listing flow.
+//! The continuation manager's fake-seams scenario tests: every cross-plugin
+//! seam is scripted in memory; each test drives one dsh-faithful flow.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -16,15 +14,13 @@ use crate::manager::{
 };
 use crate::wire;
 
-/// One scripted observation: the header, the inherited cut, and the
-/// scripted event prefix.
+/// One scripted observation: header, inherited cut, scripted event prefix.
 type ScriptedObservation = (Value, u64, Vec<Value>);
 
-/// The scripted cross-plugin seam set (the fr-tools-builtin `Seams`
-/// judgment): observations merge the scripted prefix with everything
-/// appended through the seam, mirroring the durable log read.
+/// The scripted cross-plugin seam set: observations merge the scripted prefix
+/// with everything appended through the seam, mirroring the durable log read.
 #[derive(Debug, Default)]
-struct FakeSeams {
+pub struct FakeSeams {
     scripted: Mutex<BTreeMap<String, ScriptedObservation>>,
     live: Mutex<BTreeSet<String>>,
     statuses: Mutex<BTreeMap<String, &'static str>>,
@@ -67,7 +63,7 @@ impl FakeSeams {
     }
 
     /// Reads the events appended to one session through the seam.
-    fn appended(&self, id: &str) -> Vec<(String, Value)> {
+    pub fn appended(&self, id: &str) -> Vec<(String, Value)> {
         self.appends
             .lock()
             .expect("appends lock")
@@ -422,7 +418,7 @@ fn fork_seed(
 
 /// The harness: one manager over the fake seams with the two built-in
 /// in-process providers (the `plugin_shell` registration twin).
-fn harness(config: Config) -> (Arc<FakeSeams>, Manager) {
+pub fn harness(config: Config) -> (Arc<FakeSeams>, Manager) {
     let seams = Arc::new(FakeSeams::default());
     let seams_dyn: Arc<dyn Seams> = Arc::<FakeSeams>::clone(&seams);
     let manager = Manager::new(seams_dyn, config);
@@ -456,7 +452,7 @@ fn harness(config: Config) -> (Arc<FakeSeams>, Manager) {
 }
 
 /// The standard spawn request over the parent fixture.
-fn spawn_request(label: &str) -> StartRequest {
+pub fn spawn_request(label: &str) -> StartRequest {
     StartRequest {
         provider: "spawn".to_owned(),
         label: label.to_owned(),
@@ -473,7 +469,7 @@ fn spawn_request(label: &str) -> StartRequest {
 }
 
 /// Starts one child over the fixture and returns its receipt.
-fn start(seams: &FakeSeams, manager: &Manager, request: &StartRequest) -> StartReceipt {
+pub fn start(seams: &FakeSeams, manager: &Manager, request: &StartRequest) -> StartReceipt {
     parent_fixture(seams);
     manager.start_local(request).expect("the child starts")
 }
@@ -684,12 +680,15 @@ fn settlement_notices_carry_the_verbatim_wording_family() {
             "the child result".to_owned(),
         ]
     );
+    // The writer always records the captured execution stop reason (dsh
+    // `2026-10-27-subagent-settlement-attribution`).
     assert_eq!(
         notice["source"],
         json!({
             "kind": "subagent-settled",
             "form": "notice",
             "summary": texts[0],
+            "stopReason": "completed",
             "senderSessionId": receipt.child_id,
         })
     );
@@ -1195,7 +1194,7 @@ fn list_agents_emits_diagnostic_rows_and_live_status() {
         .or_default()
         .push((
             wire::CATALOG_EVENT.to_owned(),
-            crate::catalog::local_row("running-child", 1, "live work"),
+            crate::catalog::local_row("running-child", 1, "live work", "agent-1"),
         ));
     seams
         .appends
@@ -1236,7 +1235,7 @@ fn list_agents_emits_diagnostic_rows_and_live_status() {
         .or_default()
         .push((
             wire::CATALOG_EVENT.to_owned(),
-            crate::catalog::local_row("grand-child", 3, "deep work"),
+            crate::catalog::local_row("grand-child", 3, "deep work", "agent-2"),
         ));
     // The unknown-mode child's catalog IS readable: the traversal emits
     // the unsupported diagnostic and still descends (dsh list-children).
@@ -2188,7 +2187,7 @@ fn list_children_advances_the_catalog_fold_from_the_cached_tail() {
         .or_default()
         .push((
             wire::CATALOG_EVENT.to_owned(),
-            crate::catalog::local_row("child-a", 1, "first"),
+            crate::catalog::local_row("child-a", 1, "first", "agent-3"),
         ));
     let rows = manager
         .list_children("parent-1")
@@ -2206,7 +2205,7 @@ fn list_children_advances_the_catalog_fold_from_the_cached_tail() {
         .or_default()
         .push((
             wire::CATALOG_EVENT.to_owned(),
-            crate::catalog::local_row("child-b", 2, "second"),
+            crate::catalog::local_row("child-b", 2, "second", "agent-4"),
         ));
     let rows = manager
         .list_children("parent-1")
@@ -2245,12 +2244,12 @@ fn list_children_resets_when_the_observed_log_is_rewritten() {
             json!({
                 "type": wire::CATALOG_EVENT,
                 "seq": 0,
-                "data": crate::catalog::local_row("old-a", 1, "old a"),
+                "data": crate::catalog::local_row("old-a", 1, "old a", "agent-5"),
             }),
             json!({
                 "type": wire::CATALOG_EVENT,
                 "seq": 1,
-                "data": crate::catalog::local_row("old-b", 2, "old b"),
+                "data": crate::catalog::local_row("old-b", 2, "old b", "agent-6"),
             }),
         ],
     );
@@ -2267,7 +2266,7 @@ fn list_children_resets_when_the_observed_log_is_rewritten() {
         vec![json!({
             "type": wire::CATALOG_EVENT,
             "seq": 0,
-            "data": crate::catalog::local_row("fresh", 3, "fresh"),
+            "data": crate::catalog::local_row("fresh", 3, "fresh", "agent-7"),
         })],
     );
     let rows = manager
@@ -2324,6 +2323,7 @@ fn list_children_bounds_the_catalog_cache() {
                     &format!("child-{index}"),
                     u64::try_from(index).expect("fixture index fits u64"),
                     "row",
+                    &format!("agent-{index}"),
                 ),
             })],
         );
@@ -2369,7 +2369,7 @@ fn list_children_resets_when_the_header_changes_at_the_same_total() {
         vec![json!({
             "type": wire::CATALOG_EVENT,
             "seq": 0,
-            "data": crate::catalog::local_row("child-a", 1, "child"),
+            "data": crate::catalog::local_row("child-a", 1, "child", "agent-8"),
         })],
     );
     manager
@@ -2382,7 +2382,7 @@ fn list_children_resets_when_the_header_changes_at_the_same_total() {
         vec![json!({
             "type": wire::CATALOG_EVENT,
             "seq": 0,
-            "data": crate::catalog::local_row("child-a", 1, "child"),
+            "data": crate::catalog::local_row("child-a", 1, "child", "agent-9"),
         })],
     );
     manager
@@ -2413,7 +2413,7 @@ fn list_children_resets_when_the_stored_revision_changes() {
         vec![json!({
             "type": wire::CATALOG_EVENT,
             "seq": 0,
-            "data": crate::catalog::local_row("child-a", 1, "child"),
+            "data": crate::catalog::local_row("child-a", 1, "child", "agent-10"),
         })],
     );
     seams
@@ -2457,7 +2457,7 @@ fn list_children_preserves_the_tail_error_when_the_snapshot_fails() {
         vec![json!({
             "type": wire::CATALOG_EVENT,
             "seq": 0,
-            "data": crate::catalog::local_row("child-a", 1, "child"),
+            "data": crate::catalog::local_row("child-a", 1, "child", "agent-11"),
         })],
     );
     manager

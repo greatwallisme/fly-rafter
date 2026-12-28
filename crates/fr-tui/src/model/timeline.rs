@@ -931,6 +931,7 @@ impl Model {
             | SessionEventData::AssistantAttempt(_)
             | SessionEventData::RequestHeader(_)
             | SessionEventData::SessionEndSeed(_)
+            | SessionEventData::EnvironmentChange(_)
             | SessionEventData::DeveloperMessage(_)
             | SessionEventData::SystemMessage(_) => {}
             SessionEventData::RequestContext(data) => {
@@ -1057,7 +1058,7 @@ impl Model {
             }
             "goal/change" => self.apply_goal_change(data),
             "goal/activation-changed" => self.apply_goal_activation(data),
-            "working-directory/change" => {
+            "workspace-root/change" => {
                 if let Some(cwd) = data
                     .get("cwd")
                     .and_then(Value::as_str)

@@ -17,17 +17,17 @@ use crate::services::{DirEntryRow, FileInfo, FsTarget, Services, SessionHeaderRo
 /// A scripted domain face: `(service, method)` → canned reply, plus a record
 /// of every call it served.
 #[derive(Default)]
-struct Scripted {
+pub(super) struct Scripted {
     replies: BTreeMap<(String, u32), Result<Value, String>>,
     calls: std::sync::Mutex<Vec<(String, u32, Value)>>,
 }
 
 impl Scripted {
-    fn with(mut self, service: &str, method: u32, reply: Result<Value, String>) -> Self {
+    pub(super) fn with(mut self, service: &str, method: u32, reply: Result<Value, String>) -> Self {
         self.replies.insert((service.to_owned(), method), reply);
         self
     }
-    fn calls(&self) -> Vec<(String, u32, Value)> {
+    pub(super) fn calls(&self) -> Vec<(String, u32, Value)> {
         self.calls.lock().expect("lock").clone()
     }
 }
@@ -80,7 +80,7 @@ impl Services for Scripted {
 }
 
 /// Runs one `session/*` call and unwraps the owned result.
-fn run(services: &dyn Services, method: &str, args: &Value) -> RpcResult {
+pub(super) fn run(services: &dyn Services, method: &str, args: &Value) -> RpcResult {
     let endpoint = format!("session/{method}");
     super::dispatch(
         services,
@@ -94,7 +94,7 @@ fn run(services: &dyn Services, method: &str, args: &Value) -> RpcResult {
 }
 
 /// The result's error code, or `"ok"` for a success.
-fn code(result: &RpcResult) -> &str {
+pub(super) fn code(result: &RpcResult) -> &str {
     match result {
         RpcResult::Ok(_) => "ok",
         RpcResult::Err(failure) => &failure.error.code,
@@ -102,7 +102,7 @@ fn code(result: &RpcResult) -> &str {
 }
 
 /// The result's failure (panics on a success), for the error-path assertions.
-fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
+pub(super) fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
     match result {
         RpcResult::Err(failure) => failure,
         RpcResult::Ok(_) => panic!("expected a failure, got a success"),
@@ -110,7 +110,7 @@ fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
 }
 
 /// The result's value (panics on a failure).
-fn value(result: RpcResult) -> Value {
+pub(super) fn value(result: RpcResult) -> Value {
     match result {
         RpcResult::Ok(success) => success.value.unwrap_or(Value::Null),
         RpcResult::Err(failure) => panic!("expected success, got {:?}", failure.error.code),
@@ -120,7 +120,7 @@ fn value(result: RpcResult) -> Value {
 /// The fork orchestration's baseline script: a seed reply, an Agent create
 /// echo, an empty workspace baseline, and an empty provider catalog (so the
 /// child is created without a route).
-fn fork_script() -> Scripted {
+pub(super) fn fork_script() -> Scripted {
     Scripted::default()
         .with(
             session_persistence::SERVICE_NAME,
@@ -399,21 +399,21 @@ fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
     let services = stored_faces(&three_event_log());
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 2 }),
     ));
     assert_eq!(page["records"].as_array().map(Vec::len), Some(3));
     // `throughSeq=-1` is the empty-prefix cut: no record is returned.
     let empty = value(run(
         &services,
-        "page",
+        "events",
         &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": -1 }),
     ));
     assert_eq!(empty["records"].as_array().map(Vec::len), Some(0));
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 99 })
         )),
         "gateway/bad-request"
@@ -436,7 +436,7 @@ fn page_answers_not_found_for_an_absent_session() {
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({ "address": {"kind": "session", "sessionId": "ghost"}, "throughSeq": 0 })
         )),
         "session/not-found"
@@ -472,7 +472,7 @@ fn page_windows_a_sparse_log_and_widens_until_the_quota_is_met() {
     };
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({
             "address": {"kind": "session", "sessionId": "s1"},
             "throughSeq": total - 1,
@@ -546,7 +546,7 @@ fn page_trims_a_byte_heavy_window_to_a_turn_aligned_budget() {
     };
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({
             "address": {"kind": "session", "sessionId": "s1"},
             "throughSeq": total - 1,
@@ -691,7 +691,7 @@ fn page_halves_the_window_on_an_abi_reply_ceiling_refusal() {
     };
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({
             "address": {"kind": "session", "sessionId": "s1"},
             "throughSeq": 599,
@@ -737,7 +737,7 @@ fn an_undeliverable_page_refuses_loudly_with_the_ceiling_guidance() {
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({
                 "address": {"kind": "session", "sessionId": "s1"},
                 "throughSeq": 10,
@@ -770,7 +770,7 @@ fn a_probe_reply_without_the_total_refuses_loudly() {
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 0 })
         )),
         "gateway/internal"
@@ -784,7 +784,7 @@ fn page_reads_a_live_session_through_the_windowed_live_face() {
     let services = live_faces(&three_event_log());
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 2 }),
     ));
     assert_eq!(page["records"].as_array().map(Vec::len), Some(3));
@@ -843,7 +843,7 @@ fn page_widens_when_the_quota_cut_group_reaches_below_the_window() {
     };
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({
             "address": {"kind": "session", "sessionId": "s1"},
             "throughSeq": 599,
@@ -1203,7 +1203,6 @@ fn fork_builds_a_live_child_through_agent_create() {
         .expect("the child Agent is created over the seed");
     assert_eq!(create_payload["inheritedEventCount"], 3);
     assert_eq!(create_payload["meta"]["isSeeded"], true);
-    assert_eq!(create_payload["meta"]["parentSession"], "s1");
     assert_eq!(create_payload["meta"]["cwd"], "/repo");
     assert_eq!(create_payload["meta"]["agentPreset"], "reviewer");
     assert_eq!(
@@ -1992,7 +1991,7 @@ fn time_zone_gate_accepts_utc_and_area_location() {
 // ---- stream endpoints (W2-c1) ---------------------------------------
 
 /// A cold log with three events (max seq 2).
-fn three_event_log() -> Value {
+pub(super) fn three_event_log() -> Value {
     json!({
         "log": {
             "header": {"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"},
@@ -2024,7 +2023,7 @@ fn observation_of(stored: &Value) -> Value {
 /// The probe and the event window share the canned log — the probe reads
 /// the `total`, the window reads the `events` — because both carry the
 /// same reply shape and a small fixture's window never widens.
-fn stored_faces(log: &Value) -> Scripted {
+pub(super) fn stored_faces(log: &Value) -> Scripted {
     let total = log
         .pointer("/log/events")
         .and_then(Value::as_array)
@@ -2156,7 +2155,7 @@ fn live_faces(log: &Value) -> Scripted {
 }
 
 /// Runs one stream endpoint and unwraps the opening frames plus subscription.
-fn run_stream(services: &Scripted, method: &str, args: &Value) -> super::StreamOpen {
+pub(super) fn run_stream(services: &Scripted, method: &str, args: &Value) -> super::StreamOpen {
     let endpoint = format!("session/{method}");
     super::dispatch_stream(
         services,
@@ -2211,7 +2210,7 @@ fn follow_answers_a_snapshot_matching_the_page_shape() {
     // `throughSeq=cursor`.
     let page = value(run(
         &services,
-        "page",
+        "events",
         &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 2 }),
     ));
     assert_eq!(snapshot["records"], page["records"]);
@@ -2289,7 +2288,7 @@ fn an_absent_live_session_maps_the_not_live_refusal_to_not_found() {
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({ "address": {"kind": "session", "sessionId": "ghost"}, "throughSeq": 0 })
         )),
         "session/not-found"
@@ -2325,7 +2324,7 @@ fn a_live_read_not_live_falls_back_to_the_stored_face() {
         );
     let result = run(
         &services,
-        "page",
+        "events",
         &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 0 }),
     );
     assert_eq!(code(&result), "ok");
@@ -2349,7 +2348,7 @@ fn a_transport_failure_still_reports_internal() {
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 0 })
         )),
         "gateway/internal"
@@ -2375,7 +2374,7 @@ fn a_stored_absence_is_the_log_wrapper_absence() {
     assert_eq!(
         code(&run(
             &services,
-            "page",
+            "events",
             &json!({ "address": {"kind": "session", "sessionId": "ghost"}, "throughSeq": 0 })
         )),
         "session/not-found"

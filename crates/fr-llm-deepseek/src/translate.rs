@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use fr_llm::error::LlmError;
 use fr_wire::call_config::{FinishReason, FinishReasonKind, TokenUsage};
+use fr_wire::ids::{ProviderRequestId, ProviderTraceId};
 use fr_wire::stream::{KnownStreamChunk, StreamChunk};
 use fr_wire::{ContentBlock, KnownContentBlock, RawObject, ToolCallId};
 use serde_json::Value;
@@ -261,7 +262,9 @@ fn stop_reason(raw: &Value) -> Result<FinishReason, LlmError> {
     match raw.as_str() {
         Some("end_turn" | "stop_sequence") => Ok(FinishReason::Known(FinishReasonKind::Stop)),
         Some("tool_use") => Ok(FinishReason::Known(FinishReasonKind::ToolCalls)),
-        Some("max_tokens") => Ok(FinishReason::Known(FinishReasonKind::MaxTokens)),
+        Some("max_tokens") => Ok(FinishReason::Known(FinishReasonKind::MaxTokens {
+            max_tokens: None,
+        })),
         _ => Err(malformed(&format!(
             "unsupported stop reason {}",
             js_string(Some(raw))
@@ -280,6 +283,9 @@ pub struct Translator {
     started: bool,
     settled: bool,
     reason: Option<FinishReason>,
+    /// The response headers' request and trace identifiers (dsh
+    /// `2026-12-21-response-identifiers`), stamped on the terminal finish.
+    identity: (Option<ProviderRequestId>, Option<ProviderTraceId>),
 }
 
 impl Translator {
@@ -295,7 +301,22 @@ impl Translator {
             started: false,
             settled: false,
             reason: None,
+            identity: (None, None),
         }
+    }
+
+    /// Stamp the response's request and trace identifiers on the terminal
+    /// `finish` chunk (dsh `translate.ts:192`: `{ type: 'finish', reason,
+    /// replayState, ...identity }`); an `error`/`aborted` reason carries its
+    /// identifiers in `reason.failure` instead.
+    #[must_use]
+    pub fn with_identity(
+        mut self,
+        request_id: Option<ProviderRequestId>,
+        trace_id: Option<ProviderTraceId>,
+    ) -> Self {
+        self.identity = (request_id, trace_id);
+        self
     }
 
     /// Translate one framed, decoded provider event.
@@ -485,7 +506,10 @@ impl Translator {
                 fr_llm::error::EMPTY_RESPONSE_CODE,
             ));
         }
-        if !matches!(reason, FinishReason::Known(FinishReasonKind::MaxTokens)) {
+        if !matches!(
+            reason,
+            FinishReason::Known(FinishReasonKind::MaxTokens { .. })
+        ) {
             self.validate_tool_json()?;
         }
         let total = self
@@ -508,6 +532,8 @@ impl Translator {
             StreamChunk::Known(KnownStreamChunk::Finish {
                 reason,
                 replay_state: Some(replay),
+                request_id: self.identity.0.clone(),
+                trace_id: self.identity.1.clone(),
             }),
         ])
     }
@@ -664,6 +690,7 @@ mod tests {
         let StreamChunk::Known(KnownStreamChunk::Finish {
             reason,
             replay_state,
+            ..
         }) = &chunks[14]
         else {
             panic!("finish chunk");
@@ -979,13 +1006,19 @@ mod tests {
         else {
             panic!("finish chunk");
         };
-        assert_eq!(*reason, FinishReason::Known(FinishReasonKind::MaxTokens));
+        assert_eq!(
+            *reason,
+            FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None })
+        );
 
         // The stop-reason mapping on a settled text run.
         for (wire, kind) in [
             ("end_turn", FinishReasonKind::Stop),
             ("stop_sequence", FinishReasonKind::Stop),
-            ("max_tokens", FinishReasonKind::MaxTokens),
+            (
+                "max_tokens",
+                FinishReasonKind::MaxTokens { max_tokens: None },
+            ),
         ] {
             let mut translator = Translator::new("m");
             feed(

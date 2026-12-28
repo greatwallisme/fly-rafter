@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use fr_session::EventVocabulary;
 use fr_session_data::{
-    FnStateDefinition, SessionDataCreateOptions, SessionDataError, SessionDataService,
-    SessionForkOptions, SessionStateRegistration, SessionStoredStateRows,
+    FnStateDefinition, ParentSource, SessionDataCreateOptions, SessionDataError,
+    SessionDataService, SessionForkOptions, SessionStateRegistration, SessionStoredStateRows,
+    build_fork_creation_from_log,
 };
 use fr_wire::content::RawObject;
+use fr_wire::event::event_type;
 use fr_wire::event::{
     SessionEvent, SessionEventData, SessionHeader, TurnEndData, TurnEndReason, TurnEndReasonKind,
     TurnStartData,
@@ -320,4 +322,261 @@ fn import_jsonl_refuses_a_torn_tail() {
     );
     let error = service.import_jsonl(source).expect_err("torn tail");
     assert!(error.contains("torn tail"), "{error}");
+}
+
+/// Three closed turns: six events, so a fork at seq 3 inherits both of the
+/// first two turns whole.
+fn three_closed_turns() -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    for turn in 1..=3 {
+        events.push(turn_start(u64::try_from(events.len()).expect("len"), turn));
+        events.push(turn_end(u64::try_from(events.len()).expect("len"), turn));
+    }
+    events
+}
+
+/// Stores `events` as session `id` durably: the data flush arms the live
+/// batch and the service flush drains it, so a cold read sees every event.
+fn store(service: &PersistedSessionDataService, id: &str, events: Vec<SessionEvent>) {
+    let mut data = service
+        .create(
+            header(id),
+            SessionDataCreateOptions {
+                seed: events,
+                inherited_event_count: 0,
+                parent_source: None,
+            },
+        )
+        .expect("create parent");
+    data.flush().expect("data flush");
+    service
+        .flush_session(&SessionId::new(id))
+        .expect("stored flush");
+    data.close().expect("close");
+}
+
+/// dsh `session-persistence-fork-continuation`: the child's first `endSeq`
+/// events are the parent's STORED prefix and the rest is the continuation
+/// (the inherited `session/end-seed` marker, then any forked closers).
+#[test]
+fn fork_copies_the_inherited_prefix_from_the_parents_stored_log() {
+    let root = TempRoot::new("fork-prefix");
+    let service = provider(root.path());
+    let events = three_closed_turns();
+    store(&service, "p1", events.clone());
+    let creation = build_fork_creation_from_log(
+        &header("p1"),
+        &events,
+        Some(6),
+        SessionId::new("c1"),
+        SessionForkOptions {
+            at: 3,
+            meta: None,
+            created_at: 2_000,
+        },
+    )
+    .expect("fork creation");
+    let mut child = service
+        .create(creation.header, creation.options)
+        .expect("fork");
+    child.flush().expect("child flush");
+    child.close().expect("child close");
+    let read = service
+        .open_read(&SessionId::new("c1"))
+        .expect("child read");
+    assert!(read.header().is_seeded);
+    assert_eq!(read.inherited_event_count(), 4);
+    assert_eq!(&read.events()[..4], &events[..4]);
+    assert_eq!(
+        read.events()[4].event_type(),
+        event_type::SESSION_END_SEED,
+        "the continuation starts with the inherited marker"
+    );
+    // An ordinary fork is an independent Session: no lineage in its header.
+    assert_eq!(read.header().parent_session, None);
+    assert_eq!(read.header().origin, None);
+}
+
+/// dsh `forkPrefix`: a missing parent refuses with the persistence
+/// not-found code and a short parent with `SESSION_FORK_PREFIX_NOT_PERSISTED`,
+/// and neither refusal leaves a child artifact behind.
+#[test]
+fn fork_refuses_a_missing_or_short_parent_before_writing() {
+    let root = TempRoot::new("fork-prefix-refusals");
+    let service = provider(root.path());
+    let events = three_closed_turns();
+    let missing = build_fork_creation_from_log(
+        &header("ghost"),
+        &events,
+        None,
+        SessionId::new("c-missing"),
+        SessionForkOptions {
+            at: 3,
+            meta: None,
+            created_at: 2_000,
+        },
+    )
+    .expect("fork creation");
+    let missing_header = missing.header.clone();
+    let error = service
+        .create(missing.header, missing.options)
+        .expect_err("missing parent");
+    assert_eq!(
+        error.code(),
+        fr_session_data::SESSION_PERSISTENCE_NOT_FOUND,
+        "{error}"
+    );
+    assert!(service.stat(&missing_header.id).expect("stat").is_none());
+
+    store(&service, "short", closed_turn());
+    let short = build_fork_creation_from_log(
+        &header("short"),
+        &events,
+        None,
+        SessionId::new("c-short"),
+        SessionForkOptions {
+            at: 3,
+            meta: None,
+            created_at: 2_000,
+        },
+    )
+    .expect("fork creation");
+    let short_header = short.header.clone();
+    let error = service
+        .create(short.header, short.options)
+        .expect_err("short parent");
+    assert_eq!(
+        error.code(),
+        fr_session_data::SESSION_FORK_PREFIX_NOT_PERSISTED,
+        "{error}"
+    );
+    assert!(service.stat(&short_header.id).expect("stat").is_none());
+}
+
+/// dsh `checkForkSource` + JS `slice(endSeq)` semantics: an unseeded child
+/// whose seed is shorter than the parent prefix takes the parent's stored
+/// prefix with an empty continuation instead of panicking.
+#[test]
+fn fork_with_a_short_seed_takes_the_parent_prefix_without_panicking() {
+    let root = TempRoot::new("fork-short-seed");
+    let service = provider(root.path());
+    let events = closed_turn();
+    store(&service, "p1", events.clone());
+    let mut child_header = header("c-unseeded");
+    child_header.is_seeded = false;
+    let child = service
+        .create(
+            child_header,
+            SessionDataCreateOptions {
+                seed: Vec::new(),
+                inherited_event_count: 0,
+                parent_source: Some(ParentSource {
+                    session_id: SessionId::new("p1"),
+                    end_seq: 2,
+                }),
+            },
+        )
+        .expect("the unseeded fork takes the stored prefix");
+    assert_eq!(child.events(), events.as_slice());
+    assert_eq!(child.inherited_event_count(), 0);
+}
+
+/// dsh `checkForkSource`: a seeded child whose inherited count differs from
+/// its parent source's `endSeq` refuses with
+/// `SESSION_FORK_INHERITED_COUNT_MISMATCH` before the parent is even read
+/// (the parent here does not exist, and the mismatch still wins).
+#[test]
+fn fork_refuses_an_inherited_count_mismatch_before_storage_access() {
+    let root = TempRoot::new("fork-count-mismatch");
+    let service = provider(root.path());
+    let events = three_closed_turns();
+    let mut creation = build_fork_creation_from_log(
+        &header("ghost"),
+        &events,
+        None,
+        SessionId::new("c-mismatch"),
+        SessionForkOptions {
+            at: 2,
+            meta: None,
+            created_at: 2_000,
+        },
+    )
+    .expect("fork creation");
+    assert_eq!(creation.options.inherited_event_count, 3);
+    creation.options.parent_source = Some(ParentSource {
+        session_id: SessionId::new("ghost"),
+        end_seq: 4,
+    });
+    let child_id = creation.header.id.clone();
+    let error = service
+        .create(creation.header, creation.options)
+        .expect_err("inherited count mismatch");
+    assert_eq!(
+        error.code(),
+        fr_session_data::SESSION_FORK_INHERITED_COUNT_MISMATCH,
+        "{error}"
+    );
+    assert!(service.stat(&child_id).expect("stat").is_none());
+}
+
+/// dsh "wait for an open writer of the parent to store its accepted
+/// events": turn 2 sits in the parent's armed live batch (routed by the
+/// store's hot append path, held for the 200 ms window) when the fork
+/// starts, so the provider must drain the parent's writer before reading the
+/// prefix; the fork then inherits turn 2.
+#[test]
+fn fork_flushes_an_open_parent_writer_before_reading_the_prefix() {
+    let root = TempRoot::new("fork-open-writer");
+    let service = provider(root.path());
+    let events = three_closed_turns();
+    let mut data = service
+        .create(
+            header("p1"),
+            SessionDataCreateOptions {
+                seed: events[..2].to_vec(),
+                inherited_event_count: 0,
+                parent_source: None,
+            },
+        )
+        .expect("create parent");
+    // The first flush materializes the log synchronously.
+    data.flush().expect("materializing flush");
+    // Turn 2 rides the store's live route (the hot append path): the
+    // scheduler holds the batch for its window, so a cold read still sees
+    // only the first turn.
+    for event in &events[2..4] {
+        service.route_live(&SessionId::new("p1"), event);
+    }
+    let stored = service
+        .cold_read(&SessionId::new("p1"))
+        .expect("cold read")
+        .expect("the parent is materialized");
+    assert_eq!(
+        stored.events.len(),
+        2,
+        "turn 2 must still be pending in the live batch before the fork"
+    );
+    let creation = build_fork_creation_from_log(
+        &header("p1"),
+        &events,
+        None,
+        SessionId::new("c1"),
+        SessionForkOptions {
+            at: 3,
+            meta: None,
+            created_at: 2_000,
+        },
+    )
+    .expect("fork creation");
+    let mut child = service
+        .create(creation.header, creation.options)
+        .expect("fork");
+    child.flush().expect("child flush");
+    child.close().expect("child close");
+    data.close().expect("parent close");
+    let read = service
+        .open_read(&SessionId::new("c1"))
+        .expect("child read");
+    assert_eq!(read.inherited_event_count(), 4);
+    assert_eq!(&read.events()[..4], &events[..4]);
 }

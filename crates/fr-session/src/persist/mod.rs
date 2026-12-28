@@ -21,6 +21,7 @@ mod cold_cache;
 #[cfg(test)]
 mod cold_cache_tests;
 mod delete;
+pub use delete::{DeletionReservation, SessionPersistenceCapabilities, reserve_deletion};
 pub mod error;
 pub mod export;
 pub mod filename;
@@ -33,7 +34,10 @@ mod lookup;
 pub mod paths;
 pub mod read;
 pub mod scheduler;
+#[cfg(test)]
+mod tests_catalog_admission;
 pub mod tracker;
+mod v4_catalog;
 pub mod v4_checks;
 pub mod zstd;
 

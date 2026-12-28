@@ -815,6 +815,8 @@ fn terminal_error_chunk(message: &str) -> fr_wire::StreamChunk {
             fr_wire::call_config::FinishReasonKind::Error { failure },
         ),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     })
 }
 

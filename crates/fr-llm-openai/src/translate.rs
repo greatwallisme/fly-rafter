@@ -461,6 +461,8 @@ impl Translator {
         chunks.push(StreamChunk::Known(KnownStreamChunk::Finish {
             reason,
             replay_state: Some(self.replay_envelope(&kinds, reasoning_field)),
+            request_id: None,
+            trace_id: None,
         }));
         Ok(chunks)
     }

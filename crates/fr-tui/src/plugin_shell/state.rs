@@ -411,7 +411,8 @@ pub(super) fn pressure_input_changed(data: &SessionEventData) -> bool {
         | SessionEventData::StepStart(_)
         | SessionEventData::StepEnd(_)
         | SessionEventData::ToolCall(_)
-        | SessionEventData::SessionEndSeed(_) => false,
+        | SessionEventData::SessionEndSeed(_)
+        | SessionEventData::EnvironmentChange(_) => false,
     }
 }
 
@@ -743,7 +744,7 @@ impl UiCore {
                         SessionEventData::Unknown(unknown) => Some(unknown.type_name.as_str()),
                         _ => None,
                     };
-                    let cwd_changed = unknown_type == Some("working-directory/change");
+                    let cwd_changed = unknown_type == Some("workspace-root/change");
                     let changes_changed = unknown_type == Some("workspace/changes");
                     self.model.apply_event(&event);
                     if cwd_changed {

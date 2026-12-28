@@ -193,6 +193,7 @@ mod tests {
                 provider_retry_after_ms: None,
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         };
         let encoded = serde_json::to_string(&data).expect("encode");

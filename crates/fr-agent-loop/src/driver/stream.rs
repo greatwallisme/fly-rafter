@@ -279,7 +279,10 @@ impl LoopDriver {
                     .map(|event| event.seq)
             })?;
         }
-        if matches!(finish, FinishReason::Known(FinishReasonKind::MaxTokens)) {
+        if matches!(
+            finish,
+            FinishReason::Known(FinishReasonKind::MaxTokens { .. })
+        ) {
             return Ok(AttemptEnd::Done(Some(TurnEndReasonKind::MaxTokens)));
         }
         let tool_calls = tool_call_views(&message);

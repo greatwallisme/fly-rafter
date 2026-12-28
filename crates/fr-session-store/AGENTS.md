@@ -5,7 +5,7 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）；纯日志插件，无 outbound vtable（null host 仍可激活）。
-- provide：`session-persistence`、`session-data`。
+- provide：`session-persistence`（selectors 0-1017：1014 `capabilities`、1015 `reserve-deletion`、1016 `reservation-delete`、1017 `reservation-release`）、`session-data`。`PERSISTED_DELETE` 先查 capabilities（`delete:false` → dsh `SESSION_DELETE_UNSUPPORTED` 措辞），预留全部成员后子代优先删除、失败释放其余预留。
 - inject：无；listen：无。
 - 词汇聚合：激活期经 declare-event-types 声明 durable 事件类型；重复声明 fail-closed。
 - 内核 State 定义：`requestHeader`、`requestContext`（注册到 provider 的 State Map，随 checkpoint 持久化）。
@@ -18,7 +18,7 @@
 
 ## 数据流与状态机
 
-- create/fork/resume：provider 建数据 → `SessionStore::create_with_data` 构造 Session 并发布 → 记录 data id → 返回 detach。
+- create/fork/resume：provider 建数据 → `SessionStore::create_with_data` 构造 Session 并发布 → 记录 data id → 返回 detach。普通 fork（`session/fork`/TUI `/fork` 路径）的头不写 `parentSession`（独立会话）；只有带 origin 的分类子代记录血缘。
 - append：`Session` 追加 → store listener 在 announced 后 `provider.route_live` 写句柄，并推 outbound mirror。
 - flush：store listener 先 `provider.flush_session` 再 mirror。
 - disposed：移除 announced/data id、`provider.drop_data`、mirror、`provider.close_session`。

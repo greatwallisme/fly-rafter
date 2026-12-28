@@ -58,6 +58,11 @@ opaque_id!(
     ProviderRequestId
 );
 opaque_id!(
+    /// Provider-issued trace identifier retained for diagnostics (dsh
+    /// `ProviderTraceId`, `packages/llm/llm/src/brand.ts:58`).
+    ProviderTraceId
+);
+opaque_id!(
     /// Adapter-owned identifier for one model's selectable reasoning effort.
     ReasoningEffortId
 );

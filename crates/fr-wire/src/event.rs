@@ -10,7 +10,7 @@
 use crate::call_config::{AdapterDefaults, CallConfig, Failure, SystemPromptUpdate, ToolSchema};
 use crate::content::RawObject;
 use crate::content::TrueOnly;
-use crate::ids::{SessionId, SessionSeq, ToolCallId};
+use crate::ids::{SessionSeq, ToolCallId};
 use crate::message::Message;
 use crate::stream::AssistantStreamRecord;
 use serde::de::Error as _;
@@ -139,94 +139,10 @@ pub enum RequestHeaderReason {
     Series,
 }
 
-/// Canonical session-owner metadata header (logical `SessionHeader`); kept
-/// outside the event log. The physical header line (delegationDepth always
-/// present) is a persistence-layer shape.
-///
-/// Deserialization admits version 4 only: the field is always 4 today, and
-/// a header carrying any other version is a foreign format the reader must
-/// refuse rather than construct (the persistence layer's
-/// `refuse_foreign_format_version` covers the physical path, this covers
-/// every non-persisted entry face — foundation.md item 14, same admission
-/// shape as the seq newtypes).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionHeader {
-    /// Logical format version (`SESSION_FORMAT_VERSION`, always 4 today).
-    pub version: u64,
-    /// The session's id, mirroring the session's single durable copy.
-    pub id: SessionId,
-    /// Non-negative safe-integer Unix epoch milliseconds at creation.
-    pub created_at: i64,
-    /// Absolute working directory the session was created in, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    /// The session this one was forked from (seed lineage), if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_session: Option<SessionId>,
-    /// Whether this session contains a fork-inherited event prefix.
-    pub is_seeded: bool,
-    /// Coarse product classification for a subagent child.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<Origin>,
-    /// Delegation depth: absent (zero) at top level, parent depth + 1 for a
-    /// subagent child; persisted so a recursion budget survives restart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegation_depth: Option<u64>,
-    /// Id of the agent preset this session's agent was composed from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_preset: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for SessionHeader {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct RawHeader {
-            version: u64,
-            id: SessionId,
-            created_at: i64,
-            #[serde(default)]
-            cwd: Option<String>,
-            #[serde(default)]
-            parent_session: Option<SessionId>,
-            is_seeded: bool,
-            #[serde(default)]
-            origin: Option<Origin>,
-            #[serde(default)]
-            delegation_depth: Option<u64>,
-            #[serde(default)]
-            agent_preset: Option<String>,
-        }
-        const CURRENT_FORMAT_VERSION: u64 = 4;
-        let raw = RawHeader::deserialize(deserializer)?;
-        if raw.version != CURRENT_FORMAT_VERSION {
-            return Err(serde::de::Error::custom(format!(
-                "unsupported session format version {} (this build reads version {CURRENT_FORMAT_VERSION})",
-                raw.version
-            )));
-        }
-        Ok(Self {
-            version: raw.version,
-            id: raw.id,
-            created_at: raw.created_at,
-            cwd: raw.cwd,
-            parent_session: raw.parent_session,
-            is_seeded: raw.is_seeded,
-            origin: raw.origin,
-            delegation_depth: raw.delegation_depth,
-            agent_preset: raw.agent_preset,
-        })
-    }
-}
-
-/// Coarse product classification of a session's creation origin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Origin {
-    /// Created as a subagent child.
-    #[serde(rename = "subagent")]
-    Subagent,
-}
+/// The canonical session header and origin classification live in
+/// [`crate::header`]; re-exported here so every existing
+/// `fr_wire::event::SessionHeader`/`Origin` path keeps resolving.
+pub use crate::header::{Origin, SessionHeader};
 
 /// Logged request state outside derived history: call config and tools.
 ///
@@ -614,6 +530,21 @@ pub struct EndSeedData {
     pub extra: RawObject,
 }
 
+/// The `environment/change` payload.
+///
+/// dsh `packages/session/session-environment/src/index.ts:25-38`: names by
+/// id the saved environment a Session follows; required on read, carrying
+/// only the id (directories stay in the `workspace` storage domain).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentChangeData {
+    /// The followed environment's id (non-empty; admission refuses empty).
+    pub id: String,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
+}
+
 /// One session event's `data` object: a known core payload, or an unknown
 /// type's object retained verbatim (`plugin:` records and newer-writer
 /// events ride this fallback and never enter derived history).
@@ -649,6 +580,8 @@ pub enum SessionEventData {
     RequestContext(RequestContextData),
     /// `session/end-seed`.
     SessionEndSeed(EndSeedData),
+    /// `environment/change`.
+    EnvironmentChange(EnvironmentChangeData),
     /// An unknown event type, retained verbatim.
     Unknown(UnknownEventData),
 }
@@ -693,6 +626,9 @@ pub mod event_type {
     pub const REQUEST_CONTEXT: &str = "request/context";
     /// `session/end-seed`.
     pub const SESSION_END_SEED: &str = "session/end-seed";
+    /// `environment/change`, the saved environment a Session follows (dsh
+    /// `known-event-types.ts:39`).
+    pub const ENVIRONMENT_CHANGE: &str = "environment/change";
     /// `todo/write`, the todo list snapshot (the `fr-tools-builtin` todo
     /// group; dsh `known-event-types.ts:70`).
     pub const TODO_WRITE: &str = "todo/write";
@@ -765,6 +701,7 @@ impl SessionEventData {
             Self::RequestHeader(_) => event_type::REQUEST_HEADER,
             Self::RequestContext(_) => event_type::REQUEST_CONTEXT,
             Self::SessionEndSeed(_) => event_type::SESSION_END_SEED,
+            Self::EnvironmentChange(_) => event_type::ENVIRONMENT_CHANGE,
             Self::Unknown(unknown) => &unknown.type_name,
         }
     }
@@ -836,6 +773,7 @@ impl Serialize for SessionEventData {
             Self::RequestHeader(data) => data.serialize(serializer),
             Self::RequestContext(data) => data.serialize(serializer),
             Self::SessionEndSeed(data) => data.serialize(serializer),
+            Self::EnvironmentChange(data) => data.serialize(serializer),
             Self::Unknown(unknown) => unknown.data.serialize(serializer),
         }
     }
@@ -881,6 +819,9 @@ impl<'de> serde::de::DeserializeSeed<'de> for EventDataSeed<'_> {
             event_type::REQUEST_HEADER => SessionEventData::RequestHeader(parse(deserializer)?),
             event_type::REQUEST_CONTEXT => SessionEventData::RequestContext(parse(deserializer)?),
             event_type::SESSION_END_SEED => SessionEventData::SessionEndSeed(parse(deserializer)?),
+            event_type::ENVIRONMENT_CHANGE => {
+                SessionEventData::EnvironmentChange(parse(deserializer)?)
+            }
             other => SessionEventData::Unknown(UnknownEventData {
                 type_name: other.to_owned(),
                 data: RawObject::deserialize(deserializer)?,
@@ -1008,6 +949,9 @@ fn deserialize_data(type_name: &str, data: serde_json::Value) -> Result<SessionE
         event_type::SESSION_END_SEED => SessionEventData::SessionEndSeed(
             serde_json::from_value(data).map_err(|e| e.to_string())?,
         ),
+        event_type::ENVIRONMENT_CHANGE => SessionEventData::EnvironmentChange(
+            serde_json::from_value(data).map_err(|e| e.to_string())?,
+        ),
         other => SessionEventData::Unknown(UnknownEventData {
             type_name: other.to_owned(),
             data: match data {
@@ -1039,6 +983,7 @@ fn deserialize_data_raw(type_name: &str, raw: &str) -> Result<SessionEventData, 
         event_type::REQUEST_HEADER => SessionEventData::RequestHeader(parse(raw)?),
         event_type::REQUEST_CONTEXT => SessionEventData::RequestContext(parse(raw)?),
         event_type::SESSION_END_SEED => SessionEventData::SessionEndSeed(parse(raw)?),
+        event_type::ENVIRONMENT_CHANGE => SessionEventData::EnvironmentChange(parse(raw)?),
         other => SessionEventData::Unknown(UnknownEventData {
             type_name: other.to_owned(),
             data: match parse::<serde_json::Value>(raw)? {

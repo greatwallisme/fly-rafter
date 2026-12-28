@@ -8,7 +8,7 @@
     "crates/fr-agent-preset/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1667
+      "lines": 1653
     },
     "crates/fr-compaction/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
@@ -94,7 +94,7 @@
     "crates/fr-session/src/persist/v4_checks.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2865
+      "lines": 2821
     },
     "crates/fr-shell/src/executors.rs": {
       "kind": "rust-production",
@@ -121,7 +121,7 @@
     "crates/fr-subagent/src/manager/provider.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1514
+      "lines": 1503
     },
     "crates/fr-subagent/src/plugin_shell.rs": {
       "kind": "rust-production",
@@ -174,7 +174,8 @@
     "crates/fr-tools-builtin/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 2826
+      "lines": 2832,
+      "reason": "pre-existing: Phase 3 commit 6e15bfa grew crates/fr-tools-builtin/src/plugin_shell/tests.rs 2826->2832 without recording it (reproduced on the unchanged HEAD in a detached worktree); Phase 4 does not touch fr-tools-builtin"
     },
     "crates/fr-tools-builtin/src/schema.rs": {
       "kind": "rust-production",
@@ -279,13 +280,13 @@
     "crates/fr-web-api/src/session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2568,
+      "lines": 2502,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 3537,
+      "lines": 3536,
       "reason": "WEB-01 \u4fee\u590d\uff1apage/follow \u5b58\u50a8\u8def\u5f84\u6539\u4e3a\u6709\u754c\u7a97\u53e3\u5316\u8bfb\u53d6\uff08\u9632\u5bbf\u4e3b ABI 16MiB \u56de\u590d\u4e0a\u9650\u7684\u91cd\u8bd5\u98ce\u66b4\u9501\u6b7b\u6574\u4e2a API\uff09\uff1b\u7a97\u53e3\u6536\u655b\u4e0e\u5206\u7ec4\u9489\u6d4b\u65b0\u589e\u4e8e session/tests.rs\uff08\u53d7 1 \u5c42\u6a21\u5757\u76ee\u5f55\u89c4\u5219\u7ea6\u675f\u4e0d\u5165\u5b50\u6a21\u5757\u6d4b\u8bd5\u6587\u4ef6\uff09\uff1b\u751f\u4ea7\u4ee3\u7801\u5df2\u62c6\u51fa session/history_window.rs\uff0csession.rs \u7531 2617 \u964d\u81f3 2606"
     },
     "crates/fr-web/src/plugin_shell.rs": {
@@ -296,13 +297,8 @@
     "crates/fr-wire/src/event.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1635,
+      "lines": 1580,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
-    },
-    "crates/fr-working-directory/src/core.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1666
     },
     "crates/fr-workspace/src/registry.rs": {
       "kind": "rust-production",
@@ -528,6 +524,14 @@
       "reason": "Phase 3 session-data layering: JsonlBackend::has_writer (7 lines) is the store plugin's live-session guard; the file is the persistence backend and the method cannot move without exposing the private tracker. The stale fr-session/src/plugin_shell.rs inline-test entry is removed (the shell moved to fr-session-store and its tests moved to a sibling tests.rs).",
       "sample": [
         "oversized file grew crates/fr-session/src/persist/backend.rs: 2390 > baseline 2383"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "pre-existing: Phase 3 commit 6e15bfa grew crates/fr-tools-builtin/src/plugin_shell/tests.rs 2826->2832 without recording it (reproduced on the unchanged HEAD in a detached worktree); Phase 4 does not touch fr-tools-builtin",
+      "sample": [
+        "oversized file grew crates/fr-tools-builtin/src/plugin_shell/tests.rs: 2832 > baseline 2826"
       ],
       "scope": "size"
     }
@@ -1020,7 +1024,7 @@
     "crates/fr-workflow-ptc/src/config.rs": 1,
     "crates/fr-workflow-ptc/src/plugin_shell.rs": 1,
     "crates/fr-workflow/src/lib.rs": 1,
-    "crates/fr-working-directory/src/core.rs": 2,
+    "crates/fr-working-directory/src/core.rs": 1,
     "crates/fr-working-directory/src/outbound.rs": 1,
     "crates/fr-working-directory/src/plugin_shell.rs": 1,
     "crates/fr-workspace/src/domain.rs": 1,
@@ -1042,7 +1046,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 520,
+    "inline_test_modules": 519,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

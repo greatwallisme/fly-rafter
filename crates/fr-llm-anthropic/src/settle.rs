@@ -123,6 +123,7 @@ pub fn settle_failure(settlement: &Settlement) -> FinishReason {
                 provider_retry_after_ms: None,
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         })
     };
@@ -139,6 +140,7 @@ pub fn settle_failure(settlement: &Settlement) -> FinishReason {
                 provider_retry_after_ms: None,
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         });
     }
@@ -182,7 +184,7 @@ pub fn settle_failure(settlement: &Settlement) -> FinishReason {
             EMPTY_RESPONSE_CODE,
         ),
         "stop" => FinishReason::Known(FinishReasonKind::Stop),
-        "length" => FinishReason::Known(FinishReasonKind::MaxTokens),
+        "length" => FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
         "toolUse" => FinishReason::Known(FinishReasonKind::ToolCalls),
         "pending" => failure(
             format!(
@@ -299,7 +301,7 @@ mod tests {
         ));
         assert!(matches!(
             settle_failure(&settlement("length", None)),
-            FinishReason::Known(FinishReasonKind::MaxTokens)
+            FinishReason::Known(FinishReasonKind::MaxTokens { .. })
         ));
         assert!(matches!(
             settle_failure(&settlement("toolUse", None)),

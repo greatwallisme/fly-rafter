@@ -50,6 +50,8 @@ fn finish() -> StreamChunk {
     StreamChunk::Known(fr_wire::stream::KnownStreamChunk::Finish {
         reason: FinishReason::Known(FinishReasonKind::Stop),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     })
 }
 
@@ -262,6 +264,7 @@ fn fr_error_chunk_maps_to_llm_error() {
     let fr_wire::StreamChunk::Known(fr_wire::stream::KnownStreamChunk::Finish {
         reason,
         replay_state,
+        ..
     }) = &reply.chunks[0]
     else {
         panic!(
@@ -1235,6 +1238,7 @@ fn worker_panic_settles_the_generation() {
         Some("s-panic".to_owned()),
         AbortSignal::new(),
         None,
+        None,
         Box::pin(PanicStream),
     );
     let reply = drain_until_done(&service, &id);
@@ -1289,5 +1293,119 @@ fn an_absent_wire_retry_list_keeps_the_default_set() {
     assert!(
         !retryable_codes.is_empty(),
         "the default set is never empty"
+    );
+}
+
+/// A route reporting a 128k context window whose scripted stream ends in
+/// `max-tokens`; it records the `maxTokens` the adapter received.
+struct CapSource {
+    received: Mutex<Vec<u64>>,
+    finish: FinishReason,
+}
+
+impl super::GenerationSource for CapSource {
+    fn prepare(
+        &self,
+        config: &LlmCallConfig,
+    ) -> Result<(PreparedRecord, LlmCallConfig), crate::error::LlmError> {
+        Ok((
+            PreparedRecord {
+                model: ResolvedModelInfo {
+                    provider: "p".to_owned(),
+                    id: "m".to_owned(),
+                    name: "m".to_owned(),
+                    context: Some(ModelContext {
+                        context_window: 128_000,
+                    }),
+                    ..ResolvedModelInfo::default()
+                },
+                adapter_defaults: None,
+                retry_policy: None,
+            },
+            config.clone(),
+        ))
+    }
+
+    fn stream(&self, options: GenerateOptions) -> Pin<Box<dyn Stream<Item = StreamChunk> + Send>> {
+        self.received
+            .lock()
+            .expect("received caps")
+            .push(options.max_tokens.unwrap_or(0));
+        loaded(vec![
+            text("partial"),
+            StreamChunk::Known(fr_wire::stream::KnownStreamChunk::Finish {
+                reason: self.finish.clone(),
+                replay_state: None,
+                request_id: None,
+                trace_id: None,
+            }),
+        ])
+    }
+}
+
+fn input_of(text: &str) -> Vec<RequestMessage> {
+    vec![RequestMessage::UserInput {
+        content: vec![fr_wire::content::ContentBlock::Known(
+            fr_wire::content::KnownContentBlock::Text {
+                text: text.to_owned(),
+            },
+        )],
+    }]
+}
+
+/// dsh `2026-12-23-max-tokens-lowered-cap`: the runtime fits the request's
+/// output cap to the model's context window, sends the lowered cap to the
+/// adapter, and stamps it on the `max-tokens` finish it caused; a request
+/// whose cap was not lowered finishes without `maxTokens`.
+#[test]
+fn a_lowered_output_cap_is_reported_on_the_max_tokens_finish_reason() {
+    let (notify, _log) = recording_notify();
+    let service = GenerationService::new(notify);
+    let cut = Arc::new(CapSource {
+        received: Mutex::new(Vec::new()),
+        finish: FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
+    });
+    service.register_source("p", Arc::clone(&cut) as Arc<dyn GenerationSource>);
+    let mut options = request();
+    options.max_tokens = Some(256_000);
+    options.messages = input_of("abcdefgh");
+    let id = service.begin(options, None).expect("begin");
+    let reply = drain_until_done(&service, &id);
+    let expected = crate::output_cap::fitted_request_cap(256_000, 128_000, 10);
+    assert!(expected < 256_000, "the fit lowers this cap");
+    assert_eq!(*cut.received.lock().expect("received caps"), vec![expected]);
+    let StreamChunk::Known(fr_wire::stream::KnownStreamChunk::Finish { reason, .. }) =
+        reply.chunks.last().expect("terminal chunk")
+    else {
+        panic!("the stream ends in a finish chunk");
+    };
+    assert_eq!(
+        *reason,
+        FinishReason::Known(FinishReasonKind::MaxTokens {
+            max_tokens: Some(expected)
+        })
+    );
+
+    // A cap the room leaves intact reaches the adapter unchanged and the
+    // finish carries no `maxTokens`.
+    let kept = Arc::new(CapSource {
+        received: Mutex::new(Vec::new()),
+        finish: FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
+    });
+    service.register_source("kept", Arc::clone(&kept) as Arc<dyn GenerationSource>);
+    let mut options = request();
+    options.provider = "kept".to_owned();
+    options.max_tokens = Some(8_192);
+    let id = service.begin(options, None).expect("begin");
+    let reply = drain_until_done(&service, &id);
+    assert_eq!(*kept.received.lock().expect("received caps"), vec![8_192]);
+    let StreamChunk::Known(fr_wire::stream::KnownStreamChunk::Finish { reason, .. }) =
+        reply.chunks.last().expect("terminal chunk")
+    else {
+        panic!("the stream ends in a finish chunk");
+    };
+    assert_eq!(
+        *reason,
+        FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None })
     );
 }

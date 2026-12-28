@@ -551,6 +551,8 @@ impl AnthropicTranslator {
             StreamChunk::Known(KnownStreamChunk::Finish {
                 reason,
                 replay_state: Some(self.replay_envelope()),
+                request_id: None,
+                trace_id: None,
             }),
         ]
     }
@@ -886,7 +888,7 @@ mod tests {
                     fr_wire::call_config::FinishReasonKind::Stop,
                 ) => "stop",
                 fr_wire::call_config::FinishReason::Known(
-                    fr_wire::call_config::FinishReasonKind::MaxTokens,
+                    fr_wire::call_config::FinishReasonKind::MaxTokens { max_tokens: None },
                 ) => "length",
                 fr_wire::call_config::FinishReason::Known(
                     fr_wire::call_config::FinishReasonKind::ToolCalls,

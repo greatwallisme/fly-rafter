@@ -800,11 +800,32 @@ mod tests {
         })
     }
 
+    /// A system message whose content is not a text block (the serialize
+    /// refusal fixture).
+    fn odd_system_msg() -> KnownMessage {
+        KnownMessage::System {
+            id: id(1),
+            content: vec![ContentBlock::Other(
+                json!({"type": "odd"}).as_object().expect("object").clone(),
+            )],
+            source: source_of(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        }
+    }
+
     fn system_msg(number: usize, text: &str) -> KnownMessage {
         KnownMessage::System {
             id: id(number),
             content: vec![text_block(text)],
             source: source_of(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
                 extra: RawObject::new(),
             }),
             extra: RawObject::new(),
@@ -1186,16 +1207,7 @@ mod tests {
         );
 
         // A non-text system message.
-        let history = vec![durable(KnownMessage::System {
-            id: id(1),
-            content: vec![ContentBlock::Other(
-                json!({"type": "odd"}).as_object().expect("object").clone(),
-            )],
-            source: source_of(KnownMessageSource::SystemPrompt {
-                extra: RawObject::new(),
-            }),
-            extra: RawObject::new(),
-        })];
+        let history = vec![durable(odd_system_msg())];
         let error = serialize(
             &options("m", Vec::new()),
             &connection(vec![model_entry("m", false)]),

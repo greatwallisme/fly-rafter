@@ -433,8 +433,8 @@ pub(super) fn fork_session(
         .unwrap_or_default();
     let child = format!("session-{}", uuid::Uuid::new_v4());
     let child_cwd = cwd.to_owned();
+    // An ordinary fork is an independent Session (dsh 0.4): no lineage.
     let mut meta = json!({
-        "parentSession": model.session_id,
         "isSeeded": true,
         "cwd": child_cwd,
     });

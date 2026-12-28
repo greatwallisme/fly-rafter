@@ -483,7 +483,10 @@ mod tests {
         assert_eq!(context, context_registration_spec());
         let types: Value =
             serde_json::from_slice(&declared_event_types_bytes()).expect("declare bytes");
-        assert_eq!(types["types"][0], json!("working-directory/change"));
+        assert_eq!(
+            types["types"],
+            json!(["workspace-root/change", "working-directory/change"])
+        );
     }
 
     /// The spec-bound face pin: the descriptor declares the plugin and
@@ -638,7 +641,7 @@ mod tests {
             "header": { "cwd": "/repo" },
             "inheritedEventCount": 0,
             "events": [
-                { "type": "working-directory/change", "data": { "cwd": "/next" } }
+                { "type": "workspace-root/change", "data": { "cwd": "/next" } }
             ],
         });
         let reply: Value = serde_json::from_slice(

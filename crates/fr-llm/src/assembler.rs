@@ -145,6 +145,7 @@ impl BlockAssembler {
             KnownStreamChunk::Finish {
                 reason,
                 replay_state,
+                ..
             } => {
                 self.finish = Some(reason.clone());
                 self.replay_state.clone_from(replay_state);
@@ -201,8 +202,10 @@ impl BlockAssembler {
             .iter()
             .map(|index| self.assemble(*index))
             .collect::<Result<_, _>>()?;
-        let kept: Option<Vec<bool>> = (self.finish()
-            == FinishReason::Known(FinishReasonKind::MaxTokens))
+        let kept: Option<Vec<bool>> = matches!(
+            self.finish(),
+            FinishReason::Known(FinishReasonKind::MaxTokens { .. })
+        )
         .then(|| all.iter().map(|block| !is_tool_call(block)).collect());
         let all_len = all.len();
         let blocks: Vec<ContentBlock> = match kept.as_ref() {
@@ -392,6 +395,8 @@ mod tests {
         assembler.push(&StreamChunk::Known(KnownStreamChunk::Finish {
             reason: FinishReason::Known(FinishReasonKind::Stop),
             replay_state: None,
+            request_id: None,
+            trace_id: None,
         }));
         // The usage survives to the reader and the finish reason is the one
         // the stream carried; the protocol emits usage before finish, and
@@ -474,7 +479,7 @@ mod tests {
         assembler.push(&text_block(0, "partial answer"));
         assembler.push(&tool_block(1, "call-1", "bash", "{}"));
         assembler.push(&StreamChunk::Known(KnownStreamChunk::Finish {
-            reason: FinishReason::Known(FinishReasonKind::MaxTokens),
+            reason: FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
             replay_state: Some(ReplayEnvelope {
                 response: serde_json::json!({"kind": "k", "version": 1}),
                 blocks: Some(vec![
@@ -482,6 +487,8 @@ mod tests {
                     serde_json::json!({"type": "tool-call"}),
                 ]),
             }),
+            request_id: None,
+            trace_id: None,
         }));
         let blocks = assembler.blocks().expect("settlement");
         assert_eq!(blocks.len(), 1);
@@ -495,22 +502,26 @@ mod tests {
         misaligned.push(&text_block(0, "text"));
         misaligned.push(&tool_block(1, "call-1", "bash", "{}"));
         misaligned.push(&StreamChunk::Known(KnownStreamChunk::Finish {
-            reason: FinishReason::Known(FinishReasonKind::MaxTokens),
+            reason: FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
             replay_state: Some(ReplayEnvelope {
                 response: serde_json::json!({"kind": "k", "version": 1}),
                 blocks: Some(vec![serde_json::json!({"type": "text"})]),
             }),
+            request_id: None,
+            trace_id: None,
         }));
         assert!(misaligned.replay_state().expect("settlement").is_none());
         // An aligned envelope with no dropped blocks rides through verbatim.
         let mut aligned = BlockAssembler::new();
         aligned.push(&text_block(0, "text"));
         aligned.push(&StreamChunk::Known(KnownStreamChunk::Finish {
-            reason: FinishReason::Known(FinishReasonKind::MaxTokens),
+            reason: FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
             replay_state: Some(ReplayEnvelope {
                 response: serde_json::json!({"kind": "k", "version": 1}),
                 blocks: Some(vec![serde_json::json!({"type": "text"})]),
             }),
+            request_id: None,
+            trace_id: None,
         }));
         let aligned_replay = aligned.replay_state().expect("settlement");
         assert_eq!(

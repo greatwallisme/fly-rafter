@@ -588,7 +588,9 @@ impl ResponsesTranslator {
             .and_then(Value::as_str);
         self.stop_reason = Some(match map_stop_reason(status, incomplete_reason)? {
             MappedStop::Stop => FinishReason::Known(FinishReasonKind::Stop),
-            MappedStop::MaxTokens => FinishReason::Known(FinishReasonKind::MaxTokens),
+            MappedStop::MaxTokens => {
+                FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None })
+            }
             MappedStop::Error(message) => return Err(static_error(&message)),
         });
         // A finished response with tool calls always stops for tool use.
@@ -732,6 +734,8 @@ impl ResponsesTranslator {
                 }),
                 blocks: Some(blocks),
             }),
+            request_id: None,
+            trace_id: None,
         }));
         Ok(chunks)
     }
@@ -988,6 +992,7 @@ mod tests {
         let StreamChunk::Known(KnownStreamChunk::Finish {
             reason,
             replay_state,
+            ..
         }) = &all[12]
         else {
             panic!("finish expected");
@@ -1035,7 +1040,10 @@ mod tests {
         let StreamChunk::Known(KnownStreamChunk::Finish { reason, .. }) = &tail[1] else {
             panic!("finish expected");
         };
-        assert_eq!(*reason, FinishReason::Known(FinishReasonKind::MaxTokens));
+        assert_eq!(
+            *reason,
+            FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None })
+        );
 
         let mut translator = ResponsesTranslator::new("m");
         let error = translator

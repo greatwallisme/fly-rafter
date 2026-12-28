@@ -200,6 +200,7 @@ impl GenerationHub {
         session: Option<String>,
         signal: AbortSignal,
         prepared: Option<String>,
+        lowered: Option<u64>,
         stream: Pin<Box<dyn Stream<Item = StreamChunk> + Send>>,
     ) -> String {
         let generation_id = format!(
@@ -233,7 +234,13 @@ impl GenerationHub {
                     drive_stream(
                         stream,
                         |chunk| {
-                            let chunk = consume_fr_error(chunk);
+                            // The runtime stamps the lowered output cap on
+                            // the `max-tokens` finish it caused (dsh
+                            // `2026-12-23-max-tokens-lowered-cap`).
+                            let chunk = crate::output_cap::tag_lowered_cap(
+                                consume_fr_error(chunk),
+                                lowered,
+                            );
                             push_fifo.push(chunk);
                             let now = std::time::Instant::now();
                             if now.duration_since(last_notify.get()) >= NOTIFY_COALESCE {
@@ -519,9 +526,12 @@ pub(super) fn consume_fr_error(chunk: StreamChunk) -> StreamChunk {
                     .and_then(serde_json::Value::as_u64),
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         }),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     })
 }
 

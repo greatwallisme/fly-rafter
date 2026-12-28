@@ -552,6 +552,7 @@ pub(super) fn turn_failure(error: &DriverError) -> fr_wire::Failure {
             provider_retry_after_ms: None,
             request_id: None,
             offload_images: None,
+            trace_id: None,
         },
     }
 }

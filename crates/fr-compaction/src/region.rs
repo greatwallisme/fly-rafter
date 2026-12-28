@@ -929,25 +929,25 @@ fn commit_compaction_body(
     summarized: &SummarizedCompaction,
 ) -> Result<PendingResult, String> {
     let selection = &summarized.prepared.selection;
+    let result = &summarized.result;
     let summary_data = CompactionSummaryData {
         compaction_id: compaction_id.clone(),
         source_command_id: source_command_id.map(str::to_owned),
-        summary: summarized.result.summary.clone(),
+        summary: result.summary.clone(),
         shadowed_range: ShadowedRange {
             start: selection.start,
             end: selection.end,
         },
         shadowed_seqs: selection.shadowed_seqs.clone(),
+        omitted_seqs: None,
+        tool_result_limits: None,
         shadowed_token_count: summarized.prepared.shadowed_token_count,
-        provider: summarized.result.provider.clone(),
-        model: summarized.result.model.clone(),
-        max_tokens: summarized.result.max_tokens,
-        usage: summarized.result.usage,
-        raw_output: summarized.result.raw_output.clone(),
-        llm_stream_call: summarized
-            .result
-            .llm_stream_call
-            .then_some(fr_wire::TrueOnly),
+        provider: result.provider.clone(),
+        model: result.model.clone(),
+        max_tokens: result.max_tokens,
+        usage: result.usage,
+        raw_output: result.raw_output.clone(),
+        llm_stream_call: result.llm_stream_call.then_some(fr_wire::TrueOnly),
     };
     let summary_event = append_typed(
         session,

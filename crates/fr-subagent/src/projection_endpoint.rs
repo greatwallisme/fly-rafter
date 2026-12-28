@@ -109,6 +109,9 @@ pub(crate) fn view_catalog(request: &Value) -> Value {
             if let Some(label) = entry.label {
                 row.insert("label".to_owned(), json!(label));
             }
+            if let Some(name) = entry.name {
+                row.insert("name".to_owned(), json!(name));
+            }
             Value::Object(row)
         })
         .collect();

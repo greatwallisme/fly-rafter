@@ -163,6 +163,9 @@ pub fn create_system_message(id: MessageId, text: &str) -> Message {
         id,
         content,
         source: MessageSource::Known(fr_wire::message::KnownMessageSource::SystemPrompt {
+            complete: None,
+            reset: None,
+            sections: None,
             extra: RawObject::new(),
         }),
         extra: RawObject::new(),
@@ -584,6 +587,9 @@ mod tests {
                     id: id(seq),
                     content,
                     source: MessageSource::Known(KnownMessageSource::SystemPrompt {
+                        complete: None,
+                        reset: None,
+                        sections: None,
                         extra: RawObject::new(),
                     }),
                     extra: RawObject::new(),

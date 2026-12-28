@@ -137,7 +137,9 @@ fn fork_creation(
                 id: child_id,
                 created_at: (service.clock)(),
                 cwd: source_header.cwd.clone(),
-                parent_session: Some(source.clone()),
+                // An ordinary fork is an independent Session (dsh
+                // `session.fork` records no lineage).
+                parent_session: None,
                 is_seeded: true,
                 origin: None,
                 delegation_depth: None,
@@ -173,7 +175,6 @@ fn fork_creation(
             at,
             meta: Some(SessionForkMeta {
                 cwd: source_header.cwd.clone(),
-                parent_session: Some(source.clone()),
                 ..SessionForkMeta::default()
             }),
             created_at: (service.clock)(),

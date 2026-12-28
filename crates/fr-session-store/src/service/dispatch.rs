@@ -1,12 +1,14 @@
 use super::{
-    METHOD_DERIVE_MESSAGES, METHOD_PERSISTED_COLD_APPEND, METHOD_PERSISTED_COLD_READ,
-    METHOD_PERSISTED_DELETE, METHOD_PERSISTED_EXPORT_TEXT, METHOD_PERSISTED_LIST,
-    METHOD_PERSISTED_REQUEST_HEADER, METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER,
-    METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN,
-    METHOD_SESSION_FLUSH, METHOD_SESSION_FORK, METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ,
-    METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES,
-    METHOD_TOOL_HISTORY, SessionService, decode_append, projected_read_event, service_create,
-    service_dispose, service_fork, service_fork_seed, service_restore, service_resume,
+    METHOD_DERIVE_MESSAGES, METHOD_PERSISTED_CAPABILITIES, METHOD_PERSISTED_COLD_APPEND,
+    METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_DELETE, METHOD_PERSISTED_EXPORT_TEXT,
+    METHOD_PERSISTED_LIST, METHOD_PERSISTED_REQUEST_HEADER, METHOD_PERSISTED_RESERVATION_DELETE,
+    METHOD_PERSISTED_RESERVATION_RELEASE, METHOD_PERSISTED_RESERVE_DELETION,
+    METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER, METHOD_SESSION_APPEND, METHOD_SESSION_CREATE,
+    METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK,
+    METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
+    METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES, METHOD_TOOL_HISTORY, SessionService,
+    decode_append, projected_read_event, service_create, service_dispose, service_fork,
+    service_fork_seed, service_restore, service_resume,
 };
 use fr_session::session::SurfaceIntent;
 use fr_session_data_persisted::persist::PersistError;
@@ -709,6 +711,10 @@ pub(super) fn service_persisted_delete(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
+    // dsh `WorkspaceRegistry.deleteSession`: the capability check precedes
+    // every write, so a backend without deletion refuses before any member
+    // is touched.
+    deletion_supported(service.provider().capabilities(), &id)?;
     if service.store.get(&id).is_some() || service.provider().has_writer(&id) {
         return Err(format!("session \"{id}\" is live and cannot be deleted"));
     }
@@ -722,19 +728,127 @@ pub(super) fn service_persisted_delete(
             ));
         }
     }
-    let mut deleted = false;
+    // Reserve every member first (descendants and root together, as dsh
+    // does); a reservation refusal releases the ones already held.
+    let mut reservations = Vec::with_capacity(targets.len());
     for target in &targets {
-        let outcome = service.provider().delete(target).map_err(|error| {
-            format!(
-                "session persistence delete failed for \"{}\": {error}",
-                target.as_str()
-            )
-        })?;
-        deleted |= outcome;
+        match service.provider().reserve_deletion(target) {
+            Ok(token) => reservations.push(token),
+            Err(error) => {
+                for token in reservations {
+                    service.provider().reservation_release(&token);
+                }
+                return Err(reserve_refusal(target, error));
+            }
+        }
+    }
+    // Delete descendants first, the root last; release whatever remains.
+    let mut deleted = false;
+    let mut failure = None;
+    for token in reservations {
+        if failure.is_some() {
+            service.provider().reservation_release(&token);
+            continue;
+        }
+        match service.provider().reservation_delete(&token) {
+            Ok(outcome) => deleted |= outcome,
+            Err(error) => failure = Some(format!("session persistence delete failed: {error}")),
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
     }
     reply_bytes(
         &serde_json::json!({ "deleted": deleted }),
         "persisted-delete",
+    )
+}
+
+/// The dsh `SESSION_DELETE_UNSUPPORTED` gate: a backend reporting
+/// `delete: false` refuses before anything is written. Visible to the
+/// module's tests so the refusal is pinned without a non-deleting backend.
+pub(super) fn deletion_supported(
+    capabilities: fr_session::persist::SessionPersistenceCapabilities,
+    id: &SessionId,
+) -> Result<(), String> {
+    if capabilities.delete {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot delete session \"{}\": {}",
+        id.as_str(),
+        fr_session::persist::SessionPersistenceCapabilities::UNSUPPORTED_MESSAGE
+    ))
+}
+
+/// Maps a reservation refusal to the wire error (a live or already
+/// reserved session reads as such; anything else carries the backend text).
+fn reserve_refusal(target: &SessionId, error: fr_session::persist::PersistError) -> String {
+    match error {
+        fr_session::persist::PersistError::AlreadyOwned(detail) => format!(
+            "session \"{}\" is live or already reserved for deletion: {detail}",
+            target.as_str()
+        ),
+        other => format!(
+            "session persistence reserve failed for \"{}\": {other}",
+            target.as_str()
+        ),
+    }
+}
+
+/// `{}` → `{"delete": bool}` (dsh `SessionPersistence.capabilities()`).
+pub(super) fn service_persisted_capabilities(service: &SessionService) -> Result<Vec<u8>, String> {
+    reply_bytes(
+        &serde_json::json!({ "delete": service.provider().capabilities().delete }),
+        "persisted-capabilities",
+    )
+}
+
+/// `{id}` → `{"reservation": token}` (dsh `reserveDeletion()`).
+pub(super) fn service_persisted_reserve_deletion(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let id = require_id(request, "id")?;
+    // dsh `reserveDeletion` throws `SESSION_DELETE_UNSUPPORTED` when the
+    // backend reports `delete: false`, like the delete cascade.
+    deletion_supported(service.provider().capabilities(), &id)?;
+    let token = service
+        .provider()
+        .reserve_deletion(&id)
+        .map_err(|error| reserve_refusal(&id, error))?;
+    reply_bytes(
+        &serde_json::json!({ "reservation": token }),
+        "persisted-reserve-deletion",
+    )
+}
+
+/// `{reservation}` → `{"deleted": bool}` (dsh
+/// `SessionDeletionReservation.delete()`).
+pub(super) fn service_persisted_reservation_delete(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let token = require_str(request, "reservation")?;
+    let deleted = service
+        .provider()
+        .reservation_delete(&token)
+        .map_err(|error| format!("session persistence reservation delete failed: {error}"))?;
+    reply_bytes(
+        &serde_json::json!({ "deleted": deleted }),
+        "persisted-reservation-delete",
+    )
+}
+
+/// `{reservation}` → `{"released": bool}` (dsh `release()`, idempotent).
+pub(super) fn service_persisted_reservation_release(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let token = require_str(request, "reservation")?;
+    reply_bytes(
+        &serde_json::json!({ "released": service.provider().reservation_release(&token) }),
+        "persisted-reservation-release",
     )
 }
 
@@ -1041,6 +1155,14 @@ pub fn dispatch(
         METHOD_SYSTEM_NODES => service_system_nodes(service, &request),
         METHOD_PERSISTED_LIST => service_persisted_list(service),
         METHOD_PERSISTED_DELETE => service_persisted_delete(service, &request),
+        METHOD_PERSISTED_CAPABILITIES => service_persisted_capabilities(service),
+        METHOD_PERSISTED_RESERVE_DELETION => service_persisted_reserve_deletion(service, &request),
+        METHOD_PERSISTED_RESERVATION_DELETE => {
+            service_persisted_reservation_delete(service, &request)
+        }
+        METHOD_PERSISTED_RESERVATION_RELEASE => {
+            service_persisted_reservation_release(service, &request)
+        }
         METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request),
         METHOD_PERSISTED_COLD_APPEND => service_persisted_cold_append(service, &request),
         METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request),

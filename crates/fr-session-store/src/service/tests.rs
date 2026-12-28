@@ -7,7 +7,7 @@ const ALL: u64 = fr_wire::ids::SAFE_INTEGER_MAX;
 
 /// A scratch root that removes itself on drop — panic paths included
 /// (temp-dir hygiene is the test's own duty; nothing outlives the run).
-struct TempRoot(std::path::PathBuf);
+pub(super) struct TempRoot(std::path::PathBuf);
 
 impl TempRoot {
     fn new(tag: &str) -> Self {
@@ -22,7 +22,7 @@ impl TempRoot {
         Self(dir)
     }
 
-    fn path(&self) -> &std::path::Path {
+    pub(super) fn path(&self) -> &std::path::Path {
         &self.0
     }
 }
@@ -33,17 +33,17 @@ impl Drop for TempRoot {
     }
 }
 
-fn temp_root(tag: &str) -> TempRoot {
+pub(super) fn temp_root(tag: &str) -> TempRoot {
     TempRoot::new(tag)
 }
 
-fn make_service_at(root: &std::path::Path) -> SessionService {
+pub(super) fn make_service_at(root: &std::path::Path) -> SessionService {
     let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000);
     let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
     SessionService::new(root, EventVocabulary::core(), clock, warn).expect("service")
 }
 
-fn call(
+pub(super) fn call(
     service: &mut SessionService,
     method: u32,
     body: &serde_json::Value,
@@ -1074,14 +1074,8 @@ fn fork_stores_child_and_inherits() {
         .open(&SessionId::new("c1"), SessionAccess::Read)
         .expect("child read open");
     assert!(handle.header().is_seeded);
-    assert_eq!(
-        handle
-            .header()
-            .parent_session
-            .as_ref()
-            .map(SessionId::as_str),
-        Some("p")
-    );
+    // An ordinary fork is an independent Session: no recorded lineage.
+    assert_eq!(handle.header().parent_session, None);
     assert_eq!(handle.inherited_event_count(), 2);
 }
 
@@ -1112,10 +1106,7 @@ fn fork_mints_child_when_absent() {
         &live.events()[0].data,
         fr_wire::event::SessionEventData::SessionEndSeed(data) if data.inherited.is_some()
     ));
-    assert_eq!(
-        live.header().parent_session.as_ref().map(SessionId::as_str),
-        Some("p")
-    );
+    assert_eq!(live.header().parent_session, None);
 }
 
 #[test]
@@ -1585,6 +1576,22 @@ fn service_face_constants_match_the_wire_table() {
     assert_eq!(METHOD_SESSION_READ, wire::METHOD_SESSION_READ);
     assert_eq!(super::METHOD_PERSISTED_LIST, wire::METHOD_PERSISTED_LIST);
     assert_eq!(
+        super::METHOD_PERSISTED_CAPABILITIES,
+        wire::METHOD_PERSISTED_CAPABILITIES
+    );
+    assert_eq!(
+        super::METHOD_PERSISTED_RESERVE_DELETION,
+        wire::METHOD_PERSISTED_RESERVE_DELETION
+    );
+    assert_eq!(
+        super::METHOD_PERSISTED_RESERVATION_DELETE,
+        wire::METHOD_PERSISTED_RESERVATION_DELETE
+    );
+    assert_eq!(
+        super::METHOD_PERSISTED_RESERVATION_RELEASE,
+        wire::METHOD_PERSISTED_RESERVATION_RELEASE
+    );
+    assert_eq!(
         super::METHOD_PERSISTED_COLD_READ,
         wire::METHOD_PERSISTED_COLD_READ
     );
@@ -1603,7 +1610,7 @@ fn service_face_constants_match_the_wire_table() {
 /// Stores one session whose log ends on an open turn (the
 /// persisted-face fixtures' builder; the flush checkpoints the open
 /// tail the same way a crashed writer would).
-fn store_session(service: &mut SessionService, id: &str) {
+pub(super) fn store_session(service: &mut SessionService, id: &str) {
     call(
         service,
         METHOD_SESSION_CREATE,
@@ -1635,7 +1642,11 @@ fn store_session(service: &mut SessionService, id: &str) {
 
 /// Stores and disposes one session with an explicit header meta so cascade
 /// deletion can exercise subagent and fork lineage.
-fn store_disposed_session(service: &mut SessionService, id: &str, meta: &serde_json::Value) {
+pub(super) fn store_disposed_session(
+    service: &mut SessionService,
+    id: &str,
+    meta: &serde_json::Value,
+) {
     call(
         service,
         METHOD_SESSION_CREATE,

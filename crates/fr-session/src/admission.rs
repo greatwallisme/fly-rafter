@@ -53,6 +53,14 @@ pub fn validate_event_data(event: &SessionEvent) -> Result<(), AdmissionError> {
             validate_tool_result(data, &data.message)
         }
         SessionEventData::RequestHeader(data) => validate_request_header(&data.header),
+        SessionEventData::EnvironmentChange(data) => {
+            if data.id.is_empty() {
+                return Err(AdmissionError::new(
+                    "session event environment/change requires a nonempty id",
+                ));
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -172,6 +180,12 @@ fn validate_message_shape(event_type: &str, message: &Message) -> Result<(), Adm
                     "session event message must have system-prompt source",
                 ));
             }
+            if let MessageSource::Known(KnownMessageSource::SystemPrompt {
+                reset, sections, ..
+            }) = source
+            {
+                validate_system_sections(known.content(), *reset, sections.as_deref())?;
+            }
         }
         KnownMessage::Assistant { source, .. } => match source_kind(source) {
             Some("model") => {
@@ -230,6 +244,69 @@ fn has_tool_change_block(blocks: &[ContentBlock]) -> bool {
         ),
         ContentBlock::Known(_) => false,
     })
+}
+
+/// The dsh section-admission rules for a `system/message` source (dsh
+/// `validation.ts:226-282`): a `reset` carries `sections`; with sections the
+/// content is all text blocks; names are non-empty and unique; a retired
+/// record carries no `contentIndex`; every `contentIndex`/`noticeIndex` is a
+/// distinct index inside the content. `complete`/`reset` being literally
+/// `true` is enforced by the wire type (`TrueOnly`).
+fn validate_system_sections(
+    content: &[ContentBlock],
+    reset: Option<fr_wire::content::TrueOnly>,
+    sections: Option<&[fr_wire::message::SystemPromptSectionState]>,
+) -> Result<(), AdmissionError> {
+    if reset.is_some() && sections.is_none() {
+        return Err(AdmissionError::new(
+            "session event system-prompt reset requires sections",
+        ));
+    }
+    let Some(sections) = sections else {
+        return Ok(());
+    };
+    if content
+        .iter()
+        .any(|block| !matches!(block, ContentBlock::Known(KnownContentBlock::Text { .. })))
+    {
+        return Err(AdmissionError::new(
+            "session event system-prompt sections require text-only content",
+        ));
+    }
+    let len = content.len() as u64;
+    let mut names = std::collections::HashSet::with_capacity(sections.len());
+    let mut indices = std::collections::HashSet::with_capacity(sections.len() * 2);
+    for section in sections {
+        if section.name.is_empty() || !names.insert(section.name.as_str()) {
+            return Err(AdmissionError::new(
+                "session event system-prompt sections require nonempty unique names",
+            ));
+        }
+        let content_index = match &section.status {
+            fr_wire::message::SystemPromptSectionStatus::Active { content_index, .. } => {
+                Some(*content_index)
+            }
+            fr_wire::message::SystemPromptSectionStatus::Retired { content_index, .. } => {
+                if content_index.is_some() {
+                    return Err(AdmissionError::new(
+                        "session event retired system-prompt section must not carry contentIndex",
+                    ));
+                }
+                None
+            }
+        };
+        for index in content_index
+            .into_iter()
+            .chain(section.notice_index.iter().flatten().copied())
+        {
+            if index >= len || !indices.insert(index) {
+                return Err(AdmissionError::new(
+                    "session event system-prompt section indices must be distinct content indexes",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 const fn source_kind(source: &MessageSource) -> Option<&str> {
@@ -308,8 +385,16 @@ pub fn is_plugin_record_type(type_name: &str) -> bool {
 mod tests {
     use super::validate_event_data;
     use fr_wire::call_config::{AdapterDefaults, CallConfig};
-    use fr_wire::event::{EpochHeader, RequestHeaderData, RequestHeaderReason, SessionEventData};
-    use fr_wire::ids::SessionSeq;
+    use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject, TrueOnly};
+    use fr_wire::event::{
+        EnvironmentChangeData, EpochHeader, RequestHeaderData, RequestHeaderReason, SessionEvent,
+        SessionEventData, SystemMessageData,
+    };
+    use fr_wire::ids::{MessageId, SessionSeq};
+    use fr_wire::message::{
+        KnownMessage, KnownMessageSource, Message, MessageSource, SystemPromptSectionState,
+        SystemPromptSectionStatus,
+    };
 
     fn header_event(header: EpochHeader) -> fr_wire::event::SessionEvent {
         fr_wire::event::SessionEvent {
@@ -376,5 +461,204 @@ mod tests {
             tools: None,
         });
         validate_event_data(&ok).expect("a valid header admits");
+    }
+
+    fn system_message(source: MessageSource, content: Vec<ContentBlock>) -> SessionEvent {
+        SessionEvent {
+            seq: SessionSeq::new(1).unwrap_or_else(|e| panic!("seq rejected: {e}")),
+            time: 1,
+            data: SessionEventData::SystemMessage(SystemMessageData {
+                turn: 1,
+                step: 1,
+                message: Message::Known(Box::new(KnownMessage::System {
+                    id: MessageId::new("sys-1".to_owned()),
+                    content,
+                    source,
+                    extra: RawObject::new(),
+                })),
+                extra: RawObject::new(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        }
+    }
+
+    fn text(value: &str) -> ContentBlock {
+        ContentBlock::Known(KnownContentBlock::Text {
+            text: value.to_owned(),
+        })
+    }
+
+    fn prompt_source(
+        reset: bool,
+        sections: Option<Vec<SystemPromptSectionState>>,
+    ) -> MessageSource {
+        MessageSource::Known(KnownMessageSource::SystemPrompt {
+            complete: None,
+            reset: reset.then_some(TrueOnly),
+            sections,
+            extra: RawObject::new(),
+        })
+    }
+
+    fn section(
+        name: &str,
+        status: SystemPromptSectionStatus,
+        notice_index: Option<Vec<u64>>,
+    ) -> SystemPromptSectionState {
+        SystemPromptSectionState {
+            name: name.to_owned(),
+            notice_index,
+            status,
+        }
+    }
+
+    const fn active(order: u64, content_index: u64) -> SystemPromptSectionStatus {
+        SystemPromptSectionStatus::Active {
+            order,
+            content_index,
+        }
+    }
+
+    const fn retired(order: Option<u64>, content_index: Option<u64>) -> SystemPromptSectionStatus {
+        SystemPromptSectionStatus::Retired {
+            order,
+            content_index,
+        }
+    }
+
+    fn admissions_error(event: &SessionEvent) -> String {
+        validate_event_data(event)
+            .expect_err("malformed admissions refuse")
+            .to_string()
+    }
+
+    #[test]
+    fn system_message_sections_follow_the_dsh_admission_rules() {
+        // Active records carry order and contentIndex (empty text included);
+        // a retired record omits contentIndex and may still carry an older
+        // order; both admit, and so does an empty-section reset with empty
+        // content (the post-compaction replacement shape).
+        let ok = system_message(
+            prompt_source(
+                true,
+                Some(vec![
+                    section("a", active(0, 0), None),
+                    section("b", retired(Some(1), None), Some(vec![1])),
+                ]),
+            ),
+            vec![text("alpha"), text("notice")],
+        );
+        validate_event_data(&ok).expect("valid admissions admit");
+        let empty = system_message(prompt_source(true, Some(vec![])), vec![]);
+        validate_event_data(&empty).expect("an empty reset admits");
+
+        // A retired record carrying contentIndex refuses.
+        let bad = system_message(
+            prompt_source(
+                false,
+                Some(vec![section("a", retired(None, Some(0)), None)]),
+            ),
+            vec![text("x")],
+        );
+        assert!(
+            admissions_error(&bad).contains("must not carry contentIndex"),
+            "{}",
+            admissions_error(&bad)
+        );
+        // reset without sections refuses.
+        let bad = system_message(prompt_source(true, None), vec![text("x")]);
+        assert!(
+            admissions_error(&bad).contains("reset requires sections"),
+            "{}",
+            admissions_error(&bad)
+        );
+        // Sections over non-text content refuse.
+        let mut image = serde_json::Map::new();
+        image.insert("type".to_owned(), serde_json::json!("image"));
+        let bad = system_message(
+            prompt_source(false, Some(vec![section("a", active(0, 0), None)])),
+            vec![ContentBlock::Other(image)],
+        );
+        assert!(
+            admissions_error(&bad).contains("text-only content"),
+            "{}",
+            admissions_error(&bad)
+        );
+        // Empty and duplicate names refuse.
+        let bad = system_message(
+            prompt_source(false, Some(vec![section("", active(0, 0), None)])),
+            vec![text("x")],
+        );
+        assert!(admissions_error(&bad).contains("nonempty unique names"));
+        let bad = system_message(
+            prompt_source(
+                false,
+                Some(vec![
+                    section("a", active(0, 0), None),
+                    section("a", active(1, 1), None),
+                ]),
+            ),
+            vec![text("x"), text("y")],
+        );
+        assert!(admissions_error(&bad).contains("nonempty unique names"));
+        // Out-of-range and duplicate indices refuse.
+        let bad = system_message(
+            prompt_source(false, Some(vec![section("a", active(0, 2), None)])),
+            vec![text("x")],
+        );
+        assert!(admissions_error(&bad).contains("distinct content indexes"));
+        let bad = system_message(
+            prompt_source(false, Some(vec![section("a", active(0, 0), Some(vec![0]))])),
+            vec![text("x")],
+        );
+        assert!(admissions_error(&bad).contains("distinct content indexes"));
+        // `complete` must be literally true: a false value fails the typed
+        // source, the source falls to the unknown-kind fallback, and the
+        // system-prompt kind check refuses it.
+        let mut raw = serde_json::to_value(&ok).expect("serialize system message");
+        raw["data"]["message"]["source"]["complete"] = serde_json::json!(false);
+        let decoded: SessionEvent =
+            serde_json::from_value(raw).expect("the envelope still decodes");
+        assert!(
+            admissions_error(&decoded).contains("system-prompt source"),
+            "{}",
+            admissions_error(&decoded)
+        );
+    }
+
+    #[test]
+    fn environment_change_is_a_core_event_whose_id_must_be_non_empty() {
+        use crate::vocabulary::{EventVocabulary, refuse_unknown_required};
+        use fr_wire::event::event_type;
+        let vocabulary = EventVocabulary::core();
+        assert!(vocabulary.knows(event_type::ENVIRONMENT_CHANGE));
+        let event = |id: &str| SessionEvent {
+            seq: SessionSeq::new(1).unwrap_or_else(|e| panic!("seq rejected: {e}")),
+            time: 1,
+            data: SessionEventData::EnvironmentChange(EnvironmentChangeData {
+                id: id.to_owned(),
+                extra: RawObject::new(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        let ok = event("env-1");
+        refuse_unknown_required(std::slice::from_ref(&ok), &vocabulary)
+            .expect("the core vocabulary knows environment/change");
+        let json = serde_json::to_value(&ok).expect("serialize environment/change");
+        assert_eq!(json["type"], serde_json::json!("environment/change"));
+        assert_eq!(json["data"]["id"], serde_json::json!("env-1"));
+        let back: SessionEvent = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, ok);
+        let error = validate_event_data(&event("")).expect_err("an empty id refuses");
+        assert!(
+            error
+                .to_string()
+                .contains("environment/change requires a nonempty id"),
+            "{error}"
+        );
     }
 }

@@ -284,6 +284,9 @@ fn catalog_entry_json(entry: &catalog::CatalogEntry) -> Value {
     if let Some(label) = &entry.label {
         value["label"] = json!(label);
     }
+    if let Some(name) = &entry.name {
+        value["name"] = json!(name);
+    }
     value
 }
 

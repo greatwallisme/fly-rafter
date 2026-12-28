@@ -235,6 +235,8 @@ mod tests {
                     StreamChunk::Known(KnownStreamChunk::Finish {
                         reason: FinishReason::Known(FinishReasonKind::Stop),
                         replay_state: None,
+                        request_id: None,
+                        trace_id: None,
                     }),
                 ]
                 .into(),

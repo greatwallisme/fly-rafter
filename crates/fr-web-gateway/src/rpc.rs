@@ -945,12 +945,12 @@ mod tests {
             reader: &reader,
             event_result: None,
         };
-        let body = envelope("r1", "session/page", &json!({"sessionId": "s"}));
+        let body = envelope("r1", "session/events", &json!({"sessionId": "s"}));
         let value = reply_json(serve(&seat, &call("/api/session/list", &body)));
         assert_eq!(value["result"]["error"]["code"], "gateway/bad-request");
         assert_eq!(
             value["result"]["error"]["message"],
-            "method \"session/page\" does not match endpoint \"session/list\""
+            "method \"session/events\" does not match endpoint \"session/list\""
         );
         assert_eq!(caller.calls(), 0);
     }

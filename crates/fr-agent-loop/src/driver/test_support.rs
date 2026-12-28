@@ -509,6 +509,8 @@ pub(super) fn with_tool_calls(count: usize) -> Script {
     chunks.push(StreamChunk::Known(KnownStreamChunk::Finish {
         reason: fr_wire::FinishReason::Known(fr_wire::call_config::FinishReasonKind::ToolCalls),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     }));
     Script {
         chunks,
@@ -522,6 +524,8 @@ pub(super) fn finish_stop() -> StreamChunk {
     StreamChunk::Known(KnownStreamChunk::Finish {
         reason: fr_wire::FinishReason::Known(fr_wire::call_config::FinishReasonKind::Stop),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     })
 }
 
@@ -535,9 +539,12 @@ pub(super) fn finish_error(message: &str) -> StreamChunk {
                 provider_retry_after_ms: None,
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         }),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     })
 }
 
@@ -1393,6 +1400,8 @@ pub(super) fn read_call_script() -> Script {
                     fr_wire::call_config::FinishReasonKind::ToolCalls,
                 ),
                 replay_state: None,
+                request_id: None,
+                trace_id: None,
             }),
         ],
         cancel_after_first_batch: false,

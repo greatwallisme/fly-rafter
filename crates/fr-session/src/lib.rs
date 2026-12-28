@@ -21,6 +21,8 @@ pub mod tool_history;
 pub mod vocabulary;
 
 #[cfg(test)]
+mod tests_sources;
+#[cfg(test)]
 pub(crate) mod tests_support;
 
 pub use admission::{is_plugin_record_type, validate_event_data};

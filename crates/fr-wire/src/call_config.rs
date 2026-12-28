@@ -2,7 +2,7 @@
 //! shapes (dsh `dsh-llm` types.ts / call-config.ts verbatim).
 
 use crate::content::{RawObject, TrueOnly};
-use crate::ids::{MessageId, ProviderRequestId, ReasoningEffortId};
+use crate::ids::{MessageId, ProviderRequestId, ProviderTraceId, ReasoningEffortId};
 use serde::{Deserialize, Serialize};
 
 /// Serializable provider or transport failure facts; policy decides whether
@@ -23,6 +23,11 @@ pub struct Failure {
     /// Opaque provider-issued request identifier for diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<ProviderRequestId>,
+    /// Opaque provider-issued trace identifier for diagnostics (dsh
+    /// `2026-12-21-response-identifiers`: `traceId` beside `requestId` on
+    /// `LlmFailure`); either identifier can appear without the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<ProviderTraceId>,
     /// With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest
     /// retained image occurrences the route needs offloaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,8 +83,18 @@ pub enum FinishReasonKind {
     #[serde(rename = "tool-calls")]
     ToolCalls,
     /// The response hit the output-token ceiling.
+    ///
+    /// `maxTokens` is present only when `LlmRuntime` lowered the cap below
+    /// the request's own cap to fit the context window (dsh
+    /// `2026-12-23-max-tokens-lowered-cap`); absent means the adapter
+    /// received the request's cap.
     #[serde(rename = "max-tokens")]
-    MaxTokens,
+    #[serde(rename_all = "camelCase")]
+    MaxTokens {
+        /// The lowered output cap the adapter received.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_tokens: Option<u64>,
+    },
     /// Cancellation interrupted the stream.
     #[serde(rename = "aborted")]
     Aborted {

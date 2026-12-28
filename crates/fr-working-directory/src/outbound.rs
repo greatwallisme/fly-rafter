@@ -11,7 +11,9 @@ use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 use serde_json::Value;
 
 use crate::core::{AbortProbe, AgentInject, ColdLog, SessionLog};
-use crate::wire::{CHANGE_EVENT, METHOD_CONTEXT_TEXT, METHOD_FOLD, SERVICE_NAME};
+use crate::wire::{
+    CHANGE_EVENT, METHOD_CONTEXT_TEXT, METHOD_FOLD, ROOT_CHANGE_EVENT, SERVICE_NAME,
+};
 use fr_wire::outbound::error_message;
 use fr_wire::services::{agent, session_persistence, session_projections, system_prompt, tools};
 
@@ -171,7 +173,10 @@ impl SessionLog for WireSessionLog {
                 .require(session_persistence::SERVICE_NAME, method, payload)
                 .map_err(|(_, detail)| error_message(&detail))
         };
-        let types = [crate::wire::CHANGE_EVENT];
+        // The retired `working-directory/change` still streams through the
+        // filter so a stored log's window and total keep their meaning; the
+        // fold ignores it.
+        let types = [crate::wire::ROOT_CHANGE_EVENT, crate::wire::CHANGE_EVENT];
         let log = match fr_wire::session_read::read_live_log_from_filtered(
             id,
             from,
@@ -197,8 +202,8 @@ impl SessionLog for WireSessionLog {
     fn append(&self, id: &str, cwd: &str) -> Result<(), String> {
         let bytes = serde_json::to_vec(&serde_json::json!({
             "id": id,
-            "type": CHANGE_EVENT,
-            "data": { "cwd": cwd },
+            "type": ROOT_CHANGE_EVENT,
+            "data": crate::wire::WorkspaceRootChange::local(cwd.to_owned()),
         }))
         .map_err(|error| format!("session append encode failed: {error}"))?;
         self.outbound
@@ -346,7 +351,8 @@ pub fn register_context(outbound: &Outbound) -> Result<(), String> {
 /// The declared event types document.
 #[must_use]
 pub fn declared_event_types_bytes() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({ "types": [CHANGE_EVENT] })).unwrap_or_default()
+    serde_json::to_vec(&serde_json::json!({ "types": [ROOT_CHANGE_EVENT, CHANGE_EVENT] }))
+        .unwrap_or_default()
 }
 
 /// The projection registration document (`{key, stateVersion, fold}`).
@@ -376,7 +382,7 @@ pub fn projection_registration_spec() -> Value {
             "service": SERVICE_NAME,
             "method": crate::core::METHOD_VIEW,
         },
-        "eventTypes": [CHANGE_EVENT],
+        "eventTypes": [ROOT_CHANGE_EVENT, CHANGE_EVENT],
     })
 }
 
@@ -407,6 +413,9 @@ mod tests {
     #[derive(Debug, Default)]
     struct Recorded {
         requires: Mutex<Vec<(String, u32)>>,
+        /// The `(method, request bytes)` of every require (the append
+        /// encoding assertions).
+        payloads: Mutex<Vec<(u32, Vec<u8>)>>,
         watches: Mutex<Vec<(String, u32)>>,
         /// Set before the vtable is shared (the fixture never flips it
         /// afterwards); atomic so the read from the foreign callback
@@ -427,8 +436,8 @@ mod tests {
         service: *const u8,
         service_len: usize,
         method: u32,
-        _in_data: *const u8,
-        _in_len: usize,
+        in_data: *const u8,
+        in_len: usize,
         out: *mut u8,
         cap: usize,
         out_len: *mut usize,
@@ -448,6 +457,14 @@ mod tests {
             .lock()
             .expect("lock")
             .push((service, method));
+        // SAFETY: the request buffer is valid for `in_len` per the same
+        // vtable contract.
+        let request = unsafe { fr_host_link::read_host_slice(in_data, in_len).to_vec() };
+        recorded
+            .payloads
+            .lock()
+            .expect("payload lock")
+            .push((method, request));
         let reply = br"{}";
         // SAFETY: caller-owned out-buffer contract.
         if unsafe { dougong_abi::write_out(reply, out, cap, out_len) } {
@@ -545,6 +562,59 @@ mod tests {
                 system_prompt::METHOD_RELEASE_BY_OWNER
             )],
             "the context registration must be covered by the owner-keyed release watch"
+        );
+    }
+
+    /// dsh `2026-11-13-workspace-root-change`: `set` records the Host move
+    /// as `workspace-root/change {cwd}`, and a new reader folds the Session
+    /// directory from that event while ignoring the retired
+    /// `working-directory/change` (a directory the model chose with `cd`
+    /// never becomes the boundary).
+    #[test]
+    fn set_records_workspace_root_change_and_the_fold_ignores_working_directory_change() {
+        let recorded: &'static Recorded = Box::leak(Box::default());
+        let outbound = Outbound::new(recorded_exports(recorded));
+        WireSessionLog::new(outbound)
+            .append("s1", "/next")
+            .expect("append");
+        let payloads = recorded.payloads.lock().expect("payload lock");
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].0, session_persistence::METHOD_SESSION_APPEND);
+        let request: serde_json::Value =
+            serde_json::from_slice(&payloads[0].1).expect("request JSON");
+        assert_eq!(
+            request,
+            serde_json::json!({
+                "id": "s1",
+                "type": "workspace-root/change",
+                "data": { "cwd": "/next" }
+            })
+        );
+        drop(payloads);
+        let log = ColdLog {
+            header: serde_json::json!({ "cwd": "/repo" }),
+            inherited_event_count: 0,
+            events: serde_json::json!([
+                { "type": "working-directory/change", "data": { "cwd": "/model-cd" } },
+                { "type": "workspace-root/change", "data": { "cwd": "/next" } }
+            ]),
+            total: Some(2),
+        };
+        assert_eq!(
+            crate::core::fold(&log),
+            crate::core::ProjectionState::At("/next".to_owned())
+        );
+        let retired_only = ColdLog {
+            events: serde_json::json!([
+                { "type": "working-directory/change", "data": { "cwd": "/model-cd" } }
+            ]),
+            total: Some(1),
+            ..log
+        };
+        assert_eq!(
+            crate::core::fold(&retired_only),
+            crate::core::ProjectionState::At("/repo".to_owned()),
+            "a retired change never moves the Session directory"
         );
     }
 

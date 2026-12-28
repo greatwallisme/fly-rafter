@@ -230,14 +230,18 @@ pub fn settlement_notice_blocks(
     blocks
 }
 
-/// The durable `subagent-settled` source record (dsh
-/// `SubagentSettledMessageSource`).
+/// The durable `subagent-settled` source record.
+///
+/// dsh `SubagentSettledMessageSource`: the writer always records the
+/// captured execution `stopReason` (`2026-10-27-subagent-settlement-attribution`);
+/// historical notices without it stay readable.
 #[must_use]
-pub fn settlement_source(summary: &str, child_id: &str) -> Value {
+pub fn settlement_source(summary: &str, child_id: &str, stop_reason: &str) -> Value {
     json!({
         "kind": crate::wire::SOURCE_SUBAGENT_SETTLED,
         "form": "notice",
         "summary": summary,
+        "stopReason": stop_reason,
         "senderSessionId": child_id,
     })
 }
@@ -383,6 +387,34 @@ mod tests {
                 "Structured result: {\"answer\":42}",
             ]
         );
+    }
+
+    /// dsh `2026-10-27-subagent-settlement-attribution`: the writer records
+    /// the captured execution `stopReason` on the durable source beside the
+    /// summary; a historical notice without it stays a readable record.
+    #[test]
+    fn settlement_notice_records_the_captured_stop_reason() {
+        let result = super::SubagentResult {
+            output: Vec::new(),
+            structured: None,
+            stop_reason: StopReason::MaxTokens,
+            diagnostic: None,
+        };
+        let blocks = settlement_notice_blocks("child-1", &result, true);
+        let summary = blocks[0]
+            .get("text")
+            .and_then(Value::as_str)
+            .expect("the summary line");
+        let source = super::settlement_source(summary, "child-1", result.stop_reason.as_str());
+        assert_eq!(source["kind"], json!("subagent-settled"));
+        assert_eq!(source["form"], json!("notice"));
+        assert_eq!(source["stopReason"], json!("max-tokens"));
+        assert_eq!(source["senderSessionId"], json!("child-1"));
+        assert_eq!(source["summary"], json!(summary));
+        let historical = json!({
+            "kind": "subagent-settled", "form": "notice", "summary": "s", "senderSessionId": "c"
+        });
+        assert!(historical.get("stopReason").is_none());
     }
 
     #[test]

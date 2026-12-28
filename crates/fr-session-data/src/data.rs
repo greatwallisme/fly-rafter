@@ -91,6 +91,10 @@ pub trait SessionData: ReadonlySessionData {
 }
 
 /// Fork parent source: the parent identity and the exclusive prefix length.
+///
+/// dsh `{ sessionId, endSeq }`: the backend reads the inherited prefix from
+/// the parent's stored log, and the caller's seed carries the child's own
+/// events from `endSeq` on as the continuation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentSource {
     /// Parent Session identity.
@@ -106,7 +110,8 @@ pub struct SessionDataCreateOptions {
     pub seed: Vec<SessionEvent>,
     /// Exact fork-inherited prefix length; required when `header.is_seeded`.
     pub inherited_event_count: u64,
-    /// Fork parent: storage commits the complete child log at creation.
+    /// Fork parent: storage takes the inherited prefix from the parent's
+    /// stored log and commits `[prefix, continuation]` as the child log.
     pub parent_source: Option<ParentSource>,
 }
 
@@ -115,7 +120,9 @@ pub struct SessionDataCreateOptions {
 pub struct SessionForkMeta {
     /// Child cwd; omitted inherits the source header's cwd.
     pub cwd: Option<String>,
-    /// Fork lineage, when the caller records one.
+    /// Fork lineage, when the caller classifies the child (`subagent`,
+    /// `side`, `rewind`); an ordinary fork records none and is an
+    /// independent Session (dsh `2026-11-20-side-session-origin`).
     pub parent_session: Option<SessionId>,
     /// Coarse product classification for a subagent child.
     pub origin: Option<Origin>,
@@ -220,14 +227,15 @@ pub fn build_fork_creation_from_log(
     }
     let meta = options.meta.unwrap_or_default();
     let end_seq = at + 1;
+    // A normal fork passes no meta: its header carries neither `origin` nor
+    // `parentSession` (an independent Session); only a classified child
+    // records its lineage (dsh `buildForkCreation`).
     let header = SessionHeader {
         version: 4,
         id: child_id,
         created_at: options.created_at,
         cwd: meta.cwd.or_else(|| source_header.cwd.clone()),
-        parent_session: meta
-            .parent_session
-            .or_else(|| Some(source_header.id.clone())),
+        parent_session: meta.parent_session,
         is_seeded: true,
         origin: meta.origin,
         delegation_depth: meta.delegation_depth,

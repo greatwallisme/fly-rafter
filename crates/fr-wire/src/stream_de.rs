@@ -17,7 +17,9 @@ use crate::event::{
     TurnEndData, TurnStartData,
 };
 use crate::ids::MessageId;
-use crate::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
+use crate::message::{
+    KnownMessage, KnownMessageSource, Message, MessageSource, SystemPromptSectionState,
+};
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -202,66 +204,176 @@ impl<'de> Visitor<'de> for MessageSourceVisitor {
             }
             return Ok(MessageSource::Other(object));
         }
-        let mut provider: Option<String> = None;
-        let mut model: Option<String> = None;
-        let mut replay_state: Option<Option<Value>> = None;
-        let mut call_id: Option<crate::ids::ToolCallId> = None;
-        let mut extra = Map::new();
+        let fields = KnownSourceFields::read(&mut map, &kind)?;
+        let admissions = fields.admissions(&kind);
+        if fields.missing_required(&kind) || KnownSourceFields::malformed(admissions.as_ref()) {
+            return fields.into_other::<A::Error>(kind);
+        }
+        let known = fields.into_known::<A::Error>(&kind, admissions)?;
+        Ok(MessageSource::Known(known))
+    }
+}
+
+/// The per-kind fields the streaming decoder collects for a known source
+/// kind: the typed keys by kind, plus every other key in `extra`.
+struct KnownSourceFields {
+    provider: Option<String>,
+    model: Option<String>,
+    replay_state: Option<Value>,
+    call_id: Option<crate::ids::ToolCallId>,
+    complete: Option<Value>,
+    reset: Option<Value>,
+    sections: Option<Value>,
+    extra: Map<String, Value>,
+}
+
+/// The typed `system-prompt` admissions (`complete`, `reset`, `sections`):
+/// each present key parses typed, and a malformed value stays `Err` so the
+/// caller keeps the raw record.
+type Admissions = (
+    Result<Option<TrueOnly>, serde_json::Error>,
+    Result<Option<TrueOnly>, serde_json::Error>,
+    Result<Option<Vec<SystemPromptSectionState>>, serde_json::Error>,
+);
+
+impl KnownSourceFields {
+    /// Reads the remaining keys of one known-kind source map.
+    fn read<'de, A: MapAccess<'de>>(map: &mut A, kind: &str) -> Result<Self, A::Error> {
+        let mut fields = Self {
+            provider: None,
+            model: None,
+            replay_state: None,
+            call_id: None,
+            complete: None,
+            reset: None,
+            sections: None,
+            extra: Map::new(),
+        };
         while let Some(key) = map.next_key::<String>()? {
-            match (kind.as_str(), key.as_str()) {
-                ("model", "provider") => provider = Some(map.next_value()?),
-                ("model", "model") => model = Some(map.next_value()?),
-                ("model", "replayState") => replay_state = Some(map.next_value()?),
-                ("tool", "callId") => call_id = Some(map.next_value()?),
+            match (kind, key.as_str()) {
+                ("model", "provider") => fields.provider = Some(map.next_value()?),
+                ("model", "model") => fields.model = Some(map.next_value()?),
+                ("model", "replayState") => fields.replay_state = map.next_value()?,
+                ("tool", "callId") => fields.call_id = Some(map.next_value()?),
+                ("system-prompt", "complete") => fields.complete = Some(map.next_value()?),
+                ("system-prompt", "reset") => fields.reset = Some(map.next_value()?),
+                ("system-prompt", "sections") => fields.sections = Some(map.next_value()?),
                 _ => {
                     let value: Value = map.next_value()?;
-                    extra.insert(key, value);
+                    fields.extra.insert(key, value);
                 }
             }
         }
-        let missing_model = kind == "model" && (provider.is_none() || model.is_none());
-        let missing_tool = kind == "tool" && call_id.is_none();
-        if missing_model || missing_tool {
-            // The original untagged enum falls back to `Other` when a known
-            // kind misses a required field; preserve that instead of turning
-            // partially-populated sources into hard decode failures.
-            let mut object = Map::new();
-            object.insert("kind".to_owned(), Value::String(kind));
-            if let Some(provider) = provider {
-                object.insert("provider".to_owned(), Value::String(provider));
-            }
-            if let Some(model) = model {
-                object.insert("model".to_owned(), Value::String(model));
-            }
-            if let Some(replay_state) = replay_state.and_then(|state| state) {
-                object.insert("replayState".to_owned(), replay_state);
-            }
-            if let Some(call_id) = call_id {
-                object.insert(
-                    "callId".to_owned(),
-                    serde_json::to_value(call_id).map_err(de::Error::custom)?,
-                );
-            }
-            for (key, value) in extra {
-                object.insert(key, value);
-            }
-            return Ok(MessageSource::Other(object));
+        Ok(fields)
+    }
+
+    /// The typed admissions of a `system-prompt` source; `None` for every
+    /// other kind.
+    fn admissions(&self, kind: &str) -> Option<Admissions> {
+        (kind == "system-prompt").then(|| {
+            let complete = self
+                .complete
+                .as_ref()
+                .map(|value| serde_json::from_value::<TrueOnly>(value.clone()))
+                .transpose();
+            let reset = self
+                .reset
+                .as_ref()
+                .map(|value| serde_json::from_value::<TrueOnly>(value.clone()))
+                .transpose();
+            let sections = self
+                .sections
+                .as_ref()
+                .map(|value| serde_json::from_value::<Vec<SystemPromptSectionState>>(value.clone()))
+                .transpose();
+            (complete, reset, sections)
+        })
+    }
+
+    /// Whether a typed admission failed to parse (the raw record must stay).
+    fn malformed(admissions: Option<&Admissions>) -> bool {
+        admissions.is_some_and(|(complete, reset, sections)| {
+            complete.is_err() || reset.is_err() || sections.is_err()
+        })
+    }
+
+    /// Whether a known kind misses a required field.
+    fn missing_required(&self, kind: &str) -> bool {
+        (kind == "model" && (self.provider.is_none() || self.model.is_none()))
+            || (kind == "tool" && self.call_id.is_none())
+    }
+
+    /// The original untagged enum falls back to `Other` when a known kind
+    /// misses a required field or carries a malformed typed field; preserve
+    /// that instead of turning partially-populated sources into hard decode
+    /// failures.
+    fn into_other<E: de::Error>(self, kind: String) -> Result<MessageSource, E> {
+        let mut object = Map::new();
+        object.insert("kind".to_owned(), Value::String(kind));
+        if let Some(provider) = self.provider {
+            object.insert("provider".to_owned(), Value::String(provider));
         }
-        let known = match kind.as_str() {
-            "user" => KnownMessageSource::User { extra },
+        if let Some(model) = self.model {
+            object.insert("model".to_owned(), Value::String(model));
+        }
+        if let Some(replay_state) = self.replay_state {
+            object.insert("replayState".to_owned(), replay_state);
+        }
+        if let Some(call_id) = self.call_id {
+            object.insert(
+                "callId".to_owned(),
+                serde_json::to_value(call_id).map_err(de::Error::custom)?,
+            );
+        }
+        for (key, value) in [
+            ("complete", self.complete),
+            ("reset", self.reset),
+            ("sections", self.sections),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key, value)))
+        {
+            object.insert(key.to_owned(), value);
+        }
+        for (key, value) in self.extra {
+            object.insert(key, value);
+        }
+        Ok(MessageSource::Other(object))
+    }
+
+    /// Builds the known source (every required field present, every typed
+    /// admission parsed).
+    fn into_known<E: de::Error>(
+        self,
+        kind: &str,
+        admissions: Option<Admissions>,
+    ) -> Result<KnownMessageSource, E> {
+        let known = match kind {
+            "user" => KnownMessageSource::User { extra: self.extra },
             "model" => KnownMessageSource::Model {
-                provider: provider.unwrap_or_default(),
-                model: model.unwrap_or_default(),
-                replay_state: replay_state.unwrap_or(None),
-                extra,
+                provider: self.provider.unwrap_or_default(),
+                model: self.model.unwrap_or_default(),
+                replay_state: self.replay_state,
+                extra: self.extra,
             },
             "tool" => KnownMessageSource::Tool {
-                call_id: call_id.ok_or_else(|| de::Error::missing_field("callId"))?,
-                extra,
+                call_id: self
+                    .call_id
+                    .ok_or_else(|| de::Error::missing_field("callId"))?,
+                extra: self.extra,
             },
-            _ => KnownMessageSource::SystemPrompt { extra },
+            _ => {
+                let (complete, reset, sections) =
+                    admissions.unwrap_or((Ok(None), Ok(None), Ok(None)));
+                KnownMessageSource::SystemPrompt {
+                    complete: complete.map_err(de::Error::custom)?,
+                    reset: reset.map_err(de::Error::custom)?,
+                    sections: sections.map_err(de::Error::custom)?,
+                    extra: self.extra,
+                }
+            }
         };
-        Ok(MessageSource::Known(known))
+        Ok(known)
     }
 }
 

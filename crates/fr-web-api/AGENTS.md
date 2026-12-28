@@ -17,6 +17,8 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `src/export.rs` — `/api/session.export` ZIP 构建与参数校验。
 - `src/bodies.rs` — 大响应体游标表（dougong 单次回复 16 MiB 上限的分块拉取）。
 - `src/session.rs` + `src/session/tests.rs` — `session` RPC 命名空间（W2-b：16 unary 方法组合既有 domain 服务）。
+- `src/session/events.rs` + `src/session/tests_events.rs` — `session/events`（dsh 0.4 取代 `session/page`：回复 `{records, cursor, hasMore}`，省略 `throughSeq` 选观察日志末尾）与 `session.follow` 的 `activate`（dsh `session-follow-activation`：仅 `true` 时在开帧快照后恢复冷普通 Agent，失败受控，subagent 永不普通激活）。
+- `session/fork`：普通 fork 的 meta 不带 `parentSession`（独立会话）。
 - `src/wire_link.rs` — copied vtable 的 `require` 循环与 `grant`。
 
 ## 数据流与状态机

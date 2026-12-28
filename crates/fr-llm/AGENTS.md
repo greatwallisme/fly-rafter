@@ -16,7 +16,8 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 - `src/assembler.rs` — chunk → block 的增量组装结算（唯一 canonical 算法）。
 - `src/assistant_stream.rs` — 单次 attempt 无损紧凑表示与记录级读取器。
 - `src/adapter.rs` — `LlmAdapter` seam（provider trait，一必需方法 + 七个默认臂）。
-- `src/error.rs` — provider 中立错误分类（dsh `LlmError` 构造校验逐字）。
+- `src/output_cap.rs` — dsh `output-cap.ts` 1:1：UTF-16 固定密度启发式（镜像 fr-token-meter）、`fitted_request_cap`/`fit_output_cap`/`lowered_output_cap`、`tag_lowered_cap`。`GenerationService::begin` 在 prepared 配置校验后拟合并改写请求 `maxTokens`，`hub.spawn` 把降低的上限盖到 `max-tokens` finish chunk（dsh `2026-12-23-max-tokens-lowered-cap`）。
+- `src/error.rs` — provider 中立错误分类（dsh `LlmError` 构造校验逐字）；`with_trace_id` 附加 `traceId`（非空校验）。
 - `src/retry_policy.rs` — 重试策略结构、校验与延迟计算。
 - `src/projection.rs` — 请求装配的内容块投影（文件/图片路由替换文本）。
 - `src/attribution.rs` — 发往 provider 的静态应用身份（无秘密/路径/会话 id）。

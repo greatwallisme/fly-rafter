@@ -717,7 +717,7 @@ fn ui_core_folds_working_directory_change_and_clears_stale_branch() {
         seq: fr_wire::ids::SessionSeq::new(1).expect("seq"),
         time: 1,
         data: fr_wire::event::SessionEventData::Unknown(fr_wire::event::UnknownEventData {
-            type_name: "working-directory/change".to_owned(),
+            type_name: "workspace-root/change".to_owned(),
             data: json!({"cwd": temp.to_string_lossy()})
                 .as_object()
                 .expect("object")
@@ -887,6 +887,7 @@ fn program_status_prefers_question_keeps_prompts_private_and_reports_outcomes() 
                         provider_retry_after_ms: None,
                         request_id: None,
                         offload_images: None,
+                        trace_id: None,
                     },
                 },
             ),

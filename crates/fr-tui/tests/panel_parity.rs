@@ -419,7 +419,7 @@ fn working_directory_change_updates_header_and_resync_keeps_last_cwd() {
     let change = unknown(
         1,
         1,
-        "working-directory/change",
+        "workspace-root/change",
         json!({"cwd": "/work/project-b"}),
     );
     model.apply_event(&change);

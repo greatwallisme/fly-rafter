@@ -14,7 +14,7 @@
 
 - `src/core.rs` — 域：投影 fold、每会话串行 `ensure`/`set`、recovered/changed 通知对、runtime-context 文本。
 - `src/outbound.rs` — copied-vtable require seam + session-log/agent-inject/abort-probe 三个 wire seam；目录腿是本地 `LocalDirectoryLeg`（`core.rs`）。
-- `src/wire.rs` — 工件本地常量与 wire 词汇 re-export。
+- `src/wire.rs` — 工件本地常量（`ROOT_CHANGE_EVENT`/`CHANGE_EVENT`）与 `WorkspaceRootChange`/`ExecutionHost` 类型化形状；wire 词汇 re-export。
 - `src/export.rs` — 导出表隔离（CGU 共置判例）。
 - `src/plugin_shell.rs` — dylib 壳：descriptor、激活期注册、服务分派。
 
@@ -23,7 +23,7 @@
 - 激活：声明 durable 变更词汇、注册投影 fold 与 prompt 上下文；任一拒绝 fail-closed。
 - 启动目录：读该行 `default-directory`（相对路径 fail-closed 拒绝），缺省回退 `process.cwd()`（dsh `config.defaultDirectory ?? process.cwd()`）。
 - 变更读：`get` 按 slot 水位只读日志尾（`read_from(id, from)`），不做 reentrant `stateOf`；header 的 `(id, createdAt)` 变化即视为新日志并从零重折。
-- `ensure`/`set`：按会话串行；变更落日志 → 投影 fold 更新 → 通知对进入 agent 下一 step。
+- `ensure`/`set`：按会话串行；变更以 `workspace-root/change {cwd, host?}` 落日志（dsh 0.4；`working-directory/change` 保留可读但无写入方，新读者折叠时忽略）→ 投影 fold 更新 → 通知对进入 agent 下一 step。
 - prompt 上下文：把当前目录渲染进 runtime-context（先 `ensure` 再读提交值）。
 
 ## 失败路径与不变量

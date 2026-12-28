@@ -102,9 +102,19 @@ pub(super) fn consume_response(
     options: &GenerateOptions,
     watchdog: &IdleWatchdog,
     sender: &ChunkSender,
+    headers: &[(String, String)],
 ) -> Result<(), RequestFailure> {
     let mut reader = body;
-    let mut translator = Translator::new(options.model.clone());
+    // The response's request/trace identifiers ride the terminal finish
+    // (dsh `responseIdentity` read before the stream is consumed).
+    let lookup = |name: &str| {
+        headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    let (request_id, trace_id) = crate::transport::response_identity(&lookup);
+    let mut translator = Translator::new(options.model.clone()).with_identity(request_id, trace_id);
     let mut parser = SseParser::default();
     // A UTF-8 code point may straddle read windows; the decoder holds the
     // trailing partial bytes until the point completes (dsh's

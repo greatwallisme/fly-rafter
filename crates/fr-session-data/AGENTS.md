@@ -12,7 +12,8 @@
 
 - 数据绑定创建它的服务实例（`Arc<SessionDataServiceCore>`）；`ServiceLifetime::expire` 后 `create`/`open`/`fork` 在存储访问前以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝；替换服务不接管旧数据。
 - State Map：`retain` 共享同 key 同版本定义并计数；`advance` 按注册顺序推进；`apply` 抛错时该 key 停在已接受前缀（`meta.error`/`error`），其他 key 继续；`restore_from_checkpoint` 播种并折到日志末尾，失败行丢弃；`push_state` 镜像 registrant 推送态；`drop_data` 在会话处置时清 cell。
-- `build_fork_creation` 校验边界（含 `persisted_event_count`），子头继承 cwd、`is_seeded: true`、`parent_source.end_seq = at + 1`。
+- `build_fork_creation` 校验边界（含 `persisted_event_count`），子头继承 cwd、`is_seeded: true`、`parent_source.end_seq = at + 1`；普通 fork（无 meta）的头不含 `parentSession`/`origin`（独立会话），分类子代按 meta 记录。
+- 错误码新增 `SESSION_PERSISTENCE_NOT_FOUND`/`SESSION_FORK_PREFIX_NOT_PERSISTED`/`SESSION_FORK_INHERITED_COUNT_MISMATCH`（fork 继承前缀的拒绝码）。
 
 ## 失败路径与不变量
 

@@ -1122,9 +1122,11 @@ fn max_tokens_finish_sticks_the_turn_reason() {
             }),
             StreamChunk::Known(KnownStreamChunk::Finish {
                 reason: fr_wire::FinishReason::Known(
-                    fr_wire::call_config::FinishReasonKind::MaxTokens,
+                    fr_wire::call_config::FinishReasonKind::MaxTokens { max_tokens: None },
                 ),
                 replay_state: None,
+                request_id: None,
+                trace_id: None,
             }),
         ],
         cancel_after_first_batch: false,

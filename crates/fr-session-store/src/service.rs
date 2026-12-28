@@ -195,6 +195,22 @@ pub const METHOD_PERSISTED_COLD_APPEND: u32 =
 pub const METHOD_SESSION_FORK_SEED: u32 =
     fr_wire::services::session_persistence::METHOD_SESSION_FORK_SEED;
 
+/// Method selector: the backend's deletion capabilities.
+pub const METHOD_PERSISTED_CAPABILITIES: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_CAPABILITIES;
+
+/// Method selector: reserve one stored session for deletion.
+pub const METHOD_PERSISTED_RESERVE_DELETION: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_RESERVE_DELETION;
+
+/// Method selector: delete a reserved artifact.
+pub const METHOD_PERSISTED_RESERVATION_DELETE: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_RESERVATION_DELETE;
+
+/// Method selector: release a deletion reservation without deleting.
+pub const METHOD_PERSISTED_RESERVATION_RELEASE: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_RESERVATION_RELEASE;
+
 /// The `session-data` service selectors (the disjoint 2000+ band).
 pub use fr_wire::services::session_data::{
     METHOD_CHECKPOINT as METHOD_DATA_CHECKPOINT,
@@ -239,6 +255,8 @@ impl std::fmt::Debug for SessionService {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_deletion;
 
 impl SessionService {
     /// Assembles the runtime: builds the provider, registers the kernel

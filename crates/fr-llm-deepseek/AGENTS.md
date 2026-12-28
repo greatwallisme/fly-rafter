@@ -16,7 +16,7 @@ DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻�
 - `src/serialize.rs` — system 快照/工具变更/对话轮次 → Messages。
 - `src/sse.rs` — WHATWG SSE 帧解析；心跳注释作为活动脉冲。
 - `src/translate.rs` — Messages 事件 → harness 流（保持块序与累计 usage）。
-- `src/transport.rs` — HTTP/带内错误 → provider 中立失败。
+- `src/transport.rs` — HTTP/带内错误 → provider 中立失败；`response_identity` 读 `x-ds-request-id`→`request-id`→`x-request-id`→`x-deepseek-request-id` 与 `x-ds-trace-id`（dsh `2026-12-21-response-identifiers`），失败与成功路径（`consume_response` 传头、`Translator::with_identity` 盖到 finish chunk）均带标识。
 - `src/replay.rs` — 原生 thinking 元数据的 replay 信封。
 - `src/auth.rs` / `src/messages_api.rs` — 每请求 key 解析与 header 策略（不发 dsh 品牌头）。
 - `src/files_api.rs` / `src/file_store.rs` / `src/request_files.rs` — Files API、上传索引、失效恢复（最多一次 stale-id 重试）。

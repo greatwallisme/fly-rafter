@@ -7,7 +7,7 @@
 //! fields via `#[serde(flatten)]` — a newer writer's log is never
 //! silently reshaped.
 
-use crate::content::{ContentBlock, RawObject};
+use crate::content::{ContentBlock, RawObject, TrueOnly};
 use crate::ids::{MessageId, ToolCallId};
 use serde::{Deserialize, Serialize};
 
@@ -60,12 +60,72 @@ pub enum KnownMessageSource {
         extra: RawObject,
     },
     /// A rendered system prompt attributed to the system-prompt producer.
+    ///
+    /// Section admissions (dsh `SystemPromptMessageSource`,
+    /// `packages/llm/llm/src/message.ts:34-62`): `sections` attributes
+    /// canonical text and optional notices to source ids and is absent on
+    /// legacy whole-prompt messages; `reset` supersedes every earlier
+    /// admitted source (omission means a delta); `complete` marks the
+    /// exclusive guidance from this message on.
     #[serde(rename = "system-prompt")]
     #[serde(rename_all = "camelCase")]
     SystemPrompt {
+        /// `complete`: exclusive guidance from this message on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        complete: Option<TrueOnly>,
+        /// `reset`: supersedes all earlier admitted sources.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset: Option<TrueOnly>,
+        /// Per-source section attribution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sections: Option<Vec<SystemPromptSectionState>>,
         /// Producer-added source extra fields, retained verbatim.
         #[serde(flatten)]
         extra: RawObject,
+    },
+}
+
+/// One admitted system-prompt section's state.
+///
+/// dsh `SystemPromptSectionState` (`packages/llm/llm/src/message.ts:34-45`):
+/// an active record carries `order` and `contentIndex` (the content block
+/// holding the section text, present even for empty text); a retirement
+/// record omits both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemPromptSectionState {
+    /// The contributing source's name (non-empty, unique within a message).
+    pub name: String,
+    /// Content block indexes holding this section's notices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_index: Option<Vec<u64>>,
+    /// Active or retired.
+    #[serde(flatten)]
+    pub status: SystemPromptSectionStatus,
+}
+
+/// Whether an admitted system-prompt section is active or retired (the dsh
+/// `SystemPromptSectionState` union, tagged by `state`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum SystemPromptSectionStatus {
+    /// Active: attributed text sits at `contentIndex`.
+    Active {
+        /// The section's order among the message's sources.
+        order: u64,
+        /// Index of the content block holding the section text.
+        content_index: u64,
+    },
+    /// Retired: the named source no longer applies; readers ignore an
+    /// `order` that older retirement records carry, and admission refuses a
+    /// retired record that carries `contentIndex`.
+    Retired {
+        /// Present only on older retirement records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<u64>,
+        /// Must be absent on a retired record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_index: Option<u64>,
     },
 }
 

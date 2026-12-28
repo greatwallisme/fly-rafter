@@ -410,16 +410,18 @@ impl Manager {
             let created_at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_millis());
-            let row = serde_json::json!({
-                "version": crate::catalog::EXTERNAL_CATALOG_VERSION,
-                "childId": child_id,
-                "childCreatedAt": u64::try_from(created_at).unwrap_or(0),
-                "mode": "external",
-                "label": request.label,
-            });
-            let _ = self
-                .seams
-                .session_append(&request.parent_id, crate::wire::CATALOG_EVENT, &row);
+            // A version-3 external row names the child like a local one.
+            if let Ok(name) = self.reserve_child_name(&request.parent_id) {
+                let row = crate::catalog::external_row(
+                    &child_id,
+                    u64::try_from(created_at).unwrap_or(0),
+                    Some(request.label.as_str()),
+                    &name,
+                );
+                let _ =
+                    self.seams
+                        .session_append(&request.parent_id, crate::wire::CATALOG_EVENT, &row);
+            }
         }
         if let Some(current) = self
             .resident
@@ -894,7 +896,11 @@ impl Manager {
             "role": "user",
             "id": uuid::Uuid::new_v4().to_string(),
             "content": blocks,
-            "source": crate::domain::settlement_source(&summary, &activation.child_id),
+            "source": crate::domain::settlement_source(
+                &summary,
+                &activation.child_id,
+                result.stop_reason.as_str(),
+            ),
         });
         let status = self
             .seams
@@ -1439,23 +1445,6 @@ impl Manager {
                 )
             })?;
         Ok(())
-    }
-    /// Appends the durable direct-child fact to the parent log (dsh
-    /// `establishCatalogChild`).
-    pub(super) fn establish_catalog(
-        &self,
-        parent_id: &str,
-        child_id: &str,
-        label: &str,
-    ) -> Result<(), SubagentError> {
-        let created_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_millis());
-        let row =
-            crate::catalog::local_row(child_id, u64::try_from(created_at).unwrap_or(0), label);
-        self.seams
-            .session_append(parent_id, crate::wire::CATALOG_EVENT, &row)
-            .map_err(|detail| SubagentError::new("CATALOG_UNAVAILABLE", detail))
     }
     /// Rejects the first requested capability the provider lacks (dsh
     /// `assertCapabilities`).

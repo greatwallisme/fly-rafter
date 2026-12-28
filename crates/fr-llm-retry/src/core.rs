@@ -311,6 +311,7 @@ mod tests {
             provider_retry_after_ms: retry_after_ms,
             request_id: None,
             offload_images: None,
+            trace_id: None,
         }
     }
 

@@ -22,6 +22,16 @@ pub const SESSION_STATE_VERSION_CONFLICT: &str = "SESSION_STATE_VERSION_CONFLICT
 /// `HarnessError` code of a drive asked to fold across a seq the committed
 /// log does not hold.
 pub const SESSION_STATE_LOG_GAP: &str = "SESSION_STATE_LOG_GAP";
+/// `HarnessError` code with which `create` refuses a fork whose parent is
+/// not persisted (dsh `SessionPersistenceNotFoundError`).
+pub const SESSION_PERSISTENCE_NOT_FOUND: &str = "SESSION_PERSISTENCE_NOT_FOUND";
+/// `HarnessError` code with which `create` refuses a fork whose parent stored
+/// fewer than `endSeq` events (dsh `SESSION_FORK_PREFIX_NOT_PERSISTED`).
+pub const SESSION_FORK_PREFIX_NOT_PERSISTED: &str = "SESSION_FORK_PREFIX_NOT_PERSISTED";
+/// `HarnessError` code with which `create` refuses a seeded fork whose
+/// inherited count differs from `parentSource.endSeq` (dsh
+/// `SESSION_FORK_INHERITED_COUNT_MISMATCH`).
+pub const SESSION_FORK_INHERITED_COUNT_MISMATCH: &str = "SESSION_FORK_INHERITED_COUNT_MISMATCH";
 
 /// One session-data failure with its dsh-equivalent code and message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -75,6 +85,26 @@ pub enum SessionDataError {
         /// The refusal message.
         message: String,
     },
+    /// A fork's seeded inherited count differs from its parent source's
+    /// `endSeq` (`SESSION_FORK_INHERITED_COUNT_MISMATCH`).
+    #[error("{message}")]
+    ForkInheritedCountMismatch {
+        /// The refusal message.
+        message: String,
+    },
+    /// A fork's parent is not persisted (`SESSION_PERSISTENCE_NOT_FOUND`).
+    #[error("{message}")]
+    ForkParentNotFound {
+        /// The refusal message.
+        message: String,
+    },
+    /// A fork's parent stored fewer events than the fork inherits
+    /// (`SESSION_FORK_PREFIX_NOT_PERSISTED`).
+    #[error("{message}")]
+    ForkPrefixNotPersisted {
+        /// The refusal message.
+        message: String,
+    },
     /// Any other data-layer refusal.
     #[error("{message}")]
     Other {
@@ -96,6 +126,9 @@ impl SessionDataError {
             Self::StateVersionConflict { .. } => SESSION_STATE_VERSION_CONFLICT,
             Self::StateLogGap { .. } => SESSION_STATE_LOG_GAP,
             Self::ForkInvalidBoundary { .. } => "INVALID_BOUNDARY",
+            Self::ForkInheritedCountMismatch { .. } => SESSION_FORK_INHERITED_COUNT_MISMATCH,
+            Self::ForkParentNotFound { .. } => SESSION_PERSISTENCE_NOT_FOUND,
+            Self::ForkPrefixNotPersisted { .. } => SESSION_FORK_PREFIX_NOT_PERSISTED,
             Self::Other { .. } => "SESSION_DATA_ERROR",
         }
     }
@@ -112,6 +145,9 @@ impl SessionDataError {
             | Self::StateVersionConflict { message }
             | Self::StateLogGap { message }
             | Self::ForkInvalidBoundary { message }
+            | Self::ForkInheritedCountMismatch { message }
+            | Self::ForkParentNotFound { message }
+            | Self::ForkPrefixNotPersisted { message }
             | Self::Other { message } => message,
         }
     }

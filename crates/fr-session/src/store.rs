@@ -739,7 +739,7 @@ impl SessionStore {
     /// Forks one live session into a child over an exact event prefix
     /// (dsh `store.fork` rejection family + `buildForkSeed`).
     ///
-    /// The child inherits the source `cwd`, carries `parentSession`, and is
+    /// The child inherits the source `cwd`, records no lineage (an independent Session), and is
     /// seeded `isSeeded: true` with `inheritedEventCount = boundary + 1`
     /// (`0` for the default boundary over an empty source: no seed).
     ///
@@ -796,7 +796,8 @@ impl SessionStore {
                 child_id,
                 &SessionMeta {
                     cwd,
-                    parent_session: Some(source.clone()),
+                    // An ordinary fork is an independent Session: no lineage.
+                    parent_session: None,
                     is_seeded: true,
                     ..SessionMeta::default()
                 },
@@ -841,7 +842,8 @@ impl SessionStore {
         };
         let meta = SessionMeta {
             cwd,
-            parent_session: Some(source.clone()),
+            // An ordinary fork is an independent Session: no lineage.
+            parent_session: None,
             is_seeded: true,
             ..SessionMeta::default()
         };
@@ -1080,14 +1082,10 @@ mod tests {
         let child_session = store.get(&child).expect("child live");
         assert_eq!(child.to_string(), "c1");
         let header = child_session.header();
-        assert_eq!(
-            header
-                .parent_session
-                .as_ref()
-                .map(SessionId::to_string)
-                .as_deref(),
-            Some("s1")
-        );
+        // An ordinary fork is an independent Session (dsh 0.4 `buildForkCreation`
+        // passes no meta): no lineage in the header.
+        assert_eq!(header.parent_session, None);
+        assert_eq!(header.origin, None);
         assert_eq!(header.cwd.as_deref(), Some("/tmp/w"));
         assert!(header.is_seeded);
         assert_eq!(child_session.events().len(), 3);

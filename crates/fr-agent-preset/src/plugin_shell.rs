@@ -84,6 +84,13 @@ pub const PRESET_SELECTED_EVENT: &str = "agent-preset/selected";
 /// `turnBoundary`).
 pub const TURN_BOUNDARY_KEY: &str = "turnBoundary";
 
+mod composition;
+mod descriptor;
+#[cfg(test)]
+mod tests_composition;
+use composition::{EV_STATUS, payload_session};
+use descriptor::descriptor_json;
+
 /// The projection key the selection advances (the dsh `agentPreset`).
 pub const AGENT_PRESET_KEY: &str = "agentPreset";
 
@@ -95,26 +102,6 @@ pub const EV_SESSION_DISPOSED: u32 = 1;
 /// selection boundary flush and narration bridge).
 pub const EV_PRE_STEP: u32 = 2;
 
-/// The static descriptor the loader consumes.
-fn descriptor_json() -> String {
-    json!({
-        "name": PLUGIN_NAME,
-        "version": env!("CARGO_PKG_VERSION"),
-        "provide": PROVIDED_SERVICES,
-        "inject": INJECTED_SERVICES,
-        // The two listeners: a disposed session's scoped persistent-shell
-        // overlay dies with its agent scope (the dsh mounted subtree's
-        // effect teardown); the pre-step waterfall bridges the plan-mode
-        // owner's boundary flush and narration without holding the fs
-        // provider's instance lock across downstream listeners.
-        "listen": {
-            "session/disposed": i64::from(EV_SESSION_DISPOSED),
-            "agent/pre-step": i64::from(EV_PRE_STEP),
-        },
-    })
-    .to_string()
-}
-
 /// The shell state: the activation registry plus the copied vtable.
 #[derive(Debug)]
 pub struct ShellState {
@@ -125,6 +112,10 @@ pub struct ShellState {
     /// The session id of the deferred `agent/pre-step` invocation awaiting
     /// its waterfall continuation (`on_next`).
     pre_step_session: std::sync::Mutex<Option<String>>,
+    /// The preset each mounted session's Agent was composed from (the dsh
+    /// `composed` fact the status listener records): filled by `mount`, read
+    /// when the Agent enters `running`.
+    composed: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl ShellState {
@@ -164,6 +155,7 @@ impl ShellState {
             host,
             registry: std::sync::Mutex::new(registry),
             pre_step_session: std::sync::Mutex::new(None),
+            composed: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -379,6 +371,52 @@ fn serve_resolve(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> 
     serde_json::to_vec(&Value::Object(reply)).map_err(|error| format!("resolve encode: {error}"))
 }
 
+/// The driver mount (the dsh `composeAgent` setup's `presets.mount`).
+fn serve_mount(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("mount payload: {error}"))?;
+    let session_id = request
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if session_id.is_empty() {
+        return Err("mount payload requires sessionId".to_owned());
+    }
+    // Resolve the projection and apply the plan idempotently; every failure
+    // degrades to the plain native session with a stderr diagnostic — the
+    // mount never blocks the driver (dsh throws; fr's projection-first
+    // resolution makes unknown or absent ids the legacy-session norm).
+    let Some(link) = state.link() else {
+        return serde_json::to_vec(&json!({ "mounted": false }))
+            .map_err(|error| format!("mount encode: {error}"));
+    };
+    let registry = state.registry();
+    let diagnostics = crate::executor::mount_for_session(&link, &session_id, &registry);
+    drop(registry);
+    for diagnostic in &diagnostics {
+        eprintln!("fr-agent-preset: mount: {diagnostic}");
+    }
+    // The reply names the mounted preset when the projection
+    // carried one, and carries the apply-face diagnostics: a
+    // driver log that says "mounted" while the faces failed is
+    // the silent-partial-apply lie this reply shape refuses.
+    let preset = crate::executor::read_agent_preset_public(&link, &session_id);
+    if let Some(preset) = &preset {
+        state
+            .composed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id, preset.clone());
+    }
+    serde_json::to_vec(&json!({
+        "mounted": preset.is_some(),
+        "agentPreset": preset,
+        "failures": diagnostics,
+    }))
+    .map_err(|error| format!("mount encode: {error}"))
+}
+
 /// Dispatches one inbound method call.
 ///
 /// # Errors
@@ -456,46 +494,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             serde_json::to_vec(&json!({ "agentPreset": committed }))
                 .map_err(|error| format!("select encode: {error}"))
         }
-        METHOD_MOUNT => {
-            let request: Value = serde_json::from_slice(payload)
-                .map_err(|error| format!("mount payload: {error}"))?;
-            let session_id = request
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if session_id.is_empty() {
-                return Err("mount payload requires sessionId".to_owned());
-            }
-            // The driver mount (the dsh `composeAgent` setup's
-            // `presets.mount`): resolve the projection and apply the
-            // plan idempotently. Every failure mode degrades to the
-            // plain native session with a stderr diagnostic — the mount
-            // must never block the session driver (the dsh mount throw
-            // kills the agent, but fr's projection-first resolution
-            // makes unknown/absent ids the legacy-session norm).
-            let Some(link) = state.link() else {
-                return serde_json::to_vec(&json!({ "mounted": false }))
-                    .map_err(|error| format!("mount encode: {error}"));
-            };
-            let registry = state.registry();
-            let diagnostics = crate::executor::mount_for_session(&link, &session_id, &registry);
-            drop(registry);
-            for diagnostic in &diagnostics {
-                eprintln!("fr-agent-preset: mount: {diagnostic}");
-            }
-            // The reply names the mounted preset when the projection
-            // carried one, and carries the apply-face diagnostics: a
-            // driver log that says "mounted" while the faces failed is
-            // the silent-partial-apply lie this reply shape refuses.
-            let preset = crate::executor::read_agent_preset_public(&link, &session_id);
-            serde_json::to_vec(&json!({
-                "mounted": preset.is_some(),
-                "agentPreset": preset,
-                "failures": diagnostics,
-            }))
-            .map_err(|error| format!("mount encode: {error}"))
-        }
+        METHOD_MOUNT => serve_mount(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -587,18 +586,6 @@ unsafe extern "C" fn call(
     }
 }
 
-/// Extracts the session id from an `agent/pre-step` or `session/disposed`
-/// event payload, preserving the decode/field reason for diagnostics.
-fn payload_session(payload: &[u8]) -> Result<String, String> {
-    let parsed: Value = serde_json::from_slice(payload)
-        .map_err(|error| format!("event payload is invalid: {error}"))?;
-    parsed
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| "event payload requires a string sessionId".to_owned())
-}
-
 unsafe extern "C" fn on_event(
     handle: *mut std::os::raw::c_void,
     event: u32,
@@ -680,6 +667,11 @@ unsafe extern "C" fn on_event(
                 STATUS_CAPACITY
             }
         }
+        EV_STATUS => {
+            composition::serve_status(state, payload);
+            // SAFETY: the host out-buffer contract for this call.
+            unsafe { composition::empty_reply(out, cap, out_len) }
+        }
         EV_SESSION_DISPOSED => {
             let Ok(session) = payload_session(payload) else {
                 return STATUS_FAILED;
@@ -689,11 +681,9 @@ unsafe extern "C" fn on_event(
             {
                 *slot = None;
             }
-            // The disposed session's scoped persistent-shell overlay is
-            // dropped (the dsh mounted subtree dies with the agent scope).
-            // The clear is idempotent; a transport refusal is a stderr
-            // diagnostic, never a chain bail — the session is gone either
-            // way.
+            composition::forget_composed(state, &session);
+            // The disposed session's scoped persistent-shell overlay dies with
+            // the agent scope; a refusal is a stderr diagnostic, never a bail.
             if let Some(link) = state.link()
                 && let Err(error) = crate::executor::clear_persistent_shell(&link, &session)
             {
@@ -701,13 +691,8 @@ unsafe extern "C" fn on_event(
                     "fr-agent-preset: session \"{session}\" disposed: persistent-shell clear failed: {error}"
                 );
             }
-            // SAFETY: host buffer contract; the notify-only listener's
-            // empty object reply.
-            if unsafe { write_out(b"{}", out, cap, out_len) } {
-                STATUS_OK
-            } else {
-                STATUS_CAPACITY
-            }
+            // SAFETY: the host out-buffer contract for this call.
+            unsafe { composition::empty_reply(out, cap, out_len) }
         }
         _ => STATUS_FAILED,
     }
@@ -833,7 +818,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::Mutex;
 
-    fn bare_state() -> ShellState {
+    pub(super) fn bare_state() -> ShellState {
         ShellState::new(None).expect("the empty registry loads")
     }
 
@@ -1554,6 +1539,7 @@ mod tests {
             serde_json::json!({
                 "session/disposed": super::EV_SESSION_DISPOSED,
                 "agent/pre-step": super::EV_PRE_STEP,
+                "agent/status": super::EV_STATUS,
             })
         );
     }

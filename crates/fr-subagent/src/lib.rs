@@ -46,7 +46,9 @@ pub mod catalog_gen;
 // manager scenarios) live beside the manager's own file: same-crate
 // access to the private helpers keeps the script small.
 #[cfg(test)]
-mod manager_tests;
+pub(crate) mod manager_tests;
+#[cfg(test)]
+mod tests_catalog;
 
 // The generated catalog constants' drift gate: scripts/source/sync-from-dsh.py tool-catalog
 // regenerates both the builtin and the subagent artifacts, so `--check`

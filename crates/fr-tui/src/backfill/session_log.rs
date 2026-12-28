@@ -14,7 +14,7 @@ use crate::plugin_shell::HostLink;
 
 /// Event types the prompt-history importer needs: direct human prompts plus
 /// the cwd markers that attribute them to a workspace.
-const PROMPT_HISTORY_TYPES: &[&str] = &["user/message", "working-directory/change"];
+const PROMPT_HISTORY_TYPES: &[&str] = &["user/message", "workspace-root/change"];
 
 /// Reads one session's full log through the paged persistence read faces.
 ///

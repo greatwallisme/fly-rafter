@@ -112,7 +112,9 @@ fn describe_reports_the_shell_metadata() {
     let reply: Value = serde_json::from_slice(&reply).expect("json");
     assert_eq!(reply["name"], "session-persistence");
     assert_eq!(reply["formatVersion"], 4);
-    assert_eq!(reply["knownTypes"], 14);
+    // The dsh core vocabulary: the 14 v4 types plus `environment/change`
+    // (dsh 0.4.0-rc.1 `known-event-types.ts:39`).
+    assert_eq!(reply["knownTypes"], 15);
 }
 
 #[test]

@@ -199,6 +199,7 @@ mod tests {
             created_at: 0,
             mode: mode.to_owned(),
             label: label.map(str::to_owned),
+            name: None,
         }
     }
 

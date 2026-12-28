@@ -15,6 +15,7 @@ use crate::adapter::ResolvedModelInfo;
 use crate::adapter::call_config_equals;
 use crate::adapter::call_config_of;
 use crate::error::LlmError;
+use crate::output_cap::apply_output_cap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -249,6 +250,13 @@ impl GenerationService {
         let session = request.session_id.as_ref().map(|id| id.as_str().to_owned());
         let signal = AbortSignal::new();
         request.signal = Some(signal.clone());
+        // The request's model context window, when the route reports one
+        // (dsh `modelInfo.context?.contextWindow`); an unresolvable route
+        // leaves the cap alone and lets the adapter's own refusal speak.
+        let context_window = self
+            .resolve_model_info(&request.provider, &request.model)
+            .ok()
+            .and_then(|info| info.context.map(|context| context.context_window));
         let mut consumed = None;
         let stream = if let Some(prepared_id) = prepared_id {
             let binding = lock(&self.prepared)
@@ -273,14 +281,17 @@ impl GenerationService {
                 )));
             }
             consumed = Some(prepared_id.to_owned());
-            binding.source.stream(request)
+            let lowered = apply_output_cap(&mut request, context_window);
+            (binding.source.stream(request), lowered)
         } else {
             let source = self
                 .source_of(&request.provider)
                 .map_err(ServiceError::Llm)?;
-            source.stream(request)
+            let lowered = apply_output_cap(&mut request, context_window);
+            (source.stream(request), lowered)
         };
-        Ok(self.hub.spawn(session, signal, consumed, stream))
+        let (stream, lowered) = stream;
+        Ok(self.hub.spawn(session, signal, consumed, lowered, stream))
     }
 
     /// Pulls one buffered batch.

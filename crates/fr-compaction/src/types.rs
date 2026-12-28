@@ -168,6 +168,17 @@ pub struct CompactionSummaryData {
     pub shadowed_range: ShadowedRange,
     /// The seqs of all shadowed surface nodes, in surface order.
     pub shadowed_seqs: Vec<SessionSeq>,
+    /// Members of `shadowed_seqs` the summary request left out because it
+    /// did not fit the summary model (dsh
+    /// `2026-12-13-compaction-summary-request-omissions`); absent when the
+    /// request carried every shadowed node whole, which is every record
+    /// written before the omission loop existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_seqs: Option<Vec<SessionSeq>>,
+    /// The character budgets the summary request cut long tool results down
+    /// to, when any was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_result_limits: Option<ToolResultLimits>,
     /// Estimated token count of the shadowed content.
     pub shadowed_token_count: u64,
     /// The provider route that wrote the summary.
@@ -194,6 +205,19 @@ pub struct CompactionSummaryData {
     /// summarizer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_stream_call: Option<TrueOnly>,
+}
+
+/// The tool-result cut budgets of a summary request (dsh
+/// `ToolResultLimits`, `compaction-basic/src/types.ts:79-87`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResultLimits {
+    /// Results longer than this many characters were cut.
+    pub threshold_chars: u64,
+    /// The head kept from a cut result.
+    pub head_chars: u64,
+    /// The tail kept from a cut result.
+    pub tail_chars: u64,
 }
 
 /// The `compaction/end` data object: marks the end of a compaction —
@@ -292,6 +316,8 @@ mod tests {
                 end: seq(5),
             },
             shadowed_seqs: vec![seq(2), seq(3), seq(4), seq(5)],
+            omitted_seqs: None,
+            tool_result_limits: None,
             shadowed_token_count: 40,
             provider: "p".to_owned(),
             model: "m".to_owned(),
@@ -354,6 +380,41 @@ mod tests {
         let marked_back: CompactionSummaryData =
             serde_json::from_value(marked_raw).expect("deserialize");
         assert_eq!(marked_back, marked);
+    }
+
+    /// dsh `2026-12-13-compaction-summary-request-omissions`: `omittedSeqs`
+    /// and `toolResultLimits` round-trip when present and stay absent —
+    /// byte-identical to the pre-change record — when the request carried
+    /// the whole replaced range.
+    #[test]
+    fn summary_omissions_round_trip_only_when_present() {
+        let plain = serde_json::to_value(sample_summary()).expect("serialize plain");
+        assert!(plain.get("omittedSeqs").is_none());
+        assert!(plain.get("toolResultLimits").is_none());
+        let omitted = CompactionSummaryData {
+            omitted_seqs: Some(vec![seq(2), seq(3)]),
+            tool_result_limits: Some(ToolResultLimits {
+                threshold_chars: 2048,
+                head_chars: 1536,
+                tail_chars: 448,
+            }),
+            ..sample_summary()
+        };
+        let raw = serde_json::to_value(&omitted).expect("serialize omitted");
+        assert_eq!(raw["omittedSeqs"], json!([2, 3]));
+        assert_eq!(
+            raw["toolResultLimits"],
+            json!({ "thresholdChars": 2048, "headChars": 1536, "tailChars": 448 })
+        );
+        let back: CompactionSummaryData = serde_json::from_value(raw).expect("deserialize omitted");
+        assert_eq!(back, omitted);
+        // The pre-change bytes are unchanged: an older record decodes with
+        // both fields absent.
+        let legacy = serde_json::to_value(sample_summary()).expect("serialize legacy");
+        let back: CompactionSummaryData =
+            serde_json::from_value(legacy).expect("deserialize legacy");
+        assert_eq!(back.omitted_seqs, None);
+        assert_eq!(back.tool_result_limits, None);
     }
 
     #[test]

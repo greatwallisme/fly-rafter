@@ -339,7 +339,7 @@ pub fn session_prompts(
     let mut prompts = Vec::new();
     for event in events {
         if let SessionEventData::Unknown(unknown) = &event.data
-            && unknown.type_name == "working-directory/change"
+            && unknown.type_name == "workspace-root/change"
             && let Some(next) = unknown
                 .data
                 .get("cwd")
@@ -602,7 +602,7 @@ mod tests {
             seq: seq(sequence),
             time: 0,
             data: SessionEventData::Unknown(fr_wire::event::UnknownEventData {
-                type_name: "working-directory/change".to_owned(),
+                type_name: "workspace-root/change".to_owned(),
                 data: serde_json::json!({ "cwd": cwd })
                     .as_object()
                     .cloned()

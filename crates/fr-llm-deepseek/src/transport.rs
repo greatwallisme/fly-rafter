@@ -176,8 +176,9 @@ pub fn provider_error(
 }
 
 /// Assemble the [`LlmError`] payload: retry-after (`/^\d+(\.\d+)?$/` times
-/// 1000, or an IMF-fixdate minus the injected clock) and the request id
-/// read in `request-id` → `x-request-id` → `x-deepseek-request-id` order.
+/// 1000, or an IMF-fixdate minus the injected clock), the request id read in
+/// `x-ds-request-id` → `request-id` → `x-request-id` →
+/// `x-deepseek-request-id` order, and the trace id from `x-ds-trace-id`.
 fn build_error(
     message: &str,
     code: &str,
@@ -209,15 +210,49 @@ fn build_error(
             },
         )
         .filter(|delay| *delay > 0);
-    let id = ["request-id", "x-request-id", "x-deepseek-request-id"]
-        .iter()
-        .find_map(|name| lookup(name))
-        .filter(|id| !id.is_empty());
+    let (request_id, trace_id) = response_identity(lookup);
     // `try_new` re-validates every field; the values here satisfy its five
     // invariants by construction (non-empty message/code, in-range status,
     // positive delay, non-empty id).
-    LlmError::try_new(message, code, status, delay, id.as_deref(), None)
-        .expect("classified provider error fields satisfy the LlmError invariants")
+    LlmError::try_new(
+        message,
+        code,
+        status,
+        delay,
+        request_id.as_ref().map(fr_wire::ProviderRequestId::as_str),
+        None,
+    )
+    .and_then(|error| error.with_trace_id(trace_id.as_ref().map(fr_wire::ProviderTraceId::as_str)))
+    .expect("classified provider error fields satisfy the LlmError invariants")
+}
+
+/// The response identifiers read from the provider's response headers.
+///
+/// dsh `2026-12-21-response-identifiers` (`llm-deepseek/src/transport.ts:36-52`):
+/// the request id in `x-ds-request-id` → `request-id` → `x-request-id` →
+/// `x-deepseek-request-id` order and the trace id from `x-ds-trace-id`;
+/// empty values count as absent and either may appear without the other.
+#[must_use]
+pub fn response_identity(
+    lookup: HeaderLookup<'_>,
+) -> (
+    Option<fr_wire::ProviderRequestId>,
+    Option<fr_wire::ProviderTraceId>,
+) {
+    let request_id = [
+        "x-ds-request-id",
+        "request-id",
+        "x-request-id",
+        "x-deepseek-request-id",
+    ]
+    .iter()
+    .find_map(|name| lookup(name))
+    .filter(|id| !id.is_empty())
+    .map(fr_wire::ProviderRequestId::new);
+    let trace_id = lookup("x-ds-trace-id")
+        .filter(|id| !id.is_empty())
+        .map(fr_wire::ProviderTraceId::new);
+    (request_id, trace_id)
 }
 
 #[cfg(test)]
@@ -378,6 +413,44 @@ mod tests {
                 .map(ProviderRequestId::as_str),
             Some("third")
         );
+    }
+
+    /// dsh `responseIdentity`: the official `x-ds-request-id` wins over the
+    /// gateway names, `x-ds-trace-id` rides beside it on the failure, an
+    /// empty value counts as absent, and either identifier may appear alone.
+    #[test]
+    fn response_identity_prefers_x_ds_request_id_and_reads_the_trace_id() {
+        let both = lookup(&[
+            ("x-ds-request-id", "official"),
+            ("request-id", "gateway"),
+            ("x-ds-trace-id", "trace-1"),
+        ]);
+        let (request_id, trace_id) = response_identity(&both);
+        assert_eq!(
+            request_id.as_ref().map(ProviderRequestId::as_str),
+            Some("official")
+        );
+        assert_eq!(
+            trace_id.as_ref().map(fr_wire::ProviderTraceId::as_str),
+            Some("trace-1")
+        );
+        let err = provider_error(&serde_json::Value::Null, None, Some(&both), 0);
+        assert_eq!(
+            err.failure()
+                .trace_id
+                .as_ref()
+                .map(fr_wire::ProviderTraceId::as_str),
+            Some("trace-1")
+        );
+        let trace_only = lookup(&[("request-id", ""), ("x-ds-trace-id", "trace-2")]);
+        let (request_id, trace_id) = response_identity(&trace_only);
+        assert_eq!(request_id, None);
+        assert_eq!(
+            trace_id.as_ref().map(fr_wire::ProviderTraceId::as_str),
+            Some("trace-2")
+        );
+        let (request_id, trace_id) = response_identity(&lookup(&[]));
+        assert_eq!((request_id, trace_id), (None, None));
     }
 
     #[test]

@@ -16,8 +16,9 @@ use fr_wire::event::{SessionEvent, SessionEventData, SessionHeader};
 use fr_wire::ids::{SAFE_INTEGER_MAX, SessionId};
 
 use fr_session::persist::{
-    JsonlBackend, JsonlSessionHandle, PersistError, SessionAccess, SessionSnapshot,
-    export::serialize_session_log, read::ReadOutcome,
+    DeletionReservation, JsonlBackend, JsonlSessionHandle, PersistError, SessionAccess,
+    SessionPersistenceCapabilities, SessionSnapshot, export::serialize_session_log,
+    read::ReadOutcome,
 };
 
 /// The shared read-path vocabulary aggregate (the backend's decode gate and
@@ -32,6 +33,12 @@ pub struct PersistedSessionDataService {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     warn: Arc<dyn Fn(String) + Send + Sync>,
     known: SharedVocabulary,
+    /// Open deletion reservations by token (dsh `reserveDeletion` →
+    /// `SessionDeletionReservation`), shared across handle clones so a
+    /// reservation taken through one face releases through another.
+    reservations: Arc<Mutex<std::collections::HashMap<String, DeletionReservation>>>,
+    /// The reservation token counter.
+    reservation_counter: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for PersistedSessionDataService {
@@ -66,6 +73,8 @@ impl PersistedSessionDataService {
             clock,
             warn,
             known,
+            reservations: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            reservation_counter: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }))
     }
 
@@ -158,6 +167,71 @@ impl PersistedSessionDataService {
     /// Returns the backend stat refusal.
     pub fn stat(&self, id: &SessionId) -> Result<Option<SessionSnapshot>, PersistError> {
         self.backend.stat(id)
+    }
+
+    /// The backend's deletion capabilities (dsh
+    /// `SessionPersistence.capabilities`): the JSONL backend deletes stored
+    /// sessions.
+    #[must_use]
+    pub const fn capabilities(&self) -> SessionPersistenceCapabilities {
+        SessionPersistenceCapabilities::DELETING
+    }
+
+    /// Reserves one stored session for deletion (dsh `reserveDeletion`) and
+    /// returns the token the reservation faces take. While the reservation
+    /// is held the session's write claim and directory leases stay taken;
+    /// a live session or a held reservation refuses with `AlreadyOwned`.
+    ///
+    /// # Errors
+    ///
+    /// The reservation refusals of [`fr_session::persist::reserve_deletion`].
+    pub fn reserve_deletion(&self, id: &SessionId) -> Result<String, PersistError> {
+        let reservation = fr_session::persist::reserve_deletion(&self.backend, id)?;
+        let token = format!(
+            "deletion-{}",
+            self.reservation_counter
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.reservations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(token.clone(), reservation);
+        Ok(token)
+    }
+
+    /// Deletes the artifact held by reservation `token` (dsh
+    /// `SessionDeletionReservation.delete`); the reservation is consumed.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a token no reservation holds, else the removal
+    /// refusals.
+    pub fn reservation_delete(&self, token: &str) -> Result<bool, PersistError> {
+        self.take_reservation(token)?.delete()
+    }
+
+    /// Releases reservation `token` without deleting (dsh
+    /// `SessionDeletionReservation.release`): idempotent, answering whether
+    /// a reservation was held.
+    pub fn reservation_release(&self, token: &str) -> bool {
+        self.reservations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(token)
+            .is_some_and(|reservation| {
+                reservation.release();
+                true
+            })
+    }
+
+    fn take_reservation(&self, token: &str) -> Result<DeletionReservation, PersistError> {
+        self.reservations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(token)
+            .ok_or_else(|| {
+                PersistError::NotFound(format!("deletion reservation \"{token}\" is not held"))
+            })
     }
 
     /// Deletes one stored session.
@@ -476,17 +550,8 @@ impl SessionDataService for PersistedSessionDataService {
             options.inherited_event_count,
             fr_session::session::SeedMode::Snapshot,
         )?;
-        if options.parent_source.is_some() {
-            append_inherited_seed_marker(&log.header, &mut log.events, log.inherited_event_count);
-            // The complete fork log must pass surface replay before any byte
-            // is stored.
-            let replayed = check_session_log(
-                log.header.clone(),
-                log.events.clone(),
-                log.inherited_event_count,
-                fr_session::session::SeedMode::Snapshot,
-            )?;
-            log = replayed;
+        if let Some(parent) = &options.parent_source {
+            prepare_fork_log(&self.backend, &mut log, parent)?;
         }
         let handle = self
             .backend
@@ -654,14 +719,8 @@ impl ServiceHandle {
             options.inherited_event_count,
             fr_session::session::SeedMode::Snapshot,
         )?;
-        if options.parent_source.is_some() {
-            append_inherited_seed_marker(&log.header, &mut log.events, log.inherited_event_count);
-            log = check_session_log(
-                log.header.clone(),
-                log.events.clone(),
-                log.inherited_event_count,
-                fr_session::session::SeedMode::Snapshot,
-            )?;
+        if let Some(parent) = &options.parent_source {
+            prepare_fork_log(&self.backend, &mut log, parent)?;
         }
         let handle = self
             .backend
@@ -976,6 +1035,100 @@ fn prepare_write_log(
         handle.append(suffix).map_err(persist_to_data_error)?;
     }
     Ok(log)
+}
+
+/// The fork arm of `create` (dsh `createData` over backend `create`): check
+/// the fork source before any storage access, take the inherited prefix from
+/// the parent's stored log, keep the child's own events as the continuation
+/// from `endSeq` on, append the inherited marker, and replay the complete
+/// child log before any byte is stored.
+fn prepare_fork_log(
+    backend: &Arc<JsonlBackend>,
+    log: &mut fr_session::CheckSessionLogResult,
+    parent: &fr_session_data::ParentSource,
+) -> Result<(), SessionDataError> {
+    check_fork_source(log.header.is_seeded, log.inherited_event_count, parent)?;
+    let prefix = stored_fork_prefix(backend, parent)?;
+    // JS `slice(endSeq)` semantics: a seed shorter than the inherited prefix
+    // leaves an empty continuation instead of panicking (dsh `checkForkSource`
+    // only asserts the continuation is contiguous from `endSeq`).
+    let continuation = if prefix.len() <= log.events.len() {
+        log.events.split_off(prefix.len())
+    } else {
+        Vec::new()
+    };
+    log.events = prefix;
+    log.events.extend(continuation);
+    append_inherited_seed_marker(&log.header, &mut log.events, log.inherited_event_count);
+    *log = check_session_log(
+        log.header.clone(),
+        log.events.clone(),
+        log.inherited_event_count,
+        fr_session::session::SeedMode::Snapshot,
+    )?;
+    Ok(())
+}
+
+/// The parent's stored events `[0..endSeq)` for a fork (dsh JSONL
+/// `forkPrefix`): an open parent writer is flushed first so its accepted
+/// events are stored, then the parent must exist with at least `endSeq`
+/// stored events.
+///
+/// # Errors
+///
+/// [`SessionDataError::ForkParentNotFound`] for a missing parent,
+/// [`SessionDataError::ForkPrefixNotPersisted`] for a short one.
+fn stored_fork_prefix(
+    backend: &Arc<JsonlBackend>,
+    parent: &fr_session_data::ParentSource,
+) -> Result<Vec<SessionEvent>, SessionDataError> {
+    if backend.has_writer(&parent.session_id) {
+        backend
+            .flush_session(&parent.session_id)
+            .map_err(persist_to_data_error)?;
+    }
+    let stored = backend
+        .cold_read(&parent.session_id)
+        .map_err(persist_to_data_error)?;
+    let Some(stored) = stored else {
+        return Err(SessionDataError::ForkParentNotFound {
+            message: format!(
+                "session \"{}\" is not persisted; a fork cannot inherit from it",
+                parent.session_id
+            ),
+        });
+    };
+    let stored_count = u64::try_from(stored.events.len()).unwrap_or(u64::MAX);
+    if stored_count < parent.end_seq {
+        return Err(SessionDataError::ForkPrefixNotPersisted {
+            message: format!(
+                "session \"{}\" is not persisted through {} events (stored: {stored_count})",
+                parent.session_id, parent.end_seq
+            ),
+        });
+    }
+    let end = usize::try_from(parent.end_seq).unwrap_or(usize::MAX);
+    Ok(stored.events[..end].to_vec())
+}
+
+/// dsh `checkForkSource` (`storage-contract.ts:106-133`): a seeded child's
+/// inherited event count must equal its parent source's `endSeq`; the check
+/// precedes every storage access so a mismatch never depends on the parent.
+fn check_fork_source(
+    seeded: bool,
+    inherited_event_count: u64,
+    parent: &fr_session_data::ParentSource,
+) -> Result<(), SessionDataError> {
+    if seeded && inherited_event_count != parent.end_seq {
+        return Err(SessionDataError::ForkInheritedCountMismatch {
+            message: format!(
+                "fork of session \"{}\" inherits {inherited_event_count} events but its parent \
+                 source ends at seq {}",
+                parent.session_id, parent.end_seq
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn persist_to_data_error(error: PersistError) -> SessionDataError {

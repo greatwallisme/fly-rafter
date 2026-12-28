@@ -19,7 +19,10 @@
 - `src/fork.rs` — 精确源事件前缀的 fork seed 构造。
 - `src/message_projection.rs` — 插件自有事件的纯解释器，在 surface fold 内改写既有消息内容。
 - `src/tool_history.rs` — 与能力无关的工具历史投影。
-- `src/vocabulary.rs` — 核心类型 + 激活期插件声明聚合；读取路径拒绝未知必需事件。
+- `src/vocabulary.rs` — 核心类型（14 + `environment/change`）+ 激活期插件声明聚合；读取路径拒绝未知必需事件。
+- `src/persist/header_line.rs` — 头行 `origin` 按取值映射（`subagent`/`side`/`rewind`），其他取值拒绝；不再把任意字串读成 `subagent`。
+- `src/persist/delete.rs` — 删除成员：`reserve_deletion` → `DeletionReservation::{delete, release}`（预留期间持有写 claim 与目录租约）；`SessionPersistenceCapabilities {delete}`；旧 `delete_session` 为合并路径。
+- `src/tests_sources.rs` — 新 user 消息来源（`clientTimeZone`/`session-auto-resume`/`todo-reminder`/`latest-reminder`）原样往返钉测。
 - `src/persist/` — v4 JSONL（可选 zstd）持久化物理层；`persist/export.rs` 出 canonical JSONL 导出文本（写侧 `to_header_line` + `event_lines`）。
 
 ## 数据流与状态机
@@ -36,6 +39,8 @@
 - surface 的 replace-op 受硬约束并保护 node-0；空渲染清空语义实现在 fr-agent-loop 的 runtime-context。
 - 未知必需事件在读取路径拒绝（fail-closed），不得猜测。
 - append 失败必须回滚（append_rollback 判例）。
+- 准入：`environment/change` 的 `id` 非空；`system/message` 来源的 dsh section admissions 规则（reset⇒sections、内容全文本、name 非空唯一、retired 无 contentIndex、索引在范围内且不重复）。
+- 普通 fork 的头不写 `parentSession`/`origin`（独立会话）；只有分类子代（`subagent`/`side`/`rewind`）记录血缘。
 
 ## 测试与合约
 

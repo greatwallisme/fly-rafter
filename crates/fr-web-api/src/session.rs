@@ -18,7 +18,10 @@
 
 use std::io::Write;
 
+mod events;
 mod history_window;
+#[cfg(test)]
+mod tests_semantics;
 
 use serde_json::{Value, json};
 
@@ -76,7 +79,7 @@ pub fn dispatch(
     Some(match method {
         "list" => list(services),
         "search" => search(call.args),
-        "page" => page(services, call.args),
+        "events" => events::events(services, call.args),
         "projections" => projections(services, call.args),
         "modelCatalog" => model_catalog(services),
         "create" => create(services, call.args),
@@ -380,90 +383,6 @@ fn search(args: &Value) -> RpcResult {
         return bad_request("session search query must not contain NUL");
     }
     internal("session search is unavailable: this deployment does not mount a search backend")
-}
-
-/// Reads one message-aligned backwards history page (the dsh
-/// `SessionHistoryController.page`).
-fn page(services: &dyn Services, args: &Value) -> RpcResult {
-    let Some(session_id) = session_id_of_address(args.get("address")) else {
-        return bad_request("address must carry sessionId or childSessionId");
-    };
-    let through_seq = args.get("throughSeq").and_then(Value::as_i64);
-    let before_seq = args.get("beforeSeq").and_then(Value::as_i64);
-    let max_messages = args.get("maxMessages").and_then(Value::as_u64);
-    if through_seq.is_some_and(|through| through < -1) {
-        return bad_request("throughSeq must be an integer greater than or equal to -1");
-    }
-    if before_seq.is_some_and(|before| before < 0) {
-        return bad_request("beforeSeq must be a non-negative safe integer");
-    }
-    if max_messages == Some(0) {
-        return bad_request("maxMessages must be a positive safe integer");
-    }
-    if let Err(failure) = validate_history_window(args) {
-        return failure;
-    }
-    let through = through_seq.unwrap_or(-1);
-    let max_messages = usize::try_from(max_messages.unwrap_or(50)).unwrap_or(50);
-    let turn_window = TurnWindow::from_args(args);
-    // Both faces read bounded windows (the WEB-01 repair): a full-log read
-    // reply crosses the host's ABI reply ceiling, and the host's grow-retry
-    // protocol re-executes the whole decode per attempt, locking every
-    // other API call for minutes on a large session. A live session's
-    // windows read the in-memory `SESSION_READ` face (its persisted
-    // artifact lags the live cut); a stored session's windows read the
-    // cached cold log's paged face.
-    let face = match session_is_live(services, &session_id) {
-        Ok(true) => HistoryFace::Live,
-        Ok(false) => HistoryFace::Stored,
-        Err(error) => {
-            return internal(format!("session page liveness probe failed: {error}"));
-        }
-    };
-    let (face, probe) = match probe_window(services, face, &session_id) {
-        Ok(Some((face, probe))) => (face, probe),
-        // Absence: the stored face's legacy empty object, or a session
-        // disposed between the liveness probe and this read.
-        Ok(None) => return session_not_found(&session_id),
-        Err(error) => return internal(format!("session page read failed: {error}")),
-    };
-    // The address gate is shared with `follow` (dsh `page` -> `sourceFor` ->
-    // `validateAddress`): a plain address on a child is `session/agent-busy`,
-    // and a subagent address must belong to the named parent with a matching
-    // mode. Without this, the two read faces would disagree about who may
-    // read a child.
-    if let Err(failure) = validate_address(
-        services,
-        args.get("address"),
-        &probe.header,
-        probe.inherited_event_count,
-        &session_id,
-    ) {
-        return failure;
-    }
-    let cursor = cursor_of_total(probe.total);
-    if through > cursor {
-        return bad_request(format!(
-            "session page through seq {through} is past cursor {cursor}"
-        ));
-    }
-    let page = match history_page(
-        services,
-        face,
-        &session_id,
-        &probe,
-        through,
-        before_seq,
-        max_messages,
-        turn_window,
-    ) {
-        Ok(page) => page,
-        Err(error) => return internal(format!("session page read failed: {error}")),
-    };
-    RpcResult::value(json!({
-        "records": page.records,
-        "hasMore": page.has_more,
-    }))
 }
 
 /// Reads one session's exact projections (the dsh `projections` arm): a live
@@ -1060,8 +979,10 @@ fn fork(services: &dyn Services, args: &Value) -> RpcResult {
         .and_then(Value::as_str)
         .filter(|cwd| !cwd.is_empty())
         .map(str::to_owned);
+    // dsh 0.4 `session.fork`: an ordinary fork is an independent Session —
+    // no `parentSession` and no `origin` in the child's meta (side
+    // conversations use `sidechat.fork`, subagent forks their own path).
     let mut meta = json!({
-        "parentSession": session_id,
         "isSeeded": true,
     });
     if let Some(cwd) = &cwd {
@@ -2150,6 +2071,15 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
         .unwrap_or(false);
     let mut snapshot = serde_json::Map::new();
     snapshot.insert("type".to_owned(), json!("snapshot"));
+    // dsh `session-follow-activation`: `activate: true` resumes a cold
+    // ordinary Agent once the opening snapshot is computed; the snapshot
+    // never acknowledges Agent readiness, so an activation failure is
+    // contained and the stream still opens. Subagent Sessions never use
+    // ordinary Agent activation.
+    let origin = header
+        .get("origin")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     snapshot.insert("header".to_owned(), header);
     snapshot.insert("cursor".to_owned(), json!(cursor));
     snapshot.insert("records".to_owned(), Value::Array(records));
@@ -2161,6 +2091,10 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
         "projections".to_owned(),
         json!({ "asOfSeq": cursor.max(0), "values": {} }),
     );
+    let activates = args.get("activate").and_then(Value::as_bool) == Some(true);
+    if activates && origin.as_deref() != Some("subagent") {
+        let _ = ensure_live(services, &session_id);
+    }
     Ok(StreamOpen {
         frames: vec![Value::Object(snapshot)],
         tail: Some(StreamTail::Follow(crate::descriptors::FollowSubscription {

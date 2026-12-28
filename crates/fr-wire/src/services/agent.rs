@@ -294,6 +294,24 @@ pub mod session_persistence {
     /// `{id}` → `{"deleted": bool}` — deletes one stored session artifact
     /// (fr-own persisted management method; refuses a live session).
     pub const METHOD_PERSISTED_DELETE: u32 = 1013;
+    /// `{}` → `{"delete": bool}` — the backend's deletion capabilities.
+    ///
+    /// dsh `SessionPersistence.capabilities()`; a backend with shared fork
+    /// segments reports `delete: false`.
+    pub const METHOD_PERSISTED_CAPABILITIES: u32 = 1014;
+    /// `{id}` → `{"reservation": string}` — reserves a stored session.
+    ///
+    /// dsh `reserveDeletion()`: the write claim and directory leases stay
+    /// held until the reservation deletes or releases; a live session or a
+    /// held reservation refuses.
+    pub const METHOD_PERSISTED_RESERVE_DELETION: u32 = 1015;
+    /// `{reservation}` → `{"deleted": bool}` — deletes the reserved artifact
+    /// (dsh `SessionDeletionReservation.delete()`); the reservation is
+    /// consumed.
+    pub const METHOD_PERSISTED_RESERVATION_DELETE: u32 = 1016;
+    /// `{reservation}` → `{"released": bool}` — releases the reservation
+    /// without deleting (dsh `release()`; idempotent).
+    pub const METHOD_PERSISTED_RESERVATION_RELEASE: u32 = 1017;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;

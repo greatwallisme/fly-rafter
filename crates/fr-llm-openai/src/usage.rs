@@ -94,7 +94,7 @@ pub fn parse_chunk_usage(raw: &RawObject) -> TokenUsage {
 pub fn map_stop_reason(finish_reason: Option<&str>) -> FinishReason {
     match finish_reason {
         None | Some("stop" | "end") => FinishReason::Known(FinishReasonKind::Stop),
-        Some("length") => FinishReason::Known(FinishReasonKind::MaxTokens),
+        Some("length") => FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None }),
         Some("function_call" | "tool_calls") => FinishReason::Known(FinishReasonKind::ToolCalls),
         Some(reason) => FinishReason::Known(FinishReasonKind::Error {
             failure: Failure {
@@ -104,6 +104,7 @@ pub fn map_stop_reason(finish_reason: Option<&str>) -> FinishReason {
                 provider_retry_after_ms: None,
                 request_id: None,
                 offload_images: None,
+                trace_id: None,
             },
         }),
     }
@@ -207,7 +208,7 @@ mod tests {
         );
         assert_eq!(
             map_stop_reason(Some("length")),
-            FinishReason::Known(FinishReasonKind::MaxTokens)
+            FinishReason::Known(FinishReasonKind::MaxTokens { max_tokens: None })
         );
         assert_eq!(
             map_stop_reason(Some("tool_calls")),

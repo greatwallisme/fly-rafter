@@ -4,7 +4,7 @@
 
 use crate::call_config::{FinishReason, ReplayEnvelope, TokenUsage};
 use crate::content::ContentBlock;
-use crate::ids::ToolCallId;
+use crate::ids::{ProviderRequestId, ProviderTraceId, ToolCallId};
 use serde::{Deserialize, Serialize};
 
 /// Raw streaming protocol emitted by adapters; block indexes correlate
@@ -78,11 +78,23 @@ pub enum KnownStreamChunk {
         /// Replay metadata for a successful response.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replay_state: Option<ReplayEnvelope>,
+        /// Provider-issued request identifier of a successful response (dsh
+        /// `2026-12-21-response-identifiers`); an `error`/`aborted` reason
+        /// carries its identifiers in `reason.failure` instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<ProviderRequestId>,
+        /// Provider-issued trace identifier of a successful response.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace_id: Option<ProviderTraceId>,
     },
 }
 
 /// One stream chunk: a known kind, or an adapter-added kind retained
 /// verbatim (the chunk union is merge-extensible).
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the finish chunk carries the two optional dsh response identifiers verbatim (2026-12-21-response-identifiers); boxing a hot stream payload would churn every adapter's match"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StreamChunk {
@@ -285,6 +297,8 @@ mod tests {
                 response: serde_json::json!({"id": "resp-1"}),
                 blocks: Some(vec![serde_json::json!({"i": 0})]),
             }),
+            request_id: None,
+            trace_id: None,
         });
         let json = serde_json::to_value(&chunk).unwrap_or_else(|_| serde_json::Value::Null);
         assert_eq!(

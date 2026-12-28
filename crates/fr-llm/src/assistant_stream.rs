@@ -876,6 +876,8 @@ mod tests {
                         fr_wire::call_config::FinishReasonKind::Stop,
                     ),
                     replay_state: None,
+                    request_id: None,
+                    trace_id: None,
                 }),
             ),
             (1_200, reasoning_delta(1, "a")),

@@ -24,6 +24,7 @@ pub mod call_config;
 pub mod content;
 pub mod context;
 pub mod event;
+pub mod header;
 pub mod ids;
 pub mod inbox;
 pub mod mcp;
@@ -47,20 +48,25 @@ pub use content::{
     OriginalDimensions, RawObject, TrueOnly,
 };
 pub use event::{
-    AppendOp, CancelCause, EndSeedData, EpochHeader, Origin, ReplaceOp, ReplaceTag,
+    AppendOp, CancelCause, EndSeedData, EnvironmentChangeData, EpochHeader, ReplaceOp, ReplaceTag,
     RequestContextData, RequestHeaderData, RequestHeaderReason, SessionEvent, SessionEventData,
-    SessionHeader, StepBoundsData, SurfaceOp, ToolCallData, ToolResultData, ToolResultError,
-    TurnEndReason, TurnEndReasonKind, TurnStartData, UnknownEventData, event_type,
+    StepBoundsData, SurfaceOp, ToolCallData, ToolResultData, ToolResultError, TurnEndReason,
+    TurnEndReasonKind, TurnStartData, UnknownEventData, event_type,
 };
+pub use header::{Origin, SessionHeader};
 pub use ids::{
-    AttachmentId, LlmAttemptId, MessageId, ProviderRequestId, ReasoningEffortId, SAFE_INTEGER_MAX,
-    SessionId, SessionLogOffset, SessionLogOffsetRangeError, SessionSeq, SessionSeqRangeError,
-    ToolCallId,
+    AttachmentId, LlmAttemptId, MessageId, ProviderRequestId, ProviderTraceId, ReasoningEffortId,
+    SAFE_INTEGER_MAX, SessionId, SessionLogOffset, SessionLogOffsetRangeError, SessionSeq,
+    SessionSeqRangeError, ToolCallId,
 };
 pub use message::{
     ContextSnapshotSection, KnownMessage, KnownMessageSource, Message, MessageSource, ModelSource,
-    Source, SystemPromptSource, ToolSource, UserSource,
+    Source, SystemPromptSectionState, SystemPromptSectionStatus, SystemPromptSource, ToolSource,
+    UserSource,
 };
 pub use stream::{AssistantStreamRecord, KnownStreamChunk, PackedRun, StreamChunk};
+
+#[cfg(test)]
+mod tests_finish;
 
 // Rust guideline compliant 2026-10-23

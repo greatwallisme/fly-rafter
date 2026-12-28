@@ -785,9 +785,8 @@ fn run_stream(
                         }
                     }
                     RequestFailure::Event(event) => {
-                        // Caller cancellation rewrites the settlement stop
-                        // (dsh `toStreamChunks`); the message keeps the
-                        // pipeline's own face.
+                        // Caller cancellation rewrites the settlement stop (dsh
+                        // `toStreamChunks`); the message keeps the pipeline's own face.
                         let stop: &'static str = if caller_aborted(request) {
                             "aborted"
                         } else {
@@ -802,8 +801,7 @@ fn run_stream(
     }
 }
 
-/// Emit the error event's two chunks: the accumulated usage, then the
-/// settled finish (dsh `toStreamChunks` error arm; no replay state).
+/// Emit the error event's usage then settled finish (dsh `toStreamChunks`, no replay state).
 fn settle_event(
     event: &EventFailure,
     stop: &'static str,
@@ -830,6 +828,8 @@ fn settle_event(
     let _ = sender.send(StreamChunk::Known(KnownStreamChunk::Finish {
         reason: settle_failure(&settlement),
         replay_state: None,
+        request_id: None,
+        trace_id: None,
     }));
 }
 

@@ -292,12 +292,15 @@ const METHODS: &[Method] = &[
         session_scoped: false,
     },
     Method {
-        name: "page",
+        // dsh `SessionHistoryController.events` (replaced the deprecated
+        // `session/page` alias; the reply adds `cursor`).
+        name: "events",
         mode: "unary",
         params: &[
             any("address", true),
-            // dsh `SessionPageRequest.throughSeq` is required.
-            integer("throughSeq", true),
+            // dsh `SessionPageRequest.throughSeq`: omitted selects the
+            // observed log end.
+            integer("throughSeq", false),
             integer("beforeSeq", false),
             integer("maxMessages", false),
             any("turnWindow", false),
@@ -441,6 +444,10 @@ const METHODS: &[Method] = &[
             any("address", true),
             integer("maxMessages", false),
             any("turnWindow", false),
+            // dsh `session-follow-activation`: omitted leaves the read
+            // passive; `true` resumes a cold ordinary Agent after the
+            // opening snapshot.
+            boolean("activate", false),
             boolean("assistantStream", false),
         ],
         session_scoped: true,
@@ -935,7 +942,7 @@ mod tests {
     const W2B_UNARY: &[&str] = &[
         "list",
         "search",
-        "page",
+        "events",
         "projections",
         "modelCatalog",
         "create",
@@ -950,6 +957,19 @@ mod tests {
         "workspacePathApplications",
         "openWorkspacePath",
     ];
+
+    /// dsh `session-history-events`: the deprecated `session/page` alias is
+    /// gone and `session/events` is the W2B unary history method.
+    #[test]
+    fn session_page_is_no_longer_a_descriptor() {
+        let names: Vec<&str> = exported_methods().iter().map(|(name, _)| *name).collect();
+        assert!(
+            !names.contains(&"page"),
+            "session/page is removed: {names:?}"
+        );
+        assert!(names.contains(&"events"), "session/events is exported");
+        assert!(W2B_UNARY.contains(&"events"));
+    }
 
     #[test]
     fn the_descriptor_table_covers_every_exported_method() {

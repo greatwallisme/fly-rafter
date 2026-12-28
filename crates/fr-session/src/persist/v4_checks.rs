@@ -12,6 +12,7 @@
 
 use serde_json::Value;
 
+use super::v4_catalog::admit_catalog_membership;
 use crate::closer_text::INTERRUPTED_NOT_STARTED;
 use crate::vocabulary::EventVocabulary;
 
@@ -69,7 +70,9 @@ pub enum V4CheckError {
 }
 
 impl V4CheckError {
-    /// The refusal message text.
+    /// The refusal message text (the stored-check tests' assertion face; the
+    /// library maps the variants themselves in `read.rs`).
+    #[cfg(test)]
     #[must_use]
     pub fn message(&self) -> &str {
         match self {
@@ -78,7 +81,7 @@ impl V4CheckError {
     }
 }
 
-fn format_error(message: impl Into<String>) -> V4CheckError {
+pub(super) fn format_error(message: impl Into<String>) -> V4CheckError {
     V4CheckError::Format(message.into())
 }
 
@@ -95,7 +98,7 @@ fn is_object(value: &Value) -> bool {
     value.is_object()
 }
 
-fn count(value: &Value, label: &str) -> Result<u64, V4CheckError> {
+pub(super) fn count(value: &Value, label: &str) -> Result<u64, V4CheckError> {
     match value.as_u64() {
         Some(value) if value <= fr_wire::ids::SAFE_INTEGER_MAX => Ok(value),
         _ => Err(format_error(format!(
@@ -2130,6 +2133,9 @@ pub fn restore_released_v4_artifact(
     let header_id = header.get("id").and_then(Value::as_str).unwrap_or_default();
     let parent_session = header.get("parentSession").and_then(Value::as_str);
     let mut catalog_children = std::collections::HashSet::new();
+    // Sibling names are unique by construction, so a log that repeats one
+    // makes name lookup ambiguous (dsh `assertReleasedV4Relationships`).
+    let mut catalog_names = std::collections::HashSet::new();
     for (index, event) in events.iter().enumerate() {
         let index = index as u64;
         let kind = event
@@ -2152,64 +2158,14 @@ pub fn restore_released_v4_artifact(
             }
         }
         if kind == "subagent/catalog" && index >= inherited_event_count {
-            let fact = catalog_fact(
-                event.get("data").cloned().unwrap_or(Value::Null),
-                "subagent/catalog",
+            admit_catalog_membership(
+                event.get("data").unwrap_or(&Value::Null),
+                &mut catalog_children,
+                &mut catalog_names,
             )?;
-            let child_id = fact
-                .get("childId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if !catalog_children.insert(child_id.clone()) {
-                return Err(format_error(format!("duplicate catalog child {child_id}")));
-            }
         }
     }
     assert_v4_lifecycle_relationships(events, known)
-}
-
-/// Validates the historical fields used for catalog membership without
-/// interpreting extensions (dsh `catalogFact`, facts.ts:67-86).
-///
-/// # Errors
-///
-/// Returns the dsh refusal for an unsupported catalog fact.
-fn catalog_fact(value: Value, subject: &str) -> Result<Value, V4CheckError> {
-    let refuse = || {
-        Err(format_error(format!(
-            "{subject} requires a supported versioned catalog fact"
-        )))
-    };
-    let Some(object) = value.as_object() else {
-        return refuse();
-    };
-    let version = object.get("version").and_then(Value::as_u64);
-    let mode = object.get("mode").and_then(Value::as_str);
-    let valid = matches!(
-        (version, mode),
-        (Some(0), Some("continuable" | "one-shot"))
-            | (Some(1), Some("continuable" | "one-shot" | "unknown"))
-            | (Some(2), Some("external"))
-    );
-    if !valid || object.get("childId").and_then(Value::as_str).is_none() {
-        return refuse();
-    }
-    // `mode: continuable` requires a string label, and an optional label
-    // must be a string whenever present.
-    if mode == Some("continuable") && object.get("label").and_then(Value::as_str).is_none() {
-        return refuse();
-    }
-    if let Some(label) = object.get("label")
-        && label.as_str().is_none()
-    {
-        return refuse();
-    }
-    count(
-        object.get("childCreatedAt").unwrap_or(&Value::Null),
-        "catalog child creation time",
-    )?;
-    Ok(value)
 }
 
 #[cfg(test)]

@@ -940,6 +940,17 @@ mod tests {
         serde_json::to_value(value).unwrap_or_else(|_| serde_json::Value::Null)
     }
 
+    /// A stop-reason finish chunk with the given replay state (the two
+    /// optional response identifiers stay absent in the wire pins).
+    fn finish_chunk(replay_state: Option<fr_wire::ReplayEnvelope>) -> StreamChunk {
+        StreamChunk::Known(KnownStreamChunk::Finish {
+            reason: FinishReason::Known(FinishReasonKind::Stop),
+            replay_state,
+            request_id: None,
+            trace_id: None,
+        })
+    }
+
     fn sorted_keys(chunk: &serde_json::Value) -> Vec<String> {
         let mut names: Vec<String> = chunk
             .as_object()
@@ -1034,19 +1045,13 @@ mod tests {
             sorted_keys(&usage),
             vec!["type".to_owned(), "usage".to_owned()]
         );
-        let finish = chunk_json(StreamChunk::Known(KnownStreamChunk::Finish {
-            reason: FinishReason::Known(FinishReasonKind::Stop),
-            replay_state: None,
-        }));
+        let finish = chunk_json(finish_chunk(None));
         assert_eq!(finish["type"], "finish");
         assert_eq!(
             sorted_keys(&finish),
             vec!["reason".to_owned(), "type".to_owned()]
         );
-        let replaying = chunk_json(StreamChunk::Known(KnownStreamChunk::Finish {
-            reason: FinishReason::Known(FinishReasonKind::Stop),
-            replay_state: Some(fr_wire::ReplayEnvelope::default()),
-        }));
+        let replaying = chunk_json(finish_chunk(Some(fr_wire::ReplayEnvelope::default())));
         assert_eq!(
             sorted_keys(&replaying),
             vec![

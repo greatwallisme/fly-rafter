@@ -360,6 +360,7 @@ pub(super) fn attempt_loop(
             ctx.options,
             ctx.watchdog,
             ctx.sender,
+            &response.headers,
         )?;
         return Ok(());
     }
@@ -437,6 +438,14 @@ pub(super) fn handle_error_response(
             .map(fr_wire::ProviderRequestId::as_str),
         facts.offload_images,
     )
+    .and_then(|error| {
+        error.with_trace_id(
+            facts
+                .trace_id
+                .as_ref()
+                .map(fr_wire::ProviderTraceId::as_str),
+        )
+    })
     .expect("provider failure facts satisfy the LlmError invariants");
     Err(RequestFailure::Llm(rebuilt))
 }

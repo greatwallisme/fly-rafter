@@ -221,7 +221,7 @@ export function createSessionApi(rpc: RpcCaller): SessionApi {
   return {
     list: (signal) => callApi<SessionListValue>(rpc, 'session/list', {}, signal),
     create: (args, signal) => callApi(rpc, 'session/create', args, signal),
-    page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/page', args, signal),
+    page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/events', args, signal),
     prompt: (request, signal) => callApi<SessionPromptValue>(rpc, 'session/prompt', request, signal),
     cancel: (args, signal) => callApi(rpc, 'session/cancel', args, signal),
     search: (args, signal) => callApi(rpc, 'session/search', args, signal),

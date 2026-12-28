@@ -172,6 +172,8 @@ pub enum ConstructionRejection {
     NonPositiveRetryAfter,
     /// The provider request id was empty.
     EmptyRequestId,
+    /// The provider trace id was empty.
+    EmptyTraceId,
 }
 
 impl std::fmt::Display for ConstructionRejection {
@@ -192,6 +194,7 @@ impl std::fmt::Display for ConstructionRejection {
                 )
             }
             Self::EmptyRequestId => write!(f, "LlmError requestId must be a non-empty string"),
+            Self::EmptyTraceId => write!(f, "LlmError traceId must be a non-empty string"),
         }
     }
 }
@@ -209,7 +212,10 @@ impl std::error::Error for ConstructionRejection {}
 /// the adapter-failure snapshot path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmError {
-    failure: Failure,
+    /// The boxed failure facts: the wire struct carries two optional
+    /// provider identifiers (dsh `2026-12-21-response-identifiers`), and the
+    /// error that travels through every `Result<_, LlmError>` stays small.
+    failure: Box<Failure>,
 }
 
 impl LlmError {
@@ -249,21 +255,37 @@ impl LlmError {
             return Err(ConstructionRejection::EmptyRequestId);
         }
         Ok(Self {
-            failure: Failure {
+            failure: Box::new(Failure {
                 message: message.to_owned(),
                 code: code.to_owned(),
                 status,
                 provider_retry_after_ms,
                 request_id: request_id.map(fr_wire::ProviderRequestId::new),
                 offload_images,
-            },
+                trace_id: None,
+            }),
         })
     }
 
     /// The serializable failure facts.
     #[must_use]
-    pub const fn failure(&self) -> &Failure {
+    pub fn failure(&self) -> &Failure {
         &self.failure
+    }
+
+    /// Attach the provider trace identifier (dsh `2026-12-21-response-identifiers`:
+    /// `traceId` beside `requestId` on `LlmError`; either may appear without
+    /// the other). Like `requestId`, a present value must be non-empty.
+    ///
+    /// # Errors
+    ///
+    /// [`ConstructionRejection::EmptyTraceId`] for an empty value.
+    pub fn with_trace_id(mut self, trace_id: Option<&str>) -> Result<Self, ConstructionRejection> {
+        if trace_id.is_some_and(str::is_empty) {
+            return Err(ConstructionRejection::EmptyTraceId);
+        }
+        self.failure.trace_id = trace_id.map(fr_wire::ProviderTraceId::new);
+        Ok(self)
     }
 
     /// The stable machine-routable code.

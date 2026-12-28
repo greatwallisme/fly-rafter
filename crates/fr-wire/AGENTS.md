@@ -12,9 +12,11 @@
 ## 关键文件
 
 - `src/services.rs` — 跨插件服务契约入口（跨领域常量、`McpRouteKind` 与按服务族 `pub use`）；服务族实现在 `src/services/{agent,session,mcp,web,misc}.rs`，测试在 `src/services/tests.rs`；`builtin::METHOD_REGISTER_ENV_CONTRIBUTOR=206` 为固定值 shell-env contributor 注册面；`tools` 模块承载监听注册 DTO。
-- `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。已知事件的 12 个 `*Data` 各带 `#[serde(flatten)] extra: RawObject`，未知写入者字段在解码/再编码往返中原样保留（`user/message` 的 data 即消息本体，`:extra` 在 `Message` 上）。
+- `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。已知事件的 12 个 `*Data` 各带 `#[serde(flatten)] extra: RawObject`，未知写入者字段在解码/再编码往返中原样保留（`user/message` 的 data 即消息本体，`:extra` 在 `Message` 上）。核心类型化事件含 `environment/change`（`EnvironmentChangeData {id}`，dsh 0.4）。
+- `src/header.rs` — 规范会话头 `SessionHeader` 与 `Origin`（`subagent`/`side`/`rewind`，`as_str`/`from_wire`/`is_subagent`）；`event.rs` 再导出两者以保持既有路径（Phase 4 自 event.rs 拆出以满足尺寸阈值）。
 - `src/message.rs` / `src/content.rs` — 消息、内容块与附件引用。
-- `src/stream.rs` / `src/call_config.rs` — 模型流 chunk 与调用配置/工具 schema。
+- `src/stream.rs` / `src/call_config.rs` — 模型流 chunk 与调用配置/工具 schema。`finish` chunk 携带可选 `requestId`/`traceId`；`Failure`（dsh `LlmFailure`）携带可选 `traceId`；`FinishReasonKind::MaxTokens { maxTokens }` 仅在 `LlmRuntime` 降低输出上限时带值（结构体变体需逐变体 `rename_all`，枚举级 `rename_all` 不作用于变体字段）。
+- `src/message.rs` — `system-prompt` 来源的类型化 section admissions（`complete`/`reset` 只能为 `true`、`sections: SystemPromptSectionState[]`），流式解码器对畸形值回落 `Other`。
 - `src/acp.rs` — ACP v1 JSON-RPC 帧形状；`src/ids.rs` — 透明字符串新类型。
 - `src/outbound.rs` — 动态通道可增长 out buffer 的常量。
 - `src/vtable.rs` — 测试用 `HostExports` 手工装配脚手架：`inert_host_exports()`（全部 `STATUS_FAILED`）与 `realm_stubs`（五个 realm 入口接受成功：`spawn`/`retire`/`require` 三个 D33 静默臂 + 两个投射/委托臂 `audit`(v9) / `delegate`(v10)，供不驱动 realm 的测试共享，替代各 crate 的 `#[cfg(test)]` 副本）。

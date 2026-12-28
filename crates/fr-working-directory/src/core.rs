@@ -28,7 +28,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
-use crate::wire::CHANGE_EVENT;
+use crate::wire::ROOT_CHANGE_EVENT;
 
 /// The projection key (dsh `workingDirectory`).
 pub const PROJECTION_KEY: &str = "workingDirectory";
@@ -55,7 +55,7 @@ pub trait SessionLog: Send + Sync {
     /// The persistence refusal.
     fn read_from(&self, id: &str, from: u64) -> Result<ColdLog, String>;
 
-    /// Appends the durable change record (`working-directory/change`).
+    /// Appends the durable change record (`workspace-root/change`).
     ///
     /// # Errors
     ///
@@ -396,7 +396,10 @@ pub fn fold_from(seed: Option<&Value>, from_seq: Option<i64>, log: &ColdLog) -> 
             }) {
                 continue;
             }
-            if event.get("type") == Some(&Value::String(CHANGE_EVENT.to_owned()))
+            // A new reader sets the directory from `workspace-root/change`
+            // and ignores the retired `working-directory/change` (dsh
+            // 2026-11-13-workspace-root-change).
+            if event.get("type") == Some(&Value::String(ROOT_CHANGE_EVENT.to_owned()))
                 && let Some(cwd) = event.pointer("/data/cwd").and_then(Value::as_str)
             {
                 state = ProjectionState::At(cwd.to_owned());
@@ -847,7 +850,7 @@ fn fold_tail(base: Option<ProjectionState>, log: &ColdLog) -> ProjectionState {
     });
     if let Value::Array(items) = &log.events {
         for event in items {
-            if event.get("type") == Some(&Value::String(CHANGE_EVENT.to_owned()))
+            if event.get("type") == Some(&Value::String(ROOT_CHANGE_EVENT.to_owned()))
                 && let Some(cwd) = event.pointer("/data/cwd").and_then(Value::as_str)
             {
                 state = ProjectionState::At(cwd.to_owned());
@@ -892,248 +895,7 @@ fn quote(text: &str) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    //! Shared test seams: one std-fs directory leg plus the fake
-    //! log/inject pair (the in-process fakes the fr-tools-builtin arm
-    //! carried; the leg stands in for the wire carrier).
-
-    use super::{AgentInject, CHANGE_EVENT, ColdLog, DirectoryLeg, SessionLog};
-    use serde_json::Value;
-    use std::path::Path;
-    use std::sync::Mutex;
-
-    /// The std-fs directory leg (the dsh `resolveLocalTarget` algebra
-    /// for the test shapes: absolute inputs pass through, relative
-    /// inputs join the cwd; existence is a plain metadata probe).
-    #[derive(Debug, Default)]
-    pub struct StdLeg;
-
-    impl DirectoryLeg for StdLeg {
-        fn resolve(&self, path: &str, cwd: Option<&str>) -> Result<String, String> {
-            if Path::new(path).is_absolute() {
-                return Ok(path.to_owned());
-            }
-            let Some(cwd) = cwd else {
-                return Err("relative path without a cwd".to_owned());
-            };
-            Ok(Path::new(cwd).join(path).to_string_lossy().into_owned())
-        }
-
-        fn stat_is_directory(&self, target: &str) -> Result<Option<bool>, String> {
-            Ok(std::fs::metadata(target)
-                .ok()
-                .map(|metadata| metadata.is_dir()))
-        }
-
-        fn process_path(&self, target: &str) -> String {
-            std::fs::canonicalize(target).map_or_else(
-                |_| target.to_owned(),
-                |path| path.to_string_lossy().into_owned(),
-            )
-        }
-    }
-
-    /// One fake log: a fixed header and an appendable change list.
-    #[derive(Debug, Default)]
-    pub struct FakeLog {
-        header: Mutex<Option<Value>>,
-        seed: Mutex<Vec<String>>,
-        changes: Mutex<Vec<String>>,
-        /// The `from` index of every read, so a test can prove the
-        /// committed read asks for the tail instead of the whole log.
-        reads: Mutex<Vec<u64>>,
-        /// The current incarnation's creation instant (a `reset_to` call
-        /// advances it, simulating a re-created session).
-        created_at: Mutex<i64>,
-    }
-
-    impl FakeLog {
-        #[must_use]
-        pub fn with_header(cwd: &str) -> Self {
-            Self {
-                header: Mutex::new(Some(serde_json::json!({ "cwd": cwd }))),
-                ..Self::default()
-            }
-        }
-
-        #[must_use]
-        pub fn with_changes(paths: &[&str]) -> Self {
-            Self {
-                seed: Mutex::new(paths.iter().map(|path| (*path).to_owned()).collect()),
-                ..Self::default()
-            }
-        }
-
-        /// The committed change count (the append assertions).
-        ///
-        /// # Panics
-        ///
-        /// Panics when the change lock is poisoned.
-        pub fn change_count(&self) -> usize {
-            self.changes.lock().expect("changes").len()
-        }
-
-        /// Replaces the header (a re-created incarnation can record a
-        /// different original project).
-        pub fn set_header_cwd(&self, cwd: &str) {
-            *self.header.lock().expect("header") =
-                Some(serde_json::json!({ "cwd": cwd.to_owned() }));
-        }
-
-        /// Replaces the seeded history and appends with a fresh one (the
-        /// resume-over-a-fresh-log case).
-        ///
-        /// # Panics
-        ///
-        /// Panics when either log lock is poisoned.
-        pub fn reset_to(&self, paths: &[&str]) {
-            *self.seed.lock().expect("seed") =
-                paths.iter().map(|path| (*path).to_owned()).collect();
-            self.changes.lock().expect("changes").clear();
-            // A re-created session is a different incarnation, so its
-            // header differs even when its id and shape do not.
-            *self.created_at.lock().expect("created_at") += 1;
-        }
-
-        /// The `from` index of every read so far (the tail-read pin).
-        ///
-        /// # Panics
-        ///
-        /// Panics when the read-log lock is poisoned.
-        pub fn reads(&self) -> Vec<u64> {
-            self.reads.lock().expect("reads").clone()
-        }
-    }
-
-    impl SessionLog for FakeLog {
-        fn read_from(&self, _id: &str, from: u64) -> Result<ColdLog, String> {
-            self.reads.lock().expect("reads").push(from);
-            let mut header = self
-                .header
-                .lock()
-                .expect("header")
-                .clone()
-                .unwrap_or_else(|| serde_json::json!({}));
-            if let Value::Object(fields) = &mut header {
-                let created_at = *self.created_at.lock().expect("created_at");
-                fields
-                    .entry("id")
-                    .or_insert_with(|| Value::String("s1".to_owned()));
-                fields
-                    .entry("createdAt")
-                    .or_insert_with(|| Value::from(created_at));
-            }
-            // Chronology: the seeded history precedes every append.
-            let mut changes = self.seed.lock().expect("seed").clone();
-            changes.extend(self.changes.lock().expect("changes").iter().cloned());
-            let total = u64::try_from(changes.len()).unwrap_or(u64::MAX);
-            if from > total {
-                // The session face refuses an out-of-range window; the
-                // fake mirrors that contract so the restart arm is pinned
-                // against the real refusal shape.
-                return Err(format!(
-                    "session read range {from}..{total} is outside the log (0..{total})"
-                ));
-            }
-            let skip = usize::try_from(from).unwrap_or(usize::MAX);
-            let events = Value::Array(
-                changes
-                    .into_iter()
-                    .skip(skip)
-                    .map(|cwd| serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": cwd } }))
-                    .collect(),
-            );
-            Ok(ColdLog {
-                header,
-                inherited_event_count: 0,
-                events,
-                total: Some(total),
-            })
-        }
-
-        fn append(&self, _id: &str, cwd: &str) -> Result<(), String> {
-            self.changes.lock().expect("changes").push(cwd.to_owned());
-            Ok(())
-        }
-    }
-
-    /// One fake inject: records the queued notice messages and can be
-    /// armed to refuse.
-    #[derive(Debug, Default)]
-    pub struct FakeInject {
-        refused: std::sync::atomic::AtomicBool,
-        notices: Mutex<Vec<String>>,
-    }
-
-    impl FakeInject {
-        /// Arms the transport refusal.
-        #[must_use]
-        pub fn refusing() -> Self {
-            Self {
-                refused: std::sync::atomic::AtomicBool::new(true),
-                notices: Mutex::new(Vec::new()),
-            }
-        }
-
-        /// The recorded notice texts (the variant assertions).
-        ///
-        /// # Panics
-        ///
-        /// Panics when the notice lock is poisoned.
-        pub fn notices(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
-            self.notices.lock().expect("notices")
-        }
-    }
-
-    impl AgentInject for FakeInject {
-        fn inject(&self, _agent: &str, message: &Value) -> Result<(), String> {
-            if self.refused.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("inject transport down".to_owned());
-            }
-            let text = message
-                .pointer("/content/0/text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            self.notices.lock().expect("notices").push(text);
-            Ok(())
-        }
-    }
-
-    /// One unique scratch root per test (cleaned on drop); the
-    /// scripted directory set becomes real directories under it.
-    pub struct Scratch(std::path::PathBuf);
-
-    impl Scratch {
-        #[must_use]
-        pub fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "fr-wd-{tag}-{}-{}",
-                std::process::id(),
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir_all(&dir).expect("scratch dir creates");
-            Self(dir)
-        }
-
-        #[must_use]
-        pub fn path(&self, name: &str) -> String {
-            self.0.join(name).to_string_lossy().into_owned()
-        }
-
-        #[must_use]
-        pub fn make(&self, name: &str) -> String {
-            std::fs::create_dir_all(self.0.join(name)).expect("scratch subdir creates");
-            self.path(name)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-}
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod tests {
@@ -1170,8 +932,8 @@ mod tests {
             inherited_event_count: 0,
             events: Value::Array(vec![
                 serde_json::json!({ "type": "other/event", "data": { "cwd": "/x" } }),
-                serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": "/b" } }),
-                serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": "/c" } }),
+                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": "/b" } }),
+                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": "/c" } }),
             ]),
             total: Some(3),
         };
@@ -1191,8 +953,8 @@ mod tests {
             header: serde_json::json!({ "cwd": "/repo" }),
             inherited_event_count: 0,
             events: Value::Array(vec![
-                serde_json::json!({ "type": CHANGE_EVENT, "seq": 1, "data": { "cwd": "/a" } }),
-                serde_json::json!({ "type": CHANGE_EVENT, "seq": 2, "data": { "cwd": "/b" } }),
+                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "seq": 1, "data": { "cwd": "/a" } }),
+                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "seq": 2, "data": { "cwd": "/b" } }),
             ]),
             total: Some(2),
         };
@@ -1361,6 +1123,36 @@ mod tests {
         wd.set("s1", &scratch.path("target")).expect("second set");
         assert_eq!(log.change_count(), 1);
         assert_eq!(inject.notices().len(), 1);
+    }
+
+    /// dsh `WorkingDirectoryService.commit`: a real move appends one
+    /// user/message notice attributed to the `working-directory` source;
+    /// an unchanged directory appends nothing.
+    #[test]
+    fn a_real_move_appends_the_working_directory_user_notice() {
+        let (wd, log, inject, scratch) = domain(
+            FakeLog::default(),
+            FakeInject::default(),
+            &["launch", "target"],
+        );
+        wd.set("s1", &scratch.path("target")).expect("move");
+        let messages = inject.messages();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], serde_json::json!("user"));
+        assert_eq!(
+            messages[0]["source"]["kind"],
+            serde_json::json!("working-directory")
+        );
+        assert_eq!(log.change_count(), 1);
+        drop(messages);
+        wd.set("s1", &scratch.path("target"))
+            .expect("same directory");
+        assert_eq!(
+            inject.messages().len(),
+            1,
+            "no notice for an unchanged directory"
+        );
+        assert_eq!(log.change_count(), 1);
     }
 
     /// A notice refusal is contained: the commit stands (the dsh
@@ -1549,7 +1341,7 @@ mod tests {
                             .skip(skip)
                             .take(2)
                             .map(|cwd| {
-                                serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": cwd } })
+                                serde_json::json!({ "type": ROOT_CHANGE_EVENT, "data": { "cwd": cwd } })
                             })
                             .collect(),
                     ),

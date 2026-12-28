@@ -1296,6 +1296,8 @@ mod tests {
                         fr_wire::call_config::FinishReasonKind::Stop,
                     ),
                     replay_state: None,
+                    request_id: None,
+                    trace_id: None,
                 }),
             ];
             Box::pin(StraightStream {

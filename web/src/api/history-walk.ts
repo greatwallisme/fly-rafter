@@ -28,7 +28,7 @@ export async function walkOlderPage(args: {
 }): Promise<OlderPage | undefined> {
   const page = await callApi<{ records: readonly { event: SessionEventLike }[]; hasMore: boolean }>(
     createWebConnectionRpc(),
-    'session/page',
+    'session/events',
     {
       address: args.address,
       throughSeq: args.cursor,

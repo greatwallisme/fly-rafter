@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use fr_wire::content::RawObject;
-use fr_wire::event::{SessionEvent, SessionEventData, SessionHeader, TurnStartData};
+use fr_wire::event::{Origin, SessionEvent, SessionEventData, SessionHeader, TurnStartData};
 use fr_wire::ids::{SessionId, SessionSeq};
 use serde_json::{Value, json};
 
 use crate::array::{ArraySessionData, ReadonlyArraySessionData};
 use crate::data::{
     FnStateDefinition, ReadonlySessionData, SessionData, SessionDataCreateOptions,
-    SessionDataService, SessionForkOptions, build_fork_creation,
+    SessionDataService, SessionForkMeta, SessionForkOptions, build_fork_creation,
 };
 use crate::error::{
     SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_STATE_INVALID_PERSISTED_FORM,
@@ -316,6 +316,53 @@ fn fork_creation_validates_the_boundary_and_builds_the_child() {
         &creation.options.seed[1].data,
         fr_wire::event::SessionEventData::SessionEndSeed(data) if data.inherited.is_some()
     ));
+}
+
+/// dsh `buildForkCreation`: a normal fork passes no meta, so its header
+/// carries neither `origin` nor `parentSession` (an independent Session);
+/// a classified child (`subagent`, `side`, `rewind`) records both from the
+/// caller's meta.
+#[test]
+fn fork_header_records_parent_session_only_for_a_classified_child() {
+    let core = Arc::new(SessionDataServiceCore::new());
+    let source = ArraySessionData::new(
+        header("s1"),
+        vec![turn_start(0, 1), turn_start(1, 2)],
+        0,
+        Arc::clone(&core),
+    );
+    let options = |meta: Option<SessionForkMeta>| SessionForkOptions {
+        at: 0,
+        meta,
+        created_at: 2_000,
+    };
+    let ordinary =
+        build_fork_creation(&source, SessionId::new("c-plain"), options(None)).expect("ordinary");
+    assert!(ordinary.header.is_seeded);
+    assert_eq!(ordinary.header.parent_session, None);
+    assert_eq!(ordinary.header.origin, None);
+    for (id, origin) in [
+        ("c-sub", Origin::Subagent),
+        ("c-side", Origin::Side),
+        ("c-rewind", Origin::Rewind),
+    ] {
+        let child = build_fork_creation(
+            &source,
+            SessionId::new(id),
+            options(Some(SessionForkMeta {
+                parent_session: Some(SessionId::new("s1")),
+                origin: Some(origin),
+                ..SessionForkMeta::default()
+            })),
+        )
+        .expect("classified fork");
+        assert!(child.header.is_seeded);
+        assert_eq!(
+            child.header.parent_session.as_ref().map(SessionId::as_str),
+            Some("s1")
+        );
+        assert_eq!(child.header.origin, Some(origin));
+    }
 }
 
 /// A minimal in-memory service used to prove the service-binding contract:
