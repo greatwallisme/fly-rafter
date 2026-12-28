@@ -15,6 +15,10 @@ Fly Rafter (飞椽, command `fr`) is a Rust AI agent harness built on the [dougo
   <img src="assets/tui_screenshot.png" alt="Fly Rafter TUI screenshot" width="100%" />
 </p>
 
+<p align="center">
+  <img src="assets/web_screenshot.png" alt="Fly Rafter Web screenshot" width="100%" />
+</p>
+
 ## Status
 
 - **Milestones:** M1–M5 delivered — headless, TUI, ACP, SDK, and Web entries.

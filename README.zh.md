@@ -15,6 +15,10 @@ Fly Rafter（飞椽，命令 `fr`）是以 [dougong](https://crates.io/crates/do
   <img src="assets/tui_screenshot.png" alt="Fly Rafter TUI 截图" width="100%" />
 </p>
 
+<p align="center">
+  <img src="assets/web_screenshot.png" alt="Fly Rafter Web 截图" width="100%" />
+</p>
+
 ## 当前状态
 
 - **里程碑：** M1–M5 已交付，入口包括 headless、TUI、ACP、SDK 与 Web。
