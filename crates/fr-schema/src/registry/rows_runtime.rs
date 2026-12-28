@@ -1,6 +1,6 @@
 use super::{
-    MAX_SAFE_INTEGER, boolean_default_property, integer_property, number_property, object,
-    optional_boolean_property, optional_integer_property, optional_string_property,
+    MAX_SAFE_INTEGER, boolean_default_property, group_property, integer_property, number_property,
+    object, optional_boolean_property, optional_integer_property, optional_string_property,
     optional_unbounded_number_property, required_enum_property, required_string_property,
     string_property,
 };
@@ -81,13 +81,26 @@ pub(super) fn sandbox_row() -> Schema {
     ])
 }
 
-/// The `fr-session` row (dsh `dsh-session-persistence-jsonl` Config): the
-/// optional explicit root and the listing concurrency.
+/// The `fr-session` row (dsh `dsh-session-persistence-jsonl` Config plus the
+/// SQLite backend selection): the optional explicit root, backend, encoding,
+/// listing concurrency, and SQLite settings.
 pub(super) fn session_row() -> Schema {
     object(vec![
         optional_string_property(
             "root",
             "Root directory for all session files; omission uses FR_SESSIONS_ROOT, then <FR_HOME>/sessions.",
+        ),
+        string_property(
+            "backend",
+            &["zstd", "sqlite"],
+            "zstd",
+            "Session persistence backend: the default v4 JSONL+zstd backend or the SQLite event-row backend.",
+        ),
+        string_property(
+            "compression",
+            &["zstd", "none"],
+            "zstd",
+            "Physical encoding for the JSONL backend.",
         ),
         integer_property(
             "list-concurrency",
@@ -95,6 +108,45 @@ pub(super) fn session_row() -> Schema {
             Some(MAX_SAFE_INTEGER),
             3,
             "Maximum directory, header, and stat reads in flight across all concurrent listings.",
+        ),
+        group_property(
+            "sqlite",
+            "SQLite backend settings (used when backend is sqlite).",
+            vec![
+                integer_property(
+                    "busy-timeout-ms",
+                    0,
+                    Some(MAX_SAFE_INTEGER),
+                    5000,
+                    "Busy handler wait for a locked SQLite database, in milliseconds.",
+                ),
+                string_property(
+                    "recovery",
+                    &["replace", "report"],
+                    "replace",
+                    "What an open does when the SQLite database cannot be used: move the damaged file aside or refuse.",
+                ),
+                integer_property(
+                    "cold-after-days",
+                    0,
+                    Some(36500),
+                    30,
+                    "Days of inactivity before archiving an idle Session; 0 disables archiving.",
+                ),
+                string_property(
+                    "compression",
+                    &["zstd", "none"],
+                    "zstd",
+                    "Physical encoding for new SQLite event rows.",
+                ),
+                integer_property(
+                    "list-concurrency",
+                    1,
+                    Some(MAX_SAFE_INTEGER),
+                    3,
+                    "Concurrent filesystem reads for legacy metadata and routing records.",
+                ),
+            ],
         ),
     ])
 }

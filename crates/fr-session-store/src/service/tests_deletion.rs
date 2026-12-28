@@ -3,6 +3,7 @@
 //! blocking/release, reservation delete, and the capability-gated cascade.
 
 use super::tests::{call, make_service_at, store_disposed_session, store_session, temp_root};
+use fr_session_data_persisted::backend::{BackendConfig, BackendKind};
 
 /// dsh `SessionPersistence.capabilities()`: the JSONL backend deletes.
 #[test]
@@ -16,6 +17,48 @@ fn capabilities_report_jsonl_deletion_support() {
     )
     .expect("capabilities");
     assert_eq!(reply, serde_json::json!({ "delete": true }));
+}
+
+/// dsh `SessionPersistence.capabilities()`: the SQLite backend reports
+/// `delete: false` and every deletion member refuses before touching storage.
+#[test]
+fn capabilities_report_sqlite_deletion_unsupported_and_refuse_delete() {
+    let root = temp_root("capabilities-sqlite");
+    let clock: std::sync::Arc<dyn Fn() -> i64 + Send + Sync> = std::sync::Arc::new(|| 1_000);
+    let warn: std::sync::Arc<dyn Fn(String) + Send + Sync> = std::sync::Arc::new(|_| {});
+    let config = BackendConfig {
+        backend: BackendKind::Sqlite,
+        ..BackendConfig::default()
+    };
+    let mut service = super::SessionService::new_with_config(
+        root.path(),
+        fr_session::vocabulary::EventVocabulary::core(),
+        clock,
+        warn,
+        &config,
+    )
+    .expect("sqlite service");
+    let reply = call(
+        &mut service,
+        super::METHOD_PERSISTED_CAPABILITIES,
+        &serde_json::json!({}),
+    )
+    .expect("capabilities");
+    assert_eq!(reply, serde_json::json!({ "delete": false }));
+    let error = call(
+        &mut service,
+        super::METHOD_PERSISTED_DELETE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect_err("sqlite delete refuses");
+    assert!(error.contains("does not support deletion"), "got: {error}");
+    let error = call(
+        &mut service,
+        super::METHOD_PERSISTED_RESERVE_DELETION,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect_err("sqlite reserve refuses");
+    assert!(error.contains("does not support deletion"), "got: {error}");
 }
 
 /// dsh `reserveDeletion`/`release`: a held reservation refuses a write open

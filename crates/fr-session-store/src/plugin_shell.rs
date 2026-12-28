@@ -33,6 +33,10 @@ use dougong_abi::{
 };
 
 use fr_session::vocabulary::EventVocabulary;
+use fr_session_data_persisted::backend::{
+    BackendConfig, BackendKind, RecoveryMode, SqliteSettings,
+};
+use fr_session_data_persisted::persist::JsonlCompression;
 
 /// The provided-service name consumers inject (the dsh domain service
 /// name; batch 2a renamed it from the crate name — every consumer already
@@ -82,10 +86,15 @@ impl std::fmt::Debug for ShellState {
 }
 
 /// The parsed row config (the fr-session rail vocabulary): the optional
-/// explicit session root. Omitted, null, or blank values fall back to
-/// the baked environment chain (PRD 19.2 item 40).
+/// explicit session root and the persistence backend selection. Omitted,
+/// null, or blank values fall back to the baked environment chain (PRD
+/// 19.2 item 40).
 struct RowConfig {
     root: Option<String>,
+    backend: BackendKind,
+    compression: JsonlCompression,
+    list_concurrency: usize,
+    sqlite: SqliteSettings,
 }
 
 impl RowConfig {
@@ -93,20 +102,149 @@ impl RowConfig {
     /// empty row. Unknown keys are ignored (the fr-tools precedent: the
     /// assembly rail owns the closed-object gate).
     fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let default = Self {
+            root: None,
+            backend: BackendKind::Zstd,
+            compression: JsonlCompression::Zstd,
+            list_concurrency: 3,
+            sqlite: SqliteSettings::default(),
+        };
         if bytes.is_empty() {
-            return Ok(Self { root: None });
+            return Ok(default);
         }
         let value: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|error| format!("fr-session config: {error}"))?;
         if value.is_null() {
-            return Ok(Self { root: None });
+            return Ok(default);
         }
         let root = match value.get("root") {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(root)) => Some(root.clone()),
             Some(_) => return Err("fr-session config: root must be a string".to_owned()),
         };
-        Ok(Self { root })
+        let backend = match value.get("backend") {
+            None | Some(serde_json::Value::Null) => BackendKind::Zstd,
+            Some(serde_json::Value::String(name)) if name == "zstd" => BackendKind::Zstd,
+            Some(serde_json::Value::String(name)) if name == "sqlite" => BackendKind::Sqlite,
+            Some(_) => {
+                return Err("fr-session config: backend must be \"zstd\" or \"sqlite\"".to_owned());
+            }
+        };
+        let compression = parse_compression(value.get("compression"), JsonlCompression::Zstd)?;
+        let list_concurrency =
+            parse_positive_usize(value.get("list-concurrency"), 3, "list-concurrency")?;
+        let mut sqlite = SqliteSettings::default();
+        if let Some(sqlite_value) = value.get("sqlite")
+            && !sqlite_value.is_null()
+        {
+            let object = sqlite_value
+                .as_object()
+                .ok_or_else(|| "fr-session config: sqlite must be an object".to_owned())?;
+            if let Some(value) = object.get("busy-timeout-ms") {
+                sqlite.busy_timeout_ms =
+                    parse_non_negative_u64(value, 5_000, "sqlite.busy-timeout-ms")?;
+            }
+            if let Some(value) = object.get("recovery") {
+                sqlite.recovery = match value {
+                    serde_json::Value::Null => RecoveryMode::Replace,
+                    serde_json::Value::String(name) if name == "replace" => RecoveryMode::Replace,
+                    serde_json::Value::String(name) if name == "report" => RecoveryMode::Report,
+                    _ => {
+                        return Err(
+                            "fr-session config: sqlite.recovery must be \"replace\" or \"report\""
+                                .to_owned(),
+                        );
+                    }
+                };
+            }
+            if let Some(value) = object.get("cold-after-days") {
+                let days = parse_non_negative_u64(value, 30, "sqlite.cold-after-days")?;
+                sqlite.cold_after_days = u32::try_from(days).map_err(|_error| {
+                    "fr-session config: sqlite.cold-after-days must be at most 36500".to_owned()
+                })?;
+                if sqlite.cold_after_days > 36_500 {
+                    return Err(
+                        "fr-session config: sqlite.cold-after-days must be at most 36500"
+                            .to_owned(),
+                    );
+                }
+            }
+            if let Some(value) = object.get("compression") {
+                sqlite.compression = parse_compression(Some(value), sqlite.compression)?;
+            }
+            if let Some(value) = object.get("list-concurrency") {
+                sqlite.list_concurrency = parse_positive_usize(
+                    Some(value),
+                    sqlite.list_concurrency,
+                    "sqlite.list-concurrency",
+                )?;
+            }
+        }
+        Ok(Self {
+            root,
+            backend,
+            compression,
+            list_concurrency,
+            sqlite,
+        })
+    }
+
+    const fn backend_config(&self) -> BackendConfig {
+        BackendConfig {
+            backend: self.backend,
+            compression: self.compression,
+            list_concurrency: self.list_concurrency,
+            sqlite: self.sqlite,
+        }
+    }
+}
+
+fn parse_compression(
+    value: Option<&serde_json::Value>,
+    default: JsonlCompression,
+) -> Result<JsonlCompression, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(default),
+        Some(serde_json::Value::String(name)) if name == "zstd" => Ok(JsonlCompression::Zstd),
+        Some(serde_json::Value::String(name)) if name == "none" => Ok(JsonlCompression::None),
+        Some(_) => Err("fr-session config: compression must be \"zstd\" or \"none\"".to_owned()),
+    }
+}
+
+fn parse_positive_usize(
+    value: Option<&serde_json::Value>,
+    default: usize,
+    name: &str,
+) -> Result<usize, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(default),
+        Some(serde_json::Value::Number(number)) => {
+            let value = number
+                .as_u64()
+                .filter(|value| *value >= 1)
+                .ok_or_else(|| format!("fr-session config: {name} must be a positive integer"))?;
+            usize::try_from(value)
+                .map_err(|_error| format!("fr-session config: {name} is out of range"))
+        }
+        Some(_) => Err(format!(
+            "fr-session config: {name} must be a positive integer"
+        )),
+    }
+}
+
+fn parse_non_negative_u64(
+    value: &serde_json::Value,
+    default: u64,
+    name: &str,
+) -> Result<u64, String> {
+    match value {
+        serde_json::Value::Null => Ok(default),
+        serde_json::Value::Number(number) => number
+            .as_u64()
+            .ok_or_else(|| format!("fr-session config: {name} must be a non-negative integer")),
+        _ => Err(format!(
+            "fr-session config: {name} must be a non-negative integer"
+        )),
     }
 }
 
@@ -124,6 +262,15 @@ impl ShellState {
     /// `root` key); an absent or blank value keeps the baked chain.
     #[must_use]
     pub fn try_new_with_root(explicit_root: Option<&str>) -> Option<Self> {
+        Self::try_new_with_config(explicit_root, &BackendConfig::default())
+    }
+
+    /// Assembles the state over an explicit root and backend config.
+    #[must_use]
+    pub fn try_new_with_config(
+        explicit_root: Option<&str>,
+        config: &BackendConfig,
+    ) -> Option<Self> {
         let vocabulary = EventVocabulary::core();
         // The session-persistence band rides the same assembled runtime the
         // rlib face tests drive: resolved root, core vocabulary, the wall
@@ -141,8 +288,14 @@ impl ShellState {
             let _ = writeln!(std::io::stderr(), "fr: session: {message}");
         });
         let root = resolve_sessions_root(explicit_root);
-        let service =
-            crate::service::SessionService::new(&root, vocabulary.clone(), clock, warn).ok()?;
+        let service = crate::service::SessionService::new_with_config(
+            &root,
+            vocabulary.clone(),
+            clock,
+            warn,
+            config,
+        )
+        .ok()?;
         Some(Self {
             vocabulary,
             service,
@@ -375,7 +528,8 @@ unsafe extern "C" fn setup(
         // A malformed row config declines activation fail-closed.
         return std::ptr::null_mut();
     };
-    let Some(state) = ShellState::try_new_with_root(row.root.as_deref()) else {
+    let Some(state) = ShellState::try_new_with_config(row.root.as_deref(), &row.backend_config())
+    else {
         return std::ptr::null_mut();
     };
     Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()

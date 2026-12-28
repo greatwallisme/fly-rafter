@@ -36,6 +36,22 @@ pub enum PersistError {
     /// or a plain validation `Error`.
     #[error("{0}")]
     InvalidInput(String),
+    /// The SQLite database is locked by another process past the busy
+    /// timeout (dsh `SESSION_STORAGE_LOCKED`).
+    #[error("{0}")]
+    Locked(String),
+    /// The SQLite database is a foreign, newer, or incomplete schema
+    /// (dsh `SESSION_STORAGE_FORMAT`).
+    #[error("{0}")]
+    Format(String),
+    /// A SQLite schema upgrade step failed (dsh `SESSION_STORAGE_UPGRADE`).
+    #[error("{0}")]
+    Upgrade(String),
+    /// A SQLite storage fault that is neither corruption nor a lock
+    /// (dsh `SESSION_STORAGE_MISSING`/`SESSION_STORAGE_FAILED`/
+    /// `SESSION_STORAGE_UNKNOWN`/`SESSION_STORAGE_PUBLICATION`).
+    #[error("{0}")]
+    Storage(String),
     /// Several failures aggregated under one dsh `AggregateError`; the
     /// display text is the aggregate message, the causes stay inspectable.
     #[error("{message}")]
@@ -62,6 +78,10 @@ impl Clone for PersistError {
             Self::ReadOnly(message) => Self::ReadOnly(message.clone()),
             Self::HandleClosed(message) => Self::HandleClosed(message.clone()),
             Self::InvalidInput(message) => Self::InvalidInput(message.clone()),
+            Self::Locked(message) => Self::Locked(message.clone()),
+            Self::Format(message) => Self::Format(message.clone()),
+            Self::Upgrade(message) => Self::Upgrade(message.clone()),
+            Self::Storage(message) => Self::Storage(message.clone()),
             Self::Aggregate { message, errors } => Self::Aggregate {
                 message: message.clone(),
                 errors: errors.clone(),
@@ -88,6 +108,10 @@ impl PersistError {
             | Self::ReadOnly(message)
             | Self::HandleClosed(message)
             | Self::InvalidInput(message)
+            | Self::Locked(message)
+            | Self::Format(message)
+            | Self::Upgrade(message)
+            | Self::Storage(message)
             | Self::Aggregate { message, .. } => message,
             Self::Io(_) => "",
         }

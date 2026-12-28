@@ -113,6 +113,8 @@ dougong-loader = "0.12.1"
 libc = "0.2"
 zstd = "0.14"
 zstd-safe = "8"
+# Session persistence SQLite backend (Phase 5 decision: rusqlite bundled, SQLite 3.54.1).
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"

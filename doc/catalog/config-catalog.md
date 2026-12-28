@@ -414,7 +414,15 @@ Plugins: 61.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `root` | string 或 null 或 表达式（!!js） | 否 | — | — | Root directory for all session files; omission uses FR_SESSIONS_ROOT, then <FR_HOME>/sessions. |
+| `backend` | string 或 null 或 表达式（!!js） | 否 | zstd | — | Session persistence backend: the default v4 JSONL+zstd backend or the SQLite event-row backend. |
+| `compression` | string 或 null 或 表达式（!!js） | 否 | zstd | — | Physical encoding for the JSONL backend. |
 | `list-concurrency` | integer 或 null 或 表达式（!!js） | 否 | 3 | — | Maximum directory, header, and stat reads in flight across all concurrent listings. |
+| `sqlite` | object 或 null 或 表达式（!!js） | 否 | — | — | SQLite backend settings (used when backend is sqlite). |
+| `sqlite.busy-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | Busy handler wait for a locked SQLite database, in milliseconds. |
+| `sqlite.recovery` | string 或 null 或 表达式（!!js） | 否 | replace | — | What an open does when the SQLite database cannot be used: move the damaged file aside or refuse. |
+| `sqlite.cold-after-days` | integer 或 null 或 表达式（!!js） | 否 | 30 | — | Days of inactivity before archiving an idle Session; 0 disables archiving. |
+| `sqlite.compression` | string 或 null 或 表达式（!!js） | 否 | zstd | — | Physical encoding for new SQLite event rows. |
+| `sqlite.list-concurrency` | integer 或 null 或 表达式（!!js） | 否 | 3 | — | Concurrent filesystem reads for legacy metadata and routing records. |
 
 ## `fr-session-title`
 

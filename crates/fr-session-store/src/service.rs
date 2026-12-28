@@ -45,6 +45,7 @@ use fr_session_data::{
     DataView, SessionDataId, SessionStateHandle, SessionStateRegistration, SessionStoredStateRows,
 };
 use fr_session_data_persisted::PersistedSessionDataService;
+use fr_session_data_persisted::backend::{BackendConfig, PersistedBackend};
 use fr_session_data_persisted::persist::PersistError;
 use fr_session_data_persisted::persist::tracker::lock;
 use fr_wire::event::SessionEvent;
@@ -274,8 +275,28 @@ impl SessionService {
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
         warn: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<Self, PersistError> {
-        let provider =
-            PersistedSessionDataService::new(root, known, Arc::clone(&clock), Arc::clone(&warn))?;
+        Self::new_with_config(root, known, clock, warn, &BackendConfig::default())
+    }
+
+    /// Assembles the runtime over the selected persistence backend config.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend build failure or a state-registration refusal.
+    pub fn new_with_config(
+        root: &Path,
+        known: EventVocabulary,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        warn: Arc<dyn Fn(String) + Send + Sync>,
+        config: &BackendConfig,
+    ) -> Result<Self, PersistError> {
+        let provider = PersistedSessionDataService::new_with_config(
+            root,
+            known,
+            Arc::clone(&clock),
+            Arc::clone(&warn),
+            config,
+        )?;
         let mut state_handles = Vec::new();
         for definition in [request_header_definition(), request_context_definition()] {
             let registration = SessionStateRegistration::new(definition)
@@ -372,7 +393,7 @@ impl SessionService {
 
     /// The persistence backend (stat/list/flush/teardown face).
     #[must_use]
-    pub fn backend(&self) -> &Arc<fr_session_data_persisted::JsonlBackend> {
+    pub fn backend(&self) -> &Arc<dyn PersistedBackend> {
         self.provider.backend()
     }
 

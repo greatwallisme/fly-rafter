@@ -16,9 +16,12 @@ use fr_wire::event::{SessionEvent, SessionEventData, SessionHeader};
 use fr_wire::ids::{SAFE_INTEGER_MAX, SessionId};
 
 use fr_session::persist::{
-    DeletionReservation, JsonlBackend, JsonlSessionHandle, PersistError, SessionAccess,
-    SessionPersistenceCapabilities, SessionSnapshot, export::serialize_session_log,
-    read::ReadOutcome,
+    PersistError, SessionAccess, SessionPersistenceCapabilities, SessionSnapshot,
+    export::serialize_session_log, read::ReadOutcome,
+};
+
+use crate::backend::{
+    BackendConfig, PersistedBackend, PersistedHandle, Reservation, build_backend,
 };
 
 /// The shared read-path vocabulary aggregate (the backend's decode gate and
@@ -28,7 +31,7 @@ pub type SharedVocabulary = Arc<Mutex<EventVocabulary>>;
 /// The persisted `SessionData` service: creates and opens data over the JSONL
 /// backend and owns the State Map.
 pub struct PersistedSessionDataService {
-    backend: Arc<JsonlBackend>,
+    backend: Arc<dyn PersistedBackend>,
     core: Arc<SessionDataServiceCore>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     warn: Arc<dyn Fn(String) + Send + Sync>,
@@ -36,7 +39,7 @@ pub struct PersistedSessionDataService {
     /// Open deletion reservations by token (dsh `reserveDeletion` →
     /// `SessionDeletionReservation`), shared across handle clones so a
     /// reservation taken through one face releases through another.
-    reservations: Arc<Mutex<std::collections::HashMap<String, DeletionReservation>>>,
+    reservations: Arc<Mutex<std::collections::HashMap<String, Box<dyn Reservation>>>>,
     /// The reservation token counter.
     reservation_counter: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -63,10 +66,24 @@ impl PersistedSessionDataService {
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
         warn: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<Arc<Self>, PersistError> {
+        Self::new_with_config(root, known, clock, warn, &BackendConfig::default())
+    }
+
+    /// Builds the provider over `root` with the selected backend config.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend build failure (an unusable root, a failed
+    /// scheduler spawn, or a SQLite open refusal).
+    pub fn new_with_config(
+        root: &Path,
+        known: EventVocabulary,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        warn: Arc<dyn Fn(String) + Send + Sync>,
+        config: &BackendConfig,
+    ) -> Result<Arc<Self>, PersistError> {
         let known: SharedVocabulary = Arc::new(Mutex::new(known));
-        let backend = JsonlBackend::builder(root, Arc::clone(&known))
-            .warn_hook(Arc::clone(&warn))
-            .build()?;
+        let backend = build_backend(root, Arc::clone(&known), Arc::clone(&warn), config)?;
         Ok(Arc::new(Self {
             backend,
             core: Arc::new(SessionDataServiceCore::new()),
@@ -86,7 +103,7 @@ impl PersistedSessionDataService {
 
     /// The persistence backend.
     #[must_use]
-    pub const fn backend(&self) -> &Arc<JsonlBackend> {
+    pub fn backend(&self) -> &Arc<dyn PersistedBackend> {
         &self.backend
     }
 
@@ -114,9 +131,7 @@ impl PersistedSessionDataService {
     ///
     /// Returns the vocabulary refusal for a duplicate declaration.
     pub fn declare_types(&self, types: &[String]) -> Result<(), String> {
-        self.backend
-            .declare_types(types)
-            .map_err(|error| error.to_string())
+        self.backend.declare_types(types)
     }
 
     /// Idempotent activation-time declare.
@@ -125,9 +140,7 @@ impl PersistedSessionDataService {
     ///
     /// Returns the vocabulary refusal for an unknown-subset collision.
     pub fn ensure_event_types(&self, types: &[String]) -> Result<(), String> {
-        self.backend
-            .ensure_event_types(types)
-            .map_err(|error| error.to_string())
+        self.backend.ensure_event_types(types)
     }
 
     /// Whether the read-path vocabulary knows one event type.
@@ -173,8 +186,8 @@ impl PersistedSessionDataService {
     /// `SessionPersistence.capabilities`): the JSONL backend deletes stored
     /// sessions.
     #[must_use]
-    pub const fn capabilities(&self) -> SessionPersistenceCapabilities {
-        SessionPersistenceCapabilities::DELETING
+    pub fn capabilities(&self) -> SessionPersistenceCapabilities {
+        self.backend.capabilities()
     }
 
     /// Reserves one stored session for deletion (dsh `reserveDeletion`) and
@@ -186,7 +199,7 @@ impl PersistedSessionDataService {
     ///
     /// The reservation refusals of [`fr_session::persist::reserve_deletion`].
     pub fn reserve_deletion(&self, id: &SessionId) -> Result<String, PersistError> {
-        let reservation = fr_session::persist::reserve_deletion(&self.backend, id)?;
+        let reservation = self.backend.reserve_deletion(id)?;
         let token = format!(
             "deletion-{}",
             self.reservation_counter
@@ -224,7 +237,7 @@ impl PersistedSessionDataService {
             })
     }
 
-    fn take_reservation(&self, token: &str) -> Result<DeletionReservation, PersistError> {
+    fn take_reservation(&self, token: &str) -> Result<Box<dyn Reservation>, PersistError> {
         self.reservations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -550,13 +563,7 @@ impl SessionDataService for PersistedSessionDataService {
             options.inherited_event_count,
             fr_session::session::SeedMode::Snapshot,
         )?;
-        if let Some(parent) = &options.parent_source {
-            prepare_fork_log(&self.backend, &mut log, parent)?;
-        }
-        let handle = self
-            .backend
-            .create(&log.header, log.inherited_event_count)
-            .map_err(persist_to_data_error)?;
+        let handle = self.create_handle(&mut log, options.parent_source.as_ref())?;
         Ok(Box::new(PersistedSessionData::new(
             log,
             Arc::new(self.clone_handle()),
@@ -571,7 +578,7 @@ impl SessionDataService for PersistedSessionDataService {
             .backend
             .open(id, SessionAccess::Write)
             .map_err(persist_to_data_error)?;
-        let log = match prepare_write_log(&handle) {
+        let log = match prepare_write_log(handle.as_ref()) {
             Ok(log) => log,
             Err(error) => {
                 let _ = handle.close();
@@ -686,12 +693,44 @@ impl PersistedSessionDataService {
             known: Arc::clone(&self.known),
         }
     }
+
+    fn create_handle(
+        &self,
+        log: &mut fr_session::CheckSessionLogResult,
+        parent: Option<&fr_session_data::ParentSource>,
+    ) -> Result<Box<dyn PersistedHandle>, SessionDataError> {
+        create_backend_handle(&self.backend, log, parent)
+    }
+}
+
+fn create_backend_handle(
+    backend: &Arc<dyn PersistedBackend>,
+    log: &mut fr_session::CheckSessionLogResult,
+    parent: Option<&fr_session_data::ParentSource>,
+) -> Result<Box<dyn PersistedHandle>, SessionDataError> {
+    if let Some(parent) = parent {
+        prepare_fork_log(backend, log, parent)?;
+        let inherited = usize::try_from(log.inherited_event_count).unwrap_or(usize::MAX);
+        let continuation = log.events.get(inherited..).unwrap_or(&[]).to_vec();
+        backend
+            .create_fork(
+                &log.header,
+                log.inherited_event_count,
+                parent,
+                &continuation,
+            )
+            .map_err(persist_to_data_error)
+    } else {
+        backend
+            .create(&log.header, log.inherited_event_count)
+            .map_err(persist_to_data_error)
+    }
 }
 
 /// The service state a data object binds: the same backend, core, clock,
 /// warn sink, and vocabulary as the creating service instance.
 pub struct ServiceHandle {
-    backend: Arc<JsonlBackend>,
+    backend: Arc<dyn PersistedBackend>,
     core: Arc<SessionDataServiceCore>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     warn: Arc<dyn Fn(String) + Send + Sync>,
@@ -719,13 +758,8 @@ impl ServiceHandle {
             options.inherited_event_count,
             fr_session::session::SeedMode::Snapshot,
         )?;
-        if let Some(parent) = &options.parent_source {
-            prepare_fork_log(&self.backend, &mut log, parent)?;
-        }
-        let handle = self
-            .backend
-            .create(&log.header, log.inherited_event_count)
-            .map_err(persist_to_data_error)?;
+        let handle =
+            create_backend_handle(&self.backend, &mut log, options.parent_source.as_ref())?;
         Ok(Box::new(PersistedSessionData::new(
             log,
             Arc::new(self.clone_handle()),
@@ -892,7 +926,7 @@ impl SessionData for ReadonlyPersistedSessionData {
 /// Writable persisted Session data: the read-only data plus its write handle.
 pub struct PersistedSessionData {
     inner: ReadonlyPersistedSessionData,
-    handle: JsonlSessionHandle,
+    handle: Box<dyn PersistedHandle>,
     stored_count: usize,
 }
 
@@ -909,7 +943,7 @@ impl PersistedSessionData {
     fn new(
         log: fr_session::CheckSessionLogResult,
         service: Arc<ServiceHandle>,
-        handle: JsonlSessionHandle,
+        handle: Box<dyn PersistedHandle>,
         stored_count: usize,
     ) -> Self {
         Self {
@@ -1007,7 +1041,7 @@ impl SessionData for PersistedSessionData {
 /// Reads a write-opened handle's log, closes an interrupted final turn,
 /// stores the closers and the restore marker, and returns the validated log.
 fn prepare_write_log(
-    handle: &JsonlSessionHandle,
+    handle: &dyn PersistedHandle,
 ) -> Result<fr_session::CheckSessionLogResult, SessionDataError> {
     let read = handle
         .read(0, SAFE_INTEGER_MAX)
@@ -1043,7 +1077,7 @@ fn prepare_write_log(
 /// from `endSeq` on, append the inherited marker, and replay the complete
 /// child log before any byte is stored.
 fn prepare_fork_log(
-    backend: &Arc<JsonlBackend>,
+    backend: &Arc<dyn PersistedBackend>,
     log: &mut fr_session::CheckSessionLogResult,
     parent: &fr_session_data::ParentSource,
 ) -> Result<(), SessionDataError> {
@@ -1079,7 +1113,7 @@ fn prepare_fork_log(
 /// [`SessionDataError::ForkParentNotFound`] for a missing parent,
 /// [`SessionDataError::ForkPrefixNotPersisted`] for a short one.
 fn stored_fork_prefix(
-    backend: &Arc<JsonlBackend>,
+    backend: &Arc<dyn PersistedBackend>,
     parent: &fr_session_data::ParentSource,
 ) -> Result<Vec<SessionEvent>, SessionDataError> {
     if backend.has_writer(&parent.session_id) {

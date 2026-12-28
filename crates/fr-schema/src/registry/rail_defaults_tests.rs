@@ -395,9 +395,20 @@ fn sandbox_config_pins_the_default_mode() {
 }
 
 #[test]
-fn session_config_pins_root_and_list_concurrency() {
+fn session_config_pins_root_backend_and_sqlite_settings() {
     let schema = lookup("fr-session-store").expect("the session declaration");
-    assert_eq!(names(schema), vec!["root", "list-concurrency"]);
+    assert_eq!(
+        names(schema),
+        vec![
+            "root",
+            "backend",
+            "compression",
+            "list-concurrency",
+            "sqlite"
+        ]
+    );
+    assert_eq!(default_of(schema, "backend"), serde_json::json!("zstd"));
+    assert_eq!(default_of(schema, "compression"), serde_json::json!("zstd"));
     assert_eq!(default_of(schema, "list-concurrency"), serde_json::json!(3));
     assert_eq!(violations(schema, &serde_json::json!({})), 0);
     assert_eq!(
@@ -407,8 +418,38 @@ fn session_config_pins_root_and_list_concurrency() {
         ),
         0
     );
+    assert_eq!(
+        violations(
+            schema,
+            &serde_json::json!({
+                "backend": "sqlite",
+                "sqlite": {
+                    "busy-timeout-ms": 1000,
+                    "recovery": "report",
+                    "cold-after-days": 0,
+                    "compression": "none",
+                    "list-concurrency": 2
+                }
+            })
+        ),
+        0
+    );
     assert!(violations(schema, &serde_json::json!({"root": 7})) > 0);
     assert!(violations(schema, &serde_json::json!({"list-concurrency": 0})) > 0);
+    assert!(violations(schema, &serde_json::json!({"backend": "turso"})) > 0);
+    assert!(
+        violations(
+            schema,
+            &serde_json::json!({"sqlite": {"recovery": "ignore"}})
+        ) > 0
+    );
+    assert!(
+        violations(
+            schema,
+            &serde_json::json!({"sqlite": {"cold-after-days": 40000}})
+        ) > 0
+    );
+    assert!(violations(schema, &serde_json::json!({"sqlite": {"unknown": 1}})) > 0);
 }
 
 #[test]

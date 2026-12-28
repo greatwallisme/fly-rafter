@@ -4,6 +4,8 @@ use super::{
     baked_sessions_root_from, dispatch, resolve_sessions_root_from,
 };
 use fr_session::vocabulary::EventVocabulary;
+use fr_session_data_persisted::backend::{BackendKind, RecoveryMode};
+use fr_session_data_persisted::persist::JsonlCompression;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -235,6 +237,61 @@ fn session_row_config_parses_root() {
             .root,
         None
     );
+}
+
+#[test]
+fn session_row_config_parses_backend_and_sqlite_settings() {
+    let defaults = RowConfig::parse(b"{}").expect("defaults");
+    assert_eq!(defaults.backend, BackendKind::Zstd);
+    assert_eq!(defaults.compression, JsonlCompression::Zstd);
+    assert_eq!(defaults.list_concurrency, 3);
+    assert_eq!(defaults.sqlite.busy_timeout_ms, 5_000);
+    assert_eq!(defaults.sqlite.recovery, RecoveryMode::Replace);
+    assert_eq!(defaults.sqlite.cold_after_days, 30);
+    assert_eq!(defaults.sqlite.compression, JsonlCompression::Zstd);
+    assert_eq!(defaults.sqlite.list_concurrency, 3);
+
+    let row = RowConfig::parse(
+        br#"{"backend":"sqlite","compression":"none","list-concurrency":2,"sqlite":{"busy-timeout-ms":1000,"recovery":"report","cold-after-days":0,"compression":"zstd","list-concurrency":4}}"#,
+    )
+    .expect("sqlite row");
+    assert_eq!(row.backend, BackendKind::Sqlite);
+    assert_eq!(row.compression, JsonlCompression::None);
+    assert_eq!(row.list_concurrency, 2);
+    assert_eq!(row.sqlite.busy_timeout_ms, 1_000);
+    assert_eq!(row.sqlite.recovery, RecoveryMode::Report);
+    assert_eq!(row.sqlite.cold_after_days, 0);
+    assert_eq!(row.sqlite.compression, JsonlCompression::Zstd);
+    assert_eq!(row.sqlite.list_concurrency, 4);
+    let config = row.backend_config();
+    assert_eq!(config.backend, BackendKind::Sqlite);
+    assert_eq!(config.sqlite.recovery, RecoveryMode::Report);
+
+    // Omitted sqlite encoding/concurrency keep their own defaults.
+    let independent = RowConfig::parse(
+        br#"{"backend":"sqlite","compression":"none","list-concurrency":5,"sqlite":{}}"#,
+    )
+    .expect("independent sqlite");
+    assert_eq!(independent.sqlite.compression, JsonlCompression::Zstd);
+    assert_eq!(independent.sqlite.list_concurrency, 3);
+
+    for invalid in [
+        br#"{"backend":"turso"}"#.as_slice(),
+        br#"{"compression":"gzip"}"#.as_slice(),
+        br#"{"list-concurrency":0}"#.as_slice(),
+        br#"{"sqlite":7}"#.as_slice(),
+        br#"{"sqlite":{"busy-timeout-ms":-1}}"#.as_slice(),
+        br#"{"sqlite":{"recovery":"ignore"}}"#.as_slice(),
+        br#"{"sqlite":{"cold-after-days":40000}}"#.as_slice(),
+        br#"{"sqlite":{"compression":"gzip"}}"#.as_slice(),
+        br#"{"sqlite":{"list-concurrency":0}}"#.as_slice(),
+    ] {
+        assert!(
+            RowConfig::parse(invalid).is_err(),
+            "invalid config accepted: {}",
+            String::from_utf8_lossy(invalid)
+        );
+    }
 }
 
 /// One temp directory removed on drop (the backend-test pattern).
