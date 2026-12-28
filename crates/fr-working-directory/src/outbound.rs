@@ -160,42 +160,37 @@ impl WireSessionLog {
 
 impl SessionLog for WireSessionLog {
     fn read_from(&self, id: &str, from: u64) -> Result<ColdLog, String> {
-        // The tail window: the session face takes a half-open index
-        // range, so the owner's already-folded prefix never crosses the
-        // wire twice (the dsh `read` reply carries the whole log, but
-        // the fold needs only the suffix).
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "id": id,
-            "from": from,
-            "includeSurface": false,
-            "types": [crate::wire::CHANGE_EVENT],
-        }))
-        .map_err(|error| format!("session read encode failed: {error}"))?;
-        let reply = self
-            .outbound
-            .require(
-                session_persistence::SERVICE_NAME,
-                session_persistence::METHOD_SESSION_READ,
-                &bytes,
-            )
-            .map_err(|(_, detail)| error_message(&detail))?;
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("session read decode failed: {error}"))?;
-        let events = parsed
-            .get("events")
-            .cloned()
-            .unwrap_or(Value::Array(Vec::new()));
-        // A reply that carries no stored count leaves the watermark to
-        // advance by the window length (see `ColdLog::total`).
-        let total = parsed.get("total").and_then(Value::as_u64);
+        // Live-first, then the stored (cold) log: a selected-but-not-yet-
+        // attached session is not live in the persistence store, so the
+        // live read refuses with `is not live in this store`. Falling back
+        // to the cold read keeps the header cwd available for the terminal
+        // and other cold-session readers instead of dropping to the
+        // default directory.
+        let mut require = |method: u32, payload: &[u8]| {
+            self.outbound
+                .require(session_persistence::SERVICE_NAME, method, payload)
+                .map_err(|(_, detail)| error_message(&detail))
+        };
+        let types = [crate::wire::CHANGE_EVENT];
+        let log = match fr_wire::session_read::read_live_log_from_filtered(
+            id,
+            from,
+            &types,
+            &mut require,
+        )? {
+            Some(log) => Some(log),
+            None => {
+                fr_wire::session_read::read_cold_log_from_filtered(id, from, &types, &mut require)?
+            }
+        };
+        let Some(log) = log else {
+            return Err(format!("session \"{id}\" is not available"));
+        };
         Ok(ColdLog {
-            header: parsed.get("header").cloned().unwrap_or(Value::Null),
-            inherited_event_count: parsed
-                .get("inheritedEventCount")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            events,
-            total,
+            header: log.header.unwrap_or(Value::Null),
+            inherited_event_count: log.inherited_event_count,
+            events: Value::Array(log.events),
+            total: Some(log.total),
         })
     }
 
@@ -550,6 +545,73 @@ mod tests {
                 system_prompt::METHOD_RELEASE_BY_OWNER
             )],
             "the context registration must be covered by the owner-keyed release watch"
+        );
+    }
+
+    /// A cold (stored, not-live) session still yields its header cwd: the
+    /// live read refuses `is not live in this store`, and the session-log
+    /// seam falls through to the persisted cold read instead of dropping
+    /// the directory to the default.
+    #[test]
+    fn read_from_falls_back_to_the_cold_log_when_the_session_is_not_live() {
+        #[derive(Debug, Default)]
+        struct ColdFallback {
+            calls: Mutex<Vec<u32>>,
+        }
+
+        unsafe extern "C" fn cold_require(
+            host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the fake vtable's own contract — the handle is the
+            // `ColdFallback` reference.
+            let state = unsafe { &*(host.cast::<ColdFallback>()) };
+            state.calls.lock().expect("lock").push(method);
+            let (status, reply): (i32, &[u8]) = match method {
+                session_persistence::METHOD_SESSION_READ => (
+                    STATUS_FAILED,
+                    br#"{"error":"session \"s1\" is not live in this store"}"#,
+                ),
+                session_persistence::METHOD_PERSISTED_COLD_READ => (
+                    dougong_abi::STATUS_OK,
+                    br#"{"log":{"header":{"id":"s1","cwd":"/repo"},"inheritedEventCount":0,"events":[],"total":0}}"#,
+                ),
+                _ => (STATUS_FAILED, br#"{"error":"unexpected method"}"#),
+            };
+            // SAFETY: caller-owned out-buffer contract.
+            if unsafe { dougong_abi::write_out(reply, out, cap, out_len) } {
+                status
+            } else {
+                dougong_abi::STATUS_CAPACITY
+            }
+        }
+
+        let state: &'static ColdFallback = Box::leak(Box::new(ColdFallback::default()));
+        let exports = HostExports {
+            host_handle: std::ptr::from_ref(state)
+                .cast::<std::os::raw::c_void>()
+                .cast_mut(),
+            require: cold_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let log = WireSessionLog::new(Outbound::new(exports))
+            .read_from("s1", 0)
+            .expect("cold fallback");
+        assert_eq!(log.header["cwd"], serde_json::json!("/repo"));
+        assert_eq!(
+            state.calls.lock().expect("lock").as_slice(),
+            &[
+                session_persistence::METHOD_SESSION_READ,
+                session_persistence::METHOD_PERSISTED_COLD_READ
+            ],
+            "the live read is tried first, then the persisted cold read"
         );
     }
 

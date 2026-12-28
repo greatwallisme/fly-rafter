@@ -33,7 +33,6 @@ const zh = {
   title: '终端',
   new: '新建终端',
   close: '关闭终端',
-  menu: '终端菜单',
   connecting: '正在连接…',
   disconnected: '连接已断开。',
   reconnect: '重新连接',
@@ -349,9 +348,6 @@ export function TerminalPage({ rpc, streams, sessionId, autoCreate = false }: Te
         <div className="dkStripChrome">
           <button type="button" className="dkAddTab" aria-label={zh.new} onClick={() => { void openNew() }}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M7 2.5v9M2.5 7h9" strokeLinecap="round" /></svg>
-          </button>
-          <button type="button" className="dkIconBtn" aria-label={zh.menu}>
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M7.5 3v9M3 7.5h9" strokeLinecap="round" /></svg>
           </button>
         </div>
       </div>
