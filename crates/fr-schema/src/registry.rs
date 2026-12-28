@@ -769,7 +769,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-approval", approval_row()),
         ("fr-permission-presets", permission_presets_row()),
         ("fr-sandbox", sandbox_row()),
-        ("fr-session", session_row()),
+        ("fr-session-store", session_row()),
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
         ("fr-credentials-local", credentials_local_row()),

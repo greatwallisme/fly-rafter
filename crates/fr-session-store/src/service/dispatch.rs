@@ -8,10 +8,9 @@ use super::{
     METHOD_TOOL_HISTORY, SessionService, decode_append, projected_read_event, service_create,
     service_dispose, service_fork, service_fork_seed, service_restore, service_resume,
 };
-use crate::persist::PersistError;
-use crate::persist::SessionAccess;
-use crate::persist::tracker::lock;
-use crate::session::SurfaceIntent;
+use fr_session::session::SurfaceIntent;
+use fr_session_data_persisted::persist::PersistError;
+use fr_session_data_persisted::persist::tracker::lock;
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SessionEventData;
 use fr_wire::event::SessionHeader;
@@ -176,7 +175,7 @@ pub(super) fn service_append_wire(
     }
     let id = SessionId::new(wire.id);
     let time = (service.clock)();
-    if crate::admission::is_plugin_record_type(wire.type_name) {
+    if fr_session::admission::is_plugin_record_type(wire.type_name) {
         if wire.surface_op.is_some() || wire.source_event_seqs.is_some() {
             return Err(format!(
                 "plugin record \"{}\" cannot carry surface metadata",
@@ -250,7 +249,7 @@ pub(super) fn service_append_value(
     }
     let (type_name, data_value, surface_op, source_event_seqs) = decode_append(request)?;
     let time = (service.clock)();
-    if crate::admission::is_plugin_record_type(&type_name) {
+    if fr_session::admission::is_plugin_record_type(&type_name) {
         // dsh appendPluginRecord carries no surface parameter; a surface
         // field on the wire has no dsh shape and refuses.
         if surface_op.is_some() || source_event_seqs.is_some() {
@@ -687,7 +686,7 @@ pub(super) fn service_system_nodes(
 /// Returns the listing failure text the host surfaces as `STATUS_FAILED`.
 pub(super) fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>, String> {
     let snapshots = service
-        .backend
+        .provider()
         .list()
         .map_err(|error| format!("session persistence listing failed: {error}"))?;
     let rows: Vec<serde_json::Value> = snapshots
@@ -710,14 +709,14 @@ pub(super) fn service_persisted_delete(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
-    if service.store.get(&id).is_some() || lock(&service.handles).contains_key(&id) {
+    if service.store.get(&id).is_some() || service.provider().has_writer(&id) {
         return Err(format!("session \"{id}\" is live and cannot be deleted"));
     }
     let mut targets = subagent_descendants(service, &id)?;
     targets.reverse();
     targets.push(id);
     for target in &targets {
-        if service.store.get(target).is_some() || lock(&service.handles).contains_key(target) {
+        if service.store.get(target).is_some() || service.provider().has_writer(target) {
             return Err(format!(
                 "session \"{target}\" is live and cannot be deleted"
             ));
@@ -725,7 +724,7 @@ pub(super) fn service_persisted_delete(
     }
     let mut deleted = false;
     for target in &targets {
-        let outcome = service.backend.delete(target).map_err(|error| {
+        let outcome = service.provider().delete(target).map_err(|error| {
             format!(
                 "session persistence delete failed for \"{}\": {error}",
                 target.as_str()
@@ -745,7 +744,7 @@ fn subagent_descendants(
     root: &SessionId,
 ) -> Result<Vec<SessionId>, String> {
     let snapshots = service
-        .backend
+        .provider()
         .list()
         .map_err(|error| format!("session persistence listing failed: {error}"))?;
     let mut frontier = vec![root.clone()];
@@ -788,12 +787,12 @@ pub(super) fn service_persisted_cold_read(
         // cold cache with the full decoded log would pin tens of MB just to
         // serve one history-import pass.
         service
-            .backend
+            .provider()
             .cold_read_with_revision_uncached(&id)
             .map_err(persisted_cold_read_text)?
     } else {
         service
-            .backend
+            .provider()
             .cold_read_with_revision(&id)
             .map_err(persisted_cold_read_text)?
     };
@@ -805,9 +804,9 @@ pub(super) fn service_persisted_cold_read(
     // prefix avoids copying the full log (bug.md R2: no per-call full-log
     // copy): only a page spanning the stored/closer boundary materializes
     // the requested slice.
-    let closers = crate::repair::open_turn_closers(
+    let closers = fr_session::repair::open_turn_closers(
         &loaded.events,
-        crate::repair::OpenTurnCloseCause::Interrupted,
+        fr_session::repair::OpenTurnCloseCause::Interrupted,
     )
     .map_err(|error| format!("cold read closer synthesis failed: {error}"))?;
     let total = u64::try_from(
@@ -914,20 +913,19 @@ pub(super) fn service_persisted_request_header(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
-    let loaded = service
-        .backend
-        .cold_read(&id)
+    let header = service
+        .provider()
+        .request_header(&id)
         .map_err(persisted_cold_read_text)?;
-    let Some(loaded) = loaded else {
+    if header.is_none()
+        && service
+            .provider()
+            .stat(&id)
+            .map_err(persisted_cold_read_text)?
+            .is_none()
+    {
         return reply_bytes(&serde_json::json!({}), "persisted request-header absence");
-    };
-    let header = loaded.events.iter().rev().find_map(|event| {
-        if let SessionEventData::RequestHeader(data) = &event.data {
-            Some(&data.header)
-        } else {
-            None
-        }
-    });
+    }
     reply_bytes(
         &serde_json::json!({ "header": header }),
         "persisted request-header",
@@ -959,36 +957,13 @@ pub(super) fn service_persisted_export_text(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
-    let loaded = service
-        .backend
-        .cold_read(&id)
-        .map_err(persisted_cold_read_text)?;
-    let Some(loaded) = loaded else {
+    let Some(text) = service
+        .provider()
+        .export_text(&id)
+        .map_err(persisted_cold_read_text)?
+    else {
         return reply_bytes(&serde_json::json!({}), "persisted export absence");
     };
-    // The exported log carries the same interrupted-turn closers the cold
-    // read synthesizes, so the text is a balanced log rather than one with
-    // an open turn at the tail. The settled common case has none, so borrow
-    // the shared events rather than cloning the full log (bug.md R2).
-    let closers = crate::repair::open_turn_closers(
-        &loaded.events,
-        crate::repair::OpenTurnCloseCause::Interrupted,
-    )
-    .map_err(|error| format!("export closer synthesis failed: {error}"))?;
-    let mut balanced;
-    let events: &[SessionEvent] = if closers.is_empty() {
-        &loaded.events
-    } else {
-        balanced = loaded.events.clone();
-        balanced.extend(closers);
-        &balanced
-    };
-    let text = crate::persist::export::serialize_session_log(
-        &loaded.meta,
-        loaded.inherited_event_count,
-        events,
-    )
-    .map_err(|error| format!("export serialization failed: {error}"))?;
     reply_bytes(&serde_json::json!({ "text": text }), "persisted export")
 }
 
@@ -1019,56 +994,9 @@ pub(super) fn service_persisted_cold_append(
         .get("data")
         .cloned()
         .ok_or_else(|| "session service payload requires data".to_owned())?;
-    // The wire decode (the append path's own `from_parts` shape): a known
-    // type decodes typed, a declared plugin-owned type stays `Unknown`
-    // verbatim, and any other name refuses here through the vocabulary's
-    // own admission — an undeclared durable type must never enter a log
-    // (the read gate would refuse it back), so the cold face checks the
-    // candidate before a lease is taken.
-    let data = SessionEventData::from_parts(&type_name, data_value)?;
-    service.refuse_undeclared_type(&type_name)?;
-    let handle = service
-        .backend
-        .open(&id, SessionAccess::Write)
-        .map_err(persisted_cold_read_text)?;
-    let outcome = (|| -> Result<u64, String> {
-        // The stored logical length the write open primed: the append's
-        // contiguous check pins the new event exactly here.
-        let read = handle
-            .read(0, fr_wire::ids::SAFE_INTEGER_MAX)
-            .map_err(persisted_cold_read_text)?;
-        let seq = u64::try_from(read.events.len()).map_err(|error| error.to_string())?;
-        let event = SessionEvent {
-            seq: fr_wire::ids::SessionSeq::new(seq).map_err(|error| error.to_string())?,
-            time: (service.clock)(),
-            data,
-            ignorable: None,
-            surface_op: None,
-            source_event_seqs: None,
-        };
-        // The log-only gate (the store append path's own admission): a
-        // surface-eligible type without a marker refuses here instead of
-        // half-writing.
-        if crate::surface::is_surface_eligible(&event) {
-            return Err(format!(
-                "session event \"{}\" is surface-eligible and requires a surfaceOp marker",
-                event.event_type()
-            ));
-        }
-        crate::admission::validate_event_data(&event).map_err(|error| error.to_string())?;
-        handle
-            .append(std::slice::from_ref(&event))
-            .map_err(persisted_cold_read_text)?;
-        handle.flush().map_err(persisted_cold_read_text)?;
-        Ok(seq)
-    })();
-    // Close no matter the outcome: a failed append releases the claim so
-    // a retry (or the live owner) can take it again.
-    let close_failure = handle.close().err();
-    let seq = outcome?;
-    if let Some(error) = close_failure {
-        return Err(persisted_cold_read_text(error));
-    }
+    let seq = service
+        .provider()
+        .cold_append(&id, &type_name, data_value)?;
     reply_bytes(&serde_json::json!({ "seq": seq }), "cold append")
 }
 

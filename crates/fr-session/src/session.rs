@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use crate::admission::{is_plugin_record_type, validate_event_data};
 use crate::error::SessionError;
+use crate::log::SessionLog;
 use crate::message_projection::built_in_projections;
 use crate::surface::{SurfaceFoldResult, apply_plan, plan_event};
 use fr_wire::content::{RawObject, TrueOnly};
@@ -58,8 +59,7 @@ struct DerivedCache {
 /// An append-only, event-sourced session over typed events.
 #[derive(Debug)]
 pub struct Session {
-    header: fr_wire::event::SessionHeader,
-    log: Vec<SessionEvent>,
+    data: Box<dyn SessionLog>,
     surface: SurfaceFoldResult,
     derived: DerivedCache,
     header_fold: Option<EpochHeader>,
@@ -76,12 +76,42 @@ pub struct Session {
 }
 
 impl Session {
-    /// Creates an empty session with the supplied header.
+    /// Creates a session over its event-log backing, validating every
+    /// event to the same invariants `append` enforces (contiguity from zero,
+    /// admission, surface fold).
+    ///
+    /// # Errors
+    ///
+    /// Returns the owning check's message when an event is non-contiguous,
+    /// fails admission, or violates the surface fold.
+    pub fn from_data(data: Box<dyn SessionLog>) -> Result<Self, SessionError> {
+        let mut session = Self {
+            data,
+            surface: SurfaceFoldResult::default(),
+            derived: DerivedCache::default(),
+            header_fold: None,
+            header_fold_seq: 0,
+            inherited_event_count: 0,
+            request_context: None,
+            request_context_seq: 0,
+            tool_history: crate::tool_history::ToolHistoryProjection::default(),
+        };
+        session.inherited_event_count = session.data.inherited_event_count();
+        session.replay_surface()?;
+        Ok(session)
+    }
+
+    /// Creates an empty session with the supplied header (the in-memory
+    /// constructor used by tests and detached sessions).
     #[must_use]
     pub fn new(header: fr_wire::event::SessionHeader) -> Self {
         Self {
-            header,
-            log: Vec::new(),
+            data: Box::new(VecLog {
+                data_id: next_log_id(),
+                header,
+                events: Vec::new(),
+                inherited_event_count: 0,
+            }),
             surface: SurfaceFoldResult::default(),
             derived: DerivedCache::default(),
             header_fold: None,
@@ -146,100 +176,55 @@ impl Session {
         inherited_event_count: u64,
         mode: SeedMode,
     ) -> Result<Self, SessionError> {
-        let mut session = Self::new(header);
-        for event in seed {
-            session.append_seed_event(event)?;
-        }
-        // The dsh constructor's post-seed invariants (index.ts:671-689):
-        // the inherited cut is fail-closed, never trusted as given.
-        if !session.header.is_seeded && inherited_event_count != 0 {
-            return Err(SessionError::Other(
-                "unseeded session inherited event count must be 0".to_owned(),
-            ));
-        }
-        if inherited_event_count > session.log.len() as u64 {
-            return Err(SessionError::Other(
-                "session inherited event count exceeds its event log".to_owned(),
-            ));
-        }
-        let marked_cut = session
-            .event_at(inherited_event_count)
-            .is_some_and(|event| {
-                matches!(&event.data, SessionEventData::SessionEndSeed(data) if data.inherited.is_some())
-            });
-        if session.header.is_seeded
-            && inherited_event_count != session.log.len() as u64
-            && !marked_cut
-        {
-            return Err(SessionError::Other(
-                "seeded session constructor seed must equal its inherited prefix or mark its inherited cut"
-                    .to_owned(),
-            ));
-        }
-        if marked_cut {
-            // `marked_cut` implies the cut is below the log length, so the
-            // conversion and the +1 tail start cannot overflow or go out of
-            // bounds.
-            let cut = usize::try_from(inherited_event_count).unwrap_or(usize::MAX);
-            if session.log[cut + 1..]
-                .iter()
-                .any(|event| {
-                    matches!(&event.data, SessionEventData::SessionEndSeed(data) if data.inherited.is_some())
-                })
-            {
-                return Err(SessionError::Other(
-                    "session inherited event count must identify the final inherited marker"
-                        .to_owned(),
-                ));
-            }
-        }
-        session.inherited_event_count = inherited_event_count;
-        // dsh's resume marker (index.ts:696-697): a restored log that does not
-        // already end in an end-seed marker gets the ordinary untagged one, so
-        // a later lifecycle boundary is observable to consumers that look for
-        // it. The snapshot/fork shapes never take this branch: their seed is
-        // the caller's complete intent, and a fork seed already carries its
-        // own tagged cut marker.
-        if mode == SeedMode::Restore && !session.log.is_empty() {
-            let ends_with_marker = session
-                .log
-                .last()
-                .is_some_and(|event| matches!(event.data, SessionEventData::SessionEndSeed(_)));
-            if !ends_with_marker {
-                // fr's synthetic-event convention (repair.rs): reuse the last
-                // real event's time so a replay stays byte-reproducible,
-                // where dsh stamps `Date.now()`.
-                let time = session.log.last().map_or(0, |event| event.time);
-                session.append_log_only(
-                    time,
-                    SessionEventData::SessionEndSeed(EndSeedData {
-                        inherited: None,
-                        extra: RawObject::new(),
-                    }),
-                )?;
-            }
-        }
-        Ok(session)
+        let log = check_session_log(header, seed, inherited_event_count, mode)?;
+        let data = VecLog {
+            data_id: next_log_id(),
+            header: log.header,
+            events: log.events,
+            inherited_event_count: log.inherited_event_count,
+        };
+        Self::from_data(Box::new(data))
     }
 
-    fn append_seed_event(&mut self, event: SessionEvent) -> Result<(), SessionError> {
-        let expected = self.log.len() as u64;
-        if event.seq.get() != expected {
-            return Err(SessionError::Other(format!(
-                "seed event at index {expected} has seq {} (expected {expected}); seed must be contiguous from 0",
-                event.seq.get()
-            )));
+    /// Replays the surface fold and incremental folds over the data's
+    /// events (the constructor's validation pass).
+    fn replay_surface(&mut self) -> Result<(), SessionError> {
+        let events = self.data.events().to_vec();
+        for (index, event) in events.iter().enumerate() {
+            let expected = index as u64;
+            if event.seq.get() != expected {
+                return Err(SessionError::Other(format!(
+                    "seed event at index {expected} has seq {} (expected {expected}); seed must be contiguous from 0",
+                    event.seq.get()
+                )));
+            }
+            validate_event_data(event)?;
+            self.fold_in(event)?;
         }
-        validate_event_data(&event)?;
-        self.fold_in(&event)?;
-        self.log.push(event);
         Ok(())
+    }
+
+    /// Refuses an append on read-only data before any fold state changes.
+    fn ensure_writable(&self) -> Result<(), SessionError> {
+        if self.data.is_writable() {
+            Ok(())
+        } else {
+            Err(SessionError::Other(format!(
+                "SESSION_DATA_READONLY: session \"{}\" data is read-only",
+                self.data.header().id
+            )))
+        }
     }
 
     /// Folds one already-admitted event into the incremental surface state
     /// (validate-then-apply; a failed plan never mutates the fold).
     fn fold_in(&mut self, event: &SessionEvent) -> Result<(), SessionError> {
-        let plan = plan_event(&self.surface, event, &self.log, built_in_projections())?;
+        let plan = plan_event(
+            &self.surface,
+            event,
+            self.data.events(),
+            built_in_projections(),
+        )?;
         if let Some(replacement) = apply_plan(&mut self.surface, event, plan) {
             self.surface.replacements.push(replacement);
         }
@@ -261,8 +246,9 @@ impl Session {
         data: SessionEventData,
         intent: SurfaceIntent,
     ) -> Result<(), SessionError> {
+        self.ensure_writable()?;
         let event = SessionEvent {
-            seq: SessionSeq::new(self.log.len() as u64)
+            seq: SessionSeq::new(self.data.seq())
                 .map_err(|e| SessionError::Other(e.to_string()))?,
             time,
             data,
@@ -278,7 +264,7 @@ impl Session {
         }
         validate_event_data(&event)?;
         self.fold_in(&event)?;
-        self.log.push(event);
+        self.data.append(std::slice::from_ref(&event))?;
         Ok(())
     }
 
@@ -295,8 +281,9 @@ impl Session {
         time: i64,
         data: SessionEventData,
     ) -> Result<(), SessionError> {
+        self.ensure_writable()?;
         let event = SessionEvent {
-            seq: SessionSeq::new(self.log.len() as u64)
+            seq: SessionSeq::new(self.data.seq())
                 .map_err(|e| SessionError::Other(e.to_string()))?,
             time,
             data,
@@ -312,7 +299,7 @@ impl Session {
         }
         validate_event_data(&event)?;
         self.fold_in(&event)?;
-        self.log.push(event);
+        self.data.append(std::slice::from_ref(&event))?;
         Ok(())
     }
     /// Appends log-only rows under one store append. Any failed validation or
@@ -325,10 +312,11 @@ impl Session {
         time: i64,
         rows: Vec<SessionEventData>,
     ) -> Result<Vec<SessionEvent>, SessionError> {
+        self.ensure_writable()?;
         let mut events = Vec::with_capacity(rows.len());
         for data in rows {
             let event = SessionEvent {
-                seq: SessionSeq::new((self.log.len() + events.len()) as u64)
+                seq: SessionSeq::new(self.data.seq() + events.len() as u64)
                     .map_err(|error| SessionError::Other(error.to_string()))?,
                 time,
                 data,
@@ -346,7 +334,7 @@ impl Session {
             self.fold_in(&event)?;
             events.push(event);
         }
-        self.log.extend(events.iter().cloned());
+        self.data.append(&events)?;
         Ok(events)
     }
 
@@ -365,6 +353,7 @@ impl Session {
         type_name: &str,
         data: serde_json::Value,
     ) -> Result<(), SessionError> {
+        self.ensure_writable()?;
         if !is_plugin_record_type(type_name) {
             return Err(SessionError::Other(format!(
                 "plugin record type \"{type_name}\" must be \"plugin:\" followed by lowercase slash-separated segments"
@@ -376,7 +365,7 @@ impl Session {
             ));
         };
         let event = SessionEvent {
-            seq: SessionSeq::new(self.log.len() as u64)
+            seq: SessionSeq::new(self.data.seq())
                 .map_err(|e| SessionError::Other(e.to_string()))?,
             time,
             data: SessionEventData::Unknown(UnknownEventData {
@@ -388,7 +377,7 @@ impl Session {
             source_event_seqs: None,
         };
         self.fold_in(&event)?;
-        self.log.push(event);
+        self.data.append(std::slice::from_ref(&event))?;
         Ok(())
     }
 }
@@ -396,26 +385,26 @@ impl Session {
 impl Session {
     /// The event count; also the next event's sequence number.
     #[must_use]
-    pub const fn seq(&self) -> u64 {
-        self.log.len() as u64
+    pub fn seq(&self) -> u64 {
+        self.data.seq()
     }
 
     /// The immutable event stored at one exact sequence number.
     #[must_use]
     pub fn event_at(&self, seq: u64) -> Option<&SessionEvent> {
-        self.log.get(usize::try_from(seq).unwrap_or(usize::MAX))
+        self.data.event_at(seq)
     }
 
     /// The full committed log, in order.
     #[must_use]
     pub fn events(&self) -> &[SessionEvent] {
-        &self.log
+        self.data.events()
     }
 
     /// The session's durable header.
     #[must_use]
-    pub const fn header(&self) -> &fr_wire::event::SessionHeader {
-        &self.header
+    pub fn header(&self) -> &fr_wire::event::SessionHeader {
+        self.data.header()
     }
 
     /// The current surface event sequences in model-visible order.
@@ -463,17 +452,15 @@ impl Session {
             .projecting
             .iter()
             .filter_map(|node| {
-                let event = self
-                    .log
-                    .get(usize::try_from(node.get()).unwrap_or(usize::MAX))?;
+                let event = self.data.event_at(node.get())?;
                 derive_event_message_with(event, Some(&self.surface.projected_messages))
             })
             .collect()
     }
 
     fn projects_message(&self, seq_value: SessionSeq) -> bool {
-        self.log
-            .get(usize::try_from(seq_value.get()).unwrap_or(usize::MAX))
+        self.data
+            .event_at(seq_value.get())
             .and_then(|event| {
                 derive_event_message_with(event, Some(&self.surface.projected_messages))
             })
@@ -484,13 +471,13 @@ impl Session {
     /// `None` before the first `request/header`. Incremental: each header
     /// event folds once (last snapshot wins).
     pub fn request_header_ref(&mut self) -> Option<&EpochHeader> {
-        if self.header_fold_seq < self.log.len() {
-            for event in &self.log[self.header_fold_seq..] {
+        if self.header_fold_seq < usize::try_from(self.data.seq()).unwrap_or(usize::MAX) {
+            for event in &self.data.events()[self.header_fold_seq..] {
                 if let SessionEventData::RequestHeader(data) = &event.data {
                     self.header_fold = Some(canonical_header(&data.header));
                 }
             }
-            self.header_fold_seq = self.log.len();
+            self.header_fold_seq = usize::try_from(self.data.seq()).unwrap_or(usize::MAX);
         }
         self.header_fold.as_ref()
     }
@@ -505,13 +492,13 @@ impl Session {
     /// driver compares it per request assembly; a full-log scan per step was
     /// a measured cost — bug.md R1).
     pub fn request_context(&mut self) -> Option<&fr_wire::event::RequestContextData> {
-        if self.request_context_seq < self.log.len() {
-            for event in &self.log[self.request_context_seq..] {
+        if self.request_context_seq < usize::try_from(self.data.seq()).unwrap_or(usize::MAX) {
+            for event in &self.data.events()[self.request_context_seq..] {
                 if let SessionEventData::RequestContext(data) = &event.data {
                     self.request_context = Some(data.clone());
                 }
             }
-            self.request_context_seq = self.log.len();
+            self.request_context_seq = usize::try_from(self.data.seq()).unwrap_or(usize::MAX);
         }
         self.request_context.as_ref()
     }
@@ -540,12 +527,163 @@ impl Session {
             .nodes
             .iter()
             .filter_map(|seq| {
-                let event = self
-                    .log
-                    .get(usize::try_from(seq.get()).unwrap_or(usize::MAX))?;
+                let event = self.data.event_at(seq.get())?;
                 Some((*seq, event))
             })
             .collect()
+    }
+}
+
+/// The validated result of [`check_session_log`]: the header, the complete
+/// event log (with the restore marker appended when the mode requires one),
+/// and the exact inherited cut.
+#[derive(Debug, Clone)]
+pub struct CheckSessionLogResult {
+    /// The validated header.
+    pub header: fr_wire::event::SessionHeader,
+    /// The validated events, contiguous from seq 0.
+    pub events: Vec<SessionEvent>,
+    /// The exact inherited prefix length.
+    pub inherited_event_count: u64,
+}
+
+/// Validates a header and seed without constructing a Session (dsh
+/// `checkSessionLog`): contiguity from zero, admission, surface fold, the
+/// inherited-cut invariants, and the restore marker.
+///
+/// # Errors
+///
+/// Returns the owning check's message when any invariant fails.
+pub fn check_session_log(
+    header: fr_wire::event::SessionHeader,
+    mut events: Vec<SessionEvent>,
+    inherited_event_count: u64,
+    mode: SeedMode,
+) -> Result<CheckSessionLogResult, SessionError> {
+    for (index, event) in events.iter().enumerate() {
+        let expected = index as u64;
+        if event.seq.get() != expected {
+            return Err(SessionError::Other(format!(
+                "seed event at index {expected} has seq {} (expected {expected}); seed must be contiguous from 0",
+                event.seq.get()
+            )));
+        }
+        validate_event_data(event)?;
+    }
+    // Surface replay over the seed (validate-then-apply; a failed plan never
+    // mutates the fold).
+    let mut surface = SurfaceFoldResult::default();
+    for event in &events {
+        let plan = plan_event(&surface, event, &events, built_in_projections())?;
+        if let Some(replacement) = apply_plan(&mut surface, event, plan) {
+            surface.replacements.push(replacement);
+        }
+    }
+    if !header.is_seeded && inherited_event_count != 0 {
+        return Err(SessionError::Other(
+            "unseeded session inherited event count must be 0".to_owned(),
+        ));
+    }
+    if inherited_event_count > events.len() as u64 {
+        return Err(SessionError::Other(
+            "session inherited event count exceeds its event log".to_owned(),
+        ));
+    }
+    let marked_cut = events
+        .get(usize::try_from(inherited_event_count).unwrap_or(usize::MAX))
+        .is_some_and(|event| {
+            matches!(&event.data, SessionEventData::SessionEndSeed(data) if data.inherited.is_some())
+        });
+    if header.is_seeded && inherited_event_count != events.len() as u64 && !marked_cut {
+        return Err(SessionError::Other(
+            "seeded session constructor seed must equal its inherited prefix or mark its inherited cut"
+                .to_owned(),
+        ));
+    }
+    if marked_cut {
+        let cut = usize::try_from(inherited_event_count).unwrap_or(usize::MAX);
+        if events[cut + 1..].iter().any(|event| {
+            matches!(&event.data, SessionEventData::SessionEndSeed(data) if data.inherited.is_some())
+        }) {
+            return Err(SessionError::Other(
+                "session inherited event count must identify the final inherited marker".to_owned(),
+            ));
+        }
+    }
+    if mode == SeedMode::Restore && !events.is_empty() {
+        let ends_with_marker = events
+            .last()
+            .is_some_and(|event| matches!(event.data, SessionEventData::SessionEndSeed(_)));
+        if !ends_with_marker {
+            let time = events.last().map_or(0, |event| event.time);
+            let seq = SessionSeq::new(events.len() as u64)
+                .map_err(|error| SessionError::Other(error.to_string()))?;
+            events.push(SessionEvent {
+                seq,
+                time,
+                data: SessionEventData::SessionEndSeed(EndSeedData {
+                    inherited: None,
+                    extra: RawObject::new(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            });
+        }
+    }
+    Ok(CheckSessionLogResult {
+        header,
+        events,
+        inherited_event_count,
+    })
+}
+
+/// The minimal in-memory log backing a detached or seeded Session.
+#[derive(Debug)]
+struct VecLog {
+    data_id: u64,
+    header: fr_wire::event::SessionHeader,
+    events: Vec<SessionEvent>,
+    inherited_event_count: u64,
+}
+
+fn next_log_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl SessionLog for VecLog {
+    fn log_id(&self) -> u64 {
+        self.data_id
+    }
+
+    fn header(&self) -> &fr_wire::event::SessionHeader {
+        &self.header
+    }
+
+    fn inherited_event_count(&self) -> u64 {
+        self.inherited_event_count
+    }
+
+    fn seq(&self) -> u64 {
+        self.events.len() as u64
+    }
+
+    fn events(&self) -> &[SessionEvent] {
+        &self.events
+    }
+
+    fn append(&mut self, events: &[SessionEvent]) -> Result<(), SessionError> {
+        self.events.extend(events.iter().cloned());
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), SessionError> {
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), SessionError> {
+        Ok(())
     }
 }
 

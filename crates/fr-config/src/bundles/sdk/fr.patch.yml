@@ -56,7 +56,7 @@
             sandbox: danger-full-access
             approval: never
     - id: session-persistence
-      name: fr-session
+      name: fr-session-store
     # The projections relay activation (decision 51): the session-projections
     # service face lives in its own artifact; the relay cold-reads through
     # the session-persistence read face (single root-config source).

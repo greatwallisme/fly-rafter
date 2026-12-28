@@ -16,10 +16,9 @@
 pub mod config;
 /// The provided service name.
 pub const SERVICE_NAME: &str = "session-projection-cache";
-/// The zero-I/O listing read (`{header, keys?}` → `{snapshot}`).
-pub const METHOD_CACHED_SNAPSHOT: u32 = 0;
-/// The predecessor title hint (`{header}` → `{snapshot}`).
-pub const METHOD_CACHED_PREDECESSOR_TITLE: u32 = 1;
+/// The zero-I/O listing read (`{header, keys?, acceptLowerFormatVersion?}` →
+/// `{snapshot}`).
+pub const METHOD_GET_PROJECTIONS_FROM_CACHE: u32 = 0;
 /// Hydration (`{id, header, inheritedEventCount, events}` → snapshot).
 pub const METHOD_HYDRATE_PREPARED: u32 = 2;
 /// The immediate durable checkpoint (`{id}` → `{ok}`).
@@ -40,6 +39,7 @@ pub mod worker;
 
 pub use config::CacheConfig;
 pub use core::{
-    Cache, CheckpointRecord, DOMAIN, ProjectionsSeam, SessionSeam, SessionView, StorageSeam, TABLE,
+    Cache, CheckpointRecord, DOMAIN, ProjectionsSeam, SessionDataSeam, SessionSeam, SessionView,
+    StorageSeam, TABLE,
 };
 pub use identity::CheckpointIdentity;

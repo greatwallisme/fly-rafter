@@ -12,6 +12,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod sessions_cli;
 mod tui_redirect;
 
 use fr_config::dump::collect_config_schema;
@@ -20,7 +21,7 @@ use fr_config::{
     prepare_profile, render_dump, schema_lookup,
 };
 
-const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless, tui, acp, sdk or web)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
+const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless, tui, acp, sdk or web)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr sessions export <session-id> [--out <path>]      write one stored session's canonical JSONL\n  fr sessions import <path>                          import one canonical JSONL file (source retained)\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
 
 fn main() -> ExitCode {
     fr_config::process::install_process_snapshot();
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
     match mode.as_str() {
         "dump-config" => run_dump(&argv[1..], false),
         "dump-config-schema" => run_dump(&argv[1..], true),
+        "sessions" => sessions_cli::run(&argv[1..]),
         "-V" | "--version" => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

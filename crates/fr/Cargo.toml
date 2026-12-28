@@ -14,6 +14,9 @@ fr-fs-util.workspace = true
 fr-timeout.workspace = true
 fr-config.workspace = true
 fr-schema.workspace = true
+fr-session.workspace = true
+fr-session-data-persisted.workspace = true
+fr-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 dougong.workspace = true
@@ -25,13 +28,13 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+fr-session-data.workspace = true
 # The e2e reads the durable session log; the v4 generation compresses
 # with zstd (the fr-session storage default).
 zstd.workspace = true
 # The M3 ACP acceptance e2e drives the real `fr acp` binary with the
 # bridge's client engine and validates every frame against the frozen
 # SDK 1.4.0 schema fixture.
-fr-wire.workspace = true
 fr-subagent-acp = { path = "../fr-subagent-acp" }
 jsonschema.workspace = true
 # The W1-e-2 transport pin test reads the shared fixtures through the real

@@ -31,8 +31,9 @@ use tokio::sync::mpsc::channel;
 /// cached-snapshot read is the listing's zero-I/O title source).
 pub(super) const PROJECTION_CACHE_SERVICE: &str = "session-projection-cache";
 
-/// The cached-snapshot selector (the owner's `METHOD_CACHED_SNAPSHOT`).
-pub(super) const PROJECTION_CACHE_CACHED_SNAPSHOT: u32 = 0;
+/// The get-projections-from-cache selector (the owner's
+/// `METHOD_GET_PROJECTIONS_FROM_CACHE`).
+pub(super) const PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE: u32 = 0;
 
 pub(super) fn frame_spacing(draw_cost: Duration) -> Duration {
     FRAME

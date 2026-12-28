@@ -1184,6 +1184,7 @@ pub(super) fn push_projection_states_for(
     changes: Option<ProjectionChanges>,
 ) -> Option<()> {
     let views = cells.views();
+    let mut batch = Vec::new();
     for (key, state) in cells.states() {
         if let Some(changes) = changes
             && !changes.includes(key)
@@ -1195,32 +1196,39 @@ pub(super) fn push_projection_states_for(
             .and_then(|row| row.get("seq"))
             .and_then(Value::as_i64)
             .unwrap_or(seq);
-        let payload = serde_json::to_vec(&json!({
-            "id": id,
+        batch.push(json!({
             "key": key,
             "state": state,
             "view": views.get(key).cloned().unwrap_or(Value::Null),
             "seq": row_seq,
-        }))
-        .ok()?;
-        if step(
-            link,
-            fr_wire::services::session_projections::SERVICE_NAME,
-            fr_wire::services::session_projections::METHOD_UPDATE,
-            &payload,
-        )
-        .is_none()
-        {
-            // Bounded: a persistently refused key would otherwise print one
-            // line per projected event (the same flood guard the
-            // connection's undecodable-frame reports use).
-            let seen = PUSH_REFUSAL_REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if seen < MAX_PUSH_REFUSAL_REPORTS {
-                eprintln!(
-                    "fr: tools-builtin: projection \"{key}\" update for session \"{id}\" was refused \
-                     (the cell stays stale until the next state-changing event)"
-                );
-            }
+        }));
+    }
+    if batch.is_empty() {
+        return Some(());
+    }
+    let payload = serde_json::to_vec(&json!({
+        "id": id,
+        "seq": seq,
+        "changes": batch,
+    }))
+    .ok()?;
+    if step(
+        link,
+        fr_wire::services::session_projections::SERVICE_NAME,
+        fr_wire::services::session_projections::METHOD_UPDATE,
+        &payload,
+    )
+    .is_none()
+    {
+        // Bounded: a persistently refused batch would otherwise print one
+        // line per projected event (the same flood guard the connection's
+        // undecodable-frame reports use).
+        let seen = PUSH_REFUSAL_REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if seen < MAX_PUSH_REFUSAL_REPORTS {
+            eprintln!(
+                "fr: tools-builtin: projection update for session \"{id}\" was refused \
+                 (the cells stay stale until the next state-changing event)"
+            );
         }
     }
     Some(())

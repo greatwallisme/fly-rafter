@@ -1012,10 +1012,16 @@ fn session_created_seeds_per_session_cells_without_disturbing_others() {
         .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
         .cloned()
         .collect();
-    assert_eq!(updates.len(), 4, "one push per key");
-    for entry in &updates {
-        assert_eq!(entry.2["id"], serde_json::json!("s2"));
-        assert_eq!(entry.2["seq"], serde_json::json!(-1));
+    assert_eq!(updates.len(), 1, "one batch push");
+    assert_eq!(updates[0].2["id"], serde_json::json!("s2"));
+    assert_eq!(updates[0].2["seq"], serde_json::json!(-1));
+    let changes = updates[0].2["changes"]
+        .as_array()
+        .expect("the batch carries changes");
+    assert_eq!(changes.len(), 4, "one change per key");
+    for change in changes {
+        assert!(change.get("key").is_some());
+        assert_eq!(change["seq"], serde_json::json!(-1));
     }
     let s1_todos = cells
         .lock()
@@ -2498,6 +2504,7 @@ fn turn_end_reaches_a_durable_checkpoint_record() {
             stored: std::sync::Arc::clone(&stored),
         }),
         std::sync::Arc::new(CacheProjections),
+        std::sync::Arc::new(super::projection_cache_tests::CacheSessionData),
         std::sync::Arc::new(CacheSessions),
     ));
     let far: &'static CacheFar = Box::leak(Box::new(CacheFar { cache }));
@@ -2778,7 +2785,6 @@ fn serve_user_questions_answer_unknown_call_and_duplicate_reply() {
     let reply: Value = serde_json::from_slice(&reply).expect("json");
     assert_eq!(reply["answered"], json!(false));
 }
-
 #[test]
 fn serve_user_questions_wait_status_answers_the_wait_document() {
     // A call with no wait answers a null wait document.

@@ -71,7 +71,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-token-meter",
     "fr-guard-timeout",
     "fr-guard-repeat-reminder",
-    "fr-session",
+    "fr-session-store",
     "fr-session-projections",
     "fr-session-folds",
     "fr-session-projection-cache",

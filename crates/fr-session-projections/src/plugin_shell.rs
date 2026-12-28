@@ -35,7 +35,7 @@ const PLUGIN_NAME: &str = "fr-session-projections";
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-session-projections\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"session-projections\"],\"inject\":[\"session-persistence\"],",
+    "\",\"provide\":[\"session-projections\"],\"inject\":[\"session-persistence\",\"session-data\"],",
     "\"listen\":{}}"
 )
 .as_bytes();
@@ -52,6 +52,49 @@ impl crate::projections::ChangeSink for HostLink {
         // the published cell is still the source of truth, so nothing rewinds.
         let _ = self.emit(
             fr_wire::services::session_projections::EVENT_CHANGED,
+            &payload,
+        );
+    }
+}
+
+/// The State Map mirror over one copied vtable: mirrors each pushed state
+/// into `session-data` so the persisted cache checkpoints it with the
+/// kernel states. Best-effort: a refused mirror never fails the push.
+struct StateMirrorLink {
+    link: HostLink,
+}
+
+impl std::fmt::Debug for StateMirrorLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateMirrorLink").finish_non_exhaustive()
+    }
+}
+
+impl crate::projections::StateMirror for StateMirrorLink {
+    fn update_state(&self, id: &str, key: &str, state: &Value, seq: i64, state_version: u64) {
+        let Ok(payload) = serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "key": key,
+            "state": state,
+            "seq": seq,
+            "stateVersion": state_version,
+        })) else {
+            return;
+        };
+        let _ = self.link.require(
+            fr_wire::services::session_data::SERVICE_NAME,
+            fr_wire::services::session_data::METHOD_UPDATE_STATE,
+            &payload,
+        );
+    }
+
+    fn invalidate(&self, id: &str) {
+        let Ok(payload) = serde_json::to_vec(&serde_json::json!({ "id": id })) else {
+            return;
+        };
+        let _ = self.link.require(
+            fr_wire::services::session_data::SERVICE_NAME,
+            fr_wire::services::session_data::METHOD_INVALIDATE,
             &payload,
         );
     }
@@ -377,6 +420,7 @@ impl ShellState {
         projections.attach_owner_probe(Arc::new(link));
         projections.attach_change_sink(Arc::new(link));
         projections.attach_view_caller(Arc::new(WireViewCaller { link }));
+        projections.attach_state_mirror(Arc::new(StateMirrorLink { link }));
         Some(Self { projections })
     }
 
@@ -727,7 +771,10 @@ mod tests {
             parsed["provide"],
             serde_json::json!(["session-projections"])
         );
-        assert_eq!(parsed["inject"], serde_json::json!(["session-persistence"]));
+        assert_eq!(
+            parsed["inject"],
+            serde_json::json!(["session-persistence", "session-data"])
+        );
         assert_eq!(parsed["name"], "fr-session-projections");
         // The registry advances cells on READ, never on event delivery: a
         // `session/event` drive would `require` a registrant's fold endpoint

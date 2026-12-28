@@ -5,7 +5,7 @@ use super::{
 use crate::config::resolve_config;
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_DEFERRED, STATUS_FAILED, STATUS_OK};
 use fr_session::EventVocabulary;
-use fr_session::service::{SessionService, dispatch as session_dispatch};
+use fr_session_store::service::{SessionService, dispatch as session_dispatch};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -370,17 +370,6 @@ Plugins: 61.
 |---|---|---|---|---|---|
 | `max-tokens-as-success` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Report max-token turn/subagent termination as a successful SDK result. |
 
-## `fr-session`
-
-- 配置行 id：`session-persistence`
-- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
-- dump 状态：`schema`
-
-| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
-|---|---|---|---|---|---|
-| `root` | string 或 null 或 表达式（!!js） | 否 | — | — | Root directory for all session files; omission uses FR_SESSIONS_ROOT, then <FR_HOME>/sessions. |
-| `list-concurrency` | integer 或 null 或 表达式（!!js） | 否 | 3 | — | Maximum directory, header, and stat reads in flight across all concurrent listings. |
-
 ## `fr-session-folds`
 
 - 配置行 id：`session-folds`
@@ -415,6 +404,17 @@ Plugins: 61.
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
+## `fr-session-store`
+
+- 配置行 id：`session-persistence`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `root` | string 或 null 或 表达式（!!js） | 否 | — | — | Root directory for all session files; omission uses FR_SESSIONS_ROOT, then <FR_HOME>/sessions. |
+| `list-concurrency` | integer 或 null 或 表达式（!!js） | 否 | 3 | — | Maximum directory, header, and stat reads in flight across all concurrent listings. |
 
 ## `fr-session-title`
 

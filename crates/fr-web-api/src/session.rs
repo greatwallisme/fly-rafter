@@ -42,8 +42,8 @@ use crate::services::Services;
 mod projection_cache {
     /// The provided service name.
     pub const SERVICE_NAME: &str = "session-projection-cache";
-    /// The zero-I/O listing read (`{header, keys?}` → `{snapshot}`).
-    pub const METHOD_CACHED_SNAPSHOT: u32 = 0;
+    /// The zero-I/O listing read (`{header, keys?, acceptLowerFormatVersion?}` → `{snapshot}`).
+    pub const METHOD_GET_PROJECTIONS_FROM_CACHE: u32 = 0;
 }
 
 /// The dsh session-search query cap in UTF-16 code units.
@@ -321,7 +321,7 @@ fn session_title_of(services: &dyn Services, session_id: &str) -> Option<String>
 
 /// Reads one stored session's title from the persisted projection cache by
 /// header alone — the dsh `list.ts::summarizeCold` /
-/// `sessionProjectionCache.cachedPredecessorTitle(header)` arm.
+/// `sessionProjections.getProjectionsFromCache(header, keys, {acceptLowerFormatVersion: true})` arm.
 ///
 /// Zero I/O (an in-memory storage-domain read) and never a log decode. A
 /// cache miss answers `None`, and the client falls through `displayTitleOf`
@@ -337,8 +337,8 @@ fn session_title_of(services: &dyn Services, session_id: &str) -> Option<String>
 fn session_title_hint(services: &dyn Services, header: &Value) -> Option<String> {
     let reply = match services.call(
         projection_cache::SERVICE_NAME,
-        projection_cache::METHOD_CACHED_SNAPSHOT,
-        &json!({ "header": header, "keys": ["title"] }),
+        projection_cache::METHOD_GET_PROJECTIONS_FROM_CACHE,
+        &json!({ "header": header, "keys": ["title"], "acceptLowerFormatVersion": true }),
     ) {
         Ok(reply) => reply,
         Err(error) => {
@@ -494,7 +494,7 @@ fn projections(services: &dyn Services, args: &Value) -> RpcResult {
     };
     if let Ok(reply) = services.call(
         projection_cache::SERVICE_NAME,
-        projection_cache::METHOD_CACHED_SNAPSHOT,
+        projection_cache::METHOD_GET_PROJECTIONS_FROM_CACHE,
         &json!({ "header": header }),
     ) && let Some(snapshot) = reply.get("snapshot").filter(|value| !value.is_null())
     {

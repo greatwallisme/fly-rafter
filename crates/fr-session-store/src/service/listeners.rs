@@ -1,7 +1,5 @@
 use super::{SessionService, optional_bool, optional_id, optional_str, optional_u64, require_str};
-use crate::persist::PersistError;
-use crate::store::ListenerError;
-use crate::store::SessionMeta;
+use fr_session::store::SessionMeta;
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SurfaceOp;
 
@@ -128,10 +126,6 @@ pub(super) fn decode_seed(request: &serde_json::Value) -> Result<Vec<SessionEven
     }
 }
 
-pub(super) fn persistence_text(error: &PersistError) -> ListenerError {
-    error.to_string()
-}
-
 impl SessionService {
     /// Declares plugin-owned durable event types into the shared read-path
     /// vocabulary (the wire `declare-event-types` arm's landing; the read
@@ -141,9 +135,7 @@ impl SessionService {
     ///
     /// Returns the vocabulary refusal for a duplicate declaration.
     pub fn declare_types(&self, types: &[String]) -> Result<(), String> {
-        self.backend
-            .declare_types(types)
-            .map_err(|error| error.to_string())
+        self.provider.declare_types(types)
     }
     /// Whether the read-path vocabulary knows one event type: the cold
     /// append's admission check (an undeclared durable type must never
@@ -153,7 +145,7 @@ impl SessionService {
     ///
     /// Returns the read gate's refusal wording for an unknown type.
     pub fn refuse_undeclared_type(&self, type_name: &str) -> Result<(), String> {
-        if self.backend.knows_type(type_name) {
+        if self.provider.knows_type(type_name) {
             return Ok(());
         }
         Err(format!(
@@ -171,8 +163,6 @@ impl SessionService {
     /// Returns the vocabulary refusal for an unknown-subset collision
     /// (unreachable through the `ensure` filtering).
     pub fn ensure_event_types(&self, types: &[String]) -> Result<(), String> {
-        self.backend
-            .ensure_event_types(types)
-            .map_err(|error| error.to_string())
+        self.provider.ensure_event_types(types)
     }
 }

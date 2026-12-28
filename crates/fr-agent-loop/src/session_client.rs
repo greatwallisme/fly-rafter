@@ -27,7 +27,7 @@ pub const SERVICE_NAME: &str = "session-persistence";
 
 /// Method selector: append one typed event
 /// (`{id, type, data, surfaceOp?, sourceEventSeqs?}`; the provider face is
-/// `fr_session::service::METHOD_SESSION_APPEND`).
+/// `fr_session_store::service::METHOD_SESSION_APPEND`).
 pub const METHOD_APPEND: u32 = 3;
 
 /// One failed session-service call.
@@ -421,13 +421,14 @@ mod tests {
         out_len: *mut usize,
     ) -> i32 {
         // SAFETY: the handle aliases the test-owned service box.
-        let service =
-            unsafe { &*(host.cast::<std::sync::Mutex<fr_session::service::SessionService>>()) };
+        let service = unsafe {
+            &*(host.cast::<std::sync::Mutex<fr_session_store::service::SessionService>>())
+        };
         // SAFETY: the payload slice is valid for this call per the vtable
         // contract.
         let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
         let mut service = service.lock().expect("service lock");
-        match fr_session::service::dispatch(method, payload, &mut service) {
+        match fr_session_store::service::dispatch(method, payload, &mut service) {
             Ok(reply) => {
                 // SAFETY: the vtable contract guarantees the caller-owned
                 // buffer.
@@ -462,7 +463,7 @@ mod tests {
         vocabulary
             .declare(&["agent/inbox/spliced".to_owned()])
             .expect("declare the loop's extension type");
-        let service = fr_session::service::SessionService::new(
+        let service = fr_session_store::service::SessionService::new(
             &root,
             vocabulary,
             std::sync::Arc::new(|| 1_700_000_000_000_i64),
@@ -488,11 +489,12 @@ mod tests {
         let create = serde_json::json!({ "id": "s1" });
         let reply = {
             // SAFETY: same handle aliasing as the require path.
-            let service =
-                unsafe { &*handle.cast::<std::sync::Mutex<fr_session::service::SessionService>>() };
+            let service = unsafe {
+                &*handle.cast::<std::sync::Mutex<fr_session_store::service::SessionService>>()
+            };
             let mut service = service.lock().expect("service lock");
-            fr_session::service::dispatch(
-                fr_session::service::METHOD_SESSION_CREATE,
+            fr_session_store::service::dispatch(
+                fr_session_store::service::METHOD_SESSION_CREATE,
                 create.to_string().as_bytes(),
                 &mut service,
             )

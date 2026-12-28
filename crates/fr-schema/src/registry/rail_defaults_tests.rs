@@ -396,7 +396,7 @@ fn sandbox_config_pins_the_default_mode() {
 
 #[test]
 fn session_config_pins_root_and_list_concurrency() {
-    let schema = lookup("fr-session").expect("the session declaration");
+    let schema = lookup("fr-session-store").expect("the session declaration");
     assert_eq!(names(schema), vec!["root", "list-concurrency"]);
     assert_eq!(default_of(schema, "list-concurrency"), serde_json::json!(3));
     assert_eq!(violations(schema, &serde_json::json!({})), 0);

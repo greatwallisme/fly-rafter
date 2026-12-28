@@ -42,15 +42,19 @@ struct RunState {
     cancel: Cancellation,
     /// The calling session id (sandbox/mode invalidation key).
     session_id: Option<String>,
+    /// The sandbox mode the run was admitted under: a `sandbox/mode` event
+    /// with the same mode is not a change and must not cancel the run.
+    mode: String,
     /// The settled outcome JSON, once available.
     outcome: Mutex<Option<Value>>,
 }
 
 impl RunState {
-    const fn new(cancel: Cancellation, session_id: Option<String>) -> Self {
+    const fn new(cancel: Cancellation, session_id: Option<String>, mode: String) -> Self {
         Self {
             cancel,
             session_id,
+            mode,
             outcome: Mutex::new(None),
         }
     }
@@ -200,7 +204,7 @@ impl PtcRuntimeService {
                 &self.config,
             )?,
         };
-        let state = Arc::new(RunState::new(cancel, policy.session_id));
+        let state = Arc::new(RunState::new(cancel, policy.session_id, policy.mode));
         self.runs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -507,7 +511,7 @@ impl PtcRuntimeService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-            .filter(|state| state.session_id.as_deref() == Some(session_id))
+            .filter(|state| state.session_id.as_deref() == Some(session_id) && state.mode != mode)
             .cloned()
             .collect();
         for state in states {
@@ -672,6 +676,40 @@ mod tests {
             in_memory,
             crate::outbound::Outbound::new(fr_wire::vtable::inert_host_exports()),
         )
+    }
+
+    /// A `sandbox/mode` event with the run's own mode is not a change and
+    /// must not cancel the run; a different mode cancels it.
+    #[test]
+    fn cancel_session_ignores_a_same_mode_event_and_cancels_a_changed_one() {
+        let service = test_service(PtcConfig::default(), Arc::new(ScriptedSeams::default()));
+        let same = Cancellation::new();
+        let changed = Cancellation::new();
+        {
+            let mut runs = service
+                .runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            runs.insert(
+                "same".to_owned(),
+                Arc::new(RunState::new(
+                    same.clone(),
+                    Some("s1".to_owned()),
+                    "danger-full-access".to_owned(),
+                )),
+            );
+            runs.insert(
+                "changed".to_owned(),
+                Arc::new(RunState::new(
+                    changed.clone(),
+                    Some("s1".to_owned()),
+                    "workspace-write".to_owned(),
+                )),
+            );
+        }
+        service.cancel_session("s1", "danger-full-access");
+        assert!(!same.is_cancelled(), "the same-mode event is not a change");
+        assert!(changed.is_cancelled(), "the changed-mode run is cancelled");
     }
 
     #[test]

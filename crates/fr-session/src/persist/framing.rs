@@ -320,7 +320,7 @@ mod tests {
         let scan = crate::persist::read::scan_log(
             raw.as_bytes(),
             crate::persist::read::Recovery::Strict,
-            crate::EventVocabulary::core(),
+            crate::vocabulary::EventVocabulary::core(),
         )
         .expect("scan folded log");
         assert_eq!(

@@ -224,6 +224,9 @@ struct Cell {
     /// The wire value this cell last DELIVERED (the change-gate comparison
     /// value, dsh's `views[1]`). `None` until the unit first serves one.
     delivered: Option<Value>,
+    /// Set when the unit's transition threw: the cell stays at the accepted
+    /// prefix and folds no later event.
+    failure: Option<String>,
 }
 
 /// One registered unit: the fold endpoint (relay mode) or the pushed
@@ -272,18 +275,41 @@ pub trait ChangeSink: Send + Sync + std::fmt::Debug {
     fn publish(&self, change: &ProjectionChange);
 }
 
-/// One accepted projection value change (the dsh `onChanged` callback payload).
+/// One validated update entry: key, state, view, stored seq, state version.
+type ParsedUpdate = (String, Value, Option<Value>, i64, u64);
+
+/// One changed client-visible unit in a [`ProjectionChange`] frame.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ProjectionChangeEntry {
+    /// The registered unit key.
+    pub key: String,
+    /// The schema-validated client view.
+    pub val: Value,
+}
+
+/// One accepted projection change frame (the dsh `onEventChanged` payload).
+///
+/// One frame per driven event, carrying every client-visible unit whose view
+/// changed, tagged with the log watermark the values reflect through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectionChange {
-    /// The session whose projection changed.
+    /// The session whose projections changed.
     pub session_id: String,
-    /// The registered unit key.
-    pub key: String,
-    /// The new value (`state` pushed by the registrant).
-    pub value: Value,
-    /// The watermark the cell settled at (`observed_seq` after the publish).
+    /// The log watermark the values reflect through.
     pub seq: i64,
+    /// One entry per changed client-visible unit, in registration order.
+    pub changes: Vec<ProjectionChangeEntry>,
+}
+
+/// The State Map mirror: the projection registry mirrors each pushed state
+/// into `session-data` so the persisted cache checkpoints it with the
+/// kernel states.
+pub trait StateMirror: Send + Sync + std::fmt::Debug {
+    /// Mirrors one pushed state into the State Map.
+    fn update_state(&self, id: &str, key: &str, state: &Value, seq: i64, state_version: u64);
+    /// Drops the State Map cells for one deleted session.
+    fn invalidate(&self, id: &str);
 }
 
 /// The `'session-projections'` service over one registry and the two
@@ -304,6 +330,8 @@ pub struct Projections {
     probe: Option<Arc<dyn OwnerProbe>>,
     /// The change sink (W2-c2): an unattached service emits nothing.
     changes: Option<Arc<dyn ChangeSink>>,
+    /// The State Map mirror: an unattached service mirrors nothing.
+    mirror: Option<Arc<dyn StateMirror>>,
 }
 
 impl std::fmt::Debug for Projections {
@@ -328,6 +356,7 @@ impl Projections {
             owners: HashMap::new(),
             probe: None,
             changes: None,
+            mirror: None,
         }
     }
 
@@ -344,6 +373,11 @@ impl Projections {
     /// Attaches the change sink (the shell's bus `emit`).
     pub fn attach_change_sink(&mut self, sink: Arc<dyn ChangeSink>) {
         self.changes = Some(sink);
+    }
+
+    /// Attaches the State Map mirror (the shell's `session-data` require).
+    pub fn attach_state_mirror(&mut self, mirror: Arc<dyn StateMirror>) {
+        self.mirror = Some(mirror);
     }
 
     /// Serves one method invocation.
@@ -371,6 +405,9 @@ impl Projections {
             .map_err(|error| format!("invalidate payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
         let invalidated = self.cells.remove(&id).is_some();
+        if let Some(mirror) = &self.mirror {
+            mirror.invalidate(&id);
+        }
         Ok(
             serde_json::to_vec(&serde_json::json!({ "invalidated": invalidated }))
                 .unwrap_or_default(),
@@ -528,135 +565,131 @@ impl Projections {
     }
 
     /// The push-mode update face (the 3A ruling, per-session since
-    /// REQ-FR-SESSION-23): stores the registrant-held cell for one
-    /// session; the next state-of/checkpoint read answers it.
+    /// REQ-FR-SESSION-23): stores the registrant-held cell(s) for one
+    /// session and publishes one change frame per driven event.
+    ///
+    /// Accepts the legacy single-key form `{id, key, state, view, seq}` and
+    /// the batch form `{id, seq, changes: [{key, state, view, seq?}]}`. One
+    /// frame carries every client-visible unit whose view changed, tagged
+    /// with the log watermark the values reflect through.
     fn serve_update(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
             .map_err(|error| format!("update payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
-        let key = word(&request, "key")?;
-        let state = request
-            .get("state")
-            .cloned()
-            .ok_or_else(|| "update requires a state".to_owned())?;
-        let seq = request.get("seq").and_then(Value::as_i64).unwrap_or(-1);
-        if !self.registrations.contains_key(&key) {
-            return Err(format!(
-                "session projection {} is not registered",
-                quote(&key)
-            ));
-        }
-        // Owner-published fold units and ordinary push units share this
-        // face; the former's registration keeps replay authority explicit.
-        // The watermark only advances (the cell contract every fold
-        // consumer assumes): a late out-of-order push must not rewind it,
-        // or the next checkpoint writes {seq: 30} after seq 50 folded and
-        // hydrate replays 31..50 over an already-folded table
-        // (session.md item 12). A stale push is REFUSED (not silently
-        // dropped): the producer's change-triggered push never retries, so
-        // erasing it behind an Ok would lose a genuine transition (gate
-        // finding repair-surface).
-        //
-        // `seq = -1` is the "no watermark" value a push carries when its
-        // producer has no seq to cite (the seed adoption leg and the
-        // session-created push both send it). Comparing it against a folded
-        // watermark would refuse every such push forever once any event has
-        // folded — the producer would then never advance past its seed. The
-        // legacy sentinel therefore bypasses the ordering check and adopts
-        // the existing watermark, so it neither rewinds nor blocks.
-        let watermark = self
-            .cells
-            .get(&id)
-            .and_then(|cells| cells.get(&key))
-            .map(|cell| cell.observed_seq);
-        let stored_seq = match watermark {
-            Some(existing) if seq >= 0 && seq < existing => {
-                // A fold unit can be cold-folded by a concurrent read
-                // (STATE_OF/CHECKPOINT/HYDRATE) past the owner's append
-                // sequence before the owner's push arrives: the cell is
-                // already at `existing`, and its filtered fold includes
-                // the pushed transition when the states agree. Returning
-                // the refusal would fail a turn for a push that carries
-                // exactly the folded state (the workflow child race).
-                // A stale push carrying a DIFFERENT state is still a real
-                // ordering violation and stays refused.
-                let same_state = self
-                    .cells
-                    .get(&id)
-                    .and_then(|cells| cells.get(&key))
-                    .is_some_and(|cell| cell.observed_seq == existing && cell.state == state);
-                if same_state {
-                    return Ok(serde_json::to_vec(&Value::Null).unwrap_or_default());
-                }
-                return Err(format!(
-                    "session projection {} update for \"{id}\" is stale: seq {seq} is behind the \
-folded watermark {existing}",
-                    quote(&key)
-                ));
-            }
-            Some(existing) if seq < 0 => existing,
-            _ => seq,
-        };
-        // The change frame carries the registrant's WIRE value (`view` in the
-        // push payload), never the fold state: the relay must not call back
-        // into the pushing activation — that would be an owner → relay →
-        // owner instance-lock cycle (`reentrancy_cycle`). dsh computes
-        // `wire.view` in the registrant too; this is the same split with the
-        // value riding the push instead of a callback.
-        //
-        // Presence, not nullness, decides: several units' legitimate view IS
-        // `null` (a cleared `goal`, a descriptor-less `subagent`, an unset
-        // `title`), and reading that as "this unit has no view" would drop the
-        // frame that announces the clear.
-        let view = request.get("view").cloned();
-        // The change gate is the WIRE comparison (dsh
-        // `!Object.is(views[0], views[1])`), not the host state comparison: a
-        // push that only moves host bookkeeping (a goal's `seenGoalIds`, a
-        // plan's `activeAtLastHeader`) delivers an identical browser value and
-        // must publish nothing — otherwise the frame scrolls every control
-        // consumer and bumps `asOfSeq` for a visible no-op.
-        //
-        // The comparison value is the wire value this cell last DELIVERED
-        // (dsh's `views[1]`), kept beside the host state: recomputing it from
-        // the stored state would compare against the newly pushed state
-        // instead of the previous one once a cell exists.
-        let prior = self
-            .cells
-            .get(&id)
-            .and_then(|cells| cells.get(&key))
-            .and_then(|cell| cell.delivered.clone());
-        let changed = match (view.as_ref(), &prior) {
-            (Some(current), Some(previous)) => previous != current,
-            // The first delivery of a view-bearing unit is always a change; a
-            // viewless unit never publishes.
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        self.cells.entry(id.clone()).or_default().insert(
-            key.clone(),
-            Cell {
-                state,
-                observed_seq: stored_seq,
-                delivered: view.clone(),
-            },
-        );
-        // The cell is now authoritative. Publish the change only when the value
-        // actually changed, and never let a notification failure fail or rewind
-        // the publish (the cell stays the source of truth).
-        //
-        // A host-only unit publishes nothing: dsh skips viewless units in the
-        // change feed exactly as it skips them in snapshots, and a browser
-        // frame carries the WIRE value, not the fold state.
-        if changed && let (Some(sink), Some(view)) = (self.changes.as_ref(), view) {
-            let change = ProjectionChange {
-                session_id: id,
-                key,
-                value: view,
-                seq: stored_seq,
+        let frame_seq = request.get("seq").and_then(Value::as_i64).unwrap_or(-1);
+        let batch = request.get("changes").and_then(Value::as_array).is_some();
+        let parsed = self.parse_update_entries(&id, &request, frame_seq, batch)?;
+        // Store the cells, mirror them, and publish one frame.
+        let mut published: Vec<ProjectionChangeEntry> = Vec::new();
+        let mut watermark = frame_seq;
+        for (key, state, view, stored_seq, state_version) in parsed {
+            let prior = self
+                .cells
+                .get(&id)
+                .and_then(|cells| cells.get(&key))
+                .and_then(|cell| cell.delivered.clone());
+            let changed = match (view.as_ref(), &prior) {
+                (Some(current), Some(previous)) => previous != current,
+                (Some(_), None) => true,
+                (None, _) => false,
             };
-            sink.publish(&change);
+            self.cells.entry(id.clone()).or_default().insert(
+                key.clone(),
+                Cell {
+                    state: state.clone(),
+                    observed_seq: stored_seq,
+                    delivered: view.clone(),
+                    failure: None,
+                },
+            );
+            if let Some(mirror) = &self.mirror {
+                mirror.update_state(&id, &key, &state, stored_seq, state_version);
+            }
+            watermark = watermark.max(stored_seq);
+            if changed && let Some(view) = view {
+                published.push(ProjectionChangeEntry { key, val: view });
+            }
+        }
+        if !published.is_empty()
+            && let Some(sink) = &self.changes
+        {
+            sink.publish(&ProjectionChange {
+                session_id: id,
+                seq: watermark,
+                changes: published,
+            });
         }
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
+    }
+
+    /// Validates every update entry before any cell mutates: a batch skips
+    /// unregistered or stale keys (containment), while the legacy single-key
+    /// form refuses them.
+    fn parse_update_entries(
+        &self,
+        id: &str,
+        request: &Value,
+        frame_seq: i64,
+        batch: bool,
+    ) -> Result<Vec<ParsedUpdate>, String> {
+        let entries: Vec<Value> = request
+            .get("changes")
+            .and_then(Value::as_array)
+            .map_or_else(|| vec![request.clone()], Clone::clone);
+        let mut parsed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let key = word(&entry, "key")?;
+            let state = entry
+                .get("state")
+                .cloned()
+                .ok_or_else(|| "update requires a state".to_owned())?;
+            let seq = entry
+                .get("seq")
+                .and_then(Value::as_i64)
+                .unwrap_or(frame_seq);
+            let Some(registration) = self.registrations.get(&key) else {
+                if batch {
+                    continue;
+                }
+                return Err(format!(
+                    "session projection {} is not registered",
+                    quote(&key)
+                ));
+            };
+            let state_version = registration.state_version;
+            let existing = self
+                .cells
+                .get(id)
+                .and_then(|cells| cells.get(&key))
+                .map(|cell| cell.observed_seq);
+            let stored_seq = match existing {
+                Some(existing) if seq >= 0 && seq < existing => {
+                    let same_state = self
+                        .cells
+                        .get(id)
+                        .and_then(|cells| cells.get(&key))
+                        .is_some_and(|cell| cell.observed_seq == existing && cell.state == state);
+                    if same_state || batch {
+                        continue;
+                    }
+                    return Err(format!(
+                        "session projection {} update for \"{id}\" is stale: seq {seq} is behind the \
+folded watermark {existing}",
+                        quote(&key)
+                    ));
+                }
+                Some(existing) if seq < 0 => existing,
+                _ => seq,
+            };
+            parsed.push((
+                key,
+                state,
+                entry.get("view").cloned(),
+                stored_seq,
+                state_version,
+            ));
+        }
+        Ok(parsed)
     }
 
     /// Advances one fold unit's cell to the current log watermark (the dsh
@@ -693,7 +726,7 @@ folded watermark {existing}",
             // for a session persistence has not handed a log for).
             return Ok(self.cells.get(id).and_then(|cells| cells.get(key)).cloned());
         };
-        self.advance_with_log(id, key, &log)
+        Ok(self.advance_with_log(id, key, &log))
     }
 
     /// [`Self::advance`] over an already-read log, so a checkpoint that
@@ -703,28 +736,26 @@ folded watermark {existing}",
     /// # Errors
     ///
     /// Returns the fold-call refusal text.
-    fn advance_with_log(
-        &mut self,
-        id: &str,
-        key: &str,
-        log: &ColdLog,
-    ) -> Result<Option<Cell>, String> {
-        let Some(registration) = self.registrations.get(key) else {
-            return Ok(None);
-        };
+    fn advance_with_log(&mut self, id: &str, key: &str, log: &ColdLog) -> Option<Cell> {
+        let registration = self.registrations.get(key)?;
         let Some(fold) = registration.fold.clone() else {
             // A push unit owns its own tail (`UPDATE`); the read path leaves
             // its cell untouched.
-            return Ok(self.cells.get(id).and_then(|cells| cells.get(key)).cloned());
+            return self.cells.get(id).and_then(|cells| cells.get(key)).cloned();
         };
         let current = self.cells.get(id).and_then(|cells| cells.get(key)).cloned();
+        if let Some(cell) = &current
+            && cell.failure.is_some()
+        {
+            return Some(cell.clone());
+        }
         let end_seq = last_event_seq(log);
         // The cell already covers the log end: nothing to fold (the dsh
         // `observedSeq >= throughSeq` early return).
         if let Some(cell) = &current
             && cell.observed_seq >= end_seq
         {
-            return Ok(Some(cell.clone()));
+            return Some(cell.clone());
         }
         // Fold the tail: a seed (the folded state) starts the fold at the
         // cell's watermark; a missing cell folds the whole log with no seed.
@@ -761,14 +792,15 @@ folded watermark {existing}",
                 state: cell.state.clone(),
                 observed_seq: end_seq,
                 delivered: cell.delivered.clone(),
+                failure: None,
             };
             self.cells
                 .entry(id.to_owned())
                 .or_default()
                 .insert(key.to_owned(), advanced.clone());
-            return Ok(Some(advanced));
+            return Some(advanced);
         }
-        let state = self.fold.call_fold_filtered(
+        let state = match self.fold.call_fold_filtered(
             &fold,
             log,
             seed,
@@ -778,17 +810,35 @@ folded watermark {existing}",
                 data_fields: registration.data_fields.as_ref(),
                 compact_stream: registration.compact_stream,
             },
-        )?;
+        ) {
+            Ok(state) => state,
+            Err(error) => {
+                let cell = Cell {
+                    state: current
+                        .as_ref()
+                        .map_or(Value::Null, |cell| cell.state.clone()),
+                    observed_seq: current.as_ref().map_or(-1, |cell| cell.observed_seq),
+                    delivered: current.as_ref().and_then(|cell| cell.delivered.clone()),
+                    failure: Some(error),
+                };
+                self.cells
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(key.to_owned(), cell.clone());
+                return Some(cell);
+            }
+        };
         let cell = Cell {
             state,
             observed_seq: end_seq,
             delivered: current.as_ref().and_then(|cell| cell.delivered.clone()),
+            failure: None,
         };
         self.cells
             .entry(id.to_owned())
             .or_default()
             .insert(key.to_owned(), cell.clone());
-        Ok(Some(cell))
+        Some(cell)
     }
 
     /// The state-of face: the per-session cell when pushed, else the
@@ -798,13 +848,17 @@ folded watermark {existing}",
             .map_err(|error| format!("state-of payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
         let key = word(&request, "key")?;
-        let Some(registration) = self.registrations.get(&key) else {
+        let Some((has_fold, state_version)) = self
+            .registrations
+            .get(&key)
+            .map(|registration| (registration.fold.is_some(), registration.state_version))
+        else {
             // dsh `stateOf` returns undefined for an unregistered key; the
             // wire form omits the state key (the approval override-of
             // absence judgment).
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
-        if registration.fold.is_none() {
+        if !has_fold {
             // A push-only registration: its cell is authoritative (the
             // registrant owns the tail). Without a cell yet it has not
             // observed this session, so the wire form omits the state.
@@ -815,8 +869,7 @@ folded watermark {existing}",
                 .map_or_else(
                     || serde_json::to_vec(&serde_json::json!({})).unwrap_or_default(),
                     |cell| {
-                        serde_json::to_vec(&serde_json::json!({"state": cell.state}))
-                            .unwrap_or_default()
+                        serde_json::to_vec(&state_reply(cell, state_version)).unwrap_or_default()
                     },
                 ));
         }
@@ -832,7 +885,7 @@ folded watermark {existing}",
             // reading).
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
-        Ok(serde_json::to_vec(&serde_json::json!({ "state": cell.state })).unwrap_or_default())
+        Ok(serde_json::to_vec(&state_reply(&cell, state_version)).unwrap_or_default())
     }
 
     /// Checkpoints every registered unit for one session
@@ -882,7 +935,7 @@ folded watermark {existing}",
         let mut rows = serde_json::Map::new();
         for key in keys {
             let cell = match &log {
-                Some(log) => self.advance_with_log(&id, &key, log)?,
+                Some(log) => self.advance_with_log(&id, &key, log),
                 None => self
                     .cells
                     .get(&id)
@@ -957,7 +1010,7 @@ folded watermark {existing}",
                 let (seed, from_seq) = row_state
                     .as_ref()
                     .map_or((None, None), |(value, seq)| (Some(value), Some(*seq)));
-                self.materialize_from_log(&key, &log, seed, from_seq)?
+                self.materialize_from_log(&key, &log, seed, from_seq)
             } else {
                 row_state.map(|(state, observed_seq)| Cell {
                     state,
@@ -965,6 +1018,7 @@ folded watermark {existing}",
                     // A stored push row is host state; its wire value is
                     // derived by the next read, not persisted.
                     delivered: None,
+                    failure: None,
                 })
             };
             let Some(cell) = cell else {
@@ -1012,6 +1066,7 @@ folded watermark {existing}",
                 .collect()
         });
         let mut values = serde_json::Map::new();
+        let mut meta = serde_json::Map::new();
         let mut as_of_seq: Option<i64> = None;
         for (key, row) in rows {
             if keys
@@ -1044,11 +1099,21 @@ folded watermark {existing}",
             };
             let seq = row.get("seq").and_then(Value::as_i64).unwrap_or(-1);
             as_of_seq = Some(as_of_seq.map_or(seq, |current| current.min(seq)));
+            meta.insert(
+                key.clone(),
+                serde_json::json!({
+                    "seq": seq,
+                    "stateVersion": registration.state_version,
+                    "registered": true,
+                    "error": false,
+                }),
+            );
             values.insert(key, state);
         }
         Ok(serde_json::to_vec(&serde_json::json!({
             "values": Value::Object(values),
             "asOfSeq": as_of_seq.unwrap_or(-1),
+            "meta": Value::Object(meta),
         }))
         .unwrap_or_default())
     }
@@ -1073,14 +1138,12 @@ folded watermark {existing}",
         log: &ColdLog,
         seed: Option<&Value>,
         from_seq: Option<i64>,
-    ) -> Result<Option<Cell>, String> {
-        let Some(registration) = self.registrations.get(key) else {
-            return Ok(None);
-        };
+    ) -> Option<Cell> {
+        let registration = self.registrations.get(key)?;
         let Some(fold) = &registration.fold else {
-            return Ok(None);
+            return None;
         };
-        let state = self.fold.call_fold_filtered(
+        let state = match self.fold.call_fold_filtered(
             fold,
             log,
             seed,
@@ -1090,13 +1153,45 @@ folded watermark {existing}",
                 data_fields: registration.data_fields.as_ref(),
                 compact_stream: registration.compact_stream,
             },
-        )?;
-        Ok(Some(Cell {
+        ) {
+            Ok(state) => state,
+            Err(error) => {
+                return Some(Cell {
+                    state: seed.cloned().unwrap_or(Value::Null),
+                    observed_seq: from_seq.unwrap_or(-1),
+                    delivered: None,
+                    failure: Some(error),
+                });
+            }
+        };
+        Some(Cell {
             state,
             observed_seq: last_event_seq(log),
             delivered: None,
-        }))
+            failure: None,
+        })
     }
+}
+
+/// The state-of reply for one cell: a stopped unit reports its accepted
+/// prefix and thrown value through `meta`/`error` instead of failing the
+/// read.
+fn state_reply(cell: &Cell, state_version: u64) -> Value {
+    cell.failure.as_ref().map_or_else(
+        || serde_json::json!({ "state": cell.state }),
+        |error| {
+            serde_json::json!({
+                "state": cell.state,
+                "meta": {
+                    "seq": cell.observed_seq,
+                    "stateVersion": state_version,
+                    "registered": true,
+                    "error": true,
+                },
+                "error": error,
+            })
+        },
+    )
 }
 
 /// The highest `seq` in one log, or -1 when the log is empty.

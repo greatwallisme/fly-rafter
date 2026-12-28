@@ -29,6 +29,9 @@ members = [
     "crates/fr-net",
     "crates/fr-attachment",
     "crates/fr-session",
+    "crates/fr-session-data",
+    "crates/fr-session-data-persisted",
+    "crates/fr-session-store",
     "crates/fr-session-projections",
     "crates/fr-session-folds",
     "crates/fr-llm",
@@ -191,6 +194,9 @@ fr-working-directory = { path = "crates/fr-working-directory" }
 fr-time-context = { path = "crates/fr-time-context" }
 fr-agent-default-model = { path = "crates/fr-agent-default-model" }
 fr-session = { path = "crates/fr-session" }
+fr-session-data = { path = "crates/fr-session-data" }
+fr-session-data-persisted = { path = "crates/fr-session-data-persisted" }
+fr-session-store = { path = "crates/fr-session-store" }
 fr-timeout = { path = "crates/fr-timeout" }
 fr-host-link = { path = "crates/fr-host-link" }
 fr-fs-util = { path = "crates/fr-fs-util" }

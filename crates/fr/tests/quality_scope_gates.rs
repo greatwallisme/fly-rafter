@@ -90,6 +90,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "ptcRuntime",
     "sandbox",
     "sandbox-policy",
+    // The session-data State Map seam (Phase 3 layering: fr-session-store).
+    "session-data",
     "session-folds",
     "session-persistence",
     "session-projections",

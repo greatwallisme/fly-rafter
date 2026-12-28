@@ -1,0 +1,24 @@
+[package]
+name = "fr-session-data-persisted"
+description = "Fly Rafter persisted SessionData provider: in-memory Session logs stored through the mounted session persistence backend (dsh session-data-persisted parity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+fr-session.workspace = true
+fr-session-data.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

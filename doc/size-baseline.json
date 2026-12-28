@@ -88,7 +88,7 @@
     "crates/fr-session/src/persist/backend.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2383,
+      "lines": 2390,
       "reason": "WEB-01 --fix \u901a\u8fc7\uff1abackend.rs +24 \u884c\u4e3a oversize \u5c42\u9a7b\u7559/\u8d85\u9650\u7684 warn_hook \u8bca\u65ad\uff08G \u89d2 finding\uff1a256MB \u7ea7\u7f13\u5b58\u4e0d\u53ef\u89c1\u5373\u4e0d\u53ef\u8fd0\u7ef4\uff09\uff1bsession/tests.rs +243 \u884c\u4e3a\u4fee\u590d\u9489\u6d4b\uff08ABI ceiling \u51cf\u534a\u534f\u8bae\u3001loud refusal\u3001probe \u5f62\u72b6\u3001live \u7a97\u53e3\u5316 page\u2014\u2014\u53d7 1 \u5c42\u6a21\u5757\u76ee\u5f55\u89c4\u5219\u4e0d\u5165\u5b50\u6a21\u5757\u6d4b\u8bd5\u6587\u4ef6\uff09\uff1b\u751f\u4ea7\u4fa7 history_window.rs \u4fdd\u6301 <1500\uff0csession.rs 2606\u21922562 \u7ee7\u7eed\u4e0b\u964d"
     },
     "crates/fr-session/src/persist/v4_checks.rs": {
@@ -522,6 +522,14 @@
         "oversized file grew crates/fr-web-api/src/aux_rpc.rs: 1854 > baseline 1810"
       ],
       "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "Phase 3 session-data layering: JsonlBackend::has_writer (7 lines) is the store plugin's live-session guard; the file is the persistence backend and the method cannot move without exposing the private tracker. The stale fr-session/src/plugin_shell.rs inline-test entry is removed (the shell moved to fr-session-store and its tests moved to a sibling tests.rs).",
+      "sample": [
+        "oversized file grew crates/fr-session/src/persist/backend.rs: 2390 > baseline 2383"
+      ],
+      "scope": "size"
     }
   ],
   "inline_tests": {
@@ -795,7 +803,6 @@
     "crates/fr-session/src/persist/scheduler.rs": 1,
     "crates/fr-session/src/persist/v4_checks.rs": 1,
     "crates/fr-session/src/persist/zstd.rs": 1,
-    "crates/fr-session/src/plugin_shell.rs": 1,
     "crates/fr-session/src/repair.rs": 1,
     "crates/fr-session/src/store.rs": 1,
     "crates/fr-session/src/surface.rs": 1,
@@ -1035,7 +1042,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 521,
+    "inline_test_modules": 520,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

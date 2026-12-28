@@ -1,7 +1,9 @@
 //! The backend's in-process bookkeeping (dsh storage.ts
-//! `JsonlBackendTracker`): the single active writer per session id, the
-//! open-handle set the teardown sweep closes, and the
-//! created-but-unmaterialized sessions this process can already observe.
+//! `JsonlBackendTracker`).
+//!
+//! It tracks the single active writer per session id, the open-handle set
+//! the teardown sweep closes, and the created-but-unmaterialized sessions
+//! this process can already observe.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -39,7 +41,17 @@ pub struct BackendTracker {
     state: Mutex<TrackerState>,
 }
 
+impl std::fmt::Debug for BackendTracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackendTracker")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 impl BackendTracker {
+    /// Creates a tracker for one backend name.
+    #[must_use]
     pub fn new(name: &'static str) -> Self {
         Self {
             name,
@@ -250,6 +262,7 @@ impl BackendTracker {
     }
 }
 
+/// Locks a mutex, recovering the guard from a poisoned lock.
 pub fn lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     cell.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

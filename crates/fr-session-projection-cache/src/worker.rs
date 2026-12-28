@@ -186,6 +186,25 @@ mod tests {
         }
     }
 
+    struct FixedSessionData;
+
+    impl crate::core::SessionDataSeam for FixedSessionData {
+        fn checkpoint(&self, _id: &str) -> Result<serde_json::Value, String> {
+            Ok(json!({}))
+        }
+
+        fn hydrate(
+            &self,
+            _id: &str,
+            rows: serde_json::Value,
+            _header: serde_json::Value,
+            _inherited_event_count: u64,
+            _events: Vec<serde_json::Value>,
+        ) -> Result<serde_json::Value, String> {
+            Ok(json!({"rows": rows, "asOfSeq": -1}))
+        }
+    }
+
     struct FixedSessions;
 
     impl SessionSeam for FixedSessions {
@@ -214,6 +233,7 @@ mod tests {
                 fail,
             }),
             Arc::new(FixedProjections),
+            Arc::new(FixedSessionData),
             Arc::new(FixedSessions),
         ));
         let (tx, rx) = mpsc::channel();

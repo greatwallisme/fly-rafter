@@ -416,21 +416,19 @@ pub(super) fn projection_changed(state: &ShellState, payload: &Value) -> Result<
         return serde_json::to_string(&json!({ "delivered": false }))
             .map_err(|error| format!("projection reply encode: {error}"));
     };
-    let Some(key) = payload.get("key").and_then(Value::as_str) else {
+    let Some(changes) = payload.get("changes").and_then(Value::as_array) else {
         return serde_json::to_string(&json!({ "delivered": false }))
             .map_err(|error| format!("projection reply encode: {error}"));
     };
-    // The change value is already the WIRE value: the registrant's own view
-    // endpoint produced it (the dsh `wire.view` executes on the owner
+    // The change values are already the WIRE values: the registrant's own
+    // view endpoint produced them (the dsh `wire.view` executes on the owner
     // side), so this edge must not crop again.
-    let value = payload.get("value").cloned().unwrap_or(Value::Null);
     let seq = payload.get("seq").cloned().unwrap_or(Value::Null);
     let frame = json!({
         "type": "projection",
         "sessionId": session_id,
-        "key": key,
-        "value": value,
         "seq": seq,
+        "changes": changes,
     });
     // Snapshot the open control streams (id + opener principal) under the lock.
     let streams = state.gateway().streams.control_streams();

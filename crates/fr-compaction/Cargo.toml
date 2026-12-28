@@ -34,5 +34,8 @@ sha2.workspace = true
 libc.workspace = true
 
 
+[dev-dependencies]
+fr-session-store.workspace = true
+
 [lints]
 workspace = true

@@ -138,7 +138,7 @@ fn resume_picker_filters_subagents_and_titles_cold_rows_from_the_cache() {
     for _ in 0..2 {
         link.script(
             super::PROJECTION_CACHE_SERVICE,
-            super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+            super::PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE,
             json!({"snapshot": {"values": {"title": "Old title"}}}),
         );
     }
@@ -196,7 +196,7 @@ fn tree_picker_builds_parent_child_lineage_with_current_disabled() {
     );
     link.script(
         super::PROJECTION_CACHE_SERVICE,
-        super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+        super::PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE,
         json!({"snapshot": {"values": {"title": "Child title"}}}),
     );
     let mut model = Model::new("s-current", "/work");
@@ -1879,7 +1879,7 @@ fn tree_picker_marks_title_lookup_failures() {
     );
     link.fail_with(
         super::PROJECTION_CACHE_SERVICE,
-        super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+        super::PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE,
         "cache down",
     );
     let model = Model::new("s-current", "/work");
@@ -1925,7 +1925,7 @@ fn resume_picker_marks_title_lookup_failures() {
     );
     link.fail_with(
         super::PROJECTION_CACHE_SERVICE,
-        super::PROJECTION_CACHE_CACHED_SNAPSHOT,
+        super::PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE,
         "cache down",
     );
     let model = Model::new("s-current", "/work");

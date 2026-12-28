@@ -142,6 +142,85 @@ fn register_push_view(
     });
     service.serve(METHOD_REGISTER, payload.to_string().as_bytes())
 }
+/// A fold caller that fails one endpoint and succeeds the other.
+struct SelectiveFold;
+
+impl FoldCaller for SelectiveFold {
+    fn call_fold(
+        &self,
+        endpoint: &FoldEndpoint,
+        _log: &ColdLog,
+        _seed: Option<&Value>,
+        _from_seq: Option<i64>,
+    ) -> Result<Value, String> {
+        if endpoint.method == 1 {
+            Err("boom".to_owned())
+        } else {
+            Ok(json!({ "ok": true }))
+        }
+    }
+}
+
+/// A unit whose transition throws stops at its accepted prefix and reports
+/// `meta.error`/`error` instead of failing the read; the other units keep
+/// driving and the checkpoint still answers.
+/// A batch update skips an unregistered key and still stores/publishes the
+/// valid entries (no partial state without its frame).
+#[test]
+fn a_batch_update_skips_an_unregistered_key_and_publishes_the_valid_ones() {
+    let (mut service, _fold) = projections(None, json!({}));
+    register_push_view(&mut service, "todos", 1).expect("register");
+    let (service, sink) = with_sink(service);
+    let (mut service, _view) = with_view(service);
+    let payload = json!({
+        "id": "s1",
+        "seq": 3,
+        "changes": [
+            { "key": "todos", "state": { "v": "t" }, "view": { "v": "t" } },
+            { "key": "unknown", "state": {}, "view": {} },
+        ],
+    });
+    service
+        .serve(METHOD_UPDATE, payload.to_string().as_bytes())
+        .expect("batch update");
+    let changes = sink.changes.lock().expect("lock");
+    assert_eq!(changes.len(), 1, "the valid entry still publishes");
+    assert_eq!(changes[0].changes.len(), 1);
+    assert_eq!(changes[0].changes[0].key, "todos");
+}
+
+#[test]
+fn a_failing_unit_stops_at_its_prefix_and_other_units_continue() {
+    let log = ColdLog {
+        header: json!({"version": 4, "id": "s1", "createdAt": 1, "isSeeded": false}),
+        inherited_event_count: 0,
+        events: vec![json!({"seq": 0, "type": "turn/start", "data": {"turn": 1}})],
+    };
+    let mut service = Projections::new(
+        Arc::new(FixedRead { log: Some(log) }),
+        Arc::new(SelectiveFold),
+    );
+    register(&mut service, "failing", &json!(1), 1).expect("register failing");
+    register(&mut service, "healthy", &json!(1), 2).expect("register healthy");
+    let reply = service
+        .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"failing"}"#)
+        .expect("state-of does not fail");
+    let reply: Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(reply["meta"]["error"], true);
+    assert_eq!(reply["error"], "boom");
+    let reply = service
+        .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"healthy"}"#)
+        .expect("healthy state");
+    let reply: Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(reply["state"], json!({ "ok": true }));
+    let reply = service
+        .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#)
+        .expect("checkpoint does not fail");
+    let reply: Value = serde_json::from_slice(&reply).expect("json");
+    assert!(reply["rows"].get("failing").is_some());
+    assert!(reply["rows"].get("healthy").is_some());
+}
+
 #[test]
 fn wire_constants_match_the_fr_wire_table() {
     assert_eq!(
@@ -1009,17 +1088,45 @@ fn update_emits_only_when_the_value_changes() {
         .expect("changed publish");
     let changes = sink.changes.lock().expect("lock");
     assert_eq!(changes.len(), 2, "only the two real changes emit");
-    assert_eq!(changes[0].value, json!({ "v": "v1" }));
+    assert_eq!(changes[0].changes[0].val, json!({ "v": "v1" }));
     assert_eq!(changes[0].seq, 1);
     assert_eq!(changes[0].session_id, "s1");
-    assert_eq!(changes[0].key, "todos");
-    assert_eq!(changes[1].value, json!({ "v": "v2" }));
+    assert_eq!(changes[0].changes[0].key, "todos");
+    assert_eq!(changes[1].changes[0].val, json!({ "v": "v2" }));
     assert_eq!(changes[1].seq, 3);
 }
 
 /// A wire-value transition publishes even when the deep state also moved:
 /// the `plan` unit's `{active, pending}` crop flips while the host state
 /// keeps its extra keys, and that flip MUST reach the browser.
+/// The batch update form publishes ONE frame carrying every changed
+/// client-visible unit, tagged with the log watermark.
+#[test]
+fn a_batch_update_publishes_one_frame_with_every_changed_unit() {
+    let (mut service, _fold) = projections(None, json!({}));
+    register_push_view(&mut service, "todos", 1).expect("register");
+    register_push_view(&mut service, "goal", 1).expect("register");
+    let (service, sink) = with_sink(service);
+    let (mut service, _view) = with_view(service);
+    let payload = json!({
+        "id": "s1",
+        "seq": 7,
+        "changes": [
+            { "key": "todos", "state": { "v": "t" }, "view": { "v": "t" } },
+            { "key": "goal", "state": { "v": "g" }, "view": { "v": "g" } },
+        ],
+    });
+    service
+        .serve(METHOD_UPDATE, payload.to_string().as_bytes())
+        .expect("batch update");
+    let changes = sink.changes.lock().expect("lock");
+    assert_eq!(changes.len(), 1, "one frame per driven event");
+    assert_eq!(changes[0].seq, 7);
+    assert_eq!(changes[0].changes.len(), 2);
+    assert_eq!(changes[0].changes[0].key, "todos");
+    assert_eq!(changes[0].changes[1].key, "goal");
+}
+
 #[test]
 fn a_wire_transition_publishes() {
     /// The plan-shaped view: `{active, pending}` derived from the state.
@@ -1062,7 +1169,7 @@ fn a_wire_transition_publishes() {
     let changes = sink.changes.lock().expect("lock");
     assert_eq!(changes.len(), 2, "the wire flip publishes: {changes:?}");
     assert_eq!(
-        changes[1].value,
+        changes[1].changes[0].val,
         json!({ "active": true, "pending": false })
     );
 }
@@ -1150,7 +1257,7 @@ fn a_null_view_value_still_publishes() {
         "the clear is a real transition: {changes:?}"
     );
     assert_eq!(
-        changes[1].value,
+        changes[1].changes[0].val,
         json!(null),
         "the null view is published as-is"
     );
@@ -1190,7 +1297,7 @@ fn a_change_frame_carries_the_viewed_value() {
         .expect("publish");
     let changes = sink.changes.lock().expect("lock");
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].value, json!({ "v": "wire" }));
+    assert_eq!(changes[0].changes[0].val, json!({ "v": "wire" }));
 }
 
 #[test]

@@ -1,4 +1,3 @@
-use super::SessionService;
 use fr_wire::ids::SessionId;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -90,21 +89,5 @@ impl OutboundLog {
             delivered.push(record);
         }
         (delivered, next)
-    }
-}
-
-impl SessionService {
-    pub(super) fn sync_unstored_suffix(&self, id: &SessionId) -> Result<(), String> {
-        let suffix = self
-            .store
-            .get(id)
-            .map(|session| session.events().to_vec())
-            .unwrap_or_default();
-        if suffix.is_empty() {
-            return Ok(());
-        }
-        self.backend
-            .append_suffix(id, &suffix)
-            .map_err(|error| error.to_string())
     }
 }

@@ -7,17 +7,16 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Fly Rafter session log: admission, surface, derivations"
+description = "Fly Rafter session library: admission, surface, derivations, and the v4 JSONL physical layer"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# A pure library (the dsh session package is a library, not a plugin): the
+# store plugin (fr-session-store) and the persisted data provider
+# (fr-session-data-persisted) compose it.
+crate-type = ["rlib"]
 
 [dependencies]
-fr-config.workspace = true
 fr-fs-util.workspace = true
-fr-host-link.workspace = true
-# The activation-side config re-validation (PRD 6.3 dual-side check).
-fr-schema.workspace = true
 fr-wire = { workspace = true }
 indexmap = { workspace = true }
 libc = { workspace = true }
@@ -27,19 +26,10 @@ thiserror = { workspace = true }
 zstd = { workspace = true }
 zstd-safe = { workspace = true }
 
-# Kernel family edge for the C-ABI dylib artifact (PRD 4.3): the plugin
-# shell links only dougong-abi across the kernel boundary.
-dougong-abi = { workspace = true }
-
 [lints]
 workspace = true
 
 [dev-dependencies]
-dougong = { workspace = true }
-# The composite PRD 6.4 default-table test loads the config tree.
-fr-config.workspace = true
-dougong-dylib = { workspace = true }
-tokio = { workspace = true }
 # The M1 deriveMessages benchmark (PRD 22 frozen-request projection).
 criterion.workspace = true
 

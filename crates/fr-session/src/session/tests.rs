@@ -1759,3 +1759,15 @@ fn header_equals_pins_the_dsh_comparison() {
     assert!(!header_equals(&with_defaults, &with_both));
     assert!(!header_equals(&absent, &with_defaults));
 }
+
+/// The unseeded inherited-cut invariant survives the `check_session_log`
+/// extraction: an unseeded header with a nonzero cut is refused.
+#[test]
+fn check_session_log_refuses_an_unseeded_nonzero_inherited_cut() {
+    let error = crate::session::check_session_log(header(), Vec::new(), 1, SeedMode::Snapshot)
+        .expect_err("unseeded cut");
+    assert_eq!(
+        error.to_string(),
+        "unseeded session inherited event count must be 0"
+    );
+}

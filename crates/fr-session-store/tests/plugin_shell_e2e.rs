@@ -9,13 +9,13 @@ use std::process::Command;
 use dougong::{Context, Injection, Invoker, plugin};
 use dougong_dylib::load;
 
-use fr_session::plugin_shell::{METHOD_DECLARE_EVENT_TYPES, METHOD_DESCRIBE};
+use fr_session_store::plugin_shell::{METHOD_DECLARE_EVENT_TYPES, METHOD_DESCRIBE};
 
 /// Builds the cdylib artifact (a no-op when the workspace is current) and
 /// returns its path.
 fn build_and_locate_artifact() -> PathBuf {
     let status = Command::new(env!("CARGO"))
-        .args(["build", "-p", "fr-session"])
+        .args(["build", "-p", "fr-session-store"])
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .status()
         .expect("run cargo build");
@@ -23,11 +23,11 @@ fn build_and_locate_artifact() -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.extend(["..", "..", "target", "debug"]);
     let name = if cfg!(target_os = "macos") {
-        "libfr_session.dylib"
+        "libfr_session_store.dylib"
     } else if cfg!(windows) {
-        "fr_session.dll"
+        "fr_session_store.dll"
     } else {
-        "libfr_session.so"
+        "libfr_session_store.so"
     };
     path.join(name)
 }
@@ -53,10 +53,10 @@ fn dylib_artifact_loads_and_serves_the_vocabulary_service() {
         // parks in Pending and rewires when the dylib fiber provides.
         let consumer = plugin(
             "vocabulary-consumer",
-            vec![Injection::new("fr-session")],
+            vec![Injection::new("fr-session-store")],
             move |ctx, _config| {
                 Box::pin(async move {
-                    let invoker = ctx.require::<Invoker>("fr-session")?;
+                    let invoker = ctx.require::<Invoker>("fr-session-store")?;
 
                     // First declare: two fresh plugin-owned types land.
                     let reply = invoker
@@ -88,7 +88,7 @@ fn dylib_artifact_loads_and_serves_the_vocabulary_service() {
                     let reply = invoker.call(METHOD_DESCRIBE, Vec::new()).await?;
                     let reply: serde_json::Value = serde_json::from_slice(&reply)
                         .map_err(|error| dougong::Error::msg(error.to_string()))?;
-                    assert_eq!(reply["name"], "fr-session");
+                    assert_eq!(reply["name"], "session-persistence");
                     assert_eq!(reply["formatVersion"], 4);
                     assert_eq!(reply["knownTypes"], 16);
                     Ok(())

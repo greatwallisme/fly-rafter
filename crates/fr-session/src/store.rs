@@ -25,6 +25,7 @@ use fr_wire::event::{Origin, SessionEvent, SessionEventData, SessionHeader};
 use fr_wire::ids::SessionId;
 
 use crate::error::SessionError;
+use crate::log::SessionLog;
 use crate::session::{SeedMode, Session, SurfaceIntent};
 
 /// Errors from one listener invocation (the listener-authored message,
@@ -186,7 +187,7 @@ impl SessionStore {
     }
 
     /// Mints `session-<n>` skipping live ids (dsh counter retry).
-    fn mint_id(&mut self) -> SessionId {
+    pub fn mint_id(&mut self) -> SessionId {
         loop {
             self.counter += 1;
             let id = SessionId::new(format!("session-{}", self.counter));
@@ -264,6 +265,54 @@ impl SessionStore {
             agent_preset: meta.agent_preset.clone(),
         };
         Session::from_seed_mode(header, seed, inherited_event_count, mode)
+    }
+
+    /// Builds a session over caller-owned data without entering it: checks
+    /// the live duplicate and the absolute-cwd invariant, then constructs the
+    /// Session over the data (dsh `SessionStore.prepare(data, options)`).
+    ///
+    /// # Errors
+    ///
+    /// `session "X" already exists` on a live duplicate; a non-absolute
+    /// `header.cwd`; a data log that fails contiguity/admission/surface.
+    pub fn prepare_data(&mut self, data: Box<dyn SessionLog>) -> Result<Session, SessionError> {
+        let id = data.header().id.clone();
+        if self.entries.contains_key(&id) {
+            return Err(SessionError::Other(format!(
+                "session \"{id}\" already exists"
+            )));
+        }
+        if let Some(cwd) = &data.header().cwd
+            && !std::path::Path::new(cwd).is_absolute()
+        {
+            return Err(SessionError::Other(
+                "meta.cwd must be an absolute path".to_owned(),
+            ));
+        }
+        Session::from_data(data)
+    }
+
+    /// One transaction over caller-owned data: prepare + enter + announce
+    /// with the persistence hook between prepare and enter.
+    ///
+    /// # Errors
+    ///
+    /// The [`Self::prepare_data`] contract, plus the hook's own error
+    /// surfaced verbatim before any lifecycle edge exists.
+    pub fn create_with_data(
+        &mut self,
+        data: Box<dyn SessionLog>,
+        persist: impl FnOnce(&Session) -> Result<(), ListenerError>,
+    ) -> Result<(SessionId, DetachHandle), SessionError> {
+        let session = self.prepare_data(data)?;
+        persist(&session).map_err(SessionError::Other)?;
+        let mut detach = self.enter(session)?;
+        let session_id = detach.id.clone();
+        if let Err(err) = self.announce(&session_id) {
+            self.detach(&mut detach);
+            return Err(SessionError::Other(err.to_string()));
+        }
+        Ok((session_id, detach))
     }
 
     /// Enters a prepared session: the authoritative duplicate collision

@@ -34,7 +34,7 @@ fn rail_default(plugin: &str, key: &str) -> serde_json::Value {
 fn unconfigured_startup_resolves_the_full_default_table() {
     let composed = default_composition();
     assert_eq!(
-        fr_session::plugin_shell::baked_sessions_root_from(
+        fr_session_store::plugin_shell::baked_sessions_root_from(
             None,
             Some("/srv/fr-home"),
             Some("/home/user")

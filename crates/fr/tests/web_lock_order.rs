@@ -66,7 +66,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-web-answerer",
     "fr-remote-access",
     "fr-approval",
-    "fr-session",
+    "fr-session-store",
     "fr-session-projections",
     "fr-session-folds",
     "fr-session-projection-cache",

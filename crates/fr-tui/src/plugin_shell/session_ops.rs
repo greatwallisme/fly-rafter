@@ -1,6 +1,6 @@
 use super::{
-    HostLink, PROJECTION_CACHE_CACHED_SNAPSHOT, PROJECTION_CACHE_SERVICE, current_epoch_ms,
-    read_git_branch, resolve_default_agent_preset, writeln_stderr,
+    HostLink, PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE, PROJECTION_CACHE_SERVICE,
+    current_epoch_ms, read_git_branch, resolve_default_agent_preset, writeln_stderr,
 };
 use crate::model::Model;
 use crate::picker::Picker;
@@ -173,8 +173,8 @@ pub(super) fn listed_title(
     }
     let reply = link.require(
         PROJECTION_CACHE_SERVICE,
-        PROJECTION_CACHE_CACHED_SNAPSHOT,
-        &json!({ "header": header, "keys": ["title"] })
+        PROJECTION_CACHE_GET_PROJECTIONS_FROM_CACHE,
+        &json!({ "header": header, "keys": ["title"], "acceptLowerFormatVersion": true })
             .to_string()
             .into_bytes(),
     )?;

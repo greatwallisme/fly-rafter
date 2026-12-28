@@ -33,7 +33,7 @@ mod lookup;
 pub mod paths;
 pub mod read;
 pub mod scheduler;
-pub(crate) mod tracker;
+pub mod tracker;
 pub mod v4_checks;
 pub mod zstd;
 

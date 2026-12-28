@@ -1,11 +1,14 @@
 use super::{
     SessionService, decode_meta, decode_seed, optional_id, optional_u64, persisted_cold_read_text,
-    persistence_text, reply_bytes, require_id,
+    reply_bytes, require_id,
 };
-use crate::persist::SessionAccess;
-use crate::persist::tracker::lock;
-use crate::session::SeedMode;
-use crate::store::SessionMeta;
+use fr_session::session::SeedMode;
+use fr_session::store::SessionMeta;
+use fr_session_data::{
+    ParentSource, SessionDataCreateOptions, SessionDataService, SessionForkMeta,
+    SessionForkOptions, build_fork_creation_from_log,
+};
+use fr_session_data_persisted::persist::tracker::lock;
 use fr_wire::event::SessionEvent;
 use fr_wire::event::SessionEventData;
 use fr_wire::event::SessionHeader;
@@ -13,6 +16,22 @@ use fr_wire::event::SurfaceOp;
 use fr_wire::event::event_type;
 use fr_wire::ids::SessionId;
 use std::sync::Arc;
+
+/// Builds the logical header from the wire meta (the store's prepare
+/// header rules: version 4, absolute cwd, clock-stamped createdAt).
+fn build_header(id: &SessionId, meta: &SessionMeta, clock: i64) -> SessionHeader {
+    SessionHeader {
+        version: 4,
+        id: id.clone(),
+        created_at: meta.created_at.unwrap_or(clock),
+        cwd: meta.cwd.clone(),
+        parent_session: meta.parent_session.clone(),
+        is_seeded: meta.is_seeded,
+        origin: meta.origin,
+        delegation_depth: meta.delegation_depth,
+        agent_preset: meta.agent_preset.clone(),
+    }
+}
 
 pub(super) fn service_create(
     service: &mut SessionService,
@@ -22,36 +41,145 @@ pub(super) fn service_create(
     let meta = decode_meta(request)?;
     let seed = decode_seed(request)?;
     let inherited = optional_u64(request, "inheritedEventCount")?.unwrap_or(0);
-    let backend = Arc::clone(&service.backend);
-    let handles = Arc::clone(&service.handles);
-    let (session_id, detach) = service
-        .store
-        .create_with(id, &meta, seed, inherited, |session, inherited| {
-            backend
-                .create(session.header(), inherited)
-                .map(|handle| {
-                    lock(&handles).insert(session.header().id.clone(), handle);
-                })
-                .map_err(|error| persistence_text(&error))
-        })
+    let session_id = match id {
+        Some(id) => {
+            if service.store().get(&id).is_some() {
+                return Err(format!("session \"{id}\" already exists"));
+            }
+            id
+        }
+        None => service.store_mut().mint_id(),
+    };
+    let header = build_header(&session_id, &meta, (service.clock)());
+    let data = service
+        .provider()
+        .create(
+            header,
+            SessionDataCreateOptions {
+                seed,
+                inherited_event_count: inherited,
+                parent_source: None,
+            },
+        )
         .map_err(|error| error.to_string())?;
-    if let Err(error) = service.sync_unstored_suffix(&session_id) {
-        // The session entered the store and announced live before this
-        // suffix sync; a failure here (ENOSPC being the shape) must not
-        // leave a live, announced, unpersisted session behind while the
-        // caller treats the create as failed — a retry of the same id
-        // would answer "already exists" forever (session.md item 10).
-        // The local `detach` capability (never inserted into
-        // `self.detaches` — that happens only on success below) rolls the
-        // creation back: the disposal edge unroutes and closes the handle.
-        service.roll_back_creation(&session_id, detach);
-        return Err(error);
+    let data_id = data.data_id();
+    // Bind the data id before the publication edge so a session/created
+    // listener's State Map mirror sees the live data.
+    service.remember_data_id(&session_id, data_id);
+    let provider = Arc::clone(service.provider());
+    let data_ids = Arc::clone(&service.data_ids);
+    let create_id = session_id;
+    let (session_id, mut detach) = service
+        .store_mut()
+        .create_with_data(data.into_session_log(), |_| Ok(()))
+        .map_err(|error| {
+            lock(&data_ids).remove(&create_id);
+            let _ = provider.close_session(&create_id);
+            error.to_string()
+        })?;
+    // Store the seed after the publication edge: a vetoing created listener
+    // leaves no materialized artifact behind, and a failed suffix append
+    // rolls the announced session back through its detach capability.
+    let suffix = service
+        .store()
+        .get(&session_id)
+        .map(|session| session.events().to_vec())
+        .unwrap_or_default();
+    if let Err(error) = provider.append_suffix(&session_id, &suffix) {
+        service.store_mut().detach(&mut detach);
+        return Err(error.to_string());
     }
     lock(&service.detaches).insert(session_id.clone(), detach);
     reply_bytes(
         &serde_json::json!({ "sessionId": session_id.as_str() }),
         "session create",
     )
+}
+
+/// Resolves one fork source's header, events, and persisted cut (live-first,
+/// then cold).
+fn fork_source(
+    service: &SessionService,
+    source: &SessionId,
+) -> Result<(SessionHeader, Vec<SessionEvent>, Option<u64>), String> {
+    if let Some(session) = service.store().get(source) {
+        return Ok((session.header().clone(), session.events().to_vec(), None));
+    }
+    let loaded = service
+        .provider()
+        .cold_read(source)
+        .map_err(persisted_cold_read_text)?;
+    let Some(loaded) = loaded else {
+        return Err(format!("session \"{source}\" not found"));
+    };
+    Ok((
+        loaded.meta.clone(),
+        loaded.events.clone(),
+        Some(loaded.events.len() as u64),
+    ))
+}
+
+/// Builds the fork child creation from the resolved source.
+fn fork_creation(
+    service: &SessionService,
+    source: &SessionId,
+    source_header: &SessionHeader,
+    source_events: &[SessionEvent],
+    persisted_count: Option<u64>,
+    child_id: SessionId,
+    boundary: Option<u64>,
+) -> Result<fr_session_data::BuildForkCreationResult, String> {
+    let last = source_events.len() as u64;
+    if boundary.is_none() && last == 0 {
+        return Ok(fr_session_data::BuildForkCreationResult {
+            header: SessionHeader {
+                version: 4,
+                id: child_id,
+                created_at: (service.clock)(),
+                cwd: source_header.cwd.clone(),
+                parent_session: Some(source.clone()),
+                is_seeded: true,
+                origin: None,
+                delegation_depth: None,
+                agent_preset: None,
+            },
+            options: SessionDataCreateOptions {
+                seed: Vec::new(),
+                inherited_event_count: 0,
+                parent_source: Some(ParentSource {
+                    session_id: source.clone(),
+                    end_seq: 0,
+                }),
+            },
+        });
+    }
+    let at = boundary.unwrap_or_else(|| last.saturating_sub(1));
+    if at >= last {
+        let tail = if last == 0 {
+            "none".to_owned()
+        } else {
+            format!("{}", last - 1)
+        };
+        return Err(format!(
+            "fork boundary {at} does not exist in session \"{source}\" (last seq: {tail})"
+        ));
+    }
+    build_fork_creation_from_log(
+        source_header,
+        source_events,
+        persisted_count,
+        child_id,
+        SessionForkOptions {
+            at,
+            meta: Some(SessionForkMeta {
+                cwd: source_header.cwd.clone(),
+                parent_session: Some(source.clone()),
+                ..SessionForkMeta::default()
+            }),
+            created_at: (service.clock)(),
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn service_fork(
@@ -68,30 +196,50 @@ pub(super) fn service_fork(
                 .ok_or_else(|| "boundary must be a non-negative safe integer".to_owned())?,
         ),
     };
-    let backend = Arc::clone(&service.backend);
-    let handles = Arc::clone(&service.handles);
-    let (session_id, detach) = service
-        .store
-        .fork_with(&source, child_id, boundary, |session, inherited| {
-            backend
-                .create(session.header(), inherited)
-                .map(|handle| {
-                    lock(&handles).insert(session.header().id.clone(), handle);
-                })
-                .map_err(|error| persistence_text(&error))
-        })
+    let (source_header, source_events, persisted_count) = fork_source(service, &source)?;
+    let child_id = match child_id {
+        Some(id) => {
+            if service.store().get(&id).is_some() {
+                return Err(format!("session \"{id}\" already exists"));
+            }
+            id
+        }
+        None => service.store_mut().mint_id(),
+    };
+    let creation = fork_creation(
+        service,
+        &source,
+        &source_header,
+        &source_events,
+        persisted_count,
+        child_id,
+        boundary,
+    )?;
+    let create_id = creation.header.id.clone();
+    let data = service
+        .provider()
+        .create(creation.header, creation.options)
         .map_err(|error| error.to_string())?;
-    if let Err(error) = service.sync_unstored_suffix(&session_id) {
-        // The session entered the store and announced live before this
-        // suffix sync; a failure here (ENOSPC being the shape) must not
-        // leave a live, announced, unpersisted session behind while the
-        // caller treats the create as failed — a retry of the same id
-        // would answer "already exists" forever (session.md item 10).
-        // The local `detach` capability (never inserted into
-        // `self.detaches` — that happens only on success below) rolls the
-        // creation back: the disposal edge unroutes and closes the handle.
-        service.roll_back_creation(&session_id, detach);
-        return Err(error);
+    let data_id = data.data_id();
+    service.remember_data_id(&create_id, data_id);
+    let provider = Arc::clone(service.provider());
+    let data_ids = Arc::clone(&service.data_ids);
+    let (session_id, mut detach) = service
+        .store_mut()
+        .create_with_data(data.into_session_log(), |_| Ok(()))
+        .map_err(|error| {
+            lock(&data_ids).remove(&create_id);
+            let _ = provider.close_session(&create_id);
+            error.to_string()
+        })?;
+    let suffix = service
+        .store()
+        .get(&session_id)
+        .map(|session| session.events().to_vec())
+        .unwrap_or_default();
+    if let Err(error) = provider.append_suffix(&session_id, &suffix) {
+        service.store_mut().detach(&mut detach);
+        return Err(error.to_string());
     }
     lock(&service.detaches).insert(session_id.clone(), detach);
     reply_bytes(
@@ -139,7 +287,7 @@ pub(super) fn service_fork_seed(
         ));
     }
     let seed =
-        crate::fork::build_fork_seed(&events, boundary).map_err(|error| error.to_string())?;
+        fr_session::fork::build_fork_seed(&events, boundary).map_err(|error| error.to_string())?;
     let inherited = boundary + 1;
     let seed_rows = seed
         .iter()
@@ -207,11 +355,11 @@ pub(super) fn read_fork_source(
     service: &SessionService,
     source: &SessionId,
 ) -> Result<(SessionHeader, Vec<SessionEvent>), String> {
-    if let Some(session) = service.store.get(source) {
+    if let Some(session) = service.store().get(source) {
         return Ok((session.header().clone(), session.events().to_vec()));
     }
     let loaded = service
-        .backend
+        .provider()
         .cold_read(source)
         .map_err(persisted_cold_read_text)?;
     let Some(loaded) = loaded else {
@@ -254,93 +402,18 @@ pub(super) fn service_resume(
     request: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
-    let handle = service
-        .backend
-        .open(&id, SessionAccess::Write)
-        .map_err(|error| persistence_text(&error))?;
-    let outcome = (|| -> Result<(SessionId, Option<String>), String> {
-        let read = handle
-            .read(0, fr_wire::ids::SAFE_INTEGER_MAX)
-            .map_err(|error| persistence_text(&error))?;
-        // Semantic crash repair: persistence hands back the physically
-        // valid log; an interrupted final turn receives its synthetic
-        // closers through the same handle as an ordinary batch.
-        let closers = crate::repair::interrupted_turn_closers(&read.events)
-            .map_err(|error| error.to_string())?;
-        if !closers.is_empty() {
-            handle
-                .append(&closers)
-                .map_err(|error| persistence_text(&error))?;
-        }
-        let mut seed = read.events;
-        seed.extend(closers);
-        // Everything the handle already stores: the resume's constructor may
-        // append one marker on top of the seed, and only that suffix is
-        // unstored, so the write below must start past this watermark.
-        let stored_prefix = seed.len();
-        let inherited = handle.inherited_event_count();
-        let header = handle.header();
-        // The resume reply carries the cwd additively: the agent loop's
-        // resume assembly needs it, and a second SESSION_READ for one
-        // field re-serializes the whole log (a measured resume cost).
-        let cwd = header.cwd.clone();
-        let meta = SessionMeta {
-            created_at: Some(header.created_at),
-            cwd: header.cwd.clone(),
-            parent_session: header.parent_session.clone(),
-            is_seeded: header.is_seeded,
-            origin: header.origin,
-            delegation_depth: header.delegation_depth,
-            agent_preset: header.agent_preset.clone(),
-        };
-        // Resume is the dsh `fromRestore` shape: the seed was read back from
-        // storage, so the constructor owns the ordinary end-seed marker when
-        // the log does not already end in one.
-        let (session_id, detach) = service
-            .store
-            .create_with_mode(
-                Some(id.clone()),
-                &meta,
-                seed,
-                inherited,
-                SeedMode::Restore,
-                |_, _| Ok(()),
-            )
-            .map_err(|error| error.to_string())?;
-        // Persist only the constructor's own suffix (the marker, if it
-        // appended one). The seed itself is what the handle just read back, so
-        // replaying it would re-emit stored event seqs and fail the contiguous
-        // append check with `expected N at index 0, got N+1`.
-        let appendable = service
-            .store
-            .get(&session_id)
-            .map(|session| {
-                let events = session.events();
-                // The constructor only ever appends, so the stored prefix is
-                // still a valid start; clamp defensively so a shorter log can
-                // never panic here.
-                let start = stored_prefix.min(events.len());
-                events[start..].to_vec()
-            })
-            .unwrap_or_default();
-        if !appendable.is_empty() {
-            handle
-                .append(&appendable)
-                .map_err(|error| persistence_text(&error))?;
-        }
-        lock(&service.detaches).insert(session_id.clone(), detach);
-        Ok((session_id, cwd))
-    })();
-    // Rollback swallows the close failure: the setup failure is primary
-    // (the veto path already closed the handle through the disposal edge).
-    // Success retains the handle: a live resume keeps holding the claim, so
-    // a second resume of the same id refuses before any I/O (dsh resumeWith).
-    if outcome.is_err() {
-        let _ = handle.close();
-    } else {
-        lock(&service.handles).insert(id, handle);
-    }
-    let (session_id, cwd) = outcome?;
+    let data = service
+        .provider()
+        .open_write(&id)
+        .map_err(|error| error.to_string())?;
+    let cwd = data.header().cwd.clone();
+    let data_id = data.data_id();
+    let (session_id, detach) = service
+        .store_mut()
+        .create_with_data(data.into_session_log(), |_| Ok(()))
+        .map_err(|error| error.to_string())?;
+    service.remember_data_id(&session_id, data_id);
+    lock(&service.detaches).insert(session_id.clone(), detach);
     reply_bytes(
         &serde_json::json!({
             "sessionId": session_id.as_str(),
@@ -431,27 +504,5 @@ impl SessionService {
         } else {
             Err(failures.join("; "))
         }
-    }
-    /// Stores the seed a session replayed into the store through its write
-    /// handle (dsh `appendUnstoredSuffix` at the publication commit point).
-    /// Runs after the publication edge: a veto rolls the session back with
-    /// an unmaterialized handle, so the veto path keeps the no-residue
-    /// contract the dsh create path documents.
-    ///
-    /// # Errors
-    ///
-    /// Returns the append failure text.
-    /// Rolls one half-created session back: detaches the still-local
-    /// capability (the disposal edge unroutes and closes the handle) so a
-    /// same-id retry succeeds and no live-unpersisted ghost lingers
-    /// (session.md item 10). The handle was never inserted into
-    /// `self.detaches` on the failure path, so it must arrive here by
-    /// value, not be looked up.
-    pub(super) fn roll_back_creation(
-        &mut self,
-        _id: &SessionId,
-        mut detach: crate::store::DetachHandle,
-    ) {
-        self.store.detach(&mut detach);
     }
 }

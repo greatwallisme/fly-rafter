@@ -1,0 +1,25 @@
+[package]
+name = "fr-session-data"
+description = "Fly Rafter session data layer: the read-only and writable Session data views, the State Map of registered states, array-backed data, and the abstract session-data service (dsh session-data parity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+# A pure library (the dsh session-data package is a library, not a plugin):
+# no cdylib artifact, no descriptor, no dougong-abi dependency.
+crate-type = ["rlib"]
+
+[dependencies]
+fr-session.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

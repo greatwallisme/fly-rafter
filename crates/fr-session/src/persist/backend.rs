@@ -89,7 +89,7 @@ pub struct JsonlBackend {
     list_permits: usize,
     scheduler: BatchScheduler,
     pub(super) tracker: Arc<super::tracker::BackendTracker>,
-    known: super::super::service::SharedVocabulary,
+    known: crate::SharedVocabulary,
     root_encoding: Mutex<Option<Result<(), String>>>,
     warn_hook: Option<Arc<dyn Fn(String) + Send + Sync>>,
     /// Decoded cold-read outcomes, keyed by session id and pinned to the
@@ -131,7 +131,7 @@ pub struct JsonlBackendBuilder {
     compression: JsonlCompression,
     list_concurrency: usize,
     batch_max_delay: Duration,
-    known: super::super::service::SharedVocabulary,
+    known: crate::SharedVocabulary,
     warn_hook: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
@@ -139,7 +139,7 @@ impl JsonlBackend {
     /// Starts a builder for the backend rooted at `root` with the event
     /// vocabulary that decode admits (dsh `Config.root` + catalog).
     #[must_use]
-    pub fn builder(root: &Path, known: crate::service::SharedVocabulary) -> JsonlBackendBuilder {
+    pub fn builder(root: &Path, known: crate::SharedVocabulary) -> JsonlBackendBuilder {
         JsonlBackendBuilder {
             root: root.to_path_buf(),
             compression: DEFAULT_COMPRESSION,
@@ -177,11 +177,18 @@ impl JsonlBackend {
         self.tracker.close_all_for_dispose()
     }
 
+    /// Whether one session has a live write handle or a pending creation in
+    /// this process (the store plugin's live-session guard).
+    #[must_use]
+    pub fn has_writer(&self, id: &SessionId) -> bool {
+        self.tracker.has_pending(id) || self.tracker.writer(id).is_some()
+    }
+
     /// Routes one committed event into the session's live write buffer (the
     /// dsh `session/event` listener body: `writers.get(id)?.enqueueLive`).
     /// A missing writer is a no-op — a session created by another process
     /// has none.
-    pub(crate) fn route_live(&self, id: &SessionId, event: &SessionEvent) {
+    pub fn route_live(&self, id: &SessionId, event: &SessionEvent) {
         if let Some(inner) = self.tracker.writer(id) {
             inner.enqueue_live(event);
         }
@@ -194,7 +201,7 @@ impl JsonlBackend {
     /// # Errors
     ///
     /// Returns the drain or flush failure verbatim.
-    pub(crate) fn flush_session(&self, id: &SessionId) -> Result<(), PersistError> {
+    pub fn flush_session(&self, id: &SessionId) -> Result<(), PersistError> {
         let Some(inner) = self.tracker.writer(id) else {
             return Ok(());
         };
@@ -214,7 +221,7 @@ impl JsonlBackend {
     /// # Errors
     ///
     /// Returns the append failure verbatim.
-    pub(crate) fn append_suffix(
+    pub fn append_suffix(
         &self,
         id: &SessionId,
         suffix: &[SessionEvent],
@@ -232,7 +239,7 @@ impl JsonlBackend {
     /// # Errors
     ///
     /// Returns the close failure verbatim.
-    pub(crate) fn close_session(&self, id: &SessionId) -> Result<(), PersistError> {
+    pub fn close_session(&self, id: &SessionId) -> Result<(), PersistError> {
         let Some(inner) = self.tracker.writer(id) else {
             return Ok(());
         };
@@ -717,7 +724,7 @@ impl JsonlBackend {
     /// # Panics
     ///
     /// Panics when the vocabulary lock is poisoned.
-    pub(crate) fn declare_types(&self, types: &[String]) -> Result<(), SessionError> {
+    pub fn declare_types(&self, types: &[String]) -> Result<(), SessionError> {
         self.known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -734,7 +741,7 @@ impl JsonlBackend {
     /// Returns the vocabulary refusal for an unknown-subset collision
     /// (unreachable through the `ensure` filtering; the strict face
     /// remains [`Self::declare_types`]).
-    pub(crate) fn ensure_event_types(&self, types: &[String]) -> Result<(), SessionError> {
+    pub fn ensure_event_types(&self, types: &[String]) -> Result<(), SessionError> {
         let mut known = self
             .known
             .lock()
@@ -753,7 +760,7 @@ impl JsonlBackend {
     /// append's admission check: an undeclared durable type must never
     /// enter a log, because the read gate would refuse it back).
     #[must_use]
-    pub(crate) fn knows_type(&self, name: &str) -> bool {
+    pub fn knows_type(&self, name: &str) -> bool {
         self.known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

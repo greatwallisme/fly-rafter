@@ -1243,6 +1243,9 @@ dependencies = [
  "fr-config",
  "fr-fs-util",
  "fr-schema",
+ "fr-session",
+ "fr-session-data",
+ "fr-session-data-persisted",
  "fr-subagent-acp",
  "fr-timeout",
  "fr-web-gateway",
@@ -1297,6 +1300,7 @@ dependencies = [
  "fr-llm-retry",
  "fr-schema",
  "fr-session",
+ "fr-session-store",
  "fr-system-prompt",
  "fr-tools",
  "fr-wire",
@@ -1388,6 +1392,7 @@ dependencies = [
  "fr-llm",
  "fr-schema",
  "fr-session",
+ "fr-session-store",
  "fr-timeout",
  "fr-wire",
  "libc",
@@ -1890,22 +1895,38 @@ name = "fr-session"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "dougong",
- "dougong-abi",
- "dougong-dylib",
- "fr-config",
  "fr-fs-util",
- "fr-host-link",
- "fr-schema",
  "fr-wire",
  "indexmap",
  "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tokio",
  "zstd 0.14.3",
  "zstd-safe 8.2.0",
+]
+
+[[package]]
+name = "fr-session-data"
+version = "0.1.0"
+dependencies = [
+ "fr-session",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "fr-session-data-persisted"
+version = "0.1.0"
+dependencies = [
+ "fr-session",
+ "fr-session-data",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1954,6 +1975,26 @@ dependencies = [
  "fr-wire",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "fr-session-store"
+version = "0.1.0"
+dependencies = [
+ "dougong",
+ "dougong-abi",
+ "dougong-dylib",
+ "fr-config",
+ "fr-host-link",
+ "fr-schema",
+ "fr-session",
+ "fr-session-data",
+ "fr-session-data-persisted",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

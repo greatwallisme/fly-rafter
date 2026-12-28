@@ -1042,12 +1042,14 @@ fn control_broadcast_filters_frames_for_a_non_owner() {
     open_control(&state, "c1", &guest_peer());
     let _ = poll_frames(&state, &["c1"]); // drain the baseline
     let hidden = serde_json::json!({
-        "sessionId": "sess-B", "key": "plan", "value": {}, "seq": 1
+        "sessionId": "sess-B", "seq": 1,
+        "changes": [{ "key": "plan", "val": {} }]
     })
     .to_string();
     dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, hidden.as_bytes());
     let visible = serde_json::json!({
-        "sessionId": "sess-A", "key": "plan", "value": { "steps": [] }, "seq": 2
+        "sessionId": "sess-A", "seq": 2,
+        "changes": [{ "key": "plan", "val": { "steps": [] } }]
     })
     .to_string();
     dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, visible.as_bytes());
@@ -1076,8 +1078,8 @@ fn control_opens_with_the_baseline_then_receives_a_broadcast() {
     // The event already carries the WIRE value (the registrant's own view
     // endpoint ran on the owner side), so the gateway relays it verbatim.
     let event = serde_json::json!({
-        "sessionId": "sess-A", "key": "plan",
-        "value": { "active": true, "pending": true }, "seq": 7
+        "sessionId": "sess-A", "seq": 7,
+        "changes": [{ "key": "plan", "val": { "active": true, "pending": true } }]
     })
     .to_string();
     dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
@@ -1086,10 +1088,10 @@ fn control_opens_with_the_baseline_then_receives_a_broadcast() {
     let projection = &frames[0]["value"];
     assert_eq!(projection["type"], "projection");
     assert_eq!(projection["sessionId"], "sess-A");
-    assert_eq!(projection["key"], "plan");
+    assert_eq!(projection["changes"][0]["key"], "plan");
     assert_eq!(projection["seq"], 7);
     assert_eq!(
-        projection["value"],
+        projection["changes"][0]["val"],
         serde_json::json!({ "active": true, "pending": true }),
         "the client view crop: {projection}"
     );
@@ -1105,8 +1107,8 @@ fn control_broadcasts_a_replacement_frame_for_a_changed_projection() {
     open_control(&state, "c1", &owner_peer());
     let _ = poll_frames(&state, &["c1"]); // drain the baseline
     let event = serde_json::json!({
-        "sessionId": "sess-A", "key": "plan",
-        "value": { "active": true, "pending": true }, "seq": 7
+        "sessionId": "sess-A", "seq": 7,
+        "changes": [{ "key": "plan", "val": { "active": true, "pending": true } }]
     })
     .to_string();
     dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
@@ -1115,9 +1117,9 @@ fn control_broadcasts_a_replacement_frame_for_a_changed_projection() {
     let frame = &frames[0]["value"];
     assert_eq!(frame["type"], "projection");
     assert_eq!(frame["sessionId"], "sess-A");
-    assert_eq!(frame["key"], "plan");
+    assert_eq!(frame["changes"][0]["key"], "plan");
     assert_eq!(
-        frame["value"],
+        frame["changes"][0]["val"],
         serde_json::json!({ "active": true, "pending": true }),
         "the wire value relays verbatim: {frame}"
     );
@@ -1133,7 +1135,8 @@ fn control_drops_frames_for_sessions_the_principal_cannot_see() {
     open_control(&state, "c1", &guest_peer());
     let _ = poll_frames(&state, &["c1"]); // drain the baseline
     let hidden = serde_json::json!({
-        "sessionId": "sess-B", "key": "plan", "value": {}, "seq": 1
+        "sessionId": "sess-B", "seq": 1,
+        "changes": [{ "key": "plan", "val": {} }]
     })
     .to_string();
     dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, hidden.as_bytes());
@@ -1143,7 +1146,8 @@ fn control_drops_frames_for_sessions_the_principal_cannot_see() {
         "a hidden session's frame is not delivered"
     );
     let visible = serde_json::json!({
-        "sessionId": "sess-A", "key": "plan", "value": {}, "seq": 2
+        "sessionId": "sess-A", "seq": 2,
+        "changes": [{ "key": "plan", "val": {} }]
     })
     .to_string();
     dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, visible.as_bytes());

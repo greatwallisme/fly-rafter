@@ -853,12 +853,12 @@ unsafe extern "C" fn real_persistence_require(
     out_len: *mut usize,
 ) -> i32 {
     // SAFETY: the handle aliases the test-owned service box.
-    let service = unsafe { &*(host.cast::<Mutex<fr_session::service::SessionService>>()) };
+    let service = unsafe { &*(host.cast::<Mutex<fr_session_store::service::SessionService>>()) };
     // SAFETY: the payload slice is valid for this call per the vtable
     // contract.
     let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) };
     let mut service = service.lock().expect("service lock");
-    match fr_session::service::dispatch(method, payload, &mut service) {
+    match fr_session_store::service::dispatch(method, payload, &mut service) {
         Ok(reply) => {
             // SAFETY: the caller-owned buffer contract.
             if unsafe { dougong_abi::write_out(&reply, out_buf, cap, out_len) } {
@@ -894,7 +894,10 @@ type LifecycleDispatch = unsafe extern "C" fn(
 /// caller reclaims it after joining the driver).
 fn lifecycle_state(
     root: &std::path::Path,
-) -> (ShellState, *mut Mutex<fr_session::service::SessionService>) {
+) -> (
+    ShellState,
+    *mut Mutex<fr_session_store::service::SessionService>,
+) {
     lifecycle_state_with_dispatch(root, crate::outbound::identity_dispatch)
 }
 
@@ -902,12 +905,15 @@ fn lifecycle_state(
 fn lifecycle_state_with_dispatch(
     root: &std::path::Path,
     dispatch: LifecycleDispatch,
-) -> (ShellState, *mut Mutex<fr_session::service::SessionService>) {
+) -> (
+    ShellState,
+    *mut Mutex<fr_session_store::service::SessionService>,
+) {
     let mut vocabulary = fr_session::vocabulary::EventVocabulary::core();
     vocabulary
         .declare(&["agent/inbox/spliced".to_owned()])
         .expect("declare the loop's extension type");
-    let service = fr_session::service::SessionService::new(
+    let service = fr_session_store::service::SessionService::new(
         root,
         vocabulary,
         Arc::new(|| 1_700_000_000_000_i64),
@@ -1098,7 +1104,7 @@ fn create_dispatch_failure_rolls_back_the_attached_driver() {
 /// raw service box (the v3 thread discipline in test form).
 fn lifecycle_teardown(
     state: &ShellState,
-    service: *mut Mutex<fr_session::service::SessionService>,
+    service: *mut Mutex<fr_session_store::service::SessionService>,
 ) {
     let mailboxes: Vec<_> = state
         .sessions
@@ -1186,8 +1192,8 @@ fn create_arm_spawns_a_session_driver() {
         // outlives this read (reclaimed in `lifecycle_teardown`).
         let service_ref = unsafe { &*service };
         let mut service = service_ref.lock().expect("service lock");
-        fr_session::service::dispatch(
-            fr_session::service::METHOD_SESSION_READ,
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_READ,
             br#"{"id":"s1"}"#,
             &mut service,
         )
@@ -1200,8 +1206,8 @@ fn create_arm_spawns_a_session_driver() {
         // outlives this read (reclaimed in `lifecycle_teardown`).
         let service_ref = unsafe { &*service };
         let mut service = service_ref.lock().expect("service lock");
-        fr_session::service::dispatch(
-            fr_session::service::METHOD_PERSISTED_COLD_READ,
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_PERSISTED_COLD_READ,
             br#"{"id":"s1"}"#,
             &mut service,
         )
@@ -1287,7 +1293,7 @@ fn resume_arm_adopts_the_persisted_session() {
     // The previous process: create the session with its cwd, append
     // one user message, and release every write claim.
     {
-        let service = fr_session::service::SessionService::new(
+        let service = fr_session_store::service::SessionService::new(
             &root,
             vocabulary.clone(),
             Arc::new(|| 1_700_000_000_000_i64),
@@ -1295,14 +1301,14 @@ fn resume_arm_adopts_the_persisted_session() {
         )
         .expect("assemble the seeding service");
         let mut service = service;
-        fr_session::service::dispatch(
-            fr_session::service::METHOD_SESSION_CREATE,
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_CREATE,
             br#"{"id":"r1","meta":{"cwd":"/repo"}}"#,
             &mut service,
         )
         .expect("seed create");
-        fr_session::service::dispatch(
-            fr_session::service::METHOD_SESSION_APPEND,
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_APPEND,
             br#"{"id":"r1","type":"user/message","data":{"role":"user","id":"usr-1","content":[{"type":"text","text":"seed"}],"source":{"kind":"user"}},"surfaceOp":"append"}"#,
             &mut service,
         )
@@ -1330,8 +1336,8 @@ fn resume_arm_adopts_the_persisted_session() {
         // outlives this read (reclaimed in `lifecycle_teardown`).
         let service_ref = unsafe { &*service };
         let mut service = service_ref.lock().expect("service lock");
-        fr_session::service::dispatch(
-            fr_session::service::METHOD_SESSION_READ,
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_READ,
             br#"{"id":"r1"}"#,
             &mut service,
         )
@@ -1828,7 +1834,7 @@ fn seed_resumed_session(
     id: &str,
     data: serde_json::Value,
 ) {
-    let service = fr_session::service::SessionService::new(
+    let service = fr_session_store::service::SessionService::new(
         root,
         vocabulary.clone(),
         Arc::new(|| 1_700_000_000_000_i64),
@@ -1836,8 +1842,8 @@ fn seed_resumed_session(
     )
     .expect("assemble the seeding service");
     let mut service = service;
-    fr_session::service::dispatch(
-        fr_session::service::METHOD_SESSION_CREATE,
+    fr_session_store::service::dispatch(
+        fr_session_store::service::METHOD_SESSION_CREATE,
         format!(r#"{{"id":"{id}","meta":{{"cwd":"/repo"}}}}"#).as_bytes(),
         &mut service,
     )
@@ -1858,8 +1864,8 @@ fn seed_resumed_session(
         ("request/header", data),
         ("turn/end", turn_end),
     ] {
-        fr_session::service::dispatch(
-            fr_session::service::METHOD_SESSION_APPEND,
+        fr_session_store::service::dispatch(
+            fr_session_store::service::METHOD_SESSION_APPEND,
             &serde_json::to_vec(&serde_json::json!({
                 "id": id, "type": type_name, "data": event,
             }))

@@ -15,19 +15,19 @@ use std::sync::{Arc, Mutex};
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use fr_wire::services::{session_persistence, session_projections, storage_domain};
+use fr_wire::services::{session_data, session_persistence, session_projections, storage_domain};
 use serde_json::{Value, json};
 
 use crate::config::CacheConfig;
 use crate::core::{
-    COMPATIBLE_VERSIONS, Cache, DOMAIN, DOMAIN_VERSION, ProjectionsSeam, SessionSeam, SessionView,
-    StorageSeam, TABLE,
+    COMPATIBLE_VERSIONS, Cache, DOMAIN, DOMAIN_VERSION, ProjectionsSeam, SessionDataSeam,
+    SessionSeam, SessionView, StorageSeam, TABLE,
 };
 use crate::worker::{Msg, Worker, classify_event_fields};
 
 pub use crate::{
-    METHOD_CACHED_PREDECESSOR_TITLE, METHOD_CACHED_SNAPSHOT, METHOD_COLD_SNAPSHOT,
-    METHOD_FLUSH_ALL, METHOD_HYDRATE_PREPARED, METHOD_SEED, METHOD_WRITE, SERVICE_NAME,
+    METHOD_COLD_SNAPSHOT, METHOD_FLUSH_ALL, METHOD_GET_PROJECTIONS_FROM_CACHE,
+    METHOD_HYDRATE_PREPARED, METHOD_SEED, METHOD_WRITE, SERVICE_NAME,
 };
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-session-projection-cache";
@@ -36,7 +36,7 @@ const DESCRIPTOR: &str = concat!(
     "{\"name\":\"fr-session-projection-cache\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"session-projection-cache\"],\"inject\":[\"storage-domain\",",
-    "\"session-projections\",\"session-persistence\"],",
+    "\"session-projections\",\"session-persistence\",\"session-data\"],",
     "\"listen\":{\"session/created\":1,\"session/event-count\":2,\"session/disposed\":3}}"
 );
 
@@ -137,6 +137,51 @@ impl ProjectionsSeam for ProjectionsWire {
             &payload,
         )?;
         serde_json::from_slice(&reply).map_err(|error| format!("view decode failed: {error}"))
+    }
+}
+
+/// The `session-data` State Map face.
+struct SessionDataWire {
+    link: HostLink,
+}
+
+impl SessionDataSeam for SessionDataWire {
+    fn checkpoint(&self, id: &str) -> Result<Value, String> {
+        let payload = serde_json::to_vec(&json!({ "id": id }))
+            .map_err(|error| format!("state checkpoint encode failed: {error}"))?;
+        let reply = self.link.require(
+            session_data::SERVICE_NAME,
+            session_data::METHOD_CHECKPOINT,
+            &payload,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("state checkpoint decode failed: {error}"))?;
+        Ok(parsed.get("rows").cloned().unwrap_or_else(|| json!({})))
+    }
+
+    fn hydrate(
+        &self,
+        id: &str,
+        rows: Value,
+        header: Value,
+        inherited_event_count: u64,
+        events: Vec<Value>,
+    ) -> Result<Value, String> {
+        let payload = serde_json::to_vec(&json!({
+            "id": id,
+            "rows": rows,
+            "header": header,
+            "inheritedEventCount": inherited_event_count,
+            "events": events,
+        }))
+        .map_err(|error| format!("state hydrate encode failed: {error}"))?;
+        let reply = self.link.require(
+            session_data::SERVICE_NAME,
+            session_data::METHOD_HYDRATE,
+            &payload,
+        )?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("state hydrate decode failed: {error}"))
     }
 }
 
@@ -301,6 +346,7 @@ impl ShellState {
                     domain: DOMAIN.to_owned(),
                 }),
                 Arc::new(ProjectionsWire { link }),
+                Arc::new(SessionDataWire { link }),
                 Arc::new(SessionWire { link }),
             )
             .with_warn(Arc::clone(&warn)),
@@ -334,25 +380,24 @@ impl ShellState {
                 .map_err(|error| format!("payload must be JSON: {error}"))?
         };
         let reply = match method {
-            METHOD_CACHED_SNAPSHOT => {
+            METHOD_GET_PROJECTIONS_FROM_CACHE => {
                 let header = request
                     .get("header")
                     .cloned()
-                    .ok_or_else(|| "cached-snapshot requires a header".to_owned())?;
+                    .ok_or_else(|| "get-projections-from-cache requires a header".to_owned())?;
                 let keys = request.get("keys").and_then(Value::as_array).map(|keys| {
                     keys.iter()
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect()
                 });
-                json!({ "snapshot": self.cache.cached_snapshot(&header, keys)? })
-            }
-            METHOD_CACHED_PREDECESSOR_TITLE => {
-                let header = request
-                    .get("header")
-                    .cloned()
-                    .ok_or_else(|| "cached-predecessor-title requires a header".to_owned())?;
-                json!({ "snapshot": self.cache.cached_predecessor_title(&header)? })
+                let accept_lower = request
+                    .get("acceptLowerFormatVersion")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                json!({
+                    "snapshot": self.cache.get_projections_from_cache(&header, keys, accept_lower)?
+                })
             }
             METHOD_HYDRATE_PREPARED => {
                 let id = string_field(&request, "id")?;

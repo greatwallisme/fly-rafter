@@ -269,7 +269,7 @@ fn list_reads_a_stored_row_title_from_the_projection_cache_never_the_log() {
         )
         .with(
             "session-projection-cache",
-            0, // METHOD_CACHED_SNAPSHOT
+            0, // METHOD_GET_PROJECTIONS_FROM_CACHE
             Ok(json!({
                 "snapshot": { "asOfSeq": 18, "values": { "title": "Greeting" } }
             })),

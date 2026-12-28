@@ -76,6 +76,38 @@ pub mod session_projections {
     pub const EVENT_CHANGED: &str = "session-projection/changed";
 }
 
+/// The `'session-data'` service face (owner crate `fr-session-store`): the
+/// State Map of registered Session states and the persisted data service
+/// (dsh `ctx.sessionData`).
+pub mod session_data {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "session-data";
+    /// Shell metadata echo (`{}`).
+    pub const METHOD_DESCRIBE: u32 = 2000;
+    /// Read one registered state of a live session (`{id, key}`).
+    pub const METHOD_GET_STATE: u32 = 2001;
+    /// Read every selected registered state of a live session (`{id, keys?}`).
+    pub const METHOD_GET_STATES: u32 = 2002;
+    /// Checkpoint every registered state of a live session (`{id}` →
+    /// `{rows: {key: {ver, seq, val}}}`).
+    pub const METHOD_CHECKPOINT: u32 = 2003;
+    /// Seed the State Map from stored rows over a log and return the
+    /// refreshed rows (`{rows, header, inheritedEventCount, events}`).
+    pub const METHOD_HYDRATE: u32 = 2004;
+    /// Decode stored rows through the registration table (`{rows, keys?}`).
+    pub const METHOD_DECODE_CHECKPOINT: u32 = 2005;
+    /// Install stored rows as the starting cells of a live session's data
+    /// (`{id, rows}`).
+    pub const METHOD_RESTORE_CHECKPOINT: u32 = 2006;
+    /// Mirror one registrant-pushed state into the State Map
+    /// (`{id, key, state, seq, stateVersion}`).
+    pub const METHOD_UPDATE_STATE: u32 = 2007;
+    /// Drop every State Map cell for one session (`{id}`).
+    pub const METHOD_INVALIDATE: u32 = 2008;
+    /// Mark the service instance expired (`{}`).
+    pub const METHOD_EXPIRE: u32 = 2009;
+}
+
 /// The `'session-folds'` service face (owner crate `fr-session-folds`).
 ///
 /// Pure projection fold/view endpoints shared by the agent-loop and

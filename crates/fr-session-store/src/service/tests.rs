@@ -1,4 +1,6 @@
 use super::*;
+use fr_session_data::{SessionDataCreateOptions, SessionDataService};
+use fr_session_data_persisted::persist::SessionAccess;
 use serde_json::json;
 
 const ALL: u64 = fr_wire::ids::SAFE_INTEGER_MAX;
@@ -1101,7 +1103,15 @@ fn fork_mints_child_when_absent() {
     .expect("fork mints");
     let child = SessionId::new(reply["sessionId"].as_str().expect("id"));
     let live = service.store().get(&child).expect("minted child live");
-    assert_eq!(live.seq(), 0);
+    assert_eq!(
+        live.seq(),
+        1,
+        "the empty-source fork carries its inherited marker"
+    );
+    assert!(matches!(
+        &live.events()[0].data,
+        fr_wire::event::SessionEventData::SessionEndSeed(data) if data.inherited.is_some()
+    ));
     assert_eq!(
         live.header().parent_session.as_ref().map(SessionId::as_str),
         Some("p")
@@ -1992,16 +2002,16 @@ fn persisted_export_text_answers_a_readable_log() {
     );
     assert_eq!(
         header["version"],
-        serde_json::json!(crate::persist::SESSION_FORMAT_VERSION)
+        serde_json::json!(fr_session_data_persisted::persist::SESSION_FORMAT_VERSION)
     );
     assert_eq!(header["delegationDepth"], serde_json::json!(0));
     assert!(text.ends_with('\n'), "the log ends with a newline");
     // The text is a log the backend reads back: strict scanning
     // recovers the same session and every event line is typed.
-    let scan = crate::persist::read::scan_log(
+    let scan = fr_session_data_persisted::persist::read::scan_log(
         text.as_bytes(),
-        crate::persist::read::Recovery::Strict,
-        crate::vocabulary::EventVocabulary::core(),
+        fr_session_data_persisted::persist::read::Recovery::Strict,
+        fr_session::vocabulary::EventVocabulary::core(),
     )
     .expect("the exported text scans as a stored log");
     assert_eq!(scan.meta.id.as_str(), "s1");
@@ -2080,39 +2090,37 @@ fn persisted_cold_read_refuses_unknown_methods_only() {
         .expect_err("unknown session-persistence method");
     assert_eq!(error, "unknown session-persistence method 1004");
 }
-/// P2-10: on the suffix-sync failure path the create returns a STILL
-/// LIVE, announced session whose detach capability never reached
-/// `service.detaches`; `roll_back_creation` must detach that local
-/// handle so a same-id retry succeeds instead of answering "already
-/// exists" forever (session.md item 10). Reproduces the real failure
-/// shape: `create_with`'s detach is in hand, not in the map.
+/// A create whose persistence hook fails leaves no live entry and no
+/// pending handle: the id is free again for a same-id retry (session.md
+/// item 10).
 #[test]
 fn a_failed_creation_rolls_back_so_a_same_id_retry_succeeds() {
     let root = temp_root("ghost-rollback");
     let mut service = make_service_at(root.path());
-    // The failure-path pre-state: create_with returned the detach but
-    // the suffix sync (which would insert it) did not run.
-    let backend = Arc::clone(&service.backend);
-    let handles = Arc::clone(&service.handles);
-    let (ghost_id, ghost_detach) = service
-        .store
-        .create_with(
-            Some(SessionId::new("ghost")),
-            &crate::store::SessionMeta::default(),
-            Vec::new(),
-            0,
-            |session, inherited| {
-                backend
-                    .create(session.header(), inherited)
-                    .map(|handle| {
-                        lock(&handles).insert(session.header().id.clone(), handle);
-                    })
-                    .map_err(|error| persistence_text(&error))
-            },
-        )
-        .expect("the half-created session");
-    // The rollback (the exact call the sync-failure arm makes).
-    service.roll_back_creation(&ghost_id, ghost_detach);
+    let provider = Arc::clone(service.provider());
+    let header = fr_wire::event::SessionHeader {
+        version: 4,
+        id: SessionId::new("ghost"),
+        created_at: 1_000,
+        cwd: None,
+        parent_session: None,
+        is_seeded: false,
+        origin: None,
+        delegation_depth: None,
+        agent_preset: None,
+    };
+    let data = provider
+        .create(header, SessionDataCreateOptions::default())
+        .expect("the provider creates the data");
+    let error = service
+        .store_mut()
+        .create_with_data(data.into_session_log(), |_| {
+            let _ = provider.close_session(&SessionId::new("ghost"));
+            Err("storage down".to_owned())
+        })
+        .expect_err("the hook refuses");
+    assert_eq!(error.to_string(), "storage down");
+    assert!(service.store().get(&SessionId::new("ghost")).is_none());
     // The id is free again: a same-id create succeeds.
     let retry = call(
         &mut service,
@@ -2151,8 +2159,11 @@ fn persisted_delete_removes_stored_session_and_refuses_live_ones() {
         .find(|entry| entry.path().is_dir())
         .map(|entry| entry.path())
         .expect("stored session directory");
-    let lease = crate::persist::lease::SessionWriteLease::acquire(&dir, &SessionId::new("s1"))
-        .expect("external writer lease");
+    let lease = fr_session_data_persisted::persist::lease::SessionWriteLease::acquire(
+        &dir,
+        &SessionId::new("s1"),
+    )
+    .expect("external writer lease");
     let contested = call(
         &mut service,
         super::METHOD_PERSISTED_DELETE,
@@ -2291,4 +2302,128 @@ fn persisted_delete_cleans_leftover_directory_after_partial_delete() {
     )
     .expect("cold read after delete");
     assert_eq!(cold, serde_json::json!({}), "cold cache is invalidated");
+}
+
+/// The `session-data` State Map face: the kernel `requestHeader` state is
+/// readable and checkpointed, a pushed state mirrors into the map, hydrate
+/// returns the rows, and expire refuses later creates.
+#[test]
+fn session_data_state_map_serves_kernel_states_and_checkpoints() {
+    let root = temp_root("session-data-map");
+    let mut service = make_service_at(root.path());
+    call(
+        &mut service,
+        METHOD_SESSION_CREATE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("create");
+    call(
+        &mut service,
+        METHOD_SESSION_APPEND,
+        &serde_json::json!({
+            "id": "s1",
+            "type": "request/header",
+            "data": {
+                "header": {
+                    "config": { "provider": "p", "model": "m", "controls": {} }
+                },
+                "reason": "initial"
+            }
+        }),
+    )
+    .expect("append header");
+    let reply = service
+        .dispatch_data(
+            super::METHOD_DATA_GET_STATE,
+            br#"{"id":"s1","key":"requestHeader"}"#,
+        )
+        .expect("get-state");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(reply["state"]["config"]["provider"], "p");
+    assert_eq!(reply["meta"]["seq"], 0);
+    assert_eq!(reply["meta"]["stateVersion"], 1);
+    let reply = service
+        .dispatch_data(super::METHOD_DATA_CHECKPOINT, br#"{"id":"s1"}"#)
+        .expect("checkpoint");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert!(reply["rows"].get("requestHeader").is_some());
+    service
+        .dispatch_data(
+            super::METHOD_DATA_UPDATE_STATE,
+            br#"{"id":"s1","key":"todos","state":[1],"seq":0,"stateVersion":1}"#,
+        )
+        .expect("update-state");
+    let reply = service
+        .dispatch_data(
+            super::METHOD_DATA_GET_STATE,
+            br#"{"id":"s1","key":"todos"}"#,
+        )
+        .expect("pushed state");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(reply["state"], serde_json::json!([1]));
+    let reply = service
+        .dispatch_data(super::METHOD_DATA_CHECKPOINT, br#"{"id":"s1"}"#)
+        .expect("checkpoint with push");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert!(reply["rows"].get("todos").is_some());
+    let events = service
+        .store()
+        .get(&SessionId::new("s1"))
+        .map(|session| session.events().to_vec())
+        .unwrap_or_default();
+    let hydrate = serde_json::json!({
+        "rows": reply["rows"],
+        "header": { "version": 4, "id": "s1", "createdAt": 1000, "isSeeded": false },
+        "inheritedEventCount": 0,
+        "events": events,
+    });
+    let reply = service
+        .dispatch_data(super::METHOD_DATA_HYDRATE, hydrate.to_string().as_bytes())
+        .expect("hydrate");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert!(reply["rows"].get("todos").is_some());
+    service
+        .dispatch_data(super::METHOD_DATA_EXPIRE, b"{}")
+        .expect("expire");
+    assert!(service.provider().is_expired());
+    let error = call(
+        &mut service,
+        METHOD_SESSION_CREATE,
+        &serde_json::json!({ "id": "s2" }),
+    )
+    .expect_err("expired create refuses");
+    assert!(error.contains("needs a live"), "{error}");
+}
+
+/// `session-data` invalidate is the deleted-session cleanup: a live session
+/// keeps its State Map binding and pushed states.
+#[test]
+fn session_data_invalidate_keeps_a_live_session_binding() {
+    let root = temp_root("session-data-invalidate");
+    let mut service = make_service_at(root.path());
+    call(
+        &mut service,
+        METHOD_SESSION_CREATE,
+        &serde_json::json!({ "id": "s1" }),
+    )
+    .expect("create");
+    service
+        .dispatch_data(
+            super::METHOD_DATA_UPDATE_STATE,
+            br#"{"id":"s1","key":"todos","state":[1],"seq":0,"stateVersion":1}"#,
+        )
+        .expect("update-state");
+    let reply = service
+        .dispatch_data(super::METHOD_DATA_INVALIDATE, br#"{"id":"s1"}"#)
+        .expect("invalidate");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(reply["invalidated"], false);
+    let reply = service
+        .dispatch_data(
+            super::METHOD_DATA_GET_STATE,
+            br#"{"id":"s1","key":"todos"}"#,
+        )
+        .expect("pushed state");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(reply["state"], serde_json::json!([1]));
 }

@@ -95,6 +95,33 @@ pub trait ProjectionsSeam: Send + Sync {
     fn view(&self, rows: Value, keys: Option<Vec<String>>) -> Result<Value, String>;
 }
 
+/// The `session-data` State Map face: the checkpoint rows of the kernel and
+/// pushed states, and the hydrate path that seeds them from stored rows.
+pub trait SessionDataSeam: Send + Sync {
+    /// Checkpoints every registered state of one live session
+    /// (`{rows: {key: {ver, seq, val}}}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the State Map refusal text.
+    fn checkpoint(&self, id: &str) -> Result<Value, String>;
+
+    /// Seeds the State Map from stored rows over a log and returns the
+    /// refreshed rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the State Map refusal text.
+    fn hydrate(
+        &self,
+        id: &str,
+        rows: Value,
+        header: Value,
+        inherited_event_count: u64,
+        events: Vec<Value>,
+    ) -> Result<Value, String>;
+}
+
 /// One session's header plus its exact inherited cut (the session
 /// persistence read face).
 #[derive(Debug, Clone)]
@@ -172,6 +199,7 @@ pub(crate) fn classify_liveness(answer: Result<(), String>) -> Result<bool, Stri
 pub struct Cache {
     storage: Arc<dyn StorageSeam>,
     projections: Arc<dyn ProjectionsSeam>,
+    session_data: Arc<dyn SessionDataSeam>,
     sessions: Arc<dyn SessionSeam>,
     /// The warn sink for fail-soft refresh failures: a write-back that
     /// only costs a longer tail replay still leaves a trace (session.md
@@ -192,11 +220,13 @@ impl Cache {
     pub fn new(
         storage: Arc<dyn StorageSeam>,
         projections: Arc<dyn ProjectionsSeam>,
+        session_data: Arc<dyn SessionDataSeam>,
         sessions: Arc<dyn SessionSeam>,
     ) -> Self {
         Self {
             storage,
             projections,
+            session_data,
             sessions,
             warn: Arc::new(|_message| {}),
         }
@@ -231,7 +261,30 @@ impl Cache {
         // (phantom values). Flushing first and cutting after would let a
         // concurrent push advance the cut past the flushed watermark
         // (session.md item 14; gate finding ordering).
-        let rows = self.projections.checkpoint(id)?;
+        // At the disposal edge the store entry is already gone; the State
+        // Map refuses the checkpoint with the store's not-live text. The
+        // projection registry's cells still answer, so the final checkpoint
+        // keeps the projection rows instead of failing the write.
+        let mut rows = match self.session_data.checkpoint(id) {
+            Ok(rows) => rows,
+            Err(error) => {
+                // The State Map rows are additive; a refusal (the disposal
+                // edge's not-live text, an expired service, or a transport
+                // failure) must not drop the projection rows. Leave a
+                // diagnostic trace and keep the projection checkpoint.
+                (self.warn)(format!(
+                    "session-projection-cache: state checkpoint for session \"{id}\" failed \
+(the projection rows still land): {error}"
+                ));
+                json!({})
+            }
+        };
+        let projection_rows = self.projections.checkpoint(id)?;
+        if let (Some(target), Some(source)) = (rows.as_object_mut(), projection_rows.as_object()) {
+            for (key, row) in source {
+                target.insert(key.clone(), row.clone());
+            }
+        }
         // The liveness guard: at the disposal edge the store entry is
         // already gone, so persistence's own retirement drain covers it and
         // this flush must be skipped — an unconditional flush would reject
@@ -246,52 +299,36 @@ impl Cache {
         self.storage.put(id, value)
     }
 
-    /// The zero-I/O listing read (the dsh `cachedSnapshot`).
+    /// The zero-I/O listing read (the dsh `getProjectionsFromCache`).
+    ///
+    /// `accept_lower_format_version` also accepts a record written under a
+    /// lower Session format version than the header's; a higher one is never
+    /// served.
     ///
     /// # Errors
     ///
     /// Returns the header or storage refusal text.
-    pub fn cached_snapshot(
+    pub fn get_projections_from_cache(
         &self,
         header: &Value,
         keys: Option<Vec<String>>,
+        accept_lower_format_version: bool,
     ) -> Result<Option<Value>, String> {
         let id = CheckpointIdentity::id_of(header)?;
         let expected = CheckpointIdentity::from_header(header, 0)?;
         let Some(record) = self.record_for(id)? else {
             return Ok(None);
         };
-        if !record.identity.lifecycle_matches(&expected) {
+        let accepted = if accept_lower_format_version {
+            record.identity.lifecycle_matches(&expected)
+                || record.identity.is_predecessor_of(&expected)
+        } else {
+            record.identity.lifecycle_matches(&expected)
+        };
+        if !accepted {
             return Ok(None);
         }
         let viewed = self.projections.view(record.rows, keys)?;
-        if viewed
-            .get("values")
-            .and_then(Value::as_object)
-            .is_none_or(Map::is_empty)
-        {
-            return Ok(None);
-        }
-        Ok(Some(viewed))
-    }
-
-    /// The predecessor title hint (the dsh `cachedPredecessorTitle`).
-    ///
-    /// # Errors
-    ///
-    /// Returns the header or storage refusal text.
-    pub fn cached_predecessor_title(&self, header: &Value) -> Result<Option<Value>, String> {
-        let id = CheckpointIdentity::id_of(header)?;
-        let expected = CheckpointIdentity::from_header(header, 0)?;
-        let Some(record) = self.record_for(id)? else {
-            return Ok(None);
-        };
-        if !record.identity.is_predecessor_of(&expected) {
-            return Ok(None);
-        }
-        let viewed = self
-            .projections
-            .view(record.rows, Some(vec!["title".to_owned()]))?;
         if viewed
             .get("values")
             .and_then(Value::as_object)
@@ -317,8 +354,44 @@ impl Cache {
         events: Vec<Value>,
     ) -> Result<Value, String> {
         let rows = self.seed_rows(id, header, inherited_event_count)?;
-        self.projections
-            .hydrate(id, rows, header.clone(), inherited_event_count, events)
+        self.hydrate_both(id, rows, header, inherited_event_count, events)
+    }
+
+    /// Hydrates the State Map and the projection registry from one row set
+    /// and merges the refreshed rows.
+    fn hydrate_both(
+        &self,
+        id: &str,
+        rows: Value,
+        header: &Value,
+        inherited_event_count: u64,
+        events: Vec<Value>,
+    ) -> Result<Value, String> {
+        let state_rows = self.session_data.hydrate(
+            id,
+            rows.clone(),
+            header.clone(),
+            inherited_event_count,
+            events.clone(),
+        )?;
+        let projection_rows =
+            self.projections
+                .hydrate(id, rows, header.clone(), inherited_event_count, events)?;
+        let mut merged = state_rows.get("rows").cloned().unwrap_or_else(|| json!({}));
+        if let (Some(target), Some(source)) = (
+            merged.as_object_mut(),
+            projection_rows.get("rows").and_then(Value::as_object),
+        ) {
+            for (key, row) in source {
+                target.insert(key.clone(), row.clone());
+            }
+        }
+        let as_of_seq = [state_rows, projection_rows]
+            .iter()
+            .filter_map(|reply| reply.get("asOfSeq").and_then(Value::as_i64))
+            .min()
+            .unwrap_or(-1);
+        Ok(json!({ "rows": merged, "asOfSeq": as_of_seq }))
     }
 
     /// The cold-read seeding path (the dsh `coldSnapshot`): seed from the
@@ -341,9 +414,7 @@ impl Cache {
         let display_id = safe_for_stderr(&id);
         let expected = CheckpointIdentity::from_header(header, inherited_event_count)?;
         let rows = self.seed_rows(&id, header, inherited_event_count)?;
-        let snapshot =
-            self.projections
-                .hydrate(&id, rows, header.clone(), inherited_event_count, events)?;
+        let snapshot = self.hydrate_both(&id, rows, header, inherited_event_count, events)?;
         // Refresh the record so the next cold read seeds from it; a
         // failed write-back only costs a longer tail replay, but it must
         // leave a diagnostic trace (session.md item 15).
@@ -427,7 +498,10 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{Cache, CheckpointRecord, ProjectionsSeam, SessionSeam, SessionView, StorageSeam};
+    use super::{
+        Cache, CheckpointRecord, ProjectionsSeam, SessionDataSeam, SessionSeam, SessionView,
+        StorageSeam,
+    };
 
     #[derive(Default)]
     struct FakeStorage {
@@ -494,6 +568,49 @@ mod tests {
         }
     }
 
+    struct FakeSessionData {
+        rows: Value,
+    }
+
+    impl SessionDataSeam for FakeSessionData {
+        fn checkpoint(&self, _id: &str) -> Result<Value, String> {
+            Ok(self.rows.clone())
+        }
+
+        fn hydrate(
+            &self,
+            _id: &str,
+            rows: Value,
+            _header: Value,
+            _inherited_event_count: u64,
+            events: Vec<Value>,
+        ) -> Result<Value, String> {
+            Ok(json!({
+                "rows": rows,
+                "asOfSeq": events.last().and_then(|event| event.get("seq")).cloned().unwrap_or_else(|| Value::from(-1)),
+            }))
+        }
+    }
+
+    struct FailingSessionData;
+
+    impl SessionDataSeam for FailingSessionData {
+        fn checkpoint(&self, _id: &str) -> Result<Value, String> {
+            Err("state map unavailable".to_owned())
+        }
+
+        fn hydrate(
+            &self,
+            _id: &str,
+            _rows: Value,
+            _header: Value,
+            _inherited_event_count: u64,
+            _events: Vec<Value>,
+        ) -> Result<Value, String> {
+            Err("state map unavailable".to_owned())
+        }
+    }
+
     struct FakeSessions {
         view: Option<SessionView>,
         flushed: Mutex<Vec<String>>,
@@ -520,6 +637,7 @@ mod tests {
         Cache::new(
             std::sync::Arc::new(storage),
             std::sync::Arc::new(projections),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::new(sessions),
         )
     }
@@ -568,7 +686,7 @@ mod tests {
             },
         );
         let served = cache
-            .cached_snapshot(&header(), None)
+            .get_projections_from_cache(&header(), None, false)
             .expect("the view")
             .expect("a matching lifecycle serves");
         assert_eq!(served["values"]["todos"], json!([1]));
@@ -577,7 +695,7 @@ mod tests {
         });
         assert!(
             cache
-                .cached_snapshot(&moved, None)
+                .get_projections_from_cache(&moved, None, false)
                 .expect("the view")
                 .is_none(),
             "a moved session refuses the record"
@@ -585,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn predecessor_title_serves_only_the_title_hint() {
+    fn get_projections_from_cache_accepts_lower_format_versions_only_when_asked() {
         let storage = FakeStorage::default();
         storage.records.lock().expect("lock").insert(
             "s1".to_owned(),
@@ -611,10 +729,18 @@ mod tests {
                 flushed: Mutex::new(Vec::new()),
             },
         );
+        let keys = Some(vec!["title".to_owned()]);
+        assert!(
+            cache
+                .get_projections_from_cache(&header(), keys.clone(), false)
+                .expect("the view")
+                .is_none(),
+            "a lower-format record is refused by default"
+        );
         let served = cache
-            .cached_predecessor_title(&header())
+            .get_projections_from_cache(&header(), keys, true)
             .expect("the view")
-            .expect("the predecessor serves");
+            .expect("the lower-format record serves when accepted");
         assert_eq!(served["values"]["title"], json!("old"));
         assert!(served["values"].get("todos").is_none());
     }
@@ -703,6 +829,7 @@ mod tests {
         let cache = Cache::new(
             std::sync::Arc::new(storage),
             std::sync::Arc::new(projections),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::new(FakeSessions {
                 view: None,
                 flushed: Mutex::new(Vec::new()),
@@ -725,6 +852,7 @@ mod tests {
         let cache = Cache::new(
             std::sync::Arc::new(malformed),
             std::sync::Arc::new(projections),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::new(FakeSessions {
                 view: None,
                 flushed: Mutex::new(Vec::new()),
@@ -797,6 +925,7 @@ mod tests {
             std::sync::Arc::new(TimelineProjections {
                 timeline: checkpoint_timeline,
             }),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
         );
         cache.write("s1").expect("the checkpoint writes");
@@ -918,6 +1047,7 @@ mod tests {
                 rows: json!({}),
                 hydrated: Mutex::new(Vec::new()),
             }),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::new(FakeSessions {
                 view: None,
                 flushed: Mutex::new(Vec::new()),
@@ -950,6 +1080,7 @@ mod tests {
                 rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
                 hydrated: Mutex::new(Vec::new()),
             }),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
         );
         cache
@@ -1004,6 +1135,7 @@ mod tests {
                 rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
                 hydrated: Mutex::new(Vec::new()),
             }),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
         );
         let error = cache
@@ -1020,6 +1152,41 @@ mod tests {
     /// The liveness classifier: only the store's detach refusal is "not
     /// live"; every other failure is a real error. This is the pure rule the
     /// wire seam applies, so the pin does not depend on the plugin feature.
+    /// A failing State Map checkpoint must not drop the projection rows:
+    /// the write still lands and leaves a warning trace.
+    #[test]
+    fn write_keeps_projection_rows_when_the_state_checkpoint_fails() {
+        let warnings: std::sync::Arc<Mutex<Vec<String>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&warnings);
+        let cache = Cache::new(
+            std::sync::Arc::new(FakeStorage::default()),
+            std::sync::Arc::new(FakeProjections {
+                rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
+                hydrated: Mutex::new(Vec::new()),
+            }),
+            std::sync::Arc::new(FailingSessionData),
+            std::sync::Arc::new(FakeSessions {
+                view: Some(SessionView {
+                    header: header(),
+                    inherited_event_count: 5,
+                }),
+                flushed: Mutex::new(Vec::new()),
+            }),
+        )
+        .with_warn(std::sync::Arc::new(move |message: String| {
+            sink.lock().expect("lock").push(message);
+        }));
+        cache.write("s1").expect("the projection rows still land");
+        let warnings = warnings.lock().expect("lock").clone();
+        assert_eq!(
+            warnings.len(),
+            1,
+            "one warning for the failed state checkpoint"
+        );
+        assert!(warnings[0].contains("state checkpoint"), "{}", warnings[0]);
+    }
+
     #[test]
     fn liveness_classification_keeps_transient_failures_as_errors() {
         assert_eq!(super::classify_liveness(Ok(())), Ok(true));
@@ -1052,6 +1219,7 @@ mod tests {
                 rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
                 hydrated: Mutex::new(Vec::new()),
             }),
+            std::sync::Arc::new(FakeSessionData { rows: json!({}) }),
             std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
         );
         let error = cache

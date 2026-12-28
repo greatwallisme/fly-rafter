@@ -16,6 +16,7 @@ use fr_wire::event::event_type;
 #[derive(Debug, Clone, Default)]
 pub struct EventVocabulary {
     known: HashSet<String>,
+    permissive: bool,
 }
 
 impl EventVocabulary {
@@ -23,6 +24,7 @@ impl EventVocabulary {
     #[must_use]
     pub fn core() -> Self {
         Self {
+            permissive: false,
             known: [
                 event_type::TURN_START,
                 event_type::TURN_END,
@@ -42,6 +44,17 @@ impl EventVocabulary {
             .iter()
             .map(ToString::to_string)
             .collect(),
+        }
+    }
+
+    /// A vocabulary that accepts every event type (the CLI export/import
+    /// migration tool: it preserves unknown types verbatim instead of
+    /// refusing the log; running plugins still fail closed on read).
+    #[must_use]
+    pub fn permissive() -> Self {
+        Self {
+            known: HashSet::new(),
+            permissive: true,
         }
     }
 
@@ -65,7 +78,7 @@ impl EventVocabulary {
     /// Whether the type is understood by this installation.
     #[must_use]
     pub fn knows(&self, name: &str) -> bool {
-        self.known.contains(name)
+        self.permissive || self.known.contains(name)
     }
 
     /// How many types the installation currently knows.
