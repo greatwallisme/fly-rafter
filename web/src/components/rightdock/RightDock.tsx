@@ -77,6 +77,14 @@ function baseName(path: string): string {
   return path.split('/').filter((part) => part !== '').at(-1) ?? path
 }
 
+/** The content id an opener claims for a tab. The changes-review index rides
+ * the query string as view state, not part of the address; every other kind
+ * keeps its content id verbatim (the terminal's `?new=1` is the auto-create
+ * gate, so stripping it would open an empty terminal page). */
+export function openTabContentId(kind: string, contentId: string): string {
+  return kind === CHANGES_REVIEW_KIND ? (contentId.split('?')[0] ?? contentId) : contentId
+}
+
 /** Whether the viewport is narrow enough that dsh opens the panel fullscreen. */
 function viewportIsNarrow(): boolean {
   return typeof window !== 'undefined' && window.innerWidth < 768
@@ -220,7 +228,7 @@ export function RightDock(props: RightDockProps): JSX.Element {
     if (openTab === undefined) return
     const rawIndex = openTab.initialIndex ?? Number(new URLSearchParams(openTab.contentId.split('?')[1] ?? '').get('index') ?? 0)
     const index = Number.isSafeInteger(rawIndex) && rawIndex >= 0 ? rawIndex : 0
-    const contentId = openTab.contentId.split('?')[0] ?? openTab.contentId
+    const contentId = openTabContentId(openTab.kind, openTab.contentId)
     const tabId = dock.openContent({ ...openTab, contentId })
     if (openTab.kind === CHANGES_REVIEW_KIND) {
       reviewViewStore(`${sessionId ?? ''}:${tabId}`, index).update({ index })

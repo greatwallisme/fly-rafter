@@ -16,6 +16,8 @@ import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { GuideBody, GUIDE_ENTRIES } from '../../src/components/rightdock/guide-body.tsx'
+import { openTabContentId, TERMINAL_KIND } from '../../src/components/rightdock/RightDock.tsx'
+import { CHANGES_REVIEW_KIND } from '../../src/components/deliverables/review-definition.ts'
 import { BrowserBody, parseBrowserAddress } from '../../src/components/rightdock/browser-body.tsx'
 import { orderEntries, childPath, FilesBody } from '../../src/components/rightdock/files-body.tsx'
 import { loadDocument, DocumentBody } from '../../src/components/rightdock/document-body.tsx'
@@ -35,6 +37,17 @@ describe('right dock guide (I3)', () => {
     }
     // LEDGER I3: exactly the Workspace files / New terminal pair.
     expect(GUIDE_ENTRIES.map((entry) => entry.kind)).toEqual(['files', 'terminal'])
+  })
+})
+
+describe('right dock openers', () => {
+  it('keeps the terminal auto-create query but strips the changes-review index', () => {
+    // The sidebar terminal entry opens `sidebar://terminal?new=1`; the
+    // TerminalPage auto-create gate reads that query, so the opener must not
+    // strip it (stripping opened a blank terminal page).
+    expect(openTabContentId(TERMINAL_KIND, 'sidebar://terminal?new=1')).toBe('sidebar://terminal?new=1')
+    // The changes-review index is view state, not part of the address.
+    expect(openTabContentId(CHANGES_REVIEW_KIND, 'changes-review:s:1:2?index=3')).toBe('changes-review:s:1:2')
   })
 })
 

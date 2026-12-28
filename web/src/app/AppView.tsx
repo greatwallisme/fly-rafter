@@ -142,6 +142,9 @@ export function AppView({ view }: { view: AppViewState }): JSX.Element {
             appStore.toast('请先选择一个会话')
             return
           }
+          // The right dock only renders on the chat face; the terminal entry
+          // is global, so return to chat before opening the dock.
+          setPanel('chat')
           openDock()
           setPendingDockTab({ kind: TERMINAL_KIND, contentId: 'sidebar://terminal?new=1', title: '终端' })
         }}
