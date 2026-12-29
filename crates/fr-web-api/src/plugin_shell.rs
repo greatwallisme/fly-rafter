@@ -1366,6 +1366,8 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Join in-flight background promotions before the copied vtable goes away.
+    crate::session::promote::join_promotions();
     // Drop every live body cursor and staged receipt before the artifact
     // goes away (fail-closed: a restart cannot reuse stale receipts).
     state.bodies().clear();

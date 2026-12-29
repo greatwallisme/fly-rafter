@@ -1120,3 +1120,40 @@ fn sqlite_archive_pass_skips_a_session_with_an_open_buffering_writer() {
         .expect("archive pass after close");
     assert_eq!(query_i64(&db, "SELECT count(*) FROM cold_segments"), 1);
 }
+
+#[test]
+fn sqlite_archive_pass_before_any_open_does_not_reenter_the_writers_lock() {
+    // A fresh provider over an existing database: the pass must open the store
+    // first, not take the writers lock and re-enter it through the open path.
+    let root = TempRoot::new("archive-cold-open");
+    let config = sqlite_config_with(SqliteSettings {
+        cold_after_days: 1,
+        ..SqliteSettings::default()
+    });
+    let service = provider(root.path(), &config);
+    let mut data = service
+        .create(
+            header("cold"),
+            SessionDataCreateOptions {
+                seed: closed_turn(),
+                inherited_event_count: 0,
+                parent_source: None,
+            },
+        )
+        .expect("create");
+    data.flush().expect("flush");
+    data.close().expect("close");
+    drop(service);
+    let reopened = provider(root.path(), &config);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        });
+    reopened
+        .backend()
+        .run_archive_pass(now + 2 * 86_400_000)
+        .expect("archive pass before any open");
+    let db = rusqlite::Connection::open(db_path(root.path())).expect("db");
+    assert_eq!(query_i64(&db, "SELECT count(*) FROM cold_segments"), 1);
+}

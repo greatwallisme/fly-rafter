@@ -452,29 +452,11 @@ impl Services for WireServices<'_> {
     }
 
     fn promote(&self, session_id: &str) {
-        let link = *self.link;
-        let max_file_bytes = self.max_file_bytes;
-        let session = session_id.to_owned();
-        let spawned = std::thread::Builder::new()
-            .name("fr-web-api-session-promote".to_owned())
-            .spawn(move || {
-                let services = WireServices {
-                    link: &link,
-                    max_file_bytes,
-                };
-                if let Err(failure) = crate::session::ensure_live(&services, &session) {
-                    let detail = match failure {
-                        fr_wire::web_rpc::RpcResult::Err(failure) => failure.error.message,
-                        fr_wire::web_rpc::RpcResult::Ok(_) => "unknown failure".to_owned(),
-                    };
-                    eprintln!(
-                        "fr-web-api: session follow activation for \"{session}\" failed: {detail}"
-                    );
-                }
-            });
-        if let Err(error) = spawned {
-            eprintln!("fr-web-api: session follow activation thread spawn failed: {error}");
-        }
+        crate::session::promote::spawn_promotion(
+            session_id.to_owned(),
+            self.max_file_bytes,
+            *self.link,
+        );
     }
 }
 

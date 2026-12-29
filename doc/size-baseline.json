@@ -270,13 +270,13 @@
     "crates/fr-web-api/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2313,
+      "lines": 2315,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2463,
+      "lines": 2465,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/session/tests.rs": {
@@ -541,6 +541,15 @@
         "oversized file grew crates/fr-tools-builtin/src/tools.rs: 2015 > baseline 2007",
         "oversized file grew crates/fr-web-api/src/aux_rpc.rs: 1858 > baseline 1854",
         "oversized file grew crates/fr-web-api/src/plugin_shell.rs: 2313 > baseline 2260"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 2,
+      "reason": "code-review fixes: promote thread tracking + teardown join wiring (fr-web-api session.rs +2, plugin_shell.rs +2)",
+      "sample": [
+        "oversized file grew crates/fr-web-api/src/plugin_shell.rs: 2315 > baseline 2313",
+        "oversized file grew crates/fr-web-api/src/session.rs: 2465 > baseline 2463"
       ],
       "scope": "size"
     }

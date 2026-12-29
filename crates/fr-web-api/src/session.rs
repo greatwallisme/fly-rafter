@@ -20,8 +20,10 @@ use std::io::Write;
 
 mod events;
 mod history_window;
+pub mod promote;
 mod search_stream;
 mod stream;
+
 #[cfg(test)]
 mod tests_semantics;
 

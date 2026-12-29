@@ -243,9 +243,53 @@ fn append_child(services: &dyn Services, child_id: &str, event_type: &str, data:
     }
 }
 
+/// The inherited plan mode from the source's events: the last `plan/mode`
+/// record's `active` (the cold-source arm; the foldless projection
+/// registrations cannot fold a cold log).
+fn inherited_plan_active(source: &SourceLog) -> bool {
+    source
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.get("type").and_then(Value::as_str) == Some("plan/mode"))
+        .and_then(|event| event.pointer("/data/active"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// The inherited current goal `(id, revision, updatedAt)` from the source's
+/// events: the last `goal/change` snapshot is current unless a clear follows
+/// (the cold-source arm).
+fn inherited_goal(source: &SourceLog) -> Option<(String, i64, i64)> {
+    let mut current: Option<(String, i64, i64)> = None;
+    for event in &source.events {
+        if event.get("type").and_then(Value::as_str) != Some("goal/change") {
+            continue;
+        }
+        let Some(change) = event.get("data") else {
+            continue;
+        };
+        if change.get("operation").and_then(Value::as_str) == Some("clear") {
+            current = None;
+            continue;
+        }
+        if let Some(goal) = change.get("goal")
+            && let (Some(id), Some(revision)) = (
+                goal.get("id").and_then(Value::as_str),
+                goal.get("revision").and_then(Value::as_i64),
+            )
+        {
+            let updated_at = change.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+            current = Some((id.to_owned(), revision, updated_at));
+        }
+    }
+    current
+}
+
 /// Clears the inherited todo list, plan mode, and goal (dsh
 /// `dropInheritedState`).
 fn drop_inherited_state(services: &dyn Services, child_id: &str, source: &SourceLog) {
+    let source_id = source_id_of(source);
     let has_unfinished_todo = source
         .events
         .iter()
@@ -257,32 +301,41 @@ fn drop_inherited_state(services: &dyn Services, child_id: &str, source: &Source
                 .iter()
                 .any(|todo| todo.get("status").and_then(Value::as_str) != Some("completed"))
         });
-    let todos = projection_state(services, &source_id_of(source), "todos")
+    let todos = projection_state(services, &source_id, "todos")
         .and_then(|state| state.as_array().map(Vec::len))
         .unwrap_or(0);
     if todos > 0 || has_unfinished_todo {
         append_child(services, child_id, "todo/write", &json!({ "todos": [] }));
     }
-    if let Some(plan) = projection_state(services, &source_id_of(source), "plan") {
-        let active = plan.get("active").and_then(Value::as_bool) == Some(true);
-        let pending = plan.get("wanted").and_then(Value::as_bool) == Some(true);
-        if active || pending {
-            append_child(services, child_id, "plan/mode", &json!({ "active": false }));
-        }
+    let plan = projection_state(services, &source_id, "plan");
+    let active = plan
+        .as_ref()
+        .and_then(|plan| plan.get("active"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let pending = plan
+        .as_ref()
+        .and_then(|plan| plan.get("wanted"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if active || pending || inherited_plan_active(source) {
+        append_child(services, child_id, "plan/mode", &json!({ "active": false }));
     }
-    if let Some(goal) = projection_state(services, &source_id_of(source), "goal")
-        && let Some(current) = goal.get("current").filter(|current| !current.is_null())
-        && let Some(goal_view) = current.get("goal")
-        && let Some(id) = goal_view.get("id").and_then(Value::as_str)
-    {
-        let revision = goal_view
-            .get("revision")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let updated_at = current
-            .get("updatedAt")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+    let goal = projection_state(services, &source_id, "goal")
+        .and_then(|goal| {
+            let current = goal.get("current").filter(|current| !current.is_null())?;
+            let view = current.get("goal")?;
+            Some((
+                view.get("id")?.as_str()?.to_owned(),
+                view.get("revision")?.as_i64()?,
+                current
+                    .get("updatedAt")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+            ))
+        })
+        .or_else(|| inherited_goal(source));
+    if let Some((id, revision, updated_at)) = goal {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| {
@@ -543,22 +596,7 @@ pub fn record_side_conversation(
     source_id: &str,
     child_created_at: i64,
 ) {
-    let already = services
-        .call(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            &json!({ "id": source_id, "key": "sideConversations" }),
-        )
-        .ok()
-        .and_then(|reply| {
-            reply
-                .get("state")
-                .and_then(|state| state.get("ids"))
-                .and_then(Value::as_array)
-                .map(|ids| ids.iter().any(|id| id.as_str() == Some(child_id)))
-        })
-        .unwrap_or(false);
-    if already {
+    if side_recorded(services, source_id, child_id) {
         return;
     }
     let record = json!({
@@ -606,6 +644,57 @@ pub fn record_side_conversation(
             ),
         );
     }
+}
+
+/// Whether the source already records one side conversation: the projection
+/// state first, then the source's own log (the projection state is pushed
+/// asynchronously, so the log is the authoritative duplicate check — a
+/// just-appended record is readable synchronously from a live source).
+fn side_recorded(services: &dyn Services, source_id: &str, child_id: &str) -> bool {
+    let projected = services
+        .call(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &json!({ "id": source_id, "key": "sideConversations" }),
+        )
+        .ok()
+        .and_then(|reply| {
+            reply
+                .get("state")
+                .and_then(|state| state.get("ids"))
+                .and_then(Value::as_array)
+                .map(|ids| ids.iter().any(|id| id.as_str() == Some(child_id)))
+        })
+        .unwrap_or(false);
+    if projected {
+        return true;
+    }
+    let request = json!({ "id": source_id, "types": [FORKED_RECORD] });
+    let reply = services
+        .call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            &request,
+        )
+        .or_else(|_| {
+            services.call(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_COLD_READ,
+                &request,
+            )
+        });
+    let Ok(reply) = reply else {
+        return false;
+    };
+    let log = reply.get("log").unwrap_or(&reply);
+    log.get("events")
+        .and_then(Value::as_array)
+        .is_some_and(|events| {
+            events.iter().any(|event| {
+                event.get("type").and_then(Value::as_str) == Some(FORKED_RECORD)
+                    && event.pointer("/data/childId").and_then(Value::as_str) == Some(child_id)
+            })
+        })
 }
 
 /// Whether one session is a side conversation's parent (the child's header

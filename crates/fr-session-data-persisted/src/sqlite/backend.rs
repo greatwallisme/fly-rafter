@@ -219,6 +219,12 @@ impl SqliteBackend {
     }
 
     fn run_archive_pass(&self, now: i64) -> Result<(), PersistError> {
+        // Open first: `ensure_open_if_exists` may itself run the pass once after
+        // opening, and taking the writers lock before the open would re-enter it
+        // (writers → store order).
+        if !self.ensure_open_if_exists()? {
+            return Ok(());
+        }
         // Hold the writers lock across the pass (lock order: writers → store):
         // a writer registered after a pre-snapshot could buffer events while the
         // archive evicts the stored prefix (dsh's single-threaded event loop

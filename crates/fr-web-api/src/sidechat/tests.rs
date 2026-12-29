@@ -498,3 +498,81 @@ fn sidechat_usage_events_match_the_dsh_classification() {
         assert!(!super::is_usage_event(&quiet), "{quiet}");
     }
 }
+
+#[test]
+fn sidechat_fork_clears_inherited_plan_and_goal_from_the_source_events_when_cold() {
+    // The cold-source arm: the foldless projection registrations answer no
+    // state for a cold session, so the source's own records decide.
+    let services = fork_services(
+        None,
+        &json!([
+            { "type": "turn/start", "seq": 0, "time": 1, "data": { "turn": 1 } },
+            { "type": "plan/mode", "seq": 1, "time": 2, "data": { "active": true } },
+            {
+                "type": "goal/change",
+                "seq": 2,
+                "time": 3,
+                "data": {
+                    "kind": "goal/change",
+                    "version": 1,
+                    "operation": "create",
+                    "goal": { "id": "g7", "revision": 1, "objective": "ship" },
+                    "roundsStarted": 0,
+                    "createdAt": 3,
+                    "updatedAt": 9,
+                },
+            },
+        ]),
+    );
+    let value = ok_value(
+        dispatch(&services, "sidechat/fork", &json!({ "sessionId": "src" })).expect("owned"),
+    );
+    assert_eq!(value["sessionId"], json!("child-1"));
+    let calls = services.calls();
+    let appends: Vec<&Value> = calls
+        .iter()
+        .filter(|(service, method, _)| {
+            service == session_persistence::SERVICE_NAME
+                && *method == session_persistence::METHOD_SESSION_APPEND
+        })
+        .map(|(_, _, payload)| payload)
+        .collect();
+    assert!(appends.iter().any(|payload| {
+        payload["type"] == json!("plan/mode") && payload["data"]["active"] == json!(false)
+    }));
+    let goal = appends
+        .iter()
+        .find(|payload| payload["type"] == json!("goal/change"))
+        .expect("goal clear appended");
+    assert_eq!(goal["data"]["operation"], json!("clear"));
+    assert_eq!(goal["data"]["cleared"]["id"], json!("g7"));
+    assert_eq!(goal["data"]["cleared"]["revision"], json!(2));
+}
+
+#[test]
+fn sidechat_record_guard_checks_the_source_log_before_appending() {
+    // The projection state lags the append; the source log is authoritative.
+    let services = Scripted::default()
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            Ok(json!({ "state": { "self": "src", "ids": [] } })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_READ,
+            Ok(json!({
+                "header": { "id": "src" },
+                "events": [{
+                    "type": FORKED_RECORD,
+                    "ignorable": true,
+                    "data": { "sourceId": "src", "childId": "child-1", "childCreatedAt": 7 },
+                }],
+            })),
+        );
+    record_side_conversation(&services, "child-1", "src", 7);
+    assert!(!services.calls().iter().any(|(service, method, _)| {
+        service == session_persistence::SERVICE_NAME
+            && *method == session_persistence::METHOD_SESSION_APPEND
+    }));
+}
