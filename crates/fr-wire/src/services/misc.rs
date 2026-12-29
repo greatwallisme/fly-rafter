@@ -63,14 +63,6 @@ pub mod events {
     /// The payload carries `{sessionId, turn, step, error, seq}` and the
     /// failure stays live until a later terminal event cures it.
     pub const EVENT_AGENT_ERROR: &str = "agent/error";
-    /// Emit: a declarative agent entry failed before it could publish a
-    /// live agent (the dsh `agent-loop/config-start-failed`).
-    ///
-    /// Consumers that buffer work for the configured identity use this
-    /// transient signal to reject that work instead of waiting forever.
-    /// The payload carries `{sessionId, error}`; normal factory teardown
-    /// suppresses the report.
-    pub const EVENT_AGENT_LOOP_CONFIG_START_FAILED: &str = "agent-loop/config-start-failed";
     /// Emit: one credential reference's stored value changed (the dsh
     /// `credentials/reference-updated`; the payload is the ref string).
     pub const EVENT_CREDENTIALS_REFERENCE_UPDATED: &str = "credentials/reference-updated";

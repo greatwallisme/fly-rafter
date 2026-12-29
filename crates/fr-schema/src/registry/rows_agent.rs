@@ -696,49 +696,10 @@ pub(super) fn projection_cache_row() -> Schema {
 }
 
 /// The `fr-agent-loop` row (dsh `dsh-agent-loop` Config): the loop
-/// scheduler's per-step parallel cap plus the `agents` startup table (dsh
-/// `Config.agents`, index.ts:345-357 1:1 — the 36e carrier) and the
-/// launcher-owned identity map (dsh `CONFIGURED_AGENT_IDENTITIES_KEY`;
-/// the host injects it post-compose, patch files never set it).
+/// scheduler's per-step parallel cap plus the deprecated-and-ignored
+/// `agents` field (dsh 0.4 `z.any()`; create and resume Agents through
+/// `ctx.agents`).
 pub(super) fn agent_loop_row() -> Schema {
-    let agent_entry = Schema::Object {
-        properties: Properties::try_from(vec![
-            required_string_property(
-                "id",
-                "Stable config label used in logs and as the fresh combined-id prefix.",
-            ),
-            optional_string_property(
-                "session-id",
-                "Optional stable identity; remounts resume its materialized history, while first use creates it fresh.",
-            ),
-            optional_string_property("provider", "Provider route for created agents."),
-            optional_string_property("model", "Model name for created agents."),
-            optional_string_property(
-                "reasoning-effort",
-                "Adapter-owned reasoning effort for the selected provider/model route.",
-            ),
-            Property {
-                name: "max-tokens".to_owned(),
-                required: false,
-                schema: Schema::Integer {
-                    min: Some(1),
-                    max: Some(MAX_SAFE_INTEGER),
-                    default: None,
-                    description: Some(
-                        "Maximum output tokens for each conversation-model request.".to_owned(),
-                    ),
-                },
-            },
-            optional_string_property("cwd", "Optional workspace for a fresh session."),
-            optional_string_property(
-                "resume-session-id",
-                "Persisted session to resume instead of creating a fresh session.",
-            ),
-        ])
-        .expect("the agent entry declaration carries unique keys"),
-        additional_properties: false,
-        description: Some("Agents created or resumed at plugin startup.".to_owned()),
-    };
     object(vec![
         integer_property(
             "max-parallel-tool-calls",
@@ -750,43 +711,9 @@ pub(super) fn agent_loop_row() -> Schema {
         Property {
             name: "agents".to_owned(),
             required: false,
-            schema: Schema::Array {
-                items: Box::new(agent_entry),
-                default: Some(serde_json::json!([])),
-                description: Some("Agents created or resumed at plugin startup.".to_owned()),
-            },
-        },
-        Property {
-            name: "configured-agent-identities".to_owned(),
-            required: false,
-            schema: Schema::Dict {
-                values: Box::new(Schema::Object {
-                    properties: Properties::try_from(vec![
-                        required_string_property(
-                            "id",
-                            "Exact session id to create fresh or resume.",
-                        ),
-                        Property {
-                            name: "resume".to_owned(),
-                            required: true,
-                            schema: Schema::Boolean {
-                                default: None,
-                                description: Some(
-                                    "Resume existing persisted history instead of creating the session fresh."
-                                        .to_owned(),
-                                ),
-                            },
-                        },
-                    ])
-                    .expect("the launcher identity declaration carries unique keys"),
-                    additional_properties: false,
-                    description: Some(
-                        "Launcher-selected session identity for the configured agent."
-                            .to_owned(),
-                    ),
-                }),
+            schema: Schema::Any {
                 description: Some(
-                    "Launcher-owned exact session identities keyed by the configured agent's `id`; set by the host before assembly, never by patch files."
+                    "Deprecated and ignored. Create and resume Agents through ctx.agents."
                         .to_owned(),
                 ),
             },

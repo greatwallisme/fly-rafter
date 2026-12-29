@@ -57,8 +57,7 @@ use dispatch::parse;
 pub use dispatch::{dispatch, handle_chunk_ready, handle_tools_settled};
 mod lifecycle;
 use lifecycle::{
-    ParentStartupDriver, dispatch_lifecycle, dispatch_routed, dispose_session_record,
-    is_realm_child_config,
+    dispatch_lifecycle, dispatch_routed, dispose_session_record, is_realm_child_config,
 };
 mod activation;
 pub use activation::{
@@ -67,7 +66,7 @@ pub use activation::{
 use activation::{call, descriptor, on_event, on_next, plugin_name, setup, teardown};
 
 #[cfg(test)]
-use activation::{DESCRIPTOR, shutdown_and_join};
+use activation::{DESCRIPTOR, deprecated_agents_warns, shutdown_and_join};
 #[cfg(test)]
 use lifecycle::{
     LifecycleArm, REALM_CHILD_CONFIG, current_role, parent_lifecycle_arm, realm_adopt_handshake,

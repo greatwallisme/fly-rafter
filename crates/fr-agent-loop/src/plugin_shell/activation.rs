@@ -1,7 +1,6 @@
 use super::{
-    ParentStartupDriver, SessionMailbox, SessionMap, ShellState, dispatch_lifecycle,
-    dispatch_routed, dispose_session_record, handle_chunk_ready, handle_tools_settled,
-    is_realm_child_config,
+    SessionMailbox, SessionMap, ShellState, dispatch_lifecycle, dispatch_routed,
+    dispose_session_record, handle_chunk_ready, handle_tools_settled, is_realm_child_config,
 };
 use crate::outbound::Outbound;
 use dougong_abi::HostExports;
@@ -115,7 +114,6 @@ pub(super) unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    let mut startup_agents: Vec<crate::configured_agents::ConfiguredAgent> = Vec::new();
     let mut realm_child = false;
     if !host.is_null() {
         let config_bytes: &[u8] = if config.is_null() {
@@ -132,22 +130,14 @@ pub(super) unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         }
         realm_child = is_realm_child_config(&config_value);
-        // The configured-agents startup table (dsh agent-loop
-        // index.ts:365-372: launcher identities applied, then the
-        // identity constraints validated — all before any registration
-        // below, so a rejected constructor leaves nothing behind).
-        let Ok(table) = crate::configured_agents::parse(&config_value) else {
-            return std::ptr::null_mut();
-        };
-        startup_agents = match table.launcher_identities {
-            Some(identities) => {
-                crate::configured_agents::apply_launcher_identities(table.agents, &identities)
-            }
-            None => table.agents,
-        };
-        if let Err(error) = crate::configured_agents::validate(&startup_agents) {
-            eprintln!("fr-agent-loop: {error}");
-            return std::ptr::null_mut();
+        // dsh 0.4: `agents` is deprecated and ignored (no startup table,
+        // no launcher identities, no `agent-loop/config-start-failed`);
+        // truthy non-empty values warn once per load. The realm-child
+        // marker rides the same ignored field, so it stays silent.
+        if !realm_child && deprecated_agents_warns(&config_value) {
+            eprintln!(
+                "fr-agent-loop: agent-loop.agents is deprecated and ignored. Create and resume Agents through ctx.agents."
+            );
         }
     }
     if host.is_null() {
@@ -211,26 +201,22 @@ pub(super) unsafe extern "C" fn setup(
         }
     }
     let state = Box::new(ShellState::new(outbound));
-    if !startup_agents.is_empty() {
-        // The configured-agents startup thread (the 36e Q2a ruling; dsh
-        // runs the same arms as constructor-tracked startup tasks). The
-        // child activations receive no config (the kernel activates
-        // realm children with `None`), so only the root activation ever
-        // spawns this thread.
-        let shared = Arc::clone(&state.shared);
-        let handle = std::thread::spawn(move || {
-            let driver = ParentStartupDriver {
-                outbound,
-                shared: &shared,
-            };
-            crate::configured_agents::run_startup(&startup_agents, &driver);
-        });
-        *state
-            .startup_thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
-    }
     Box::into_raw(state).cast::<std::os::raw::c_void>()
+}
+
+/// Whether the deprecated `agents` config value warns (dsh `AgentLoop`
+/// constructor: truthy and not an empty array; falsy values and `[]` stay
+/// silent).
+pub(super) fn deprecated_agents_warns(config: &serde_json::Value) -> bool {
+    match config.get("agents") {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => false,
+        Some(serde_json::Value::Number(number)) => {
+            number.as_f64().is_some_and(|value| value != 0.0)
+        }
+        Some(serde_json::Value::String(text)) => !text.is_empty(),
+        Some(serde_json::Value::Array(items)) => !items.is_empty(),
+        Some(serde_json::Value::Object(_) | serde_json::Value::Bool(true)) => true,
+    }
 }
 
 pub(super) unsafe extern "C" fn call(
@@ -349,18 +335,6 @@ pub(super) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
-    // The startup gate stops first (late failure reports are suppressed,
-    // drain waiters wake), then the startup thread joins before the state
-    // (and with it the vtable) is released (the v3 UB discipline).
-    state.shared.startup.stop();
-    let startup = state
-        .startup_thread
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(handle) = startup {
-        let _joined = handle.join();
-    }
     shutdown_and_join(&state.sessions, &state.drivers);
     // The preset-mount threads join here (the vtable UB discipline): the
     // latch flips first so a mount still racing the attach window skips

@@ -159,15 +159,9 @@ pub struct ShellState {
     /// activation never spawns loop threads — its children hold their
     /// own registries — so this map stays empty at the parent.
     pub(super) drivers: Mutex<HashMap<String, std::thread::JoinHandle<()>>>,
-    /// The registry pair shared with the configured-agents startup
-    /// thread: the `Arc` keeps the sharing free of `&mut ShellState`
-    /// aliasing (call entries hold `&mut ShellState`, the startup thread
-    /// holds `Arc` clones of the same mutexes).
+    /// The registry pair shared across the activation's call entries: the
+    /// `Arc` keeps the sharing free of `&mut ShellState` aliasing.
     pub(super) shared: Arc<Shared>,
-    /// The configured-agents startup thread; `teardown` stops the gate
-    /// and joins it before the state (and with it the vtable) is
-    /// released (the v3 UB discipline).
-    pub(super) startup_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The preset-mount threads' handles (the teardown discipline: every
     /// plugin-owned thread joins before `teardown` returns — the mount
     /// thread holds an Outbound vtable copy, so a require firing after
@@ -196,8 +190,6 @@ pub(super) struct Shared {
     /// the (realm label, child handle) pair. The realm label routes the
     /// session methods; the child handle settles the failure cleanup.
     pub(super) realms: Mutex<HashMap<String, (u64, u64)>>,
-    /// The configured-startup gate (stop flag + drain-wait condvar).
-    pub(super) startup: crate::configured_agents::StartupGate,
 }
 
 impl ShellState {
@@ -209,9 +201,7 @@ impl ShellState {
             shared: Arc::new(Shared {
                 role: Mutex::new(Role::Undefined),
                 realms: Mutex::new(HashMap::new()),
-                startup: crate::configured_agents::StartupGate::default(),
             }),
-            startup_thread: Mutex::new(None),
             mount_handles: Mutex::new(Vec::new()),
             mount_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             retire_handles: Mutex::new(Vec::new()),

@@ -33,7 +33,6 @@
     "sites": 48
   },
   "files": {
-    "crates/fr-agent-loop/src/configured_agents.rs": 1,
     "crates/fr-agent-loop/src/driver.rs": 5,
     "crates/fr-agent-loop/src/driver/instruction_flow.rs": 1,
     "crates/fr-agent-loop/src/driver/tool_dispatch.rs": 2,
@@ -109,7 +108,7 @@
     "crates/fr-schedule/src/runtime.rs": 1,
     "crates/fr-schema/src/json_stream.rs": 1,
     "crates/fr-schema/src/registry.rs": 3,
-    "crates/fr-schema/src/registry/rows_agent.rs": 7,
+    "crates/fr-schema/src/registry/rows_agent.rs": 5,
     "crates/fr-schema/src/registry/rows_runtime.rs": 1,
     "crates/fr-schema/src/registry/rows_web.rs": 2,
     "crates/fr-session-title/src/normalize.rs": 1,

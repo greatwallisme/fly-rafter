@@ -47,8 +47,7 @@ Plugins: 62.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `max-parallel-tool-calls` | integer 或 null 或 表达式（!!js） | 否 | 10 | — | Maximum parallel-safe calls in flight per agent step; 1 is serial. |
-| `agents` | array 或 null 或 表达式（!!js） | 否 | [] | — | Agents created or resumed at plugin startup. |
-| `configured-agent-identities` | object 或 null 或 表达式（!!js） | 否 | — | — | Launcher-owned exact session identities keyed by the configured agent's `id`; set by the host before assembly, never by patch files. |
+| `agents` | any 或 null 或 表达式（!!js） | 否 | — | — | Deprecated and ignored. Create and resume Agents through ctx.agents. |
 
 ## `fr-agent-preset`
 
@@ -583,7 +582,7 @@ Plugins: 62.
 | `provider` | string 或 表达式（!!js） | 是 | — | — | The registered provider the subagent tool starts runs on; any name registered at activation time (an unregistered name fails closed at delegation). |
 | `tool-name` | string 或 null 或 表达式（!!js） | 否 | subagent | — | Model-facing tool name; each loaded instance must use a distinct name. |
 | `model-selection` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Expose the advisory list_subagent_models tool over the live LLM catalog; absent keeps it disabled. |
-| `max-depth` | integer 或 string 或 null 或 表达式（!!js） | 否 | — | — |  |
+| `max-depth` | integer 或 string 或 null 或 表达式（!!js） | 否 | — | — | Default delegation depth for tools without an explicit limit; "provider-managed" leaves the recursion budget to the provider. |
 | `max-active-subagents` | integer 或 null 或 表达式（!!js） | 否 | 8 | — | Maximum live children sharing uninterrupted continuable parent links (minimum 1, default 8). Workflow parallel agent() concurrency is bounded by workflow-ptc max-concurrent-agents and must not exceed this value, or excess starts fail with ACTIVATION_LIMIT_REACHED and abort the workflow. Overriding this row's config replaces the whole config object, so keep provider and any desired optional keys. |
 
 ## `fr-subprocess-ssh`

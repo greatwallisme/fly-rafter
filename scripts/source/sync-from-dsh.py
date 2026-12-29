@@ -2643,6 +2643,20 @@ Output:
             return str(text).replace("|", "\\|").replace("\n", " ").strip()
 
 
+        def description_text(schema) -> str:
+            """Read the annotation, including a typeless nullable node's anyOf branch."""
+            if not isinstance(schema, dict):
+                return ""
+            if isinstance(schema.get("description"), str):
+                return schema["description"]
+            for key in ("anyOf", "oneOf"):
+                for branch in schema.get(key, []):
+                    text = description_text(branch)
+                    if text:
+                        return text
+            return ""
+
+
         def rows(schema, prefix: str = "", depth: int = 2) -> list[tuple]:
             properties, required = object_properties(schema)
             rendered = []
@@ -2658,7 +2672,7 @@ Output:
                         "是" if name in required else "否",
                         default,
                         cell(", ".join(render_value(item) for item in enum)) if enum else "—",
-                        cell(prop.get("description", "")),
+                        cell(description_text(prop)),
                     )
                 )
                 if depth > 1:

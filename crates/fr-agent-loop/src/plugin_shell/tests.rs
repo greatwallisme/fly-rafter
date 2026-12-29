@@ -2154,326 +2154,84 @@ fn unadopted_activation_refuses_session_calls() {
     assert!(error.contains("\"parent\" is not supported"));
 }
 
-// --- Configured-agents startup wiring (36e): the production driver
-// over the scripted realm host, plus the setup/teardown thread
-// discipline.
+// --- Deprecated declarative agent config (dsh 0.4): `agents` is ignored,
+// no startup table runs, and the realm-child marker rides the same field.
 
-/// The startup-wiring host fake: the setup legs answer and record
-/// quietly; the emit and realm entries record for the assertions.
-struct StartupHost {
-    grants: Mutex<Vec<(String, String)>>,
-    requires: Mutex<Vec<(String, u32, Vec<u8>)>>,
-    emits: Mutex<Vec<(String, Vec<u8>)>>,
-    realm_requires: Mutex<Vec<RecordedRequire>>,
-    next_realm: std::sync::atomic::AtomicU64,
-}
-
-impl StartupHost {
-    fn new() -> Self {
-        Self {
-            grants: Mutex::new(Vec::new()),
-            requires: Mutex::new(Vec::new()),
-            emits: Mutex::new(Vec::new()),
-            realm_requires: Mutex::new(Vec::new()),
-            next_realm: std::sync::atomic::AtomicU64::new(41),
-        }
-    }
-}
-
-unsafe extern "C" fn startup_require(
-    host: *mut c_void,
-    service: *const u8,
-    service_len: usize,
-    method: u32,
-    in_data: *const u8,
-    in_len: usize,
-    out_buf: *mut u8,
-    cap: usize,
-    out_len: *mut usize,
-) -> i32 {
-    // SAFETY: the handle aliases the test-owned fake; the slices are
-    // valid for this call per the vtable contract.
-    let fake = unsafe { &*(host.cast::<StartupHost>()) };
-    // SAFETY: same slice contract as above.
-    let service =
-        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(service, service_len)) }
-            .expect("utf-8 service")
-            .to_owned();
-    // SAFETY: same slice contract as above.
-    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) }.to_vec();
-    fake.requires
-        .lock()
-        .expect("requires lock")
-        .push((service, method, payload));
-    let body = "{}";
-    // SAFETY: the caller-owned buffer contract.
-    if unsafe { write_out(body.as_bytes(), out_buf, cap, out_len) } {
-        STATUS_OK
-    } else {
-        dougong_abi::STATUS_CAPACITY
-    }
-}
-
-unsafe extern "C" fn startup_grant(
-    host: *mut c_void,
-    target: *const u8,
-    target_len: usize,
-    granted: *const u8,
-    granted_len: usize,
-) -> i32 {
-    // SAFETY: the handle aliases the test-owned fake; both name
-    // slices are readable for their lengths per the vtable contract.
-    let fake = unsafe { &*(host.cast::<StartupHost>()) };
-    // SAFETY: same slice contract as above.
-    let target = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(target, target_len)) }
-        .unwrap_or_default()
-        .to_owned();
-    // SAFETY: same slice contract as above.
-    let granted =
-        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(granted, granted_len)) }
-            .unwrap_or_default()
-            .to_owned();
-    fake.grants
-        .lock()
-        .expect("grants lock")
-        .push((target, granted));
-    STATUS_OK
-}
-
-unsafe extern "C" fn startup_emit(
-    host: *mut c_void,
-    event: *const u8,
-    event_len: usize,
-    payload: *const u8,
-    payload_len: usize,
-) -> i32 {
-    // SAFETY: the handle aliases the test-owned fake; both slices
-    // are valid for this call per the vtable contract.
-    let fake = unsafe { &*(host.cast::<StartupHost>()) };
-    // SAFETY: same slice contract as above.
-    let event = unsafe { std::str::from_utf8(fr_host_link::read_host_slice(event, event_len)) }
-        .expect("utf-8 event")
-        .to_owned();
-    // SAFETY: same slice contract as above.
-    let payload = unsafe { fr_host_link::read_host_slice(payload, payload_len) }.to_vec();
-    fake.emits
-        .lock()
-        .expect("emits lock")
-        .push((event, payload));
-    STATUS_OK
-}
-
-unsafe extern "C" fn startup_realm_spawn(
-    host: *mut c_void,
-    realm: u64,
-    _path: *const u8,
-    _path_len: usize,
-    _config: *const u8,
-    _config_len: usize,
-    out_buf: *mut u8,
-    cap: usize,
-    out_len: *mut usize,
-) -> i32 {
-    // SAFETY: the handle aliases the test-owned fake.
-    let fake = unsafe { &*(host.cast::<StartupHost>()) };
-    let realm = if realm == 0 {
-        fake.next_realm
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    } else {
-        realm
-    };
-    let body = format!(r#"{{"realm":{realm},"child":3,"state":"active"}}"#);
-    // SAFETY: the caller-owned buffer contract.
-    if unsafe { write_out(body.as_bytes(), out_buf, cap, out_len) } {
-        STATUS_OK
-    } else {
-        dougong_abi::STATUS_CAPACITY
-    }
-}
-
-unsafe extern "C" fn startup_realm_require(
-    host: *mut c_void,
-    realm: u64,
-    service: *const u8,
-    service_len: usize,
-    method: u32,
-    in_data: *const u8,
-    in_len: usize,
-    out_buf: *mut u8,
-    cap: usize,
-    out_len: *mut usize,
-) -> i32 {
-    // SAFETY: the handle aliases the test-owned fake; the slices are
-    // valid for this call per the vtable contract.
-    let fake = unsafe { &*(host.cast::<StartupHost>()) };
-    // SAFETY: same slice contract as above.
-    let service =
-        unsafe { std::str::from_utf8(fr_host_link::read_host_slice(service, service_len)) }
-            .expect("utf-8 service")
-            .to_owned();
-    // SAFETY: same slice contract as above.
-    let payload = unsafe { fr_host_link::read_host_slice(in_data, in_len) }.to_vec();
-    fake.realm_requires
-        .lock()
-        .expect("realm requires lock")
-        .push((realm, service, method, payload));
-    let body = if method == METHOD_REALM_ADOPT {
-        r#"{"adopted":true}"#
-    } else {
-        r#"{"sessionId":"s1"}"#
-    };
-    // SAFETY: the caller-owned buffer contract.
-    if unsafe { write_out(body.as_bytes(), out_buf, cap, out_len) } {
-        STATUS_OK
-    } else {
-        dougong_abi::STATUS_CAPACITY
-    }
-}
-
-unsafe extern "C" fn startup_realm_retire(_host: *mut c_void, _child: u64) -> i32 {
-    STATUS_OK
-}
-
-/// Builds the host vtable over the startup fake.
-fn startup_host_exports(fake: &'static StartupHost) -> HostExports {
-    HostExports {
-        host_handle: std::ptr::from_ref(fake).cast_mut().cast::<c_void>(),
-        require: startup_require,
-        emit: startup_emit,
-        grant: startup_grant,
+/// setup accepts the deprecated `agents` table, warns, and starts nothing
+/// (dsh 0.4: no config-driven startup, no `agent-loop/config-start-failed`).
+#[test]
+fn deprecated_agents_config_is_ignored_without_startup() {
+    use dougong_abi::HostExports;
+    let recording = Box::leak(Box::new(SetupRecording::new()));
+    let host = HostExports {
+        host_handle: std::ptr::from_ref(recording).cast_mut().cast::<c_void>(),
+        require: recording_require,
+        emit: quiet_emit,
+        grant: recording_grant,
         dispatch: crate::outbound::noop_dispatch,
-        realm_spawn: startup_realm_spawn,
-        realm_retire: startup_realm_retire,
-        realm_require: startup_realm_require,
+        realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+        realm_retire: fr_wire::vtable::realm_stubs::retire,
+        realm_require: fr_wire::vtable::realm_stubs::require,
         ..fr_wire::vtable::inert_host_exports()
-    }
-}
-
-/// One minimal configured entry (`configured_agents::ConfiguredAgent`
-/// literal with every option set for the payload assertions).
-fn full_entry() -> crate::configured_agents::ConfiguredAgent {
-    crate::configured_agents::ConfiguredAgent {
-        id: "worker".to_owned(),
-        session_id: None,
-        provider: Some("deepseek-official".to_owned()),
-        model: Some("deepseek-flash".to_owned()),
-        reasoning_effort: Some("high".to_owned()),
-        max_tokens: Some(8192),
-        cwd: Some("/repo".to_owned()),
-        resume_session_id: None,
-    }
-}
-
-/// The startup driver drives the create arm over the realm with the
-/// camelCase wire payload and registers the session's realm (spec:
-/// 配置 agent 无 session-id 直建新会话).
-#[test]
-fn configured_startup_drives_the_create_arm_over_the_realm() {
-    let fake = Box::leak(Box::new(StartupHost::new()));
-    let state = ShellState::new(Outbound::new(startup_host_exports(fake)));
-    let driver = super::ParentStartupDriver {
-        outbound: state.sessions.outbound,
-        shared: &state.shared,
     };
-    crate::configured_agents::run_startup(&[full_entry()], &driver);
-
-    let requires = fake
-        .realm_requires
-        .lock()
-        .expect("realm requires lock")
-        .clone();
-    assert_eq!(
-        requires.len(),
-        2,
-        "handshake then the routed CREATE: {requires:?}"
-    );
-    assert_eq!(requires[0].2, METHOD_REALM_ADOPT);
-    assert_eq!(requires[1].2, METHOD_CREATE);
-    let create: serde_json::Value =
-        serde_json::from_slice(&requires[1].3).expect("create payload json");
-    let session_id = create["sessionId"].as_str().expect("the session id");
-    assert!(
-        session_id.starts_with("worker-session-"),
-        "the fresh combined id shape: {session_id}"
-    );
-    assert_eq!(create["cwd"], "/repo");
-    assert_eq!(create["provider"], "deepseek-official");
-    assert_eq!(create["model"], "deepseek-flash");
-    assert_eq!(create["reasoningEffort"], "high");
-    assert_eq!(create["maxTokens"], 8192);
-    assert!(
-        state
-            .shared
-            .realms
-            .lock()
-            .expect("realm registry lock")
-            .contains_key(session_id),
-        "the session's realm is registered"
-    );
-}
-
-/// The failure report warns and emits the dsh event verbatim; once
-/// the gate stops (teardown began), reports are suppressed (spec:
-/// 启动失败事件随插件处置抑制).
-#[test]
-fn configured_startup_reports_failures_and_suppresses_them_after_stop() {
-    use crate::configured_agents::LifecycleDriver as _;
-    let fake = Box::leak(Box::new(StartupHost::new()));
-    let state = ShellState::new(Outbound::new(startup_host_exports(fake)));
-    let driver = super::ParentStartupDriver {
-        outbound: state.sessions.outbound,
-        shared: &state.shared,
-    };
-    let report = crate::configured_agents::FailureReport {
-        config_id: "worker".to_owned(),
-        action: "restore",
-        session_id: "exact-1".to_owned(),
-        error: "boom".to_owned(),
-    };
-    driver.report_failure(&report);
-    let emits = fake.emits.lock().expect("emits lock").clone();
-    assert_eq!(emits.len(), 1);
-    assert_eq!(
-        emits[0].0,
-        fr_wire::services::events::EVENT_AGENT_LOOP_CONFIG_START_FAILED
-    );
-    let payload: serde_json::Value = serde_json::from_slice(&emits[0].1).expect("payload json");
-    assert_eq!(payload["sessionId"], "exact-1");
-    assert_eq!(payload["error"], "boom");
-
-    state.shared.startup.stop();
-    driver.report_failure(&report);
-    assert_eq!(
-        fake.emits.lock().expect("emits lock").len(),
-        1,
-        "teardown suppresses the late report"
-    );
-}
-
-/// setup spawns the configured-startup thread and teardown joins it
-/// before returning (spec: 启动线程随插件 teardown 汇合).
-#[test]
-fn configured_startup_thread_joins_before_teardown_returns() {
-    let fake = Box::leak(Box::new(StartupHost::new()));
-    let host = startup_host_exports(fake);
     let config = br#"{"agents":[{"id":"worker","cwd":"/repo"}]}"#;
-    // SAFETY: `setup` is the ABI entry the loader calls once per
-    // activation; the vtable and config bytes stay alive for the
-    // call, and the returned handle is torn down below.
+    // SAFETY: same setup contract as the root setup test; the config
+    // bytes stay alive for the call and the handle is reconstructed below.
     let handle = unsafe { super::setup(std::ptr::from_ref(&host), config.as_ptr(), config.len()) };
-    assert!(!handle.is_null(), "setup declines: {config:?}");
-    // SAFETY: the handle is the Box pointer `setup` leaked; teardown
-    // consumes it exactly once.
-    unsafe { super::teardown(handle) };
-    let requires = fake
-        .realm_requires
-        .lock()
-        .expect("realm requires lock")
-        .clone();
     assert!(
-        requires
-            .iter()
-            .any(|(_, _, method, _)| *method == METHOD_CREATE),
-        "the startup thread drove the create arm before the join: {requires:?}"
+        !handle.is_null(),
+        "the deprecated table does not refuse setup"
     );
+    // SAFETY: the handle is the Box pointer `setup` leaked.
+    drop(unsafe { Box::from_raw(handle.cast::<super::ShellState>()) });
+    let requires = recording.requires.lock().expect("requires lock").clone();
+    assert!(
+        !requires.iter().any(|(service, method, _)| service
+            == fr_wire::services::agent::SERVICE_NAME
+            && *method == METHOD_CREATE),
+        "no config-driven create runs: {requires:?}"
+    );
+}
+
+/// The warning condition mirrors dsh's JS truthiness: falsy values and an
+/// empty array stay silent; any other value warns once per load.
+#[test]
+fn deprecated_agents_warning_matches_dsh_truthiness() {
+    for silent in [
+        serde_json::json!({}),
+        serde_json::json!({"agents": null}),
+        serde_json::json!({"agents": false}),
+        serde_json::json!({"agents": 0}),
+        serde_json::json!({"agents": ""}),
+        serde_json::json!({"agents": []}),
+    ] {
+        assert!(!super::deprecated_agents_warns(&silent), "silent: {silent}");
+    }
+    for loud in [
+        serde_json::json!({"agents": true}),
+        serde_json::json!({"agents": 1}),
+        serde_json::json!({"agents": "x"}),
+        serde_json::json!({"agents": [{"id": "worker"}]}),
+        serde_json::json!({"agents": {}}),
+    ] {
+        assert!(super::deprecated_agents_warns(&loud), "warns: {loud}");
+    }
+}
+
+/// The realm-child marker rides the deprecated `agents` field and is
+/// recognized exactly; an ordinary deprecated value is not a marker.
+#[test]
+fn realm_child_marker_rides_the_deprecated_agents_field() {
+    let marker: serde_json::Value =
+        serde_json::from_slice(super::REALM_CHILD_CONFIG).expect("marker json");
+    assert!(super::is_realm_child_config(&marker));
+    assert!(!super::is_realm_child_config(
+        &serde_json::json!({"agents": []})
+    ));
+    assert!(!super::is_realm_child_config(
+        &serde_json::json!({"agents": {"__fr-agent-loop-realm-child__": false}})
+    ));
+    assert!(!super::is_realm_child_config(
+        &serde_json::json!({"agents": {"__fr-agent-loop-realm-child__": true, "extra": 1}})
+    ));
 }

@@ -21,7 +21,6 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 - `src/outbound.rs` — 类型化 outbound 层；每个 loop 线程持有自己的副本。
 - `src/session_client.rs` / `src/tools_client.rs` / `src/llm_client.rs` / `src/prompt_client.rs` / `src/skill_client.rs` — 消费侧服务客户端。
 - `src/realm_parent.rs` — 子 realm 父激活角色与自工件路径发现（18e fiber_realm）。
-- `src/configured_agents.rs` — 启动期 agents 表解析与身份校验。
 
 ## 数据流与状态机
 

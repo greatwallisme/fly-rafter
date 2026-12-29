@@ -35,14 +35,7 @@ fn names(schema: &Schema) -> Vec<String> {
 #[test]
 fn agent_loop_config_pins_the_parallel_cap() {
     let schema = lookup("fr-agent-loop").expect("the agent-loop declaration");
-    assert_eq!(
-        names(schema),
-        vec![
-            "max-parallel-tool-calls",
-            "agents",
-            "configured-agent-identities"
-        ]
-    );
+    assert_eq!(names(schema), vec!["max-parallel-tool-calls", "agents"]);
     assert_eq!(
         default_of(schema, "max-parallel-tool-calls"),
         serde_json::json!(10)
@@ -59,82 +52,24 @@ fn agent_loop_config_pins_the_parallel_cap() {
 }
 
 #[test]
-fn agent_loop_config_pins_the_agents_row() {
+fn agent_loop_config_ignores_the_deprecated_agents_field() {
     let schema = lookup("fr-agent-loop").expect("the agent-loop declaration");
-    assert_eq!(default_of(schema, "agents"), serde_json::json!([]));
-    let full = serde_json::json!({
-        "agents": [{
-            "id": "worker",
-            "session-id": "exact-1",
-            "provider": "deepseek-official",
-            "model": "deepseek-flash",
-            "reasoning-effort": "high",
-            "max-tokens": 8192,
-            "cwd": "/tmp/w",
-            "resume-session-id": "other"
-        }]
-    });
-    assert_eq!(
-        violations(schema, &full),
-        0,
-        "the full entry shape conforms"
-    );
+    // dsh 0.4: `agents` is `z.any()` — deprecated and ignored, so any
+    // value (including the legacy startup table) passes shape validation.
+    for value in [
+        serde_json::json!({"agents": []}),
+        serde_json::json!({"agents": [{"id": "worker", "cwd": "/tmp/w"}]}),
+        serde_json::json!({"agents": {"__fr-agent-loop-realm-child__": true}}),
+        serde_json::json!({"agents": "legacy"}),
+    ] {
+        assert_eq!(violations(schema, &value), 0, "accepted: {value}");
+    }
     assert!(
         violations(
             schema,
-            &serde_json::json!({"agents": [{"session-id": "x"}]})
+            &serde_json::json!({"configured-agent-identities": {"worker": {"id": "e", "resume": true}}})
         ) > 0,
-        "id is the one required entry key"
-    );
-    assert!(
-        violations(
-            schema,
-            &serde_json::json!({"agents": [{"id": "w", "sessionId": "x"}]})
-        ) > 0,
-        "entry keys stay kebab-case"
-    );
-    assert!(
-        violations(
-            schema,
-            &serde_json::json!({"agents": [{"id": "w", "extra": 1}]})
-        ) > 0,
-        "unknown entry keys are rejected"
-    );
-    assert!(
-        violations(
-            schema,
-            &serde_json::json!({"agents": [{"id": "w", "max-tokens": 0}]})
-        ) > 0,
-        "max-tokens keeps the positive-safe-integer floor"
-    );
-    assert!(
-        violations(
-            schema,
-            &serde_json::json!({"agents": [{"id": "w", "max-tokens": 1.5}]})
-        ) > 0,
-        "max-tokens is an integer"
-    );
-    assert!(
-        violations(schema, &serde_json::json!({"agents": {}})) > 0,
-        "agents is an array"
-    );
-    let identities = serde_json::json!({
-        "configured-agent-identities": {"worker": {"id": "exact-1", "resume": true}}
-    });
-    assert_eq!(violations(schema, &identities), 0);
-    assert!(
-        violations(
-            schema,
-            &serde_json::json!({"configured-agent-identities": {"worker": {"id": "e"}}})
-        ) > 0,
-        "resume is required on every launcher identity"
-    );
-    assert!(
-        violations(
-            schema,
-            &serde_json::json!({"configured-agent-identities": {"worker": {"resume": false}}})
-        ) > 0,
-        "the exact session id is required"
+        "the removed launcher identity field is no longer declared"
     );
 }
 

@@ -7,8 +7,6 @@ use super::{
     Shared, ShellState, dispatch, parse, session_mailbox,
 };
 use crate::agent_events::AgentEvents;
-use crate::configured_agents::ConfiguredCall;
-use crate::configured_agents::FailureReport;
 use crate::driver::AgentOptions;
 use crate::driver::LoopDriver;
 use crate::driver_factory::MountReady;
@@ -295,112 +293,6 @@ impl LifecycleArm {
             Self::Resume => "resume",
         }
     }
-}
-
-/// The production configured-agents startup driver (the dsh constructor
-/// startup arms' fr carrier): the parent CREATE/RESUME drive over the
-/// copied vtable and the shared registries, plus the persistence
-/// presence probe, the registry drain wait, and the contained failure
-/// report (warn plus the `agent-loop/config-start-failed` event).
-pub(super) struct ParentStartupDriver<'a> {
-    /// The copied vtable (the startup thread's own face).
-    pub(super) outbound: Outbound,
-    /// The activation's shared registries and startup gate.
-    pub(super) shared: &'a Shared,
-}
-
-impl crate::configured_agents::LifecycleDriver for ParentStartupDriver<'_> {
-    fn persistence_present(&self) -> bool {
-        self.outbound
-            .require(
-                fr_wire::services::session_persistence::SERVICE_NAME,
-                fr_wire::services::session_persistence::METHOD_DESCRIBE,
-                b"{}",
-            )
-            .is_ok()
-    }
-
-    fn create(&self, call: &ConfiguredCall) -> Result<(), String> {
-        self.drive(call, LifecycleArm::Create)
-    }
-
-    fn resume(&self, call: &ConfiguredCall) -> Result<(), String> {
-        self.drive(call, LifecycleArm::Resume)
-    }
-
-    fn wait_draining(&self, session_id: &str) -> bool {
-        self.shared.startup.wait_until(|| {
-            !self
-                .shared
-                .realms
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(session_id)
-        })
-    }
-
-    fn report_failure(&self, report: &FailureReport) {
-        // The dsh ownership.isActive() gate: normal factory teardown
-        // suppresses the report.
-        if self.shared.startup.is_stopped() {
-            return;
-        }
-        eprintln!(
-            "agent \"{}\": config-driven {} of \"{}\" failed: {}",
-            report.config_id, report.action, report.session_id, report.error
-        );
-        let payload = serde_json::json!({
-            "sessionId": report.session_id,
-            "error": report.error,
-        })
-        .to_string();
-        if let Err(error) = self.outbound.emit(
-            fr_wire::services::events::EVENT_AGENT_LOOP_CONFIG_START_FAILED,
-            payload.as_bytes(),
-        ) {
-            eprintln!("fr-agent-loop: config-start-failed emit failed: {error:?}");
-        }
-    }
-}
-
-impl ParentStartupDriver<'_> {
-    /// Drives one configured call through the parent lifecycle path.
-    pub(super) fn drive(&self, call: &ConfiguredCall, arm: LifecycleArm) -> Result<(), String> {
-        let payload = configured_payload(call, arm)?;
-        drive_lifecycle(self.outbound, self.shared, &payload, arm, &call.session_id)?;
-        Ok(())
-    }
-}
-
-/// Encodes one configured call as the wire payload (the Q9A camelCase
-/// projection; absent fields stay absent).
-///
-/// # Errors
-///
-/// Returns the encoding refusal (a serialization failure only).
-pub(super) fn configured_payload(
-    call: &ConfiguredCall,
-    arm: LifecycleArm,
-) -> Result<Vec<u8>, String> {
-    let mut body = serde_json::json!({ "sessionId": call.session_id });
-    if matches!(arm, LifecycleArm::Create | LifecycleArm::CreateFromData)
-        && let Some(cwd) = &call.cwd
-    {
-        body["cwd"] = serde_json::json!(cwd);
-    }
-    if let Some(provider) = &call.provider {
-        body["provider"] = serde_json::json!(provider);
-    }
-    if let Some(model) = &call.model {
-        body["model"] = serde_json::json!(model);
-    }
-    if let Some(effort) = &call.reasoning_effort {
-        body["reasoningEffort"] = serde_json::json!(effort);
-    }
-    if let Some(max_tokens) = call.max_tokens {
-        body["maxTokens"] = serde_json::json!(max_tokens);
-    }
-    serde_json::to_vec(&body).map_err(|error| format!("configured payload encode failed: {error}"))
 }
 
 /// The realm-spawn handshake face: validates the role word and adopts
@@ -1139,9 +1031,6 @@ pub(super) fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<V
             ));
         }
     };
-    // The removal is the drain-wait release edge (the dsh
-    // `agent/disposed`+`session/disposed` pair fires downstream of it).
-    state.shared.startup.notify_release();
     let mut handles = state
         .retire_handles
         .lock()
@@ -1190,23 +1079,24 @@ pub(super) fn join_retire_workers(state: &ShellState) {
 /// activation lock, while `session-projections` may be parked in a fold
 /// callback toward a lane that waits on that lock. The marker rides the
 /// child's config through `realm_spawn` without widening the plugin config
-/// schema: `configured-agent-identities` is already a host-owned field, and
-/// an empty `agents` table makes its single sentinel entry inert.
+/// schema: `agents` is the deprecated-and-ignored `z.any()` field (dsh
+/// 0.4), and the sentinel object is inert.
 pub(super) const REALM_CHILD_MARKER: &str = "__fr-agent-loop-realm-child__";
 
 /// The config bytes a session-realm child activation receives.
-pub(super) const REALM_CHILD_CONFIG: &[u8] = br#"{"configured-agent-identities":{"__fr-agent-loop-realm-child__":{"id":"__fr-agent-loop-realm-child__","resume":false}}}"#;
+pub(super) const REALM_CHILD_CONFIG: &[u8] =
+    br#"{"agents":{"__fr-agent-loop-realm-child__":true}}"#;
 
 /// Whether one activation's config marks it as a realm-spawned child.
 pub(super) fn is_realm_child_config(config: &serde_json::Value) -> bool {
     config
-        .get("configured-agent-identities")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|identities| identities.get(REALM_CHILD_MARKER))
+        .get("agents")
         .and_then(serde_json::Value::as_object)
         .is_some_and(|entry| {
-            entry.len() == 2
-                && entry.get("id").and_then(serde_json::Value::as_str) == Some(REALM_CHILD_MARKER)
-                && entry.get("resume").and_then(serde_json::Value::as_bool) == Some(false)
+            entry.len() == 1
+                && entry
+                    .get(REALM_CHILD_MARKER)
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
         })
 }
