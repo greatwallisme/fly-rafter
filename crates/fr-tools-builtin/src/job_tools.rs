@@ -1,7 +1,8 @@
 // Rust guideline compliant 2026-10-31
 //! The `job_output`, `job_list`, and `job_kill` tool bodies plus the
-//! completion-notice machine's pure parts (dsh `tool-jobs`: index.ts 416
-//! lines + render.ts 85 lines, call-for-call).
+//! shared render/format helpers (dsh `tool-jobs`: index.ts 416 lines +
+//! render.ts 85 lines, call-for-call). The completion-notice machine
+//! lives in [`crate::job_notice`].
 //!
 //! The tools consume the `'jobs'` service through the [`Seams`] face; the
 //! notification machine splits by the fr carrier: the settlement event
@@ -14,15 +15,10 @@
 //! default, 10min wait cap, no wake budget), so the refusal arms are
 //! pinned by synthetic calls (the goal `resolveConfig` judgment).
 
-use std::collections::HashMap;
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::mpsc;
-
 use serde_json::Value;
 use serde_json::json;
 
+use crate::job_notice::NoticeState;
 use crate::service::js_number;
 use crate::tools::BodyError;
 use crate::tools::Seams;
@@ -71,6 +67,8 @@ pub const BAKED_MAX_WAIT_TIMEOUT_MS: f64 = 600_000.0;
 pub const BAKED_DELIVERY: CompletionDelivery = CompletionDelivery::Wakeup;
 /// The baked wake budget (absent: every idle completion wakes its owner).
 pub const BAKED_WAKE_BUDGET: Option<usize> = None;
+/// The baked inline-notice byte bound (dsh `inlineOutputBytes` default).
+pub const BAKED_INLINE_OUTPUT_BYTES: usize = 2048;
 
 /// Validates one resolved pair (dsh `apply`'s first check); the refusal
 /// text is verbatim.
@@ -382,35 +380,15 @@ pub fn fit_with_suffix(
     format!("{}{fixed}", retain_tail(content, max_bytes - fixed_bytes))
 }
 
-/// The one-line account of a settled job for the `notice` form's
-/// collapsed row (dsh `completionSummary`), bounded like every notice
-/// summary.
-#[must_use]
-pub fn completion_summary(job: &Value) -> String {
-    let line = format!(
-        "{} {} {}",
-        job.get("kind").and_then(Value::as_str).unwrap_or(""),
-        job.get("label").and_then(Value::as_str).unwrap_or(""),
-        status_line(&public_job(job))
-    );
-    bound_context_summary(&line)
-}
-
 /// Builds the settlement notice text through the truncation ladder (dsh
-/// `fitCompletionNotice`).
+/// `fitCompletionNotice`) over the pre-computed notice detail.
 ///
 /// The rungs: the complete line, the truncated-fixed form, the compact
 /// prefix, the listing pointer, then the retained head of `job_list`.
 #[must_use]
-pub fn fit_completion_notice(job: &Value) -> String {
+pub fn fit_completion_notice_parts(job: &Value, detail: &str) -> String {
     let id = job.get("id").and_then(Value::as_str).unwrap_or("");
     let prefix = format!("background job {id}");
-    let detail = format!(
-        " ({}: {}) finished {}",
-        job.get("kind").and_then(Value::as_str).unwrap_or(""),
-        job.get("label").and_then(Value::as_str).unwrap_or(""),
-        status_line(&public_job(job))
-    );
     let action = "\nDone; job_output.";
     let complete = format!("{prefix}{detail}. Read its output with job_output.");
     let max_bytes = job
@@ -432,7 +410,7 @@ pub fn fit_completion_notice(job: &Value) -> String {
         }
         return format!(
             "{prefix}{}{omitted}{action}",
-            retain_head(&detail, max_bytes - fixed_bytes)
+            retain_head(detail, max_bytes - fixed_bytes)
         );
     }
     let compact = format!("{prefix}{action}");
@@ -446,274 +424,6 @@ pub fn fit_completion_notice(job: &Value) -> String {
         return recovery.to_owned();
     }
     retain_head("job_list", max_bytes)
-}
-
-/// One queued delivery: the owner session and the fully-built notice
-/// message (the on-event fast path builds; the worker delivers).
-#[derive(Debug)]
-pub struct NoticeTask {
-    /// The owning session id (dsh `event.job.owner`).
-    pub session_id: String,
-    /// The user-role notice message (dsh `createUserMessage`).
-    pub message: Value,
-}
-
-/// The finalize listeners' pairing stash: keyed by (endpoint
-/// method, token) so the two job listeners never collide on one
-/// token sequence.
-type FinalizeParksMap = HashMap<(u32, u64), (Value, Value)>;
-
-/// The shared notice-machine state: the model-requested kill ledger,
-/// the per-owner wake budgets, and the delivery queue's sender (dsh
-/// `killedByModel` + `spentWakes` + the `owner.followup/inject` calls).
-pub struct NoticeState {
-    killed_by_model: Mutex<HashSet<String>>,
-    spent_wakes: Mutex<HashMap<String, usize>>,
-    /// The finalize listeners' CPS pairing stash (the enter leg parks
-    /// the call and result; the exit leg consumes them — the spill
-    /// judgment; the job listeners own a separate table so fabric token
-    /// namespaces never collide).
-    finalizes: Mutex<FinalizeParksMap>,
-    delivery: CompletionDelivery,
-    wake_budget: Option<usize>,
-    /// `None` once the queue is closed (teardown): the shared-arc worker
-    /// must observe closure and exit, or its own arc keeps the sender alive
-    /// and `recv` parks forever against the teardown join (the 2026-11-04
-    /// in-process shutdown hang).
-    tasks: Mutex<Option<mpsc::Sender<NoticeTask>>>,
-}
-
-impl std::fmt::Debug for NoticeState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NoticeState")
-            .field("delivery", &self.delivery)
-            .field("wake_budget", &self.wake_budget)
-            .finish_non_exhaustive()
-    }
-}
-
-impl NoticeState {
-    /// Assembles the state over the delivery queue's sender and the
-    /// resolved config (the baked M1 composition passes the dsh
-    /// defaults).
-    #[must_use]
-    pub fn new(
-        tasks: mpsc::Sender<NoticeTask>,
-        delivery: CompletionDelivery,
-        wake_budget: Option<usize>,
-    ) -> Self {
-        Self {
-            killed_by_model: Mutex::new(HashSet::new()),
-            spent_wakes: Mutex::new(HashMap::new()),
-            finalizes: Mutex::new(HashMap::new()),
-            delivery,
-            wake_budget,
-            tasks: Mutex::new(Some(tasks)),
-        }
-    }
-
-    /// The delivery word (the wire pin arms read it).
-    #[must_use]
-    pub const fn delivery(&self) -> CompletionDelivery {
-        self.delivery
-    }
-
-    /// The wake budget (the pin arms read it).
-    #[must_use]
-    pub const fn wake_budget(&self) -> Option<usize> {
-        self.wake_budget
-    }
-
-    /// The finalize listeners' pairing stash.
-    #[must_use]
-    pub const fn finalizes(&self) -> &Mutex<FinalizeParksMap> {
-        &self.finalizes
-    }
-
-    /// Records a model-requested kill BEFORE the kill require lands (the
-    /// cross-plugin race correction: the queued settled event may
-    /// dispatch before the `job_kill` body resumes, and the dsh
-    /// single-threaded add-after-kill cannot be replicated — the
-    /// observable contract, no settlement notice for a model-requested
-    /// kill, holds either way).
-    pub fn record_model_kill(&self, id: &str) {
-        self.killed_by_model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.to_owned());
-    }
-
-    /// Withdraws a speculative kill record (the kill answered
-    /// `already-finished` or failed; the dsh set never held the id).
-    pub fn withdraw_model_kill(&self, id: &str) {
-        self.killed_by_model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
-    }
-
-    /// Consumes one settled event's delivery judgment (dsh
-    /// `killedByModel.delete(event.job.id) || event.awaited` — the
-    /// delete reports whether the model itself requested this kill).
-    #[must_use]
-    pub fn consumes_model_kill(&self, id: &str) -> bool {
-        self.killed_by_model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id)
-    }
-
-    /// Resets one owner's wake budget after human input (dsh
-    /// `agent/inbox/claimed` with `source.kind === 'user'`; a no-op
-    /// while no budget is configured — the dsh listener would not even
-    /// register).
-    pub fn reset_wake_budget(&self, session_id: &str) {
-        if self.wake_budget.is_none() {
-            return;
-        }
-        self.spent_wakes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(session_id);
-    }
-
-    /// Enqueues one notice task; a closed queue contains (the machine's
-    /// listener-throw shape: delivery is best-effort, never blocking).
-    pub fn enqueue(&self, task: NoticeTask) {
-        let queue = self
-            .tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ignored = queue.as_ref().map_or(Ok(()), |sender| sender.send(task));
-    }
-
-    /// Closes the queue: every shared-arc sender copy goes `None`, so the
-    /// worker's `recv` returns and the teardown join converges even though
-    /// the worker itself still holds an arc of this state.
-    pub fn close_tasks(&self) {
-        if let Ok(mut slot) = self.tasks.lock() {
-            *slot = None;
-        }
-    }
-
-    /// Delivers one task per the resolved config (dsh `wakeup` &&
-    /// `owner.status === 'idle'` → budget-checked followup; anything
-    /// else injects). The `deliver` closure is the worker's require leg.
-    pub fn deliver(
-        &self,
-        session_id: &str,
-        message: &Value,
-        deliver_followup: impl FnOnce(&str, &Value) -> bool,
-        deliver_inject: impl FnOnce(&str, &Value) -> bool,
-    ) {
-        let idle = self.delivery == CompletionDelivery::Wakeup;
-        if idle {
-            let within_budget = self.wake_budget.is_none_or(|budget| {
-                let mut wakes = self
-                    .spent_wakes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let spent = wakes.get(session_id).copied().unwrap_or(0);
-                if spent < budget {
-                    wakes.insert(session_id.to_owned(), spent + 1);
-                    true
-                } else {
-                    false
-                }
-            });
-            if within_budget && deliver_followup(session_id, message) {
-                return;
-            }
-        }
-        let _ignored = deliver_inject(session_id, message);
-    }
-}
-
-/// Spawns the notice worker over one receiver (the plugin-owned
-/// thread: an empty require stack, joined before teardown — the
-/// fr-shell pump discipline).
-///
-/// Every require failure contains: a grant-less composition or a dead
-/// session skips the delivery fail-closed (the 16a watcher judgment; no
-/// logger seam exists in M1).
-pub fn spawn_notice_worker(
-    state: Arc<NoticeState>,
-    tasks: mpsc::Receiver<NoticeTask>,
-    link: crate::plugin_shell::HostLink,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        while let Ok(task) = tasks.recv() {
-            deliver_task(&state, &link, &task);
-        }
-    })
-}
-
-/// Delivers one task: the status query rides first (the dsh
-/// `owner.status === 'idle'` read), then the wakeup arm followups and
-/// the busy/quiet arms inject; every require failure skips (the
-/// owner-absent arm — no reader is left).
-fn deliver_task(state: &NoticeState, link: &crate::plugin_shell::HostLink, task: &NoticeTask) {
-    let status = read_agent_status(link, &task.session_id);
-    state.deliver(
-        &task.session_id,
-        &task.message,
-        // The followup leg: only reached on the wakeup arm.
-        |session, message| {
-            status.as_deref() == Some("idle")
-                && send_agent_message(
-                    link,
-                    fr_wire::services::agent::METHOD_FOLLOWUP,
-                    session,
-                    message,
-                )
-        },
-        // The inject leg: busy owners, quiet delivery, and exhausted
-        // budgets.
-        |session, message| {
-            send_agent_message(
-                link,
-                fr_wire::services::agent::METHOD_INJECT,
-                session,
-                message,
-            )
-        },
-    );
-}
-
-/// Queries one session's loop status (the `'agent'` 6 selector); `None`
-/// contains the transport failure or the dead-session shape.
-fn read_agent_status(link: &crate::plugin_shell::HostLink, session_id: &str) -> Option<String> {
-    let payload = serde_json::to_vec(&json!({ "sessionId": session_id })).ok()?;
-    let reply = link
-        .require(
-            fr_wire::services::agent::SERVICE_NAME,
-            fr_wire::services::agent::METHOD_STATUS,
-            &payload,
-        )
-        .ok()?;
-    let parsed: Value = serde_json::from_slice(&reply).ok()?;
-    parsed
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-/// Sends one message through the `'agent'` service (2 inject / 3
-/// followup); `false` contains the failure.
-fn send_agent_message(
-    link: &crate::plugin_shell::HostLink,
-    method: u32,
-    session_id: &str,
-    message: &Value,
-) -> bool {
-    let Ok(payload) = serde_json::to_vec(&json!({
-        "sessionId": session_id,
-        "message": message,
-    })) else {
-        return false;
-    };
-    link.require(fr_wire::services::agent::SERVICE_NAME, method, &payload)
-        .is_ok()
 }
 
 /// Validates the non-empty constraint the schema row cannot express (dsh
@@ -981,27 +691,10 @@ pub fn present_call_kill(args: &Value) -> Value {
     )
 }
 
-/// Builds the settlement notice message (dsh `createUserMessage`).
-///
-/// One text block over the ladder-fitted line, the `tool-jobs` source
-/// with the `notice` form and the bounded summary, and a fresh UUID v4
-/// identity (the dsh `createMessage` minting).
-#[must_use]
-pub fn notice_message(job: &Value) -> Value {
-    json!({
-        "role": "user",
-        "id": uuid::Uuid::new_v4().to_string(),
-        "content": [{ "type": "text", "text": fit_completion_notice(job) }],
-        "source": {
-            "kind": "tool-jobs",
-            "form": "notice",
-            "summary": completion_summary(job),
-        },
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// A scripted seams double: the three job faces record and answer
@@ -1252,72 +945,6 @@ mod tests {
         assert_eq!(job["status"], "completed");
     }
 
-    /// The truncated ladder walks every rung, byte-for-byte with the
-    /// dsh arms (the recovery rung only opens past the compact form —
-    /// a long job id pushes the compact line over the cap).
-    #[test]
-    fn completion_notice_ladder_walks_every_rung() {
-        let complete = json!({
-            "id": "j1",
-            "kind": "bash",
-            "label": "build",
-            "status": "completed",
-            "startedAt": 1.0,
-        });
-        // No cap: the complete line.
-        assert_eq!(
-            fit_completion_notice(&complete),
-            "background job j1 (bash: build) finished [status: completed]. Read its output with job_output."
-        );
-        // A cap tight enough for the compact form only.
-        let mut capped = complete.clone();
-        capped["output_limit_bytes"] = json!(40.0);
-        let notice = fit_completion_notice(&capped);
-        assert_eq!(notice, "background job j1\nDone; job_output.");
-        // A cap below the compact form retains the listing word's head
-        // (the short id keeps the recovery line out of reach).
-        capped["output_limit_bytes"] = json!(20.0);
-        assert_eq!(fit_completion_notice(&capped), "job_list");
-
-        // The recovery rung: a long id pushes the compact form past the
-        // cap while the recovery line fits it exactly.
-        let mut long = complete;
-        long["id"] = json!("bash-0123456789abcdef");
-        long["output_limit_bytes"] = json!(42.0);
-        assert_eq!(
-            fit_completion_notice(&long),
-            "background job ended; use job_list for id."
-        );
-    }
-
-    /// The fixed rung rides the head-retained detail between the prefix
-    /// and the omitted marker (the dsh arm order: complete, fixed,
-    /// compact).
-    #[test]
-    fn completion_notice_fixed_rung_retains_the_detail_head() {
-        let detail = format!(
-            " (bash: build) finished [status: completed, {}]",
-            "x".repeat(120)
-        );
-        let prefix = "background job j1";
-        let fixed = format!("{prefix}\n[notice truncated]\nDone; job_output.");
-        let retained = 80 - fixed.len();
-        let fitted = fit_completion_notice(&json!({
-            "id": "j1",
-            "kind": "bash",
-            "label": "build",
-            "status": "completed",
-            "detail": "x".repeat(120),
-            "startedAt": 1.0,
-            "output_limit_bytes": json!(80.0),
-        }));
-        let expected = format!(
-            "{prefix}{}\n[notice truncated]\nDone; job_output.",
-            &detail[..retained]
-        );
-        assert_eq!(fitted, expected);
-    }
-
     /// The suffix fit keeps the complete text under the cap and falls
     /// back to the omitted marker's tail retention.
     #[test]
@@ -1404,8 +1031,9 @@ mod tests {
     #[test]
     fn kill_body_walks_the_model_kill_ledger() {
         let seams = JobSeams::new(settled_view());
-        let (sender, _receiver) = mpsc::channel();
-        let notices = NoticeState::new(sender, BAKED_DELIVERY, BAKED_WAKE_BUDGET);
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let notices =
+            crate::job_notice::NoticeState::new(sender, BAKED_DELIVERY, BAKED_WAKE_BUDGET, 2048);
 
         let value = execute_kill(
             &seams,
@@ -1434,156 +1062,6 @@ mod tests {
         assert_eq!(
             refused.expect_err("empty id refuses").message,
             "invalid job_id: expected a non-empty string, got \"\""
-        );
-    }
-
-    /// The notice machine's delivery: wakeup on idle followups, busy
-    /// injects, and the budget arm degrades to injection; quiet always
-    /// injects.
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the three delivery arms each need their own scripted closures; splitting them would hide the budget's spend-exhaust-reset arc"
-    )]
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the test asserts once at the end of each arm; the guard lives exactly across the assertion"
-    )]
-    fn delivery_walks_the_wakeup_inject_and_budget_arms() {
-        let (sender, _receiver) = mpsc::channel();
-        let message = json!({ "id": "m1" });
-        let state = NoticeState::new(sender, CompletionDelivery::Wakeup, None);
-        let calls = Mutex::new(Vec::new());
-        state.deliver(
-            "s1",
-            &message,
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("followup", session.to_owned()));
-                true
-            },
-            |_session, _message| false,
-        );
-        let calls = calls.lock().expect("lock");
-        assert_eq!(calls.len(), 1, "the idle wakeup arm followups: {calls:?}");
-        drop(calls);
-
-        let budgeted = NoticeState::new(mpsc::channel().0, CompletionDelivery::Wakeup, Some(1));
-        let calls = Mutex::new(Vec::new());
-        // The budget (1): the first completion follows up and spends
-        // it; the second degrades to injection.
-        budgeted.deliver(
-            "s1",
-            &message,
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("followup", session.to_owned()));
-                true
-            },
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("inject", session.to_owned()));
-                true
-            },
-        );
-        budgeted.deliver(
-            "s1",
-            &message,
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("followup", session.to_owned()));
-                true
-            },
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("inject", session.to_owned()));
-                true
-            },
-        );
-        // Human input resets the budget: the wakeup arm returns.
-        budgeted.reset_wake_budget("s1");
-        budgeted.deliver(
-            "s1",
-            &message,
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("followup", session.to_owned()));
-                true
-            },
-            |session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("inject", session.to_owned()));
-                true
-            },
-        );
-        let calls = calls.lock().expect("lock");
-        assert_eq!(
-            calls.as_slice(),
-            [
-                ("followup", "s1".to_owned()),
-                ("inject", "s1".to_owned()),
-                ("followup", "s1".to_owned()),
-            ],
-            "the first wake spends, the second injects, the reset restores: {calls:?}"
-        );
-
-        let quiet = NoticeState::new(mpsc::channel().0, CompletionDelivery::Quiet, None);
-        let calls = Mutex::new(Vec::new());
-        quiet.deliver(
-            "s1",
-            &message,
-            |_session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("followup", "s1".to_owned()));
-                true
-            },
-            |_session, _message| {
-                calls
-                    .lock()
-                    .expect("lock")
-                    .push(("inject", "s1".to_owned()));
-                true
-            },
-        );
-        assert_eq!(
-            calls.lock().expect("lock").as_slice(),
-            [("inject", "s1".to_owned())],
-            "quiet delivery never follows up"
-        );
-    }
-
-    /// The notice message carries the tool-jobs source, the notice form,
-    /// the bounded summary, and one text block over the ladder-fitted
-    /// line (the dsh createUserMessage shape).
-    #[test]
-    fn notice_message_carries_the_source_and_form() {
-        let message = notice_message(&settled_view());
-        assert_eq!(message["role"], "user");
-        assert_eq!(message["source"]["kind"], "tool-jobs");
-        assert_eq!(message["source"]["form"], "notice");
-        assert_eq!(
-            message["source"]["summary"],
-            "bash long build [status: completed, exit 0]"
-        );
-        assert_eq!(
-            message["content"][0]["text"],
-            "background job bash-abc123 (bash: long build) finished [status: completed, exit 0]. Read its output with job_output."
         );
     }
 

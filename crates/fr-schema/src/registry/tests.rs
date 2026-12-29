@@ -787,6 +787,87 @@ fn builtin_config_pins_tool_jobs_group() {
 }
 
 #[test]
+fn builtin_config_pins_job_inline_and_todo_reminder_rows() {
+    let schema = lookup("fr-tools-builtin").expect("the builtin-tools declaration");
+    let Schema::Object { properties, .. } = schema else {
+        panic!("the builtin-tools declaration is an object");
+    };
+    let property = |name: &str| {
+        properties
+            .iter()
+            .find(|property| property.name == name)
+            .unwrap_or_else(|| panic!("missing row {name}"))
+    };
+    let Schema::Integer { min, default, .. } = &property("inline-output-bytes").schema else {
+        panic!("inline-output-bytes is an integer row");
+    };
+    assert_eq!(*min, Some(0));
+    assert_eq!(*default, Some(2048));
+    let Schema::Object {
+        properties: reminder_rows,
+        additional_properties,
+        ..
+    } = &property("reminder").schema
+    else {
+        panic!("reminder is a nested group");
+    };
+    assert!(!additional_properties);
+    let names: Vec<_> = reminder_rows
+        .iter()
+        .map(|property| property.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["enabled", "interval-steps", "max-reminder-chars"]
+    );
+    assert!(violations_empty(
+        schema,
+        &serde_json::json!({"allow-parallel-in-progress": true, "sample-over-cap-glob-results": false})
+    ));
+    assert!(violations_empty(
+        schema,
+        &serde_json::json!({
+            "allow-parallel-in-progress": true,
+            "sample-over-cap-glob-results": false,
+            "inline-output-bytes": 0,
+            "reminder": {
+                "enabled": true,
+                "interval-steps": 3,
+                "max-reminder-chars": 702,
+            },
+        })
+    ));
+    assert!(!violations_empty(
+        schema,
+        &serde_json::json!({"allow-parallel-in-progress": true, "sample-over-cap-glob-results": false, "inline-output-bytes": -1})
+    ));
+    assert!(!violations_empty(
+        schema,
+        &serde_json::json!({
+            "allow-parallel-in-progress": true,
+            "sample-over-cap-glob-results": false,
+            "reminder": { "interval-steps": 0 },
+        })
+    ));
+    assert!(!violations_empty(
+        schema,
+        &serde_json::json!({
+            "allow-parallel-in-progress": true,
+            "sample-over-cap-glob-results": false,
+            "reminder": { "max-reminder-chars": 701 },
+        })
+    ));
+    assert!(!violations_empty(
+        schema,
+        &serde_json::json!({
+            "allow-parallel-in-progress": true,
+            "sample-over-cap-glob-results": false,
+            "reminder": { "enabled": "yes" },
+        })
+    ));
+}
+
+#[test]
 fn builtin_config_pins_goal_and_threshold_groups() {
     let schema = lookup("fr-tools-builtin").expect("the builtin-tools declaration");
     let projected = to_json_schema(schema);

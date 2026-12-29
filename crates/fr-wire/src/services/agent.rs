@@ -604,6 +604,12 @@ pub mod builtin {
     /// values: {key: string}}`; the registry applies the dsh contributor
     /// refusal family.
     pub const METHOD_REGISTER_ENV_CONTRIBUTOR: u32 = 206;
+    /// Reads the todo reminder due at one accepted pre-step (the
+    /// `fr-agent-preset` deferred pre-step listener's settlement call).
+    ///
+    /// Mirrors `fr-tools-builtin::service::METHOD_TODO_REMINDER_PRE_STEP`;
+    /// the payload is `{agent}` and the reply `{message: object|null}`.
+    pub const METHOD_TODO_REMINDER_PRE_STEP: u32 = 930;
 }
 
 /// The `'tools'` service face (owner crate `fr-tools`).

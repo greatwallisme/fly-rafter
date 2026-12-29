@@ -682,7 +682,12 @@ Plugins: 62.
 | `max-wait-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Hard cap on any single wait; a larger model-supplied timeout clamps down to it. |
 | `completion-delivery` | string 或 null 或 表达式（!!js） | 否 | wakeup | — | How an uncollected completion reaches an idle owner: wakeup opens a turn, quiet leaves it pending. |
 | `max-consecutive-wakes` | number 或 null 或 表达式（!!js） | 否 | — | — | Turns one owner may have opened by completion wakes before notices degrade to injection. |
+| `inline-output-bytes` | integer 或 null 或 表达式（!!js） | 否 | 2048 | — | Largest complete completion notice, in UTF-8 bytes, that carries the job's output and final result inline; 0 never inlines. |
 | `allow-parallel-in-progress` | boolean 或 表达式（!!js） | 是 | — | — | Whether several todos may be in_progress at once; false restores single-active discipline. |
+| `reminder` | object 或 null 或 表达式（!!js） | 否 | — | — | Advisory stale-list reminder policy for the todo tool; disabled by default until opted in. |
+| `reminder.enabled` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Whether to inject stale-list update reminders on accepted steps. |
+| `reminder.interval-steps` | integer 或 null 或 表达式（!!js） | 否 | 64 | — | Completed model steps between reminders. |
+| `reminder.max-reminder-chars` | integer 或 null 或 表达式（!!js） | 否 | 16384 | — | Maximum characters in one complete model-visible reminder. |
 | `mode` | string 或 null 或 表达式（!!js） | 否 | legacy | — | Tool definition selected by this Cordis row. Defaults to the blocking legacy tool. |
 | `timeout` | number 或 null 或 表达式（!!js） | 否 | 120.0 | — | Foreground wait before automatic continuation. Defaults to 120 seconds. |
 | `max-search-results` | integer 或 null 或 表达式（!!js） | 否 | 100 | — | Maximum authorized hits returned by one session search call. |

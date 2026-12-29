@@ -5,11 +5,6 @@
       "limit": 1500,
       "lines": 1531
     },
-    "crates/fr-agent-preset/src/plugin_shell.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1653
-    },
     "crates/fr-compaction/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
@@ -151,11 +146,6 @@
       "limit": 1500,
       "lines": 1650
     },
-    "crates/fr-tools-builtin/src/job_tools.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1683
-    },
     "crates/fr-tools-builtin/src/persistent.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -169,7 +159,7 @@
     "crates/fr-tools-builtin/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 2754,
+      "lines": 2750,
       "reason": "pre-existing: Phase 3 commit 6e15bfa grew crates/fr-tools-builtin/src/plugin_shell/tests.rs 2826->2832 without recording it (reproduced on the unchanged HEAD in a detached worktree); Phase 4 does not touch fr-tools-builtin"
     },
     "crates/fr-tools-builtin/src/schema.rs": {
@@ -185,7 +175,7 @@
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2489,
+      "lines": 2394,
       "reason": "dsh 0.4 deviation fixes: sidechat host (fr-web-api plugin_shell/aux_rpc rows, fr-tools-builtin service/tools sidechat policy section + sideConversations projection seam); no unrelated growth"
     },
     "crates/fr-tools-builtin/src/session_query.rs": {
@@ -580,7 +570,6 @@
     "crates/fr-agent-loop/src/tools_client.rs": 1,
     "crates/fr-agent-loop/src/turn_boundary.rs": 1,
     "crates/fr-agent-preset/src/executor.rs": 1,
-    "crates/fr-agent-preset/src/plugin_shell.rs": 1,
     "crates/fr-agent-preset/src/registry.rs": 1,
     "crates/fr-approval/src/lib.rs": 1,
     "crates/fr-approval/src/plugin_shell.rs": 1,
@@ -1052,7 +1041,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 512,
+    "inline_test_modules": 511,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

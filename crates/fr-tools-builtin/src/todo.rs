@@ -20,6 +20,10 @@ use crate::tools::BodyError;
 /// lands at activation).
 pub const CHANGE_EVENT: &str = event_type::TODO_WRITE;
 
+/// The model-facing name of the Todo replacement tool (dsh
+/// `TODO_WRITE_TOOL_NAME`).
+pub const TODO_WRITE_TOOL_NAME: &str = "todo_write";
+
 /// The projection key (dsh `todos`).
 pub const PROJECTION_KEY: &str = "todos";
 
@@ -42,7 +46,7 @@ pub trait SessionAppend: Send + Sync {
 }
 
 /// One canonical list entry (the dsh `TodoItem`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TodoItem {
     /// The trimmed non-empty task line.
     pub content: String,

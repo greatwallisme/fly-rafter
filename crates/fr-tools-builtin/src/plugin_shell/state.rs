@@ -223,7 +223,7 @@ pub struct BuiltinState {
     pub(super) projections: std::sync::Mutex<ProjectionState>,
     /// The completion-notice machine's queue sender; dropping it ends
     /// the worker at teardown.
-    pub(super) tasks: Option<std::sync::mpsc::Sender<crate::job_tools::NoticeTask>>,
+    pub(super) tasks: Option<std::sync::mpsc::Sender<crate::job_notice::NoticeTask>>,
     /// The notice worker's join handle (joined before the state drops).
     pub(super) worker: Option<std::thread::JoinHandle<()>>,
     /// The user-question answerer endpoint chain (the M2 registration
@@ -287,6 +287,8 @@ impl BuiltinState {
             "local",
             false,
             &crate::ask_config::AskConfig::default(),
+            &crate::todo_reminder::ReminderConfig::default(),
+            crate::job_tools::BAKED_INLINE_OUTPUT_BYTES,
         )
     }
 
@@ -295,8 +297,9 @@ impl BuiltinState {
     /// `'fs-ssh'` provider face while every tool body keeps the same
     /// `FsDomain` facade.
     #[expect(
+        clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "the assembly mirrors the dsh plugin composition one arm per domain; splitting it would hide the correspondence"
+        reason = "the assembly mirrors the dsh plugin composition one arm per domain; a params struct would hide the correspondence"
     )]
     #[must_use]
     pub fn try_new_with_configs_and_backend(
@@ -307,6 +310,8 @@ impl BuiltinState {
         fs_backend: &str,
         observation_enabled: bool,
         ask_config: &crate::ask_config::AskConfig,
+        reminder_config: &crate::todo_reminder::ReminderConfig,
+        inline_output_bytes: usize,
     ) -> Option<Self> {
         let link = link?;
 
@@ -394,12 +399,14 @@ impl BuiltinState {
         // worker rides a copy of the shared HostLink — its requires
         // serialize through the host contract like every other consumer
         // thread.
-        let (tasks, receiver) = std::sync::mpsc::channel::<crate::job_tools::NoticeTask>();
-        let notices = Arc::new(crate::job_tools::NoticeState::new(
+        let (tasks, receiver) = std::sync::mpsc::channel::<crate::job_notice::NoticeTask>();
+        let notices = Arc::new(crate::job_notice::NoticeState::new(
             tasks.clone(),
             crate::job_tools::BAKED_DELIVERY,
             crate::job_tools::BAKED_WAKE_BUDGET,
+            inline_output_bytes,
         ));
+        let todo_reminders = Arc::new(crate::todo_reminder::ReminderRuntime::new(*reminder_config));
 
         // The managed-environment registry over the resolved home and the
         // launcher's profile facts (FR_PROFILE / FR_PROFILE_DIR).
@@ -522,6 +529,7 @@ impl BuiltinState {
             Arc::new(lists),
             Arc::new(goals),
             Arc::clone(&notices),
+            Arc::clone(&todo_reminders),
             Some(link),
             Arc::clone(&interactions),
             Arc::clone(&session_query),
@@ -574,7 +582,7 @@ impl BuiltinState {
 
         // Plugin-owned workers spawn only after every fallible step: a
         // failed activation cannot leak a thread.
-        let worker = crate::job_tools::spawn_notice_worker(Arc::clone(&notices), receiver, link);
+        let worker = crate::job_notice::spawn_notice_worker(Arc::clone(&notices), receiver, link);
 
         Some(Self {
             tools,

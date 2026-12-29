@@ -38,6 +38,18 @@ unsafe extern "C" fn refusing_watch(
 }
 
 use super::plan_tests::plan_controller;
+
+/// A fresh notice state for the session-event tests (the pending-notice
+/// ledger is not under test there).
+fn notice_state() -> crate::job_notice::NoticeState {
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    crate::job_notice::NoticeState::new(
+        sender,
+        crate::job_tools::BAKED_DELIVERY,
+        crate::job_tools::BAKED_WAKE_BUDGET,
+        2048,
+    )
+}
 use serde_json::json;
 
 #[test]
@@ -855,7 +867,11 @@ fn register_projection_registers_foldless_units() {
         let calls = far.calls.lock().expect("calls");
         calls.clone()
     };
-    assert_eq!(recorded.len(), 5, "five foldless registers");
+    assert_eq!(
+        recorded.len(),
+        6,
+        "five foldless registers plus todoReminder"
+    );
     for (index, (key, version, view)) in [
         (
             crate::todo::PROJECTION_KEY,
@@ -907,6 +923,23 @@ fn register_projection_registers_foldless_units() {
             "the 3A registration carries no fold endpoint"
         );
     }
+    assert_eq!(
+        recorded[5].2,
+        serde_json::json!({
+            "key": crate::todo_reminder::PROJECTION_KEY,
+            "stateVersion": crate::todo_reminder::STATE_VERSION,
+            "fold": {
+                "service": crate::service::SERVICE_NAME,
+                "method": crate::service::METHOD_TODO_REMINDER_FOLD,
+            },
+            "eventTypes": ["todo/write", "user/message", "assistant/message"],
+            "dataFields": {
+                "todo/write": ["todos"],
+                "user/message": ["source"],
+                "assistant/message": [],
+            },
+        })
+    );
 }
 
 /// The turn/end edge checkpoints through the cache after this
@@ -936,6 +969,7 @@ fn session_event_turn_end_requests_the_cache_checkpoint() {
         &link,
         &cells,
         &plan_controller(),
+        &notice_state(),
         end.to_string().as_bytes(),
     )
     .expect("the turn end");
@@ -1238,6 +1272,7 @@ fn a_refused_push_stays_contained_in_the_lane() {
         &link,
         &cells,
         &plan_controller(),
+        &notice_state(),
         write.to_string().as_bytes(),
     )
     .expect("a refused push must not fail the session event lane");
@@ -1269,6 +1304,7 @@ fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
         &link,
         &cells,
         &plan_controller(),
+        &notice_state(),
         write.to_string().as_bytes(),
     )
     .expect("the write folds");
@@ -1294,6 +1330,7 @@ fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
         &link,
         &cells,
         &plan_controller(),
+        &notice_state(),
         unrelated.to_string().as_bytes(),
     )
     .expect("the unrelated event is a no-op");
@@ -1323,6 +1360,7 @@ fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
         &link,
         &cells,
         &plan_controller(),
+        &notice_state(),
         turn_start.to_string().as_bytes(),
     )
     .expect("the turn start folds");
@@ -1379,14 +1417,32 @@ fn alternating_sessions_do_not_reseed_the_whole_log() {
             })
             .count()
     };
-    super::handle_session_event(&link, &cells, &plan_controller(), event("s1", 1).as_bytes())
-        .expect("s1 first event");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        &notice_state(),
+        event("s1", 1).as_bytes(),
+    )
+    .expect("s1 first event");
     assert_eq!(count_reads(), 1, "the first contact seeds once");
-    super::handle_session_event(&link, &cells, &plan_controller(), event("s2", 1).as_bytes())
-        .expect("s2 first event");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        &notice_state(),
+        event("s2", 1).as_bytes(),
+    )
+    .expect("s2 first event");
     assert_eq!(count_reads(), 2, "s2 seeds on its own first contact");
-    super::handle_session_event(&link, &cells, &plan_controller(), event("s1", 2).as_bytes())
-        .expect("s1 second event");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        &notice_state(),
+        event("s1", 2).as_bytes(),
+    )
+    .expect("s1 second event");
     assert_eq!(
         count_reads(),
         2,
@@ -1491,6 +1547,7 @@ fn session_event_push_runs_lock_free() {
         &link,
         &state,
         &plan_controller(),
+        &notice_state(),
         write.to_string().as_bytes(),
     )
     .expect("the fold pushes");
@@ -1514,8 +1571,14 @@ fn session_event_mirror_rejects_a_malformed_payload() {
     }));
     let link = routed_link(far);
     let cells = std::sync::Mutex::new(super::ProjectionState::default());
-    let error =
-        super::handle_session_event(&link, &cells, &plan_controller(), b"not json").unwrap_err();
+    let error = super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        &notice_state(),
+        b"not json",
+    )
+    .unwrap_err();
     assert!(
         error.contains("session/event payload is invalid"),
         "the refusal names the event: {error}"
@@ -2164,74 +2227,6 @@ fn pty_section_registers_only_when_enabled() {
     );
 }
 
-/// The descriptor declares the two completion-notice events, the
-/// session-mirror events, and the disposal edge with their dispatch ids
-/// (the fr-agent-loop listen-map judgment), and the event ids stay
-/// paired with the on-event dispatch constants.
-#[test]
-fn descriptor_declares_the_notice_events() {
-    let parsed: serde_json::Value =
-        serde_json::from_str(super::DESCRIPTOR).expect("descriptor json");
-    assert_eq!(
-        parsed["listen"],
-        serde_json::json!({
-            "job/settled": 1,
-            "agent/inbox/claimed": 2,
-            "session/event-projection": 3,
-            "session/created": 4,
-            "session/disposed": 6,
-        })
-    );
-    assert_eq!(super::EV_JOB_SETTLED, 1);
-    assert_eq!(super::EV_INBOX_CLAIMED, 2);
-    assert_eq!(super::EV_SESSION_EVENT, 3);
-    assert_eq!(super::EV_SESSION_CREATED, 4);
-    assert_eq!(super::EVENT_JOB_SETTLED, "job/settled");
-    assert_eq!(super::EVENT_INBOX_CLAIMED, "agent/inbox/claimed");
-    assert_eq!(
-        super::EVENT_SESSION_EVENT,
-        fr_wire::services::events::EVENT_SESSION
-    );
-    // The provided-service face: the skill pre-step seam is the
-    // sixth provide row (the 16f batch-2 service band).
-    assert_eq!(
-        parsed["provide"],
-        serde_json::json!([
-            "builtin-tools",
-            "fs",
-            "user-questions",
-            "plan-mode",
-            "goals",
-            "session-query",
-            "skills"
-        ])
-    );
-    // The consumed-service face: the projection-cache push/seed face
-    // rides a declared inject (an undeclared require is rejected by
-    // the kernel's grant gate, which silently starved the producer
-    // side of the projection cache).
-    assert_eq!(
-        parsed["inject"],
-        serde_json::json!([
-            "tools",
-            "shell",
-            "jobs",
-            "sandbox-policy",
-            "approval",
-            "session-persistence",
-            "system-prompt",
-            "subprocess",
-            "attachments",
-            "llm",
-            "session-projections",
-            "session-projection-cache",
-            "storage-domain",
-            "terminals",
-            "working-directory"
-        ])
-    );
-}
-
 /// The `skill` registration row pins the catalog description and
 /// the three fr endpoints (the Q97-A full-shape judgment).
 #[test]
@@ -2450,6 +2445,7 @@ fn turn_end_reaches_a_durable_checkpoint_record() {
         &link,
         &cells,
         &plan_controller(),
+        &notice_state(),
         end.to_string().as_bytes(),
     )
     .expect("the turn end");

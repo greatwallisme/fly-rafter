@@ -201,6 +201,13 @@ pub const METHOD_SIDECHAT_REPLACEMENT_SECTION: u32 = 927;
 /// Method selector: the `sideConversations` projection's wire view (the
 /// source's used side conversation ids).
 pub const METHOD_SIDE_CONVERSATIONS_VIEW: u32 = 928;
+/// Method selector: the `todoReminder` projection fold (the host-only
+/// unit's fold endpoint).
+pub const METHOD_TODO_REMINDER_FOLD: u32 = 929;
+/// Method selector: the accepted pre-step todo-reminder read (the
+/// `fr-agent-preset` deferred pre-step listener calls this at
+/// settlement).
+pub const METHOD_TODO_REMINDER_PRE_STEP: u32 = 930;
 /// The `sidechat:policy` section name (dsh `SIDECHAT_SECTION_NAME`).
 pub const SIDECHAT_SECTION_NAME: &str = "sidechat:policy";
 /// The `sidechat:policy` text (dsh 0.4.0 `client-ui-sidechat/src/policy.ts`
@@ -444,7 +451,8 @@ pub struct BuiltinTools {
     env: std::sync::Arc<ShellEnvRegistry>,
     lists: std::sync::Arc<crate::todo::TodoLists>,
     goals: std::sync::Arc<crate::goal_service::Goals>,
-    notices: std::sync::Arc<crate::job_tools::NoticeState>,
+    notices: std::sync::Arc<crate::job_notice::NoticeState>,
+    todo_reminders: std::sync::Arc<crate::todo_reminder::ReminderRuntime>,
     /// The copied vtable the four schedule forwards drive (the W4-b
     /// migration: the tools forward to the `fr-schedule` service over
     /// the wire; `None` answers the internal error value, the dsh
@@ -487,7 +495,8 @@ impl BuiltinTools {
         env: std::sync::Arc<ShellEnvRegistry>,
         lists: std::sync::Arc<crate::todo::TodoLists>,
         goals: std::sync::Arc<crate::goal_service::Goals>,
-        notices: std::sync::Arc<crate::job_tools::NoticeState>,
+        notices: std::sync::Arc<crate::job_notice::NoticeState>,
+        todo_reminders: std::sync::Arc<crate::todo_reminder::ReminderRuntime>,
         schedule_link: Option<crate::plugin_shell::HostLink>,
         interactions: std::sync::Arc<crate::interaction_tools::InteractionState>,
         session_query: std::sync::Arc<crate::session_query_tools::SessionQueryRuntime>,
@@ -509,6 +518,7 @@ impl BuiltinTools {
             lists,
             goals,
             notices,
+            todo_reminders,
             schedule_link,
             interactions,
             session_query,
@@ -571,8 +581,14 @@ impl BuiltinTools {
     /// The hosted notice state (the completion-notice machine's shared
     /// ledger; the shell level owns the worker).
     #[must_use]
-    pub const fn notices(&self) -> &std::sync::Arc<crate::job_tools::NoticeState> {
+    pub const fn notices(&self) -> &std::sync::Arc<crate::job_notice::NoticeState> {
         &self.notices
+    }
+
+    /// The hosted todo-reminder runtime (the advisory pre-step read).
+    #[must_use]
+    pub const fn todo_reminders(&self) -> &std::sync::Arc<crate::todo_reminder::ReminderRuntime> {
+        &self.todo_reminders
     }
 
     /// The hosted todo domain (the tool body's owning-session state).
@@ -917,14 +933,35 @@ impl BuiltinTools {
                 let agent = call.get("agent").and_then(Value::as_str);
                 let token = call.get("token").and_then(Value::as_u64);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                return self.serve_job_body(
-                    |seams, arguments, agent, _| {
-                        crate::job_tools::execute_output_with_token(seams, &arguments, agent, token)
-                    },
-                    arguments,
+                return match crate::job_tools::execute_output_with_token(
+                    self.seams.as_ref(),
+                    &arguments,
                     agent,
-                    Arc::clone(&self.notices),
-                );
+                    token,
+                ) {
+                    Ok(mut value) => {
+                        crate::job_notice::consume_pending_notice(
+                            &self.notices,
+                            self.schedule_link.as_ref(),
+                            &arguments,
+                            &mut value,
+                        );
+                        serde_json::to_vec(&json!({ "value": value }))
+                            .map_err(|error| format!("body reply encode failed: {error}"))
+                    }
+                    Err(error) => {
+                        let body = match error.code {
+                            Some(code) => {
+                                json!({ "error": { "code": code, "message": error.message, "name": error.name } })
+                            }
+                            None => {
+                                json!({ "error": { "message": error.message, "name": error.name } })
+                            }
+                        };
+                        serde_json::to_vec(&body)
+                            .map_err(|error| format!("body error encode failed: {error}"))
+                    }
+                };
             }
             METHOD_JOB_LIST_EXECUTE => {
                 let call = request
@@ -983,7 +1020,7 @@ impl BuiltinTools {
                 json!(crate::job_tools::present_call_kill(&args))
             }
             METHOD_JOB_OUTPUT_FINALIZE | METHOD_JOB_KILL_FINALIZE => {
-                return serve_job_finalize(
+                return crate::job_finalize::serve_job_finalize(
                     self,
                     if method == METHOD_JOB_OUTPUT_FINALIZE {
                         METHOD_JOB_OUTPUT_FINALIZE
@@ -1478,6 +1515,20 @@ impl BuiltinTools {
                     })?;
                 json!({ "value": state.view() })
             }
+            METHOD_TODO_REMINDER_FOLD => {
+                json!({ "state": crate::todo_reminder::fold_request(&request) })
+            }
+            METHOD_TODO_REMINDER_PRE_STEP => {
+                let session = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "todo-reminder pre-step payload requires agent".to_string())?;
+                let message = self
+                    .schedule_link
+                    .as_ref()
+                    .and_then(|link| self.todo_reminders.reminder_for(link, session));
+                json!({ "message": message })
+            }
             METHOD_PERSISTENT_SHELL_REGISTRATIONS => Self::serve_persistent_shell_registrations(
                 &request,
                 self.persistent_config.description.as_deref(),
@@ -1615,11 +1666,11 @@ impl BuiltinTools {
             &dyn crate::tools::Seams,
             Value,
             Option<&str>,
-            Arc<crate::job_tools::NoticeState>,
+            Arc<crate::job_notice::NoticeState>,
         ) -> Result<Value, crate::tools::BodyError>,
         arguments: Value,
         agent: Option<&str>,
-        notices: Arc<crate::job_tools::NoticeState>,
+        notices: Arc<crate::job_notice::NoticeState>,
     ) -> Result<Vec<u8>, String> {
         match body(self.seams.as_ref(), arguments, agent, notices) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))
@@ -1797,63 +1848,6 @@ impl BuiltinTools {
 /// Serves one finalize listener call over the post-execute CPS protocol
 /// (the dsh `finalizeContent` carrier; the spill-serve judgment): the
 /// enter leg parks the call and result and answers delegate; the exit
-/// leg takes the downstream decision and, when the fitting applies,
-/// replaces the content with the byte-capped render.
-fn serve_job_finalize(
-    tools: &BuiltinTools,
-    method: u32,
-    request: &Value,
-) -> Result<Vec<u8>, String> {
-    let finalizes = tools.notices().finalizes();
-    let token = request.get("token").and_then(Value::as_u64);
-    let Some(token) = token else {
-        return Err("finalize listener frame requires token".to_owned());
-    };
-    if request.get("leg").and_then(Value::as_str) == Some("enter") {
-        let call = request.get("call").cloned().unwrap_or(Value::Null);
-        let result = request.get("result").cloned().unwrap_or(Value::Null);
-        finalizes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((method, token), (call, result));
-        return serde_json::to_vec(&json!({ "kind": "delegate" }))
-            .map_err(|error| format!("finalize reply encode failed: {error}"));
-    }
-    let Some((call, result)) = finalizes
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&(method, token))
-    else {
-        return Err(format!(
-            "finalize exit leg has no parked enter for token {token}"
-        ));
-    };
-    let decision = request.get("decision").cloned().unwrap_or(Value::Null);
-    if decision.get("kind").and_then(Value::as_str) != Some("accept") {
-        // A downstream replacement or block rides through verbatim: the
-        // dsh finalizer only adjusts the default rendering.
-        return serde_json::to_vec(&json!({ "kind": "final", "decision": decision }))
-            .map_err(|error| format!("finalize reply encode failed: {error}"));
-    }
-    let Some(content) = finalize_job_content(tools, &call, &result) else {
-        return serde_json::to_vec(&json!({ "kind": "final", "decision": decision }))
-            .map_err(|error| format!("finalize reply encode failed: {error}"));
-    };
-    let contexts = decision
-        .get("additionalContexts")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    serde_json::to_vec(&json!({
-        "kind": "final",
-        "decision": {
-            "kind": "accept",
-            "content": content,
-            "additionalContexts": contexts,
-        },
-    }))
-    .map_err(|error| format!("finalize reply encode failed: {error}"))
-}
-
 /// Serves one terminal finalize listener call (the jobs
 /// finalize-serve judgment over the terminal parks table): the enter
 /// leg parks, the exit leg bounds the single text block against the
@@ -1943,95 +1937,6 @@ fn view_plan(request: &Value) -> Result<Value, String> {
     let state: crate::plan_mode::PlanUnitState = serde_json::from_value(state_of(request)?)
         .map_err(|error| format!("plan view state decode failed: {error}"))?;
     Ok(crate::plan_mode::wire_view(&state))
-}
-
-/// The dsh `finalizeJobContent`: the producer's cap for the named job
-/// bounds the rendered content — the default rendering keeps its
-/// output/status split only while intact; anything else gets the
-/// single-text tail fit; a multi-block or non-text content passes
-/// through.
-fn finalize_job_content(tools: &BuiltinTools, call: &Value, result: &Value) -> Option<Vec<Value>> {
-    let max_bytes = visible_output_limit(tools.seams(), call)?;
-    let is_error = result.get("kind").and_then(Value::as_str) == Some("failure");
-    let content_blocks = result.get("content").and_then(Value::as_array)?.clone();
-    if call.get("name").and_then(Value::as_str) == Some("job_output") && !is_error {
-        let value = result.get("value").cloned().unwrap_or(Value::Null);
-        let text = value.get("text").and_then(Value::as_str).unwrap_or("");
-        let body = if text.is_empty() {
-            "(no new output)".to_owned()
-        } else {
-            text.to_owned()
-        };
-        let content = body.strip_suffix('\n').unwrap_or(&body).to_owned();
-        let suffix = format!(
-            "\n{}",
-            crate::job_tools::status_line(&value.get("job").cloned().unwrap_or(Value::Null))
-        );
-        if raw_single_text(&content_blocks) == Some(format!("{content}{suffix}")) {
-            return Some(vec![json!({
-                "type": "text",
-                "text": crate::job_tools::fit_with_suffix(
-                    &content,
-                    &suffix,
-                    Some(max_bytes),
-                    "\n[output truncated]",
-                ),
-            })]);
-        }
-    }
-    bound_single_text(&content_blocks, max_bytes)
-}
-
-/// The producer's cap for the job a `job_output` or `job_kill` call
-/// names, when it is visible to the caller (dsh `visibleOutputLimit`).
-fn visible_output_limit(seams: &dyn crate::tools::Seams, call: &Value) -> Option<f64> {
-    let name = call.get("name").and_then(Value::as_str)?;
-    if name != "job_output" && name != "job_kill" {
-        return None;
-    }
-    let job_id = call
-        .get("arguments")
-        .and_then(|arguments| arguments.get("job_id"))
-        .and_then(Value::as_str)?;
-    if job_id.is_empty() {
-        return None;
-    }
-    let jobs = seams
-        .jobs_list(call.get("agent").and_then(Value::as_str))
-        .ok()?;
-    jobs.as_array()?.iter().find_map(|job| {
-        let matches = job.get("id").and_then(Value::as_str) == Some(job_id);
-        matches.then(|| job.get("output_limit_bytes").and_then(Value::as_f64))?
-    })
-}
-
-/// The exactly-one-text-block shape test (dsh `rawSingleText`).
-fn raw_single_text(content: &[Value]) -> Option<String> {
-    if content.len() != 1 {
-        return None;
-    }
-    let block = &content[0];
-    if block.get("type").and_then(Value::as_str) != Some("text") {
-        return None;
-    }
-    block.get("text").and_then(Value::as_str).map(str::to_owned)
-}
-
-/// The single-text tail fit (dsh `boundSingleText`): one text block
-/// bounds; anything else passes through untouched.
-fn bound_single_text(content: &[Value], max_bytes: f64) -> Option<Vec<Value>> {
-    if content.len() != 1 {
-        return None;
-    }
-    let block = &content[0];
-    if block.get("type").and_then(Value::as_str) != Some("text") {
-        return None;
-    }
-    let text = block.get("text").and_then(Value::as_str)?;
-    Some(vec![json!({
-        "type": "text",
-        "text": crate::job_tools::fit_with_suffix(text, "", Some(max_bytes), "\n[result truncated]"),
-    })])
 }
 
 /// Renders one canonical output value onto the model-facing text block

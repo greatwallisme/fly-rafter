@@ -157,6 +157,23 @@ pub(super) unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         }
     };
+    let reminder_config = match crate::todo_reminder::ReminderConfig::parse(&config_value) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fr-tools-builtin: setup refused: {error}");
+            return std::ptr::null_mut();
+        }
+    };
+    let inline_output_bytes = match config_value.get("inline-output-bytes") {
+        None | Some(serde_json::Value::Null) => crate::job_tools::BAKED_INLINE_OUTPUT_BYTES,
+        Some(value) => {
+            let Some(bytes) = value.as_u64().and_then(|bytes| usize::try_from(bytes).ok()) else {
+                eprintln!("fr-tools-builtin: setup refused: invalid inline-output-bytes {value}");
+                return std::ptr::null_mut();
+            };
+            bytes
+        }
+    };
     let observation_enabled = match config_value.get("fs-observation-policy") {
         None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Bool(flag)) => *flag,
@@ -180,6 +197,8 @@ pub(super) unsafe extern "C" fn setup(
         fs_backend,
         observation_enabled,
         &ask_config,
+        &reminder_config,
+        inline_output_bytes,
     ) else {
         // Decline activation (null handle): a half-wired tools fabric
         // must not exist.
@@ -349,11 +368,24 @@ pub(super) unsafe extern "C" fn on_event(
     let outcome = match event {
         EV_JOB_SETTLED => handle_job_settled(state, payload),
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
-        EV_SESSION_EVENT => {
-            handle_session_event(&state.link, &state.projections, &state.plans, payload)
-        }
+        EV_SESSION_EVENT => handle_session_event(
+            &state.link,
+            &state.projections,
+            &state.plans,
+            state.tools().notices(),
+            payload,
+        ),
         EV_SESSION_CREATED => handle_session_created(&state.link, &state.projections, payload),
-        EV_SESSION_DISPOSED => handle_session_disposed(&state.projections, payload),
+        EV_SESSION_DISPOSED => {
+            let disposed = handle_session_disposed(&state.projections, payload);
+            if disposed.is_ok()
+                && let Ok(value) = serde_json::from_slice::<Value>(payload)
+                && let Some(session_id) = value.get("sessionId").and_then(Value::as_str)
+            {
+                state.tools().todo_reminders().forget_session(session_id);
+            }
+            disposed
+        }
         _ => Err(format!("unknown event id {event}")),
     };
     match outcome {
@@ -452,9 +484,9 @@ pub(super) fn handle_job_settled(state: &BuiltinState, payload: &[u8]) -> Result
     state
         .tools()
         .notices()
-        .enqueue(crate::job_tools::NoticeTask {
+        .enqueue(crate::job_notice::NoticeTask {
             session_id: session_id.to_owned(),
-            message: crate::job_tools::notice_message(&job),
+            job,
         });
     Ok(())
 }
@@ -499,6 +531,32 @@ pub(super) fn projection_relevant_event(kind: &str) -> bool {
     )
 }
 
+/// Resolves the pending completion notice when its `tool-jobs` user message
+/// is logged (the dsh `session/event` listener's cleanup arm).
+fn resolve_logged_job_notice(
+    notices: &crate::job_notice::NoticeState,
+    session_id: &str,
+    kind: &str,
+    payload: &[u8],
+) {
+    if kind != fr_wire::event::event_type::USER_MESSAGE {
+        return;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(payload) else {
+        return;
+    };
+    if value
+        .pointer("/event/data/source/kind")
+        .and_then(Value::as_str)
+        != Some("tool-jobs")
+    {
+        return;
+    }
+    if let Some(message_id) = value.pointer("/event/data/id").and_then(Value::as_str) {
+        notices.resolve_logged_notice(session_id, message_id);
+    }
+}
+
 /// Handles one `session/event` mirror crossing (the 3A push ruling,
 /// REQ-FR-SESSION-23): when the event names a different session than the
 /// active cell set, the set is reseeded from the cache checkpoint outside
@@ -515,11 +573,13 @@ pub(super) fn handle_session_event(
     link: &HostLink,
     state: &std::sync::Mutex<ProjectionState>,
     plans: &crate::plan_controller::PlanController,
+    notices: &crate::job_notice::NoticeState,
     payload: &[u8],
 ) -> Result<(), String> {
     let header: SessionEventHeaderMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
     let kind = header.event.kind.as_deref().unwrap_or_default();
+    resolve_logged_job_notice(notices, &header.session_id, kind, payload);
     let needs_seed = {
         let mut guard = state
             .lock()
@@ -1167,10 +1227,11 @@ pub(super) fn register_sections(
     Some(())
 }
 
-/// Registers the four self-held projections — the `todos` projection
+/// Registers the five self-held projections — the `todos` projection
 /// (stateVersion 2), the `goal` projection (stateVersion 6), the timed
-/// `userQuestions` projection (stateVersion 2), and the `plan`
-/// projection (stateVersion 3) — then pushes each cell's initial
+/// `userQuestions` projection (stateVersion 2), the `plan` projection
+/// (stateVersion 3), and `sideConversations` — plus the host-only
+/// `todoReminder` fold unit, then pushes each self-held cell's initial
 /// (empty-log) state through the registry's `update` face. The 3A
 /// push ruling: the registration carries no fold endpoint, so the
 /// registry's state-of answers the pushed cell with no fold relay (the
@@ -1217,6 +1278,34 @@ pub(super) fn register_projection(link: &HostLink) -> Option<()> {
             .as_slice(),
         )?;
     }
+    // The host-only `todoReminder` unit (dsh `stateVersion: 1`, no wire
+    // view): a fold unit whose fold endpoint lives on this activation's
+    // service face.
+    step(
+        link,
+        fr_wire::services::session_projections::SERVICE_NAME,
+        fr_wire::services::session_projections::METHOD_REGISTER,
+        serde_json::to_vec(&json!({
+            "key": crate::todo_reminder::PROJECTION_KEY,
+            "stateVersion": crate::todo_reminder::STATE_VERSION,
+            "fold": {
+                "service": crate::service::SERVICE_NAME,
+                "method": crate::service::METHOD_TODO_REMINDER_FOLD,
+            },
+            "eventTypes": [
+                crate::todo::CHANGE_EVENT,
+                fr_wire::event::event_type::USER_MESSAGE,
+                fr_wire::event::event_type::ASSISTANT_MESSAGE,
+            ],
+            "dataFields": {
+                crate::todo::CHANGE_EVENT: ["todos"],
+                fr_wire::event::event_type::USER_MESSAGE: ["source"],
+                fr_wire::event::event_type::ASSISTANT_MESSAGE: [],
+            },
+        }))
+        .ok()?
+        .as_slice(),
+    )?;
     Some(())
 }
 

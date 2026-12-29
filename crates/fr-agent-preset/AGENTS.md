@@ -7,11 +7,11 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 - 形态：cdylib 插件（ABI v10）。
 - provide：agentPresets。
 - inject：`session-persistence`, `session-projections`, `tools`, `builtin-tools`, `plan-mode`（选择写链两个静态边 + preset 工具面写入 + pre-step 的 plan-mode 边界桥）。
-- listen：`session/disposed`（清除会话 scoped persistent-shell 注册）、`agent/pre-step`（deferred waterfall 桥接 `plan-mode#METHOD_PRE_STEP_BOUNDARY` 并追加 narration）、`agent/status`（dsh `unrecorded-session-preset`：组合了 preset 的 Agent 进入 `running` 时，为无记录 preset 的会话在首个 turn 前追加一条 `agent-preset/selected`；`mount` 记录每会话的组合 preset，`record_composition` 以 `agentPreset` 投影判定已记录）。
+- listen：`session/disposed`（清除会话 scoped persistent-shell 注册）、`agent/pre-step`（deferred waterfall 桥接 `plan-mode#METHOD_PRE_STEP_BOUNDARY` 追加 narration，并调用 `builtin-tools#METHOD_TODO_REMINDER_PRE_STEP` 追加 todo advisory reminder；接受 waterfall 的裸载荷 identity continuation）、`agent/status`（dsh `unrecorded-session-preset`：组合了 preset 的 Agent 进入 `running` 时，为无记录 preset 的会话在首个 turn 前追加一条 `agent-preset/selected`；`mount` 记录每会话的组合 preset，`record_composition` 以 `agentPreset` 投影判定已记录）。
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor、七个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）、选择写链的 seam（投影读 + 事件追加 + bus emit）与 `agent/pre-step` deferred 桥（plan-mode 边界冲刷 + narration 追加，reject 原样透传）。
+- `src/plugin_shell.rs` — dylib 壳：descriptor、七个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）、选择写链的 seam（投影读 + 事件追加 + bus emit）与 `agent/pre-step` deferred 桥（plan-mode 边界冲刷 + todo reminder 追加，reject 原样透传，无附加时原样回传 chain bytes）。
 - `src/registry.rs` — 注册表本体：从装配文档枚举 preset 声明行 + `config.default` 解析默认 id + `plugins` 子清单结构审计（`entryListProblem` 对位，失败行以 `broken` 如实上报）。
 
 ## 数据流与状态机

@@ -307,9 +307,41 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     "max-consecutive-wakes",
                     "Turns one owner may have opened by completion wakes before notices degrade to injection.",
                 ),
+                integer_property(
+                    "inline-output-bytes",
+                    0,
+                    Some(MAX_SAFE_INTEGER),
+                    2048,
+                    "Largest complete completion notice, in UTF-8 bytes, that carries the job's output and final result inline; 0 never inlines.",
+                ),
                 boolean_property(
                     "allow-parallel-in-progress",
                     "Whether several todos may be in_progress at once; false restores single-active discipline.",
+                ),
+                group_property(
+                    "reminder",
+                    "Advisory stale-list reminder policy for the todo tool; disabled by default until opted in.",
+                    vec![
+                        boolean_default_property(
+                            "enabled",
+                            false,
+                            "Whether to inject stale-list update reminders on accepted steps.",
+                        ),
+                        integer_property(
+                            "interval-steps",
+                            1,
+                            Some(MAX_SAFE_INTEGER),
+                            64,
+                            "Completed model steps between reminders.",
+                        ),
+                        integer_property(
+                            "max-reminder-chars",
+                            MIN_TODO_REMINDER_CHARS,
+                            Some(MAX_SAFE_INTEGER),
+                            16_384,
+                            "Maximum characters in one complete model-visible reminder.",
+                        ),
+                    ],
                 ),
                 string_property(
                     "mode",
@@ -865,6 +897,12 @@ const MAX_TIMER_DELAY_MS_I64: i64 = 2_147_483_647;
 /// The dsh `Number.MAX_SAFE_INTEGER` bound (2^53-1; the jobs-local group's
 /// upper bounds).
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// The todo reminder's minimum character cap (the dsh `MIN_REMINDER_CHARS`
+/// value: the fixed prefix, truncation marker, and suffix joined with
+/// newlines; fr-tools-builtin's `todo_reminder::MIN_REMINDER_CHARS` carries
+/// the same constant, pinned by the fr-schema test).
+const MIN_TODO_REMINDER_CHARS: i64 = 702;
 
 /// Builds one object declaration with unique keys (a duplicate is a
 /// programmer error caught at the first lookup).
