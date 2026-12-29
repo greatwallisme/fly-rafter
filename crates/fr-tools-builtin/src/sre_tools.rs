@@ -493,7 +493,7 @@ fn create_file(
     let _ = deps.seams.capture_before(agent, &target.target_key);
     let outcome = deps
         .fs
-        .write_text(&target, &content, Some(&intent), policy.as_ref())
+        .write_text(&target, &content, intent.as_ref(), policy.as_ref())
         .map_err(|error| fs_error(map_error(error, policy.as_ref())))?;
     deps.gate.observe(
         &target,
@@ -582,10 +582,10 @@ in lines [{line_list}]. Please ensure it is unique"
         new_value,
         &before[offset + old_value.len()..]
     );
-    let intent = FsWriteIntent::ReplaceIfVersion { version };
+    let intent = version.map(|version| FsWriteIntent::ReplaceIfVersion { version });
     let outcome = deps
         .fs
-        .write_text(&target, &after, Some(&intent), policy.as_ref())
+        .write_text(&target, &after, intent.as_ref(), policy.as_ref())
         .map_err(|error| fs_error(map_error(error, policy.as_ref())))?;
     deps.gate.observe(
         &target,
@@ -662,7 +662,7 @@ the file: [0, {total}]",
     let mut after_lines: Vec<String> = lines[..at].iter().map(|line| (*line).to_owned()).collect();
     after_lines.extend(new_value.split('\n').map(str::to_owned));
     after_lines.extend(lines[at..].iter().map(|line| (*line).to_owned()));
-    let intent = FsWriteIntent::ReplaceIfVersion { version };
+    let intent = version.map(|version| FsWriteIntent::ReplaceIfVersion { version });
     // The dsh `fs/edit-intent` waterfall listener's capture twin (the
     // insert command is the editor's write arm).
     let _ = deps.seams.capture_before(agent, &target.target_key);
@@ -671,7 +671,7 @@ the file: [0, {total}]",
         .write_text(
             &target,
             &after_lines.join("\n"),
-            Some(&intent),
+            intent.as_ref(),
             policy.as_ref(),
         )
         .map_err(|error| fs_error(map_error(error, policy.as_ref())))?;
@@ -1045,7 +1045,7 @@ mod tests {
             Self {
                 scratch,
                 fs,
-                gate: ObservedStateGate::new(),
+                gate: ObservedStateGate::new(true),
                 seams: ScriptSeams {
                     policy: Some(json!({
                         "mode": mode,

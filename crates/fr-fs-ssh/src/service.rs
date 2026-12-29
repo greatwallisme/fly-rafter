@@ -50,7 +50,8 @@ impl FsSshService {
                 "methods": [
                     "describe", "resolve", "stat", "lstat", "readText", "streamOpen",
                     "streamNext", "streamClose", "readBytes", "readByteRange", "listDir",
-                    "writeText", "editText", "mkdir", "watch",
+                    "writeText", "editText", "patchText", "deleteFile", "moveFile",
+                    "mkdir", "watch",
                 ],
             })),
             face::METHOD_RESOLVE => {
@@ -198,6 +199,76 @@ impl FsSshService {
                     "before": before,
                     "after": after,
                 }}))
+            }
+            face::METHOD_PATCH_TEXT => {
+                let target = require_field(request, "target")?;
+                let hunks = request
+                    .get("hunks")
+                    .cloned()
+                    .ok_or_else(|| RpcError::new("patch requires hunks"))?;
+                let mut params = json!({
+                    "target": target_to_wire(target)?,
+                    "hunks": hunks,
+                    "policy": policy_to_wire(require_field(request, "policy")?)?,
+                });
+                if let Some(expected) = request.get("expected").filter(|v| !v.is_null()) {
+                    let version = expected
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| RpcError::new("patch expected requires version"))?;
+                    params["expected"] = json!({ "version": version });
+                }
+                let reply = self.call("fs.patch", params)?;
+                let version = reply
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::new("fs.patch reply requires version"))?;
+                let before = reply
+                    .get("before")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let after = reply
+                    .get("after")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::new("fs.patch reply requires after"))?;
+                Ok(json!({ "outcome": {
+                    "version": version,
+                    "before": before,
+                    "after": after,
+                }}))
+            }
+            face::METHOD_DELETE_FILE => {
+                let target = require_field(request, "target")?;
+                let mut params = json!({
+                    "target": target_to_wire(target)?,
+                    "policy": policy_to_wire(require_field(request, "policy")?)?,
+                });
+                if let Some(expected) = request.get("expected").filter(|v| !v.is_null()) {
+                    let version = expected
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| RpcError::new("delete expected requires version"))?;
+                    params["expected"] = json!({ "version": version });
+                }
+                let reply = self.call("fs.delete", params)?;
+                let mut outcome = json!({});
+                if let Some(before) = reply.get("before").filter(|v| !v.is_null()) {
+                    outcome["before"] = before.clone();
+                }
+                Ok(json!({ "outcome": outcome }))
+            }
+            face::METHOD_MOVE_FILE => {
+                let source = require_field(request, "source")?;
+                let destination = require_field(request, "destination")?;
+                let options = request.get("options").cloned().unwrap_or_else(|| json!({}));
+                let params = json!({
+                    "source": target_to_wire(source)?,
+                    "destination": target_to_wire(destination)?,
+                    "options": options,
+                    "policy": policy_to_wire(require_field(request, "policy")?)?,
+                });
+                let reply = self.call("fs.move", params)?;
+                Ok(json!({ "outcome": reply }))
             }
             face::METHOD_MKDIR => {
                 let mut params = json!({ "path": require_str(request, "path")? });

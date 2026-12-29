@@ -21,6 +21,9 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::fence;
+use crate::fs_patch;
+use crate::fs_patch::PatchHunk;
+use crate::fs_types::FsDeleteOutcome;
 use crate::fs_types::FsDirEntry;
 use crate::fs_types::FsEditOutcome;
 use crate::fs_types::FsEditRequest;
@@ -28,6 +31,8 @@ use crate::fs_types::FsError;
 use crate::fs_types::FsErrorCode;
 use crate::fs_types::FsInfo;
 use crate::fs_types::FsKind;
+use crate::fs_types::FsMoveOptions;
+use crate::fs_types::FsMoveOutcome;
 use crate::fs_types::FsPathInfo;
 use crate::fs_types::FsTarget;
 use crate::fs_types::FsWriteIntent;
@@ -172,6 +177,41 @@ pub trait RemoteFs: Send + Sync {
         expected: Option<&str>,
         policy: Option<&Value>,
     ) -> Result<FsEditOutcome, FsError>;
+    /// Executes one guarded atomic hunk patch on the remote host.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn patch_text(
+        &self,
+        target: &FsTarget,
+        hunks: &[PatchHunk],
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<FsEditOutcome, FsError>;
+    /// Executes one guarded removal on the remote host.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn delete_file(
+        &self,
+        target: &FsTarget,
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<FsDeleteOutcome, FsError>;
+    /// Executes one guarded move on the remote host.
+    ///
+    /// # Errors
+    ///
+    /// The mapped remote filesystem refusal.
+    fn move_file(
+        &self,
+        source: &FsTarget,
+        destination: &FsTarget,
+        options: &FsMoveOptions,
+        policy: Option<&Value>,
+    ) -> Result<FsMoveOutcome, FsError>;
 }
 
 /// One remote text iterator over the pull protocol.
@@ -290,16 +330,30 @@ impl FsDomain {
     /// entries persist for the process lifetime per the dylib
     /// teardown-only judgment).
     fn with_lock<T>(&self, target_key: &str, op: impl FnOnce() -> T) -> T {
-        let key_lock = {
+        self.with_locks(&[target_key], op)
+    }
+
+    /// Run `op` holding the distinct keys in lexical order (the dsh
+    /// `withLocks`; release inner locks before outer locks).
+    fn with_locks<T>(&self, keys: &[&str], op: impl FnOnce() -> T) -> T {
+        let mut ordered: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+        ordered.sort();
+        ordered.dedup();
+        let mut locks = Vec::with_capacity(ordered.len());
+        for key in ordered {
             let mut table = self
                 .locks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(table.entry(target_key.to_owned()).or_default())
-        };
-        let _guard = key_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            locks.push(Arc::clone(table.entry(key).or_default()));
+        }
+        let _guards: Vec<_> = locks
+            .iter()
+            .map(|lock| {
+                lock.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            })
+            .collect();
         op()
     }
 
@@ -787,6 +841,306 @@ impl FsDomain {
         })
     }
 
+    /// Atomically apply parsed hunks to the LF-normalized text behind
+    /// the per-call policy fence (the dsh `SandboxedFileSystem.patchText`
+    /// over the local mechanics).
+    ///
+    /// # Errors
+    ///
+    /// The fence refusal, the stale/regular-file/binary refusals, the
+    /// unmatched-hunk refusal, or the write fault.
+    pub fn patch_text(
+        &self,
+        target: &FsTarget,
+        hunks: &[PatchHunk],
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<FsEditOutcome, FsError> {
+        if let Some(remote) = &self.remote {
+            let resolved = self.effective_policy(policy)?;
+            return remote.patch_text(target, hunks, expected, Some(&resolved));
+        }
+        let policy = self.effective_policy(policy)?;
+        let fresh = fence::checked_target(target, Some(&policy))?;
+        let signal = || false;
+        self.with_lock(&fresh.target_key, || {
+            let existing = fsio::probe(&fresh.target_key)?;
+            let Some(existing) = existing else {
+                return Err(FsError::new(
+                    FsErrorCode::StaleVersion,
+                    format!(
+                        "cannot patch \"{}\": file changed since it was read",
+                        fresh.display_path
+                    ),
+                ));
+            };
+            if existing.kind != FsKind::File {
+                return Err(FsError::new(
+                    FsErrorCode::NotRegularFile,
+                    format!(
+                        "cannot patch \"{}\": not a regular file",
+                        fresh.display_path
+                    ),
+                ));
+            }
+            if expected.is_some_and(|version| existing.version != version) {
+                return Err(FsError::new(
+                    FsErrorCode::StaleVersion,
+                    format!(
+                        "cannot patch \"{}\": file changed since it was read",
+                        fresh.display_path
+                    ),
+                ));
+            }
+            let (original, endings) =
+                fsio::read_for_edit(&fresh.target_key, &fresh.display_path, &signal)?;
+            let edited = fs_patch::apply_hunks(&original, hunks).map_err(|failure| {
+                FsError::new(
+                    FsErrorCode::PatchMismatch,
+                    failure.provider_message(&fresh.display_path),
+                )
+            })?;
+            let content = fsio::restore_line_endings(&edited, endings);
+            fsio::write_file_atomic(
+                &fresh.target_key,
+                &content,
+                Some(existing.mode),
+                &signal,
+                None,
+            )?;
+            let after = fsio::probe(&fresh.target_key)?;
+            Ok(FsEditOutcome {
+                version: version_after_write(after.as_ref(), &fresh),
+                before: original,
+                after: edited,
+            })
+        })
+    }
+
+    /// Remove a regular file behind the per-call policy fence (the dsh
+    /// `SandboxedFileSystem.deleteFile`).
+    ///
+    /// # Errors
+    ///
+    /// The fence refusal, the stale/regular-file refusals, or the removal
+    /// fault.
+    pub fn delete_file(
+        &self,
+        target: &FsTarget,
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<FsDeleteOutcome, FsError> {
+        if let Some(remote) = &self.remote {
+            let resolved = self.effective_policy(policy)?;
+            return remote.delete_file(target, expected, Some(&resolved));
+        }
+        let policy = self.effective_policy(policy)?;
+        let fresh = fence::checked_target(target, Some(&policy))?;
+        let signal = || false;
+        self.with_lock(&fresh.target_key, || {
+            let existing = fsio::probe(&fresh.target_key)?;
+            let Some(existing) = existing else {
+                return Err(stale_file_error("delete", &fresh.display_path));
+            };
+            if existing.kind != FsKind::File {
+                return Err(FsError::new(
+                    FsErrorCode::NotRegularFile,
+                    format!(
+                        "cannot delete \"{}\": not a regular file",
+                        fresh.display_path
+                    ),
+                ));
+            }
+            if expected.is_some_and(|version| existing.version != version) {
+                return Err(stale_file_error("delete", &fresh.display_path));
+            }
+            let before = fsio::read_text_for_diff(
+                &fresh.target_key,
+                self.config.diff_basis_max_bytes,
+                &signal,
+            )?;
+            std::fs::remove_file(&fresh.target_key)
+                .map_err(|error| remove_failure(&fresh.display_path, &error))?;
+            Ok(FsDeleteOutcome { before })
+        })
+    }
+
+    /// Publish the source text, optionally patched, at the destination,
+    /// then remove the source (the dsh
+    /// `SandboxedFileSystem.moveFile`; both targets stay locked in
+    /// canonical order).
+    ///
+    /// # Errors
+    ///
+    /// The fence refusal, the same-target refusal, the source or
+    /// destination guards, the hunk mismatch, or the publication fault.
+    pub fn move_file(
+        &self,
+        source: &FsTarget,
+        destination: &FsTarget,
+        options: &FsMoveOptions,
+        policy: Option<&Value>,
+    ) -> Result<FsMoveOutcome, FsError> {
+        if let Some(remote) = &self.remote {
+            let resolved = self.effective_policy(policy)?;
+            return remote.move_file(source, destination, options, Some(&resolved));
+        }
+        let policy = self.effective_policy(policy)?;
+        let fresh_source = fence::checked_target(source, Some(&policy))?;
+        let fresh_destination = fence::checked_target(destination, Some(&policy))?;
+        if fresh_source.target_key == fresh_destination.target_key {
+            return Err(FsError::new(
+                FsErrorCode::SameTarget,
+                format!("cannot move \"{}\" to itself", fresh_source.display_path),
+            ));
+        }
+        let signal = || false;
+        self.with_locks(
+            &[&fresh_source.target_key, &fresh_destination.target_key],
+            || {
+                let existing =
+                    Self::move_source_guard(&fresh_source, options.expected_source.as_deref())?;
+                let destination_existing = Self::move_destination_guard(
+                    &fresh_destination,
+                    options.expected_destination.as_ref(),
+                )?;
+                let (original, endings) = fsio::read_for_edit(
+                    &fresh_source.target_key,
+                    &fresh_source.display_path,
+                    &signal,
+                )?;
+                let after = match &options.hunks {
+                    Some(hunks) => fs_patch::apply_hunks(&original, hunks).map_err(|failure| {
+                        FsError::new(
+                            FsErrorCode::PatchMismatch,
+                            failure.provider_message(&fresh_source.display_path),
+                        )
+                    })?,
+                    None => original.clone(),
+                };
+                let stored = fsio::restore_line_endings(&after, endings);
+                let destination_before = if destination_existing.is_some()
+                    && (stored.len() as u64) < self.config.diff_basis_max_bytes
+                {
+                    fsio::read_text_for_diff(
+                        &fresh_destination.target_key,
+                        self.config.diff_basis_max_bytes,
+                        &signal,
+                    )?
+                } else {
+                    None
+                };
+                let create_guard = match &options.expected_destination {
+                    Some(FsWriteIntent::CreateIfAbsent) => {
+                        Some(fresh_destination.display_path.as_str())
+                    }
+                    _ => None,
+                };
+                fsio::write_file_atomic(
+                    &fresh_destination.target_key,
+                    &stored,
+                    Some(existing.mode),
+                    &signal,
+                    create_guard,
+                )?;
+                let destination_after = fsio::probe(&fresh_destination.target_key)?;
+                let destination = FsWriteOutcome {
+                    operation: if destination_existing.is_some() {
+                        WriteOperation::Update
+                    } else {
+                        WriteOperation::Create
+                    },
+                    version: version_after_write(destination_after.as_ref(), &fresh_destination),
+                    before: destination_before,
+                    after,
+                };
+                let source_before = ((original.len() as u64) < self.config.diff_basis_max_bytes)
+                    .then_some(original);
+                match std::fs::remove_file(&fresh_source.target_key) {
+                    Ok(()) => Ok(FsMoveOutcome {
+                        source_before,
+                        destination,
+                        source_deleted: true,
+                        source_failure: None,
+                    }),
+                    Err(error) => Ok(FsMoveOutcome {
+                        source_before,
+                        destination,
+                        source_deleted: false,
+                        source_failure: Some(remove_failure(&fresh_source.display_path, &error)),
+                    }),
+                }
+            },
+        )
+    }
+
+    /// The move source guard (the dsh `move` arm's `requireFile`).
+    fn move_source_guard(
+        fresh: &FsTarget,
+        expected: Option<&str>,
+    ) -> Result<fsio::PathInfo, FsError> {
+        let Some(existing) = fsio::probe(&fresh.target_key)? else {
+            return Err(stale_file_error("move", &fresh.display_path));
+        };
+        if existing.kind != FsKind::File {
+            return Err(FsError::new(
+                FsErrorCode::NotRegularFile,
+                format!("cannot move \"{}\": not a regular file", fresh.display_path),
+            ));
+        }
+        if expected.is_some_and(|version| existing.version != version) {
+            return Err(stale_file_error("move", &fresh.display_path));
+        }
+        Ok(existing)
+    }
+
+    /// The move destination guard (the dsh `writeTarget`).
+    fn move_destination_guard(
+        fresh: &FsTarget,
+        expected: Option<&FsWriteIntent>,
+    ) -> Result<Option<fsio::PathInfo>, FsError> {
+        let existing = fsio::probe(&fresh.target_key)?;
+        if existing
+            .as_ref()
+            .is_some_and(|info| info.kind != FsKind::File)
+        {
+            return Err(FsError::new(
+                FsErrorCode::NotRegularFile,
+                format!(
+                    "cannot write \"{}\": not a regular file",
+                    fresh.display_path
+                ),
+            ));
+        }
+        match expected {
+            Some(FsWriteIntent::ReplaceIfVersion { version }) => {
+                let Some(info) = &existing else {
+                    return Err(FsError::new(
+                        FsErrorCode::StaleVersion,
+                        format!(
+                            "cannot write \"{}\": file no longer exists",
+                            fresh.display_path
+                        ),
+                    ));
+                };
+                if info.version != *version {
+                    return Err(stale_file_error("write", &fresh.display_path));
+                }
+            }
+            Some(FsWriteIntent::CreateIfAbsent) if existing.is_some() => {
+                return Err(FsError::new(
+                    FsErrorCode::NotObserved,
+                    format!(
+                        "cannot overwrite existing \"{}\" without reading it first",
+                        fresh.display_path
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        Ok(existing)
+    }
+
     /// The effective policy: the per-call stamp, else the standing
     /// resolution (the dsh `sandboxPolicy ?? this.ctx.sandboxPolicy.resolve()`).
     fn effective_policy(&self, policy: Option<&Value>) -> Result<Value, FsError> {
@@ -802,6 +1156,25 @@ impl FsDomain {
             |policy| Ok(policy.clone()),
         )
     }
+}
+
+/// The stale-guard refusal for a missing or mismatched target (the dsh
+/// `changed` helper).
+fn stale_file_error(verb: &str, display_path: &str) -> FsError {
+    FsError::new(
+        FsErrorCode::StaleVersion,
+        format!("cannot {verb} \"{display_path}\": file changed since it was read"),
+    )
+}
+
+/// The removal failure (the dsh `remove` helper: permission vs I/O).
+fn remove_failure(display_path: &str, error: &std::io::Error) -> FsError {
+    let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        FsErrorCode::PermissionDenied
+    } else {
+        FsErrorCode::IoError
+    };
+    FsError::new(code, format!("cannot delete \"{display_path}\": {error}"))
 }
 
 /// The version token after a write (the dsh `versionAfterWrite`; a

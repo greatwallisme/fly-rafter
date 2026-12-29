@@ -11,5 +11,6 @@
 
 pub mod fence;
 pub mod fs_domain;
+pub mod fs_patch;
 pub mod fs_types;
 pub mod fsio;

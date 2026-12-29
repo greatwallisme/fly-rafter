@@ -29,16 +29,17 @@
 //! `str_replace_editor` ([`sre_tools`]).
 //!
 //! The domain vocabulary lands module-for-module ([`shell_env`],
-//! [`working_directory_tools`], [`render`], [`schema`], [`tools`],
+//! [`render`], [`schema`], [`tools`],
 //! [`service`], [`plugin_shell`], [`catalog_gen`], and the test-only
 //! catalog-freeze verifier). The working-directory domain itself (the
 //! projection, the ensure/set legs, the notices, and the prompt
 //! context) lives in the independent `fr-working-directory` plugin
 //! since 18d; this crate keeps the tool body over its service.
 
+pub mod apply_patch_tool;
 pub mod attribution;
 pub mod catalog_gen;
-pub use fr_fs_domain::{fence, fs_domain, fs_types, fsio};
+pub use fr_fs_domain::{fence, fs_domain, fs_patch, fs_types, fsio};
 pub mod fs_diff;
 pub mod fs_read_image;
 pub mod fs_read_render;
@@ -79,6 +80,7 @@ pub mod sre_tools;
 pub mod terminal_render;
 pub mod terminal_tools;
 pub mod todo;
+pub mod tool_texts_v4;
 pub mod tools;
 pub mod user_questions;
 #[cfg(test)]
@@ -91,5 +93,4 @@ pub mod web_search_deepseek;
 pub mod web_search_exa;
 pub mod web_search_perplexity;
 pub mod web_tools;
-pub mod working_directory_tools;
 pub mod wsd_tools;

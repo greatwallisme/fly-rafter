@@ -149,7 +149,7 @@
     "crates/fr-tools-builtin/src/fs_tools.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1655
+      "lines": 1650
     },
     "crates/fr-tools-builtin/src/job_tools.rs": {
       "kind": "rust-production",
@@ -169,13 +169,13 @@
     "crates/fr-tools-builtin/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 2807,
+      "lines": 2767,
       "reason": "pre-existing: Phase 3 commit 6e15bfa grew crates/fr-tools-builtin/src/plugin_shell/tests.rs 2826->2832 without recording it (reproduced on the unchanged HEAD in a detached worktree); Phase 4 does not touch fr-tools-builtin"
     },
     "crates/fr-tools-builtin/src/schema.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2109
+      "lines": 2080
     },
     "crates/fr-tools-builtin/src/search_tools.rs": {
       "kind": "rust-production",
@@ -185,7 +185,7 @@
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2529,
+      "lines": 2516,
       "reason": "dsh 0.4 deviation fixes: sidechat host (fr-web-api plugin_shell/aux_rpc rows, fr-tools-builtin service/tools sidechat policy section + sideConversations projection seam); no unrelated growth"
     },
     "crates/fr-tools-builtin/src/session_query.rs": {
@@ -948,7 +948,6 @@
     "crates/fr-tools-builtin/src/web_search_exa.rs": 1,
     "crates/fr-tools-builtin/src/web_search_perplexity.rs": 1,
     "crates/fr-tools-builtin/src/web_tools.rs": 1,
-    "crates/fr-tools-builtin/src/working_directory_tools.rs": 1,
     "crates/fr-tools-builtin/src/wsd_tools.rs": 1,
     "crates/fr-tools/src/json_schema.rs": 1,
     "crates/fr-tools/src/plugin_shell.rs": 1,
@@ -1060,7 +1059,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 515,
+    "inline_test_modules": 514,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

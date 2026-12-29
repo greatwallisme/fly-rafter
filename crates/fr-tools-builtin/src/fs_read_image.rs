@@ -847,7 +847,7 @@ mod tests {
             Self {
                 scratch,
                 deps_fs,
-                gate: ObservedStateGate::new(),
+                gate: ObservedStateGate::new(true),
                 seams: ImageSeams::default(),
             }
         }

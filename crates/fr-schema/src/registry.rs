@@ -250,6 +250,11 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     "local",
                     "Filesystem backend: the host-local fs domain or the remote SSH helper filesystem provider face (PRD 19.2 entry 141).",
                 ),
+                boolean_default_property(
+                    "fs-observation-policy",
+                    false,
+                    "Require an authoritative prior read before write/edit/delete/apply_patch (the dsh fs-observation-policy row, disabled in the shipped bundles).",
+                ),
                 number_property(
                     "default-max-goal-rounds",
                     None,

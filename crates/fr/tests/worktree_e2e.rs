@@ -1,7 +1,7 @@
 //! The `create_worktree` end-to-end probe (PRD 19.2 entry 134): the real
 //! `fr` binary over the real cdylib artifacts, with the two worktree rows
 //! mounted through a patch. The scripted model calls `create_worktree`,
-//! then `working_directory` to confirm the session entered the new
+//! then a relative `read` of `.git` to confirm the session entered the new
 //! checkout.
 
 mod common;
@@ -248,8 +248,8 @@ fn write_patch(root: &TempRoot) -> PathBuf {
 }
 
 /// The real-assembly probe: `create_worktree` creates the branch and
-/// checkout, enters it, and the next `working_directory` read confirms the
-/// session cwd changed.
+/// checkout, enters it, and a relative `read` of `.git` confirms the
+/// session cwd changed (the worktree `.git` is a gitdir pointer file).
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -264,7 +264,11 @@ fn create_worktree_over_the_real_assembly() {
             &serde_json::json!({ "name": "topic" }),
             "toolu_1",
         ),
-        tool_call_body("working_directory", &serde_json::json!({}), "toolu_2"),
+        tool_call_body(
+            "read",
+            &serde_json::json!({ "file_path": ".git" }),
+            "toolu_2",
+        ),
         final_body("worktree done"),
     ]);
     let root = TempRoot::new("create");
@@ -350,10 +354,10 @@ fn create_worktree_over_the_real_assembly() {
             .is_some_and(|commit| commit.len() == 40),
         "baseCommit is the resolved object name: {created}"
     );
-    assert_eq!(
-        entered.as_deref(),
-        Some(checkout.display().to_string().as_str()),
-        "the working_directory read confirms the session entered the checkout"
+    let entered = entered.expect("the read tool result");
+    assert!(
+        entered.contains("gitdir:"),
+        "the relative .git read confirms the session entered the checkout: {entered}"
     );
     assert!(
         stdout.contains("worktree done"),

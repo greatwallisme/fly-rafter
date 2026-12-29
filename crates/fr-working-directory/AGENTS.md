@@ -22,6 +22,7 @@
 
 - 激活：声明 durable 变更词汇、注册投影 fold 与 prompt 上下文；任一拒绝 fail-closed。
 - 启动目录：读该行 `default-directory`（相对路径 fail-closed 拒绝），缺省回退 `process.cwd()`（dsh `config.defaultDirectory ?? process.cwd()`）。
+- 上下文可见性：读该行 `required`（默认 true，dsh `working-directory-context` Config）；false 时上下文随 optional runtime context 一起被抑制。
 - 变更读：`get` 按 slot 水位只读日志尾（`read_from(id, from)`），不做 reentrant `stateOf`；header 的 `(id, createdAt)` 变化即视为新日志并从零重折。
 - `ensure`/`set`：按会话串行；变更以 `workspace-root/change {cwd, host?}` 落日志（dsh 0.4；`working-directory/change` 保留可读但无写入方，新读者折叠时忽略）→ 投影 fold 更新 → 通知对进入 agent 下一 step。
 - prompt 上下文：把当前目录渲染进 runtime-context（先 `ensure` 再读提交值）。

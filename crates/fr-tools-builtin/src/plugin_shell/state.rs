@@ -285,6 +285,7 @@ impl BuiltinState {
             terminal_config,
             persistent_config,
             "local",
+            false,
         )
     }
 
@@ -303,6 +304,7 @@ impl BuiltinState {
         terminal_config: &crate::terminal_tools::TerminalConfig,
         persistent_config: &crate::persistent::PersistentConfig,
         fs_backend: &str,
+        observation_enabled: bool,
     ) -> Option<Self> {
         let link = link?;
 
@@ -573,7 +575,7 @@ impl BuiltinState {
         Some(Self {
             tools,
             fs,
-            gate: crate::observation::ObservedStateGate::new(),
+            gate: crate::observation::ObservedStateGate::new(observation_enabled),
             link,
             pending: std::sync::Mutex::new(std::collections::HashMap::new()),
             search_caps: crate::search_core::SearchCapOverlays::default(),

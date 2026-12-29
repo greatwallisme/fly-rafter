@@ -47,8 +47,8 @@
 
 - insert:
     # full: every fr-managed tool (terminal_*, lsp, create_worktree,
-    # working_directory, the session-query tools, the persistent shell
-    # twins, workflow, cordis inspect, and the standard tool set).
+    # the session-query tools, the persistent shell twins, workflow,
+    # cordis inspect, and the standard tool set).
     - id: preset-full
       name: fr-agent-preset
       config:
@@ -59,8 +59,6 @@
         plugins:
           - id: time-context
             name: fr-time-context
-          - id: tool-working-directory
-            name: fr-tools-builtin
           - id: tool-bash
             name: fr-shell
             disabled: !!js platform === 'windows'

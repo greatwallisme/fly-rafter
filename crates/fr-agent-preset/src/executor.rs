@@ -78,6 +78,7 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 /// user-inserted plugin tools) and are inherited as dsh presets inherit
 /// root globals.
 pub const PRESET_MANAGED_TOOLS: [&str; 48] = [
+    "apply_patch",
     "ask_user_question",
     "bash",
     "cordis_inspect_list",
@@ -99,7 +100,6 @@ pub const PRESET_MANAGED_TOOLS: [&str; 48] = [
     "read_image",
     "web_fetch",
     "web_search",
-    "working_directory",
     "write",
     "schedule_create",
     "schedule_delete",
@@ -143,16 +143,16 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     ("tool-skill", &["skill"]),
     // dsh `tool-present` (the deliverables declaration tool).
     ("present", &["present"]),
-    // dsh `tool-fs` (read/write/edit/read_image over one fr-tools
-    // registration; the read-family row config decides which faces a
-    // preset exposes — see [`row_config_faces`]).
-    ("tool-fs", &["read", "write", "edit", "read_image"]),
+    // dsh `tool-fs` (read/write/edit/read_image/apply_patch over one
+    // fr-tools registration; the row config decides which faces a
+    // preset exposes — see [`row_config_disabled_tools`]).
+    (
+        "tool-fs",
+        &["read", "write", "edit", "read_image", "apply_patch"],
+    ),
     // dsh `tool-fs-search` (glob/grep; the row config's
     // `sampleOverCapGlobResults` rides the caps face, not the names).
     ("tool-fs-search", &["glob", "grep"]),
-    // dsh `tool-working-directory` (the cwd switcher; fr registers the
-    // tool from the merged builtin activation).
-    ("tool-working-directory", &["working_directory"]),
     // dsh `tool-session-query` (`optional-tool-session-query` in the
     // session-search bundle): the five read-only history tools.
     (
@@ -303,6 +303,12 @@ fn row_config_disabled_tools(row: &Value) -> Vec<&'static str> {
     }
     if flag("edit") == Some(false) {
         disabled.push("edit");
+    }
+    // dsh `tool-fs` `applyPatch`: unset follows `edit`.
+    let edit_enabled = flag("edit") != Some(false);
+    let apply_patch_enabled = flag("applyPatch").unwrap_or(edit_enabled);
+    if !apply_patch_enabled {
+        disabled.push("apply_patch");
     }
     // dsh `tool-web`: `search:false` drops web_search, `fetch:false` drops
     // web_fetch (both default register).
@@ -838,6 +844,7 @@ mod tests {
             "read",
             "write",
             "edit",
+            "apply_patch",
             "read_image",
             "glob",
             "grep",
@@ -1017,7 +1024,6 @@ mod tests {
             {"id": "tool-pwsh", "name": "fr-shell"},
             {"id": "persistent-bash", "name": "fr-shell"},
             {"id": "persistent-pwsh", "name": "fr-shell"},
-            {"id": "tool-working-directory", "name": "fr-tools-builtin"},
             {"id": "tool-fs", "name": "fr-tools"},
             {"id": "tool-fs-search", "name": "fr-tools-builtin"},
             {"id": "tool-jobs", "name": "fr-tools-builtin"},
@@ -1225,7 +1231,7 @@ mod tests {
                 "external/dynamic tool {external} must stay outside the preset allow mask"
             );
         }
-        for builtin in ["bash", "web_search", "working_directory", "pwsh"] {
+        for builtin in ["bash", "web_search", "apply_patch", "pwsh"] {
             assert!(
                 managed.contains(&builtin),
                 "builtin {builtin} stays under the preset allow mask"
@@ -1337,6 +1343,29 @@ mod tests {
         ]);
         let plan = tool_plan(&plugins);
         assert_eq!(plan.allow, vec!["read_image".to_owned()]);
+    }
+
+    #[test]
+    fn the_fs_row_apply_patch_follows_edit_unless_explicit() {
+        let follows = json!([
+            {"id": "tool-fs", "name": "fr-tools", "config": {"edit": false}},
+        ]);
+        assert_eq!(
+            tool_plan(&follows).allow,
+            vec!["read", "read_image", "write"]
+        );
+        let explicit = json!([
+            {"id": "tool-fs", "name": "fr-tools", "config": {"edit": false, "applyPatch": true}},
+        ]);
+        let allow = tool_plan(&explicit).allow;
+        assert!(allow.contains(&"apply_patch".to_owned()));
+        assert!(!allow.contains(&"edit".to_owned()));
+        let refused = json!([
+            {"id": "tool-fs", "name": "fr-tools", "config": {"applyPatch": false}},
+        ]);
+        let allow = tool_plan(&refused).allow;
+        assert!(!allow.contains(&"apply_patch".to_owned()));
+        assert!(allow.contains(&"edit".to_owned()));
     }
 
     #[test]

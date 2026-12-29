@@ -622,6 +622,7 @@ fn register_tools_enumerates_the_baked_section_17_names() {
     names.sort();
     names.dedup();
     let expected: Vec<String> = [
+        "apply_patch",
         "ask_user_question",
         "bash",
         // The cordis inspect pair registers since the preset-mode
@@ -664,7 +665,6 @@ fn register_tools_enumerates_the_baked_section_17_names() {
         "update_goal",
         "web_fetch",
         "web_search",
-        "working_directory",
         "write",
     ]
     .iter()
@@ -716,46 +716,6 @@ fn register_tools_never_registers_the_excluded_names() {
             !names.contains(&excluded),
             "{excluded} must never register (PRD 19.1)"
         );
-    }
-}
-
-/// The working-directory registration row keeps the partial face
-/// (the dsh `tool-working-directory` defineTool: no concurrency
-/// flag — the exclusive default, no custom present faces — the
-/// generic presentation family, no timeout): exactly the
-/// execute/render output pair plus the catalog identity.
-#[test]
-fn working_directory_registration_pins_the_partial_face() {
-    let row = super::working_directory_registration();
-    assert_eq!(row["name"], serde_json::json!("working_directory"));
-    assert_eq!(
-        row["description"],
-        serde_json::json!(crate::catalog_gen::WORKING_DIRECTORY_DESCRIPTION)
-    );
-    assert_eq!(
-        row["parameters"],
-        crate::schema::working_directory_parameters()
-    );
-    assert_eq!(
-        row["output"]["schema"],
-        crate::schema::working_directory_output_schema()
-    );
-    assert_eq!(
-        row["output"]["render"]["method"],
-        serde_json::json!(crate::service::METHOD_WORKING_DIRECTORY_RENDER)
-    );
-    assert_eq!(
-        row["execute"]["method"],
-        serde_json::json!(crate::service::METHOD_WORKING_DIRECTORY_EXECUTE)
-    );
-    for absent in [
-        "isConcurrencySafe",
-        "presentCall",
-        "presentResult",
-        "presentationMeta",
-        "timeoutMs",
-    ] {
-        assert!(row.get(absent).is_none(), "{absent} stays absent");
     }
 }
 

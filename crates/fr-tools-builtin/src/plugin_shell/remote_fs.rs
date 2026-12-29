@@ -49,6 +49,9 @@ pub(super) fn fs_code_from_word(word: &str) -> Option<crate::fs_types::FsErrorCo
         "FS_EDIT_NOT_FOUND" => FsErrorCode::EditNotFound,
         "FS_AMBIGUOUS_EDIT" => FsErrorCode::AmbiguousEdit,
         "FS_ABORTED" => FsErrorCode::Aborted,
+        "FS_PATCH_MISMATCH" => FsErrorCode::PatchMismatch,
+        "FS_SAME_TARGET" => FsErrorCode::SameTarget,
+        "FS_ALREADY_EXISTS" => FsErrorCode::AlreadyExists,
         _ => return None,
     })
 }
@@ -344,6 +347,73 @@ impl crate::fs_domain::RemoteFs for WireRemoteFs {
             payload["policy"] = policy.clone();
         }
         let reply = self.call(fr_wire::services::fs_ssh::METHOD_EDIT_TEXT, &payload)?;
+        decode_reply_field(&reply, "outcome")
+    }
+
+    fn patch_text(
+        &self,
+        target: &crate::fs_types::FsTarget,
+        hunks: &[crate::fs_patch::PatchHunk],
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<crate::fs_types::FsEditOutcome, crate::fs_types::FsError> {
+        let mut payload = json!({
+            "target": target,
+            "hunks": serde_json::to_value(hunks).map_err(|error| {
+                crate::fs_types::FsError::new(
+                    crate::fs_types::FsErrorCode::IoError,
+                    format!("hunks encode failed: {error}"),
+                )
+            })?,
+        });
+        if let Some(version) = expected {
+            payload["expected"] = json!({ "version": version });
+        }
+        if let Some(policy) = policy {
+            payload["policy"] = policy.clone();
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_PATCH_TEXT, &payload)?;
+        decode_reply_field(&reply, "outcome")
+    }
+
+    fn delete_file(
+        &self,
+        target: &crate::fs_types::FsTarget,
+        expected: Option<&str>,
+        policy: Option<&Value>,
+    ) -> Result<crate::fs_types::FsDeleteOutcome, crate::fs_types::FsError> {
+        let mut payload = json!({ "target": target });
+        if let Some(version) = expected {
+            payload["expected"] = json!({ "version": version });
+        }
+        if let Some(policy) = policy {
+            payload["policy"] = policy.clone();
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_DELETE_FILE, &payload)?;
+        decode_reply_field(&reply, "outcome")
+    }
+
+    fn move_file(
+        &self,
+        source: &crate::fs_types::FsTarget,
+        destination: &crate::fs_types::FsTarget,
+        options: &crate::fs_types::FsMoveOptions,
+        policy: Option<&Value>,
+    ) -> Result<crate::fs_types::FsMoveOutcome, crate::fs_types::FsError> {
+        let mut payload = json!({
+            "source": source,
+            "destination": destination,
+            "options": serde_json::to_value(options).map_err(|error| {
+                crate::fs_types::FsError::new(
+                    crate::fs_types::FsErrorCode::IoError,
+                    format!("move options encode failed: {error}"),
+                )
+            })?,
+        });
+        if let Some(policy) = policy {
+            payload["policy"] = policy.clone();
+        }
+        let reply = self.call(fr_wire::services::fs_ssh::METHOD_MOVE_FILE, &payload)?;
         decode_reply_field(&reply, "outcome")
     }
 }

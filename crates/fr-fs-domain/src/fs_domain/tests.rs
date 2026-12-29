@@ -458,3 +458,136 @@ fn serve_face_round_trips_the_wire_shapes() {
         .serve("fr-tools-builtin", 9_999, b"{}")
         .expect_err("an unknown method fails the wire call");
 }
+
+fn replace_hunk(old: &str, new: &str) -> PatchHunk {
+    PatchHunk {
+        line_number: 2,
+        context: None,
+        old_lines: vec![old.to_owned()],
+        new_lines: vec![new.to_owned()],
+        is_end_of_file: false,
+    }
+}
+
+#[test]
+fn patch_text_applies_hunks_behind_the_version_guard() {
+    let scratch = Scratch::new("patch");
+    let domain = make(&scratch.path(""), "danger-full-access");
+    let target = target_of(&domain, "a.txt");
+    std::fs::write(scratch.path("a.txt"), "alpha\nbeta\n").expect("seed");
+    let version = domain
+        .stat(&target)
+        .expect("stat")
+        .expect("present")
+        .version;
+
+    let hunks = vec![replace_hunk("beta", "gamma")];
+    let outcome = domain
+        .patch_text(&target, &hunks, Some(&version), None)
+        .expect("patch succeeds");
+    assert_eq!(outcome.before, "alpha\nbeta\n");
+    assert_eq!(outcome.after, "alpha\ngamma\n");
+    assert_eq!(
+        std::fs::read_to_string(scratch.path("a.txt")).expect("read"),
+        "alpha\ngamma\n"
+    );
+
+    let error = domain
+        .patch_text(&target, &[replace_hunk("missing", "x")], None, None)
+        .expect_err("an unmatched hunk refuses");
+    assert_eq!(error.code, FsErrorCode::PatchMismatch);
+    assert_eq!(
+        error.message,
+        format!(
+            "cannot patch \"{}\": hunk at patch line 2 (oldLines) does not match",
+            target.display_path
+        )
+    );
+
+    let error = domain
+        .patch_text(&target, &hunks, Some("stale"), None)
+        .expect_err("a stale version refuses");
+    assert_eq!(error.code, FsErrorCode::StaleVersion);
+}
+
+#[test]
+fn delete_file_removes_a_guarded_file_and_reports_the_basis() {
+    let scratch = Scratch::new("delete");
+    let domain = make(&scratch.path(""), "danger-full-access");
+    let target = target_of(&domain, "a.txt");
+    std::fs::write(scratch.path("a.txt"), "gone\n").expect("seed");
+    let version = domain
+        .stat(&target)
+        .expect("stat")
+        .expect("present")
+        .version;
+
+    let error = domain
+        .delete_file(&target, Some("stale"), None)
+        .expect_err("a stale version refuses");
+    assert_eq!(error.code, FsErrorCode::StaleVersion);
+
+    let outcome = domain
+        .delete_file(&target, Some(&version), None)
+        .expect("delete succeeds");
+    assert_eq!(outcome.before.as_deref(), Some("gone\n"));
+    assert!(!std::path::Path::new(&scratch.path("a.txt")).exists());
+
+    let error = domain
+        .delete_file(&target, None, None)
+        .expect_err("a missing target reports stale");
+    assert_eq!(error.code, FsErrorCode::StaleVersion);
+}
+
+#[test]
+fn move_file_publishes_patched_destination_and_removes_the_source() {
+    let scratch = Scratch::new("move");
+    let domain = make(&scratch.path(""), "danger-full-access");
+    let source = target_of(&domain, "a.txt");
+    let destination = target_of(&domain, "b.txt");
+    std::fs::write(scratch.path("a.txt"), "one\ntwo\n").expect("seed");
+    let source_version = domain
+        .stat(&source)
+        .expect("stat")
+        .expect("present")
+        .version;
+
+    let error = domain
+        .move_file(&source, &source, &FsMoveOptions::default(), None)
+        .expect_err("a self move refuses");
+    assert_eq!(error.code, FsErrorCode::SameTarget);
+
+    std::fs::write(scratch.path("b.txt"), "existing\n").expect("seed destination");
+    let error = domain
+        .move_file(
+            &source,
+            &destination,
+            &FsMoveOptions {
+                hunks: None,
+                expected_source: None,
+                expected_destination: Some(FsWriteIntent::CreateIfAbsent),
+            },
+            None,
+        )
+        .expect_err("a guarded create refuses an existing destination");
+    assert_eq!(error.code, FsErrorCode::NotObserved);
+
+    let options = FsMoveOptions {
+        hunks: Some(vec![replace_hunk("two", "three")]),
+        expected_source: Some(source_version),
+        expected_destination: None,
+    };
+    let outcome = domain
+        .move_file(&source, &destination, &options, None)
+        .expect("move succeeds");
+    assert!(outcome.source_deleted);
+    assert!(outcome.source_failure.is_none());
+    assert_eq!(outcome.source_before.as_deref(), Some("one\ntwo\n"));
+    assert_eq!(outcome.destination.operation, WriteOperation::Update);
+    assert_eq!(outcome.destination.after, "one\nthree\n");
+    assert_eq!(
+        std::fs::read_to_string(scratch.path("b.txt")).expect("read"),
+        "one\nthree\n"
+    );
+    assert!(!std::path::Path::new(&scratch.path("a.txt")).exists());
+}

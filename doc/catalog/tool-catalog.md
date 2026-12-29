@@ -116,6 +116,18 @@ Search file contents with a ripgrep regular expression. Returns matching lines w
 
 输出 schema 顶层键：matches。
 
+## `apply_patch`
+
+Create, update, delete, or move UTF-8 text files with one patch; prefer it over multiple edit calls when a change spans several files or separated regions.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `input` | string | 是 | — | — | Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path, optionally followed by *** Move to: path, with @@ or @@ context and space-prefixed context, + added, or - removed lines; *** End of File anchors the last hunk to the file end. Use *** Delete File: path to delete. Paths are relative to the Session working directory. |
+| `sandbox_permissions` | string | 否 | — | workspace-write, danger-full-access | The narrowest wider sandbox mode for a one-shot retry of the exact operation the sandbox just denied; the retry asks the user for approval. |
+| `justification` | string | 否 | — | — | Required with sandbox_permissions: one sentence for the user explaining why this exact file operation needs the wider access. Use the language of the user’s current request. |
+
+输出 schema 顶层键：phase, cancelled, operations, affectedPaths。
+
 ## `read_image`
 
 Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.
@@ -386,16 +398,6 @@ Fetch the content of a specific HTTP(S) URL and return it decoded to text.
 | `url` | string | 是 | — | — | The HTTP(S) URL to fetch. |
 
 输出 schema 顶层键：url, statusCode, body, truncated。
-
-## `working_directory`
-
-Read the current working directory, or change it with cd. Relative paths use the current directory. Existing shells and running processes keep their own directories.
-
-| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
-|---|---|---|---|---|---|
-| `cd` | string | 否 | — | — | Existing directory to enter. Omit to read the current directory. |
-
-输出 schema 顶层键：cwd。
 
 ## `skill`
 

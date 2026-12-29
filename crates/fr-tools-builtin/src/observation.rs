@@ -30,17 +30,39 @@ type Owner = String;
 
 /// Per-owner observed-file state and the three `fs/*` decisions over
 /// it (the dsh `ObservedStateGate`).
-#[derive(Debug, Default)]
+///
+/// The gate is enabled only when the deployment selects the
+/// `fs-observation-policy` row (`fr-tools-builtin` config key
+/// `fs-observation-policy`, default off — the shipped dsh bundles leave
+/// the row disabled). While disabled every decision is unconditional
+/// and observation recording is a no-op.
+#[derive(Debug)]
 pub struct ObservedStateGate {
+    enabled: bool,
     observed: Mutex<HashMap<Owner, HashMap<String, FsObservation>>>,
 }
 
+impl Default for ObservedStateGate {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
 impl ObservedStateGate {
-    /// Creates the empty gate (one instance per activation; the
-    /// teardown drops all state).
+    /// Creates the gate with the deployment's policy switch (one
+    /// instance per activation; the teardown drops all state).
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            observed: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether the observation policy is active.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Drop all recorded state (the dsh disposal/HMR-safety arm).
@@ -59,51 +81,87 @@ impl ObservedStateGate {
 
     /// Decide the write intent: unseen or confirmed absent ⇒
     /// `createIfAbsent`; confirmed present ⇒ `replaceIfVersion` at the
-    /// observed version (the dsh `writeIntent`).
+    /// observed version (the dsh `writeIntent`). `None` when the
+    /// policy is disabled (an unconditional write).
     #[must_use]
-    pub fn write_intent(&self, target: &FsTarget, actor: Option<&str>) -> FsWriteIntent {
+    pub fn write_intent(&self, target: &FsTarget, actor: Option<&str>) -> Option<FsWriteIntent> {
+        if !self.enabled {
+            return None;
+        }
         let Some(owner) = actor else {
-            return FsWriteIntent::CreateIfAbsent;
+            return Some(FsWriteIntent::CreateIfAbsent);
         };
         let prior = self.get(owner, &target.target_key);
-        match prior {
+        Some(match prior {
             Some(FsObservation::Present { version }) => FsWriteIntent::ReplaceIfVersion { version },
             _ => FsWriteIntent::CreateIfAbsent,
-        }
+        })
     }
 
     /// Decide the edit version guard: unseen rejects with
     /// `FS_NOT_OBSERVED`, confirmed absence rejects with
     /// `FS_NOT_FOUND`, and presence supplies the observed version as
-    /// the CAS basis (the dsh `editIntent`).
+    /// the CAS basis (the dsh `editIntent`). `None` when the policy is
+    /// disabled.
     ///
     /// # Errors
     ///
     /// The two prior-observation refusals with their verbatim texts.
-    pub fn edit_intent(&self, target: &FsTarget, actor: Option<&str>) -> Result<String, FsError> {
+    pub fn edit_intent(
+        &self,
+        target: &FsTarget,
+        actor: Option<&str>,
+    ) -> Result<Option<String>, FsError> {
+        self.require_present(target, actor, "edit")
+    }
+
+    /// Decide the delete version guard (the dsh `deleteIntent`): the
+    /// same authoritative presence requirement as editing. `None` when
+    /// the policy is disabled.
+    ///
+    /// # Errors
+    ///
+    /// The two prior-observation refusals with their verbatim texts.
+    pub fn delete_intent(
+        &self,
+        target: &FsTarget,
+        actor: Option<&str>,
+    ) -> Result<Option<String>, FsError> {
+        self.require_present(target, actor, "delete")
+    }
+
+    fn require_present(
+        &self,
+        target: &FsTarget,
+        actor: Option<&str>,
+        verb: &str,
+    ) -> Result<Option<String>, FsError> {
+        if !self.enabled {
+            return Ok(None);
+        }
         let Some(owner) = actor else {
             return Err(FsError::new(
                 FsErrorCode::NotObserved,
-                format!("edit requires reading \"{}\" first", target.display_path),
+                format!("{verb} requires reading \"{}\" first", target.display_path),
             ));
         };
-        let prior = self.get(owner, &target.target_key);
-        match prior {
+        match self.get(owner, &target.target_key) {
             None => Err(FsError::new(
                 FsErrorCode::NotObserved,
-                format!("edit requires reading \"{}\" first", target.display_path),
+                format!("{verb} requires reading \"{}\" first", target.display_path),
             )),
             Some(FsObservation::Absent) => Err(FsError::new(
                 FsErrorCode::NotFound,
-                format!("cannot edit \"{}\": not found", target.display_path),
+                format!("cannot {verb} \"{}\": not found", target.display_path),
             )),
-            Some(FsObservation::Present { version }) => Ok(version),
+            Some(FsObservation::Present { version }) => Ok(Some(version)),
         }
     }
 
     /// Record an authoritative present or absent observation for this
     /// owner and target (the dsh `observe`; a no-owner call records
-    /// nothing useful, mirroring the source).
+    /// nothing useful, mirroring the source). A no-op while the policy
+    /// is disabled.
     ///
     /// # Panics
     ///
@@ -111,6 +169,9 @@ impl ObservedStateGate {
     /// recorder bodies cannot panic, so this is unreachable in
     /// practice.
     pub fn observe(&self, target: &FsTarget, observation: FsObservation, actor: Option<&str>) {
+        if !self.enabled {
+            return;
+        }
         let Some(owner) = actor else {
             return;
         };
@@ -144,21 +205,46 @@ mod tests {
     }
 
     #[test]
+    fn disabled_gate_keeps_every_decision_unconditional() {
+        let gate = ObservedStateGate::new(false);
+        assert!(!gate.is_enabled());
+        assert_eq!(gate.write_intent(&target("a"), Some("s1")), None);
+        assert!(
+            gate.edit_intent(&target("a"), Some("s1"))
+                .expect("the disabled gate never refuses")
+                .is_none()
+        );
+        assert!(
+            gate.delete_intent(&target("a"), None)
+                .expect("the disabled gate never refuses")
+                .is_none()
+        );
+        gate.observe(
+            &target("a"),
+            FsObservation::Present {
+                version: "v1".into(),
+            },
+            Some("s1"),
+        );
+        assert_eq!(gate.write_intent(&target("a"), Some("s1")), None);
+    }
+
+    #[test]
     fn write_intent_defaults_to_create_when_unseen() {
-        let gate = ObservedStateGate::new();
+        let gate = ObservedStateGate::new(true);
         assert_eq!(
             gate.write_intent(&target("a"), Some("s1")),
-            FsWriteIntent::CreateIfAbsent
+            Some(FsWriteIntent::CreateIfAbsent)
         );
         assert_eq!(
             gate.write_intent(&target("a"), None),
-            FsWriteIntent::CreateIfAbsent
+            Some(FsWriteIntent::CreateIfAbsent)
         );
     }
 
     #[test]
     fn present_observation_guards_replace() {
-        let gate = ObservedStateGate::new();
+        let gate = ObservedStateGate::new(true);
         gate.observe(
             &target("a"),
             FsObservation::Present {
@@ -168,15 +254,15 @@ mod tests {
         );
         assert_eq!(
             gate.write_intent(&target("a"), Some("s1")),
-            FsWriteIntent::ReplaceIfVersion {
+            Some(FsWriteIntent::ReplaceIfVersion {
                 version: "v1".into()
-            }
+            })
         );
     }
 
     #[test]
     fn edit_requires_prior_read() {
-        let gate = ObservedStateGate::new();
+        let gate = ObservedStateGate::new(true);
         let error = gate.edit_intent(&target("a"), Some("s1")).unwrap_err();
         assert_eq!(error.code, FsErrorCode::NotObserved);
         assert_eq!(error.message, "edit requires reading \"/a\" first");
@@ -185,8 +271,20 @@ mod tests {
     }
 
     #[test]
+    fn delete_requires_prior_read() {
+        let gate = ObservedStateGate::new(true);
+        let error = gate.delete_intent(&target("a"), Some("s1")).unwrap_err();
+        assert_eq!(error.code, FsErrorCode::NotObserved);
+        assert_eq!(error.message, "delete requires reading \"/a\" first");
+        gate.observe(&target("a"), FsObservation::Absent, Some("s1"));
+        let error = gate.delete_intent(&target("a"), Some("s1")).unwrap_err();
+        assert_eq!(error.code, FsErrorCode::NotFound);
+        assert_eq!(error.message, "cannot delete \"/a\": not found");
+    }
+
+    #[test]
     fn absent_observation_rejects_edit_not_found() {
-        let gate = ObservedStateGate::new();
+        let gate = ObservedStateGate::new(true);
         gate.observe(&target("a"), FsObservation::Absent, Some("s1"));
         let error = gate.edit_intent(&target("a"), Some("s1")).unwrap_err();
         assert_eq!(error.code, FsErrorCode::NotFound);
@@ -195,7 +293,7 @@ mod tests {
 
     #[test]
     fn observation_is_owner_scoped_and_clearable() {
-        let gate = ObservedStateGate::new();
+        let gate = ObservedStateGate::new(true);
         gate.observe(
             &target("a"),
             FsObservation::Present {
@@ -205,12 +303,12 @@ mod tests {
         );
         assert_eq!(
             gate.write_intent(&target("a"), Some("s2")),
-            FsWriteIntent::CreateIfAbsent
+            Some(FsWriteIntent::CreateIfAbsent)
         );
         gate.clear();
         assert_eq!(
             gate.write_intent(&target("a"), Some("s1")),
-            FsWriteIntent::CreateIfAbsent
+            Some(FsWriteIntent::CreateIfAbsent)
         );
     }
 }

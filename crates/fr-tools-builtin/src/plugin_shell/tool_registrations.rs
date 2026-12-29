@@ -193,6 +193,14 @@ pub(super) fn register_tools(
             serde_json::to_vec(&registration).ok()?.as_slice(),
         )?;
     }
+    step(
+        link,
+        fr_wire::services::tools::SERVICE_NAME,
+        fr_wire::services::tools::METHOD_REGISTER,
+        serde_json::to_vec(&apply_patch_registration(advertise_escalation))
+            .ok()?
+            .as_slice(),
+    )?;
     // The composition-conditional image tool rides the read family:
     // content-addressed attachment writes are idempotent, so concurrent
     // reads of the same file cannot conflict (the dsh
@@ -373,17 +381,6 @@ pub(super) fn register_tools(
                 .as_slice(),
         )?;
     }
-    // The working-directory tool (dsh `tool-working-directory`; the
-    // dsh base bundle mounts it, so the registration is unconditional
-    // — the Q16f-F baked mirror judgment).
-    step(
-        link,
-        fr_wire::services::tools::SERVICE_NAME,
-        fr_wire::services::tools::METHOD_REGISTER,
-        serde_json::to_vec(&working_directory_registration())
-            .ok()?
-            .as_slice(),
-    )?;
     // The skill loader (dsh `tool-skill`; the dsh base bundle mounts
     // the row unconditionally — the `BAKED_SKILL_TOOLS` toggle carries
     // the same judgment, and the toolVisible gate flips right after
@@ -561,29 +558,39 @@ pub fn web_fetch_registration(timeout_ms: f64) -> Value {
     })
 }
 
-/// The `working_directory` registration row (dsh `ctx.tools.register`).
-///
-/// Call-for-call: the dsh defineTool carries no custom present faces
-/// and no concurrency flag, so the partial face keeps exactly the
-/// execute/render output pair — the exclusive, generic-presentation
-/// default.
+/// The `apply_patch` registration row (dsh `tool-fs`
+/// `applyApplyPatchTool`): the five faces, the escalation-gated
+/// parameters, and the 0.4 guidance text.
 #[must_use]
-pub fn working_directory_registration() -> Value {
+pub fn apply_patch_registration(advertise_escalation: bool) -> Value {
     json!({
-        "name": "working_directory",
-        "description": crate::catalog_gen::WORKING_DIRECTORY_DESCRIPTION,
-        "parameters": crate::schema::working_directory_parameters(),
+        "name": crate::apply_patch_tool::TOOL_NAME,
+        "description": crate::tool_texts_v4::APPLY_PATCH_DESCRIPTION,
+        "parameters": crate::schema::apply_patch_parameters(advertise_escalation),
         "output": {
-            "schema": crate::schema::working_directory_output_schema(),
+            "schema": crate::schema::apply_patch_output_schema(),
             "render": {
                 "service": crate::service::SERVICE_NAME,
-                "method": crate::service::METHOD_WORKING_DIRECTORY_RENDER,
+                "method": crate::service::METHOD_APPLY_PATCH_RENDER,
+            },
+            "presentationMeta": {
+                "service": crate::service::SERVICE_NAME,
+                "method": crate::service::METHOD_APPLY_PATCH_PRESENTATION_META,
             },
         },
         "execute": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_WORKING_DIRECTORY_EXECUTE,
+            "method": crate::service::METHOD_APPLY_PATCH_EXECUTE,
         },
+        "presentCall": {
+            "service": crate::service::SERVICE_NAME,
+            "method": crate::service::METHOD_APPLY_PATCH_PRESENT_CALL,
+        },
+        "presentResult": {
+            "service": crate::service::SERVICE_NAME,
+            "method": crate::service::METHOD_APPLY_PATCH_PRESENT_RESULT,
+        },
+        "guidance": guidance_for(crate::apply_patch_tool::TOOL_NAME),
     })
 }
 
@@ -1132,20 +1139,26 @@ pub fn ask_user_question_registration() -> Value {
 /// `ToolDefinition.guidance`): the section renders only while the viewing
 /// scope's registrations resolve the tool.
 fn guidance_for(name: &str) -> Option<Value> {
+    if name == "apply_patch" {
+        return Some(json!({
+            "order": 1350.0,
+            "text": crate::tool_texts_v4::APPLY_PATCH_GUIDANCE,
+        }));
+    }
     let (order, text, retirement) = match name {
         "read" => (
             1100.0,
-            crate::catalog_gen::READ_SECTION_TEXT.to_owned(),
+            crate::tool_texts_v4::READ_GUIDANCE.to_owned(),
             "The read tool is no longer available. Its guidance no longer applies.",
         ),
         "write" => (
             1200.0,
-            crate::fs_tools::write_section_text(true),
+            crate::tool_texts_v4::write_guidance(true),
             "The write tool is no longer available. Its guidance no longer applies.",
         ),
         "edit" => (
             1300.0,
-            crate::catalog_gen::EDIT_SECTION_TEXT.to_owned(),
+            crate::tool_texts_v4::EDIT_GUIDANCE.to_owned(),
             "The edit tool is no longer available. Its guidance no longer applies.",
         ),
         "glob" => (

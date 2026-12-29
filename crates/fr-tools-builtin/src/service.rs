@@ -78,6 +78,16 @@ pub const METHOD_EDIT_PRESENT_CALL: u32 = 42;
 pub const METHOD_EDIT_PRESENT_RESULT: u32 = 43;
 /// Method selector: the edit presentation metadata.
 pub const METHOD_EDIT_PRESENTATION_META: u32 = 44;
+/// Method selector: the `apply_patch` tool body.
+pub const METHOD_APPLY_PATCH_EXECUTE: u32 = 45;
+/// Method selector: the `apply_patch` render projection.
+pub const METHOD_APPLY_PATCH_RENDER: u32 = 46;
+/// Method selector: the `apply_patch` pending-call presentation.
+pub const METHOD_APPLY_PATCH_PRESENT_CALL: u32 = 47;
+/// Method selector: the `apply_patch` completed-result presentation.
+pub const METHOD_APPLY_PATCH_PRESENT_RESULT: u32 = 48;
+/// Method selector: the `apply_patch` presentation metadata.
+pub const METHOD_APPLY_PATCH_PRESENTATION_META: u32 = 49;
 /// Method selector: the `read_image` tool body.
 pub const METHOD_READ_IMAGE_EXECUTE: u32 = 50;
 /// Method selector: the `read_image` content projection (the dsh
@@ -372,10 +382,6 @@ pub const METHOD_WEB_FETCH_PRESENT_CALL: u32 = 181;
 pub const METHOD_WEB_FETCH_PRESENT_RESULT: u32 = 182;
 /// Method selector: the `web_fetch` presentation metadata.
 pub const METHOD_WEB_FETCH_PRESENTATION_META: u32 = 183;
-/// Method selector: the `working_directory` tool body.
-pub const METHOD_WORKING_DIRECTORY_EXECUTE: u32 = 184;
-/// Method selector: the `working_directory` render projection.
-pub const METHOD_WORKING_DIRECTORY_RENDER: u32 = 185;
 /// Method selector: the `cordis_inspect_list` tool body.
 pub const METHOD_INSPECT_LIST_EXECUTE: u32 = 186;
 /// Method selector: the `cordis_inspect_list` render projection.
@@ -671,30 +677,6 @@ impl BuiltinTools {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let result = request.get("result").cloned().unwrap_or(Value::Null);
                 tools::present_result(&args, &result).unwrap_or(Value::Null)
-            }
-            METHOD_WORKING_DIRECTORY_EXECUTE => {
-                let call = request
-                    .get("call")
-                    .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
-                let agent = call.get("agent").and_then(Value::as_str);
-                let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                return match crate::working_directory_tools::execute(
-                    self.seams.as_ref(),
-                    &arguments,
-                    agent,
-                ) {
-                    Ok(value) => serde_json::to_vec(&json!({ "value": value }))
-                        .map_err(|error| format!("body reply encode failed: {error}")),
-                    Err(error) => serde_json::to_vec(&json!({
-                        "error": { "message": error.message, "name": error.name },
-                    }))
-                    .map_err(|error| format!("body error encode failed: {error}")),
-                };
-            }
-            METHOD_WORKING_DIRECTORY_RENDER => {
-                let args = request.get("args").cloned().unwrap_or(Value::Null);
-                let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::working_directory_tools::render(&args, &value))
             }
             METHOD_INSPECT_LIST_EXECUTE => {
                 let call = request
@@ -2282,12 +2264,15 @@ const DESCRIBE_WEB_METHODS: [&str; 10] = [
     "web_fetch.presentationMeta",
 ];
 
-/// The working-directory tool's two faces (the dsh `tool-working-directory`
-/// registration; the context-text provider and the projection fold moved
-/// to the fr-working-directory service — the tool carries no prompt
-/// section, so the registration reality is exactly these two selectors).
-const DESCRIBE_WORKING_DIRECTORY_METHODS: [&str; 2] =
-    ["workingDirectory.execute", "workingDirectory.render"];
+/// The `apply_patch` tool's five faces (the dsh `tool-fs`
+/// `applyApplyPatchTool` registration).
+const DESCRIBE_APPLY_PATCH_METHODS: [&str; 5] = [
+    "apply_patch.execute",
+    "apply_patch.render",
+    "apply_patch.presentCall",
+    "apply_patch.presentResult",
+    "apply_patch.presentationMeta",
+];
 
 /// The 16f batch-2 inspect rows: the two cordis-inspect tools' faces
 /// (the dsh `tool-cordis` registration reality; the pair stays baked
@@ -2326,9 +2311,9 @@ const DESCRIBE_PLUGIN_MANAGER_METHODS: [&str; 3] = [
 /// describe row).
 const DESCRIBE_SKILL_METHODS: [&str; 3] = ["skill.execute", "skill.render", "skill.presentCall"];
 
-const fn describe_methods() -> [&'static str; 166] {
+const fn describe_methods() -> [&'static str; 169] {
     let mut index = 0;
-    let mut methods: [&'static str; 166] = [""; 166];
+    let mut methods: [&'static str; 169] = [""; 169];
     while index < 93 {
         methods[index] = DESCRIBE_BASE_METHODS[index];
         index += 1;
@@ -2348,35 +2333,34 @@ const fn describe_methods() -> [&'static str; 166] {
         methods[136 + web_index] = DESCRIBE_WEB_METHODS[web_index];
         web_index += 1;
     }
-    let mut working_directory_index = 0;
-    while working_directory_index < 2 {
-        methods[146 + working_directory_index] =
-            DESCRIBE_WORKING_DIRECTORY_METHODS[working_directory_index];
-        working_directory_index += 1;
+    let mut apply_patch_index = 0;
+    while apply_patch_index < 5 {
+        methods[146 + apply_patch_index] = DESCRIBE_APPLY_PATCH_METHODS[apply_patch_index];
+        apply_patch_index += 1;
     }
     let mut inspect_index = 0;
     while inspect_index < 6 {
-        methods[148 + inspect_index] = DESCRIBE_INSPECT_METHODS[inspect_index];
+        methods[151 + inspect_index] = DESCRIBE_INSPECT_METHODS[inspect_index];
         inspect_index += 1;
     }
     let mut lsp_index = 0;
     while lsp_index < 3 {
-        methods[154 + lsp_index] = DESCRIBE_LSP_METHODS[lsp_index];
+        methods[157 + lsp_index] = DESCRIBE_LSP_METHODS[lsp_index];
         lsp_index += 1;
     }
     let mut wsd_index = 0;
     while wsd_index < 3 {
-        methods[157 + wsd_index] = DESCRIBE_WSD_METHODS[wsd_index];
+        methods[160 + wsd_index] = DESCRIBE_WSD_METHODS[wsd_index];
         wsd_index += 1;
     }
     let mut plugin_manager_index = 0;
     while plugin_manager_index < 3 {
-        methods[160 + plugin_manager_index] = DESCRIBE_PLUGIN_MANAGER_METHODS[plugin_manager_index];
+        methods[163 + plugin_manager_index] = DESCRIBE_PLUGIN_MANAGER_METHODS[plugin_manager_index];
         plugin_manager_index += 1;
     }
     let mut skill_index = 0;
     while skill_index < 3 {
-        methods[163 + skill_index] = DESCRIBE_SKILL_METHODS[skill_index];
+        methods[166 + skill_index] = DESCRIBE_SKILL_METHODS[skill_index];
         skill_index += 1;
     }
     methods
@@ -2452,7 +2436,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_web_pair() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 166);
+        assert_eq!(methods.len(), 169);
         for name in [
             "web_search.execute",
             "web_search.presentResult",
@@ -2465,21 +2449,24 @@ mod tests {
         }
     }
 
-    /// The working-directory band rides its two tool faces (the
-    /// context provider and the fold moved to the fr-working-directory
-    /// service) and the inspect pair rides its six faces.
+    /// The `apply_patch` band rides its five tool faces and the inspect
+    /// pair rides its six faces.
     #[test]
-    fn describe_surface_carries_the_working_directory_band() {
+    fn describe_surface_carries_the_apply_patch_band() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 166);
+        assert_eq!(methods.len(), 169);
         for name in [
-            "workingDirectory.execute",
-            "workingDirectory.render",
+            "apply_patch.execute",
+            "apply_patch.render",
+            "apply_patch.presentCall",
+            "apply_patch.presentResult",
+            "apply_patch.presentationMeta",
             "cordis_inspect_list.execute",
             "cordis_inspect_query.presentCall",
         ] {
             assert!(methods.contains(&name), "missing {name}");
         }
+        assert!(!methods.contains(&"workingDirectory.execute"));
     }
 
     /// The 16e rows complete the surface: the six terminal bands, the
@@ -2488,7 +2475,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_terminal_family() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 166);
+        assert_eq!(methods.len(), 169);
         for name in [
             "terminal_send.execute",
             "terminal_send.presentResult",
@@ -2513,9 +2500,9 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_skill_band() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 166);
+        assert_eq!(methods.len(), 169);
         assert_eq!(
-            &methods[163..],
+            &methods[166..],
             &["skill.execute", "skill.render", "skill.presentCall",]
         );
         for absent in [

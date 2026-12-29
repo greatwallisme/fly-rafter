@@ -287,6 +287,9 @@ impl HelperFs {
             "fs.readRange" => self.read_range(params),
             "fs.write" => self.write(params),
             "fs.edit" => self.edit(params),
+            "fs.patch" => self.patch(params),
+            "fs.delete" => self.delete(params),
+            "fs.move" => self.move_file(params),
             "fs.mkdir" => self.mkdir(params),
             other => Err(RpcError::new(format!(
                 "Unknown SSH helper operation: {other}"
@@ -651,6 +654,99 @@ impl HelperFs {
             .map_err(fs_error)?;
         serde_json::to_value(wire_edit_result(&outcome))
             .map_err(|error| RpcError::new(format!("edit result encode failed: {error}")))
+    }
+
+    fn expected_version(params: &Value, operation: &str) -> Result<Option<String>, RpcError> {
+        match params.get("expected") {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => Ok(Some(
+                value
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::new(format!("{operation} expected requires version")))?
+                    .to_owned(),
+            )),
+        }
+    }
+
+    fn patch(&self, params: &Value) -> Result<Value, RpcError> {
+        let target = local_target(decode_target(
+            params
+                .get("target")
+                .ok_or_else(|| RpcError::new("fs.patch requires target"))?,
+        )?);
+        let hunks: Vec<fr_fs_domain::fs_patch::PatchHunk> = serde_json::from_value(
+            params
+                .get("hunks")
+                .cloned()
+                .ok_or_else(|| RpcError::new("fs.patch requires hunks"))?,
+        )
+        .map_err(|error| RpcError::new(format!("hunks: {error}")))?;
+        let expected = Self::expected_version(params, "fs.patch")?;
+        let policy = decode_policy(
+            params
+                .get("policy")
+                .ok_or_else(|| RpcError::new("fs.patch requires policy"))?,
+        )?;
+        let policy_value = self.policy_value(&policy)?;
+        let outcome = self
+            .domain
+            .patch_text(&target, &hunks, expected.as_deref(), Some(&policy_value))
+            .map_err(fs_error)?;
+        serde_json::to_value(wire_edit_result(&outcome))
+            .map_err(|error| RpcError::new(format!("patch result encode failed: {error}")))
+    }
+
+    fn delete(&self, params: &Value) -> Result<Value, RpcError> {
+        let target = local_target(decode_target(
+            params
+                .get("target")
+                .ok_or_else(|| RpcError::new("fs.delete requires target"))?,
+        )?);
+        let expected = Self::expected_version(params, "fs.delete")?;
+        let policy = decode_policy(
+            params
+                .get("policy")
+                .ok_or_else(|| RpcError::new("fs.delete requires policy"))?,
+        )?;
+        let policy_value = self.policy_value(&policy)?;
+        let outcome = self
+            .domain
+            .delete_file(&target, expected.as_deref(), Some(&policy_value))
+            .map_err(fs_error)?;
+        let mut reply = json!({});
+        if let Some(before) = outcome.before {
+            reply["before"] = json!(before);
+        }
+        Ok(reply)
+    }
+
+    fn move_file(&self, params: &Value) -> Result<Value, RpcError> {
+        let source = local_target(decode_target(
+            params
+                .get("source")
+                .ok_or_else(|| RpcError::new("fs.move requires source"))?,
+        )?);
+        let destination = local_target(decode_target(
+            params
+                .get("destination")
+                .ok_or_else(|| RpcError::new("fs.move requires destination"))?,
+        )?);
+        let options: fr_fs_domain::fs_types::FsMoveOptions =
+            serde_json::from_value(params.get("options").cloned().unwrap_or_else(|| json!({})))
+                .map_err(|error| RpcError::new(format!("move options: {error}")))?;
+        let policy = decode_policy(
+            params
+                .get("policy")
+                .ok_or_else(|| RpcError::new("fs.move requires policy"))?,
+        )?;
+        let policy_value = self.policy_value(&policy)?;
+        let outcome = self
+            .domain
+            .move_file(&source, &destination, &options, Some(&policy_value))
+            .map_err(fs_error)?;
+        serde_json::to_value(&outcome)
+            .map_err(|error| RpcError::new(format!("move result encode failed: {error}")))
     }
 
     fn mkdir(&self, params: &Value) -> Result<Value, RpcError> {

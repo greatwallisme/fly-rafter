@@ -14,10 +14,17 @@ use crate::schema::Schema;
 /// the surface and rejects foreign keys at assembly until the row
 /// reader lands (historical storage-working-directory review P1 #11).
 pub(super) fn working_directory_row() -> Schema {
-    object(vec![optional_string_property(
-        "default-directory",
-        "Absolute execution-world fallback directory; omitted values use the launch directory.",
-    )])
+    object(vec![
+        optional_string_property(
+            "default-directory",
+            "Absolute execution-world fallback directory; omitted values use the launch directory.",
+        ),
+        boolean_default_property(
+            "required",
+            true,
+            "Keep the directory context when optional runtime context is suppressed. Defaults to true.",
+        ),
+    ])
 }
 
 /// The `fr-time-context` declaration (the dsh `dsh-time-context` Config

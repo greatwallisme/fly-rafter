@@ -42,11 +42,11 @@ fn working_directory_config_pins_the_single_optional_key() {
         .iter()
         .map(|property| property.name.as_str())
         .collect();
-    assert_eq!(names, vec!["default-directory"]);
+    assert_eq!(names, vec!["default-directory", "required"]);
     assert!(violations_empty(schema, &serde_json::json!({})));
     assert!(violations_empty(
         schema,
-        &serde_json::json!({ "default-directory": "/repo" })
+        &serde_json::json!({ "default-directory": "/repo", "required": false })
     ));
     assert!(
         first_message(schema, &serde_json::json!({ "unknown": true })).contains("unknown"),

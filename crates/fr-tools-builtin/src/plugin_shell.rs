@@ -45,7 +45,7 @@ mod tool_registrations;
 use tool_registrations::register_tools;
 
 pub use tool_registrations::{
-    ask_user_question_registration, cordis_inspect_list_registration,
+    apply_patch_registration, ask_user_question_registration, cordis_inspect_list_registration,
     cordis_inspect_query_registration, create_goal_registration, exit_plan_mode_registration,
     get_goal_registration, job_kill_registration, job_list_registration, job_output_registration,
     load_workspace_dependencies_registration, persistent_bash_registration,
@@ -55,7 +55,7 @@ pub use tool_registrations::{
     terminal_list_registration, terminal_open_registration, terminal_read_registration,
     terminal_send_registration, terminal_send_registration_with, terminal_signal_registration,
     todo_write_registration, update_goal_registration, web_fetch_registration,
-    web_search_registration, working_directory_registration,
+    web_search_registration,
 };
 mod activation;
 #[cfg(feature = "plugin")]

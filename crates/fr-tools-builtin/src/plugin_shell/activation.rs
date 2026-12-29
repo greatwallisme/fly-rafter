@@ -150,6 +150,14 @@ pub(super) unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         }
     };
+    let observation_enabled = match config_value.get("fs-observation-policy") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(other) => {
+            eprintln!("fr-tools-builtin: setup refused: invalid fs-observation-policy {other}");
+            return std::ptr::null_mut();
+        }
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -163,6 +171,7 @@ pub(super) unsafe extern "C" fn setup(
         &terminal_config,
         &persistent_config,
         fs_backend,
+        observation_enabled,
     ) else {
         // Decline activation (null handle): a half-wired tools fabric
         // must not exist.
@@ -205,7 +214,8 @@ pub(super) unsafe extern "C" fn call(
         state
             .fs()
             .serve(crate::service::PLUGIN_NAME, method, payload)
-    } else if (crate::service::METHOD_READ_EXECUTE..=crate::service::METHOD_EDIT_PRESENTATION_META)
+    } else if (crate::service::METHOD_READ_EXECUTE
+        ..=crate::service::METHOD_APPLY_PATCH_PRESENTATION_META)
         .contains(&method)
     {
         let deps = crate::fs_tools::FsToolDeps {

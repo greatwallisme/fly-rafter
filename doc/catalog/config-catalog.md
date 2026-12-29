@@ -673,6 +673,7 @@ Plugins: 62.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `fs-backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Filesystem backend: the host-local fs domain or the remote SSH helper filesystem provider face (PRD 19.2 entry 141). |
+| `fs-observation-policy` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Require an authoritative prior read before write/edit/delete/apply_patch (the dsh fs-observation-policy row, disabled in the shipped bundles). |
 | `default-max-goal-rounds` | number 或 null 或 表达式（!!js） | 否 | 256.0 | — | Total rounds used when a create request omits its own cap. |
 | `delivery-history-days` | integer 或 null 或 表达式（!!js） | 否 | 30 | — | Delivery-history window retained per task, in days. |
 | `delivery-history-records` | integer 或 null 或 表达式（!!js） | 否 | 200 | — | Retained delivery records per task; the older of the cap and the window wins. |

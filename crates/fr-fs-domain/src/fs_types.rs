@@ -59,6 +59,15 @@ pub enum FsErrorCode {
     /// A cancellation cut the operation short.
     #[serde(rename = "FS_ABORTED")]
     Aborted,
+    /// An unmatched patch hunk.
+    #[serde(rename = "FS_PATCH_MISMATCH")]
+    PatchMismatch,
+    /// A move whose source and destination resolve to one target.
+    #[serde(rename = "FS_SAME_TARGET")]
+    SameTarget,
+    /// A create whose target already exists.
+    #[serde(rename = "FS_ALREADY_EXISTS")]
+    AlreadyExists,
 }
 
 impl FsErrorCode {
@@ -80,6 +89,9 @@ impl FsErrorCode {
             Self::EditNotFound => "FS_EDIT_NOT_FOUND",
             Self::AmbiguousEdit => "FS_AMBIGUOUS_EDIT",
             Self::Aborted => "FS_ABORTED",
+            Self::PatchMismatch => "FS_PATCH_MISMATCH",
+            Self::SameTarget => "FS_SAME_TARGET",
+            Self::AlreadyExists => "FS_ALREADY_EXISTS",
         }
     }
 }
@@ -261,4 +273,50 @@ pub struct FsEditOutcome {
     pub before: String,
     /// The LF-normalized content after the edit.
     pub after: String,
+}
+
+/// Outcome of a file removal (dsh `FsDeleteOutcome`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsDeleteOutcome {
+    /// The bounded LF-normalized removed text, or `None` when no basis
+    /// is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// Options for moving a file, optionally patching it (dsh `moveFile`
+/// options).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsMoveOptions {
+    /// Optional hunks applied to the source text before publishing the
+    /// destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunks: Option<Vec<crate::fs_patch::PatchHunk>>,
+    /// The source version guard; omission edits unconditionally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_source: Option<String>,
+    /// The destination write guard; omission writes unconditionally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_destination: Option<FsWriteIntent>,
+}
+
+/// Outcome of a file move (dsh `FsMoveOutcome`): the bounded LF source
+/// basis, the destination outcome, and whether the source was removed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsMoveOutcome {
+    /// The bounded LF-normalized source text, or `None` when no basis is
+    /// available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_before: Option<String>,
+    /// The destination write outcome.
+    pub destination: FsWriteOutcome,
+    /// Whether the source file was removed after the destination was
+    /// published.
+    pub source_deleted: bool,
+    /// The source-removal failure when the destination was published but
+    /// the source remains.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_failure: Option<FsError>,
 }

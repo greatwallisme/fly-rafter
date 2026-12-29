@@ -289,7 +289,11 @@ pub(crate) unsafe extern "C" fn setup(
         eprintln!("fr: working-directory: {error}");
         return std::ptr::null_mut();
     }
-    if let Err(error) = register_context(&outbound) {
+    let context_required = config_value
+        .get("required")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if let Err(error) = register_context(&outbound, context_required) {
         eprintln!("fr: working-directory: {error}");
         return std::ptr::null_mut();
     }
@@ -479,8 +483,8 @@ mod tests {
             serde_json::from_slice(&projection_registration_bytes()).expect("projection bytes");
         assert_eq!(projection, projection_registration_spec());
         let context: Value =
-            serde_json::from_slice(&context_registration_bytes()).expect("context bytes");
-        assert_eq!(context, context_registration_spec());
+            serde_json::from_slice(&context_registration_bytes(true)).expect("context bytes");
+        assert_eq!(context, context_registration_spec(true));
         let types: Value =
             serde_json::from_slice(&declared_event_types_bytes()).expect("declare bytes");
         assert_eq!(
@@ -519,7 +523,7 @@ mod tests {
             json!({ "service": "working-directory", "method": 900 })
         );
 
-        let context = context_registration_spec();
+        let context = context_registration_spec(true);
         assert_eq!(context["name"], json!("working-directory:current"));
         assert_eq!(context["order"], json!(100.0));
         assert_eq!(context["interpolate"], json!(false));

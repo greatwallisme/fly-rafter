@@ -325,7 +325,7 @@ pub fn register_projection(outbound: &Outbound) -> Result<(), String> {
 /// # Errors
 ///
 /// The transport or registry refusal.
-pub fn register_context(outbound: &Outbound) -> Result<(), String> {
+pub fn register_context(outbound: &Outbound, required: bool) -> Result<(), String> {
     // The owner-keyed release first: the kernel delivers
     // `RELEASE_BY_OWNER` through the failed-setup rollback too, so a
     // refused watch must abort before the context registers — the other
@@ -342,7 +342,7 @@ pub fn register_context(outbound: &Outbound) -> Result<(), String> {
         .require(
             system_prompt::SERVICE_NAME,
             system_prompt::METHOD_REGISTER_CONTEXT,
-            &context_registration_bytes(),
+            &context_registration_bytes(required),
         )
         .map(|_| ())
         .map_err(|(_, detail)| format!("context register: {}", error_message(&detail)))
@@ -364,8 +364,8 @@ pub fn projection_registration_bytes() -> Vec<u8> {
 /// The context registration document (the dsh `working-directory:current`
 /// shape over the fr textProvider carrier).
 #[must_use]
-pub fn context_registration_bytes() -> Vec<u8> {
-    serde_json::to_vec(&context_registration_spec()).unwrap_or_default()
+pub fn context_registration_bytes(required: bool) -> Vec<u8> {
+    serde_json::to_vec(&context_registration_spec(required)).unwrap_or_default()
 }
 
 /// The projection registration payload (the pinned shape).
@@ -388,7 +388,7 @@ pub fn projection_registration_spec() -> Value {
 
 /// The context registration payload (the pinned shape).
 #[must_use]
-pub fn context_registration_spec() -> Value {
+pub fn context_registration_spec(required: bool) -> Value {
     serde_json::json!({
         "name": "working-directory:current",
         "order": 100.0,
@@ -399,7 +399,7 @@ pub fn context_registration_spec() -> Value {
             },
         },
         "interpolate": false,
-        "required": true,
+        "required": required,
     })
 }
 
@@ -547,7 +547,7 @@ mod tests {
     fn register_context_pairs_the_require_with_the_release_watch() {
         let recorded: &'static Recorded = Box::leak(Box::default());
         let outbound = Outbound::new(recorded_exports(recorded));
-        register_context(&outbound).expect("context registration");
+        register_context(&outbound, true).expect("context registration");
         assert_eq!(
             recorded.requires.lock().expect("lock").as_slice(),
             &[(
@@ -694,7 +694,7 @@ mod tests {
             ..Recorded::default()
         }));
         let outbound = Outbound::new(recorded_exports(recorded));
-        let error = register_context(&outbound).expect_err("refused watch");
+        let error = register_context(&outbound, true).expect_err("refused watch");
         assert!(
             error.contains("watch"),
             "the watch refusal surfaces: {error}"

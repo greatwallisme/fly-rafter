@@ -960,6 +960,12 @@ pub mod fs_ssh {
     pub const METHOD_MKDIR: u32 = 13;
     /// Filesystem watching refusal.
     pub const METHOD_WATCH: u32 = 14;
+    /// Guarded atomic hunk patch.
+    pub const METHOD_PATCH_TEXT: u32 = 15;
+    /// Guarded removal.
+    pub const METHOD_DELETE_FILE: u32 = 16;
+    /// Guarded move (optionally patched).
+    pub const METHOD_MOVE_FILE: u32 = 17;
 }
 
 /// The `'subprocess-ssh'` provider face (owner crate `fr-subprocess-ssh`;

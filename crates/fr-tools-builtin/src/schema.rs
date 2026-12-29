@@ -13,6 +13,9 @@
 
 use serde_json::{Value, json};
 
+mod apply_patch;
+pub use apply_patch::{apply_patch_output_schema, apply_patch_parameters};
+
 use crate::catalog_gen;
 use crate::tools::timeout_ms_description;
 
@@ -541,38 +544,6 @@ pub fn web_fetch_output_schema() -> Value {
                 ],
             },
             "truncated": { "type": "boolean", "required": true },
-        },
-    })
-}
-
-/// The `working_directory` parameter table (the catalog-frozen base;
-/// the single optional `cd` row).
-#[must_use]
-pub fn working_directory_parameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "cd": {
-                "type": "string",
-                "description": catalog_gen::WORKING_DIRECTORY_CD_TEXT,
-            },
-        },
-    })
-}
-
-/// The `working_directory` output contract (the dsh `defineTool`
-/// `output.schema` verbatim shape).
-#[must_use]
-pub fn working_directory_output_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "cwd": {
-                "type": "string",
-                "required": true,
-                "description": catalog_gen::WORKING_DIRECTORY_CWD_TEXT,
-            },
         },
     })
 }

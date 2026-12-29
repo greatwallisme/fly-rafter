@@ -16,7 +16,6 @@
 use serde_json::Value;
 use serde_json::json;
 
-use crate::catalog_gen;
 use crate::fs_diff;
 use crate::fs_domain::FsDomain;
 use crate::fs_read_render;
@@ -453,7 +452,7 @@ fn write_execute(
     let _ = deps.seams.capture_before(agent, &target.target_key);
     let outcome = deps
         .fs
-        .write_text(&target, &content, Some(&intent), policy.as_ref())
+        .write_text(&target, &content, intent.as_ref(), policy.as_ref())
         .map_err(|error| mutation_failure(error, policy.as_ref(), &target.display_path))?;
     Ok(write_mutation_result(deps.gate, &target, &outcome, agent))
 }
@@ -493,7 +492,7 @@ fn edit_execute(
         // the capture sees the content the tool is about to replace).
         let _ = deps.seams.capture_before(agent, &target.target_key);
         deps.fs
-            .edit_text(&target, &request, Some(&version), policy.as_ref())
+            .edit_text(&target, &request, version.as_deref(), policy.as_ref())
     };
     match run() {
         Ok(outcome) => Ok(edit_mutation_result(deps.gate, &target, &outcome, agent)),
@@ -884,13 +883,7 @@ pub(crate) fn present_result_edit(arguments: &Value, result: &Value) -> Option<V
 /// the closing period — the extracted segment rule).
 #[must_use]
 pub fn write_section_text(edit_registered: bool) -> String {
-    let segments = catalog_gen::WRITE_SECTION_TEXTS;
-    let mut text = String::from(segments[0]);
-    if edit_registered {
-        text.push_str(segments[1]);
-    }
-    text.push_str(segments[2]);
-    text
+    crate::tool_texts_v4::write_guidance(edit_registered)
 }
 
 /// Serves one fs-tool method invocation (the third export-table band:
@@ -916,6 +909,10 @@ pub fn serve(deps: &FsToolDeps<'_>, method: u32, payload: &[u8]) -> Result<Vec<u
         }
         crate::service::METHOD_EDIT_EXECUTE => {
             return serve_execute(deps, ToolKind::Edit, &request);
+        }
+        crate::service::METHOD_APPLY_PATCH_EXECUTE
+            ..=crate::service::METHOD_APPLY_PATCH_PRESENTATION_META => {
+            return crate::apply_patch_tool::serve(deps, method, &request);
         }
         METHOD_READ_RENDER => json!(render_read(&request["args"], &request["value"])?),
         METHOD_WRITE_RENDER => json!(render_write(&request["args"], &request["value"])?),
@@ -1214,7 +1211,7 @@ mod tests {
             Self {
                 scratch,
                 fs,
-                gate: ObservedStateGate::new(),
+                gate: ObservedStateGate::new(true),
                 seams: ScriptSeams {
                     policy: Some(json!({
                         "mode": mode,
@@ -1643,13 +1640,11 @@ escalation available — retry this exact operation once with sandbox_permission
     fn write_section_composes_conditionally() {
         assert_eq!(
             write_section_text(true),
-            "Read an existing file before overwriting it with write (the default \
-fs-observation-policy requires it) and prefer edit for targeted changes."
+            "Read an existing file before overwriting it with write and prefer edit for targeted changes."
         );
         assert_eq!(
             write_section_text(false),
-            "Read an existing file before overwriting it with write (the default \
-fs-observation-policy requires it)."
+            "Read an existing file before overwriting it with write."
         );
     }
 }
