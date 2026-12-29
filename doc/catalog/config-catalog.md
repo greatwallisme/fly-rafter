@@ -106,14 +106,25 @@ Plugins: 62.
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `threshold-ratio` | number 或 null 或 表达式（!!js） | 否 | — | — | Window fraction for pressure; capped at context window minus reserved output and headroom tokens. Defaults to 0.8. |
-| `headroom-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Additional pressure headroom beyond the routed output reservation. Non-negative integer; defaults to 65536. |
-| `retain-ratio` | number 或 null 或 表达式（!!js） | 否 | — | — | Recent context retained as a fraction of context window minus reserved output tokens. Defaults to 0.16. |
-| `retain-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Absolute recent-context budget; mutually exclusive with retain-ratio. |
+| `threshold-ratio` | number 或 null 或 表达式（!!js） | 否 | — | — | Window fraction for pressure; capped at context window minus headroom tokens. Defaults to 0.9. |
+| `headroom-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Tokens of the context window the pressure trigger keeps free. Non-negative integer; defaults to 32768. |
+| `retain-tail` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Keep the newest messages after the checkpoint; false records them in the checkpoint as text. Defaults to false. |
+| `retain-ratio` | number 或 null 或 表达式（!!js） | 否 | — | — | With retain-tail: recent context retained as a fraction of context window minus reserved output tokens. Defaults to 0.16. |
+| `retain-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | With retain-tail: absolute recent-context budget; mutually exclusive with retain-ratio. |
+| `quote-ratio` | number 或 null 或 表达式（!!js） | 否 | — | — | Without retain-tail: window fraction capping the quoted dialogue; the smaller of this and quote-tokens applies. Defaults to 0.16. |
+| `quote-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Without retain-tail: absolute cap on the quoted dialogue; 0 omits it. Defaults to 32768. |
+| `quote-before-summary` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Without retain-tail: place the quoted dialogue before the summary instead of after it. Defaults to false. |
+| `include-failed-tool-calls` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Without retain-tail: record a tool call whose result is an error, with that result as [Tool error]. Defaults to false. |
 | `summarization-provider` | string 或 null 或 表达式（!!js） | 否 | — | — | Summary provider; set together with summarization-model, or inherit the conversation target. |
 | `summarization-model` | string 或 null 或 表达式（!!js） | 否 | — | — | Summary model; set together with summarization-provider, or inherit the conversation target. |
-| `max-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Provider generation cap for summarization. Defaults to the resolved headroom; an explicit cap must be positive. |
-| `compaction-retries` | integer 或 null 或 表达式（!!js） | 否 | — | — | Extra attempts after the first compaction when pressure remains above threshold. Defaults to 1. |
+| `max-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Provider generation cap for summarization. Defaults to a configured headroom-tokens, otherwise 65536; an explicit cap must be positive. |
+| `min-summary-tokens` | integer 或 null 或 表达式（!!js） | 否 | — | — | Smallest output cap a summary request is sent with. Defaults to 16384, or max-tokens when lower; an explicit value must be positive and at most max-tokens. |
+| `max-summary-omissions` | integer 或 null 或 表达式（!!js） | 否 | — | — | Most times one compaction drops its oldest messages from a summary request that did not fit; 0 never drops. Defaults to 3. |
+| `summary-tool-result-limits` | object 或 null 或 表达式（!!js） | 否 | — | — | Budgets for cutting long tool arguments and results in the recent messages a checkpoint records, and long tool results in a summary request that did not fit. |
+| `summary-tool-result-limits.threshold-chars` | integer 或 null 或 表达式（!!js） | 否 | — | — | Text length above which the middle of a result is cut. Positive integer. |
+| `summary-tool-result-limits.head-chars` | integer 或 null 或 表达式（!!js） | 否 | — | — | Leading characters kept. Non-negative integer. |
+| `summary-tool-result-limits.tail-chars` | integer 或 null 或 表达式（!!js） | 否 | — | — | Trailing characters kept. Non-negative integer; head, the cut marker, and tail must fit threshold-chars. |
+| `max-pressure-failures` | integer 或 null 或 表达式（!!js） | 否 | — | — | Consecutive failed step-boundary compactions on one routed model before steps stop requesting summaries. Defaults to 3. |
 | `max-overflow-retries` | integer 或 null 或 表达式（!!js） | 否 | — | — | Maximum retries after canonical context overflow; 0 disables recovery. Defaults to 1. |
 | `model-policies` | array 或 null 或 表达式（!!js） | 否 | — | — | Exact provider/model overrides; duplicate targets fail plugin load. |
 | `auto` | boolean 或 null 或 表达式（!!js） | 否 | — | — | Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to true. |

@@ -1,5 +1,6 @@
+use super::tests_seed::*;
 use super::{
-    EV_DISPOSED, EV_PRE_STEP, EV_REQUEST_ERROR, EV_SESSION_EVENT, EV_STATUS, MODE_WATERFALL,
+    EV_DISPOSED, EV_PRE_STEP, EV_REQUEST_FINISH, EV_SESSION_EVENT, EV_STATUS, MODE_WATERFALL,
     ShellState, WindowGuard, maintenance_begin,
 };
 use crate::config::resolve_config;
@@ -29,8 +30,8 @@ fn checkpoint_batch(text: &str) -> serde_json::Value {
 /// scripted measurement; `'llm'` answers the scripted model info and
 /// generation batches; `'agent'` answers the scripted route facts and
 /// serves the real maintenance-window state machine.
-struct TestHost {
-    sessions: Mutex<SessionService>,
+pub(super) struct TestHost {
+    pub(super) sessions: Mutex<SessionService>,
     llm_batches: Mutex<Vec<serde_json::Value>>,
     agent_route: Mutex<Option<(Option<String>, Option<String>)>>,
     agent_fails: AtomicBool,
@@ -515,6 +516,10 @@ fn harness(
 
 /// The harness over an explicit user-message seed count (the
 /// compact-now null-range fixture seeds none).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the full-fidelity harness wires the session store, meter, llm, and agent doubles in one place"
+)]
 fn harness_seeded(
     name: &str,
     llm_batches: Vec<serde_json::Value>,
@@ -562,6 +567,23 @@ fn harness_seeded(
                 "id": format!("usr-{index}"),
                 "content": [{ "type": "text", "text": format!("turn {index}") }],
                 "source": { "kind": "user" },
+            },
+            "surfaceOp": "append",
+        }));
+    }
+    if user_messages > 0 {
+        // The answered-history boundary needs a last assistant reply.
+        seed(serde_json::json!({
+            "id": "s1", "type": "assistant/message",
+            "data": {
+                "turn": 1,
+                "step": 1,
+                "message": {
+                    "role": "assistant",
+                    "id": "asst-0",
+                    "content": [{ "type": "text", "text": "reply" }],
+                    "source": { "kind": "model", "provider": "deepseek", "model": "m1" },
+                },
             },
             "surfaceOp": "append",
         }));
@@ -699,13 +721,13 @@ fn pre_step_compacts_and_defers() {
         "the untouched chain echoes the payload (the identity continuation)"
     );
     // The trigger math pins at the decision's own numbers: with the
-    // routed max-tokens reserved and the 64k headroom, the threshold
-    // is floor(min(window × 0.8, budget − 65536)).
+    // 32k headroom and the 0.9 ratio, the threshold is
+    // floor(min(window × 0.9, window − 32768)).
     let policy = crate::config::resolve_target_policy(&state.config, "deepseek", "m1");
     let spec = crate::config::resolve_compact_spec(&policy, 200_000, 8_192).expect("spec");
     assert_eq!(
-        spec.threshold_tokens, 126_272,
-        "floor(min(200000×0.8, (200000−8192)−65536))"
+        spec.threshold_tokens, 167_232,
+        "floor(min(200000×0.9, 200000−32768))"
     );
     let types = event_types(&host);
     assert!(types.contains(&"compaction/start".to_owned()));
@@ -804,6 +826,10 @@ fn missing_capacity_warns_once_and_defers() {
 /// instruction (the dsh `buildSummarizationInput` plus the appended
 /// directive).
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the test seeds the full session and pins the composed request in one place"
+)]
 fn summarize_request_composes_the_cacheable_prefix() {
     let gate = serde_json::json!({ "auto": true });
     let (_sessions_root, mut state, host) =
@@ -829,7 +855,7 @@ fn summarize_request_composes_the_cacheable_prefix() {
             },
             "surfaceOp": "append",
         }));
-        for index in 0..4 {
+        for index in 0..2 {
             seed(serde_json::json!({
                 "id": "s1", "type": "user/message",
                 "data": {
@@ -840,6 +866,18 @@ fn summarize_request_composes_the_cacheable_prefix() {
                 "surfaceOp": "append",
             }));
         }
+        seed(serde_json::json!({
+            "id": "s1", "type": "assistant/message",
+            "data": {
+                "turn": 1, "step": 1,
+                "message": {
+                    "role": "assistant", "id": "asst-0",
+                    "content": [{ "type": "text", "text": "reply" }],
+                    "source": { "kind": "model", "provider": "deepseek", "model": "m1" },
+                },
+            },
+            "surfaceOp": "append",
+        }));
         seed(serde_json::json!({
             "id": "s1", "type": "request/header",
             "data": {
@@ -864,7 +902,7 @@ fn summarize_request_composes_the_cacheable_prefix() {
     assert_eq!(
         messages.len(),
         5,
-        "system head + the shadowed users + the directive"
+        "system head + the shadowed users + the assistant reply + the directive"
     );
     let head = &messages[0];
     assert_eq!(head["kind"], "durable");
@@ -873,7 +911,11 @@ fn summarize_request_composes_the_cacheable_prefix() {
         assert_eq!(message["kind"], "durable");
         assert_eq!(
             message["message"]["content"][0]["text"],
-            format!("turn {index}"),
+            if index < 2 {
+                format!("turn {index}")
+            } else {
+                "reply".to_owned()
+            },
             "the shadowed messages ride in surface order"
         );
     }
@@ -881,7 +923,7 @@ fn summarize_request_composes_the_cacheable_prefix() {
     assert_eq!(directive["kind"], "user-input");
     assert_eq!(
         directive["content"][0]["text"],
-        crate::prompts::COMPACTION_INSTRUCTION,
+        crate::prompts_v4::COMPACTION_INSTRUCTION,
         "exactly one final user message carries the instruction"
     );
     assert_eq!(
@@ -901,11 +943,11 @@ fn request_error_recovery_rules_retry_then_budget_exhausts() {
     let (_sessions_root, mut state, _host) =
         harness("overflow", vec![checkpoint_batch("checkpoint body")], true);
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the recovery rules a retry");
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(
         reply, failure,
@@ -928,8 +970,8 @@ fn bookkeeping_resets_the_overflow_sequence() {
         true,
     );
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the first overflow rules a retry");
     let _ = status;
     // The retry rides a real forced compaction: the reduction
@@ -951,7 +993,8 @@ fn bookkeeping_resets_the_overflow_sequence() {
         br#"{"sessionId":"s1","status":"idle"}"#,
     );
     assert_eq!(status, STATUS_OK);
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+    seed_assistant_reply(&host);
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(
         reply, RETRY_CHAIN_VALUE,
@@ -966,7 +1009,7 @@ fn bookkeeping_resets_the_overflow_sequence() {
 /// reclamation).
 #[test]
 fn session_disposed_reclaims_the_overflow_rows() {
-    let (_sessions_root, mut state, _host) = harness(
+    let (_sessions_root, mut state, host) = harness(
         "disposed",
         vec![
             checkpoint_batch("first checkpoint"),
@@ -975,8 +1018,8 @@ fn session_disposed_reclaims_the_overflow_rows() {
         true,
     );
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the overflow marks the session");
     assert!(
@@ -988,6 +1031,7 @@ fn session_disposed_reclaims_the_overflow_rows() {
         "the retry counter lands on the session row"
     );
 
+    seed_assistant_reply(&host);
     let (status, _reply) = drive(&mut state, EV_DISPOSED, br#"{"sessionId":"s1"}"#);
     assert_eq!(status, STATUS_OK);
     assert!(
@@ -1001,7 +1045,7 @@ fn session_disposed_reclaims_the_overflow_rows() {
 
     // A same-id session starts from a clean sequence: the first
     // overflow rules a retry again instead of reading a stale budget.
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(
         reply, RETRY_CHAIN_VALUE,
@@ -1034,81 +1078,6 @@ fn capture_failure_leaves_the_paired_failed_close() {
     state.join_relay();
 }
 
-/// Builds one user/message event body carrying `count` image
-/// attachments (the decision writer's target shape).
-fn image_user_body(id: &str, count: usize) -> serde_json::Value {
-    serde_json::json!({
-        "role": "user",
-        "id": id,
-        "content": (0..count)
-            .map(|index| serde_json::json!({
-                "type": "image",
-                "attachment": {
-                    "attachmentId": format!("a-{id}-{index}"),
-                    "mediaType": "image/png",
-                    "bytes": 10,
-                    "width": 1,
-                    "height": 1,
-                },
-            }))
-            .collect::<Vec<_>>(),
-        "source": { "kind": "user" },
-    })
-}
-
-/// Appends one plain text user message to the live session.
-fn seed_plain_user(host: &TestHost) {
-    let mut sessions = host.sessions.lock().expect("host session lock");
-    session_dispatch(
-        fr_wire::services::session_persistence::METHOD_SESSION_APPEND,
-        serde_json::json!({
-            "id": "s1", "type": "user/message",
-            "data": {
-                "role": "user",
-                "id": "usr-trailer",
-                "content": [{ "type": "text", "text": "after" }],
-                "source": { "kind": "user" },
-            },
-            "surfaceOp": "append",
-        })
-        .to_string()
-        .as_bytes(),
-        &mut sessions,
-    )
-    .expect("seed plain user");
-}
-
-/// Appends one image-carrying user message to the live session.
-fn seed_image_user(host: &TestHost, id: &str, count: usize) {
-    let mut sessions = host.sessions.lock().expect("host session lock");
-    session_dispatch(
-        fr_wire::services::session_persistence::METHOD_SESSION_APPEND,
-        serde_json::json!({
-            "id": "s1", "type": "user/message", "data": image_user_body(id, count),
-            "surfaceOp": "append",
-        })
-        .to_string()
-        .as_bytes(),
-        &mut sessions,
-    )
-    .expect("seed image user");
-}
-
-/// The failing summary batch: a terminal error finish carrying the
-/// `IMAGE_OFFLOAD_REQUIRED` failure facts.
-fn offload_fail_batch(count: u64) -> serde_json::Value {
-    serde_json::json!({
-        "generationId": "g1",
-        "chunks": [
-            { "type": "finish", "reason": { "kind": "error", "failure": {
-                "message": "offload", "code": "IMAGE_OFFLOAD_REQUIRED",
-                "offloadImages": count,
-            } } },
-        ],
-        "done": true,
-    })
-}
-
 /// The overflow recovery rides the pruner and the summary-error
 /// offload arm: the failing summary reports one offload, the
 /// built-in consumer lands the decision in the transaction view,
@@ -1125,10 +1094,11 @@ fn overflow_offload_recovery_completes_with_marks() {
     // A trailing plain node keeps the image inside the shadowed
     // region (the selection retains the newest surface node).
     seed_plain_user(&host);
+    seed_assistant_reply(&host);
 
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the recovery rules a retry");
 
@@ -1167,8 +1137,8 @@ fn overflow_offload_recovery_completes_with_marks() {
     seed_image_user(&host2, "u-other", 1);
     seed_plain_user(&host2);
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state2, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state2, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, failure, "the unmatched code never recovers");
     let types = event_types(&host2);
@@ -1189,8 +1159,8 @@ fn request_error_offload_arm_rules_retry() {
     seed_image_user(&host, "u-a", 1);
     seed_image_user(&host, "u-b", 2);
 
-    let failure = br#"{"sessionId":"s1","failure":{"message":"budget","code":"IMAGE_OFFLOAD_REQUIRED","offloadImages":2}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+    let failure = br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"budget","code":"IMAGE_OFFLOAD_REQUIRED","offloadImages":2}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the landed offload rules a retry");
 
@@ -1218,12 +1188,12 @@ fn request_error_offload_arm_rules_retry() {
     let data = serde_json::Value::Object(unknown.data.clone());
     let targets = data["targets"].as_array().expect("targets");
     assert_eq!(targets.len(), 2);
-    // The harness seeds four plain users first, so the image
-    // messages occupy surface nodes 6 and 7; the oldest two
+    // The harness seeds four plain users and an assistant reply first,
+    // so the image messages occupy surface nodes 7 and 8; the oldest two
     // occurrences spread across both in surface order.
-    assert_eq!(targets[0]["seq"], serde_json::json!(6));
+    assert_eq!(targets[0]["seq"], serde_json::json!(7));
     assert_eq!(targets[0]["imageIndexes"], serde_json::json!([0]));
-    assert_eq!(targets[1]["seq"], serde_json::json!(7));
+    assert_eq!(targets[1]["seq"], serde_json::json!(8));
     assert_eq!(targets[1]["imageIndexes"], serde_json::json!([0]));
     drop(sessions);
     // The durable repair never compacts and never spends overflow
@@ -1234,8 +1204,8 @@ fn request_error_offload_arm_rules_retry() {
         "the offload arm never compacts: {types:?}"
     );
     let overflow =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, overflow);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, overflow);
     assert_eq!(status, STATUS_OK);
     let types = event_types(&host);
     assert!(
@@ -1254,8 +1224,8 @@ fn request_error_offload_arm_rules_retry() {
 #[test]
 fn request_error_offload_arm_defers_without_targets() {
     let (_sessions_root, mut state, _host) = harness("offload-defer", vec![], true);
-    let failure = br#"{"sessionId":"s1","failure":{"message":"budget","code":"IMAGE_OFFLOAD_REQUIRED","offloadImages":1}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+    let failure = br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"budget","code":"IMAGE_OFFLOAD_REQUIRED","offloadImages":1}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, failure, "the untouched chain echoes the payload");
     state.join_relay();
@@ -1319,8 +1289,8 @@ fn overflow_prune_lands_shadow_priced_replacements() {
     }
 
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the prune progress rules a retry");
 
@@ -1399,9 +1369,10 @@ fn summary_error_payload_pins_and_identity_means_no_recovery() {
     );
     seed_image_user(&host2, "u-reprepare", 1);
     seed_plain_user(&host2);
+    seed_assistant_reply(&host2);
     let failure =
-        br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
-    let (status, reply) = drive(&mut state2, EV_REQUEST_ERROR, failure);
+        br#"{"sessionId":"s1","reason":{"kind":"error","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}}"#;
+    let (status, reply) = drive(&mut state2, EV_REQUEST_FINISH, failure);
     assert_eq!(status, STATUS_OK);
     assert_eq!(reply, RETRY_CHAIN_VALUE, "the recovery rules the retry");
     let begins = host2.begin_log.lock().expect("begin log").clone();
@@ -2084,7 +2055,7 @@ fn descriptor_pins_provide_inject_and_listen() {
             "agent/pre-step": 1,
             "agent/status": 2,
             "session/event-assistant": 3,
-            "agent/request-error": 4,
+            "agent/request-finish": 4,
             "session/disposed": 5,
         })
     );
@@ -2241,10 +2212,10 @@ fn manual_compaction_lands_the_full_face() {
     assert!(result["endSeq"].is_u64());
     assert_eq!(
         result["shadowedSeqs"].as_array().expect("seqs").len(),
-        3,
-        "the selection keeps the newest surface node (the dsh retain-0 walk)"
+        5,
+        "the selection covers the answered history (the dsh answered-history boundary)"
     );
-    assert_eq!(result["shadowedTokenCount"], 180_000);
+    assert_eq!(result["shadowedTokenCount"], 300_000);
     assert!(result["shadowedRange"]["start"].is_u64());
     assert!(result["shadowedRange"]["end"].is_u64());
     let summary = result["summary"].as_array().expect("summary blocks");
@@ -2287,7 +2258,7 @@ fn manual_compaction_lands_the_full_face() {
             result["shadowedSeqs"].as_array().expect("seqs").len() as u64,
             result["shadowedTokenCount"].as_u64().expect("tokens"),
         ),
-        "Compacted 3 history items (~180000 tokens)."
+        "Compacted 5 history items (~300000 tokens)."
     );
     // The busy admission re-rules under a running agent (the idle
     // gate rides the agent face, not a shell flag).

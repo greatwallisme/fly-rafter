@@ -460,8 +460,7 @@ impl std::fmt::Debug for PromptService {
 }
 
 impl PromptService {
-    /// Builds the service over one registry configuration, one compose
-    /// configuration, and a filesystem seam.
+    /// Builds the service over one registry configuration, compose configuration, and filesystem seam.
     ///
     /// # Errors
     ///
@@ -471,10 +470,11 @@ impl PromptService {
         instruction_config: &InstructionConfig,
         seam: Box<dyn FileSeam>,
     ) -> Result<Self, crate::interpolate::PromptError> {
-        let no_env = |_: &str| None::<String>;
+        let env = |name: &str| fr_config::process::var(name).ok();
+        let cwd = crate::instructions::config::process_cwd();
         Ok(Self {
             registry: SystemPromptRegistry::new(registry_config)?,
-            compose_config: resolve_config(instruction_config, &no_env, &default_home(), "/"),
+            compose_config: resolve_config(instruction_config, &env, &default_home(), &cwd),
             sessions: std::collections::HashMap::new(),
             seam,
             require: None,

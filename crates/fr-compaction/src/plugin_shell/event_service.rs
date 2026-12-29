@@ -1,7 +1,8 @@
 use super::{
-    DisposedMirror, FailureFacts, HeaderOnlyView, HostLink, MaintenanceWindow, PreStepMirror,
-    Relay, RemoteMeter, RequestErrorMirror, SessionEventMirror, ShellState, StatusMirror,
-    SummaryErrorEvent, WindowAbortProbe, log_info, log_warn, log_warn_global,
+    DisposedMirror, FailureFacts, HeaderOnlyView, HostLink, MaintenanceWindow,
+    ModelSelectionMirror, PreStepMirror, Relay, RemoteMeter, RequestFinishMirror,
+    SessionEventMirror, ShellState, StatusMirror, SummaryErrorEvent, WindowAbortProbe, log_info,
+    log_warn, log_warn_global,
 };
 use crate::config::ResolvedConfig;
 use crate::config::resolve_target_policy;
@@ -15,6 +16,7 @@ use crate::llm_face::SummarizeStream;
 use crate::llm_face::SummarizeTarget;
 use crate::llm_face::resolve_summarization_target;
 use crate::llm_face::summarize_with_llm;
+use crate::region::MeterView;
 use crate::region::SessionView;
 use crate::summarizer::CompactionFailure;
 use crate::summarizer::SummarizationInput;
@@ -47,29 +49,201 @@ pub const EV_STATUS: u32 = 2;
 pub const EV_SESSION_EVENT: u32 = 3;
 
 /// The listened event ids the descriptor's listen map binds.
-pub const EV_REQUEST_ERROR: u32 = 4;
+pub const EV_REQUEST_FINISH: u32 = 4;
 
 /// The session lifecycle's terminal edge (the per-session table
 /// reclamation; the dsh reference's `WeakMap` dies with the session
 /// object).
 pub const EV_DISPOSED: u32 = 5;
 
+/// The pre-step listener's failure face: a coded error (the model-switch
+/// refusal) or a plain diagnostic.
+#[derive(Debug)]
+pub struct ListenerError {
+    pub(super) code: Option<&'static str>,
+    pub(super) message: String,
+}
+
+impl ListenerError {
+    pub(super) const fn plain(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+        }
+    }
+
+    pub(super) const fn coded(code: &'static str, message: String) -> Self {
+        Self {
+            code: Some(code),
+            message,
+        }
+    }
+}
+
+/// The header a step on a newly selected route will request under (dsh
+/// `switchedHeader`): `None` when the selection keeps the latest durable
+/// route. The previous reasoning effort never carries over; a previous
+/// output cap carries over only when the caller set it.
+fn switched_header(
+    previous: Option<&fr_wire::event::EpochHeader>,
+    selection: &ModelSelectionMirror,
+) -> Option<fr_wire::event::EpochHeader> {
+    let previous = previous?;
+    if previous.config.provider.is_empty() || previous.config.model.is_empty() {
+        return None;
+    }
+    if previous.config.provider == selection.provider && previous.config.model == selection.model {
+        return None;
+    }
+    let mut config = previous.config.clone();
+    config.provider.clone_from(&selection.provider);
+    config.model.clone_from(&selection.model);
+    config.controls.reasoning_effort = selection
+        .reasoning_effort
+        .as_deref()
+        .map(fr_wire::ReasoningEffortId::new);
+    if previous
+        .adapter_defaults
+        .as_ref()
+        .is_some_and(|defaults| defaults.max_tokens.is_some())
+    {
+        config.controls.max_tokens = None;
+    }
+    Some(fr_wire::event::EpochHeader {
+        config,
+        adapter_defaults: None,
+        tools: previous.tools.clone(),
+    })
+}
+
+/// Runs the destination-pressure check for one model switch (dsh
+/// `compactPressure(agent, switched, signal, true)`).
+fn run_model_switch_compaction(
+    state: &ShellState,
+    session_id: &str,
+    selection: &ModelSelectionMirror,
+    header: &fr_wire::event::EpochHeader,
+) -> Result<Option<crate::types::CompactionResult>, Box<EngineError>> {
+    let mut view = match state.open_session(session_id) {
+        Ok(view) => view,
+        Err(error) if error.contains("is not live in this store") => return Ok(None),
+        Err(error) => return Err(Box::new(EngineError::Plain(error))),
+    };
+    let meter = RemoteMeter {
+        link: state.link,
+        session_id: session_id.to_owned(),
+        include_nodes: true,
+    };
+    let summarize = SummarizeHook::capture(state.link, &state.config, &view, session_id, None);
+    let recover = RecoverHook {
+        session_id: session_id.to_owned(),
+        relay: &state.relay,
+    };
+    let prune = PruneHook {
+        session_id: session_id.to_owned(),
+        link: state.link,
+        config: state.config.prune,
+    };
+    let capacity = CapacityHook { link: state.link };
+    let file_text =
+        |reference: &fr_wire::content::FileAttachmentRef| file_request_text(state.link, reference);
+    let mut deps = EngineDeps {
+        meter: &meter,
+        summarize: &mut |input| summarize.run(input),
+        recover: &mut |failure, seqs, view| recover.run(failure, seqs, view),
+        model_capacity: &mut |provider, model| capacity.run(provider, model),
+        prune: Some(&mut |view| prune.run(view)),
+        file_text: &file_text,
+    };
+    crate::engine::compact_pressure_for_header(
+        &mut view,
+        &mut deps,
+        &state.config,
+        &selection.provider,
+        &selection.model,
+        header,
+        true,
+    )
+}
+
+/// Renders one uploaded file as the handle text a model request sends for
+/// it (the dsh `ctx.llm.fileRequestText` face).
+pub(super) fn file_request_text(
+    link: HostLink,
+    reference: &fr_wire::content::FileAttachmentRef,
+) -> String {
+    let payload = serde_json::to_vec(&serde_json::json!({ "reference": reference }));
+    let Ok(payload) = payload else {
+        return fr_llm::projection::file_handle_text(reference, None);
+    };
+    let reply = link.require(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_FILE_REQUEST_TEXT,
+        &payload,
+    );
+    let Ok(reply) = reply else {
+        return fr_llm::projection::file_handle_text(reference, None);
+    };
+    serde_json::from_slice::<Value>(&reply)
+        .ok()
+        .and_then(|value| value.get("text").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| fr_llm::projection::file_handle_text(reference, None))
+}
+
 /// Handles one `agent/pre-step` crossing (waterfall).
 ///
-/// The dsh listener runs the pressure compaction between its abort
-/// check and `next()`, warning once per misconfigured target; the fr
-/// handler always defers — the chain value stays the loop's payload.
+/// The dsh listener runs the model-switch destination check or the step
+/// pressure compaction between its abort check and `next()`, warning once
+/// per misconfigured target; the fr handler always defers — the chain value
+/// stays the loop's payload — except a model-switch failure, which fails
+/// the step with `MODEL_SWITCH_COMPACTION_FAILED`.
 ///
 /// # Errors
 ///
 /// Returns the failure text for a malformed payload (the loop's own
 /// wire shape, so a decode failure is a loop-shell bug, not listener
-/// work).
-pub fn handle_pre_step(state: &mut ShellState, payload: &[u8]) -> Result<(), String> {
-    let event: PreStepMirror = serde_json::from_slice(payload)
-        .map_err(|error| format!("agent/pre-step payload is invalid: {error}"))?;
+/// work), or the coded model-switch refusal.
+pub fn handle_pre_step(state: &mut ShellState, payload: &[u8]) -> Result<(), ListenerError> {
+    let event: PreStepMirror = serde_json::from_slice(payload).map_err(|error| {
+        ListenerError::plain(format!("agent/pre-step payload is invalid: {error}"))
+    })?;
     if !state.config.auto {
         return Ok(());
+    }
+    if let Some(selection) = &event.model_selection {
+        let previous =
+            read_request_header(state.link, &event.session_id).map_err(ListenerError::plain)?;
+        if let Some(switched) = switched_header(previous.as_ref(), selection) {
+            return match run_model_switch_compaction(state, &event.session_id, selection, &switched)
+            {
+                Ok(result) => {
+                    if let Some(result) = result {
+                        log_info(
+                            state,
+                            &format!(
+                                "compaction (model switch): shadowed {} surface nodes (seqs {}-{}, ~{} tokens)",
+                                result.shadowed_seqs.len(),
+                                result.shadowed_range.start.get(),
+                                result.shadowed_range.end.get(),
+                                result.shadowed_token_count,
+                            ),
+                        );
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(ListenerError::coded(
+                    "MODEL_SWITCH_COMPACTION_FAILED",
+                    format!(
+                        "Cannot switch to {}/{}: context compaction failed: {}. \
+                         The previous request model is preserved; retry or select a model \
+                         with a larger context window.",
+                        selection.provider,
+                        selection.model,
+                        error.message()
+                    ),
+                )),
+            };
+        }
     }
     match run_pressure_compaction(state, &event.session_id) {
         Ok(Some(result)) => {
@@ -187,12 +361,15 @@ pub(super) fn run_pressure_compaction(
         config: state.config.prune,
     };
     let capacity = CapacityHook { link: state.link };
+    let file_text =
+        |reference: &fr_wire::content::FileAttachmentRef| file_request_text(state.link, reference);
     let mut deps = EngineDeps {
         meter: &meter,
         summarize: &mut |input| summarize.run(input),
         recover: &mut |failure, seqs, view| recover.run(failure, seqs, view),
         model_capacity: &mut |provider, model| capacity.run(provider, model),
         prune: Some(&mut |view| prune.run(view)),
+        file_text: &file_text,
     };
     compact_if_needed(
         &mut view,
@@ -266,75 +443,38 @@ pub(super) fn run_offload_arm(
     crate::image_offload::offload_oldest_images(&mut view, &surface, count)
 }
 
-/// Handles one `agent/request-error` crossing (waterfall).
-///
-/// One provider-confirmed context overflow arms the recovery sequence —
-/// the pipeline compacts past the threshold and rules `{kind: 'retry'}`
-/// when durable surface progress landed, else preserves the original
-/// error.
-///
-/// # Errors
-///
-/// Returns the failure text for a malformed payload or a pipeline
-/// refusal the dsh listener would have propagated (the config
-/// resolution throw).
-pub fn handle_request_error(state: &mut ShellState, payload: &[u8]) -> Result<bool, String> {
-    let event: RequestErrorMirror = serde_json::from_slice(payload)
-        .map_err(|error| format!("agent/request-error payload is invalid: {error}"))?;
-    // The image-offload arm first (the dsh request-error listener pair;
-    // the codes are disjoint so the shared entry dispatches by code).
-    if event.failure.code.as_deref() == Some(IMAGE_OFFLOAD_REQUIRED_CODE)
-        && let Some(count) = event.failure.offload_images
-    {
-        return run_offload_arm(state, &event.session_id, count);
-    }
-    if event.failure.code.as_deref() != Some(CONTEXT_WINDOW_EXCEEDED_CODE) {
-        return Ok(false);
-    }
-    // The dsh listener's `signal.aborted` short-circuit has no wire
-    // face: the loop driver polls its latch before dispatching, and a
-    // cancel landing mid-dispatch cannot reach a foreign entry (the 17f
-    // documented deviation; the auto path only).
-    state.overflow_sessions.insert(event.session_id.clone());
-    let mut view = state.open_session(&event.session_id)?;
-    let Some((provider, model)) = routed_target(&view) else {
-        return Ok(false);
-    };
-    let policy = resolve_target_policy(&state.config, &provider, &model);
-    let retries = state
-        .overflow_retries
-        .get(&event.session_id)
-        .copied()
-        .unwrap_or(0);
-    let retry_budget = u32::try_from(policy.max_overflow_retries.max(0)).unwrap_or(u32::MAX);
-    if retries >= retry_budget {
-        return Ok(false);
-    }
-
+/// Runs the context-overflow recovery for one session (dsh `recover`):
+/// returns whether durable surface progress landed.
+fn run_overflow_recovery(state: &ShellState, session_id: &str) -> Result<bool, Box<EngineError>> {
+    let mut view = state
+        .open_session(session_id)
+        .map_err(|error| Box::new(EngineError::Plain(error)))?;
+    let generation_before = view.replace_generation();
     let meter = RemoteMeter {
         link: state.link,
-        session_id: event.session_id.clone(),
+        session_id: session_id.to_owned(),
         include_nodes: true,
     };
-    let generation_before = view.replace_generation();
-    let summarize =
-        SummarizeHook::capture(state.link, &state.config, &view, &event.session_id, None);
+    let summarize = SummarizeHook::capture(state.link, &state.config, &view, session_id, None);
     let recover = RecoverHook {
-        session_id: event.session_id.clone(),
+        session_id: session_id.to_owned(),
         relay: &state.relay,
     };
     let prune = PruneHook {
-        session_id: event.session_id.clone(),
+        session_id: session_id.to_owned(),
         link: state.link,
         config: state.config.prune,
     };
     let capacity = CapacityHook { link: state.link };
+    let file_text =
+        |reference: &fr_wire::content::FileAttachmentRef| file_request_text(state.link, reference);
     let mut deps = EngineDeps {
         meter: &meter,
         summarize: &mut |input| summarize.run(input),
         recover: &mut |failure, seqs, view| recover.run(failure, seqs, view),
         model_capacity: &mut |provider, model| capacity.run(provider, model),
         prune: Some(&mut |view| prune.run(view)),
+        file_text: &file_text,
     };
     match compact_if_needed(
         &mut view,
@@ -359,7 +499,6 @@ pub fn handle_request_error(state: &mut ShellState, payload: &[u8]) -> Result<bo
                     ),
                 );
             }
-            state.overflow_retries.insert(event.session_id, retries + 1);
             Ok(true)
         }
         Err(error) => {
@@ -376,9 +515,105 @@ pub fn handle_request_error(state: &mut ShellState, payload: &[u8]) -> Result<bo
                         error.message()
                     ),
                 );
-                state.overflow_retries.insert(event.session_id, retries + 1);
                 return Ok(true);
             }
+            Err(error)
+        }
+    }
+}
+
+/// Handles one `agent/request-finish` crossing (waterfall).
+///
+/// One provider-confirmed context overflow, a lowered-cap `max-tokens` cut,
+/// or an image-offload demand arms the recovery sequence and rules
+/// `{kind: 'retry'}` when durable surface progress landed (or, for a cut,
+/// when a compactable range exists); every other finish passes through.
+///
+/// # Errors
+///
+/// Returns the failure text for a malformed payload or a pipeline
+/// refusal the dsh listener would have propagated (the config
+/// resolution throw).
+pub fn handle_request_finish(state: &mut ShellState, payload: &[u8]) -> Result<bool, String> {
+    let event: RequestFinishMirror = serde_json::from_slice(payload)
+        .map_err(|error| format!("agent/request-finish payload is invalid: {error}"))?;
+    let kind = event.reason.kind.as_deref().unwrap_or_default();
+    let failure = event.reason.failure.as_ref();
+    // The image-offload arm first (the dsh request-finish listener pair;
+    // the codes are disjoint so the shared entry dispatches by code).
+    if let Some(failure) = failure
+        && failure.code.as_deref() == Some(IMAGE_OFFLOAD_REQUIRED_CODE)
+        && let Some(count) = failure.offload_images
+    {
+        return run_offload_arm(state, &event.session_id, count);
+    }
+    let cut = kind == "max-tokens" && event.reason.max_tokens.is_some();
+    let overflowed = (kind == "error" || kind == "aborted")
+        && failure.and_then(|failure| failure.code.as_deref())
+            == Some(CONTEXT_WINDOW_EXCEEDED_CODE);
+    if !cut && !overflowed {
+        return Ok(false);
+    }
+    // The dsh listener's `signal.aborted` short-circuit has no wire
+    // face: the loop driver polls its latch before dispatching, and a
+    // cancel landing mid-dispatch cannot reach a foreign entry (the 17f
+    // documented deviation; the auto path only).
+    state.overflow_sessions.insert(event.session_id.clone());
+    let retries = state
+        .overflow_retries
+        .get(&event.session_id)
+        .copied()
+        .unwrap_or(0);
+    let retry_budget = {
+        let view = state.open_session(&event.session_id)?;
+        let Some((provider, model)) = routed_target(&view) else {
+            return Ok(false);
+        };
+        let policy = resolve_target_policy(&state.config, &provider, &model);
+        u32::try_from(policy.max_overflow_retries.max(0)).unwrap_or(u32::MAX)
+    };
+    if retries >= retry_budget {
+        return Ok(false);
+    }
+    if cut {
+        // A reply cut at a lowered output cap is sent again once when a
+        // compactable range exists, whether or not the compaction succeeds.
+        let view = state.open_session(&event.session_id)?;
+        let meter = RemoteMeter {
+            link: state.link,
+            session_id: event.session_id.clone(),
+            include_nodes: true,
+        };
+        let measurement = meter
+            .measure(&view)
+            .map_err(|error| format!("token-meter measure failed: {error}"))?;
+        if crate::region::select_compactable_range(&view, &measurement, 0, false)
+            .map_err(|error| format!("compaction range selection failed: {error}"))?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        state
+            .overflow_retries
+            .insert(event.session_id.clone(), retries + 1);
+        if let Err(error) = run_overflow_recovery(state, &event.session_id) {
+            log_warn(
+                state,
+                &format!(
+                    "context-overflow compaction failed: {}; sending the request again unchanged",
+                    error.message()
+                ),
+            );
+        }
+        return Ok(true);
+    }
+    match run_overflow_recovery(state, &event.session_id) {
+        Ok(true) => {
+            state.overflow_retries.insert(event.session_id, retries + 1);
+            Ok(true)
+        }
+        Ok(false) => Ok(false),
+        Err(error) => {
             log_warn(
                 state,
                 &format!(
@@ -413,6 +648,8 @@ pub(super) struct HookTargetFacts {
     pub(super) provider: String,
     pub(super) model: String,
     pub(super) max_tokens: i64,
+    pub(super) min_summary_tokens: i64,
+    pub(super) reasoning_effort: Option<String>,
     pub(super) tool_history: Option<fr_wire::ToolHistory>,
     pub(super) session_id: String,
 }
@@ -439,22 +676,25 @@ impl SummarizeHook {
                     .map(|route| (route.0.as_str(), route.1.as_str())),
             )
             .map(|(p, m)| resolve_target_policy(config, &p, &m));
-            let (configured_provider, configured_model, max_tokens) = policy.as_ref().map_or_else(
-                || {
-                    (
-                        config.summarization_provider.clone(),
-                        config.summarization_model.clone(),
-                        config.max_tokens,
-                    )
-                },
-                |policy| {
-                    (
-                        policy.summarization_provider.clone(),
-                        policy.summarization_model.clone(),
-                        policy.max_tokens,
-                    )
-                },
-            );
+            let (configured_provider, configured_model, max_tokens, min_summary_tokens) =
+                policy.as_ref().map_or_else(
+                    || {
+                        (
+                            config.summarization_provider.clone(),
+                            config.summarization_model.clone(),
+                            config.max_tokens,
+                            config.min_summary_tokens,
+                        )
+                    },
+                    |policy| {
+                        (
+                            policy.summarization_provider.clone(),
+                            policy.summarization_model.clone(),
+                            policy.max_tokens,
+                            policy.min_summary_tokens,
+                        )
+                    },
+                );
             let routed = view
                 .request_header()
                 .filter(|header| {
@@ -474,10 +714,24 @@ impl SummarizeHook {
             for event in view.events() {
                 projection.apply(event);
             }
+            let reasoning_effort = view.request_header().and_then(|header| {
+                (header.config.provider == target.provider && header.config.model == target.model)
+                    .then(|| {
+                        header
+                            .config
+                            .controls
+                            .reasoning_effort
+                            .as_ref()
+                            .map(|effort| effort.as_str().to_owned())
+                    })
+                    .flatten()
+            });
             Ok(HookTargetFacts {
                 provider: target.provider,
                 model: target.model,
                 max_tokens,
+                min_summary_tokens,
+                reasoning_effort,
                 tool_history: Some(projection.snapshot()),
                 session_id: session_id.to_owned(),
             })
@@ -515,6 +769,8 @@ impl SummarizeHook {
                 model: facts.model.clone(),
             },
             facts.max_tokens,
+            facts.min_summary_tokens,
+            facts.reasoning_effort.as_deref(),
             input,
             &facts.session_id,
             facts.tool_history.clone(),
@@ -785,19 +1041,29 @@ pub(super) unsafe extern "C" fn on_event(
         // for `in_len` readable bytes per the host contract.
         unsafe { fr_host_link::read_host_slice(in_data, in_len) }
     };
-    let outcome: Result<Option<Vec<u8>>, String> = match event {
+    let outcome: Result<Option<Vec<u8>>, ListenerError> = match event {
         EV_PRE_STEP => handle_pre_step(state, payload).map(|()| None),
-        EV_STATUS => handle_status(state, payload).map(|()| None),
-        EV_SESSION_EVENT => handle_session_event(state, payload).map(|()| None),
-        EV_DISPOSED => handle_session_disposed(state, payload).map(|()| None),
-        EV_REQUEST_ERROR => handle_request_error(state, payload).map(|retry| {
-            retry.then(|| {
-                // The short-circuit chain value (the dsh
-                // `{ kind: 'retry' }` ruling).
-                br#"{"kind":"retry"}"#.to_vec()
+        EV_STATUS => handle_status(state, payload)
+            .map(|()| None)
+            .map_err(ListenerError::plain),
+        EV_SESSION_EVENT => handle_session_event(state, payload)
+            .map(|()| None)
+            .map_err(ListenerError::plain),
+        EV_DISPOSED => handle_session_disposed(state, payload)
+            .map(|()| None)
+            .map_err(ListenerError::plain),
+        EV_REQUEST_FINISH => handle_request_finish(state, payload)
+            .map(|retry| {
+                retry.then(|| {
+                    // The short-circuit chain value (the dsh
+                    // `{ kind: 'retry' }` ruling).
+                    br#"{"kind":"retry"}"#.to_vec()
+                })
             })
-        }),
-        _ => Err(format!("unknown compaction event {event}")),
+            .map_err(ListenerError::plain),
+        _ => Err(ListenerError::plain(format!(
+            "unknown compaction event {event}"
+        ))),
     };
     match outcome {
         Ok(reply) => {
@@ -818,8 +1084,13 @@ pub(super) unsafe extern "C" fn on_event(
                 STATUS_CAPACITY
             }
         }
-        Err(message) => {
-            let body = serde_json::json!({ "error": message }).to_string();
+        Err(error) => {
+            let body = match error.code {
+                Some(code) => {
+                    serde_json::json!({ "error": error.message, "code": code }).to_string()
+                }
+                None => serde_json::json!({ "error": error.message }).to_string(),
+            };
             // SAFETY: host buffer contract.
             let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
             STATUS_FAILED

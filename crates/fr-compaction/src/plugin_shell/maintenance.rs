@@ -306,10 +306,14 @@ pub(super) fn run_manual_compaction(
     };
     let flush_session = request.session_id.clone();
     let link = state.link;
+    let file_text = |reference: &fr_wire::content::FileAttachmentRef| {
+        super::event_service::file_request_text(state.link, reference)
+    };
     let mut deps = RegionDeps {
         meter: &meter,
         summarize: &mut |input| summarize.run(input),
         recover: &mut |failure, seqs, view| recover.run(failure, seqs, view),
+        file_text: &file_text,
     };
     let mut flush = move || {
         let payload = serde_json::json!({ "id": flush_session });
@@ -325,6 +329,7 @@ pub(super) fn run_manual_compaction(
     compact_now(
         &mut view,
         &mut deps,
+        &state.config,
         request.source_command_id.clone(),
         Some(&mut flush),
     )

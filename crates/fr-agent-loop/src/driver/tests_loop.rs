@@ -1246,8 +1246,18 @@ fn retry_ruling_keeps_one_user_message() {
         Vec::new(),
         10,
         |events| {
-            events.on_request_error(Box::new(|_payload, _next| {
-                Some(crate::agent_events::RequestErrorAction::Retry)
+            events.on_request_finish(Box::new(|payload, next| {
+                if matches!(
+                    payload.reason,
+                    fr_wire::call_config::FinishReason::Known(
+                        fr_wire::call_config::FinishReasonKind::Error { .. }
+                            | fr_wire::call_config::FinishReasonKind::Aborted { .. }
+                    )
+                ) {
+                    Some(crate::agent_events::RequestFinishAction::Retry)
+                } else {
+                    next(payload)
+                }
             }));
         },
         None,

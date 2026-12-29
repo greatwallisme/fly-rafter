@@ -17,34 +17,74 @@ use std::collections::HashSet;
 use fr_wire::ids::SAFE_INTEGER_MAX;
 use serde_json::Value;
 
+use crate::types::ToolResultLimits;
+
 /// Default request-pressure fraction for every routed model.
-const DEFAULT_THRESHOLD_RATIO: f64 = 0.8;
+const DEFAULT_THRESHOLD_RATIO: f64 = 0.9;
+
+/// Default tokens of the context window the pressure trigger keeps free.
+const DEFAULT_HEADROOM_TOKENS: i64 = 32_768;
+
+/// Default summary output cap when neither a cap nor a headroom is configured.
+const DEFAULT_SUMMARY_TOKENS: i64 = 65_536;
 
 /// Default verbatim-tail fraction for every routed model.
 const DEFAULT_RETAIN_RATIO: f64 = 0.16;
 
-/// Default pressure headroom beyond the routed output reservation.
-const DEFAULT_HEADROOM_TOKENS: i64 = 65_536;
+/// Default window fraction capping a checkpoint's recent dialogue.
+const DEFAULT_QUOTE_RATIO: f64 = 0.16;
 
-/// Default extra attempts after the first compaction under pressure.
-const DEFAULT_COMPACTION_RETRIES: i64 = 1;
+/// Default absolute cap on that dialogue.
+const DEFAULT_QUOTE_TOKENS: i64 = 32_768;
+
+/// Default smallest output cap a summary request is sent with.
+const DEFAULT_MIN_SUMMARY_TOKENS: i64 = 16_384;
+
+/// Default budgets for cutting long tool arguments and results in a
+/// checkpoint's recent dialogue and in a summary request that did not fit.
+const DEFAULT_SUMMARY_TOOL_RESULT_LIMITS: ToolResultLimits = ToolResultLimits {
+    threshold_chars: 2_048,
+    head_chars: 1_536,
+    tail_chars: 448,
+};
+
+/// Default most times one compaction drops its oldest messages from a
+/// summary request that did not fit.
+const DEFAULT_MAX_SUMMARY_OMISSIONS: i64 = 3;
+
+/// Default consecutive failed step-boundary compactions before steps stop
+/// requesting summaries.
+const DEFAULT_MAX_PRESSURE_FAILURES: i64 = 3;
 
 /// Default retries after canonical context overflow (`0` disables).
 const DEFAULT_MAX_OVERFLOW_RETRIES: i64 = 1;
+
+/// Code-point length of the pruner's cut marker (the dsh
+/// `PRUNE_MARKER_CHARS`; the pruner's own marker is the source of truth and
+/// a test compares the two).
+const PRUNE_MARKER_CHARS: u64 = 39;
 
 /// Complete public top-level configuration key set (the dsh
 /// `POLICY_CONFIG_KEYS` fields plus the table-level keys; the exact-target
 /// key set reuses the same policy fields, and the three pruner keys plus
 /// the three spill keys join the one-crate namespace per PRD 4.5).
-const BASIC_COMPACT_CONFIG_KEYS: [&str; 17] = [
+const BASIC_COMPACT_CONFIG_KEYS: [&str; 25] = [
     "threshold-ratio",
     "headroom-tokens",
+    "retain-tail",
     "retain-ratio",
     "retain-tokens",
+    "quote-ratio",
+    "quote-tokens",
+    "quote-before-summary",
+    "include-failed-tool-calls",
     "summarization-provider",
     "summarization-model",
     "max-tokens",
-    "compaction-retries",
+    "min-summary-tokens",
+    "max-summary-omissions",
+    "summary-tool-result-limits",
+    "max-pressure-failures",
     "max-overflow-retries",
     "model-policies",
     "auto",
@@ -57,17 +97,25 @@ const BASIC_COMPACT_CONFIG_KEYS: [&str; 17] = [
 ];
 
 /// Complete exact-target override key set.
-const MODEL_POLICY_KEYS: [&str; 11] = [
+const MODEL_POLICY_KEYS: [&str; 19] = [
     "provider",
     "model",
     "threshold-ratio",
     "headroom-tokens",
+    "retain-tail",
     "retain-ratio",
     "retain-tokens",
+    "quote-ratio",
+    "quote-tokens",
+    "quote-before-summary",
+    "include-failed-tool-calls",
     "summarization-provider",
     "summarization-model",
     "max-tokens",
-    "compaction-retries",
+    "min-summary-tokens",
+    "max-summary-omissions",
+    "summary-tool-result-limits",
+    "max-pressure-failures",
     "max-overflow-retries",
 ];
 
@@ -124,6 +172,17 @@ pub struct RouteTarget {
     pub model: String,
 }
 
+/// A partial tool-result cut budget (dsh `Partial<ToolResultLimits>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PartialToolResultLimits {
+    /// Text length above which the middle of a result is cut.
+    pub threshold_chars: Option<u64>,
+    /// Leading characters kept.
+    pub head_chars: Option<u64>,
+    /// Trailing characters kept.
+    pub tail_chars: Option<u64>,
+}
+
 /// One exact provider/model override, validated (dsh
 /// `ModelCompactPolicyConfig`; the retention alternatives collapse into
 /// [`ResolvedRetention`]).
@@ -137,16 +196,32 @@ pub struct ModelCompactPolicyConfig {
     pub threshold_ratio: Option<f64>,
     /// Pressure headroom override.
     pub headroom_tokens: Option<i64>,
+    /// Whether to keep the newest messages after the checkpoint.
+    pub retain_tail: Option<bool>,
     /// Retention override, in whichever form the config declared.
     pub retention: Option<ResolvedRetention>,
+    /// Recent-dialogue window fraction override.
+    pub quote_ratio: Option<f64>,
+    /// Recent-dialogue absolute cap override.
+    pub quote_tokens: Option<i64>,
+    /// Whether to place the quoted dialogue before the summary.
+    pub quote_before_summary: Option<bool>,
+    /// Whether to record tool calls whose result is an error.
+    pub include_failed_tool_calls: Option<bool>,
     /// Summary provider override; set together with the model.
     pub summarization_provider: Option<String>,
     /// Summary model override; set together with the provider.
     pub summarization_model: Option<String>,
     /// Summary generation cap override.
     pub max_tokens: Option<i64>,
-    /// Pressure compaction retries override.
-    pub compaction_retries: Option<i64>,
+    /// Smallest summary output cap override.
+    pub min_summary_tokens: Option<i64>,
+    /// Most summary-request omissions override.
+    pub max_summary_omissions: Option<i64>,
+    /// Summary tool-result cut budgets override.
+    pub summary_tool_result_limits: Option<PartialToolResultLimits>,
+    /// Consecutive pressure-failure limit override.
+    pub max_pressure_failures: Option<i64>,
     /// Overflow recovery retries override.
     pub max_overflow_retries: Option<i64>,
 }
@@ -154,21 +229,43 @@ pub struct ModelCompactPolicyConfig {
 /// Validated immutable config whose target-specific defaults remain
 /// unresolved (dsh `ResolvedConfig`).
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the dsh ResolvedConfig carries independent boolean policy flags; collapsing them into an enum would obscure the config face"
+)]
 pub struct ResolvedConfig {
     /// Window fraction for pressure.
     pub threshold_ratio: f64,
-    /// Pressure headroom beyond the routed output reservation.
+    /// Pressure headroom kept free of the context window.
     pub headroom_tokens: i64,
+    /// Whether to keep the newest messages after the checkpoint.
+    pub retain_tail: bool,
     /// The service-wide retention form.
     pub retention: ResolvedRetention,
+    /// Window fraction capping a checkpoint's recent dialogue.
+    pub quote_ratio: f64,
+    /// Absolute cap on that dialogue.
+    pub quote_tokens: i64,
+    /// Whether to place the quoted dialogue before the summary.
+    pub quote_before_summary: bool,
+    /// Whether to record tool calls whose result is an error.
+    pub include_failed_tool_calls: bool,
     /// Default summary provider; empty inherits the conversation target.
     pub summarization_provider: String,
     /// Default summary model; empty inherits the conversation target.
     pub summarization_model: String,
-    /// Summary generation cap (defaults to the resolved headroom).
+    /// Summary generation cap.
     pub max_tokens: i64,
-    /// Extra attempts after the first compaction under pressure.
-    pub compaction_retries: i64,
+    /// Smallest output cap a summary request is sent with.
+    pub min_summary_tokens: i64,
+    /// Most times one compaction drops its oldest messages from a summary
+    /// request that did not fit.
+    pub max_summary_omissions: i64,
+    /// Budgets for cutting long tool arguments and results.
+    pub summary_tool_result_limits: ToolResultLimits,
+    /// Consecutive failed step-boundary compactions before steps stop
+    /// requesting summaries.
+    pub max_pressure_failures: i64,
     /// Maximum retries after canonical context overflow.
     pub max_overflow_retries: i64,
     /// Validated exact-target overrides, in declaration order.
@@ -200,16 +297,32 @@ pub struct ResolvedTargetPolicy {
     pub threshold_ratio: f64,
     /// Merged pressure headroom.
     pub headroom_tokens: i64,
+    /// Merged retain-tail flag.
+    pub retain_tail: bool,
     /// Merged retention form.
     pub retention: ResolvedRetention,
+    /// Merged recent-dialogue window fraction.
+    pub quote_ratio: f64,
+    /// Merged recent-dialogue absolute cap.
+    pub quote_tokens: i64,
+    /// Merged quote-before-summary flag.
+    pub quote_before_summary: bool,
+    /// Merged include-failed-tool-calls flag.
+    pub include_failed_tool_calls: bool,
     /// Merged summary provider.
     pub summarization_provider: String,
     /// Merged summary model.
     pub summarization_model: String,
     /// Merged summary generation cap.
     pub max_tokens: i64,
-    /// Merged pressure compaction retries.
-    pub compaction_retries: i64,
+    /// Merged smallest summary output cap.
+    pub min_summary_tokens: i64,
+    /// Merged summary-request omission limit.
+    pub max_summary_omissions: i64,
+    /// Merged summary tool-result cut budgets.
+    pub summary_tool_result_limits: ToolResultLimits,
+    /// Merged pressure-failure limit.
+    pub max_pressure_failures: i64,
     /// Merged overflow recovery retries.
     pub max_overflow_retries: i64,
 }
@@ -220,23 +333,36 @@ pub struct ResolvedTargetPolicy {
 pub struct ResolvedCompactSpec {
     /// The matched route.
     pub target: RouteTarget,
-    /// Adapter-declared full window; the budgets below exclude reserved
-    /// output tokens.
+    /// Adapter-declared full window.
     pub context_window: i64,
+    /// Whether to keep the newest messages after the checkpoint.
+    pub retain_tail: bool,
     /// Merged window fraction for pressure.
     pub threshold_ratio: f64,
     /// Pressure trigger budget.
     pub threshold_tokens: i64,
-    /// Verbatim-tail retention budget.
+    /// Verbatim-tail retention budget (`0` without `retain_tail`).
     pub retain_tokens: i64,
+    /// Recent-dialogue budget a checkpoint may quote (`0` with `retain_tail`).
+    pub quote_tokens: i64,
+    /// Whether to place the quoted dialogue before the summary.
+    pub quote_before_summary: bool,
+    /// Whether to record tool calls whose result is an error.
+    pub include_failed_tool_calls: bool,
     /// Merged summary provider.
     pub summarization_provider: String,
     /// Merged summary model.
     pub summarization_model: String,
     /// Merged summary generation cap.
     pub max_tokens: i64,
-    /// Merged pressure compaction retries.
-    pub compaction_retries: i64,
+    /// Merged smallest summary output cap.
+    pub min_summary_tokens: i64,
+    /// Merged summary-request omission limit.
+    pub max_summary_omissions: i64,
+    /// Merged summary tool-result cut budgets.
+    pub summary_tool_result_limits: ToolResultLimits,
+    /// Merged pressure-failure limit.
+    pub max_pressure_failures: i64,
     /// Merged overflow recovery retries.
     pub max_overflow_retries: i64,
 }
@@ -251,6 +377,10 @@ pub struct ResolvedCompactSpec {
 ///
 /// Returns the dsh verbatim failure text (kebab-case keys) for unknown
 /// keys, malformed values, invariant violations, and duplicate policies.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dsh resolveConfig port stays one ordered validation-and-merge pass"
+)]
 pub fn resolve_config(config: &Value) -> Result<ResolvedConfig, String> {
     let empty = serde_json::Map::new();
     let map = match config {
@@ -268,7 +398,7 @@ pub fn resolve_config(config: &Value) -> Result<ResolvedConfig, String> {
     let headroom_tokens = defaults.headroom_tokens.unwrap_or(DEFAULT_HEADROOM_TOKENS);
     let max_tokens = match map.get("max-tokens") {
         Some(value) => assert_positive_integer("BasicCompactionConfig.max-tokens", value)?,
-        None => headroom_tokens,
+        None => defaults.headroom_tokens.unwrap_or(DEFAULT_SUMMARY_TOKENS),
     };
     if max_tokens <= 0 {
         return Err(format!(
@@ -277,10 +407,36 @@ pub fn resolve_config(config: &Value) -> Result<ResolvedConfig, String> {
         ));
     }
     let threshold_ratio = defaults.threshold_ratio.unwrap_or(DEFAULT_THRESHOLD_RATIO);
+    let retain_tail = defaults.retain_tail.unwrap_or(false);
     let retention = defaults
         .retention
         .unwrap_or(ResolvedRetention::Ratio(DEFAULT_RETAIN_RATIO));
-    validate_ratio_retention(threshold_ratio, retention, "BasicCompactionConfig")?;
+    if retain_tail {
+        validate_ratio_retention(threshold_ratio, retention, "BasicCompactionConfig")?;
+    }
+    let quote_ratio = defaults.quote_ratio.unwrap_or(DEFAULT_QUOTE_RATIO);
+    let quote_tokens = defaults.quote_tokens.unwrap_or(DEFAULT_QUOTE_TOKENS);
+    let quote_before_summary = defaults.quote_before_summary.unwrap_or(false);
+    let include_failed_tool_calls = defaults.include_failed_tool_calls.unwrap_or(false);
+    let min_summary_tokens = resolve_min_summary_tokens(
+        "BasicCompactionConfig",
+        defaults.min_summary_tokens,
+        max_tokens,
+    )?;
+    let max_summary_omissions = defaults
+        .max_summary_omissions
+        .unwrap_or(DEFAULT_MAX_SUMMARY_OMISSIONS);
+    let summary_tool_result_limits = merge_tool_result_limits(
+        DEFAULT_SUMMARY_TOOL_RESULT_LIMITS,
+        defaults.summary_tool_result_limits,
+    );
+    assert_tool_result_limits_fit("BasicCompactionConfig", summary_tool_result_limits)?;
+    let max_pressure_failures = defaults
+        .max_pressure_failures
+        .unwrap_or(DEFAULT_MAX_PRESSURE_FAILURES);
+    let max_overflow_retries = defaults
+        .max_overflow_retries
+        .unwrap_or(DEFAULT_MAX_OVERFLOW_RETRIES);
 
     let model_policies = resolve_model_policies(map.get("model-policies"))?;
     let mut resolved_policies = Vec::with_capacity(model_policies.len());
@@ -301,10 +457,24 @@ pub fn resolve_config(config: &Value) -> Result<ResolvedConfig, String> {
                  a positive integer"
             ));
         }
-        validate_ratio_retention(
-            policy.threshold_ratio.unwrap_or(threshold_ratio),
-            policy.retention.unwrap_or(retention),
+        if policy.retain_tail.unwrap_or(retain_tail) {
+            validate_ratio_retention(
+                policy.threshold_ratio.unwrap_or(threshold_ratio),
+                policy.retention.unwrap_or(retention),
+                &name,
+            )?;
+        }
+        policy.min_summary_tokens = Some(resolve_min_summary_tokens(
             &name,
+            policy.min_summary_tokens.or(defaults.min_summary_tokens),
+            policy_max_tokens,
+        )?);
+        assert_tool_result_limits_fit(
+            &name,
+            merge_tool_result_limits(
+                summary_tool_result_limits,
+                policy.summary_tool_result_limits,
+            ),
         )?;
         resolved_policies.push(policy);
     }
@@ -314,16 +484,20 @@ pub fn resolve_config(config: &Value) -> Result<ResolvedConfig, String> {
     Ok(ResolvedConfig {
         threshold_ratio,
         headroom_tokens,
+        retain_tail,
         retention,
+        quote_ratio,
+        quote_tokens,
+        quote_before_summary,
+        include_failed_tool_calls,
         summarization_provider: defaults.summarization_provider.unwrap_or_default(),
         summarization_model: defaults.summarization_model.unwrap_or_default(),
         max_tokens,
-        compaction_retries: defaults
-            .compaction_retries
-            .unwrap_or(DEFAULT_COMPACTION_RETRIES),
-        max_overflow_retries: defaults
-            .max_overflow_retries
-            .unwrap_or(DEFAULT_MAX_OVERFLOW_RETRIES),
+        min_summary_tokens,
+        max_summary_omissions,
+        summary_tool_result_limits,
+        max_pressure_failures,
+        max_overflow_retries,
         model_policies: resolved_policies,
         auto: map.get("auto").and_then(Value::as_bool).unwrap_or(true),
         prune,
@@ -457,9 +631,24 @@ pub fn resolve_target_policy(
         headroom_tokens: override_policy
             .and_then(|policy| policy.headroom_tokens)
             .unwrap_or(config.headroom_tokens),
+        retain_tail: override_policy
+            .and_then(|policy| policy.retain_tail)
+            .unwrap_or(config.retain_tail),
         retention: override_policy
             .and_then(|policy| policy.retention)
             .unwrap_or(config.retention),
+        quote_ratio: override_policy
+            .and_then(|policy| policy.quote_ratio)
+            .unwrap_or(config.quote_ratio),
+        quote_tokens: override_policy
+            .and_then(|policy| policy.quote_tokens)
+            .unwrap_or(config.quote_tokens),
+        quote_before_summary: override_policy
+            .and_then(|policy| policy.quote_before_summary)
+            .unwrap_or(config.quote_before_summary),
+        include_failed_tool_calls: override_policy
+            .and_then(|policy| policy.include_failed_tool_calls)
+            .unwrap_or(config.include_failed_tool_calls),
         summarization_provider: override_policy
             .and_then(|policy| policy.summarization_provider.clone())
             .unwrap_or_else(|| config.summarization_provider.clone()),
@@ -469,9 +658,19 @@ pub fn resolve_target_policy(
         max_tokens: override_policy
             .and_then(|policy| policy.max_tokens)
             .unwrap_or(config.max_tokens),
-        compaction_retries: override_policy
-            .and_then(|policy| policy.compaction_retries)
-            .unwrap_or(config.compaction_retries),
+        min_summary_tokens: override_policy
+            .and_then(|policy| policy.min_summary_tokens)
+            .unwrap_or(config.min_summary_tokens),
+        max_summary_omissions: override_policy
+            .and_then(|policy| policy.max_summary_omissions)
+            .unwrap_or(config.max_summary_omissions),
+        summary_tool_result_limits: merge_tool_result_limits(
+            config.summary_tool_result_limits,
+            override_policy.and_then(|policy| policy.summary_tool_result_limits),
+        ),
+        max_pressure_failures: override_policy
+            .and_then(|policy| policy.max_pressure_failures)
+            .unwrap_or(config.max_pressure_failures),
         max_overflow_retries: override_policy
             .and_then(|policy| policy.max_overflow_retries)
             .unwrap_or(config.max_overflow_retries),
@@ -481,17 +680,24 @@ pub fn resolve_target_policy(
 /// Scale one routed policy into concrete token budgets for its model
 /// capacity.
 ///
-/// Pressure is capped by both the window fraction and the capacity remaining
-/// after the routed output reservation plus compaction headroom. Retention
-/// scales the message budget before headroom is deducted. The dsh
-/// non-integer input arms are type-level unreachable here: both budgets
-/// arrive as integers by construction.
+/// Pressure is capped by both the window fraction and the window less
+/// compaction headroom; the routed output reservation is not deducted.
+/// Unless a summarization model is configured, the room above that trigger
+/// must give a summary request `minSummaryTokens` of output. With
+/// `retainTail` a retention ratio scales the window less the output
+/// reservation; without it the recent-dialogue cap scales with the full
+/// window.
 ///
 /// # Errors
 ///
 /// Returns the dsh verbatim [`TargetPressureConfigError`] when the window
-/// or reservation exhausts the message or pressure budget, or when the
-/// resolved retention reaches the pressure threshold.
+/// or reservation is invalid, the headroom exhausts the pressure budget,
+/// the trigger leaves a summary less than `minSummaryTokens` of output, or
+/// the resolved retention reaches the pressure threshold.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dsh resolveCompactSpec port keeps its validation, threshold, summary-room, and retention checks in one ordered function"
+)]
 pub fn resolve_compact_spec(
     policy: &ResolvedTargetPolicy,
     context_window: i64,
@@ -511,23 +717,13 @@ pub fn resolve_compact_spec(
              ({reserved_completion_tokens}) must be a non-negative integer"
         )));
     }
-    let message_budget_tokens = context_window - reserved_completion_tokens;
-    if message_budget_tokens <= 0 {
-        return Err(fail(format!(
-            "compaction-basic: {target_key} reserves {reserved_completion_tokens} \
-             completion tokens of its {context_window}-token context window, \
-             leaving no message budget; configure the adapter model's \
-             contextWindow above the effective request maxTokens"
-        )));
-    }
-    let pressure_budget_tokens = message_budget_tokens - policy.headroom_tokens;
+    let pressure_budget_tokens = context_window - policy.headroom_tokens;
     if pressure_budget_tokens <= 0 {
         return Err(fail(format!(
-            "compaction-basic: {target_key} reserves {reserved_completion_tokens} \
-             completion tokens and {} headroom tokens of its {context_window} \
-             -token context window, leaving no pressure budget; reduce the \
-             effective request maxTokens or compaction headroomTokens, or \
-             configure a larger adapter model contextWindow",
+            "compaction-basic: {target_key} keeps {} headroom tokens free \
+             of its {context_window}-token context window, leaving no pressure \
+             budget; reduce compaction headroomTokens or configure a larger \
+             adapter model contextWindow",
             policy.headroom_tokens
         )));
     }
@@ -536,54 +732,172 @@ pub fn resolve_compact_spec(
         clippy::cast_possible_truncation,
         reason = "dsh does this math in JS Numbers (f64) and floors it; the budgets stay far below 2^53 and the floor is the specified truncation"
     )]
-    let (threshold_tokens, retain_tokens) = {
-        let threshold_tokens = ((context_window as f64) * policy.threshold_ratio)
-            .min(pressure_budget_tokens as f64)
-            .floor() as i64;
-        let retain_tokens = match policy.retention {
-            ResolvedRetention::Ratio(ratio) => {
-                (message_budget_tokens as f64 * ratio).floor() as i64
-            }
-            ResolvedRetention::Tokens(tokens) => tokens,
-        };
-        (threshold_tokens, retain_tokens)
-    };
-    if retain_tokens >= threshold_tokens {
-        return Err(fail(format!(
-            "BasicCompactionConfig: {}/{} retainTokens ({retain_tokens}) must be \
-             less than threshold tokens {threshold_tokens}",
-            policy.target.provider, policy.target.model
-        )));
+    let threshold_tokens = ((context_window as f64) * policy.threshold_ratio)
+        .min(pressure_budget_tokens as f64)
+        .floor() as i64;
+    if policy.summarization_provider.is_empty() {
+        let summary_tokens = fr_llm::output_cap::fitted_output_cap(
+            policy.max_tokens,
+            context_window,
+            threshold_tokens,
+        );
+        if summary_tokens < policy.min_summary_tokens {
+            return Err(fail(format!(
+                "compaction-basic: {target_key} compacts at {threshold_tokens} tokens of its \
+                 {context_window}-token context window, which leaves a summary at most \
+                 {summary_tokens} output tokens, fewer than minSummaryTokens ({}); raise \
+                 compaction headroomTokens, lower thresholdRatio, or lower minSummaryTokens",
+                policy.min_summary_tokens
+            )));
+        }
     }
+    let retain_tokens = if policy.retain_tail {
+        let tokens = match policy.retention {
+            ResolvedRetention::Tokens(tokens) => tokens,
+            ResolvedRetention::Ratio(ratio) => {
+                let message_budget_tokens = context_window - reserved_completion_tokens;
+                if message_budget_tokens <= 0 {
+                    return Err(fail(format!(
+                        "compaction-basic: {target_key} reserves {reserved_completion_tokens} \
+                         completion tokens of its {context_window}-token context window, \
+                         leaving no message budget for retainRatio; configure the adapter \
+                         model's contextWindow above the effective request maxTokens, or set \
+                         retainTokens"
+                    )));
+                }
+                #[expect(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "dsh does this math in JS Numbers (f64) and floors it; the budgets stay far below 2^53 and the floor is the specified truncation"
+                )]
+                {
+                    (message_budget_tokens as f64 * ratio).floor() as i64
+                }
+            }
+        };
+        if tokens >= threshold_tokens {
+            return Err(fail(format!(
+                "BasicCompactionConfig: {}/{} retainTokens ({tokens}) must be \
+                 less than threshold tokens {threshold_tokens}",
+                policy.target.provider, policy.target.model
+            )));
+        }
+        tokens
+    } else {
+        0
+    };
+    let quote_tokens = resolve_quote_tokens(policy, Some(context_window));
     Ok(ResolvedCompactSpec {
         target: policy.target.clone(),
         context_window,
+        retain_tail: policy.retain_tail,
         threshold_ratio: policy.threshold_ratio,
         threshold_tokens,
         retain_tokens,
+        quote_tokens,
+        quote_before_summary: policy.quote_before_summary,
+        include_failed_tool_calls: policy.include_failed_tool_calls,
         summarization_provider: policy.summarization_provider.clone(),
         summarization_model: policy.summarization_model.clone(),
         max_tokens: policy.max_tokens,
-        compaction_retries: policy.compaction_retries,
+        min_summary_tokens: policy.min_summary_tokens,
+        max_summary_omissions: policy.max_summary_omissions,
+        summary_tool_result_limits: policy.summary_tool_result_limits,
+        max_pressure_failures: policy.max_pressure_failures,
         max_overflow_retries: policy.max_overflow_retries,
     })
+}
+
+/// Scale the recent-dialogue caps to one context window (dsh
+/// `resolveQuoteTokens`): the smaller cap in tokens, the absolute cap alone
+/// without a window, or `0` with `retain_tail`.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "dsh does this math in JS Numbers (f64) and floors it; the budgets stay far below 2^53 and the floor is the specified truncation"
+)]
+pub fn resolve_quote_tokens(policy: &ResolvedTargetPolicy, context_window: Option<i64>) -> i64 {
+    if policy.retain_tail {
+        return 0;
+    }
+    context_window.map_or(policy.quote_tokens, |window| {
+        policy
+            .quote_tokens
+            .min((window as f64 * policy.quote_ratio).floor() as i64)
+    })
+}
+
+/// Resolve the smallest summary output cap: `min(16384, max_tokens)` by
+/// default; an explicit value must not exceed `max_tokens`.
+fn resolve_min_summary_tokens(
+    name: &str,
+    configured: Option<i64>,
+    max_tokens: i64,
+) -> Result<i64, String> {
+    match configured {
+        None => Ok(DEFAULT_MIN_SUMMARY_TOKENS.min(max_tokens)),
+        Some(value) if value > max_tokens => Err(format!(
+            "{name}.min-summary-tokens ({value}) must not exceed max-tokens ({max_tokens})"
+        )),
+        Some(value) => Ok(value),
+    }
+}
+
+/// Merge one partial tool-result cut budget over a base.
+fn merge_tool_result_limits(
+    base: ToolResultLimits,
+    override_limits: Option<PartialToolResultLimits>,
+) -> ToolResultLimits {
+    override_limits.map_or(base, |partial| ToolResultLimits {
+        threshold_chars: partial.threshold_chars.unwrap_or(base.threshold_chars),
+        head_chars: partial.head_chars.unwrap_or(base.head_chars),
+        tail_chars: partial.tail_chars.unwrap_or(base.tail_chars),
+    })
+}
+
+/// Reject budgets the pruner refuses when a summary request needs the cut:
+/// the kept head, the marker, and the kept tail together must not exceed
+/// the threshold.
+fn assert_tool_result_limits_fit(name: &str, limits: ToolResultLimits) -> Result<(), String> {
+    let kept_chars = limits.head_chars + PRUNE_MARKER_CHARS + limits.tail_chars;
+    if kept_chars > limits.threshold_chars {
+        return Err(format!(
+            "{name}.summary-tool-result-limits: head-chars + marker + tail-chars \
+             ({kept_chars}) must be at most threshold-chars ({})",
+            limits.threshold_chars
+        ));
+    }
+    Ok(())
 }
 
 /// The validated-and-extracted common policy fields of one scope.
 struct ParsedPolicy {
     threshold_ratio: Option<f64>,
     headroom_tokens: Option<i64>,
+    retain_tail: Option<bool>,
     retention: Option<ResolvedRetention>,
+    quote_ratio: Option<f64>,
+    quote_tokens: Option<i64>,
+    quote_before_summary: Option<bool>,
+    include_failed_tool_calls: Option<bool>,
     summarization_provider: Option<String>,
     summarization_model: Option<String>,
     max_tokens: Option<i64>,
-    compaction_retries: Option<i64>,
+    min_summary_tokens: Option<i64>,
+    max_summary_omissions: Option<i64>,
+    summary_tool_result_limits: Option<PartialToolResultLimits>,
+    max_pressure_failures: Option<i64>,
     max_overflow_retries: Option<i64>,
 }
 
 /// Validate the fields common to defaults and exact-target partial
 /// overrides, extracting the values in the same pass (dsh `validatePolicy`
 /// plus the extraction its callers repeat).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dsh validatePolicy port validates every policy key in one ordered pass"
+)]
 fn parse_policy(
     config: &serde_json::Map<String, Value>,
     name: &str,
@@ -597,6 +911,10 @@ fn parse_policy(
             &format!("{name}.headroom-tokens"),
             value,
         )?),
+        None => None,
+    };
+    let retain_tail = match config.get("retain-tail") {
+        Some(value) => Some(assert_boolean(&format!("{name}.retain-tail"), value)?),
         None => None,
     };
     let retain_ratio = match config.get("retain-ratio") {
@@ -615,6 +933,31 @@ fn parse_policy(
             "{name}: retain-ratio and retain-tokens are mutually exclusive"
         ));
     }
+    let quote_ratio = match config.get("quote-ratio") {
+        Some(value) => Some(assert_ratio(&format!("{name}.quote-ratio"), value)?),
+        None => None,
+    };
+    let quote_tokens = match config.get("quote-tokens") {
+        Some(value) => Some(assert_non_negative_integer(
+            &format!("{name}.quote-tokens"),
+            value,
+        )?),
+        None => None,
+    };
+    let quote_before_summary = match config.get("quote-before-summary") {
+        Some(value) => Some(assert_boolean(
+            &format!("{name}.quote-before-summary"),
+            value,
+        )?),
+        None => None,
+    };
+    let include_failed_tool_calls = match config.get("include-failed-tool-calls") {
+        Some(value) => Some(assert_boolean(
+            &format!("{name}.include-failed-tool-calls"),
+            value,
+        )?),
+        None => None,
+    };
     let max_tokens = match config.get("max-tokens") {
         Some(value) => Some(assert_positive_integer(
             &format!("{name}.max-tokens"),
@@ -622,9 +965,30 @@ fn parse_policy(
         )?),
         None => None,
     };
-    let compaction_retries = match config.get("compaction-retries") {
+    let min_summary_tokens = match config.get("min-summary-tokens") {
+        Some(value) => Some(assert_positive_integer(
+            &format!("{name}.min-summary-tokens"),
+            value,
+        )?),
+        None => None,
+    };
+    let max_summary_omissions = match config.get("max-summary-omissions") {
         Some(value) => Some(assert_non_negative_integer(
-            &format!("{name}.compaction-retries"),
+            &format!("{name}.max-summary-omissions"),
+            value,
+        )?),
+        None => None,
+    };
+    let summary_tool_result_limits = match config.get("summary-tool-result-limits") {
+        Some(value) => Some(parse_tool_result_limits(
+            &format!("{name}.summary-tool-result-limits"),
+            value,
+        )?),
+        None => None,
+    };
+    let max_pressure_failures = match config.get("max-pressure-failures") {
+        Some(value) => Some(assert_positive_integer(
+            &format!("{name}.max-pressure-failures"),
             value,
         )?),
         None => None,
@@ -657,12 +1021,45 @@ fn parse_policy(
     Ok(ParsedPolicy {
         threshold_ratio,
         headroom_tokens,
+        retain_tail,
         retention,
+        quote_ratio,
+        quote_tokens,
+        quote_before_summary,
+        include_failed_tool_calls,
         summarization_provider,
         summarization_model,
         max_tokens,
-        compaction_retries,
+        min_summary_tokens,
+        max_summary_omissions,
+        summary_tool_result_limits,
+        max_pressure_failures,
         max_overflow_retries,
+    })
+}
+
+/// Parse one `summary-tool-result-limits` object (dsh
+/// `validatePolicy`'s nested checks).
+fn parse_tool_result_limits(name: &str, value: &Value) -> Result<PartialToolResultLimits, String> {
+    let Some(map) = value.as_object() else {
+        return Err(format!("{name} must be an object"));
+    };
+    let threshold_chars = match map.get("threshold-chars") {
+        Some(value) => Some(positive_integer(&format!("{name}.threshold-chars"), value)?),
+        None => None,
+    };
+    let head_chars = match map.get("head-chars") {
+        Some(value) => Some(non_negative_integer(&format!("{name}.head-chars"), value)?),
+        None => None,
+    };
+    let tail_chars = match map.get("tail-chars") {
+        Some(value) => Some(non_negative_integer(&format!("{name}.tail-chars"), value)?),
+        None => None,
+    };
+    Ok(PartialToolResultLimits {
+        threshold_chars,
+        head_chars,
+        tail_chars,
     })
 }
 
@@ -734,11 +1131,19 @@ fn parse_model_policy(source: &Value, name: &str) -> Result<ModelCompactPolicyCo
         model,
         threshold_ratio: parsed.threshold_ratio,
         headroom_tokens: parsed.headroom_tokens,
+        retain_tail: parsed.retain_tail,
         retention: parsed.retention,
+        quote_ratio: parsed.quote_ratio,
+        quote_tokens: parsed.quote_tokens,
+        quote_before_summary: parsed.quote_before_summary,
+        include_failed_tool_calls: parsed.include_failed_tool_calls,
         summarization_provider: parsed.summarization_provider,
         summarization_model: parsed.summarization_model,
         max_tokens: parsed.max_tokens,
-        compaction_retries: parsed.compaction_retries,
+        min_summary_tokens: parsed.min_summary_tokens,
+        max_summary_omissions: parsed.max_summary_omissions,
+        summary_tool_result_limits: parsed.summary_tool_result_limits,
+        max_pressure_failures: parsed.max_pressure_failures,
         max_overflow_retries: parsed.max_overflow_retries,
     })
 }
@@ -825,6 +1230,13 @@ fn assert_ratio(name: &str, value: &Value) -> Result<f64, String> {
     Ok(number)
 }
 
+fn assert_boolean(name: &str, value: &Value) -> Result<bool, String> {
+    value.as_bool().map_or_else(
+        || Err(format!("{name} ({}) must be a boolean", js_display(value))),
+        Ok,
+    )
+}
+
 fn assert_non_negative_integer(name: &str, value: &Value) -> Result<i64, String> {
     match as_safe_integer(value) {
         Some(number) if number >= 0 => Ok(number),
@@ -853,583 +1265,4 @@ fn assert_non_empty_string(name: &str, value: Option<&Value>) -> Result<String, 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    const PROVIDER: &str = "mock-provider";
-    const MODEL: &str = "mock-model";
-
-    fn expect_error(config: &serde_json::Value, fragment: &str) {
-        let message = resolve_config(config).expect_err(fragment);
-        assert!(
-            message.contains(fragment),
-            "expected {fragment:?} in {message:?}"
-        );
-    }
-
-    /// The spill keys join the one-crate namespace: the cap, the root,
-    /// and the sweep period resolve with their dsh refusal texts.
-    #[test]
-    fn spill_keys_resolve_with_their_refusals() {
-        let resolved = resolve_config(&json!({
-            "max-inline-tokens": 12_500,
-            "spill-root": "/var/spill",
-            "cleanup-period-days": 0,
-        }))
-        .expect("spill config");
-        assert_eq!(resolved.spill_max_inline_tokens, Some(12_500));
-        assert_eq!(resolved.spill_root.as_deref(), Some("/var/spill"));
-        assert_eq!(resolved.spill_cleanup_period_days, 0);
-        // The dsh defaults: the cap omitted keeps the policy inert and
-        // the sweep defaults to 30 days.
-        let defaults = resolve_config(&json!({})).expect("defaults");
-        assert_eq!(defaults.spill_max_inline_tokens, None);
-        assert_eq!(defaults.spill_root, None);
-        assert_eq!(defaults.spill_cleanup_period_days, 30);
-    }
-
-    /// The cap refusal keeps the dsh verbatim skeleton (the plugin
-    /// prefix and the trailing `(got N)` clause included).
-    #[test]
-    fn the_cap_refusal_is_verbatim() {
-        let negative =
-            resolve_config(&json!({ "max-inline-tokens": -5 })).expect_err("negative cap");
-        assert_eq!(
-            negative,
-            "spill-policy: max-inline-tokens must be a non-negative integer (got -5)"
-        );
-        let fractional =
-            resolve_config(&json!({ "max-inline-tokens": 5.5 })).expect_err("fractional cap");
-        assert_eq!(
-            fractional,
-            "spill-policy: max-inline-tokens must be a non-negative integer (got 5.5)"
-        );
-    }
-
-    /// The spill-local keys validate their shapes.
-    #[test]
-    fn the_spill_local_keys_validate() {
-        let error = resolve_config(&json!({ "spill-root": 5 })).expect_err("root shape");
-        assert_eq!(error, "spill-local: spill-root must be a string");
-        let error =
-            resolve_config(&json!({ "cleanup-period-days": -1 })).expect_err("negative period");
-        assert_eq!(
-            error,
-            "spill-local: cleanup-period-days (-1) must be a non-negative integer"
-        );
-        // An unknown spill key still rides the vocabulary gate.
-        let error = resolve_config(&json!({ "spill-cleanup-days": 5 })).expect_err("unknown key");
-        assert!(error.contains("spill-cleanup-days"), "{error}");
-    }
-
-    #[test]
-    fn uses_low_friction_service_wide_defaults() {
-        let resolved = resolve_config(&json!({})).expect("defaults");
-        assert_eq!(
-            resolved,
-            ResolvedConfig {
-                threshold_ratio: 0.8,
-                headroom_tokens: 65_536,
-                retention: ResolvedRetention::Ratio(0.16),
-                summarization_provider: String::new(),
-                summarization_model: String::new(),
-                max_tokens: 65_536,
-                compaction_retries: 1,
-                max_overflow_retries: 1,
-                model_policies: Vec::new(),
-                auto: true,
-                prune: crate::pruner::PruneConfig {
-                    threshold_chars: 8_192,
-                    head_chars: 4_096,
-                    tail_chars: 1_024,
-                },
-                spill_max_inline_tokens: None,
-                spill_root: None,
-                spill_cleanup_period_days: 30,
-            }
-        );
-        // A null config maps to the dsh default-parameter face.
-        assert_eq!(resolve_config(&Value::Null).expect("null"), resolved);
-    }
-
-    #[test]
-    fn defaults_summary_generation_to_headroom_and_keeps_explicit_caps() {
-        assert_eq!(
-            resolve_config(&json!({"headroom-tokens": 16_384}))
-                .expect("headroom")
-                .max_tokens,
-            16_384
-        );
-        assert_eq!(
-            resolve_config(&json!({"headroom-tokens": 0, "max-tokens": 32}))
-                .expect("explicit")
-                .max_tokens,
-            32
-        );
-        let policy = |value: serde_json::Value| {
-            let config = resolve_config(&value).expect("config");
-            resolve_target_policy(&config, PROVIDER, MODEL).max_tokens
-        };
-        assert_eq!(
-            policy(json!({
-                "model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "headroom-tokens": 16_384}
-                ]
-            })),
-            16_384
-        );
-        assert_eq!(
-            policy(json!({
-                "max-tokens": 512,
-                "model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "headroom-tokens": 0}
-                ]
-            })),
-            512
-        );
-        assert_eq!(
-            policy(json!({
-                "max-tokens": 512,
-                "model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "headroom-tokens": 0, "max-tokens": 32}
-                ]
-            })),
-            32
-        );
-    }
-
-    #[test]
-    fn rejects_a_zero_summary_cap_inherited_from_headroom() {
-        expect_error(
-            &json!({"headroom-tokens": 0}),
-            "BasicCompactionConfig.max-tokens (explicit or from headroom-tokens) (0) \
-             must be a positive integer",
-        );
-        expect_error(
-            &json!({
-                "model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "headroom-tokens": 0}
-                ]
-            }),
-            "model-policies[0].max-tokens (explicit or from headroom-tokens) (0) \
-             must be a positive integer",
-        );
-    }
-
-    #[test]
-    fn resolves_threshold_and_retention_overrides_independently() {
-        let threshold_only = resolve_config(&json!({"threshold-ratio": 0.5})).expect("threshold");
-        assert_eq!(threshold_only.threshold_ratio, 0.5);
-        assert_eq!(threshold_only.retention, ResolvedRetention::Ratio(0.16));
-
-        let retention_only = resolve_config(&json!({"retain-tokens": 70})).expect("retention");
-        assert_eq!(retention_only.threshold_ratio, 0.8);
-        assert_eq!(retention_only.retention, ResolvedRetention::Tokens(70));
-    }
-
-    #[test]
-    fn merges_exact_policy_overrides_and_scales_ratios_per_model() {
-        let config = resolve_config(&json!({
-            "headroom-tokens": 0,
-            "max-tokens": 8192,
-            "threshold-ratio": 0.8,
-            "retain-ratio": 0.1,
-            "model-policies": [{
-                "provider": "small-provider",
-                "model": "shared-id",
-                "threshold-ratio": 0.5,
-                "headroom-tokens": 600,
-                "retain-tokens": 120,
-            }],
-        }))
-        .expect("config");
-        let small = resolve_target_policy(&config, "small-provider", "shared-id");
-        let other = resolve_target_policy(&config, "large-provider", "shared-id");
-
-        let small_spec = resolve_compact_spec(&small, 1_000, 0).expect("small");
-        assert_eq!(small_spec.threshold_tokens, 400);
-        assert_eq!(small_spec.retain_tokens, 120);
-        let other_spec = resolve_compact_spec(&other, 2_000, 0).expect("other");
-        assert_eq!(other_spec.threshold_tokens, 1_600);
-        assert_eq!(other_spec.retain_tokens, 200);
-
-        let ratio_config = resolve_config(&json!({
-            "headroom-tokens": 0,
-            "max-tokens": 8192,
-            "retain-tokens": 200,
-            "model-policies": [{
-                "provider": "ratio-provider",
-                "model": "ratio-model",
-                "threshold-ratio": 0.6,
-                "retain-ratio": 0.2,
-                "summarization-provider": "summary-provider",
-                "summarization-model": "summary-model",
-                "max-tokens": 512,
-                "compaction-retries": 2,
-                "max-overflow-retries": 3,
-            }],
-        }))
-        .expect("ratio config");
-        let ratio = resolve_target_policy(&ratio_config, "ratio-provider", "ratio-model");
-        let spec = resolve_compact_spec(&ratio, 2_000, 0).expect("ratio spec");
-        assert_eq!(spec.threshold_tokens, 1_200);
-        assert_eq!(spec.retain_tokens, 400);
-        assert_eq!(spec.summarization_provider, "summary-provider");
-        assert_eq!(spec.summarization_model, "summary-model");
-        assert_eq!(spec.max_tokens, 512);
-        assert_eq!(spec.compaction_retries, 2);
-        assert_eq!(spec.max_overflow_retries, 3);
-    }
-
-    #[test]
-    fn reserves_64k_headroom_across_window_capacities() {
-        let policy = resolve_target_policy(
-            &resolve_config(&json!({})).expect("defaults"),
-            PROVIDER,
-            MODEL,
-        );
-        let rows = [
-            (1_048_576, 256_000, 727_040, 126_812),
-            (1_000_000, 0, 800_000, 160_000),
-            (1_000_000, 100_000, 800_000, 144_000),
-            (1_000_000, 134_464, 800_000, 138_485),
-            (1_000_000, 256_000, 678_464, 119_040),
-        ];
-        for (window, output, threshold, retained) in rows {
-            let spec = resolve_compact_spec(&policy, window, output).expect("spec");
-            assert_eq!(spec.context_window, window);
-            assert_eq!(spec.threshold_tokens, threshold, "window {window}");
-            assert_eq!(spec.retain_tokens, retained, "window {window}");
-        }
-    }
-
-    #[test]
-    fn rejects_headroom_that_exhausts_the_remaining_capacity() {
-        for headroom in [500, 501] {
-            let policy = resolve_target_policy(
-                &resolve_config(&json!({"headroom-tokens": headroom})).expect("config"),
-                PROVIDER,
-                MODEL,
-            );
-            let error = resolve_compact_spec(&policy, 1_000, 500).expect_err("exhausted");
-            assert!(
-                error.message().contains("leaving no pressure budget"),
-                "headroom {headroom}: {}",
-                error.message()
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_ratio_retention_that_reaches_the_limited_threshold() {
-        let policy = resolve_target_policy(
-            &resolve_config(&json!({"headroom-tokens": 420})).expect("config"),
-            PROVIDER,
-            MODEL,
-        );
-        let error = resolve_compact_spec(&policy, 1_000, 500).expect_err("threshold");
-        assert_eq!(
-            error.message(),
-            "BasicCompactionConfig: mock-provider/mock-model retainTokens (80) \
-             must be less than threshold tokens 80"
-        );
-    }
-
-    #[test]
-    fn rejects_a_reserve_that_leaves_no_message_budget() {
-        let policy = resolve_target_policy(
-            &resolve_config(&json!({})).expect("defaults"),
-            PROVIDER,
-            MODEL,
-        );
-        let equal = resolve_compact_spec(&policy, 1_000, 1_000).expect_err("equal");
-        assert!(
-            equal.message().contains(
-                "reserves 1000 completion tokens of its 1000-token \
-                           context window, leaving no message budget"
-            ),
-            "{}",
-            equal.message()
-        );
-        let over = resolve_compact_spec(&policy, 1_000, 1_500).expect_err("over");
-        assert!(over.message().contains("leaving no message budget"));
-        let negative = resolve_compact_spec(&policy, 1_000, -1).expect_err("negative");
-        assert_eq!(
-            negative.message(),
-            "BasicCompactionConfig: reservedCompletionTokens (-1) must be a \
-             non-negative integer"
-        );
-        let zero_window = resolve_compact_spec(&policy, 0, 0).expect_err("zero");
-        assert_eq!(
-            zero_window.message(),
-            "BasicCompactionConfig: contextWindow (0) must be a positive integer"
-        );
-    }
-
-    #[test]
-    fn inherits_clears_and_replaces_the_summarization_pair() {
-        let config = resolve_config(&json!({
-            "summarization-provider": "default-provider",
-            "summarization-model": "default-model",
-            "model-policies": [
-                {"provider": "inherit-provider", "model": MODEL},
-                {
-                    "provider": "clear-provider",
-                    "model": MODEL,
-                    "summarization-provider": "",
-                    "summarization-model": "",
-                },
-                {
-                    "provider": "replace-provider",
-                    "model": MODEL,
-                    "summarization-provider": "replacement-provider",
-                    "summarization-model": "replacement-model",
-                },
-            ],
-        }))
-        .expect("config");
-        let inherit = resolve_target_policy(&config, "inherit-provider", MODEL);
-        assert_eq!(inherit.summarization_provider, "default-provider");
-        assert_eq!(inherit.summarization_model, "default-model");
-        let clear = resolve_target_policy(&config, "clear-provider", MODEL);
-        assert_eq!(clear.summarization_provider, "");
-        assert_eq!(clear.summarization_model, "");
-        let replace = resolve_target_policy(&config, "replace-provider", MODEL);
-        assert_eq!(replace.summarization_provider, "replacement-provider");
-        assert_eq!(replace.summarization_model, "replacement-model");
-    }
-
-    #[test]
-    fn rejects_invalid_top_level_values() {
-        let bad: Vec<(serde_json::Value, &str)> = vec![
-            (json!({"max-tokens": 0}), "max-tokens"),
-            (json!({"max-tokens": 0}), "must be a positive integer"),
-            (
-                json!({"headroom-tokens": -1}),
-                "headroom-tokens (-1) must be a non-negative integer",
-            ),
-            (
-                json!({"headroom-tokens": 0.5}),
-                "headroom-tokens (0.5) must be a non-negative integer",
-            ),
-            (
-                json!({"headroom-tokens": "65536"}),
-                "headroom-tokens (65536) must be a non-negative integer",
-            ),
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "headroom-tokens": -1}
-                ]}),
-                "model-policies[0].headroom-tokens (-1) must be a non-negative \
-                 integer",
-            ),
-            (
-                json!({"compaction-retries": -1}),
-                "compaction-retries (-1) must be a non-negative integer",
-            ),
-            (
-                json!({"max-overflow-retries": -1}),
-                "max-overflow-retries (-1) must be a non-negative integer",
-            ),
-            (json!({"auto": "yes"}), "auto must be a boolean"),
-            (
-                json!({"summarization-provider": 1}),
-                "summarization-provider must be a string",
-            ),
-            (
-                json!({"summarization-model": 1}),
-                "summarization-model must be a string",
-            ),
-            (
-                json!({"summarization-provider": MODEL}),
-                "must be set together",
-            ),
-            (
-                json!({"summarization-model": MODEL}),
-                "must be set together",
-            ),
-            (
-                json!({"summarization-provider": ""}),
-                "must be set together",
-            ),
-            (json!({"summarization-model": ""}), "must be set together"),
-            (
-                json!({"threshold-ratio": 0}),
-                "threshold-ratio (0) must be a number in (0, 1]",
-            ),
-            (
-                json!({"threshold-ratio": 1.1}),
-                "threshold-ratio (1.1) must be a number in (0, 1]",
-            ),
-            (
-                json!({"retain-ratio": 0.9}),
-                "retain-ratio (0.9) must be less than the resolved \
-                 threshold-ratio (0.8)",
-            ),
-            (
-                json!({"threshold-ratio": 0.1}),
-                "retain-ratio (0.16) must be less than the resolved \
-                 threshold-ratio (0.1)",
-            ),
-            (
-                json!({"retain-tokens": -1}),
-                "retain-tokens (-1) must be a non-negative integer",
-            ),
-            (
-                json!({"retain-ratio": 0.2, "retain-tokens": 100}),
-                "retain-ratio and retain-tokens are mutually exclusive",
-            ),
-            (
-                json!({"models": {}}),
-                "BasicCompactionConfig: unknown key \"models\"",
-            ),
-            (
-                json!({"thresholdRato": 0.5}),
-                "BasicCompactionConfig: unknown key \"thresholdRato\"",
-            ),
-        ];
-        for (config, fragment) in bad {
-            expect_error(&config, fragment);
-        }
-    }
-
-    #[test]
-    fn rejects_invalid_model_policy_entries() {
-        let bad: Vec<(serde_json::Value, &str)> = vec![
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "headroom-tokens": -1}
-                ]}),
-                "model-policies[0].headroom-tokens (-1) must be a non-negative \
-                 integer",
-            ),
-            (
-                json!({"model-policies": {}}),
-                "model-policies must be an array",
-            ),
-            (
-                json!({"model-policies": [1]}),
-                "model-policies[0] must be an object",
-            ),
-            (
-                json!({"model-policies": [null]}),
-                "model-policies[0] must be an object",
-            ),
-            (
-                json!({"model-policies": [[]]}),
-                "model-policies[0] must be an object",
-            ),
-            (
-                json!({"model-policies": [{"provider": 1, "model": MODEL}]}),
-                "provider must be a non-empty string",
-            ),
-            (
-                json!({"model-policies": [{"provider": "", "model": MODEL}]}),
-                "provider must be a non-empty string",
-            ),
-            (
-                json!({"model-policies": [{"provider": PROVIDER, "model": 1}]}),
-                "model must be a non-empty string",
-            ),
-            (
-                json!({"model-policies": [{"provider": PROVIDER, "model": ""}]}),
-                "model must be a non-empty string",
-            ),
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "summarization-provider": 1}
-                ]}),
-                "model-policies[0].summarization-provider must be a string",
-            ),
-            (
-                json!({
-                    "summarization-provider": "default-provider",
-                    "summarization-model": "default-model",
-                    "model-policies": [
-                        {"provider": PROVIDER, "model": MODEL, "summarization-model": ""}
-                    ],
-                }),
-                "model-policies[0]: summarization-provider and summarization-model \
-                 must be set together",
-            ),
-            (
-                json!({
-                    "summarization-provider": "default-provider",
-                    "summarization-model": "default-model",
-                    "model-policies": [
-                        {"provider": PROVIDER, "model": MODEL, "summarization-provider": ""}
-                    ],
-                }),
-                "model-policies[0]: summarization-provider and summarization-model \
-                 must be set together",
-            ),
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "retain-ratio": 0.2, "retain-tokens": 100}
-                ]}),
-                "model-policies[0]: retain-ratio and retain-tokens are mutually \
-                 exclusive",
-            ),
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "threshold-ratio": 0.1}
-                ]}),
-                "model-policies[0]: retain-ratio (0.16) must be less than the \
-                 resolved threshold-ratio (0.1)",
-            ),
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL, "retain-ratio": 0.9}
-                ]}),
-                "model-policies[0]: retain-ratio (0.9) must be less than the \
-                 resolved threshold-ratio (0.8)",
-            ),
-            (
-                json!({"model-policies": [
-                    {"provider": PROVIDER, "model": MODEL},
-                    {"provider": PROVIDER, "model": MODEL},
-                ]}),
-                "duplicate model policy for mock-provider/mock-model",
-            ),
-        ];
-        for (config, fragment) in bad {
-            expect_error(&config, fragment);
-        }
-    }
-
-    #[test]
-    fn pressure_invariants_reject_at_spec_time() {
-        let invalid = resolve_target_policy(
-            &resolve_config(&json!({
-                "headroom-tokens": 0,
-                "max-tokens": 8192,
-                "threshold-ratio": 0.5,
-                "retain-tokens": 500,
-            }))
-            .expect("config"),
-            PROVIDER,
-            MODEL,
-        );
-        let error = resolve_compact_spec(&invalid, 1_000, 0).expect_err("invalid");
-        assert!(
-            error
-                .message()
-                .contains("retainTokens (500) must be less than threshold tokens 500"),
-            "{}",
-            error.message()
-        );
-        assert_eq!(error.target_key, "mock-provider/mock-model");
-        // The load-time arm: a retain ratio at or past the resolved
-        // threshold refuses when the configuration resolves (the plugin
-        // load face).
-        let error = resolve_config(&json!({
-            "retain-ratio": 0.9,
-        }))
-        .expect_err("ratio past the threshold");
-        assert!(
-            error.contains("must be less than the resolved threshold-ratio"),
-            "{error}"
-        );
-    }
-}
+mod tests;

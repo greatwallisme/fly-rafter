@@ -190,38 +190,34 @@ impl LoopDriver {
             ) => Some(failure.clone()),
             _ => None,
         };
-        if let Some(failure) = failure {
-            {
-                let stream = live.stream();
-                let driver = &mut *self;
-                live.settle(SettlementType::AssistantAttempt, move || {
-                    driver
-                        .journal
-                        .commit(
-                            event_type::ASSISTANT_ATTEMPT,
-                            &AssistantAttemptData {
-                                turn,
-                                step,
-                                stream,
-                                extra: RawObject::new(),
-                            },
-                            None,
-                            None,
-                        )
-                        .map(|event| event.seq)
-                })?;
+        // A failed attempt is logged before the request-finish waterfall
+        // (the dsh order); a non-failure attempt is logged only after the
+        // waterfall returns, and only when it is discarded for a retry.
+        if failure.is_some() {
+            self.settle_attempt(turn, step, live)?;
+        }
+        let attempt_id = live.attempt_id.clone();
+        let usage = live.usage();
+        let ruling = RetryFlow::new(
+            self.io.session_id(),
+            self.io.events(),
+            self.io.mailbox(),
+            &mut self.journal,
+        )
+        .request_finish_ruling(
+            turn,
+            step,
+            request,
+            prepared,
+            &attempt_id,
+            &finish,
+            usage,
+        )?;
+        self.poll()?;
+        if let Some(ruling) = ruling {
+            if failure.is_none() {
+                self.settle_attempt(turn, step, live)?;
             }
-            let ruling = RetryFlow::new(
-                self.io.session_id(),
-                self.io.events(),
-                self.io.mailbox(),
-                &mut self.journal,
-            )
-            .retry_ruling(turn, step, request, prepared, &failure)?;
-            self.poll()?;
-            let Some(ruling) = ruling else {
-                return Err(DriverError::Llm(llm_error(&failure)));
-            };
             let (delay_ms, wire_retry_id, wire_retry) = match ruling {
                 RetryRuling::InProcess => (0.0, None, None),
                 RetryRuling::Scheduled {
@@ -230,6 +226,15 @@ impl LoopDriver {
                     retry,
                 } => (delay_ms, retry_id, retry),
             };
+            let failure_for_wait = failure.clone().unwrap_or_else(|| fr_wire::Failure {
+                message: "retry requested".to_owned(),
+                code: "RETRY".to_owned(),
+                status: None,
+                provider_retry_after_ms: None,
+                request_id: None,
+                offload_images: None,
+                trace_id: None,
+            });
             RetryFlow::new(
                 self.io.session_id(),
                 self.io.events(),
@@ -239,12 +244,15 @@ impl LoopDriver {
             .settle_retry_wait(
                 turn,
                 step,
-                &failure,
+                &failure_for_wait,
                 delay_ms,
                 wire_retry_id.as_deref(),
                 wire_retry,
             )?;
             return Ok(AttemptEnd::Retry);
+        }
+        if let Some(failure) = failure {
+            return Err(DriverError::Llm(llm_error(&failure)));
         }
         let message = assistant_message(
             self.io.next_id(),
@@ -293,5 +301,34 @@ impl LoopDriver {
         Ok(AttemptEnd::Done(
             concluded.then_some(TurnEndReasonKind::Completed),
         ))
+    }
+
+    /// Logs one discarded attempt as `assistant/attempt` (the dsh
+    /// `live.settle('assistant/attempt', ...)`).
+    fn settle_attempt(
+        &mut self,
+        turn: u64,
+        step: u64,
+        live: &mut AssistantStreamAttempt,
+    ) -> Result<(), DriverError> {
+        let stream = live.stream();
+        let driver = &mut *self;
+        live.settle(SettlementType::AssistantAttempt, move || {
+            driver
+                .journal
+                .commit(
+                    event_type::ASSISTANT_ATTEMPT,
+                    &AssistantAttemptData {
+                        turn,
+                        step,
+                        stream,
+                        extra: RawObject::new(),
+                    },
+                    None,
+                    None,
+                )
+                .map(|event| event.seq)
+        })?;
+        Ok(())
     }
 }

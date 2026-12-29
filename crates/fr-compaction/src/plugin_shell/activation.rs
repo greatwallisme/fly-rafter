@@ -29,7 +29,7 @@ pub(super) const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"compaction\",\"spill-store\"],\"inject\":[\"llm\",",
     "\"token-meter\",\"session-persistence\",\"agent\",\"tools\"],",
     "\"listen\":{\"agent/pre-step\":1,\"agent/status\":2,\"session/event-assistant\":3,",
-    "\"agent/request-error\":4,\"session/disposed\":5}}"
+    "\"agent/request-finish\":4,\"session/disposed\":5}}"
 )
 .as_bytes();
 

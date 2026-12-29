@@ -211,7 +211,7 @@ impl Outbound {
 
     /// Performs one synchronous five-mode kernel dispatch and returns
     /// the settled chain value (ABI v5, D32; the `agent/pre-step` and
-    /// `agent/request-error` waterfalls' outbound face).
+    /// `agent/request-finish` waterfalls' outbound face).
     ///
     /// Await modes block the calling thread until the chain settles and
     /// follow the same growable `out_buf` protocol as [`Self::require`]:

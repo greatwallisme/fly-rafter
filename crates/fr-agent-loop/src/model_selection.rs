@@ -35,8 +35,8 @@ use fr_wire::event::event_type;
 /// The projection key (dsh `modelSelectionProjection.key`).
 pub const PROJECTION_KEY: &str = "modelSelection";
 
-/// The projection state version (dsh `stateVersion: 2`).
-pub const STATE_VERSION: u32 = 2;
+/// The projection state version (dsh `stateVersion: 3`).
+pub const STATE_VERSION: u32 = 3;
 
 /// The view's endpoint method selector (this activation's `agent`
 /// service). Kept clear of the other endpoint selectors.
@@ -98,13 +98,24 @@ fn selection_of(value: &Value) -> Option<ModelSelection> {
 /// The selection one `request/header` row carries (dsh reads
 /// `event.data.header.config.{provider,model,reasoningEffort}`).
 fn header_selection(data: &Value) -> Option<ModelSelection> {
-    let config = data.get("header")?.get("config")?;
+    let header = data.get("header")?;
+    let config = header.get("config")?;
     let provider = config.get("provider").and_then(Value::as_str)?;
     let model = config.get("model").and_then(Value::as_str)?;
     let mut selection = Map::new();
     selection.insert("provider".to_owned(), json!(provider));
     selection.insert("model".to_owned(), json!(model));
-    if let Some(effort) = config.get("reasoningEffort").and_then(Value::as_str) {
+    // An effort the adapter defaulted on a recorded request is omitted, so
+    // later requests resolve the default again instead of pinning it as a
+    // choice (dsh `selectionOfHeader`).
+    let adapter_defaulted_effort = header
+        .get("adapterDefaults")
+        .and_then(|defaults| defaults.get("reasoningEffort"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if !adapter_defaulted_effort
+        && let Some(effort) = config.get("reasoningEffort").and_then(Value::as_str)
+    {
         selection.insert("reasoningEffort".to_owned(), json!(effort));
     }
     Some(selection)

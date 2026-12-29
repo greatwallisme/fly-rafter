@@ -85,7 +85,7 @@ opaque_id!(
 /// constructed value. The derived `Deserialize` would pass any `u64`
 /// through the transparent inner field, so it is replaced by the manual
 /// impl below (the derive keeps `Serialize` transparent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize)]
 #[serde(transparent)]
 pub struct SessionSeq(u64);
 

@@ -347,28 +347,49 @@ pub(super) fn compaction_row() -> Schema {
     object(properties)
 }
 
-/// The nine compaction policy fields shared by the top-level defaults and
+/// The compaction policy fields shared by the top-level defaults and
 /// each exact-target override (the dsh `CompactionPolicyConfig` fields; the
 /// schemastery declares no defaults — resolution owns them).
 pub(super) fn compaction_policy_properties() -> Vec<Property> {
     vec![
         optional_unbounded_number_property(
             "threshold-ratio",
-            "Window fraction for pressure; capped at context window minus reserved output and headroom tokens. Defaults to 0.8.",
+            "Window fraction for pressure; capped at context window minus headroom tokens. Defaults to 0.9.",
         ),
         optional_integer_property(
             "headroom-tokens",
             0,
-            "Additional pressure headroom beyond the routed output reservation. Non-negative integer; defaults to 65536.",
+            "Tokens of the context window the pressure trigger keeps free. Non-negative integer; defaults to 32768.",
+        ),
+        optional_boolean_property(
+            "retain-tail",
+            "Keep the newest messages after the checkpoint; false records them in the checkpoint as text. Defaults to false.",
         ),
         optional_unbounded_number_property(
             "retain-ratio",
-            "Recent context retained as a fraction of context window minus reserved output tokens. Defaults to 0.16.",
+            "With retain-tail: recent context retained as a fraction of context window minus reserved output tokens. Defaults to 0.16.",
         ),
         optional_integer_property(
             "retain-tokens",
             0,
-            "Absolute recent-context budget; mutually exclusive with retain-ratio.",
+            "With retain-tail: absolute recent-context budget; mutually exclusive with retain-ratio.",
+        ),
+        optional_unbounded_number_property(
+            "quote-ratio",
+            "Without retain-tail: window fraction capping the quoted dialogue; the smaller of this and quote-tokens applies. Defaults to 0.16.",
+        ),
+        optional_integer_property(
+            "quote-tokens",
+            0,
+            "Without retain-tail: absolute cap on the quoted dialogue; 0 omits it. Defaults to 32768.",
+        ),
+        optional_boolean_property(
+            "quote-before-summary",
+            "Without retain-tail: place the quoted dialogue before the summary instead of after it. Defaults to false.",
+        ),
+        optional_boolean_property(
+            "include-failed-tool-calls",
+            "Without retain-tail: record a tool call whose result is an error, with that result as [Tool error]. Defaults to false.",
         ),
         optional_string_property(
             "summarization-provider",
@@ -381,12 +402,43 @@ pub(super) fn compaction_policy_properties() -> Vec<Property> {
         optional_integer_property(
             "max-tokens",
             1,
-            "Provider generation cap for summarization. Defaults to the resolved headroom; an explicit cap must be positive.",
+            "Provider generation cap for summarization. Defaults to a configured headroom-tokens, otherwise 65536; an explicit cap must be positive.",
         ),
         optional_integer_property(
-            "compaction-retries",
+            "min-summary-tokens",
+            1,
+            "Smallest output cap a summary request is sent with. Defaults to 16384, or max-tokens when lower; an explicit value must be positive and at most max-tokens.",
+        ),
+        optional_integer_property(
+            "max-summary-omissions",
             0,
-            "Extra attempts after the first compaction when pressure remains above threshold. Defaults to 1.",
+            "Most times one compaction drops its oldest messages from a summary request that did not fit; 0 never drops. Defaults to 3.",
+        ),
+        group_property(
+            "summary-tool-result-limits",
+            "Budgets for cutting long tool arguments and results in the recent messages a checkpoint records, and long tool results in a summary request that did not fit.",
+            vec![
+                optional_integer_property(
+                    "threshold-chars",
+                    1,
+                    "Text length above which the middle of a result is cut. Positive integer.",
+                ),
+                optional_integer_property(
+                    "head-chars",
+                    0,
+                    "Leading characters kept. Non-negative integer.",
+                ),
+                optional_integer_property(
+                    "tail-chars",
+                    0,
+                    "Trailing characters kept. Non-negative integer; head, the cut marker, and tail must fit threshold-chars.",
+                ),
+            ],
+        ),
+        optional_integer_property(
+            "max-pressure-failures",
+            1,
+            "Consecutive failed step-boundary compactions on one routed model before steps stop requesting summaries. Defaults to 3.",
         ),
         optional_integer_property(
             "max-overflow-retries",

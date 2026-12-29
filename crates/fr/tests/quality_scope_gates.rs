@@ -159,7 +159,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
 const PRD_44_EVENT_NAMES: &[&str] = &[
     "agent/pre-step",
     "agent/request",
-    "agent/request-error",
+    "agent/request-finish",
     "agent/assistant-stream",
     "agent/turn-stopping",
     "tools/pre-execute",

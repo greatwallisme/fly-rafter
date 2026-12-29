@@ -1652,12 +1652,20 @@ fn compaction_config_pins_the_policy_table() {
         vec![
             "threshold-ratio",
             "headroom-tokens",
+            "retain-tail",
             "retain-ratio",
             "retain-tokens",
+            "quote-ratio",
+            "quote-tokens",
+            "quote-before-summary",
+            "include-failed-tool-calls",
             "summarization-provider",
             "summarization-model",
             "max-tokens",
-            "compaction-retries",
+            "min-summary-tokens",
+            "max-summary-omissions",
+            "summary-tool-result-limits",
+            "max-pressure-failures",
             "max-overflow-retries",
             "model-policies",
             "auto",
@@ -1689,7 +1697,7 @@ fn compaction_config_pins_the_policy_table() {
         "below minimum"
     );
     assert_eq!(
-        first_message(schema, &serde_json::json!({"compaction-retries": 1.5})),
+        first_message(schema, &serde_json::json!({"max-summary-omissions": 1.5})),
         "expected integer"
     );
     // Each policy entry carries the required identity pair.

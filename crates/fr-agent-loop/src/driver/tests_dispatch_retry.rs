@@ -230,7 +230,7 @@ fn request_error_kernel_dispatch_retry_rules_a_retry() {
         calls: Mutex::new(Vec::new()),
         replies: Mutex::new(
             std::iter::once((
-                super::EVENT_REQUEST_ERROR.to_owned(),
+                super::EVENT_REQUEST_FINISH.to_owned(),
                 br#"{"kind":"retry"}"#.to_vec(),
             ))
             .collect(),
@@ -264,12 +264,13 @@ fn request_error_kernel_dispatch_retry_rules_a_retry() {
     let calls = host.calls.lock().expect("dispatch log lock");
     let retry_payload = calls
         .iter()
-        .find(|(event, _)| event == super::EVENT_REQUEST_ERROR)
+        .find(|(event, _)| event == super::EVENT_REQUEST_FINISH)
         .map(|(_, payload)| payload)
         .expect("one request-error crossing");
     let payload: serde_json::Value = serde_json::from_slice(retry_payload).expect("payload json");
     assert_eq!(payload["sessionId"], "s1");
-    assert_eq!(payload["failure"]["code"], "SERVER");
+    assert_eq!(payload["reason"]["kind"], "error");
+    assert_eq!(payload["reason"]["failure"]["code"], "SERVER");
     drop(calls);
     let count = {
         let session = harness.session.lock().expect("test session lock");
@@ -289,7 +290,7 @@ fn provider_retry_wire_ruling_appends_retry_started_and_retries() {
         calls: Mutex::new(Vec::new()),
         replies: Mutex::new(
             std::iter::once((
-                super::EVENT_REQUEST_ERROR.to_owned(),
+                super::EVENT_REQUEST_FINISH.to_owned(),
                 br#"{"kind":"retry","delayMs":0,"retryId":"r-1","retry":1}"#.to_vec(),
             ))
             .collect(),
@@ -348,7 +349,7 @@ fn cancel_during_the_retry_wait_skips_retry_started_and_aborts() {
         calls: Mutex::new(Vec::new()),
         replies: Mutex::new(
             std::iter::once((
-                super::EVENT_REQUEST_ERROR.to_owned(),
+                super::EVENT_REQUEST_FINISH.to_owned(),
                 br#"{"kind":"retry","delayMs":30000,"retryId":"r-1","retry":1}"#.to_vec(),
             ))
             .collect(),

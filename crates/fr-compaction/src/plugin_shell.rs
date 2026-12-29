@@ -46,9 +46,9 @@ pub use host_link::HostLink;
 mod state;
 pub use state::ShellState;
 use state::{
-    DisposedMirror, FailureFacts, HeaderOnlyView, PreStepMirror, Relay, RemoteMeter,
-    RequestErrorMirror, SessionEventMirror, SpillEnterFacts, SpillEnterMirror, SpillExitMirror,
-    SpillLogEnterMirror, SpillLogExitMirror, StatusMirror, SummaryErrorEvent,
+    DisposedMirror, FailureFacts, HeaderOnlyView, ModelSelectionMirror, PreStepMirror, Relay,
+    RemoteMeter, RequestFinishMirror, SessionEventMirror, SpillEnterFacts, SpillEnterMirror,
+    SpillExitMirror, SpillLogEnterMirror, SpillLogExitMirror, StatusMirror, SummaryErrorEvent,
 };
 mod maintenance;
 use maintenance::{MaintenanceWindow, WindowAbortProbe, now_ms, serve_compact_now, signed_cutoff};
@@ -56,8 +56,8 @@ mod spill;
 use spill::{SpillArm, serve_spill_endpoint};
 mod event_service;
 pub use event_service::{
-    EV_DISPOSED, EV_PRE_STEP, EV_REQUEST_ERROR, EV_SESSION_EVENT, EV_STATUS, handle_pre_step,
-    handle_request_error, handle_session_disposed, handle_session_event, handle_status,
+    EV_DISPOSED, EV_PRE_STEP, EV_REQUEST_FINISH, EV_SESSION_EVENT, EV_STATUS, handle_pre_step,
+    handle_request_finish, handle_session_disposed, handle_session_event, handle_status,
 };
 use event_service::{RecoverHook, SummarizeHook, on_event, on_next, route_of};
 mod activation;
@@ -73,3 +73,5 @@ use spill::spill_failure_notice;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_seed;

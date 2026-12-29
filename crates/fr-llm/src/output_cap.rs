@@ -172,6 +172,41 @@ pub fn fitted_request_cap(max_tokens: u64, context_window: u64, input_tokens: u6
     MIN_REQUEST_TOKENS.min(max_tokens).max(fitted)
 }
 
+/// Output cap for one summary request inside the summary model's context
+/// window (dsh compaction-basic `fittedOutputCap`).
+///
+/// The configured cap, or the room minus its margin when that is smaller.
+/// Unlike [`fitted_request_cap`], the result is not clamped to a positive
+/// floor: an input that fills the window leaves a non-positive cap.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "dsh computes this in JS Numbers (f64) and floors it; the budgets stay far below 2^53 and the floor is the specified truncation"
+)]
+pub fn fitted_output_cap(max_tokens: i64, context_window: i64, input_tokens: i64) -> i64 {
+    let room = (context_window - input_tokens) as f64;
+    let margin = (MARGIN_TOKENS as f64).min(room / MARGIN_ROOM_SHARE as f64);
+    (max_tokens as f64).min((room - margin).floor()) as i64
+}
+
+/// Largest input whose [`fitted_output_cap`] still reaches a minimum output
+/// (dsh compaction-basic `inputBudget`).
+#[must_use]
+pub fn input_budget(min_summary_tokens: i64, context_window: i64) -> i64 {
+    let margin_tokens = i64::try_from(MARGIN_TOKENS).unwrap_or(i64::MAX);
+    let share = i64::try_from(MARGIN_ROOM_SHARE).unwrap_or(1);
+    let room = if min_summary_tokens <= margin_tokens.saturating_mul(share - 1) {
+        min_summary_tokens
+            .saturating_mul(share)
+            .saturating_add(share - 2)
+            / (share - 1)
+    } else {
+        min_summary_tokens.saturating_add(margin_tokens)
+    };
+    context_window.saturating_sub(room)
+}
+
 /// Compute the output cap for one request inside its model's context window
 /// (dsh `fitOutputCap`): the fitted cap, or `None` when `maxTokens` or the
 /// context window is absent.

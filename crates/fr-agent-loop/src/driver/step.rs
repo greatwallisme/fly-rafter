@@ -1,11 +1,13 @@
 use super::LoopDriver;
 use super::instruction_flow::{InstructionFlow, tools_changed};
+use super::request::effective_selection;
 use super::retry::AttemptEnd;
 use super::turn_boundary::decode_pre_step_decision;
 use super::{
     AdmissionInputs, AgentOptions, DriverError, EVENT_PRE_STEP, EnterStep, PreparedStep,
     RequestBuild, StepEndReason, is_runtime_context_message, is_user_message,
 };
+use crate::agent_events::ModelSelectionPayload;
 use crate::agent_events::PreStepDecision;
 use crate::agent_events::PreStepEventPayload;
 use crate::agent_events::PreStepPayload;
@@ -20,6 +22,20 @@ use fr_wire::event::AppendOp;
 use fr_wire::event::SurfaceOp;
 use fr_wire::event::SystemMessageData;
 use fr_wire::event::event_type;
+
+/// Maps one pre-step dispatch failure: a coded listener error (the
+/// model-switch `MODEL_SWITCH_COMPACTION_FAILED` refusal) becomes a coded
+/// `LlmError`; every other failure stays the plain dispatch diagnostic.
+fn pre_step_dispatch_error(error: &crate::outbound::DispatchError) -> DriverError {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&error.detail)
+        && let Some(code) = value.get("code").and_then(serde_json::Value::as_str)
+        && let Some(message) = value.get("error").and_then(serde_json::Value::as_str)
+        && let Ok(llm) = fr_llm::error::LlmError::try_new(message, code, None, None, None, None)
+    {
+        return DriverError::Llm(llm);
+    }
+    DriverError::Dispatch(error.to_string())
+}
 
 impl LoopDriver {
     /// Proposes one step boundary (dsh `preStep`): claim, assemble,
@@ -55,6 +71,16 @@ impl LoopDriver {
         let options = self.io.mailbox().effective_options(turn);
         self.state.set_assembled_options(options.clone());
         self.ensure_persisted_header()?;
+        let (provider, model, reasoning_effort) = effective_selection(
+            &options,
+            self.state.persisted_header(),
+            self.state.request_header_logged(),
+        );
+        let model_selection = ModelSelectionPayload {
+            provider,
+            model,
+            reasoning_effort: reasoning_effort.map(|effort| effort.as_str().to_owned()),
+        };
         let claimed_count = claimed.len();
         let assembly = self
             .seams
@@ -73,6 +99,7 @@ impl LoopDriver {
             messages: claimed,
             turn,
             step,
+            model_selection: model_selection.clone(),
         };
         let bytes = serde_json::to_vec(&wire).map_err(|error| {
             DriverError::Dispatch(format!("pre-step payload encode failed: {error}"))
@@ -88,7 +115,7 @@ impl LoopDriver {
             .events()
             .outbound()
             .dispatch(EVENT_PRE_STEP, WATERFALL_MODE, &bytes)
-            .map_err(|error| DriverError::Dispatch(error.to_string()))?;
+            .map_err(|error| pre_step_dispatch_error(&error))?;
         let decision = if reply == bytes {
             let runtime_context = self.journal.runtime_context();
             let next_id = self.io.next_id_ref();
@@ -99,6 +126,7 @@ impl LoopDriver {
                     messages: wire.messages,
                     turn,
                     step,
+                    model_selection,
                 },
                 Box::new(move |payload| {
                     let context = runtime_context.project(&joined, &sections, next_id);

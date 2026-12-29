@@ -71,6 +71,9 @@ pub struct EngineDeps<'a> {
     /// The optional model-free prune pass (the dsh `ctx.get
     /// ('toolResultPruner')` soft seam): `None` skips the pass.
     pub prune: Option<PruneHook<'a>>,
+    /// Renders one uploaded file as the handle text a model request sends
+    /// for it (dsh `fileText`).
+    pub file_text: &'a dyn Fn(&fr_wire::content::FileAttachmentRef) -> String,
 }
 
 /// The optional model-free prune pass's seam.
@@ -206,63 +209,169 @@ pub fn compact_if_needed(
             prune(view).map_err(|error| Box::new(EngineError::Plain(error)))?;
             measurement = measure(view, deps.meter)?;
         }
-        let Some((start, end)) = select(view, &measurement, 0)? else {
+        let Some((start, end)) = select(view, &measurement, 0, false)? else {
             return Ok(None);
         };
-        return compact_region(view, deps, start, end)
+        let options = options_from_policy(&policy, None, None);
+        return compact_region(view, deps, start, end, &options)
             .map(Some)
             .map_err(|error| Box::new(EngineError::Region(*error)));
     }
 
     let info = (deps.model_capacity)(&provider, &model)
         .map_err(|error| Box::new(EngineError::Plain(error)))?;
-    let spec = resolve_pressure_spec(view, &provider, &model, &policy, info)?;
+    let spec = resolve_pressure_spec(view, &provider, &model, &policy, info, None)?;
     if below(&measurement, &spec) {
         return Ok(None);
     }
+    let Some((start, end)) = select(
+        view,
+        &measurement,
+        spec.retain_tokens.max(0).cast_unsigned(),
+        true,
+    )?
+    else {
+        return Ok(None);
+    };
+    let range_tokens = range_tokens(&measurement, start, end);
+    let checkpoint_limit = spec.threshold_tokens.saturating_sub(
+        i64::try_from(measurement.total_tokens)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(range_tokens).unwrap_or(i64::MAX)),
+    );
+    let options = options_from_spec(&spec, Some(checkpoint_limit));
+    let result = compact_region(view, deps, start, end, &options)
+        .map_err(|error| Box::new(EngineError::Region(*error)))?;
+    let measurement = measure(view, deps.meter)?;
+    if below(&measurement, &spec) {
+        return Ok(Some(result));
+    }
+    Err(Box::new(EngineError::Plain(format!(
+        "compaction still above threshold ({} estimated tokens >= threshold {})",
+        measurement.total_tokens, spec.threshold_tokens
+    ))))
+}
 
-    // Once pressure qualifies, the model-free pass lands before choosing
-    // a summary range and the retry loop re-selects against each
-    // post-compaction measurement (the dsh pressure arm: prune,
-    // remeasure, and re-check the threshold first).
-    if let Some(prune) = deps.prune.as_mut() {
-        prune(view).map_err(|error| Box::new(EngineError::Plain(error)))?;
-        measurement = measure(view, deps.meter)?;
-        if below(&measurement, &spec) {
+/// Compacts for one proposed destination header (dsh `compactPressure`).
+///
+/// The model-switch pre-step check prices the destination route before the
+/// loop records the new request header. With `require_below_threshold`, a
+/// missing safe range or a still-above-threshold result is an error.
+///
+/// # Errors
+///
+/// Returns the pipeline's failure face; the model-switch caller maps any
+/// failure to `MODEL_SWITCH_COMPACTION_FAILED`.
+pub fn compact_pressure_for_header(
+    view: &mut dyn SessionView,
+    deps: &mut EngineDeps<'_>,
+    config: &ResolvedConfig,
+    provider: &str,
+    model: &str,
+    header: &fr_wire::event::EpochHeader,
+    require_below_threshold: bool,
+) -> Result<Option<CompactionResult>, Box<EngineError>> {
+    let policy = resolve_target_policy(config, provider, model);
+    let measurement = deps
+        .meter
+        .measure_with_header(view, Some(header))
+        .map_err(|error| Box::new(EngineError::Plain(error)))?;
+    let info = (deps.model_capacity)(provider, model)
+        .map_err(|error| Box::new(EngineError::Plain(error)))?;
+    let spec = resolve_pressure_spec(view, provider, model, &policy, info, Some(header))?;
+    if below(&measurement, &spec) {
+        return Ok(None);
+    }
+    let Some((start, end)) = select(
+        view,
+        &measurement,
+        spec.retain_tokens.max(0).cast_unsigned(),
+        true,
+    )?
+    else {
+        if !require_below_threshold {
             return Ok(None);
         }
+        return Err(Box::new(EngineError::Plain(format!(
+            "no safe compaction range can reduce context below threshold \
+             ({} estimated tokens >= threshold {})",
+            measurement.total_tokens, spec.threshold_tokens
+        ))));
+    };
+    let range_tokens = range_tokens(&measurement, start, end);
+    let checkpoint_limit = spec.threshold_tokens.saturating_sub(
+        i64::try_from(measurement.total_tokens)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(range_tokens).unwrap_or(i64::MAX)),
+    );
+    let options = options_from_spec(&spec, Some(checkpoint_limit));
+    let result = compact_region(view, deps, start, end, &options)
+        .map_err(|error| Box::new(EngineError::Region(*error)))?;
+    let measurement = deps
+        .meter
+        .measure_with_header(view, Some(header))
+        .map_err(|error| Box::new(EngineError::Plain(error)))?;
+    if below(&measurement, &spec) {
+        return Ok(Some(result));
     }
-    let mut result: Option<CompactionResult> = None;
-    let attempts = usize::try_from(spec.compaction_retries.max(0)).unwrap_or(usize::MAX);
-    for _attempt in 0..=attempts {
-        let Some((start, end)) = select(
-            view,
-            &measurement,
-            spec.retain_tokens.max(0).cast_unsigned(),
-        )?
-        else {
-            if result.is_none() {
-                return Ok(None);
-            }
-            break;
-        };
-        result = Some(
-            compact_region(view, deps, start, end)
-                .map_err(|error| Box::new(EngineError::Region(*error)))?,
-        );
-        measurement = measure(view, deps.meter)?;
-        if below(&measurement, &spec) {
-            return Ok(result);
-        }
-    }
-
     Err(Box::new(EngineError::Plain(format!(
-        "compaction still above threshold after {} compaction attempts \
-         ({} estimated tokens >= threshold {})",
-        attempts + 1,
-        measurement.total_tokens,
-        spec.threshold_tokens
+        "compaction still above threshold ({} estimated tokens >= threshold {})",
+        measurement.total_tokens, spec.threshold_tokens
     ))))
+}
+
+/// The route-priced tokens of one selected range.
+fn range_tokens(
+    measurement: &crate::meter::SurfaceMeasurement,
+    start: fr_wire::SessionSeq,
+    end: fr_wire::SessionSeq,
+) -> u64 {
+    measurement
+        .nodes
+        .iter()
+        .filter(|node| node.seq >= start.get() && node.seq <= end.get())
+        .map(|node| node.tokens)
+        .sum()
+}
+
+/// The transaction options from one resolved target policy (dsh
+/// `routedBudgets` plus the pressure checkpoint limit).
+fn options_from_policy(
+    policy: &ResolvedTargetPolicy,
+    checkpoint_limit_tokens: Option<i64>,
+    context_window: Option<i64>,
+) -> crate::region::TransactionOptions<'static> {
+    crate::region::TransactionOptions {
+        owner: crate::region::BracketOwner::CurrentTurn,
+        stability: crate::region::StabilityRule::WholeSurface,
+        flush: None,
+        source_command_id: None,
+        quote_tokens: crate::config::resolve_quote_tokens(policy, context_window),
+        quote_before_summary: policy.quote_before_summary,
+        include_failed_tool_calls: policy.include_failed_tool_calls,
+        checkpoint_limit_tokens,
+        max_summary_omissions: policy.max_summary_omissions,
+        tool_result_limits: policy.summary_tool_result_limits,
+    }
+}
+
+/// The transaction options from one resolved compact spec.
+fn options_from_spec(
+    spec: &ResolvedCompactSpec,
+    checkpoint_limit_tokens: Option<i64>,
+) -> crate::region::TransactionOptions<'static> {
+    crate::region::TransactionOptions {
+        owner: crate::region::BracketOwner::CurrentTurn,
+        stability: crate::region::StabilityRule::WholeSurface,
+        flush: None,
+        source_command_id: None,
+        quote_tokens: spec.quote_tokens,
+        quote_before_summary: spec.quote_before_summary,
+        include_failed_tool_calls: spec.include_failed_tool_calls,
+        checkpoint_limit_tokens,
+        max_summary_omissions: spec.max_summary_omissions,
+        tool_result_limits: spec.summary_tool_result_limits,
+    }
 }
 
 /// Prices the session through the injected meter (the dsh singleton
@@ -281,8 +390,9 @@ fn select(
     view: &dyn SessionView,
     measurement: &crate::meter::SurfaceMeasurement,
     retain_tokens: u64,
+    keep_unread: bool,
 ) -> Result<Option<(fr_wire::SessionSeq, fr_wire::SessionSeq)>, Box<EngineError>> {
-    select_compactable_range(view, measurement, retain_tokens)
+    select_compactable_range(view, measurement, retain_tokens, keep_unread)
         .map_err(|error| Box::new(EngineError::Plain(error)))
 }
 
@@ -295,6 +405,7 @@ fn resolve_pressure_spec(
     model: &str,
     policy: &ResolvedTargetPolicy,
     info: ModelCapacity,
+    header: Option<&fr_wire::event::EpochHeader>,
 ) -> Result<ResolvedCompactSpec, Box<EngineError>> {
     assert_no_active_compaction(view, "automatic pressure compaction")
         .map_err(|error| Box::new(EngineError::Region(CompactionError::Manual(error))))?;
@@ -310,12 +421,17 @@ fn resolve_pressure_spec(
             ),
         )));
     };
-    resolve_compact_spec(
-        policy,
-        context_window,
-        reserved_completion_tokens(view, info.default_max_tokens),
-    )
-    .map_err(|error| Box::new(EngineError::TargetPressure(error)))
+    let reserved = header.map_or_else(
+        || reserved_completion_tokens(view, info.default_max_tokens),
+        |header| {
+            header.config.controls.max_tokens.map_or_else(
+                || i64::try_from(info.default_max_tokens.unwrap_or(0)).unwrap_or(i64::MAX),
+                |tokens| i64::try_from(tokens).unwrap_or(i64::MAX),
+            )
+        },
+    );
+    resolve_compact_spec(policy, context_window, reserved)
+        .map_err(|error| Box::new(EngineError::TargetPressure(error)))
 }
 
 /// Whether one pressure pre-step needs the full compaction pipeline.
@@ -341,7 +457,7 @@ pub fn pressure_compaction_needed(
         .map_err(|error| Box::new(EngineError::Plain(error)))?;
     let info =
         model_capacity(&provider, &model).map_err(|error| Box::new(EngineError::Plain(error)))?;
-    let spec = resolve_pressure_spec(view, &provider, &model, &policy, info)?;
+    let spec = resolve_pressure_spec(view, &provider, &model, &policy, info, None)?;
     Ok(!below(&measurement, &spec))
 }
 
@@ -358,17 +474,25 @@ fn compact_region(
     deps: &mut EngineDeps<'_>,
     start: fr_wire::SessionSeq,
     end: fr_wire::SessionSeq,
+    options: &crate::region::TransactionOptions<'_>,
 ) -> Result<CompactionResult, Box<CompactionError>> {
     let mut region_deps = RegionDeps {
         meter: deps.meter,
         summarize: deps.summarize,
         recover: deps.recover,
+        file_text: deps.file_text,
     };
-    let mut options = TransactionOptions {
-        owner: crate::region::BracketOwner::CurrentTurn,
-        stability: crate::region::StabilityRule::WholeSurface,
+    let mut options = crate::region::TransactionOptions {
+        owner: options.owner,
+        stability: options.stability,
         flush: None,
-        source_command_id: None,
+        source_command_id: options.source_command_id.clone(),
+        quote_tokens: options.quote_tokens,
+        quote_before_summary: options.quote_before_summary,
+        include_failed_tool_calls: options.include_failed_tool_calls,
+        checkpoint_limit_tokens: options.checkpoint_limit_tokens,
+        max_summary_omissions: options.max_summary_omissions,
+        tool_result_limits: options.tool_result_limits,
     };
     compact_surface_region(&mut region_deps, view, start, end, &mut options).map_err(Box::new)
 }
@@ -393,6 +517,7 @@ fn compact_region(
 pub fn compact_now(
     view: &mut dyn SessionView,
     deps: &mut RegionDeps<'_>,
+    config: &ResolvedConfig,
     source_command_id: Option<String>,
     flush: Option<&mut dyn FnMut() -> Result<(), String>>,
 ) -> Result<Option<CompactionResult>, CompactionError> {
@@ -401,16 +526,26 @@ pub fn compact_now(
         .measure(view)
         .map_err(CompactionFailure::Other)
         .map_err(CompactionError::Failure)?;
-    let Some((start, end)) = select_compactable_range(view, &measurement, 0)
+    let Some((start, end)) = select_compactable_range(view, &measurement, 0, true)
         .map_err(|message| CompactionError::Failure(CompactionFailure::Other(message)))?
     else {
         return Ok(None);
     };
+    let policy = routed_target(view).map_or_else(
+        || resolve_target_policy(config, "", ""),
+        |(provider, model)| resolve_target_policy(config, &provider, &model),
+    );
     let mut options = TransactionOptions {
         owner: crate::region::BracketOwner::Standalone,
         stability: crate::region::StabilityRule::SelectedSpan,
         flush,
         source_command_id,
+        quote_tokens: crate::config::resolve_quote_tokens(&policy, view.request_context_window()),
+        quote_before_summary: policy.quote_before_summary,
+        include_failed_tool_calls: policy.include_failed_tool_calls,
+        checkpoint_limit_tokens: None,
+        max_summary_omissions: policy.max_summary_omissions,
+        tool_result_limits: policy.summary_tool_result_limits,
     };
     compact_surface_region(deps, view, start, end, &mut options).map(Some)
 }
@@ -456,6 +591,16 @@ mod tests {
             "id": format!("msg-{text}"),
             "content": [{ "type": "text", "text": text }],
             "source": { "kind": "user" },
+        }))
+        .expect("fixture message")
+    }
+
+    fn assistant_message(text: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "role": "assistant",
+            "id": format!("reply-{text}"),
+            "content": [{ "type": "text", "text": text }],
+            "source": { "kind": "model", "provider": "deepseek", "model": "m1" },
         }))
         .expect("fixture message")
     }
@@ -514,6 +659,33 @@ mod tests {
                         source_event_seqs: None,
                     })
                     .expect("seed append");
+            }
+        }
+
+        fn seed_conversation(&mut self, pairs: usize) {
+            for index in 0..pairs {
+                let user = user_message(&format!("turn {index}"));
+                let _ = self
+                    .append(AppendRequest {
+                        type_name: "user/message",
+                        data: serde_json::json!({ "message": user }),
+                        surface_op: None,
+                        source_event_seqs: None,
+                    })
+                    .expect("seed user");
+                let assistant = assistant_message(&format!("reply {index}"));
+                let _ = self
+                    .append(AppendRequest {
+                        type_name: "assistant/message",
+                        data: serde_json::json!({
+                            "turn": 1,
+                            "step": index + 1,
+                            "message": assistant,
+                        }),
+                        surface_op: None,
+                        source_event_seqs: None,
+                    })
+                    .expect("seed assistant");
             }
         }
     }
@@ -612,6 +784,10 @@ mod tests {
         }
     }
 
+    fn no_file(_: &fr_wire::content::FileAttachmentRef) -> String {
+        "[file]".to_owned()
+    }
+
     fn deps<'a>(
         meter: &'a FakeMeter,
         summarize: &'a mut dyn FnMut(
@@ -627,6 +803,7 @@ mod tests {
             recover,
             model_capacity: capacity,
             prune,
+            file_text: &no_file,
         }
     }
 
@@ -761,16 +938,14 @@ mod tests {
         );
     }
 
-    /// Once pressure qualifies, the prune pass lands before the range
-    /// selection and the re-measurement re-checks the threshold: a
-    /// below-threshold post-prune total skips the compaction entirely
-    /// (the dsh pressure arm).
+    /// The dsh 0.4 pressure arm does not run the model-free prune pass;
+    /// only context-overflow recovery prunes.
     #[test]
-    fn prune_progress_below_threshold_skips_compaction() {
+    fn pressure_does_not_run_the_prune_pass() {
         let mut session = FakeSession::new();
         session.set_header("deepseek", "m1", 1_024);
         session.seed_open_turn();
-        session.seed_messages(4);
+        session.seed_conversation(2);
         let mut meter = FakeMeter::new(60_000);
         meter.reprice_after_first_measure = Some(10);
         let pruned = std::cell::Cell::new(false);
@@ -792,19 +967,9 @@ mod tests {
             &config(),
             CompactionTrigger::Pressure,
         )
-        .expect("the prune progress settles the pressure");
-        assert_eq!(
-            outcome, None,
-            "the re-measured total is below the threshold"
-        );
-        assert!(pruned.get(), "the prune pass ran before the re-check");
-        assert!(
-            session
-                .events()
-                .iter()
-                .all(|event| !event.event_type().starts_with("compaction/")),
-            "the below-threshold re-check never opens a bracket"
-        );
+        .expect("pressure compaction lands");
+        assert!(outcome.is_some(), "the pressure arm compacts");
+        assert!(!pruned.get(), "the pressure arm does not prune");
     }
 
     #[test]
@@ -812,7 +977,7 @@ mod tests {
         let mut session = FakeSession::new();
         session.set_header("deepseek", "m1", 1_024);
         session.seed_open_turn();
-        session.seed_messages(4);
+        session.seed_conversation(2);
         let meter = FakeMeter::new(10);
         let summarize =
             &mut |input: &SummarizationInput| Ok::<_, CompactionFailure>(ok_summarize(input));
@@ -843,7 +1008,7 @@ mod tests {
         let mut session = FakeSession::new();
         session.set_header("deepseek", "m1", 1_024);
         session.seed_open_turn();
-        session.seed_messages(4);
+        session.seed_conversation(2);
         let meter = FakeMeter::new(60_000);
         let summarize =
             &mut |input: &SummarizationInput| Ok::<_, CompactionFailure>(ok_summarize(input));
@@ -858,7 +1023,6 @@ mod tests {
         )
         .expect_err("the fixed-price meter never drops below the threshold");
         let default_config = config();
-        let attempts = default_config.compaction_retries + 1;
         let policy = crate::config::resolve_target_policy(&default_config, "deepseek", "m1");
         let spec = crate::config::resolve_compact_spec(&policy, 262_144, 1_024)
             .expect("fixture spec resolves");
@@ -866,11 +1030,10 @@ mod tests {
         assert_eq!(
             error.message(),
             format!(
-                "compaction still above threshold after {attempts} compaction attempts \
-                 ({final_total} estimated tokens >= threshold {})",
+                "compaction still above threshold ({final_total} estimated tokens >= threshold {})",
                 spec.threshold_tokens
             ),
-            "the dsh retries-exhausted text pins verbatim"
+            "the dsh still-above-threshold text pins verbatim"
         );
     }
 
@@ -889,7 +1052,7 @@ mod tests {
     #[test]
     fn compact_now_transacts_standalone_and_flushes() {
         let mut session = FakeSession::new();
-        session.seed_messages(4);
+        session.seed_conversation(2);
         let meter = FakeMeter::new(10_000);
         let summarize =
             &mut |input: &SummarizationInput| Ok::<_, CompactionFailure>(ok_summarize(input));
@@ -903,10 +1066,12 @@ mod tests {
             meter: &meter,
             summarize,
             recover: &mut recover,
+            file_text: &no_file,
         };
         let outcome = super::compact_now(
             &mut session,
             &mut region_deps,
+            &config(),
             Some("cmd-1".to_owned()),
             Some(&mut flush),
         )
@@ -945,9 +1110,16 @@ mod tests {
             meter: &meter,
             summarize,
             recover: &mut recover,
+            file_text: &no_file,
         };
-        let outcome = super::compact_now(&mut session, &mut region_deps, None, Some(&mut flush))
-            .expect("no range is not a failure");
+        let outcome = super::compact_now(
+            &mut session,
+            &mut region_deps,
+            &config(),
+            None,
+            Some(&mut flush),
+        )
+        .expect("no range is not a failure");
         assert_eq!(outcome, None);
         assert!(session.events().is_empty(), "the log stayed untouched");
     }

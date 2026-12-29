@@ -18,6 +18,18 @@ use std::sync::mpsc;
 #[serde(rename_all = "camelCase")]
 pub(super) struct PreStepMirror {
     pub(super) session_id: String,
+    #[serde(default)]
+    pub(super) model_selection: Option<ModelSelectionMirror>,
+}
+
+/// The step's fixed model selection carried by the pre-step payload.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ModelSelectionMirror {
+    pub(super) provider: String,
+    pub(super) model: String,
+    #[serde(default)]
+    pub(super) reasoning_effort: Option<String>,
 }
 
 /// The consumer-side wire mirror of the `agent/status` payload.
@@ -54,17 +66,31 @@ pub(super) struct DisposedMirror {
     pub(super) session_id: String,
 }
 
-/// The consumer-side wire mirror of the `agent/request-error` payload's
-/// failure facts (the overflow arm reads the code; the image-offload
-/// arm reads the offload count).
+/// The consumer-side wire mirror of the `agent/request-finish` payload's
+/// finish reason and call config (the overflow arm reads the code; the
+/// image-offload arm reads the offload count; the lowered-cap arm reads
+/// `maxTokens`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RequestErrorMirror {
+pub(super) struct RequestFinishMirror {
     pub(super) session_id: String,
-    pub(super) failure: FailureMirror,
+    pub(super) reason: FinishReasonMirror,
 }
 
-/// The decoded failure facts the request-error arms consume.
+/// The decoded finish reason facts the request-finish arms consume.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FinishReasonMirror {
+    #[serde(default)]
+    pub(super) kind: Option<String>,
+    #[serde(default)]
+    pub(super) failure: Option<FailureMirror>,
+    /// Present when `LlmRuntime` lowered the output cap to fit the window.
+    #[serde(default)]
+    pub(super) max_tokens: Option<u64>,
+}
+
+/// The decoded failure facts the request-finish arms consume.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FailureMirror {
@@ -529,8 +555,12 @@ pub(super) struct RemoteMeter {
     pub(super) include_nodes: bool,
 }
 
-impl MeterView for RemoteMeter {
-    fn measure(&self, session: &dyn SessionView) -> Result<SurfaceMeasurement, String> {
+impl RemoteMeter {
+    fn measure_with(
+        &self,
+        session: &dyn SessionView,
+        header: Option<&fr_wire::event::EpochHeader>,
+    ) -> Result<SurfaceMeasurement, String> {
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
         struct MeasureRequest<'a> {
@@ -540,7 +570,7 @@ impl MeterView for RemoteMeter {
         }
         let request = serde_json::to_vec(&MeasureRequest {
             id: &self.session_id,
-            request_header: session.request_header(),
+            request_header: header.or_else(|| session.request_header()),
             include_nodes: self.include_nodes,
         })
         .map_err(|error| error.to_string())?;
@@ -550,6 +580,20 @@ impl MeterView for RemoteMeter {
             &request,
         )?;
         serde_json::from_slice(&reply).map_err(|error| format!("measurement decode: {error}"))
+    }
+}
+
+impl MeterView for RemoteMeter {
+    fn measure(&self, session: &dyn SessionView) -> Result<SurfaceMeasurement, String> {
+        self.measure_with(session, None)
+    }
+
+    fn measure_with_header(
+        &self,
+        session: &dyn SessionView,
+        header: Option<&fr_wire::event::EpochHeader>,
+    ) -> Result<SurfaceMeasurement, String> {
+        self.measure_with(session, header)
     }
 
     fn estimate_message(&self, message: &fr_wire::Message) -> u64 {

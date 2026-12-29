@@ -775,13 +775,52 @@ Output:
             close_tag = eval_const(text, "SUMMARY_CLOSE_TAG")
             preamble = eval_const(text, "CHECKPOINT_PREAMBLE")
             instruction = eval_joined_array(text, "COMPACTION_INSTRUCTION", "\n")
-            # The last array line is a template literal interpolating the tags; the
-            # dsh runtime value substitutes them (no format! face exists here).
+            # The template literals interpolate the tags; the dsh runtime
+            # value substitutes them (no format! face exists here).
             for name, value in (
                 ("SUMMARY_OPEN_TAG", open_tag),
                 ("SUMMARY_CLOSE_TAG", close_tag),
             ):
                 instruction = instruction.replace("${" + name + "}", value)
+                preamble = preamble.replace("${" + name + "}", value)
+
+            # 0.4.0-rc.1 adds the recent-message quote constants. The pinned
+            # 0.2.1 extraction surface lacks them, so emit them only when the
+            # source declares RECENT_OPEN_TAG (Phase 12 regenerates from the
+            # 0.4.0 anchor).
+            recent_open = None
+            try:
+                recent_open = eval_const(text, "RECENT_OPEN_TAG")
+                recent_close = eval_const(text, "RECENT_CLOSE_TAG")
+            except ExtractError:
+                recent_close = None
+            omission_note = None
+            note_included = None
+            note_omitted = None
+            if recent_open is not None and recent_close is not None:
+                for name, value in (
+                    ("RECENT_OPEN_TAG", recent_open),
+                    ("RECENT_CLOSE_TAG", recent_close),
+                ):
+                    instruction = instruction.replace("${" + name + "}", value)
+                    preamble = preamble.replace("${" + name + "}", value)
+                omission_match = re.search(
+                    r"const OMISSION_NOTE[\s\S]*?text:\s*'([^']*)'", text
+                )
+                if omission_match is None:
+                    raise ExtractError("OMISSION_NOTE text not found")
+                omission_note = omission_match.group(1)
+                failed_match = re.search(
+                    r"const failed = failedToolCalls \? '([^']*)' : '([^']*)'", text
+                )
+                note_match = re.search(r"return `([^`]*)`", text)
+                if failed_match is None or note_match is None:
+                    raise ExtractError("recentMessagesNote template not found")
+                note_template = note_match.group(1).replace(
+                    "${RECENT_OPEN_TAG}", recent_open
+                )
+                note_included = note_template.replace("${failed}", failed_match.group(1))
+                note_omitted = note_template.replace("${failed}", failed_match.group(2))
 
             body = HEADER + "\n"
             body += "/// Tags wrapping the structured summary inside the landed checkpoint node.\n"
@@ -790,9 +829,28 @@ Output:
             body += "/// The closing tag paired with [`SUMMARY_OPEN_TAG`].\n"
             body += f"pub const SUMMARY_CLOSE_TAG: &str = {rust_literal(close_tag)};\n"
             body += "\n"
+            if recent_open is not None and recent_close is not None:
+                body += "/// Tags wrapping the recorded recent messages after the summary.\n"
+                body += f"pub const RECENT_OPEN_TAG: &str = {rust_literal(recent_open)};\n"
+                body += "\n"
+                body += "/// The closing tag paired with [`RECENT_OPEN_TAG`].\n"
+                body += f"pub const RECENT_CLOSE_TAG: &str = {rust_literal(recent_close)};\n"
+                body += "\n"
             body += "/// Framing that makes the replacement user message established context.\n"
             body += f"pub const CHECKPOINT_PREAMBLE: &str = {rust_literal(preamble)};\n"
             body += "\n"
+            if note_included is not None and note_omitted is not None:
+                body += "/// The note added to the preamble when the checkpoint records recent messages\n"
+                body += "/// that include tool calls whose result is an error.\n"
+                body += f"pub const RECENT_MESSAGES_NOTE_INCLUDED: &str = {rust_literal(note_included)};\n"
+                body += "\n"
+                body += "/// The note added to the preamble when failed tool calls are left out.\n"
+                body += f"pub const RECENT_MESSAGES_NOTE_OMITTED: &str = {rust_literal(note_omitted)};\n"
+                body += "\n"
+            if omission_note is not None:
+                body += "/// The user message leading a summary request that omits its oldest messages.\n"
+                body += f"pub const OMISSION_NOTE: &str = {rust_literal(omission_note)};\n"
+                body += "\n"
             body += "/// The summarization directive, delivered as the FINAL user message.\n"
             body += "///\n"
             body += "/// It rides after the replayed conversation rather than a distinct\n"

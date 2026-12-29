@@ -14,10 +14,10 @@ pub const EVENT_LLM_RETRY: &str = "llm/retry";
 /// the next request attempt starts (dsh `llm/retry-started`).
 pub const EVENT_LLM_RETRY_STARTED: &str = "llm/retry-started";
 
-/// The kernel-bus event this plugin listens on (the loop's request-error
-/// waterfall; `fr_wire::services::events::EVENT_REQUEST_ERROR` mirrored
-/// for the descriptor literal without linking the loop crate).
-pub const LISTEN_EVENT: &str = "agent/request-error";
+/// The kernel-bus event this plugin listens on (the loop's
+/// request-finish waterfall; `fr_wire::services::events::EVENT_REQUEST_FINISH`
+/// mirrored for the descriptor literal without linking the loop crate).
+pub const LISTEN_EVENT: &str = "agent/request-finish";
 
 /// The dylib artifact name (the descriptor's `name`; the manifest row
 /// resolves the artifact by the same stem).

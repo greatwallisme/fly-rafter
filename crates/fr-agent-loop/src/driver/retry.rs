@@ -1,8 +1,8 @@
 use super::types::{EventSink, append_typed_event};
-use super::{DriverError, EVENT_REQUEST_ERROR, PreparedCall, StepEndReason, llm_error};
+use super::{DriverError, EVENT_REQUEST_FINISH, PreparedCall, StepEndReason, llm_error};
 use crate::agent_events::AgentEvents;
-use crate::agent_events::RequestErrorEventPayload;
-use crate::agent_events::RequestErrorPayload;
+use crate::agent_events::RequestFinishEventPayload;
+use crate::agent_events::RequestFinishPayload;
 use crate::outbound::WATERFALL_MODE;
 use crate::plugin_shell::RetryWait;
 use crate::plugin_shell::SessionMailbox;
@@ -56,7 +56,7 @@ impl<'a> RetryFlow<'a> {
         }
     }
 
-    /// Rules one failed attempt's retry through the kernel chain first
+    /// Rules one finished attempt's retry through the kernel chain first
     /// (the 17f outbound wiring): bus listeners rule before the
     /// in-process registry; an untouched chain keeps the no-retry
     /// default. A listener's ruling carries the full retry identity
@@ -64,36 +64,56 @@ impl<'a> RetryFlow<'a> {
     /// a listener failure or a malformed ruling is contained to the
     /// in-process default (the dsh waterfall's listener-rejection
     /// containment).
-    pub(super) fn retry_ruling(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request-finish ruling carries the attempt identity, config, reason, and usage the dsh payload carries"
+    )]
+    pub(super) fn request_finish_ruling(
         &self,
         turn: u64,
         step: u64,
         request: &GenerateOptions,
         prepared: Option<&PreparedCall>,
-        failure: &fr_wire::Failure,
+        attempt_id: &fr_wire::LlmAttemptId,
+        reason: &fr_wire::call_config::FinishReason,
+        usage: Option<fr_wire::call_config::TokenUsage>,
     ) -> Result<Option<RetryRuling>, DriverError> {
-        let wire = RequestErrorEventPayload {
+        let config = fr_wire::call_config::CallConfig {
+            provider: request.provider.clone(),
+            model: request.model.clone(),
+            controls: fr_wire::call_config::CallControls {
+                reasoning_effort: request.reasoning_effort.clone(),
+                temperature: request.temperature,
+                max_tokens: request.max_tokens,
+                stop: request.stop.clone(),
+            },
+        };
+        let wire = RequestFinishEventPayload {
             session_id: self.session_id.as_str().to_owned(),
             turn,
             step,
-            provider: request.provider.clone(),
-            failure: failure.clone(),
+            attempt_id: attempt_id.clone(),
+            config: config.clone(),
+            reason: reason.clone(),
+            usage,
             retry_policy: prepared
                 .and_then(|p| p.retry_policy.as_ref())
                 .map(fr_llm::generation::WireRetryPolicy::from),
         };
         let bytes = serde_json::to_vec(&wire).map_err(|error| {
-            DriverError::Dispatch(format!("request-error payload encode failed: {error}"))
+            DriverError::Dispatch(format!("request-finish payload encode failed: {error}"))
         })?;
         let in_process = || {
             Ok(self
                 .events
-                .waterfall_request_error(
-                    RequestErrorPayload {
+                .waterfall_request_finish(
+                    RequestFinishPayload {
                         turn,
                         step,
-                        provider: request.provider.clone(),
-                        failure: failure.clone(),
+                        attempt_id: attempt_id.clone(),
+                        config: config.clone(),
+                        reason: reason.clone(),
+                        usage,
                         retry_policy: prepared.and_then(|p| p.retry_policy.clone()),
                     },
                     Box::new(|_| None),
@@ -102,11 +122,11 @@ impl<'a> RetryFlow<'a> {
         };
         // The dsh waterfall contains a listener failure to the
         // default: the loop survives and the classification reads
-        // the original attempt's failure.
+        // the original attempt's finish.
         let Ok(reply) =
             self.events
                 .outbound()
-                .dispatch(EVENT_REQUEST_ERROR, WATERFALL_MODE, &bytes)
+                .dispatch(EVENT_REQUEST_FINISH, WATERFALL_MODE, &bytes)
         else {
             return in_process();
         };

@@ -47,6 +47,9 @@ pub fn expand_home_path(path: &str, home: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
         return format!("{home}/{rest}");
     }
+    if let Some(rest) = path.strip_prefix("~\\") {
+        return format!("{home}/{rest}");
+    }
     path.to_string()
 }
 
@@ -100,6 +103,15 @@ pub fn resolve_root(
         .or(from_env)
         .unwrap_or_else(|| fallback.to_string());
     resolve_path(cwd, &expand_home_path(&selected, home))
+}
+
+/// The process working directory, or `/` when unavailable.
+#[must_use]
+pub fn process_cwd() -> String {
+    std::env::current_dir().map_or_else(
+        |_| "/".to_owned(),
+        |path| path.to_string_lossy().into_owned(),
+    )
 }
 
 /// The default Fly Rafter home (`~/.fly-rafter`).

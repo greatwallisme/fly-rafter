@@ -19,21 +19,26 @@ use fr_session::derive_event_message;
 use fr_wire::event_type;
 use fr_wire::message::{KnownMessage, MessageSource};
 use fr_wire::{
-    ContentBlock, EpochHeader, Message, MessageId, RawObject, ReplaceOp, ReplaceTag, SessionEvent,
-    SessionSeq, SurfaceOp,
+    ContentBlock, EpochHeader, FileAttachmentRef, Message, MessageId, RawObject, ReplaceOp,
+    ReplaceTag, SessionEvent, SessionEventData, SessionSeq, SurfaceOp,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::brand::CompactionId;
 use crate::checkpoint::compact_checkpoint_source;
-use crate::summarizer::{CompactionFailure, SummarizationInput, SummaryResult, frame_summary};
+use crate::prompts_v4::OMISSION_NOTE;
+use crate::pruner::{PruneConfig, prune_content};
+use crate::recent_messages::recent_messages;
+use crate::summarizer::{
+    CompactionFailure, QuoteOptions, SummarizationInput, SummaryResult, frame_summary,
+};
 use crate::tool_pairing::{
     balance_cache, tool_pairing_balanced_after, tool_pairing_balanced_before,
 };
 use crate::types::{
     CompactionEndData, CompactionResult, CompactionStartData, CompactionSummaryData,
-    ManualCompactionError, ManualCompactionErrorCode, ShadowedRange,
+    ManualCompactionError, ManualCompactionErrorCode, ShadowedRange, ToolResultLimits,
 };
 
 /// The session read-and-append face the compaction transaction consumes
@@ -56,6 +61,22 @@ pub trait SessionView {
 
     /// The latest durable `request/header` snapshot, when one exists.
     fn request_header(&self) -> Option<&EpochHeader>;
+
+    /// The context window of the latest durable `request/context` snapshot,
+    /// when one exists (dsh `session.requestContext()?.contextWindow`).
+    fn request_context_window(&self) -> Option<i64> {
+        self.events()
+            .iter()
+            .rev()
+            .find_map(|event| match &event.data {
+                SessionEventData::RequestContext(data) => Some(
+                    data.context_window
+                        .map(|window| i64::try_from(window).unwrap_or(i64::MAX)),
+                ),
+                _ => None,
+            })
+            .flatten()
+    }
 
     /// The projected message for one event seq, when a committed
     /// message projection replaced it (the dsh `projectedMessages`
@@ -104,6 +125,22 @@ pub trait MeterView {
     /// Returns the meter diagnostic verbatim.
     fn measure(&self, session: &dyn SessionView) -> Result<SurfaceMeasurement, String>;
 
+    /// Measure the session against one proposed request header (dsh
+    /// `tokenMeter.measure(session, requestHeader?)`). The default ignores
+    /// the override and measures the session's own header.
+    ///
+    /// # Errors
+    ///
+    /// Returns the meter diagnostic verbatim.
+    fn measure_with_header(
+        &self,
+        session: &dyn SessionView,
+        header: Option<&EpochHeader>,
+    ) -> Result<SurfaceMeasurement, String> {
+        let _ = header;
+        self.measure(session)
+    }
+
     /// Price one message under the fixed heuristic (the checkpoint shrink
     /// gate's unit).
     fn estimate_message(&self, message: &Message) -> u64;
@@ -123,6 +160,9 @@ pub struct RegionDeps<'a> {
     /// image-offload decision) reflects in the transaction's own view
     /// before the re-prepare.
     pub recover: RecoverHook<'a>,
+    /// Renders one uploaded file as the handle text a model request sends
+    /// for it (dsh `fileText`).
+    pub file_text: &'a dyn Fn(&FileAttachmentRef) -> String,
 }
 
 impl std::fmt::Debug for RegionDeps<'_> {
@@ -161,8 +201,29 @@ pub struct PreparedCompaction {
     /// Route-priced total of the selected span; the shrink comparison's
     /// unit.
     pub shadowed_route_token_count: u64,
+    /// Members of `shadowed_seqs` the summary request left out.
+    pub omitted_seqs: Vec<SessionSeq>,
+    /// The character budgets the summary request cut long tool results
+    /// down to, when any was cut.
+    pub tool_result_limits: Option<ToolResultLimits>,
+    /// The selected seqs the summary request actually carries.
+    pub input_seqs: Vec<SessionSeq>,
+    /// Per-selected-node input price (after any shortening).
+    pub node_tokens: Vec<u64>,
+    /// Fixed input price of the system head and tool schemas.
+    pub fixed_tokens: u64,
+    /// The estimate scale applied to the fixed and node prices.
+    pub input_scale: f64,
     /// The replay input built from the selection.
     pub input: SummarizationInput,
+}
+
+/// The carried-over facts of a previous preparation (dsh `previous`).
+#[derive(Debug, Clone, Default)]
+struct PreviousCompaction {
+    omitted_seqs: Vec<SessionSeq>,
+    tool_result_limits: Option<ToolResultLimits>,
+    input_scale: Option<f64>,
 }
 
 /// A summarization result paired with its framed checkpoint message.
@@ -206,6 +267,20 @@ pub struct TransactionOptions<'a> {
     pub flush: Option<&'a mut dyn FnMut() -> Result<(), String>>,
     /// Manual command that initiated this transaction, when present.
     pub source_command_id: Option<String>,
+    /// Recent-dialogue budget a checkpoint may quote.
+    pub quote_tokens: i64,
+    /// Whether to place the quoted dialogue before the summary.
+    pub quote_before_summary: bool,
+    /// Whether to record tool calls whose result is an error.
+    pub include_failed_tool_calls: bool,
+    /// Optional pressure limit the framed checkpoint must stay below.
+    pub checkpoint_limit_tokens: Option<i64>,
+    /// Most times one compaction drops its oldest messages from a summary
+    /// request that did not fit.
+    pub max_summary_omissions: i64,
+    /// Budgets for cutting long tool results in a summary request that did
+    /// not fit and in the quoted dialogue.
+    pub tool_result_limits: ToolResultLimits,
 }
 
 impl std::fmt::Debug for TransactionOptions<'_> {
@@ -215,6 +290,12 @@ impl std::fmt::Debug for TransactionOptions<'_> {
             .field("stability", &self.stability)
             .field("flush", &self.flush.as_ref().map(|_| ()))
             .field("source_command_id", &self.source_command_id)
+            .field("quote_tokens", &self.quote_tokens)
+            .field("quote_before_summary", &self.quote_before_summary)
+            .field("include_failed_tool_calls", &self.include_failed_tool_calls)
+            .field("checkpoint_limit_tokens", &self.checkpoint_limit_tokens)
+            .field("max_summary_omissions", &self.max_summary_omissions)
+            .field("tool_result_limits", &self.tool_result_limits)
             .finish()
     }
 }
@@ -304,9 +385,70 @@ fn system_head(events: &[SessionEvent], head_seq: SessionSeq) -> Option<&Session
     (head.event_type() == event_type::SYSTEM_MESSAGE).then_some(head)
 }
 
-/// Resolve the next range starting at the first non-system surface node
-/// while retaining a priced recent tail and never splitting an assistant
-/// tool-call/result pair (dsh `selectCompactableRange`).
+/// Whether the event is an assistant message the model request carries (dsh
+/// `isAssistantReply`). A step that stops at its output cap before any
+/// content leaves one the request omits; that message answers no input and
+/// reads no tool result.
+fn is_assistant_reply(event: &SessionEvent) -> bool {
+    event.event_type() == event_type::ASSISTANT_MESSAGE && derive_event_message(event).is_some()
+}
+
+/// Whether the event is a compaction checkpoint user message.
+fn is_compact_checkpoint_event(event: &SessionEvent) -> bool {
+    let SessionEventData::UserMessage(Message::Known(known)) = &event.data else {
+        return false;
+    };
+    let KnownMessage::User { source, .. } = known.as_ref() else {
+        return false;
+    };
+    match source {
+        MessageSource::Other(raw) => {
+            raw.get("kind").and_then(serde_json::Value::as_str) == Some("compact-checkpoint")
+        }
+        MessageSource::Known(_) => false,
+    }
+}
+
+/// Index of the assistant message whose tool results no later assistant
+/// message has read, or `None` when the surface does not end in such a step
+/// (dsh `unreadStepIndex`). A step with a tool call still lacking its result
+/// does not count.
+fn unread_step_index(
+    session: &dyn SessionView,
+    surface_nodes: &[SessionSeq],
+) -> Result<Option<usize>, String> {
+    let assistant_idx = surface_nodes
+        .iter()
+        .rposition(|seq| event_at(session.events(), *seq).is_some_and(is_assistant_reply));
+    let result_idx = surface_nodes.iter().rposition(|seq| {
+        event_at(session.events(), *seq)
+            .is_some_and(|event| event.event_type() == event_type::TOOL_RESULT)
+    });
+    let (Some(assistant_idx), Some(result_idx)) = (assistant_idx, result_idx) else {
+        return Ok(None);
+    };
+    if result_idx < assistant_idx {
+        return Ok(None);
+    }
+    let balance = balance_cache(
+        None,
+        session.replace_generation(),
+        surface_nodes,
+        session.events(),
+    )?;
+    Ok(tool_pairing_balanced_after(&balance, surface_nodes[result_idx])?.then_some(assistant_idx))
+}
+
+/// Resolve the answered history (dsh `selectCompactableRange`).
+///
+/// The range runs from the first non-system surface node through the last
+/// assistant message and its tool results, never splitting an assistant
+/// tool-call/result pair. Later nodes are input no response has answered yet
+/// and stay behind the checkpoint; an assistant message the model request
+/// omits is no response. With `keep_unread`, tool results that no assistant
+/// message has followed stay behind it too, together with the assistant
+/// message that called them. A positive `retain_tokens` keeps the newest
+/// surface nodes, whole, until their route price reaches it.
 ///
 /// A `system/message` at surface node 0 is never inside the range; without
 /// one the range starts at node 0.
@@ -320,6 +462,7 @@ pub fn select_compactable_range(
     session: &dyn SessionView,
     measurement: &SurfaceMeasurement,
     retain_tokens: u64,
+    keep_unread: bool,
 ) -> Result<Option<(SessionSeq, SessionSeq)>, String> {
     let priced_nodes = &measurement.nodes;
     if priced_nodes.is_empty() {
@@ -338,19 +481,19 @@ pub fn select_compactable_range(
     }
     let first_idx = usize::from(system_head(session.events(), surface_nodes[0]).is_some());
 
-    let mut accumulated = 0u64;
-    let mut keep_from_idx = priced_nodes.len();
-    for (index, node) in priced_nodes.iter().enumerate().rev() {
-        accumulated += node.tokens;
-        keep_from_idx = index;
-        if accumulated >= retain_tokens {
-            break;
-        }
+    let unread_idx = if keep_unread {
+        unread_step_index(session, surface_nodes)?
+    } else {
+        None
+    };
+    let mut keep_from_idx = surface_nodes.len();
+    let mut retained = 0u64;
+    while keep_from_idx > first_idx
+        && (keep_from_idx > unread_idx.unwrap_or(surface_nodes.len()) || retained < retain_tokens)
+    {
+        keep_from_idx -= 1;
+        retained += priced_nodes[keep_from_idx].tokens;
     }
-    if keep_from_idx <= first_idx {
-        return Ok(None);
-    }
-
     let balance = balance_cache(
         None,
         session.replace_generation(),
@@ -358,7 +501,15 @@ pub fn select_compactable_range(
         session.events(),
     )?;
     while keep_from_idx > first_idx {
-        if tool_pairing_balanced_before(&balance, surface_nodes[keep_from_idx])? {
+        let seq = surface_nodes[keep_from_idx - 1];
+        let answered = event_at(session.events(), seq).is_some_and(|event| {
+            is_assistant_reply(event)
+                || event.event_type() == event_type::TOOL_RESULT
+                || (keep_from_idx == unread_idx.unwrap_or(usize::MAX)
+                    && !(event.event_type() == event_type::USER_MESSAGE
+                        && is_compact_checkpoint_event(event)))
+        });
+        if answered && tool_pairing_balanced_after(&balance, seq)? {
             break;
         }
         keep_from_idx -= 1;
@@ -569,7 +720,7 @@ pub fn compact_surface_region(
         &selection,
         &lifecycle,
         start_event.seq,
-        options.stability,
+        options,
     ) {
         Ok(body) => {
             closed = true;
@@ -698,20 +849,25 @@ fn run_body(
     selection: &SurfaceSelection,
     lifecycle: &BracketLifecycle<'_>,
     start_seq: SessionSeq,
-    rule: StabilityRule,
+    options: &TransactionOptions<'_>,
 ) -> Result<PendingResult, (CompactionFailure, Stage, bool)> {
-    let prepared = prepare_compaction(deps.meter, session, selection)
-        .map_err(|failure| (failure, Stage::Summary, false))?;
+    let prepared = prepare_compaction(
+        deps,
+        session,
+        selection.clone(),
+        &PreviousCompaction::default(),
+    )
+    .map_err(|failure| (failure, Stage::Summary, false))?;
     let summarized = summarize_compaction(
         deps,
         session,
         prepared,
         lifecycle.compaction_id,
         lifecycle.source_command_id,
-        rule,
+        options,
     )
     .map_err(|(failure, stage)| (failure, stage, false))?;
-    assert_stable(rule, deps.meter, session, &summarized.prepared)
+    assert_stable(options.stability, deps.meter, session, &summarized.prepared)
         .map_err(|failure| (failure, Stage::Summary, false))?;
     let mut pending = commit_compaction_body(
         session,
@@ -761,14 +917,108 @@ fn throw_manual_failure(failure: &CompactionFailure, stage: Stage) -> ManualComp
     }
 }
 
+/// Widens one measured surface seq back into its validated session seq.
+fn seq_of(value: u64) -> SessionSeq {
+    SessionSeq::new(value).unwrap_or_default()
+}
+
+/// Estimated price of the omission note message (dsh `OMISSION_NOTE_TOKENS`).
+fn omission_note_tokens() -> u64 {
+    let utf16 = u64::try_from(OMISSION_NOTE.chars().map(char::len_utf16).sum::<usize>())
+        .unwrap_or(u64::MAX);
+    utf16.div_ceil(4).saturating_add(8)
+}
+
+/// Estimated price of one header's tool schemas (dsh `estimateToolsTokens`).
+fn estimate_tools_tokens(header: Option<&EpochHeader>) -> u64 {
+    let Some(tools) = header.and_then(|header| header.tools.as_deref()) else {
+        return 0;
+    };
+    if tools.is_empty() {
+        return 0;
+    }
+    let utf16 = u64::try_from(
+        serde_json::to_string(tools)
+            .unwrap_or_default()
+            .chars()
+            .map(char::len_utf16)
+            .sum::<usize>(),
+    )
+    .unwrap_or(u64::MAX);
+    utf16.div_ceil(4).saturating_add(4)
+}
+
+/// Estimated input of a summary request carrying nodes priced `node_tokens`
+/// in total (dsh `inputTokens`).
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "dsh computes this in JS Numbers (f64) and ceils it; the budgets stay far below 2^53"
+)]
+fn input_tokens(prepared: &PreparedCompaction, node_tokens: u64) -> i64 {
+    (prepared.input_scale * (prepared.fixed_tokens + node_tokens) as f64).ceil() as i64
+}
+
+/// The tool result at `seq` with its text cut to `limits`, or `None` when
+/// the node is no tool result or is within them (dsh `shortenedResult`).
+fn shortened_result(
+    session: &dyn SessionView,
+    seq: SessionSeq,
+    limits: ToolResultLimits,
+) -> Option<Message> {
+    let event = event_at(session.events(), seq)?;
+    if event.event_type() != event_type::TOOL_RESULT {
+        return None;
+    }
+    let message = session
+        .projected_message(seq)
+        .or_else(|| derive_event_message(event))?;
+    let Message::Known(known) = message else {
+        return None;
+    };
+    let KnownMessage::Tool {
+        id,
+        content,
+        source,
+        tool_call_id,
+        is_error,
+        extra,
+    } = known.as_ref()
+    else {
+        return None;
+    };
+    let config = PruneConfig {
+        threshold_chars: limits.threshold_chars,
+        head_chars: limits.head_chars,
+        tail_chars: limits.tail_chars,
+    };
+    let pruned = prune_content(content, &config).ok().flatten()?;
+    Some(Message::Known(Box::new(KnownMessage::Tool {
+        id: id.clone(),
+        content: pruned,
+        source: source.clone(),
+        tool_call_id: tool_call_id.clone(),
+        is_error: *is_error,
+        extra: extra.clone(),
+    })))
+}
+
 /// Snapshot pricing and replay input for a validated surface range (dsh
 /// `prepareCompaction`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dsh prepareCompaction port keeps its pricing, shortening, and replay-input assembly in one ordered function"
+)]
 fn prepare_compaction(
-    meter: &dyn MeterView,
+    deps: &RegionDeps<'_>,
     session: &dyn SessionView,
-    selection: &SurfaceSelection,
+    selection: SurfaceSelection,
+    previous: &PreviousCompaction,
 ) -> Result<PreparedCompaction, CompactionFailure> {
-    let measurement = meter.measure(session).map_err(CompactionFailure::Other)?;
+    let measurement = deps
+        .meter
+        .measure(session)
+        .map_err(CompactionFailure::Other)?;
     let selected_nodes = measurement.nodes[selection.start_idx..=selection.end_idx].to_vec();
     if selected_nodes.len() != selection.shadowed_seqs.len()
         || selected_nodes
@@ -780,56 +1030,311 @@ fn prepare_compaction(
             "compaction: selected surface changed before summarization began".to_owned(),
         ));
     }
-    let shadowed_token_count = selected_nodes
+    let omitted_seqs = previous.omitted_seqs.clone();
+    let omitted: std::collections::HashSet<SessionSeq> = omitted_seqs.iter().copied().collect();
+    let input_seqs: Vec<SessionSeq> = selection
+        .shadowed_seqs
+        .iter()
+        .copied()
+        .filter(|seq| !omitted.contains(seq))
+        .collect();
+
+    let mut shortened: std::collections::HashMap<SessionSeq, Message> =
+        std::collections::HashMap::new();
+    let node_tokens: Vec<u64> = selected_nodes
+        .iter()
+        .map(|node| {
+            let cut = if omitted.contains(&(seq_of(node.seq))) {
+                None
+            } else {
+                previous
+                    .tool_result_limits
+                    .and_then(|limits| shortened_result(session, seq_of(node.seq), limits))
+            };
+            cut.map_or(node.tokens, |message| {
+                shortened.insert(seq_of(node.seq), message.clone());
+                node.tokens
+                    .saturating_sub(node.heuristic_tokens)
+                    .saturating_add(deps.meter.estimate_message(&message))
+            })
+        })
+        .collect();
+    let tools_tokens = estimate_tools_tokens(session.request_header());
+    let head = measurement.nodes.first();
+    let fixed_tokens = tools_tokens
+        + head.map_or(0, |head| {
+            if system_head(session.events(), seq_of(head.seq)).is_some() {
+                head.tokens
+            } else {
+                0
+            }
+        });
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "dsh computes the scale in JS Numbers (f64); the budgets stay far below 2^53"
+    )]
+    let input_scale = previous.input_scale.unwrap_or_else(|| {
+        let denominator = tools_tokens.saturating_add(measurement.surface_tokens);
+        if denominator == 0 {
+            1.0
+        } else {
+            (measurement.total_tokens as f64 / denominator as f64).max(1.0)
+        }
+    });
+    let replay = build_summarization_input(session, &input_seqs, &shortened);
+    let region_at = usize::from(matches!(
+        replay.messages.first(),
+        Some(Message::Known(known)) if matches!(known.as_ref(), KnownMessage::System { .. })
+    ));
+    let noted = !omitted_seqs.is_empty()
+        && !matches!(
+            replay.messages.get(region_at),
+            Some(Message::Known(known)) if matches!(known.as_ref(), KnownMessage::User { .. })
+        );
+    let mut messages = replay.messages;
+    if noted {
+        messages.insert(
+            region_at,
+            Message::Known(Box::new(KnownMessage::User {
+                id: MessageId::new(Uuid::new_v4().to_string()),
+                content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::Text {
+                    text: OMISSION_NOTE.to_owned(),
+                })],
+                source: MessageSource::Other({
+                    let mut raw = RawObject::new();
+                    raw.insert("kind".to_owned(), serde_json::json!("user"));
+                    raw
+                }),
+                extra: RawObject::new(),
+            })),
+        );
+    }
+    let mut prepared = PreparedCompaction {
+        selection,
+        measurement,
+        selected_nodes,
+        shadowed_token_count: 0,
+        shadowed_route_token_count: 0,
+        omitted_seqs,
+        tool_result_limits: (!shortened.is_empty())
+            .then_some(previous.tool_result_limits)
+            .flatten(),
+        input_seqs,
+        node_tokens,
+        fixed_tokens,
+        input_scale,
+        input: SummarizationInput {
+            tools: replay.tools,
+            messages,
+            input_tokens: 0,
+        },
+    };
+    prepared.shadowed_token_count = prepared
+        .selected_nodes
         .iter()
         .map(|node| node.heuristic_tokens)
         .sum();
-    let shadowed_route_token_count = selected_nodes.iter().map(|node| node.tokens).sum();
-    let input = build_summarization_input(session, &selection.shadowed_seqs);
-    Ok(PreparedCompaction {
-        selection: selection.clone(),
-        measurement,
-        selected_nodes,
-        shadowed_token_count,
-        shadowed_route_token_count,
-        input,
-    })
+    prepared.shadowed_route_token_count =
+        prepared.selected_nodes.iter().map(|node| node.tokens).sum();
+    let omitted_set: std::collections::HashSet<SessionSeq> =
+        prepared.omitted_seqs.iter().copied().collect();
+    let node_total = prepared
+        .selected_nodes
+        .iter()
+        .zip(prepared.node_tokens.iter())
+        .map(|(node, tokens)| {
+            if omitted_set.contains(&seq_of(node.seq)) {
+                0
+            } else {
+                *tokens
+            }
+        })
+        .sum::<u64>()
+        .saturating_add(if noted { omission_note_tokens() } else { 0 });
+    prepared.input.input_tokens = input_tokens(&prepared, node_total);
+    Ok(prepared)
 }
 
-/// Run the summarizer, its recovery loop, and the shrink gate (dsh
-/// `summarizeCompaction`).
+/// Input budget for the next request after a failure for lack of space (dsh
+/// `inputLimit`): the budget the summarizer reported, or half of the
+/// estimate a provider rejected, which reports none.
+fn input_limit(error: &CompactionFailure, prepared: &PreparedCompaction) -> Option<i64> {
+    match error {
+        CompactionFailure::SummaryTooLarge {
+            input_budget_tokens,
+            ..
+        } => Some(*input_budget_tokens),
+        CompactionFailure::Llm {
+            code: Some(code), ..
+        } if code == fr_llm::error::CONTEXT_WINDOW_EXCEEDED_CODE => {
+            Some(prepared.input.input_tokens / 2)
+        }
+        _ => None,
+    }
+}
+
+/// The oldest selected nodes to leave out so that the newest ones fit
+/// `limit_tokens` (dsh `oldestToOmit`).
+fn oldest_to_omit(
+    session: &dyn SessionView,
+    prepared: &PreparedCompaction,
+    limit_tokens: i64,
+) -> Result<Option<Vec<SessionSeq>>, String> {
+    let nodes = &prepared.selected_nodes;
+    let Some(first) = nodes.first() else {
+        return Ok(None);
+    };
+    let lead = usize::from(
+        event_at(session.events(), seq_of(first.seq)).is_some_and(is_compact_checkpoint_event),
+    );
+    let mut kept_tokens = if lead == 0 {
+        omission_note_tokens()
+    } else {
+        prepared.node_tokens[0]
+    };
+    let balance = balance_cache(
+        None,
+        session.replace_generation(),
+        session.surface_nodes(),
+        session.events(),
+    )?;
+    let mut keep_from: Option<usize> = None;
+    for index in (lead..nodes.len()).rev() {
+        kept_tokens = kept_tokens.saturating_add(prepared.node_tokens[index]);
+        if input_tokens(prepared, kept_tokens) > limit_tokens {
+            break;
+        }
+        if index == lead || tool_pairing_balanced_after(&balance, seq_of(nodes[index - 1].seq))? {
+            keep_from = Some(index);
+        }
+    }
+    match keep_from {
+        None => Ok(None),
+        Some(index) if index == lead => Ok(None),
+        Some(index) => Ok(Some(
+            nodes[lead..index]
+                .iter()
+                .map(|node| seq_of(node.seq))
+                .collect(),
+        )),
+    }
+}
+
+/// Prepare the request again without its oldest nodes (dsh
+/// `withOldestOmitted`). `None` when that drops no more than before.
+fn with_oldest_omitted(
+    deps: &RegionDeps<'_>,
+    session: &dyn SessionView,
+    prepared: &PreparedCompaction,
+    limit_tokens: i64,
+) -> Result<Option<PreparedCompaction>, CompactionFailure> {
+    let Some(omitted_seqs) =
+        oldest_to_omit(session, prepared, limit_tokens).map_err(CompactionFailure::Other)?
+    else {
+        return Ok(None);
+    };
+    if omitted_seqs.len() <= prepared.omitted_seqs.len() {
+        return Ok(None);
+    }
+    let selection =
+        validate_surface_region(session, prepared.selection.start, prepared.selection.end)
+            .map_err(CompactionFailure::Other)?;
+    prepare_compaction(
+        deps,
+        session,
+        selection,
+        &PreviousCompaction {
+            omitted_seqs,
+            tool_result_limits: prepared.tool_result_limits,
+            input_scale: Some(prepared.input_scale),
+        },
+    )
+    .map(Some)
+}
+
+/// Run the summarizer, its recovery loop, the omission loop, and the shrink
+/// gate (dsh `summarizeCompaction`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dsh summarizeCompaction port keeps its recovery, omission, quote, and shrink-gate loop in one ordered function"
+)]
 fn summarize_compaction(
     deps: &mut RegionDeps<'_>,
     session: &mut dyn SessionView,
     prepared: PreparedCompaction,
     compaction_id: &CompactionId,
     source_command_id: Option<&str>,
-    rule: StabilityRule,
+    options: &TransactionOptions<'_>,
 ) -> Result<SummarizedCompaction, (CompactionFailure, Stage)> {
     let mut prepared = prepared;
+    let mut tool_result_limits = Some(options.tool_result_limits);
+    let mut omissions_left = options.max_summary_omissions;
     let result = loop {
         match (deps.summarize)(&prepared.input) {
             Ok(result) => break result,
             Err(error) => {
                 // dsh rethrows an aborted signal before the stability
                 // check; the abort carrier lands with the 17f wiring.
-                assert_stable(rule, deps.meter, session, &prepared)
+                assert_stable(options.stability, deps.meter, session, &prepared)
                     .map_err(|failure| (failure, Stage::Summary))?;
-                if !(deps.recover)(&error, &prepared.selection.shadowed_seqs, session) {
-                    return Err((error, Stage::Summary));
+                if (deps.recover)(&error, &prepared.input_seqs, session) {
+                    let selection = validate_surface_region(
+                        session,
+                        prepared.selection.start,
+                        prepared.selection.end,
+                    )
+                    .map_err(|message| (CompactionFailure::Other(message), Stage::Summary))?;
+                    prepared = prepare_compaction(
+                        deps,
+                        session,
+                        selection,
+                        &PreviousCompaction {
+                            omitted_seqs: prepared.omitted_seqs.clone(),
+                            tool_result_limits: prepared.tool_result_limits,
+                            input_scale: Some(prepared.input_scale),
+                        },
+                    )
+                    .map_err(|failure| (failure, Stage::Summary))?;
+                    continue;
                 }
-                let selection = validate_surface_region(
-                    session,
-                    prepared.selection.start,
-                    prepared.selection.end,
-                )
-                .map_err(|message| (CompactionFailure::Other(message), Stage::Summary))?;
-                prepared = prepare_compaction(deps.meter, session, &selection)
+                let Some(limit_tokens) = input_limit(&error, &prepared) else {
+                    return Err((error, Stage::Summary));
+                };
+                let mut smaller: Option<PreparedCompaction> = None;
+                if let Some(limits) = tool_result_limits.take() {
+                    let selection = validate_surface_region(
+                        session,
+                        prepared.selection.start,
+                        prepared.selection.end,
+                    )
+                    .map_err(|message| (CompactionFailure::Other(message), Stage::Summary))?;
+                    let shortened = prepare_compaction(
+                        deps,
+                        session,
+                        selection,
+                        &PreviousCompaction {
+                            omitted_seqs: prepared.omitted_seqs.clone(),
+                            tool_result_limits: Some(limits),
+                            input_scale: Some(prepared.input_scale),
+                        },
+                    )
                     .map_err(|failure| (failure, Stage::Summary))?;
+                    if shortened.input.input_tokens < prepared.input.input_tokens {
+                        smaller = Some(shortened);
+                    }
+                }
+                if smaller.is_none() && omissions_left > 0 {
+                    omissions_left -= 1;
+                    smaller = with_oldest_omitted(deps, session, &prepared, limit_tokens)
+                        .map_err(|failure| (failure, Stage::Summary))?;
+                }
+                let Some(smaller) = smaller else {
+                    return Err((error, Stage::Summary));
+                };
+                prepared = smaller;
             }
         }
     };
-    let framed = frame_summary(&result.summary);
     let source_value = staged(encode(&compact_checkpoint_source(
         compaction_id.clone(),
         source_command_id.map(str::to_owned),
@@ -842,17 +1347,57 @@ fn summarize_compaction(
             Stage::Summary,
         ));
     };
-    let checkpoint_message = Message::Known(Box::new(KnownMessage::User {
-        id: MessageId::new(Uuid::new_v4().to_string()),
-        content: framed,
-        source: MessageSource::Other(source_map),
-        extra: RawObject::new(),
-    }));
-    // The checkpoint is text-only, so its fixed-heuristic price IS its
-    // route price; comparing it against the span's route price asks the
-    // real question — does the replacement lower the next request's
-    // pressure.
-    let framed_summary_token_count = deps.meter.estimate_message(&checkpoint_message);
+    let frame = |recent: Option<&str>| -> Message {
+        Message::Known(Box::new(KnownMessage::User {
+            id: MessageId::new(Uuid::new_v4().to_string()),
+            content: frame_summary(
+                &result.summary,
+                recent,
+                QuoteOptions {
+                    quote_before_summary: options.quote_before_summary,
+                    include_failed_tool_calls: options.include_failed_tool_calls,
+                },
+            ),
+            source: MessageSource::Other(source_map.clone()),
+            extra: RawObject::new(),
+        }))
+    };
+    let replaced = build_summarization_input(
+        session,
+        &prepared.selection.shadowed_seqs,
+        &std::collections::HashMap::new(),
+    )
+    .messages;
+    let quote = |budget_tokens: i64| -> Option<String> {
+        recent_messages(
+            &replaced,
+            u64::try_from(budget_tokens.max(0)).unwrap_or(0),
+            &|message| deps.meter.estimate_message(message),
+            deps.file_text,
+            options.tool_result_limits,
+            options.include_failed_tool_calls,
+        )
+    };
+    let recent = quote(options.quote_tokens);
+    let mut checkpoint_message = frame(recent.as_deref());
+    let mut framed_summary_token_count = deps.meter.estimate_message(&checkpoint_message);
+    let limit_tokens = u64::try_from(options.checkpoint_limit_tokens.unwrap_or(i64::MAX))
+        .unwrap_or(u64::MAX)
+        .min(prepared.shadowed_route_token_count);
+    if recent.is_some() && framed_summary_token_count >= limit_tokens {
+        checkpoint_message = frame(None);
+        framed_summary_token_count = deps.meter.estimate_message(&checkpoint_message);
+        let remaining = limit_tokens.saturating_sub(framed_summary_token_count);
+        let shorter = quote(i64::try_from(remaining / 2).unwrap_or(i64::MAX));
+        if let Some(shorter) = shorter {
+            let shortened = frame(Some(&shorter));
+            let shortened_token_count = deps.meter.estimate_message(&shortened);
+            if shortened_token_count < limit_tokens {
+                checkpoint_message = shortened;
+                framed_summary_token_count = shortened_token_count;
+            }
+        }
+    }
     if framed_summary_token_count >= prepared.shadowed_route_token_count {
         return Err((
             CompactionFailure::Other(format!(
@@ -939,8 +1484,9 @@ fn commit_compaction_body(
             end: selection.end,
         },
         shadowed_seqs: selection.shadowed_seqs.clone(),
-        omitted_seqs: None,
-        tool_result_limits: None,
+        omitted_seqs: (!summarized.prepared.omitted_seqs.is_empty())
+            .then(|| summarized.prepared.omitted_seqs.clone()),
+        tool_result_limits: summarized.prepared.tool_result_limits,
         shadowed_token_count: summarized.prepared.shadowed_token_count,
         provider: result.provider.clone(),
         model: result.model.clone(),
@@ -996,6 +1542,7 @@ fn commit_compaction_body(
 fn build_summarization_input(
     session: &dyn SessionView,
     shadowed_seqs: &[SessionSeq],
+    shortened: &std::collections::HashMap<SessionSeq, Message>,
 ) -> SummarizationInput {
     let header = session.request_header();
     let system = session
@@ -1007,6 +1554,9 @@ fn build_summarization_input(
     let region_messages = shadowed_seqs
         .iter()
         .filter_map(|seq| {
+            if let Some(message) = shortened.get(seq) {
+                return Some(message.clone());
+            }
             // The projected value wins (the dsh `deriveEventMessage`
             // consults the committed projections first), else the raw
             // event's own derivation.
@@ -1026,6 +1576,7 @@ fn build_summarization_input(
     SummarizationInput {
         tools: header.and_then(|header| header.tools.clone()),
         messages,
+        input_tokens: 0,
     }
 }
 
@@ -1057,803 +1608,4 @@ fn append_typed(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::meter::MeasurementBaseline;
-    use fr_session::fold_surface;
-    use fr_wire::message::KnownMessageSource;
-    use fr_wire::{AppendOp, KnownContentBlock, SessionEventData};
-    use std::cell::RefCell;
-
-    fn seq(value: u64) -> SessionSeq {
-        SessionSeq::new(value).unwrap_or_else(|error| panic!("seq: {error}"))
-    }
-
-    fn text_block(value: &str) -> ContentBlock {
-        ContentBlock::Known(KnownContentBlock::Text {
-            text: value.to_owned(),
-        })
-    }
-
-    fn user_message(text: &str) -> Message {
-        Message::Known(Box::new(KnownMessage::User {
-            id: MessageId::new(Uuid::new_v4().to_string()),
-            content: vec![text_block(text)],
-            source: MessageSource::Known(KnownMessageSource::User {
-                extra: RawObject::new(),
-            }),
-            extra: RawObject::new(),
-        }))
-    }
-
-    fn assistant_message(text: &str) -> Message {
-        Message::Known(Box::new(KnownMessage::Assistant {
-            id: MessageId::new(Uuid::new_v4().to_string()),
-            content: vec![text_block(text)],
-            source: MessageSource::Known(KnownMessageSource::Model {
-                provider: "mock".to_owned(),
-                model: "mock".to_owned(),
-                replay_state: None,
-                extra: RawObject::new(),
-            }),
-            extra: RawObject::new(),
-        }))
-    }
-
-    /// An in-memory session view whose appends run the real surface fold.
-    struct FakeSession {
-        events: Vec<SessionEvent>,
-        nodes: Vec<SessionSeq>,
-        generation: u64,
-        header: Option<EpochHeader>,
-    }
-
-    impl FakeSession {
-        fn new() -> Self {
-            Self {
-                events: Vec::new(),
-                nodes: Vec::new(),
-                generation: 0,
-                header: None,
-            }
-        }
-
-        fn append_local(&mut self, event_type: &str, data: serde_json::Value) {
-            self.append(AppendRequest {
-                type_name: event_type,
-                data,
-                surface_op: None,
-                source_event_seqs: None,
-            })
-            .expect("append");
-        }
-
-        fn append_surface(&mut self, event_type: &str, data: serde_json::Value) {
-            self.append(AppendRequest {
-                type_name: event_type,
-                data,
-                surface_op: Some(SurfaceOp::Append(AppendOp)),
-                source_event_seqs: None,
-            })
-            .expect("append surface");
-        }
-
-        fn open_turn(&mut self) {
-            self.append_local("turn/start", serde_json::json!({"turn": 1}));
-        }
-
-        fn seed_conversation(&mut self, pairs: usize) {
-            self.open_turn();
-            self.seed_surface_only(pairs);
-        }
-
-        fn seed_surface_only(&mut self, pairs: usize) {
-            for index in 0..pairs {
-                self.append_surface(
-                    "user/message",
-                    serde_json::to_value(user_message(&format!("u{index}"))).expect("user"),
-                );
-                self.append_surface(
-                    "assistant/message",
-                    serde_json::json!({
-                        "turn": 1, "step": index + 1,
-                        "message": serde_json::to_value(assistant_message(&format!("a{index}")))
-                            .expect("assistant"),
-                        "stream": [],
-                    }),
-                );
-            }
-        }
-    }
-
-    impl SessionView for FakeSession {
-        fn events(&self) -> &[SessionEvent] {
-            &self.events
-        }
-
-        fn surface_nodes(&self) -> &[SessionSeq] {
-            &self.nodes
-        }
-
-        fn replace_generation(&self) -> u64 {
-            self.generation
-        }
-
-        fn request_header(&self) -> Option<&EpochHeader> {
-            self.header.as_ref()
-        }
-
-        fn append(&mut self, request: AppendRequest<'_>) -> Result<SessionEvent, String> {
-            let next = self.events.last().map_or(0, |event| event.seq.get() + 1);
-            let seq = seq(next);
-            let data = SessionEventData::from_parts(request.type_name, request.data)?;
-            let event = SessionEvent {
-                seq,
-                time: i64::try_from(self.events.len()).unwrap_or(i64::MAX),
-                data,
-                ignorable: None,
-                surface_op: request.surface_op,
-                source_event_seqs: request.source_event_seqs,
-            };
-            self.events.push(event.clone());
-            let folded = fold_surface(&self.events).map_err(|error| error.to_string())?;
-            self.nodes = folded.nodes;
-            self.generation = folded.replace_generation;
-            Ok(event)
-        }
-    }
-
-    /// A flat-pricing meter; the checkpoint estimate is a separate face so
-    /// the shrink gate can be driven independently of the surface prices.
-    struct FakeMeter {
-        per_node: u64,
-        checkpoint_estimate: u64,
-        /// Price overrides that activate after the first measure (the
-        /// rewrite-during-summarization probes).
-        reprice_after_first_measure: bool,
-        measures: RefCell<usize>,
-    }
-
-    impl FakeMeter {
-        fn new(per_node: u64) -> Self {
-            Self {
-                per_node,
-                checkpoint_estimate: 20,
-                reprice_after_first_measure: false,
-                measures: RefCell::new(0),
-            }
-        }
-    }
-
-    impl MeterView for FakeMeter {
-        fn measure(&self, session: &dyn SessionView) -> Result<SurfaceMeasurement, String> {
-            let mut count = self.measures.borrow_mut();
-            let reprice = self.reprice_after_first_measure && *count >= 1;
-            *count += 1;
-            drop(count);
-            let nodes = session
-                .surface_nodes()
-                .iter()
-                .map(|seq| MeterSurfaceNode {
-                    seq: seq.get(),
-                    tokens: if reprice {
-                        self.per_node + 1
-                    } else {
-                        self.per_node
-                    },
-                    heuristic_tokens: self.per_node,
-                })
-                .collect();
-            let total = self.per_node * u64::try_from(session.surface_nodes().len()).unwrap_or(0);
-            Ok(SurfaceMeasurement {
-                log_revision: u64::try_from(session.events().len()).unwrap_or(0),
-                baseline: MeasurementBaseline::None { tokens: 0 },
-                surface_delta_tokens: 0,
-                total_tokens: total,
-                surface_tokens: total,
-                nodes,
-            })
-        }
-
-        fn estimate_message(&self, _message: &Message) -> u64 {
-            self.checkpoint_estimate
-        }
-    }
-
-    fn summary_of(text: &str) -> SummaryResult {
-        SummaryResult {
-            summary: vec![text_block(text)],
-            raw_output: Some(vec![text_block(text)]),
-            llm_stream_call: true,
-            provider: "mock".to_owned(),
-            model: "mock".to_owned(),
-            max_tokens: Some(4_096),
-            usage: None,
-        }
-    }
-
-    fn ok_summarize(
-        text: &'static str,
-    ) -> impl FnMut(&SummarizationInput) -> Result<SummaryResult, CompactionFailure> {
-        move |_| Ok(summary_of(text))
-    }
-
-    fn no_recover() -> impl FnMut(&CompactionFailure, &[SessionSeq], &mut dyn SessionView) -> bool {
-        |_, _, _| false
-    }
-
-    #[test]
-    fn selects_after_a_system_head_and_keeps_it_out_of_the_range() {
-        let mut session = FakeSession::new();
-        session.append_surface(
-            "system/message",
-            serde_json::json!({
-                "turn": 1, "step": 0,
-                "message": serde_json::to_value(user_message("SYSTEM HEAD")).expect("system"),
-            }),
-        );
-        session.seed_conversation(4);
-        let meter = FakeMeter::new(100);
-        let measurement = meter.measure(&session).expect("measure");
-        assert_eq!(measurement.nodes.len(), 9);
-        // Retain the last two nodes: the range starts after the head.
-        let range = select_compactable_range(&session, &measurement, 200).expect("range");
-        let (start, end) = range.expect("some range");
-        assert_eq!(start, seq(2));
-        assert_eq!(end, session.surface_nodes()[6]);
-    }
-
-    /// A retained-tail boundary that would split an assistant
-    /// tool-call/result pair walks back to the balanced position, and
-    /// the range never includes the node-0 system head.
-    #[test]
-    fn selection_falls_back_to_the_balanced_pair_boundary() {
-        let mut session = FakeSession::new();
-        session.append_surface(
-            "system/message",
-            serde_json::json!({
-                "turn": 1, "step": 1,
-                "message": serde_json::to_value(user_message("SYSTEM HEAD")).expect("system"),
-            }),
-        );
-        session.seed_surface_only(1);
-        session.append_surface(
-            "assistant/message",
-            serde_json::json!({
-                "turn": 1, "step": 2,
-                "message": {"role": "assistant", "id": "a-call", "content": [
-                    {"type": "tool-call", "id": "c1", "name": "bash", "arguments": "{}"}
-                ], "source": {"kind": "model", "provider": "mock", "model": "mock"}},
-                "stream": [],
-            }),
-        );
-        session.append_surface(
-            "tool/result",
-            serde_json::json!({
-                "turn": 1, "step": 2,
-                "message": {"role": "tool", "id": "t", "content": [], "toolCallId": "c1",
-                            "source": {"kind": "tool", "callId": "c1"}},
-            }),
-        );
-        let meter = FakeMeter::new(100);
-        let measurement = meter.measure(&session).expect("measure");
-        let (start, end) = select_compactable_range(&session, &measurement, 100)
-            .expect("range")
-            .expect("some range");
-        let nodes = session.surface_nodes();
-        assert_eq!(
-            start, nodes[1],
-            "the range starts after the system head (node-0 never rides)"
-        );
-        assert_eq!(
-            end, nodes[2],
-            "the boundary fell back before the tool pair (the keep keeps it whole)"
-        );
-    }
-
-    #[test]
-    fn declines_when_only_the_system_head_precedes_the_retained_tail() {
-        let mut session = FakeSession::new();
-        session.append_surface(
-            "system/message",
-            serde_json::json!({
-                "turn": 1, "step": 0,
-                "message": serde_json::to_value(user_message("SYSTEM HEAD")).expect("system"),
-            }),
-        );
-        session.append_surface(
-            "user/message",
-            serde_json::to_value(user_message("u0")).expect("user"),
-        );
-        session.append_surface(
-            "assistant/message",
-            serde_json::json!({
-                "turn": 1, "step": 1,
-                "message": serde_json::to_value(assistant_message("a0")).expect("assistant"),
-                "stream": [],
-            }),
-        );
-        let meter = FakeMeter::new(100);
-        let measurement = meter.measure(&session).expect("measure");
-        assert!(
-            select_compactable_range(&session, &measurement, 200)
-                .expect("range")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn rejects_a_priced_surface_that_is_not_the_current_positional_surface() {
-        let mut session = FakeSession::new();
-        session.seed_conversation(2);
-        let meter = FakeMeter::new(100);
-        let mut measurement = meter.measure(&session).expect("measure");
-        measurement.nodes.remove(0);
-        let error = select_compactable_range(&session, &measurement, 1).expect_err("mismatch");
-        assert!(error.contains("does not match"), "{error}");
-    }
-
-    #[test]
-    fn validates_region_boundaries_verbatim() {
-        let mut session = FakeSession::new();
-        session.seed_conversation(2);
-        let missing =
-            validate_surface_region(&session, seq(99), seq(99)).expect_err("missing start");
-        assert!(
-            missing.contains("start seq 99 not found in surface"),
-            "{missing}"
-        );
-        let reversed = validate_surface_region(&session, seq(4), seq(1)).expect_err("reversed");
-        assert!(reversed.contains("is after end seq"), "{reversed}");
-        let ok = validate_surface_region(&session, seq(1), seq(4)).expect("ok");
-        assert_eq!(ok.shadowed_seqs, vec![seq(1), seq(2), seq(3), seq(4)]);
-    }
-
-    #[test]
-    fn rejects_an_open_tool_pair_at_either_boundary() {
-        let mut session = FakeSession::new();
-        session.open_turn();
-        session.append_surface(
-            "assistant/message",
-            serde_json::json!({
-                "turn": 1, "step": 1,
-                "message": {"role": "assistant", "id": "a", "content": [
-                    {"type": "tool-call", "id": "c1", "name": "bash", "arguments": "{}"}
-                ], "source": {"kind": "model", "provider": "mock", "model": "mock"}},
-                "stream": [],
-            }),
-        );
-        session.append_surface(
-            "tool/result",
-            serde_json::json!({
-                "turn": 1, "step": 1,
-                "message": {"role": "tool", "id": "t", "content": [], "toolCallId": "c1",
-                            "source": {"kind": "tool", "callId": "c1"}},
-            }),
-        );
-        session.append_surface(
-            "assistant/message",
-            serde_json::json!({
-                "turn": 1, "step": 2,
-                "message": serde_json::to_value(assistant_message("after")).expect("assistant"),
-                "stream": [],
-            }),
-        );
-        // The cut before the result splits the pair.
-        let error =
-            validate_surface_region(&session, seq(2), seq(3)).expect_err("unbalanced start");
-        assert!(
-            error.contains("would split a step's tool-call/result pair"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn busy_lock_and_seed_exemption() {
-        let mut session = FakeSession::new();
-        session.open_turn();
-        session.append_local(
-            "compaction/start",
-            serde_json::json!({"compactionId": "t1", "turn": 1}),
-        );
-        let error = assert_no_active_compaction(&session, "compaction").expect_err("locked");
-        assert_eq!(error.code, ManualCompactionErrorCode::Busy);
-        assert!(
-            error
-                .message()
-                .contains("compaction: compaction already in progress"),
-            "{}",
-            error.message()
-        );
-        // A later constructor seed proves the owner belongs to an earlier
-        // lifecycle.
-        session.append_local("session/end-seed", serde_json::json!({"header": {}}));
-        assert!(
-            assert_no_active_compaction(&session, "compaction").is_ok(),
-            "the later seed boundary exempts the stale owner"
-        );
-    }
-
-    #[test]
-    fn commits_the_full_bracket_and_collapses_the_surface() {
-        let mut session = FakeSession::new();
-        session.seed_conversation(4);
-        let meter = FakeMeter::new(100);
-        let mut summarize = ok_summarize("the summary");
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let range = select_compactable_range(&session, &meter.measure(&session).expect("m"), 200)
-            .expect("range")
-            .expect("some range");
-        let result = compact_surface_region(
-            &mut deps,
-            &mut session,
-            range.0,
-            range.1,
-            &mut TransactionOptions {
-                owner: BracketOwner::CurrentTurn,
-                stability: StabilityRule::WholeSurface,
-                flush: None,
-                source_command_id: None,
-            },
-        )
-        .expect("compaction");
-        let types: Vec<&str> = session
-            .events()
-            .iter()
-            .skip(1)
-            .map(fr_wire::SessionEvent::event_type)
-            .collect();
-        // turn/start + 8 surface events, then the bracket: start, summary,
-        // replacement, end.
-        let tail = &types[types.len() - 4..];
-        assert_eq!(
-            tail,
-            [
-                "compaction/start",
-                "compaction/summary",
-                "user/message",
-                "compaction/end"
-            ]
-        );
-        assert_eq!(session.surface_nodes().len(), 3);
-        assert_eq!(result.start_seq, seq(9));
-        assert_eq!(result.summary_seq, seq(10));
-        assert_eq!(result.end_seq, seq(12));
-        assert_eq!(result.shadowed_seqs.len(), 6);
-        // The replacement message carries the checkpoint framing and the
-        // checkpoint source.
-        let replacement = &session.events()[11];
-        let SessionEventData::UserMessage(message) = &replacement.data else {
-            panic!("the replacement is a user message");
-        };
-        let Message::Known(known) = message else {
-            panic!("the replacement is a known message");
-        };
-        let KnownMessage::User {
-            content, source, ..
-        } = known.as_ref()
-        else {
-            panic!("the replacement is user-role");
-        };
-        assert_eq!(content.len(), 3);
-        let SessionEventData::Unknown(start) = &session.events()[9].data else {
-            panic!("the bracket opener is a plugin event");
-        };
-        assert_eq!(
-            start.data["compactionId"],
-            serde_json::json!(result.compaction_id.0)
-        );
-        assert_eq!(start.data["turn"], serde_json::json!(1));
-        let MessageSource::Other(replacement_source) = source else {
-            panic!("the replacement carries the marker source");
-        };
-        assert_eq!(
-            replacement_source["compactionId"],
-            serde_json::json!(result.compaction_id.0)
-        );
-        // The replacement cites the bracket pair plus every shadowed node.
-        let cited = replacement.source_event_seqs.as_ref().expect("cited");
-        assert_eq!(cited[0], result.start_seq);
-        assert_eq!(cited[1], result.summary_seq);
-        assert_eq!(cited.len(), 2 + result.shadowed_seqs.len());
-        // A start whose close never lands stays detectable (the busy
-        // guard refuses a fresh transaction over the orphan owner).
-        let mut orphan = FakeSession::new();
-        orphan.append_local(
-            "compaction/start",
-            serde_json::json!({"compactionId": "orphan", "turn": 1}),
-        );
-        let error = assert_no_active_compaction(&orphan, "compaction").expect_err("orphan start");
-        assert_eq!(error.code, ManualCompactionErrorCode::Busy);
-    }
-
-    #[test]
-    fn shrink_gate_rejection_closes_the_bracket_with_the_error() {
-        let mut session = FakeSession::new();
-        session.seed_conversation(2);
-        let mut meter = FakeMeter::new(100);
-        meter.checkpoint_estimate = 10_000;
-        let mut summarize = ok_summarize("big summary");
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let error = compact_surface_region(
-            &mut deps,
-            &mut session,
-            seq(1),
-            seq(4),
-            &mut TransactionOptions {
-                owner: BracketOwner::CurrentTurn,
-                stability: StabilityRule::WholeSurface,
-                flush: None,
-                source_command_id: None,
-            },
-        )
-        .expect_err("shrink gate");
-        let CompactionError::Failure(failure) = &error else {
-            panic!("the automatic path rethrows the failure");
-        };
-        assert!(
-            failure.message().contains(
-                "summary is not smaller than the shadowed content (10000 estimated \
-                 framed tokens >= 400)"
-            ),
-            "{}",
-            failure.message()
-        );
-        // The close attempt recorded the verbatim failure; the start is
-        // paired by its error-bearing end.
-        let last = session.events().last().expect("end");
-        assert_eq!(last.event_type(), "compaction/end");
-        let SessionEventData::Unknown(end) = &last.data else {
-            panic!("the closer is a plugin event");
-        };
-        assert!(
-            end.data["error"]
-                .as_str()
-                .expect("error text")
-                .contains("summary is not smaller"),
-            "{}",
-            end.data["error"]
-        );
-    }
-
-    #[test]
-    fn recovery_hook_reprepares_and_retries() {
-        let mut session = FakeSession::new();
-        session.seed_conversation(2);
-        let meter = FakeMeter::new(100);
-        let calls = RefCell::new(0);
-        let mut summarize = |_: &SummarizationInput| -> Result<SummaryResult, CompactionFailure> {
-            let mut count = calls.borrow_mut();
-            *count += 1;
-            if *count == 1 {
-                Err(CompactionFailure::Llm {
-                    message: "provider hiccup".to_owned(),
-                    code: Some("PROVIDER_ERROR".to_owned()),
-                    failure: None,
-                })
-            } else {
-                Ok(summary_of("recovered summary"))
-            }
-        };
-        let recovered = RefCell::new(0);
-        let mut recover =
-            |_: &CompactionFailure, _: &[SessionSeq], _: &mut dyn SessionView| -> bool {
-                *recovered.borrow_mut() += 1;
-                true
-            };
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let result = compact_surface_region(
-            &mut deps,
-            &mut session,
-            seq(1),
-            seq(4),
-            &mut TransactionOptions {
-                owner: BracketOwner::CurrentTurn,
-                stability: StabilityRule::WholeSurface,
-                flush: None,
-                source_command_id: None,
-            },
-        )
-        .expect("recovered");
-        assert_eq!(*calls.borrow(), 2);
-        assert_eq!(*recovered.borrow(), 1);
-        assert_eq!(result.summary, vec![text_block("recovered summary")]);
-    }
-
-    #[test]
-    fn manual_path_classifies_surface_changes_as_changed() {
-        let mut session = FakeSession::new();
-        session.seed_surface_only(2);
-        let mut meter = FakeMeter::new(100);
-        meter.reprice_after_first_measure = true;
-        let mut summarize = ok_summarize("summary");
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let error = compact_surface_region(
-            &mut deps,
-            &mut session,
-            seq(0),
-            seq(3),
-            &mut TransactionOptions {
-                owner: BracketOwner::Standalone,
-                stability: StabilityRule::SelectedSpan,
-                flush: None,
-                source_command_id: Some("cmd-1".to_owned()),
-            },
-        )
-        .expect_err("rewritten");
-        let CompactionError::Manual(manual) = &error else {
-            panic!("the manual path classifies");
-        };
-        assert_eq!(manual.code, ManualCompactionErrorCode::Changed);
-        assert_eq!(
-            manual.message(),
-            "the compacted history changed during manual compaction"
-        );
-    }
-
-    #[test]
-    fn manual_path_classifies_summary_failures_and_open_turn_rejects_standalone() {
-        let mut session = FakeSession::new();
-        session.seed_surface_only(2);
-        let meter = FakeMeter::new(100);
-        let mut summarize = |_: &SummarizationInput| -> Result<SummaryResult, CompactionFailure> {
-            Err(CompactionFailure::Llm {
-                message: "provider down".to_owned(),
-                code: None,
-                failure: None,
-            })
-        };
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let error = compact_surface_region(
-            &mut deps,
-            &mut session,
-            seq(0),
-            seq(3),
-            &mut TransactionOptions {
-                owner: BracketOwner::Standalone,
-                stability: StabilityRule::SelectedSpan,
-                flush: None,
-                source_command_id: None,
-            },
-        )
-        .expect_err("summary failure");
-        let CompactionError::Manual(manual) = &error else {
-            panic!("classified");
-        };
-        assert_eq!(manual.code, ManualCompactionErrorCode::Summary);
-        assert_eq!(
-            manual.message(),
-            "manual compaction could not produce a smaller summary"
-        );
-
-        // A standalone bracket inside an open turn is busy.
-        let mut turn_session = FakeSession::new();
-        turn_session.seed_conversation(2);
-        let meter = FakeMeter::new(100);
-        let mut summarize = ok_summarize("s");
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let error = compact_surface_region(
-            &mut deps,
-            &mut turn_session,
-            seq(2),
-            seq(4),
-            &mut TransactionOptions {
-                owner: BracketOwner::Standalone,
-                stability: StabilityRule::SelectedSpan,
-                flush: None,
-                source_command_id: None,
-            },
-        )
-        .expect_err("open turn");
-        let CompactionError::Manual(manual) = &error else {
-            panic!("classified");
-        };
-        assert_eq!(manual.code, ManualCompactionErrorCode::Busy);
-        assert_eq!(
-            manual.message(),
-            "manual compaction: the session already has an open turn"
-        );
-    }
-
-    #[test]
-    fn flush_failure_classifies_as_persistence() {
-        let mut session = FakeSession::new();
-        session.seed_surface_only(2);
-        let meter = FakeMeter::new(100);
-        let mut summarize = ok_summarize("s");
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let mut flush = || -> Result<(), String> { Err("disk full".to_owned()) };
-        let error = compact_surface_region(
-            &mut deps,
-            &mut session,
-            seq(0),
-            seq(3),
-            &mut TransactionOptions {
-                owner: BracketOwner::Standalone,
-                stability: StabilityRule::SelectedSpan,
-                flush: Some(&mut flush),
-                source_command_id: None,
-            },
-        )
-        .expect_err("flush");
-        let CompactionError::Manual(manual) = &error else {
-            panic!("classified");
-        };
-        assert_eq!(manual.code, ManualCompactionErrorCode::Persistence);
-        assert_eq!(
-            manual.message(),
-            "manual compaction durability checkpoint failed"
-        );
-    }
-
-    #[test]
-    fn the_automatic_path_requires_an_open_turn() {
-        let mut session = FakeSession::new();
-        session.seed_surface_only(2);
-        let meter = FakeMeter::new(100);
-        let mut summarize = ok_summarize("s");
-        let mut recover = no_recover();
-        let mut deps = RegionDeps {
-            meter: &meter,
-            summarize: &mut summarize,
-            recover: &mut recover,
-        };
-        let error = compact_surface_region(
-            &mut deps,
-            &mut session,
-            seq(0),
-            seq(3),
-            &mut TransactionOptions {
-                owner: BracketOwner::CurrentTurn,
-                stability: StabilityRule::WholeSurface,
-                flush: None,
-                source_command_id: None,
-            },
-        )
-        .expect_err("no turn");
-        let CompactionError::Failure(failure) = &error else {
-            panic!("verbatim rethrow");
-        };
-        assert!(
-            failure
-                .message()
-                .contains("compactRegion: no open turn — automatic compaction events"),
-            "{}",
-            failure.message()
-        );
-    }
-}
+mod tests;

@@ -1,6 +1,6 @@
 // Rust guideline compliant 2026-11-05
 //! The dylib plugin shell: the descriptor (listen on the loop's
-//! `agent/request-error` waterfall), the activation-time event-type
+//! `agent/request-finish` waterfall), the activation-time event-type
 //! declaration, and the CPS waterfall listener.
 //!
 //! The listener rules immediately and never sleeps (the 18c Q1A
@@ -39,25 +39,48 @@ enum Pending {
     },
 }
 
-/// The `agent/request-error` payload decode view (the camelCase subset
-/// this plugin rules on; `failure` round-trips verbatim and the policy
-/// decodes into the single-sourced fr-llm wire type).
+/// The `agent/request-finish` payload decode view (the camelCase subset
+/// this plugin rules on; `reason.failure` round-trips verbatim and the
+/// policy decodes into the single-sourced fr-llm wire type).
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestView {
-    /// The session whose attempt failed.
+    /// The session whose attempt finished.
     pub session_id: String,
     /// The turn the attempt belonged to.
     pub turn: u64,
     /// The step the attempt belonged to.
     pub step: u64,
-    /// The provider route that failed.
-    pub provider: String,
-    /// The structured failure facts.
-    pub failure: fr_wire::Failure,
+    /// The call config the loop sent the request with.
+    pub config: ConfigView,
+    /// The finish reason; `error` and `aborted` carry the failure facts.
+    pub reason: ReasonView,
     /// The prepared call's declared retry policy in its wire form.
     #[serde(default)]
     pub retry_policy: Option<fr_llm::generation::WireRetryPolicy>,
+}
+
+/// The call config facts this plugin rules on.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigView {
+    /// The provider route that served the request.
+    pub provider: String,
+    /// The model id that served the request.
+    #[serde(default)]
+    pub model: String,
+}
+
+/// The finish reason facts this plugin rules on.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasonView {
+    /// The finish kind (`stop`, `tool-calls`, `max-tokens`, `error`, `aborted`).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The structured failure facts on `error`/`aborted`.
+    #[serde(default)]
+    pub failure: Option<fr_wire::Failure>,
 }
 
 /// A production jitter sample in the inclusive zero-to-one range (the
@@ -98,7 +121,7 @@ fn entry_for(
             view.session_id.clone(),
             view.turn,
             view.step,
-            view.provider.clone(),
+            view.config.provider.clone(),
             key.to_owned(),
         ))
         .cloned()
@@ -165,6 +188,14 @@ impl ShellState {
     /// The durable-append refusal (the host surfaces it as the listener
     /// failure the driver contains).
     fn rule(&self, view: RequestView) -> Result<Ruling, String> {
+        // Only failed attempts are retried; a successful finish passes
+        // through untouched (the dsh guide's check-before-acting rule).
+        if !matches!(view.reason.kind.as_deref(), Some("error" | "aborted")) {
+            return Ok(Ruling::Defer(Box::new(Pending::Passthrough)));
+        }
+        let Some(failure) = view.reason.failure.as_ref() else {
+            return Ok(Ruling::Defer(Box::new(Pending::Passthrough)));
+        };
         let Some(policy) = view.retry_policy.as_ref().map(from_wire_retry_policy) else {
             return Ok(Ruling::Defer(Box::new(Pending::Passthrough)));
         };
@@ -181,7 +212,7 @@ impl ShellState {
             drop(core_state);
             core::decide(
                 Some(&policy),
-                &view.failure,
+                failure,
                 entry.as_ref(),
                 &mut || uuid::Uuid::new_v4().to_string(),
                 sample_from_uuid(),
@@ -195,7 +226,7 @@ impl ShellState {
                 key,
             }))),
             Decision::Schedule(scheduled) => {
-                append_retry_event(&client, &view, &policy, &scheduled, &key)?;
+                append_retry_event(&client, &view, failure, &policy, &scheduled, &key)?;
                 {
                     let mut core_state = self
                         .state
@@ -220,6 +251,7 @@ impl ShellState {
 fn append_retry_event(
     client: &PersistClient,
     view: &RequestView,
+    failure: &fr_wire::Failure,
     policy: &RetryPolicy,
     scheduled: &Scheduled,
     key: &str,
@@ -236,13 +268,13 @@ fn append_retry_event(
         retry_id: scheduled.retry_id.clone(),
         turn: view.turn,
         step: view.step,
-        provider: view.provider.clone(),
+        provider: view.config.provider.clone(),
         mode,
         policy_key: key.to_owned(),
         retry: scheduled.retry,
         max_retries,
         delay_ms: scheduled.delay_ms,
-        failure: view.failure.clone(),
+        failure: failure.clone(),
     };
     client.append(
         EVENT_LLM_RETRY,
@@ -263,7 +295,7 @@ fn record_scheduled(
             view.session_id.clone(),
             view.turn,
             view.step,
-            view.provider.clone(),
+            view.config.provider.clone(),
             key.to_owned(),
         ),
         core::Entry {
@@ -336,7 +368,7 @@ fn rule_next_into(state: &ShellState, chain_failed: bool, data: &[u8]) -> (i32, 
             if chain_failed {
                 eprintln!(
                     "fr: llm-retry: provider \"{}\" always policy ignored a downstream recovery failure",
-                    view.provider
+                    view.config.provider
                 );
             }
             let client = PersistClient::new(state.outbound, view.session_id.clone());
@@ -347,16 +379,19 @@ fn rule_next_into(state: &ShellState, chain_failed: bool, data: &[u8]) -> (i32, 
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 entry_for(&mut core_state, &client, &view, &key)
             };
+            let Some(failure) = view.reason.failure.as_ref() else {
+                return (STATUS_OK, Some(data.to_vec()));
+            };
             match core::rule_always(
                 downstream_retry,
                 &policy,
-                &view.failure,
+                failure,
                 entry.as_ref(),
                 &mut || uuid::Uuid::new_v4().to_string(),
                 sample_from_uuid(),
             ) {
                 Some(scheduled) => {
-                    match append_retry_event(&client, &view, &policy, &scheduled, &key) {
+                    match append_retry_event(&client, &view, failure, &policy, &scheduled, &key) {
                         Ok(()) => {
                             let mut core_state = state
                                 .state
@@ -410,7 +445,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-llm-retry\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[],\"inject\":[\"session-persistence\"],\"listen\":{\
-     \"agent/request-error\":1}}"
+     \"agent/request-finish\":1}}"
 )
 .as_bytes();
 

@@ -1486,8 +1486,7 @@ pub(super) unsafe extern "C" fn dispatch_host_dispatch(
         .replies
         .lock()
         .expect("dispatch replies lock")
-        .get(&event_name)
-        .cloned()
+        .remove(&event_name)
         .unwrap_or_else(|| payload_bytes.clone());
     // SAFETY: the caller-owned out-buffer per the buffer protocol.
     let written = unsafe { dougong_abi::write_out(&reply, out_buf, cap, out_len) };

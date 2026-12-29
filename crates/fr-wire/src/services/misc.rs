@@ -9,9 +9,9 @@
 pub mod events {
     /// Waterfall: one proposed step boundary (the dsh `agent/pre-step`).
     pub const EVENT_PRE_STEP: &str = "agent/pre-step";
-    /// Waterfall: one failed attempt's retry ruling (the dsh
-    /// `agent/request-error`).
-    pub const EVENT_REQUEST_ERROR: &str = "agent/request-error";
+    /// Waterfall: one finished model-request attempt (the dsh
+    /// `agent/request-finish`; every finish reason dispatches it).
+    pub const EVENT_REQUEST_FINISH: &str = "agent/request-finish";
     /// Emit: the loop's status flipped (decision 46 face).
     pub const EVENT_STATUS: &str = "agent/status";
     /// Emit: one session event landed (the dsh `session/event`; the

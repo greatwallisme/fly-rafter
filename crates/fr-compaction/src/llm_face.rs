@@ -23,9 +23,23 @@
 use fr_llm::adapter::CallPurpose;
 use fr_llm::assembler::BlockAssembler;
 use fr_llm::generation::{DrainReply, WireGenerateOptions, WireModelInfo, WireRequestMessage};
+use fr_llm::output_cap::{fitted_output_cap, input_budget};
 
-use crate::prompts::COMPACTION_INSTRUCTION;
+use crate::prompts_v4::COMPACTION_INSTRUCTION;
 use crate::summarizer::{CompactionFailure, SummarizationInput, finish_error, summary_text};
+
+/// Estimated price of the instruction message appended to every summary
+/// request (dsh `INSTRUCTION_TOKENS`: `estimateContent` plus role overhead).
+fn instruction_tokens() -> i64 {
+    let utf16 = i64::try_from(
+        COMPACTION_INSTRUCTION
+            .chars()
+            .map(char::len_utf16)
+            .sum::<usize>(),
+    )
+    .unwrap_or(i64::MAX);
+    utf16.saturating_add(3) / 4 + 8
+}
 
 /// The provider route the summarization call targets (the dsh
 /// `options.provider`/`.model` pair).
@@ -127,15 +141,50 @@ pub fn resolve_summarization_target(
 /// Returns the fail-closed [`CompactionFailure`] for an error/aborted/
 /// max-tokens finish, visual output, or an empty summary; the verbatim
 /// diagnostic rides the failure.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the dsh summarizeWithLlm port carries the call config, target, input, and abort probe in one ordered function"
+)]
 pub fn summarize_with_llm(
     stream: &mut dyn SummarizeStream,
     target: &SummarizeTarget,
     max_tokens: i64,
+    min_summary_tokens: i64,
+    reasoning_effort: Option<&str>,
     input: &SummarizationInput,
     session_id: &str,
     tool_history: Option<fr_wire::ToolHistory>,
     abort_poll: &mut dyn FnMut() -> bool,
 ) -> Result<SummaryResultShaped, Box<CompactionFailure>> {
+    let info = stream
+        .resolve_model_info(&target.provider, &target.model)
+        .map_err(|error| Box::new(llm_transport(error)))?;
+    let mut max_tokens = max_tokens;
+    if let Some(context) = info.context.as_ref() {
+        let context_window = i64::try_from(context.context_window).unwrap_or(i64::MAX);
+        let instruction = instruction_tokens();
+        max_tokens = fitted_output_cap(
+            max_tokens,
+            context_window,
+            input.input_tokens.saturating_add(instruction),
+        );
+        if max_tokens < min_summary_tokens {
+            return Err(Box::new(CompactionFailure::SummaryTooLarge {
+                message: format!(
+                    "summarization input of about {} tokens leaves fewer than {} output tokens \
+                     in the {}-token context window of {}/{}",
+                    input.input_tokens,
+                    min_summary_tokens,
+                    context_window,
+                    target.provider,
+                    target.model
+                ),
+                input_budget_tokens: input_budget(min_summary_tokens, context_window)
+                    .saturating_sub(instruction),
+            }));
+        }
+    }
     let mut messages: Vec<WireRequestMessage> = input
         .messages
         .iter()
@@ -153,7 +202,7 @@ pub fn summarize_with_llm(
     let request = WireGenerateOptions {
         provider: target.provider.clone(),
         model: target.model.clone(),
-        reasoning_effort: None,
+        reasoning_effort: reasoning_effort.map(fr_wire::ReasoningEffortId::new),
         messages,
         system: None,
         tools: input.tools.clone(),
@@ -251,6 +300,7 @@ mod tests {
         script: Vec<StreamChunk>,
         aborts: u32,
         drain_error: Option<String>,
+        context_window: Option<u64>,
     }
 
     impl ScriptedStream {
@@ -272,7 +322,24 @@ mod tests {
                 ],
                 aborts: 0,
                 drain_error: None,
+                context_window: None,
             }
+        }
+    }
+
+    fn model_info(context_window: Option<u64>) -> fr_llm::generation::WireModelInfo {
+        fr_llm::generation::WireModelInfo {
+            provider: "deepseek".to_owned(),
+            id: "m1".to_owned(),
+            name: "m1".to_owned(),
+            description: None,
+            input_modalities: None,
+            context: context_window
+                .map(|context_window| fr_llm::generation::WireModelContext { context_window }),
+            default_max_tokens: None,
+            reasoning: None,
+            system_prompt_update: None,
+            tool_update: None,
         }
     }
 
@@ -282,7 +349,7 @@ mod tests {
             _provider: &str,
             _model: &str,
         ) -> Result<fr_llm::generation::WireModelInfo, String> {
-            unreachable!("the summarizer never resolves model info");
+            Ok(model_info(self.context_window))
         }
 
         fn begin(&mut self, _request: WireGenerateOptions) -> Result<String, String> {
@@ -322,6 +389,7 @@ mod tests {
         SummarizationInput {
             tools: None,
             messages: vec![text_message("earlier turn")],
+            input_tokens: 0,
         }
     }
 
@@ -386,6 +454,8 @@ mod tests {
             &mut stream,
             &target(),
             4_096,
+            1_024,
+            None,
             &input(),
             "s1",
             None,
@@ -407,6 +477,8 @@ mod tests {
             &mut stream,
             &target(),
             4_096,
+            1_024,
+            None,
             &input(),
             "s1",
             None,
@@ -427,6 +499,8 @@ mod tests {
             &mut stream,
             &target(),
             4_096,
+            1_024,
+            None,
             &input(),
             "s1",
             None,
@@ -457,7 +531,7 @@ mod tests {
                 _provider: &str,
                 _model: &str,
             ) -> Result<fr_llm::generation::WireModelInfo, String> {
-                unreachable!();
+                Ok(model_info(None))
             }
             fn begin(&mut self, _request: WireGenerateOptions) -> Result<String, String> {
                 Ok("g1".to_owned())
@@ -505,6 +579,7 @@ mod tests {
             ],
             aborts: 0,
             drain_error: None,
+            context_window: None,
         });
         let mut stream = script;
         let polls = std::cell::Cell::new(0_u32);
@@ -512,6 +587,8 @@ mod tests {
             &mut stream,
             &target(),
             4_096,
+            1_024,
+            None,
             &input(),
             "s1",
             None,
@@ -524,5 +601,52 @@ mod tests {
         .expect("summary lands after the abort probe");
         assert!(result.llm_stream_call);
         assert_eq!(stream.0.aborts, 1, "the abort face fires exactly once");
+    }
+
+    #[test]
+    fn fits_the_summary_cap_and_rejects_too_large_inputs() {
+        let mut stream = ScriptedStream::text("body");
+        stream.context_window = Some(10_000);
+        let result = summarize_with_llm(
+            &mut stream,
+            &target(),
+            4_096,
+            1_024,
+            None,
+            &input(),
+            "s1",
+            None,
+            &mut || false,
+        )
+        .expect("fits");
+        assert_eq!(result.max_tokens, Some(4_096));
+
+        let mut small = ScriptedStream::text("body");
+        small.context_window = Some(1_000);
+        let error = summarize_with_llm(
+            &mut small,
+            &target(),
+            4_096,
+            1_024,
+            None,
+            &input(),
+            "s1",
+            None,
+            &mut || false,
+        )
+        .expect_err("too large");
+        match *error {
+            CompactionFailure::SummaryTooLarge {
+                message,
+                input_budget_tokens,
+            } => {
+                assert!(
+                    message.contains("fewer than 1024 output tokens"),
+                    "{message}"
+                );
+                assert!(input_budget_tokens < 1_000);
+            }
+            other => panic!("expected SummaryTooLarge, got {other:?}"),
+        }
     }
 }

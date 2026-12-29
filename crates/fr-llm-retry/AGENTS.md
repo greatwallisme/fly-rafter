@@ -1,13 +1,13 @@
 # fr-llm-retry（crates/fr-llm-retry/）
 
-provider 路由的重试执行器插件：挂在循环的 `agent/request-error` waterfall 上，判定重试并把决定落盘。
+provider 路由的重试执行器插件：挂在循环的 `agent/request-finish` waterfall 上，判定重试并把决定落盘。
 
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
 - provide：无（descriptor 声明空表）。
 - inject：`session-persistence`。
-- listen：`agent/request-error`。
+- listen：`agent/request-finish`。
 
 ## 关键文件
 
@@ -19,7 +19,7 @@ provider 路由的重试执行器插件：挂在循环的 `agent/request-error` 
 
 ## 数据流与状态机
 
-- `agent/request-error` 到达 → 监听器立即判定 → 先 append `llm/retry`（durable，即使等待被取消也保留）→ 回 `{kind:"retry", delayMs, retryId, retry}`。
+- `agent/request-finish` 到达 → 监听器先检查 `reason.kind`（仅 `error`/`aborted` 处理，其余 `next()`）→ 立即判定 → 先 append `llm/retry`（durable，即使等待被取消也保留）→ 回 `{kind:"retry", delayMs, retryId, retry}`。
 - loop 线程按 delay 做可取消等待；等待完成后 append `llm/retry-started`。
 - 重试状态表按 `(session, turn, step, provider, policyKey)` 键；首次见到会话时冷读日志重建（事件数据携带全部 fold 输入）。
 

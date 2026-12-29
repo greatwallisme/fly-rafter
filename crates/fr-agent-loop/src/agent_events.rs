@@ -44,10 +44,10 @@ pub use fr_wire::services::events::EVENT_AGENT_ERROR as EVENT_ERROR;
 /// `agent/pre-step`; fr-agent-loop dispatches it to the kernel bus on
 /// every step proposal — the 17f outbound wiring).
 pub use fr_wire::services::events::EVENT_PRE_STEP;
-/// Waterfall middleware event: one failed attempt's retry ruling (the
-/// dsh `agent/request-error`; fr-agent-loop dispatches it to the kernel
-/// bus on every failed attempt — the 17f outbound wiring).
-pub use fr_wire::services::events::EVENT_REQUEST_ERROR;
+/// Waterfall middleware event: one finished model-request attempt (the
+/// dsh `agent/request-finish`; fr-agent-loop dispatches it to the kernel
+/// bus after every attempt — the 17f outbound wiring).
+pub use fr_wire::services::events::EVENT_REQUEST_FINISH;
 /// Observer event: the loop's status flipped (decision 46 face). The
 /// name rides the shared protocol table (`fr_wire::events`); the other
 /// plugins listen by the same constant.
@@ -90,6 +90,19 @@ pub struct StatusPayload {
     pub status: AgentStatus,
 }
 
+/// The step's fixed model selection carried by the pre-step payload.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSelectionPayload {
+    /// Provider route key.
+    pub provider: String,
+    /// Model id.
+    pub model: String,
+    /// Adapter-owned reasoning effort, when the selection names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
 /// The `agent/pre-step` wire payload: the claimed batch proposed for one
 /// step, named by session (the dsh payload injects the agent object).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -103,23 +116,30 @@ pub struct PreStepEventPayload {
     pub turn: u64,
     /// The step's number within the turn.
     pub step: u64,
+    /// The step's fixed model selection.
+    pub model_selection: ModelSelectionPayload,
 }
 
-/// The `agent/request-error` wire payload: one failed attempt's facts,
+/// The `agent/request-finish` wire payload: one finished attempt's facts,
 /// named by session (the dsh payload injects the agent object).
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RequestErrorEventPayload {
-    /// The session whose attempt failed.
+pub struct RequestFinishEventPayload {
+    /// The session whose attempt finished.
     pub session_id: String,
     /// The turn the attempt belonged to.
     pub turn: u64,
     /// The step the attempt belonged to.
     pub step: u64,
-    /// The provider route that failed.
-    pub provider: String,
-    /// The structured failure facts.
-    pub failure: Failure,
+    /// The attempt's id in `agent/assistant-stream` frames.
+    pub attempt_id: fr_wire::LlmAttemptId,
+    /// The call config the loop sent the request with.
+    pub config: fr_wire::call_config::CallConfig,
+    /// The finish reason; `error` and `aborted` carry the failure facts.
+    pub reason: fr_wire::call_config::FinishReason,
+    /// The usage the adapter reported for the attempt, when it reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<fr_wire::call_config::TokenUsage>,
     /// The prepared call's declared retry policy in its wire form, when
     /// one was bound.
     pub retry_policy: Option<fr_llm::generation::WireRetryPolicy>,
@@ -207,6 +227,8 @@ pub struct PreStepPayload {
     pub turn: u64,
     /// The step's number within the turn.
     pub step: u64,
+    /// The step's fixed model selection.
+    pub model_selection: ModelSelectionPayload,
 }
 
 /// The `agent/pre-step` ruling.
@@ -232,24 +254,28 @@ pub struct RequestPayload {
     pub step: u64,
 }
 
-/// The `agent/request-error` payload: one failed attempt's facts.
+/// The `agent/request-finish` payload: one finished attempt's facts.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RequestErrorPayload {
+pub struct RequestFinishPayload {
     /// The turn the attempt belonged to.
     pub turn: u64,
     /// The step the attempt belonged to.
     pub step: u64,
-    /// The provider route that failed.
-    pub provider: String,
-    /// The structured failure facts.
-    pub failure: Failure,
+    /// The attempt's id in `agent/assistant-stream` frames.
+    pub attempt_id: fr_wire::LlmAttemptId,
+    /// The call config the loop sent the request with.
+    pub config: fr_wire::call_config::CallConfig,
+    /// The finish reason; `error` and `aborted` carry the failure facts.
+    pub reason: fr_wire::call_config::FinishReason,
+    /// The usage the adapter reported for the attempt, when it reported one.
+    pub usage: Option<fr_wire::call_config::TokenUsage>,
     /// The prepared call's declared retry policy, when one was bound.
     pub retry_policy: Option<RetryPolicy>,
 }
 
-/// The `agent/request-error` ruling: dsh `{ kind: 'retry' } | undefined`.
+/// The `agent/request-finish` ruling: dsh `{ kind: 'retry' } | undefined`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequestErrorAction {
+pub enum RequestFinishAction {
     /// Retry the attempt.
     Retry,
 }
@@ -286,15 +312,15 @@ pub type RequestTail<'a> = Box<dyn FnOnce(RequestPayload) -> LlmCallConfig + 'a>
 pub type RequestListener =
     Box<dyn for<'a> Fn(RequestPayload, RequestNext<'a>) -> LlmCallConfig + Send + Sync>;
 
-/// One retry-ruling continuation.
-pub type RequestErrorNext<'a> =
-    Box<dyn FnOnce(RequestErrorPayload) -> Option<RequestErrorAction> + 'a>;
-/// The retry chain's innermost default (dsh: no retry).
-pub type RequestErrorTail<'a> =
-    Box<dyn FnOnce(RequestErrorPayload) -> Option<RequestErrorAction> + 'a>;
-/// A retry ruling listener.
-pub type RequestErrorListener = Box<
-    dyn for<'a> Fn(RequestErrorPayload, RequestErrorNext<'a>) -> Option<RequestErrorAction>
+/// One request-finish continuation.
+pub type RequestFinishNext<'a> =
+    Box<dyn FnOnce(RequestFinishPayload) -> Option<RequestFinishAction> + 'a>;
+/// The request-finish chain's innermost default (dsh: no retry).
+pub type RequestFinishTail<'a> =
+    Box<dyn FnOnce(RequestFinishPayload) -> Option<RequestFinishAction> + 'a>;
+/// A request-finish ruling listener.
+pub type RequestFinishListener = Box<
+    dyn for<'a> Fn(RequestFinishPayload, RequestFinishNext<'a>) -> Option<RequestFinishAction>
         + Send
         + Sync,
 >;
@@ -361,7 +387,7 @@ pub struct AgentEvents {
     turn_stopping: Vec<TurnStoppingListener>,
     pre_step: Vec<PreStepListener>,
     request: Vec<RequestListener>,
-    request_error: Vec<RequestErrorListener>,
+    request_finish: Vec<RequestFinishListener>,
 }
 
 impl std::fmt::Debug for AgentEvents {
@@ -377,7 +403,7 @@ impl std::fmt::Debug for AgentEvents {
             .field("turn-stopping listeners", &self.turn_stopping.len())
             .field("pre-step listeners", &self.pre_step.len())
             .field("request listeners", &self.request.len())
-            .field("request-error listeners", &self.request_error.len())
+            .field("request-finish listeners", &self.request_finish.len())
             .finish_non_exhaustive()
     }
 }
@@ -399,7 +425,7 @@ impl AgentEvents {
             turn_stopping: Vec::new(),
             pre_step: Vec::new(),
             request: Vec::new(),
-            request_error: Vec::new(),
+            request_finish: Vec::new(),
         }
     }
 
@@ -455,9 +481,9 @@ impl AgentEvents {
         self.request.push(listener);
     }
 
-    /// Registers a retry-ruling listener (waterfall face).
-    pub fn on_request_error(&mut self, listener: RequestErrorListener) {
-        self.request_error.push(listener);
+    /// Registers a request-finish listener (waterfall face).
+    pub fn on_request_finish(&mut self, listener: RequestFinishListener) {
+        self.request_finish.push(listener);
     }
 
     /// Publishes one status flip for the named session.
@@ -591,14 +617,14 @@ impl AgentEvents {
         waterfall_chain(&self.request, payload, seed)
     }
 
-    /// Dispatches the retry waterfall over the no-retry default.
+    /// Dispatches the request-finish waterfall over the no-retry default.
     #[must_use]
-    pub fn waterfall_request_error<'a>(
+    pub fn waterfall_request_finish<'a>(
         &'a self,
-        payload: RequestErrorPayload,
-        default: RequestErrorTail<'a>,
-    ) -> Option<RequestErrorAction> {
-        waterfall_chain(&self.request_error, payload, default)
+        payload: RequestFinishPayload,
+        default: RequestFinishTail<'a>,
+    ) -> Option<RequestFinishAction> {
+        waterfall_chain(&self.request_finish, payload, default)
     }
 
     fn warn_listener_failure(&self, name: &str, error: &ListenerError) {
@@ -630,8 +656,8 @@ impl AgentEvents {
 mod tests {
     use super::{
         AgentEvents, AssistantStreamPayload, EVENT_STATUS, ErrorPayload, InboxClaimedPayload,
-        InboxMessagePayload, ListenerError, PreStepDecision, PreStepPayload, RequestErrorAction,
-        RequestErrorPayload, RequestPayload,
+        InboxMessagePayload, ListenerError, ModelSelectionPayload, PreStepDecision, PreStepPayload,
+        RequestFinishAction, RequestFinishPayload, RequestPayload,
     };
     use crate::outbound::Outbound;
     use crate::phase::AgentStatus;
@@ -820,6 +846,11 @@ mod tests {
                 messages: vec![user_message("task")],
                 turn: 1,
                 step: 1,
+                model_selection: ModelSelectionPayload {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                    reasoning_effort: None,
+                },
             },
             Box::new(|payload| PreStepDecision::Enter {
                 messages: payload.messages,
@@ -833,15 +864,25 @@ mod tests {
                 starts_request_series: false,
             }
         );
-        let action = events.waterfall_request_error(
-            RequestErrorPayload {
+        let action = events.waterfall_request_finish(
+            RequestFinishPayload {
                 turn: 1,
                 step: 1,
-                provider: "p".to_owned(),
-                failure: serde_json::from_value(serde_json::json!({
-                    "message": "boom", "code": "TRANSPORT"
-                }))
-                .expect("fixture failure"),
+                attempt_id: fr_wire::LlmAttemptId::new("a1"),
+                config: fr_wire::call_config::CallConfig {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                    controls: fr_wire::call_config::CallControls::default(),
+                },
+                reason: fr_wire::call_config::FinishReason::Known(
+                    fr_wire::call_config::FinishReasonKind::Error {
+                        failure: serde_json::from_value(serde_json::json!({
+                            "message": "boom", "code": "TRANSPORT"
+                        }))
+                        .expect("fixture failure"),
+                    },
+                ),
+                usage: None,
                 retry_policy: None,
             },
             Box::new(|_payload| None),
@@ -858,6 +899,11 @@ mod tests {
                 messages: vec![],
                 turn: 2,
                 step: 1,
+                model_selection: ModelSelectionPayload {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                    reasoning_effort: None,
+                },
             },
             Box::new(|_payload| {
                 panic!("a vetoed chain must not reach the default");
@@ -893,6 +939,11 @@ mod tests {
                 messages: vec![],
                 turn: 1,
                 step: 1,
+                model_selection: ModelSelectionPayload {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                    reasoning_effort: None,
+                },
             },
             Box::new(|_payload| PreStepDecision::Enter {
                 messages: vec![],
@@ -936,23 +987,33 @@ mod tests {
     }
 
     #[test]
-    fn request_error_waterfall_rules_a_retry() {
+    fn request_finish_waterfall_rules_a_retry() {
         let (mut events, _log) = face();
-        events.on_request_error(Box::new(|_payload, _next| Some(RequestErrorAction::Retry)));
-        let action = events.waterfall_request_error(
-            RequestErrorPayload {
+        events.on_request_finish(Box::new(|_payload, _next| Some(RequestFinishAction::Retry)));
+        let action = events.waterfall_request_finish(
+            RequestFinishPayload {
                 turn: 1,
                 step: 1,
-                provider: "p".to_owned(),
-                failure: serde_json::from_value(serde_json::json!({
-                    "message": "rate limited", "code": "RATE_LIMIT"
-                }))
-                .expect("fixture failure"),
+                attempt_id: fr_wire::LlmAttemptId::new("a1"),
+                config: fr_wire::call_config::CallConfig {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                    controls: fr_wire::call_config::CallControls::default(),
+                },
+                reason: fr_wire::call_config::FinishReason::Known(
+                    fr_wire::call_config::FinishReasonKind::Error {
+                        failure: serde_json::from_value(serde_json::json!({
+                            "message": "rate limited", "code": "RATE_LIMIT"
+                        }))
+                        .expect("fixture failure"),
+                    },
+                ),
+                usage: None,
                 retry_policy: None,
             },
             Box::new(|_payload| None),
         );
-        assert_eq!(action, Some(RequestErrorAction::Retry));
+        assert_eq!(action, Some(RequestFinishAction::Retry));
     }
 
     #[test]

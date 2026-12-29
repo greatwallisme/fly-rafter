@@ -72,15 +72,17 @@ pub(super) struct RequestSeed<'a> {
 /// riding the previous header, and the previous pick's effort never
 /// outlives it.
 #[must_use]
-pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
+pub(super) fn effective_selection(
+    options: &AgentOptions,
+    header: Option<&EpochHeader>,
+    header_logged: bool,
+) -> (String, String, Option<fr_wire::ReasoningEffortId>) {
     // The header is the seed baseline only once this instance logged one;
     // a resumed instance's first request seeds from the selection alone.
-    let logged = seed.header.filter(|_| seed.header_logged);
-    let (provider, model) = effective_route(seed.options, seed.header);
+    let (provider, model) = effective_route(options, header);
     // The logged selection's explicit effort for the effective route (an
     // adapter-defaulted effort is not a conversation choice).
-    let persisted_effort = seed
-        .header
+    let persisted_effort = header
         .filter(|header| header.config.provider == provider && header.config.model == model)
         .filter(|header| {
             header
@@ -89,12 +91,22 @@ pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
                 .is_none_or(|defaults| defaults.reasoning_effort.is_none())
         })
         .and_then(|header| header.config.controls.reasoning_effort.clone());
-    let declares_route = seed.options.provider.is_some() || seed.options.model.is_some();
-    let effort = match (seed.header_logged, declares_route) {
-        (false, _) => seed.options.reasoning_effort.clone().or(persisted_effort),
-        (true, true) => seed.options.reasoning_effort.clone(),
+    let declares_route = options.provider.is_some() || options.model.is_some();
+    let effort = match (header_logged, declares_route) {
+        (false, _) => options.reasoning_effort.clone().or(persisted_effort),
+        (true, true) => options.reasoning_effort.clone(),
         (true, false) => persisted_effort,
     };
+    (provider, model, effort)
+}
+
+#[must_use]
+pub(super) fn request_seed(seed: RequestSeed<'_>) -> LlmCallConfig {
+    // The header is the seed baseline only once this instance logged one;
+    // a resumed instance's first request seeds from the selection alone.
+    let logged = seed.header.filter(|_| seed.header_logged);
+    let (provider, model, effort) =
+        effective_selection(seed.options, seed.header, seed.header_logged);
     let Some(header) = logged else {
         return LlmCallConfig {
             provider,
@@ -160,6 +172,9 @@ impl LoopDriver {
             header: self.state.persisted_header(),
             header_logged: self.state.request_header_logged(),
         });
+        let fixed_provider = seed.provider.clone();
+        let fixed_model = seed.model.clone();
+        let fixed_effort = seed.controls.reasoning_effort.clone();
         let proposed = self
             .io
             .events()
@@ -169,6 +184,32 @@ impl LoopDriver {
             return Err(DriverError::Text(format!(
                 "agent \"{}\" has no provider/model: set AgentOptions.provider and AgentOptions.model or supply both via the agent/request waterfall",
                 self.io.session_id()
+            )));
+        }
+        // The step's selection is fixed at preparation; `agent/request` may
+        // only adjust other controls (dsh `prepareRequest`).
+        if proposed.provider != fixed_provider || proposed.model != fixed_model {
+            return Err(DriverError::Text(format!(
+                "agent \"{}\": agent/request proposed \"{}/{}\" after step preparation fixed \"{}/{}\"; use agent.model.select() before step preparation",
+                self.io.session_id(),
+                proposed.provider,
+                proposed.model,
+                fixed_provider,
+                fixed_model
+            )));
+        }
+        if proposed.controls.reasoning_effort != fixed_effort {
+            let label = |effort: Option<&fr_wire::ReasoningEffortId>| {
+                effort.map_or_else(
+                    || "adapter default".to_owned(),
+                    |effort| effort.as_str().to_owned(),
+                )
+            };
+            return Err(DriverError::Text(format!(
+                "agent \"{}\": agent/request proposed reasoning effort \"{}\" after step preparation fixed \"{}\"; use agent.model.select() before step preparation",
+                self.io.session_id(),
+                label(proposed.controls.reasoning_effort.as_ref()),
+                label(fixed_effort.as_ref())
             )));
         }
         match self.seams.llm_mut().prepare_call(&proposed) {

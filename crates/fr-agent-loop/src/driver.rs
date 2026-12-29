@@ -28,7 +28,7 @@
 
 use crate::agent_events::AgentEvents;
 use crate::agent_events::ErrorPayload;
-use crate::agent_events::{EVENT_PRE_STEP, EVENT_REQUEST_ERROR};
+use crate::agent_events::{EVENT_PRE_STEP, EVENT_REQUEST_FINISH};
 use crate::inbox::InboxTarget;
 use crate::loop_inbox::LoopInbox;
 use crate::phase::AbortLatch;
