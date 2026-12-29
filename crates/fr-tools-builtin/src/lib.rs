@@ -62,8 +62,11 @@ pub mod plugin_manager_tools;
 pub mod plugin_shell;
 pub mod present_tool;
 pub mod render;
-pub mod schedule_domain;
 pub mod schedule_forward;
+#[cfg(test)]
+mod schedule_forward_tests;
+pub mod schedule_schema;
+pub mod schedule_texts;
 pub mod schema;
 pub mod search_core;
 pub mod search_tools;

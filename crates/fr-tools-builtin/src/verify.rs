@@ -470,8 +470,7 @@ fn goal_registrations_match_the_frozen_catalog() {
         assert!(
             registration
                 .get("output")
-                .expect("output")
-                .get("presentationMeta")
+                .and_then(|output| output.get("presentationMeta"))
                 .is_none()
         );
         assert_eq!(
@@ -627,8 +626,7 @@ fn job_registrations_match_the_frozen_catalog() {
         assert!(
             registration
                 .get("output")
-                .expect("output")
-                .get("presentationMeta")
+                .and_then(|output| output.get("presentationMeta"))
                 .is_none()
         );
         assert_eq!(
@@ -683,172 +681,200 @@ fn jobs_section_pins_the_extracted_text() {
     );
 }
 
-/// Q97-A's full-schema pin for the schedule family: the four
-/// descriptions and parameter tables ride the frozen catalog, the
-/// shared view union keeps its six rule variants and the nine-code
-/// error union, and the registrations stay exclusive with the partial
-/// endpoint set (the goal-family pin judgment, one assertion per face).
+/// The schedule family pin (dsh 0.4 `tool-schedule`): the four
+/// descriptions and parameter tables ride the 0.4 texts, the shared
+/// task union keeps its seven rule variants, the target/delivery
+/// shapes, and the declared error-code enums, and the registrations
+/// stay exclusive with the shared guidance.
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "the family pin mirrors the catalog rows one assertion per face; splitting it would hide the correspondence"
+    reason = "the family pin mirrors the tool definitions one assertion per face; splitting it would hide the correspondence"
 )]
 fn schedule_registrations_match_the_frozen_catalog() {
-    // The descriptions ride the catalog-verbatim constants.
     assert_eq!(
-        crate::catalog_gen::SCHEDULE_CREATE_DESCRIPTION,
-        "Create a reminder in the current session that delivers prompt when it becomes due. \
-Supply exactly one timing parameter: after_seconds, at, every_seconds, daily, weekly, or cron. \
-Local times that do not exist in the zone are skipped; repeated local times fire once, at the earlier instant. \
-After downtime, a recurring reminder delivers only its latest missed occurrence. Delivery can repeat after a crash."
+        crate::schedule_texts::CREATE_DESCRIPTION,
+        "Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash."
     );
     assert_eq!(
-        crate::catalog_gen::SCHEDULE_LIST_DESCRIPTION,
-        "List the active reminders in the current session."
+        crate::schedule_texts::LIST_DESCRIPTION,
+        "List scheduled tasks, including tasks created from other sessions. Active tasks come first, ordered by scheduledAt."
     );
     assert_eq!(
-        crate::catalog_gen::SCHEDULE_DELETE_DESCRIPTION,
-        "Delete a reminder in the current session, active or inactive. \
-Deletion does not retract a reminder message that is already queued."
+        crate::schedule_texts::VIEW_DESCRIPTION,
+        "View one scheduled task by id."
     );
-    assert!(
-        crate::catalog_gen::SCHEDULE_UPDATE_DESCRIPTION
-            .starts_with("Change a reminder in place, keeping its id."),
-        "{}",
-        crate::catalog_gen::SCHEDULE_UPDATE_DESCRIPTION
+    assert_eq!(
+        crate::schedule_texts::EDIT_DESCRIPTION,
+        "Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages."
     );
-    // The parameter tables equal the frozen catalog JSON.
-    for (composed, frozen) in [
-        (
-            crate::schema::schedule_create_parameters(),
-            crate::catalog_gen::SCHEDULE_CREATE_PARAMETERS_JSON,
-        ),
-        (
-            crate::schema::schedule_list_parameters(),
-            crate::catalog_gen::SCHEDULE_LIST_PARAMETERS_JSON,
-        ),
-        (
-            crate::schema::schedule_delete_parameters(),
-            crate::catalog_gen::SCHEDULE_DELETE_PARAMETERS_JSON,
-        ),
-        (
-            crate::schema::schedule_update_parameters(),
-            crate::catalog_gen::SCHEDULE_UPDATE_PARAMETERS_JSON,
-        ),
-    ] {
-        let frozen: Value = serde_json::from_str(frozen).expect("the frozen table parses");
-        assert_eq!(composed, frozen);
-    }
-    // The create table pins the required pair and the six timing
-    // selectors; the update table pins the required id and its
-    // optional content rows.
+    assert_eq!(
+        crate::schedule_texts::MANAGEMENT_AUTHORIZATION,
+        "Only create or modify scheduled tasks at the user's explicit request; prior explicit user authorization for the running scheduled task remains valid."
+    );
     let create = crate::schema::schedule_create_parameters();
-    assert_eq!(create["required"], json!(["prompt", "title"]));
-    for selector in [
-        "after_seconds",
-        "at",
-        "every_seconds",
-        "daily",
-        "weekly",
-        "cron",
-    ] {
-        assert!(
-            create["properties"].get(selector).is_some(),
-            "{selector} rides the table"
-        );
-    }
+    assert_eq!(
+        create["required"],
+        json!(["title", "prompt", "rrule", "target"])
+    );
+    assert_eq!(
+        create["properties"]["target"]["enum"],
+        json!(["this_session", "new_once", "new"])
+    );
     assert!(
         create["properties"]["title"]["description"]
             .as_str()
-            .expect("description")
-            .contains("at most 120 characters"),
-        "{}",
-        create["properties"]["title"]["description"]
+            .unwrap_or_default()
+            .contains("at most 120 characters")
     );
-    let update = crate::schema::schedule_update_parameters();
-    assert_eq!(update["required"], json!(["id"]));
-    assert!(update["properties"].get("after_seconds").is_none());
-    // The shared view union: six rule variants, the state/deliveryMode
-    // rows, and the nine-code error union on every output contract.
-    for output in [
-        crate::schema::schedule_create_output_schema(),
-        crate::schema::schedule_list_output_schema(),
-        crate::schema::schedule_delete_output_schema(),
-        crate::schema::schedule_update_output_schema(),
-    ] {
-        let variants = output["oneOf"].as_array().expect("oneOf");
-        let errors = &variants[variants.len() - 9..];
-        assert_eq!(errors.len(), 9);
-        assert_eq!(
-            errors[0]["properties"]["code"]["const"],
-            json!("invalid_prompt")
-        );
-        assert_eq!(
-            errors[8]["properties"]["code"]["const"],
-            json!("internal_error")
+    assert!(
+        create["properties"]["rrule"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Supported RFC 5545 subset")
+    );
+    assert!(
+        create["properties"]["target"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("this_session delivers to this session;")
+    );
+    let list = crate::schema::schedule_list_parameters();
+    assert!(list.get("required").is_none());
+    for key in ["active", "limit", "offset"] {
+        assert!(
+            list["properties"].get(key).is_some(),
+            "{key} rides the table"
         );
     }
-    let create_output = crate::schema::schedule_create_output_schema();
-    let create_variants = create_output["oneOf"].as_array().expect("oneOf");
-    let view = &create_variants[0];
-    assert_eq!(view["oneOf"].as_array().expect("view variants").len(), 6);
-    let first = &view["oneOf"][0]["properties"];
-    assert_eq!(first["kind"]["const"], json!("after"));
-    assert_eq!(first["state"]["enum"], json!(["scheduled", "overdue"]));
-    assert_eq!(first["deliveryMode"]["const"], json!("host"));
-    // The delete contract keeps its two non-mutating arms.
-    let delete_output = crate::schema::schedule_delete_output_schema();
-    let delete_variants = delete_output["oneOf"].as_array().expect("oneOf");
-    assert_eq!(
-        delete_variants[0]["properties"]["deleted"]["const"],
-        json!(true)
-    );
-    assert_eq!(
-        delete_variants[1]["properties"]["code"]["const"],
-        json!("schedule_not_found")
-    );
-    // The scheduling faces: the four registrations stay exclusive
-    // with the partial endpoint set and the self-service endpoints.
-    for registration in [
-        crate::plugin_shell::schedule_create_registration(),
-        crate::plugin_shell::schedule_list_registration(),
-        crate::plugin_shell::schedule_delete_registration(),
-        crate::plugin_shell::schedule_update_registration(),
+    let view = crate::schema::schedule_view_parameters();
+    assert_eq!(view["required"], json!(["id"]));
+    let edit = crate::schema::schedule_edit_parameters();
+    assert_eq!(edit["required"], json!(["id", "action"]));
+    for key in [
+        "title",
+        "prompt",
+        "rrule",
+        "target",
+        "active",
+        "expectedUpdatedAt",
     ] {
         assert!(
-            registration.get("isConcurrencySafe").is_none(),
-            "the schedule tools stay exclusive"
+            edit["properties"].get(key).is_some(),
+            "{key} rides the table"
         );
+    }
+    assert_eq!(
+        edit["properties"]["action"]["enum"],
+        json!(["update", "delete"])
+    );
+    // The output contracts: seven task variants, the target/delivery
+    // shapes, the local-time row, and the declared error-code enums.
+    let create_output = crate::schema::schedule_create_output_schema();
+    let create_variants = create_output["oneOf"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert_eq!(create_variants.len(), 2);
+    let task_schema = &create_variants[0];
+    let tasks = task_schema["oneOf"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert_eq!(tasks.len(), 7);
+    let first = &tasks[0]["properties"];
+    assert_eq!(first["kind"]["const"], json!("rrule"));
+    assert_eq!(first["scheduledAtLocal"]["required"], json!(true));
+    assert!(first.get("state").is_none());
+    assert!(first.get("deliveryMode").is_none());
+    let error_codes = create_variants[1]["properties"]["code"]["enum"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert_eq!(
+        error_codes[0],
+        json!("invalid_prompt"),
+        "the create error enum starts at invalid_prompt"
+    );
+    assert!(
+        error_codes.contains(&json!("frequency_too_high")),
+        "the create error enum carries frequency_too_high"
+    );
+    let list_output = crate::schema::schedule_list_output_schema();
+    assert_eq!(
+        list_output["oneOf"][0]["properties"]["items"]["items"]["oneOf"]
+            .as_array()
+            .map_or(0, Vec::len),
+        7
+    );
+    let view_output = crate::schema::schedule_view_output_schema();
+    assert_eq!(view_output["oneOf"].as_array().map_or(0, Vec::len), 3);
+    assert_eq!(
+        view_output["oneOf"][1]["properties"]["code"]["const"],
+        json!("schedule_not_found")
+    );
+    let edit_output = crate::schema::schedule_edit_output_schema();
+    let edit_arms = edit_output["oneOf"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert_eq!(edit_arms.len(), 5);
+    assert_eq!(edit_arms[1]["properties"]["deleted"]["const"], json!(true));
+    assert_eq!(
+        edit_arms[2]["properties"]["code"]["const"],
+        json!("schedule_not_found")
+    );
+    assert_eq!(
+        edit_arms[3]["properties"]["code"]["const"],
+        json!("schedule_conflict")
+    );
+    assert_eq!(
+        edit_arms[4]["properties"]["code"]["enum"][0],
+        json!("invalid_selector")
+    );
+    // The four registrations stay exclusive, carry no result cards, and
+    // the create/edit rows carry the shared tool:schedule guidance.
+    for (registration, guidance) in [
+        (crate::plugin_shell::schedule_create_registration(), true),
+        (crate::plugin_shell::schedule_list_registration(), false),
+        (crate::plugin_shell::schedule_view_registration(), false),
+        (crate::plugin_shell::schedule_edit_registration(), true),
+    ] {
+        assert!(registration.get("isConcurrencySafe").is_none());
         assert!(registration.get("presentResult").is_none());
         assert!(
             registration
                 .get("output")
-                .expect("output")
-                .get("presentationMeta")
+                .and_then(|output| output.get("presentationMeta"))
                 .is_none()
         );
         assert_eq!(
             registration["execute"]["service"],
             crate::service::SERVICE_NAME
         );
+        if guidance {
+            assert_eq!(registration["guidance"]["order"], json!(2500.0));
+            assert_eq!(
+                registration["guidance"]["text"],
+                json!(crate::schedule_texts::MANAGEMENT_AUTHORIZATION)
+            );
+        } else {
+            assert!(registration.get("guidance").is_none());
+        }
     }
-    // The presentation families: list rides `read`, the other three
-    // ride `other` with the raw input on the named controls.
     assert_eq!(
         crate::schedule_forward::present_call_list(&Value::Null)["kind"],
         json!("read")
     );
     assert_eq!(
-        crate::schedule_forward::present_call_create(&json!({ "prompt": "p" }))["kind"],
-        json!("other")
+        crate::schedule_forward::present_call_create(&json!({ "title": "T" }))["rawInput"],
+        json!("T")
     );
     assert_eq!(
-        crate::schedule_forward::present_call_delete(&json!({ "id": "schedule-1" }))["kind"],
-        json!("other")
+        crate::schedule_forward::present_call_view(&json!({ "id": "schedule-1" }))["rawInput"],
+        json!("schedule-1")
     );
     assert_eq!(
-        crate::schedule_forward::present_call_update(&json!({ "id": "schedule-1" }))["kind"],
-        json!("other")
+        crate::schedule_forward::present_call_edit(
+            &json!({ "id": "schedule-1", "action": "update" })
+        )["title"],
+        json!("Edit scheduled task")
     );
 }
 

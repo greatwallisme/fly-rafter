@@ -45,8 +45,7 @@ pub const METHOD_PWSH_RENDER: u32 = 12;
 pub const METHOD_PWSH_PRESENT_CALL: u32 = 13;
 /// Method selector: the pwsh completed-result presentation.
 pub const METHOD_PWSH_PRESENT_RESULT: u32 = 14;
-/// Method selector: the shared `{cwd}` presentation metadata (dsh
-/// `output.presentationMeta`; both twins project the same shape).
+/// Method selector: the shared `{cwd}` presentation metadata (dsh `output.presentationMeta`; both twins project the same shape).
 pub const METHOD_PRESENTATION_META: u32 = 5;
 /// Method selector: the read tool body.
 pub const METHOD_READ_EXECUTE: u32 = 20;
@@ -90,13 +89,11 @@ pub const METHOD_APPLY_PATCH_PRESENT_RESULT: u32 = 48;
 pub const METHOD_APPLY_PATCH_PRESENTATION_META: u32 = 49;
 /// Method selector: the `read_image` tool body.
 pub const METHOD_READ_IMAGE_EXECUTE: u32 = 50;
-/// Method selector: the `read_image` content projection (the dsh
-/// `output.render`).
+/// Method selector: the `read_image` content projection (the dsh `output.render`).
 pub const METHOD_READ_IMAGE_RENDER: u32 = 51;
 /// Method selector: the `read_image` pending-call presentation.
 pub const METHOD_READ_IMAGE_PRESENT_CALL: u32 = 52;
-/// Method selector: the `read_image` presentation metadata (the
-/// resolved path only).
+/// Method selector: the `read_image` presentation metadata (the resolved path only).
 pub const METHOD_READ_IMAGE_PRESENTATION_META: u32 = 53;
 /// Method selector: the glob tool body.
 pub const METHOD_GLOB_EXECUTE: u32 = 60;
@@ -108,8 +105,7 @@ pub const METHOD_GLOB_PRESENT_CALL: u32 = 62;
 pub const METHOD_GLOB_PRESENT_RESULT: u32 = 63;
 /// Method selector: the glob presentation metadata.
 pub const METHOD_GLOB_PRESENTATION_META: u32 = 64;
-/// Method selector: the glob capped-result spill listener (the
-/// post-execute CPS arm).
+/// Method selector: the glob capped-result spill listener (the post-execute CPS arm).
 pub const METHOD_GLOB_SPILL: u32 = 65;
 /// Method selector: the grep tool body.
 pub const METHOD_GREP_EXECUTE: u32 = 70;
@@ -252,18 +248,18 @@ pub const METHOD_SCHEDULE_LIST_EXECUTE: u32 = 116;
 pub const METHOD_SCHEDULE_LIST_RENDER: u32 = 117;
 /// Method selector: the `schedule_list` pending-call presentation.
 pub const METHOD_SCHEDULE_LIST_PRESENT_CALL: u32 = 118;
-/// Method selector: the `schedule_delete` tool body.
-pub const METHOD_SCHEDULE_DELETE_EXECUTE: u32 = 119;
-/// Method selector: the `schedule_delete` render projection.
-pub const METHOD_SCHEDULE_DELETE_RENDER: u32 = 120;
-/// Method selector: the `schedule_delete` pending-call presentation.
-pub const METHOD_SCHEDULE_DELETE_PRESENT_CALL: u32 = 121;
-/// Method selector: the `schedule_update` tool body.
-pub const METHOD_SCHEDULE_UPDATE_EXECUTE: u32 = 122;
-/// Method selector: the `schedule_update` render projection.
-pub const METHOD_SCHEDULE_UPDATE_RENDER: u32 = 123;
-/// Method selector: the `schedule_update` pending-call presentation.
-pub const METHOD_SCHEDULE_UPDATE_PRESENT_CALL: u32 = 124;
+/// Method selector: the `schedule_view` tool body.
+pub const METHOD_SCHEDULE_VIEW_EXECUTE: u32 = 119;
+/// Method selector: the `schedule_view` render projection.
+pub const METHOD_SCHEDULE_VIEW_RENDER: u32 = 120;
+/// Method selector: the `schedule_view` pending-call presentation.
+pub const METHOD_SCHEDULE_VIEW_PRESENT_CALL: u32 = 121;
+/// Method selector: the `schedule_edit` tool body.
+pub const METHOD_SCHEDULE_EDIT_EXECUTE: u32 = 122;
+/// Method selector: the `schedule_edit` render projection.
+pub const METHOD_SCHEDULE_EDIT_RENDER: u32 = 123;
+/// Method selector: the `schedule_edit` pending-call presentation.
+pub const METHOD_SCHEDULE_EDIT_PRESENT_CALL: u32 = 124;
 
 /// Method selector: the `ask_user_question` tool body (dsh
 /// `tool-ask-user`; the blocking legacy default).
@@ -1049,18 +1045,8 @@ impl BuiltinTools {
                     .get("call")
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
-                let value =
-                    crate::schedule_forward::execute_list(self.schedule_link.as_ref(), agent);
-                return serde_json::to_vec(&json!({ "value": value }))
-                    .map_err(|error| format!("body reply encode failed: {error}"));
-            }
-            METHOD_SCHEDULE_DELETE_EXECUTE => {
-                let call = request
-                    .get("call")
-                    .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
-                let agent = call.get("agent").and_then(Value::as_str);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let value = crate::schedule_forward::execute_delete(
+                let value = crate::schedule_forward::execute_list(
                     self.schedule_link.as_ref(),
                     &arguments,
                     agent,
@@ -1068,13 +1054,27 @@ impl BuiltinTools {
                 return serde_json::to_vec(&json!({ "value": value }))
                     .map_err(|error| format!("body reply encode failed: {error}"));
             }
-            METHOD_SCHEDULE_UPDATE_EXECUTE => {
+            METHOD_SCHEDULE_VIEW_EXECUTE => {
                 let call = request
                     .get("call")
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let value = crate::schedule_forward::execute_update(
+                let value = crate::schedule_forward::execute_view(
+                    self.schedule_link.as_ref(),
+                    &arguments,
+                    agent,
+                );
+                return serde_json::to_vec(&json!({ "value": value }))
+                    .map_err(|error| format!("body reply encode failed: {error}"));
+            }
+            METHOD_SCHEDULE_EDIT_EXECUTE => {
+                let call = request
+                    .get("call")
+                    .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
+                let agent = call.get("agent").and_then(Value::as_str);
+                let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
+                let value = crate::schedule_forward::execute_edit(
                     self.schedule_link.as_ref(),
                     &arguments,
                     agent,
@@ -1084,8 +1084,8 @@ impl BuiltinTools {
             }
             METHOD_SCHEDULE_CREATE_RENDER
             | METHOD_SCHEDULE_LIST_RENDER
-            | METHOD_SCHEDULE_DELETE_RENDER
-            | METHOD_SCHEDULE_UPDATE_RENDER => {
+            | METHOD_SCHEDULE_VIEW_RENDER
+            | METHOD_SCHEDULE_EDIT_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
                 json!(crate::schedule_forward::render(&args, &value))
@@ -1098,13 +1098,13 @@ impl BuiltinTools {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 json!(crate::schedule_forward::present_call_list(&args))
             }
-            METHOD_SCHEDULE_DELETE_PRESENT_CALL => {
+            METHOD_SCHEDULE_VIEW_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule_forward::present_call_delete(&args))
+                json!(crate::schedule_forward::present_call_view(&args))
             }
-            METHOD_SCHEDULE_UPDATE_PRESENT_CALL => {
+            METHOD_SCHEDULE_EDIT_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule_forward::present_call_update(&args))
+                json!(crate::schedule_forward::present_call_edit(&args))
             }
             METHOD_ASK_EXECUTE => {
                 return crate::interaction_tools::serve_ask_execute(
@@ -2054,12 +2054,12 @@ const DESCRIBE_BASE_METHODS: [&str; 93] = [
     "schedule_list.execute",
     "schedule_list.render",
     "schedule_list.presentCall",
-    "schedule_delete.execute",
-    "schedule_delete.render",
-    "schedule_delete.presentCall",
-    "schedule_update.execute",
-    "schedule_update.render",
-    "schedule_update.presentCall",
+    "schedule_view.execute",
+    "schedule_view.render",
+    "schedule_view.presentCall",
+    "schedule_edit.execute",
+    "schedule_edit.render",
+    "schedule_edit.presentCall",
     "todos.fold",
     "workingDirectory.fold",
     "goal.fold",

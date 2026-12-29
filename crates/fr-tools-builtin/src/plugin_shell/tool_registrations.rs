@@ -327,8 +327,8 @@ pub(super) fn register_tools(
     for registration in [
         schedule_create_registration(),
         schedule_list_registration(),
-        schedule_delete_registration(),
-        schedule_update_registration(),
+        schedule_view_registration(),
+        schedule_edit_registration(),
     ] {
         step(
             link,
@@ -1016,7 +1016,7 @@ pub fn job_kill_registration() -> Value {
 pub fn schedule_create_registration() -> Value {
     json!({
         "name": "schedule_create",
-        "description": crate::catalog_gen::SCHEDULE_CREATE_DESCRIPTION,
+        "description": crate::schedule_texts::CREATE_DESCRIPTION,
         "parameters": crate::schema::schedule_create_parameters(),
         "output": {
             "schema": crate::schema::schedule_create_output_schema(),
@@ -1033,6 +1033,7 @@ pub fn schedule_create_registration() -> Value {
             "service": crate::service::SERVICE_NAME,
             "method": crate::service::METHOD_SCHEDULE_CREATE_PRESENT_CALL,
         },
+        "guidance": guidance_for("schedule_create"),
     })
 }
 
@@ -1042,7 +1043,7 @@ pub fn schedule_create_registration() -> Value {
 pub fn schedule_list_registration() -> Value {
     json!({
         "name": "schedule_list",
-        "description": crate::catalog_gen::SCHEDULE_LIST_DESCRIPTION,
+        "description": crate::schedule_texts::LIST_DESCRIPTION,
         "parameters": crate::schema::schedule_list_parameters(),
         "output": {
             "schema": crate::schema::schedule_list_output_schema(),
@@ -1062,28 +1063,28 @@ pub fn schedule_list_registration() -> Value {
     })
 }
 
-/// The `schedule_delete` registration row (dsh `ctx.tools.register`,
+/// The `schedule_view` registration row (dsh `ctx.tools.register`,
 /// call-for-call).
 #[must_use]
-pub fn schedule_delete_registration() -> Value {
+pub fn schedule_view_registration() -> Value {
     json!({
-        "name": "schedule_delete",
-        "description": crate::catalog_gen::SCHEDULE_DELETE_DESCRIPTION,
-        "parameters": crate::schema::schedule_delete_parameters(),
+        "name": "schedule_view",
+        "description": crate::schedule_texts::VIEW_DESCRIPTION,
+        "parameters": crate::schema::schedule_view_parameters(),
         "output": {
-            "schema": crate::schema::schedule_delete_output_schema(),
+            "schema": crate::schema::schedule_view_output_schema(),
             "render": {
                 "service": crate::service::SERVICE_NAME,
-                "method": crate::service::METHOD_SCHEDULE_DELETE_RENDER,
+                "method": crate::service::METHOD_SCHEDULE_VIEW_RENDER,
             },
         },
         "execute": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_SCHEDULE_DELETE_EXECUTE,
+            "method": crate::service::METHOD_SCHEDULE_VIEW_EXECUTE,
         },
         "presentCall": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_SCHEDULE_DELETE_PRESENT_CALL,
+            "method": crate::service::METHOD_SCHEDULE_VIEW_PRESENT_CALL,
         },
     })
 }
@@ -1132,6 +1133,12 @@ fn guidance_for(name: &str) -> Option<Value> {
         return Some(json!({
             "order": 1350.0,
             "text": crate::tool_texts_v4::APPLY_PATCH_GUIDANCE,
+        }));
+    }
+    if matches!(name, "schedule_create" | "schedule_edit") {
+        return Some(json!({
+            "order": 2500.0,
+            "text": crate::schedule_texts::MANAGEMENT_AUTHORIZATION,
         }));
     }
     let (order, text, retirement) = match name {
@@ -1204,29 +1211,30 @@ pub fn exit_plan_mode_registration() -> Value {
     })
 }
 
-/// The `schedule_update` registration row (dsh `ctx.tools.register`,
+/// The `schedule_edit` registration row (dsh `ctx.tools.register`,
 /// call-for-call).
 #[must_use]
-pub fn schedule_update_registration() -> Value {
+pub fn schedule_edit_registration() -> Value {
     json!({
-        "name": "schedule_update",
-        "description": crate::catalog_gen::SCHEDULE_UPDATE_DESCRIPTION,
-        "parameters": crate::schema::schedule_update_parameters(),
+        "name": "schedule_edit",
+        "description": crate::schedule_texts::EDIT_DESCRIPTION,
+        "parameters": crate::schema::schedule_edit_parameters(),
         "output": {
-            "schema": crate::schema::schedule_update_output_schema(),
+            "schema": crate::schema::schedule_edit_output_schema(),
             "render": {
                 "service": crate::service::SERVICE_NAME,
-                "method": crate::service::METHOD_SCHEDULE_UPDATE_RENDER,
+                "method": crate::service::METHOD_SCHEDULE_EDIT_RENDER,
             },
         },
         "execute": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_SCHEDULE_UPDATE_EXECUTE,
+            "method": crate::service::METHOD_SCHEDULE_EDIT_EXECUTE,
         },
         "presentCall": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_SCHEDULE_UPDATE_PRESENT_CALL,
+            "method": crate::service::METHOD_SCHEDULE_EDIT_PRESENT_CALL,
         },
+        "guidance": guidance_for("schedule_edit"),
     })
 }
 

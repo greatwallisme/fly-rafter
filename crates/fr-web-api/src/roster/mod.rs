@@ -1062,8 +1062,8 @@ fn fs_body_error_too_large(error: &Value, path: &str, limit: u64) -> RpcResult {
 mod tests;
 
 /// Dispatches one `schedule/*` call, answering `Some` when this
-/// namespace owns it and `None` otherwise (appendix v3 §8.5 row 5:
-/// the five `@Remote` faces over the migrated `fr-schedule` service).
+/// namespace owns it and `None` otherwise (the dsh 0.4 Host-wide
+/// `@Remote` faces over the migrated `fr-schedule` service).
 ///
 /// Every row is `global` — the dsh `@Remote` signatures carry no
 /// `resources`, so no session-scoped resource reader rides.
@@ -1073,14 +1073,29 @@ pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) ->
         Some(call_schedule(services, wire_method, &document))
     };
     match method {
-        "list" => forward(
-            schedule_wire::METHOD_LIST,
-            json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
+        "create" | "edit" => forward(
+            if method == "create" {
+                schedule_wire::METHOD_CREATE
+            } else {
+                schedule_wire::METHOD_EDIT
+            },
+            json!({ "request": args }),
         ),
+        "list" => {
+            if let Some(session_id) = args.get("sessionId").and_then(Value::as_str) {
+                // Compatibility shim for the pre-0.4 web client: list this
+                // session's active tasks in the old `{records}` shape.
+                return Some(call_schedule_compat_list(services, session_id));
+            }
+            forward(schedule_wire::METHOD_LIST, json!({ "request": args }))
+        }
         "catalog" => forward(schedule_wire::METHOD_CATALOG, json!({})),
+        "view" => forward(
+            schedule_wire::METHOD_VIEW,
+            json!({ "id": args.get("id").cloned().unwrap_or(Value::Null) }),
+        ),
         "history" => {
             let mut document = json!({
-                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
                 "id": args.get("id").cloned().unwrap_or(Value::Null),
                 "limit": args.get("limit").cloned().unwrap_or(Value::Null),
             });
@@ -1089,30 +1104,88 @@ pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) ->
             }
             forward(schedule_wire::METHOD_HISTORY, document)
         }
-        "delete" => forward(
-            schedule_wire::METHOD_DELETE,
-            json!({
-                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
-                "id": args.get("id").cloned().unwrap_or(Value::Null),
-            }),
+        "delete" => Some(call_schedule_compat_delete(services, args)),
+        "deleteInactive" => forward(schedule_wire::METHOD_DELETE_INACTIVE, json!({})),
+        "run" => forward(
+            schedule_wire::METHOD_RUN,
+            json!({ "id": args.get("id").cloned().unwrap_or(Value::Null) }),
         ),
-        "update" => {
-            // The request fields ride verbatim (the dsh `ScheduleUpdateRequest`:
-            // expected/change/title/prompt — the adapter decodes nothing).
-            let mut document = json!({
-                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
-                "id": args.get("id").cloned().unwrap_or(Value::Null),
-            });
-            for key in ["expected", "change", "title", "prompt"] {
-                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
-                    document[key] = value.clone();
-                }
-            }
-            forward(schedule_wire::METHOD_UPDATE, document)
-        }
+        "deliveryLimits" => forward(schedule_wire::METHOD_DELIVERY_LIMITS, json!({})),
         _ => None,
     }
 }
+
+/// Compatibility list for the pre-0.4 web client: active Host tasks whose
+/// target Session is `session_id`, in the old `{records}` wrapper.
+fn call_schedule_compat_list(services: &dyn Services, session_id: &str) -> RpcResult {
+    match services.call(
+        schedule_wire::SERVICE_NAME,
+        schedule_wire::METHOD_LIST,
+        &json!({ "request": { "active": true } }),
+    ) {
+        Ok(reply) => {
+            let records: Vec<Value> = reply
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|item| {
+                    item.pointer("/target/sessionId").and_then(Value::as_str) == Some(session_id)
+                })
+                .cloned()
+                .collect();
+            RpcResult::value(json!({ "records": records }))
+        }
+        Err(error) => RpcResult::failure(RpcError::new(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            error,
+            json!({}),
+        )),
+    }
+}
+
+/// Compatibility delete for the pre-0.4 web client: the old
+/// `{id, deleted, code?}` value shape over the new edit action.
+fn call_schedule_compat_delete(services: &dyn Services, args: &Value) -> RpcResult {
+    let id = args.get("id").cloned().unwrap_or(Value::Null);
+    match services.call(
+        schedule_wire::SERVICE_NAME,
+        schedule_wire::METHOD_EDIT,
+        &json!({ "request": { "id": id, "action": "delete" } }),
+    ) {
+        Ok(reply) => {
+            if reply.get("deleted").and_then(Value::as_bool) == Some(true) {
+                RpcResult::value(
+                    json!({ "id": reply.get("id").cloned().unwrap_or(Value::Null), "deleted": true }),
+                )
+            } else if reply.get("code").and_then(Value::as_str) == Some("schedule_not_found") {
+                RpcResult::value(
+                    json!({ "id": id, "deleted": false, "code": "schedule_not_found" }),
+                )
+            } else {
+                RpcResult::value(reply)
+            }
+        }
+        Err(error) => RpcResult::failure(RpcError::new(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            error,
+            json!({}),
+        )),
+    }
+}
+
+/// The Schedule input error codes the Remote transport maps onto
+/// `schedule/input-invalid` (dsh `ScheduleInputErrorCode`).
+const SCHEDULE_INPUT_CODES: [&str; 8] = [
+    "invalid_prompt",
+    "invalid_selector",
+    "invalid_rule",
+    "invalid_time_zone",
+    "not_future",
+    "time_out_of_range",
+    "frequency_too_high",
+    "subagent_session",
+];
 
 /// Calls the schedule face and projects the transport refusal onto the
 /// wire error (the domain answers its business values — including the
@@ -1120,7 +1193,38 @@ pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) ->
 /// transport mapping).
 fn call_schedule(services: &dyn Services, wire_method: u32, payload: &Value) -> RpcResult {
     match services.call(schedule_wire::SERVICE_NAME, wire_method, payload) {
-        Ok(reply) => RpcResult::value(reply),
+        Ok(reply) => {
+            if let Some(code) = reply.get("code").and_then(Value::as_str)
+                && let Some(message) = reply.get("message").and_then(Value::as_str)
+            {
+                if SCHEDULE_INPUT_CODES.contains(&code) {
+                    return RpcResult::failure(RpcError::new(
+                        "schedule/input-invalid",
+                        message,
+                        json!({ "code": code }),
+                    ));
+                }
+                if code.starts_with("schedule/")
+                    || code.starts_with("workspace/")
+                    || code.starts_with("session/")
+                {
+                    let mut details = reply.as_object().cloned().unwrap_or_default();
+                    details.remove("code");
+                    details.remove("message");
+                    return RpcResult::failure(RpcError::new(
+                        code,
+                        message,
+                        Value::Object(details),
+                    ));
+                }
+                return RpcResult::failure(RpcError::new(
+                    fr_wire::web_rpc::CODE_INTERNAL,
+                    message,
+                    json!({}),
+                ));
+            }
+            RpcResult::value(reply)
+        }
         Err(error) => RpcResult::failure(RpcError::new(
             fr_wire::web_rpc::CODE_INTERNAL,
             error,

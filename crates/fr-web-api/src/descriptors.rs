@@ -81,14 +81,18 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("workspaceFiles", "readBytes"),
     ("workspaceFiles", "stat"),
     ("workspaceFiles", "list"),
-    // The W4-b schedule rows (appendix v3 §8.5 row 5): the five
-    // `@Remote` faces, all `global` (no `resources` declaration) and
-    // all unary (no stream).
+    // The schedule rows (the dsh 0.4 Host-wide `@Remote` faces, all
+    // `global` and unary).
+    ("schedule", "create"),
     ("schedule", "list"),
     ("schedule", "catalog"),
+    ("schedule", "view"),
     ("schedule", "history"),
+    ("schedule", "edit"),
     ("schedule", "delete"),
-    ("schedule", "update"),
+    ("schedule", "deleteInactive"),
+    ("schedule", "run"),
+    ("schedule", "deliveryLimits"),
     // The W4-c terminal rows (appendix v3 §8.5 row 3): the dsh
     // eight-`@Remote` set — six unary plus the two streams (the
     // `retain`/`attach` faces; the terminal bytes ride stream frames).
@@ -592,7 +596,7 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             false,
         )),
         ("workspace", "archiveSession" | "unarchiveSession" | "pinSession" | "unpinSession")
-        | ("workspace" | "schedule" | "messageFeedback", "list") => {
+        | ("workspace" | "messageFeedback", "list") => {
             Some(("unary", vec![text("sessionId", true)], false))
         }
         ("workspace", "baseline" | "initializeDefault") => Some(("unary", vec![], false)),
@@ -625,17 +629,35 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![any("workspaceFileScope", true), text("path", true)],
             true,
         )),
-        // The schedule rows read the dsh `@Remote` request shapes
-        // verbatim: `catalog{}`, and the id-bearing trio (`history` adds
-        // the validated `limit` and the optional `before`; `update`
-        // carries the CAS fields the adapter forwards untouched). The
-        // `list{sessionId}` row shares the session-id arm above (the
-        // workspace archive/pin family's shape).
-        ("schedule", "catalog") => Some(("unary", Vec::new(), false)),
+        // The schedule rows read the dsh 0.4 Host-wide `@Remote` request
+        // shapes verbatim: `create` and `edit` carry the request fields
+        // directly, `list` carries the optional page fields, and the
+        // id-bearing faces carry `id` (history adds `limit`/`before`).
+        ("schedule", "create") => Some((
+            "unary",
+            vec![
+                text("title", true),
+                text("prompt", true),
+                any("timing", true),
+                any("target", false),
+            ],
+            false,
+        )),
+        ("schedule", "list") => Some((
+            "unary",
+            vec![
+                text("sessionId", false),
+                boolean("active", false),
+                integer("limit", false),
+                integer("offset", false),
+            ],
+            false,
+        )),
+        ("schedule", "view" | "run") => Some(("unary", vec![text("id", true)], false)),
         ("schedule", "history") => Some((
             "unary",
             vec![
-                text("sessionId", true),
+                text("sessionId", false),
                 text("id", true),
                 integer("limit", true),
                 text("before", false),
@@ -647,15 +669,13 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("sessionId", true), text("id", true)],
             false,
         )),
-        ("schedule", "update") => Some((
+        ("schedule", "edit") => Some((
             "unary",
             vec![
-                text("sessionId", true),
                 text("id", true),
-                any("expected", true),
-                any("change", false),
-                text("title", false),
-                text("prompt", false),
+                text("action", true),
+                any("patch", false),
+                any("expectedUpdatedAt", false),
             ],
             false,
         )),
@@ -806,7 +826,8 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             "directoryPicker" | "officeToPdf" | "pluginInventory" | "pluginRegistryProbe",
             "pick" | "getGeneration" | "list" | "fastest",
         )
-        | ("pluginManager", "listVersionExemptions" | "listBundles" | "registries") => {
+        | ("pluginManager", "listVersionExemptions" | "listBundles" | "registries")
+        | ("schedule", "catalog" | "deleteInactive" | "deliveryLimits") => {
             Some(("unary", Vec::new(), false))
         }
         ("pluginManager", "inspect") => Some(("unary", vec![text("spec", true)], false)),

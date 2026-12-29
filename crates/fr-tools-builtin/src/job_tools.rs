@@ -1,8 +1,9 @@
 // Rust guideline compliant 2026-10-31
-//! The `job_output`, `job_list`, and `job_kill` tool bodies plus the
-//! shared render/format helpers (dsh `tool-jobs`: index.ts 416 lines +
-//! render.ts 85 lines, call-for-call). The completion-notice machine
-//! lives in [`crate::job_notice`].
+//! The `job_output`, `job_list`, and `job_kill` tool bodies.
+//!
+//! The shared render/format helpers mirror dsh `tool-jobs` (index.ts 416
+//! lines + render.ts 85 lines, call-for-call). The completion-notice
+//! machine lives in [`crate::job_notice`].
 //!
 //! The tools consume the `'jobs'` service through the [`Seams`] face; the
 //! notification machine splits by the fr carrier: the settlement event

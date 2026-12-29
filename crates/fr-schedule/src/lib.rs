@@ -12,13 +12,22 @@
 //! surface: the two-phase storage open, the six method selectors
 //! (describe + the five `@Remote` faces), and the runtime lifecycle.
 
+pub mod delivery;
 pub mod domain;
 pub mod occurrences;
 pub mod plugin_shell;
+pub mod record_decode;
+pub mod rrule;
+mod rrule_eval;
 pub mod runtime;
+pub mod schedule_task;
 pub mod service;
+pub mod timing;
+mod zone_aliases;
 
 pub use service::{ScheduleSeams, ScheduleTask, Schedules};
 
+#[cfg(test)]
+mod rrule_tests;
 #[cfg(test)]
 mod tests;

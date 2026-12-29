@@ -1,9 +1,10 @@
-// Rust guideline compliant 2026-10-31
-//! The delivery runtime (dsh `runtime.ts`): one plugin-owned timer
-//! thread over the stored tasks, with the per-drive delivery's
-//! recurring batching.
+// Rust guideline compliant 2026-12-29
+//! The delivery runtime (dsh `runtime.ts`).
 //!
-//! The durable commit lands after the acknowledged inbox splice.
+//! One plugin-owned timer thread over the stored Host tasks, the
+//! per-drive delivery batching, delivery-target resolution (existing
+//! Session, reserved `new_once`, per-delivery `new`), and execution-slot
+//! tracking.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,13 +12,18 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::domain::{MAX_TIMER_DELAY_MS, ScheduleRecord};
-use super::domain::{ScheduleError, ScheduleLogError, fixed};
+use super::domain::{
+    MAX_TIMER_DELAY_MS, ScheduleError, ScheduleLogError, ScheduleRecord, canonical_instant,
+    decode_instant, format_schedule_local_time,
+};
 use super::occurrences::{
     DeliveryReceipt, append_delivery, render_recurring_reminder_batch_framing,
-    render_reminder_framing, resolve_recurring_occurrence,
+    render_reminder_framing_at, resolve_recurring_occurrence,
 };
-use super::service::{ScheduleTask, Schedules};
+use super::service::{
+    ScheduleDestination, ScheduleStoredCreate, ScheduleStoredTarget, ScheduleTask, Schedules,
+    WorkspaceInfo,
+};
 
 /// The recompute signal the service mutations raise and the timer
 /// thread waits on (dsh `requestDrive` + `setTimeout`).
@@ -58,9 +64,7 @@ impl RuntimeSignal {
         self.wake.notify_all();
     }
 
-    /// Requests the runtime thread's exit: the wait wakes with
-    /// `Wait::Shutdown` and the loop breaks (teardown quiescence; the
-    /// 2026-11-04 shutdown hang).
+    /// Requests the runtime thread's exit.
     pub fn shutdown(&self) {
         let mut state = self
             .state
@@ -125,28 +129,19 @@ enum Wait {
     Drive,
     /// The nearest target changed; recompute the wait first.
     Rearm,
-    /// The runtime thread's exit request (teardown quiescence).
+    /// The runtime thread's exit request.
     Shutdown,
 }
 
-/// Spawns the delivery runtime over the shared service and signal (the
-/// plugin-owned thread: an empty require stack, joined before teardown —
-/// the notice-worker pump discipline).
+/// Spawns the delivery runtime over the shared service and signal.
 ///
 /// # Panics
 ///
-/// Panics when the OS refuses the thread spawn (the fr judgment: a
-/// delivery runtime that cannot start must fail the activation loudly).
+/// Panics when the OS refuses the thread spawn.
 pub fn spawn(schedules: Arc<Schedules>, signal: Arc<RuntimeSignal>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("fr-schedule".to_owned())
         .spawn(move || {
-            // Tasks whose delivery failed in the last drive keep their stored
-            // timer obligation but are excluded from the immediate re-arm:
-            // otherwise an overdue task whose target Session is unavailable
-            // (or whose commit failed) would be driven again in a tight loop.
-            // A later management change re-enters `drive` with a fresh scan,
-            // matching dsh's timer leg (`!failed.has(id)`).
             let mut failed: HashSet<String> = HashSet::new();
             loop {
                 let deadline = next_deadline(&schedules, &failed);
@@ -161,29 +156,252 @@ pub fn spawn(schedules: Arc<Schedules>, signal: Arc<RuntimeSignal>) -> std::thre
         .expect("the runtime thread spawns")
 }
 
-/// The nearest active target not failed in the last drive, clamped into the
-/// timer range (dsh drive's timer leg; `None` parks the wait until a mutation
-/// arrives).
+/// The nearest active target not failed in the last drive, clamped into
+/// the timer range (dsh drive's timer leg).
 fn next_deadline(schedules: &Schedules, failed: &HashSet<String>) -> Option<std::time::Instant> {
-    let now = current_now();
-    let next = schedules
-        .tasks()
-        .ok()?
+    let now = schedules.now_ms();
+    let tasks = schedules.tasks().ok()?;
+    let executing = schedules.executing_ids();
+    let next = tasks
         .into_iter()
-        .filter(|(_, task)| task.status == "active" && !failed.contains(task.record.id()))
-        .filter_map(|(_, task)| {
-            super::domain::decode_instant(task.record.scheduled_at())
-                .ok()
-                .map(|target| target.saturating_sub(now).clamp(0, MAX_TIMER_DELAY_MS))
+        .map(|(_, task)| task)
+        .filter(|task| {
+            task.status == "active"
+                && !failed.contains(task.record.id())
+                && !executing.iter().any(|id| id == task.record.id())
+        })
+        .filter_map(|task| {
+            let target_ms = decode_instant(task.record.scheduled_at()).ok()?;
+            let floor = schedules.next_admission_at(&task).unwrap_or(i64::MIN);
+            Some(
+                target_ms
+                    .max(floor)
+                    .saturating_sub(now)
+                    .clamp(0, MAX_TIMER_DELAY_MS),
+            )
         })
         .min()?;
     Some(std::time::Instant::now() + std::time::Duration::from_millis(u64::try_from(next).ok()?))
 }
 
-/// The wall-clock sample the tool surface reads (epoch milliseconds).
-#[must_use]
-pub fn current_now_ms() -> i64 {
-    current_now()
+/// Runs one delivery pass (dsh `drive`): change notices, idle-slot
+/// release, due tasks, recurring same-session batches, the acknowledged
+/// splice, the durable commits, and the failed-task set.
+fn drive(schedules: &Schedules) -> HashSet<String> {
+    let _chain = schedules.lock_chain();
+    schedules.release_idle_executions();
+    schedules.process_notices();
+    let mut failed: HashSet<String> = HashSet::new();
+    let mut handled: HashSet<String> = HashSet::new();
+    let scan_now = schedules.now_ms();
+    let Ok(tasks) = schedules.tasks() else {
+        return failed;
+    };
+    let executing = schedules.executing_ids();
+    let due: Vec<ScheduleTask> = tasks
+        .into_iter()
+        .map(|(_, task)| task)
+        .filter(|task| {
+            task.status == "active"
+                && !executing.iter().any(|id| id == task.record.id())
+                && decode_instant(task.record.scheduled_at()).is_ok_and(|target| target <= scan_now)
+        })
+        .collect();
+    for task in &due {
+        if handled.contains(task.record.id()) {
+            continue;
+        }
+        let batch_session = batch_session_of(task);
+        let group: Vec<ScheduleTask> = batch_session.map_or_else(
+            || vec![task.clone()],
+            |session| {
+                due.iter()
+                    .filter(|candidate| batch_session_of(candidate) == Some(session))
+                    .cloned()
+                    .collect()
+            },
+        );
+        for member in &group {
+            handled.insert(member.record.id().to_owned());
+        }
+        for id in deliver_due(schedules, &group, batch_session.is_some()) {
+            failed.insert(id);
+        }
+    }
+    failed
+}
+
+/// The Session whose due recurring tasks share one message (dsh
+/// `batchSessionOf`).
+const fn batch_session_of(task: &ScheduleTask) -> Option<&str> {
+    match &task.target {
+        ScheduleStoredTarget::Session { session_id } if task.record.is_recurring() => {
+            Some(session_id.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// One admitted delivery: the due task with its resolved occurrence.
+struct Admitted {
+    task: ScheduleTask,
+    occurrence_at: String,
+    next_scheduled_at: Option<String>,
+}
+
+/// Delivers one due group and commits its members (dsh `deliverDue`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the delivery mirrors the dsh try/finally commit ordering one step per line; splitting it would hide the settle path"
+)]
+fn deliver_due(schedules: &Schedules, group: &[ScheduleTask], batch: bool) -> Vec<String> {
+    let now = schedules.now_ms();
+    let mut admitted: Vec<ScheduleTask> = Vec::new();
+    for member in group {
+        if schedules
+            .next_admission_at(member)
+            .is_some_and(|floor| floor > now)
+            || recover_outstanding_execution(schedules, member)
+        {
+            continue;
+        }
+        admitted.push(member.clone());
+    }
+    let checked_at = schedules.now_ms();
+    admitted.retain(|member| {
+        decode_instant(member.record.scheduled_at()).is_ok_and(|target| target <= checked_at)
+    });
+    let Some(first) = admitted.first() else {
+        return Vec::new();
+    };
+    let session_id = match resolve_delivery_target(schedules, first) {
+        Ok(session) => session,
+        Err(error) => {
+            report_undelivered(schedules, &admitted, &HashSet::new(), &error);
+            return failed_members(&admitted, &HashSet::new());
+        }
+    };
+    let now = schedules.now_ms();
+    admitted.retain(|member| {
+        decode_instant(member.record.scheduled_at()).is_ok_and(|target| target <= now)
+    });
+    let deliveries: Option<Vec<Admitted>> = admitted
+        .iter()
+        .map(|task| {
+            let (occurrence_at, next_scheduled_at) = if task.record.is_recurring() {
+                match resolve_recurring_occurrence(&task.record, now) {
+                    Ok(occurrence) => (occurrence.occurrence_at, occurrence.next_scheduled_at),
+                    Err(error) => {
+                        report_undelivered(
+                            schedules,
+                            &admitted,
+                            &HashSet::new(),
+                            &ScheduleError::Log(error),
+                        );
+                        return None;
+                    }
+                }
+            } else {
+                (task.record.scheduled_at().to_owned(), None)
+            };
+            Some(Admitted {
+                task: task.clone(),
+                occurrence_at,
+                next_scheduled_at,
+            })
+        })
+        .collect();
+    let Some(deliveries) = deliveries else {
+        return failed_members(&admitted, &HashSet::new());
+    };
+    let Some(single) = deliveries.first() else {
+        return Vec::new();
+    };
+    let text = if batch {
+        let rows: Vec<(&ScheduleRecord, &str)> = deliveries
+            .iter()
+            .map(|delivery| (&delivery.task.record, delivery.occurrence_at.as_str()))
+            .collect();
+        render_recurring_reminder_batch_framing(&rows)
+    } else {
+        render_reminder_framing_at(&single.task.record, &single.occurrence_at)
+    };
+    let held: Vec<String> = deliveries
+        .iter()
+        .filter(|delivery| !matches!(delivery.task.target, ScheduleStoredTarget::New { .. }))
+        .map(|delivery| delivery.task.record.id().to_owned())
+        .collect();
+    let sent = match send(schedules, &session_id, &text, &held) {
+        Ok(sent) => sent,
+        Err(error) => {
+            report_undelivered(schedules, &admitted, &HashSet::new(), &error);
+            return failed_members(&admitted, &HashSet::new());
+        }
+    };
+    let mut committed: HashSet<String> = HashSet::new();
+    let mut failure: Option<ScheduleError> = None;
+    for delivery in &deliveries {
+        let receipt = DeliveryReceipt {
+            scheduled_at: delivery.occurrence_at.clone(),
+            delivered_at: sent.delivered_at.clone(),
+            message_id: sent.message_id.clone(),
+            target_session_id: session_id.clone(),
+        };
+        let next = advanced(
+            &delivery.task,
+            &delivery.occurrence_at,
+            delivery.next_scheduled_at.as_deref(),
+            receipt,
+            schedules.retention(),
+        );
+        match schedules.commit_task(&next) {
+            Ok(()) => {
+                committed.insert(delivery.task.record.id().to_owned());
+            }
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    settle(schedules, &held, &committed);
+    if let Some(error) = failure {
+        report_undelivered(schedules, &admitted, &committed, &error);
+        return failed_members(&admitted, &committed);
+    }
+    Vec::new()
+}
+
+/// Members that remain due after a failure (dsh `deliverDue` catch arm).
+fn failed_members(admitted: &[ScheduleTask], committed: &HashSet<String>) -> Vec<String> {
+    let now = current_now();
+    admitted
+        .iter()
+        .filter(|member| !committed.contains(member.record.id()))
+        .filter(|member| {
+            decode_instant(member.record.scheduled_at()).is_ok_and(|target| target <= now)
+        })
+        .map(|member| member.record.id().to_owned())
+        .collect()
+}
+
+/// Logs one undelivered attempt (dsh `logger.warn`).
+fn report_undelivered(
+    schedules: &Schedules,
+    admitted: &[ScheduleTask],
+    committed: &HashSet<String>,
+    error: &ScheduleError,
+) {
+    let ids: Vec<Value> = admitted
+        .iter()
+        .filter(|member| !committed.contains(member.record.id()))
+        .map(|member| json!(member.record.id()))
+        .collect();
+    let _ = schedules.now_ms();
+    eprintln!(
+        "schedule: reminders {} were not acknowledged: {error}",
+        serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned())
+    );
 }
 
 /// The wall-clock sample (epoch milliseconds).
@@ -195,220 +413,381 @@ fn current_now() -> i64 {
         })
 }
 
-/// One admitted delivery: the due task with its resolved occurrence.
-struct Admitted {
-    task: ScheduleTask,
-    occurrence_at: String,
-    next_scheduled_at: Option<String>,
+/// One enqueued reminder acknowledgment.
+struct Sent {
+    message_id: String,
+    delivered_at: String,
 }
 
-/// Runs one delivery pass (dsh `drive`): the due tasks, the recurring
-/// same-session batches, the acknowledged splice, the durable commits, and
-/// the failed-task set the timer leg excludes from its next calculation.
-fn drive(schedules: &Schedules) -> HashSet<String> {
-    let mut failed: HashSet<String> = HashSet::new();
-    let mut handled: HashSet<String> = HashSet::new();
-    let scan_now = current_now();
-    let Ok(tasks) = schedules.tasks() else {
-        return failed;
-    };
-    let due: Vec<ScheduleTask> = tasks
-        .into_iter()
-        .filter(|(_, task)| task.status == "active")
-        .map(|(_, task)| task)
-        .filter(|task| {
-            super::domain::decode_instant(task.record.scheduled_at())
-                .is_ok_and(|target| target <= scan_now)
-        })
-        .collect();
-    for task in &due {
-        if handled.contains(task.record.id()) {
-            continue;
-        }
-        let group: Vec<ScheduleTask> = if task.record.is_recurring() {
-            due.iter()
-                .filter(|candidate| {
-                    candidate.session_id == task.session_id && candidate.record.is_recurring()
-                })
-                .cloned()
-                .collect()
-        } else {
-            vec![task.clone()]
-        };
-        for member in &group {
-            handled.insert(member.record.id().to_owned());
-        }
-        deliver_group(schedules, &group, &mut failed);
+/// Enqueues one reminder and waits for Session persistence to
+/// acknowledge it (dsh `send`).
+fn send(
+    schedules: &Schedules,
+    session_id: &str,
+    text: &str,
+    held: &[String],
+) -> Result<Sent, ScheduleError> {
+    for id in held {
+        schedules.hold_execution(id);
     }
-    failed
-}
-
-/// Delivers one admitted group and commits its members (the dsh per-
-/// group try arm, including the not-acknowledged failure ledger).
-#[expect(
-    clippy::too_many_lines,
-    reason = "the delivery mirrors the dsh try arm one statement per step; splitting it would hide the commit ordering"
-)]
-fn deliver_group(schedules: &Schedules, group: &[ScheduleTask], failed: &mut HashSet<String>) {
-    let now = current_now();
-    // Session restoration can span a wall-clock rollback; future members
-    // keep their timer obligation (M1 admits the group as restored).
-    let admitted: Vec<ScheduleTask> = group
-        .iter()
-        .filter(|member| {
-            super::domain::decode_instant(member.record.scheduled_at())
-                .is_ok_and(|target| target <= now)
-        })
-        .cloned()
-        .collect();
-    if admitted.is_empty() {
-        return;
-    }
-    let mut committed: HashSet<String> = HashSet::new();
-    let delivered = (|| -> Result<(), ScheduleError> {
-        let mut recurring: Vec<Admitted> = Vec::new();
-        for member in admitted
-            .iter()
-            .filter(|member| member.record.is_recurring())
-        {
-            let occurrence =
-                resolve_recurring_occurrence(&member.record, now).map_err(ScheduleError::Log)?;
-            recurring.push(Admitted {
-                task: member.clone(),
-                occurrence_at: occurrence.occurrence_at,
-                next_scheduled_at: occurrence.next_scheduled_at,
-            });
-        }
-        let one_shot = !admitted[0].record.is_recurring();
-        let text = if one_shot {
-            render_reminder_framing(&admitted[0].record)
-        } else {
-            let rows: Vec<(&ScheduleRecord, &str)> = recurring
-                .iter()
-                .map(|member| (&member.task.record, member.occurrence_at.as_str()))
-                .collect();
-            render_recurring_reminder_batch_framing(&rows)
-        };
-        let message = json!({
-            "role": "user",
-            "id": Uuid::new_v4().to_string(),
-            "content": [{ "type": "text", "text": text }],
-            "source": { "kind": "schedule" },
-        });
-        let seams = schedules.seams();
-        seams
-            .followup(&admitted[0].session_id, &message)
+    let message = json!({
+        "role": "user",
+        "id": Uuid::new_v4().to_string(),
+        "content": [{ "type": "text", "text": text }],
+        "source": { "kind": "schedule" },
+    });
+    let message_id = message
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let result = (|| -> Result<(), ScheduleError> {
+        schedules
+            .seams()
+            .followup(session_id, &message)
             .map_err(|error| ScheduleError::Log(ScheduleLogError(error)))?;
-        seams
-            .flush(&admitted[0].session_id)
-            // The refusal text is fixed: the dsh arm discards the
-            // transport cause.
-            .map_err(fixed(super::domain::ScheduleError::Log(
-                super::domain::ScheduleLogError(
-                    "Session persistence did not acknowledge the reminder".to_owned(),
-                ),
-            )))?;
-        let delivered_at = super::domain::canonical_instant(current_now());
-        let message_id = message
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if one_shot {
-            commit_member(
-                schedules,
-                &admitted[0],
-                None,
-                None,
-                &delivered_at,
-                &message_id,
-                false,
-            )?;
-            committed.insert(admitted[0].record.id().to_owned());
-        }
-        for member in &recurring {
-            commit_member(
-                schedules,
-                &member.task,
-                Some(&member.occurrence_at),
-                member.next_scheduled_at.as_deref(),
-                &delivered_at,
-                &message_id,
-                true,
-            )?;
-            committed.insert(member.task.record.id().to_owned());
-        }
+        schedules.seams().flush(session_id).map_err(|_error| {
+            ScheduleError::Log(ScheduleLogError(
+                "Session persistence did not acknowledge the reminder".to_owned(),
+            ))
+        })?;
         Ok(())
     })();
-    if let Err(error) = delivered {
-        let pending: Vec<String> = admitted
-            .iter()
-            .filter(|member| !committed.contains(member.record.id()))
-            .map(|member| member.record.id().to_owned())
-            .collect();
-        let failed_at = current_now();
-        for member in &admitted {
-            if !committed.contains(member.record.id())
-                && super::domain::decode_instant(member.record.scheduled_at())
-                    .is_ok_and(|target| target <= failed_at)
-            {
-                failed.insert(member.record.id().to_owned());
+    match result {
+        Ok(()) => Ok(Sent {
+            message_id,
+            delivered_at: canonical_instant(schedules.now_ms()),
+        }),
+        Err(error) => {
+            for id in held {
+                schedules.release_execution(id);
             }
+            Err(error)
         }
-        let ids = pending.iter().map(|id| json!(id)).collect::<Vec<_>>();
-        eprintln!(
-            "schedule: reminders {} were not acknowledged: {error}",
-            serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned())
-        );
     }
 }
 
-/// Commits one member's post-delivery state (dsh commit arms: the
-/// one-shot deactivates, the recurring advances to the next target).
-fn commit_member(
+/// Releases each uncommitted held slot now (dsh `settle`).
+fn settle(schedules: &Schedules, held: &[String], committed: &HashSet<String>) {
+    for id in held {
+        if !committed.contains(id) {
+            schedules.release_execution(id);
+        }
+    }
+}
+
+/// Delivers one task now without consuming or moving its scheduled
+/// occurrence (dsh `runNow`).
+///
+/// # Errors
+///
+/// The target, delivery, or commit refusals.
+pub fn run_now(
+    schedules: &Schedules,
+    id: &str,
+) -> Result<Option<(ScheduleTask, bool)>, ScheduleError> {
+    let _chain = schedules.lock_chain();
+    schedules.process_notices();
+    let tasks = schedules.tasks().map_err(ScheduleError::Log)?;
+    let Some((_, task)) = tasks.into_iter().find(|(key, _)| key == id) else {
+        return Ok(None);
+    };
+    let now = schedules.now_ms();
+    if schedules.is_execution_active(id)
+        || schedules
+            .next_admission_at(&task)
+            .is_some_and(|floor| floor > now)
+        || recover_outstanding_execution(schedules, &task)
+    {
+        return Ok(Some((task, false)));
+    }
+    let session_id = resolve_delivery_target(schedules, &task)?;
+    let occurrence_at = canonical_instant(schedules.now_ms());
+    let text = render_reminder_framing_at(&task.record, &occurrence_at);
+    let held: Vec<String> = if matches!(task.target, ScheduleStoredTarget::New { .. }) {
+        Vec::new()
+    } else {
+        vec![id.to_owned()]
+    };
+    let sent = send(schedules, &session_id, &text, &held)?;
+    let receipt = DeliveryReceipt {
+        scheduled_at: occurrence_at,
+        delivered_at: sent.delivered_at,
+        message_id: sent.message_id,
+        target_session_id: session_id,
+    };
+    let delivered = delivered(&task, receipt, schedules.retention());
+    let mut committed = HashSet::new();
+    let result = schedules.commit_task(&delivered);
+    if result.is_ok() {
+        committed.insert(id.to_owned());
+    }
+    settle(schedules, &held, &committed);
+    result?;
+    Ok(Some((delivered, true)))
+}
+
+/// Whether a still-running or previously delivered task holds its slot
+/// (dsh `recoverOutstandingExecution`, reduced to live status).
+fn recover_outstanding_execution(schedules: &Schedules, task: &ScheduleTask) -> bool {
+    if schedules.is_execution_active(task.record.id()) {
+        return true;
+    }
+    let Some(receipt) = &task.last_delivery else {
+        return false;
+    };
+    if schedules
+        .seams()
+        .archived_session_ids()
+        .iter()
+        .any(|archived| archived == &receipt.target_session_id)
+    {
+        return false;
+    }
+    if schedules
+        .seams()
+        .agent_status(&receipt.target_session_id)
+        .as_deref()
+        == Some("running")
+    {
+        schedules.hold_execution(task.record.id());
+        return true;
+    }
+    false
+}
+
+/// Resolves the delivery target and its live Agent (dsh
+/// `resolveTarget`), returning the target Session id.
+fn resolve_delivery_target(
     schedules: &Schedules,
     task: &ScheduleTask,
-    occurrence_at: Option<&str>,
-    next_scheduled_at: Option<&str>,
-    delivered_at: &str,
-    message_id: &str,
-    recurring: bool,
-) -> Result<(), ScheduleError> {
-    let mut next = task.clone();
-    if recurring {
-        if let Some(next_target) = next_scheduled_at {
-            set_scheduled_at(&mut next.record, next_target);
-            next.status = "active".to_string();
-        } else {
-            if let Some(occurrence_at) = occurrence_at {
-                set_scheduled_at(&mut next.record, occurrence_at);
-            }
-            next.status = "inactive".to_string();
-        }
-    } else {
-        next.status = "inactive".to_string();
-    }
-    let receipt = DeliveryReceipt {
-        scheduled_at: occurrence_at
-            .unwrap_or_else(|| task.record.scheduled_at())
-            .to_owned(),
-        delivered_at: delivered_at.to_owned(),
-        message_id: message_id.to_owned(),
+) -> Result<String, ScheduleError> {
+    let reserved = match &task.target {
+        ScheduleStoredTarget::New { .. } => task.pending_delivery.clone(),
+        other => other.session_id().map(str::to_owned),
     };
-    let (last, history) = append_delivery(
-        task.record.prompt(),
-        task.history.as_ref(),
-        task.last_delivery.as_ref(),
-        receipt,
-        schedules.retention(),
-    );
-    next.last_delivery = Some(last);
-    next.history = Some(history);
-    schedules.commit_task(&next)
+    if let Some(reserved) = &reserved
+        && schedules
+            .seams()
+            .archived_session_ids()
+            .iter()
+            .any(|archived| archived == reserved)
+    {
+        return Err(ScheduleError::Target {
+            code: "schedule/target-archived",
+            message: format!("Session {reserved} is archived"),
+            details: json!({ "sessionId": reserved }),
+        });
+    }
+    match &task.target {
+        ScheduleStoredTarget::Session { session_id } => {
+            schedules
+                .seams()
+                .resolve_agent(session_id)
+                .map_err(|error| ScheduleError::Log(ScheduleLogError(error)))?;
+            Ok(session_id.clone())
+        }
+        ScheduleStoredTarget::NewOnce { session_id, create } => {
+            let workspace = target_workspace(schedules, create)?;
+            if schedules.seams().agent_status(session_id).is_none()
+                && schedules.seams().resolve_agent(session_id).is_err()
+            {
+                create_agent(schedules, session_id, create)?;
+            }
+            finish_target(schedules, task, session_id, create, workspace.as_ref())?;
+            Ok(session_id.clone())
+        }
+        ScheduleStoredTarget::New { create } => {
+            let workspace = target_workspace(schedules, create)?;
+            let session_id = if let Some(session_id) = &task.pending_delivery {
+                session_id.clone()
+            } else {
+                let session_id = format!("session-{}", Uuid::new_v4());
+                let mut pending = task.clone();
+                pending.pending_delivery = Some(session_id.clone());
+                schedules.commit_task(&pending)?;
+                session_id
+            };
+            if schedules.seams().agent_status(&session_id).is_none()
+                && schedules.seams().resolve_agent(&session_id).is_err()
+            {
+                create_agent(schedules, &session_id, create)?;
+            }
+            finish_target(schedules, task, &session_id, create, workspace.as_ref())?;
+            Ok(session_id)
+        }
+    }
 }
 
-/// Rewrites the committed target of one record copy (the runtime's
-/// advance).
+/// The Workspace a creation target names, or `None` when it names none
+/// (dsh `targetWorkspace`).
+fn target_workspace(
+    schedules: &Schedules,
+    create: &ScheduleStoredCreate,
+) -> Result<Option<WorkspaceInfo>, ScheduleError> {
+    match create.destination() {
+        ScheduleDestination::Workspace { workspace_id } => schedules
+            .seams()
+            .workspace(&workspace_id)
+            .map(Some)
+            .ok_or_else(|| ScheduleError::Target {
+                code: "workspace/not-found",
+                message: format!("workspace \"{workspace_id}\" not found"),
+                details: json!({ "workspaceId": workspace_id }),
+            }),
+        _ => Ok(None),
+    }
+}
+
+/// Creates a reserved Session and resolves its live Agent.
+fn create_agent(
+    schedules: &Schedules,
+    session_id: &str,
+    create: &ScheduleStoredCreate,
+) -> Result<(), ScheduleError> {
+    schedules
+        .seams()
+        .create_session(session_id, &create.public_spec())
+        .map_err(|error| ScheduleError::Log(ScheduleLogError(error)))?;
+    schedules
+        .seams()
+        .resolve_agent(session_id)
+        .map_err(|error| ScheduleError::Log(ScheduleLogError(error)))?;
+    Ok(())
+}
+
+/// Enforces Workspace membership for a target that names a Workspace
+/// (dsh `requireMembership`) and joins a legacy directory's Workspace
+/// (dsh `joinWorkspace`), then names the created Session.
+fn finish_target(
+    schedules: &Schedules,
+    task: &ScheduleTask,
+    session_id: &str,
+    create: &ScheduleStoredCreate,
+    workspace: Option<&WorkspaceInfo>,
+) -> Result<(), ScheduleError> {
+    if let Some(workspace) = workspace {
+        if !workspace.session_ids.iter().any(|id| id == session_id) {
+            schedules
+                .seams()
+                .attach_session(&workspace.workspace_id, session_id)
+                .map_err(|error| ScheduleError::Target {
+                    code: "session/workspace-attach-failed",
+                    message: format!(
+                        "session \"{session_id}\" could not attach to workspace \"{}\": {error}",
+                        workspace.workspace_id
+                    ),
+                    details: json!({
+                        "sessionId": session_id,
+                        "workspaceId": workspace.workspace_id,
+                    }),
+                })?;
+        }
+    } else if let Some(directory) = create.legacy_directory() {
+        match schedules.seams().workspace_by_main_directory(directory) {
+            Ok(Some(workspace)) => {
+                if !workspace.session_ids.iter().any(|id| id == session_id)
+                    && let Err(error) = schedules
+                        .seams()
+                        .attach_session(&workspace.workspace_id, session_id)
+                {
+                    eprintln!(
+                        "schedule: Session {session_id} did not join the Workspace {}: {error}",
+                        workspace.workspace_id
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!(
+                    "schedule: Session {session_id} joins no Workspace, because the directory {directory:?} could not be inspected: {error}"
+                );
+            }
+        }
+    }
+    name_session(schedules, task, session_id);
+    Ok(())
+}
+
+/// Names a created Session that has no title yet (dsh `nameSession`).
+fn name_session(schedules: &Schedules, task: &ScheduleTask, session_id: &str) {
+    match schedules.seams().session_has_title(session_id) {
+        Ok(true) | Err(_) => return,
+        Ok(false) => {}
+    }
+    let title = if matches!(task.target, ScheduleStoredTarget::New { .. }) {
+        let local =
+            format_schedule_local_time(&task.record, &canonical_instant(schedules.now_ms()));
+        let minute: String = local.chars().take(16).collect();
+        format!("{} · {}", task.record.title(), minute.replace('T', " "))
+    } else {
+        task.record.title().to_owned()
+    };
+    if let Err(error) = schedules.seams().session_title_rename(session_id, &title) {
+        eprintln!("schedule: Session {session_id} was not named: {error}");
+    }
+}
+
+/// Applies one receipt to the target, involved Sessions, and history
+/// while keeping the scheduled occurrence (dsh `delivered`).
+fn delivered(task: &ScheduleTask, receipt: DeliveryReceipt, retention: (i64, i64)) -> ScheduleTask {
+    let mut next = task.clone();
+    if let ScheduleStoredTarget::NewOnce { session_id, .. } = &task.target {
+        next.target = ScheduleStoredTarget::Session {
+            session_id: session_id.clone(),
+        };
+    }
+    if !matches!(task.target, ScheduleStoredTarget::New { .. })
+        && !next
+            .involved_session_ids
+            .iter()
+            .any(|id| id == &receipt.target_session_id)
+    {
+        next.involved_session_ids
+            .push(receipt.target_session_id.clone());
+    }
+    let delivered_ms = decode_instant(&receipt.delivered_at).unwrap_or_default();
+    let updated_ms = task
+        .updated_at
+        .as_deref()
+        .and_then(|text| decode_instant(text).ok())
+        .map_or(delivered_ms, |stored| {
+            delivered_ms.max(stored.saturating_add(1))
+        });
+    next.updated_at = Some(canonical_instant(updated_ms));
+    next.pending_delivery = None;
+    let (last, history) = append_delivery(
+        task.record.prompt(),
+        &task.delivery_history,
+        receipt,
+        retention,
+    );
+    next.last_delivery = Some(last);
+    next.delivery_history = history;
+    next
+}
+
+/// Applies one timed receipt and advances the rule that owns dispatch to
+/// its next target (dsh `advanced`).
+fn advanced(
+    task: &ScheduleTask,
+    occurrence_at: &str,
+    next_scheduled_at: Option<&str>,
+    receipt: DeliveryReceipt,
+    retention: (i64, i64),
+) -> ScheduleTask {
+    let mut next = delivered(task, receipt, retention);
+    let target = next_scheduled_at.unwrap_or(occurrence_at);
+    set_scheduled_at(&mut next.record, target);
+    next.status = if next_scheduled_at.is_some() {
+        "active".to_owned()
+    } else {
+        "ended".to_owned()
+    };
+    next
+}
+
+/// Rewrites the committed target of one record copy.
 fn set_scheduled_at(record: &mut ScheduleRecord, target: &str) {
     match record {
         ScheduleRecord::After { scheduled_at, .. }
@@ -416,8 +795,9 @@ fn set_scheduled_at(record: &mut ScheduleRecord, target: &str) {
         | ScheduleRecord::Every { scheduled_at, .. }
         | ScheduleRecord::Daily { scheduled_at, .. }
         | ScheduleRecord::Weekly { scheduled_at, .. }
-        | ScheduleRecord::Cron { scheduled_at, .. } => {
-            *scheduled_at = target.to_string();
+        | ScheduleRecord::Cron { scheduled_at, .. }
+        | ScheduleRecord::Rrule { scheduled_at, .. } => {
+            target.clone_into(scheduled_at);
         }
     }
 }

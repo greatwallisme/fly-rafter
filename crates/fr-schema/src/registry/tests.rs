@@ -911,7 +911,7 @@ fn builtin_config_pins_goal_and_threshold_groups() {
 
 #[test]
 fn builtin_config_pins_delivery_history_group() {
-    let schema = lookup("fr-tools-builtin").expect("the builtin-tools declaration");
+    let schema = lookup("fr-schedule").expect("the schedule declaration");
     let projected = to_json_schema(schema);
     let rows = projected
         .pointer("/anyOf/0/properties")
@@ -921,6 +921,12 @@ fn builtin_config_pins_delivery_history_group() {
             .expect("row")
             .get("default"),
         Some(&serde_json::json!(30))
+    );
+    assert_eq!(
+        rows.get("new-session-interval-seconds")
+            .expect("row")
+            .get("default"),
+        Some(&serde_json::json!(60))
     );
     assert_eq!(
         first_message(schema, &serde_json::json!({"delivery-history-days": 3_651})),
@@ -933,17 +939,31 @@ fn builtin_config_pins_delivery_history_group() {
         ),
         "above maximum"
     );
+    assert_eq!(
+        first_message(
+            schema,
+            &serde_json::json!({"new-session-interval-seconds": 59})
+        ),
+        "below minimum"
+    );
     assert!(
         violations_empty(
             schema,
             &serde_json::json!({
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
-                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "delivery-history-days": 3_650,
                 "delivery-history-records": 10_000,
+                "new-session-interval-seconds": 604_800,
             })
         ),
         "the boundary values validate"
+    );
+    assert!(
+        lookup("fr-tools-builtin")
+            .and_then(|schema| to_json_schema(schema)
+                .pointer("/anyOf/0/properties/delivery-history-days")
+                .cloned())
+            .is_none(),
+        "the builtin row no longer declares the schedule delivery-history keys"
     );
 }
 

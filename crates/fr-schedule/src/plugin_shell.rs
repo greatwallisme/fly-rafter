@@ -1,25 +1,7 @@
-// Rust guideline compliant 2026-11-26
-//! The C-ABI dylib plugin shell for `fr-schedule` (appendix v3 §8.5/
-//! §9.1): the migrated schedule domain's activation and the six
-//! method selectors.
-//!
-//! Activation sequence (every refusal declines fail-closed): the
-//! copied host vtable → the two-phase storage open (the prepared
-//! snapshot's rows decode against the task schema, a stored key that
-//! differs from its record id closes the domain before the refusal,
-//! the validated open commits — the `fr-tools-builtin` open judgment
-//! carried verbatim) → the runtime thread spawns after every fallible
-//! step (a failed activation cannot leak a thread).
-//!
-//! The wire seams (`WireScheduleSeams`) ride the same faces the
-//! in-tree seams did: the storage-domain task rows, the agent followup
-//! write, the session-persistence flush, the kernel `schedule/changed`
-//! emit, and the delegation depth constant zero (the M1 wiring
-//! judgment, kept verbatim per the W4-b deviation entry).
-//!
-//! Teardown stops the runtime signal, joins the thread, and closes the
-//! storage domain so a same-process re-arm reopens cleanly (the
-//! `fr-workspace` teardown judgment).
+// Rust guideline compliant 2026-12-29
+//! The C-ABI dylib plugin shell for `fr-schedule`: the Host-wide
+//! schedule domain's activation, the nine management method selectors,
+//! and the `agent/status` listener that releases execution slots.
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
@@ -29,12 +11,16 @@ use serde_json::{Value, json};
 use std::io::Write as _;
 use std::sync::Arc;
 
-use fr_wire::services::schedule as schedule_wire;
+use fr_wire::services::{
+    agent, agent_default_model, agent_presets, schedule as schedule_wire, session_persistence,
+    session_title, workspace,
+};
 
 use crate::domain::ScheduleLogError;
 use crate::runtime::RuntimeSignal;
 use crate::service::{
-    DOMAIN_NAME, DOMAIN_TABLE, DOMAIN_VERSION, ScheduleSeams, ScheduleTask, Schedules,
+    COMPATIBLE_DOMAIN_VERSIONS, DOMAIN_NAME, DOMAIN_TABLE, DOMAIN_VERSION, ScheduleSeams,
+    ScheduleTask, Schedules, WorkspaceInfo,
 };
 
 /// The dylib artifact's plugin name.
@@ -45,17 +31,13 @@ pub const PROVIDED_SERVICES: &[&str] = &[schedule_wire::SERVICE_NAME];
 
 /// Every service this artifact injects (descriptor static edges).
 ///
-/// The dsh `ScheduleService.inject` five's fr counterparts:
-/// `storageDomain` → `storage-domain` (the durable task rows),
-/// `agents` → `agent` (the followup write), `sessions` →
-/// `session-persistence` (the flush checkpoint). `builtin-tools` is the
-/// D31 grant target: tools-builtin mounts on every entry while this
-/// plugin only mounts where a schedule backend exists (web/TUI); the
-/// committed target receives the runtime grant for the four forwarded
-/// schedule tools without a reverse static inject that would park
-/// headless/acp/sdk at boot. The `agents.get` delegation-depth read has
-/// no fr wire face yet, so the depth stays the constant zero (the M1
-/// wiring judgment; the W4-b PRD 19.2 entry).
+/// The dsh `ScheduleService.inject` counterparts: `storageDomain`,
+/// `agents`, `sessions`, and `sessionPersistence`; `builtin-tools` is
+/// the D31 grant target for the four forwarded schedule tools. The
+/// remaining faces (`agentPresets`, `agent-default-model`, `workspace`,
+/// `session-title`) ride lazy requires: the schedule plugin must mount
+/// where those faces exist without parking the web/tui boot on a
+/// reverse static edge.
 pub const INJECTED_SERVICES: &[&str] = &[
     "storage-domain",
     "agent",
@@ -63,10 +45,10 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "builtin-tools",
 ];
 
-/// The schedule domain's wire seams (the `fr-tools-builtin`
-/// `WireScheduleSeams` carried verbatim: the storage-domain task rows,
-/// the agent followup, the persistence flush, the kernel emit, and the
-/// constant-zero delegation depth).
+/// Local listen id for `agent/status`.
+const EVENT_AGENT_STATUS: u32 = 1;
+
+/// The schedule domain's wire seams.
 struct WireScheduleSeams {
     link: HostLink,
 }
@@ -74,6 +56,128 @@ struct WireScheduleSeams {
 impl std::fmt::Debug for WireScheduleSeams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WireScheduleSeams").finish_non_exhaustive()
+    }
+}
+
+impl WireScheduleSeams {
+    /// Encodes one request and discards the reply.
+    fn require_ok(&self, service: &str, method: u32, payload: &Value) -> Result<(), String> {
+        let bytes = serde_json::to_vec(payload)
+            .map_err(|error| format!("{service} request encode failed: {error}"))?;
+        self.link.require(service, method, &bytes).map(|_| ())
+    }
+
+    /// Encodes one request and decodes its JSON reply.
+    fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        let bytes = serde_json::to_vec(payload)
+            .map_err(|error| format!("{service} request encode failed: {error}"))?;
+        let reply = self.link.require(service, method, &bytes)?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("{service} reply decode failed: {error}"))
+    }
+
+    /// Reads the workspace baseline (absent registry answers `None`).
+    fn baseline(&self) -> Result<Option<Value>, String> {
+        match self.call(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_BASELINE,
+            &json!({}),
+        ) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                // A composition without the workspace registry has no
+                // archived sessions and no workspace targets.
+                if error.contains("not registered") || error.contains("no service") {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// One workspace projection from the baseline.
+    fn workspace_from_baseline(baseline: &Value, workspace_id: &str) -> Option<WorkspaceInfo> {
+        baseline
+            .get("items")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|item| item.get("workspaceId").and_then(Value::as_str) == Some(workspace_id))
+            .and_then(Self::workspace_info)
+    }
+
+    /// Converts one baseline item into a workspace projection.
+    fn workspace_info(item: &Value) -> Option<WorkspaceInfo> {
+        Some(WorkspaceInfo {
+            workspace_id: item.get("workspaceId")?.as_str()?.to_owned(),
+            path: item.get("path")?.as_str()?.to_owned(),
+            session_ids: item
+                .get("sessionIds")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The header of a live or stored session (`None` when absent).
+    fn session_header(&self, session: &str) -> Result<Option<Value>, String> {
+        let live = self.call(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            &json!({ "sessionId": session }),
+        )?;
+        if live.get("live").and_then(Value::as_bool) == Some(true) {
+            let reply = self.call(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_READ,
+                &json!({
+                    "id": session,
+                    "includeEvents": false,
+                    "includeSurface": false,
+                }),
+            )?;
+            let header = reply.get("header").cloned().unwrap_or(Value::Null);
+            return Ok(Some(if header.is_object() {
+                header
+            } else {
+                json!({ "delegationDepth": 0 })
+            }));
+        }
+        let reply = self.call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            &json!({ "id": session, "includeEvents": false }),
+        )?;
+        let header = reply
+            .get("log")
+            .and_then(|log| log.get("header"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        Ok(header.is_object().then_some(header))
+    }
+
+    /// The default preset id from the roster, when one is declared.
+    fn default_preset(&self) -> Option<String> {
+        let reply = self
+            .call(
+                agent_presets::SERVICE_NAME,
+                agent_presets::METHOD_ROSTER,
+                &json!({}),
+            )
+            .ok()?;
+        reply
+            .get("presets")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|row| row.get("isDefault").and_then(Value::as_bool) == Some(true))
+            .and_then(|row| row.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 }
 
@@ -137,11 +241,14 @@ impl ScheduleSeams for WireScheduleSeams {
         Ok(())
     }
 
+    fn delete_tasks(&self, ids: &[String]) -> Result<usize, String> {
+        for id in ids {
+            self.delete_task(id)?;
+        }
+        Ok(ids.len())
+    }
+
     fn emit_changed(&self) {
-        // The advisory is enqueue-and-return; an emit refusal is a
-        // dropped notification, never a caller failure (the dsh
-        // emitChanged swallowing judgment). The kernel logger surface
-        // carries the diagnostic when the emit fails.
         if let Err(error) = self.link.emit_checked("schedule/changed", b"{}") {
             let _ = writeln!(
                 std::io::stderr(),
@@ -150,57 +257,214 @@ impl ScheduleSeams for WireScheduleSeams {
         }
     }
 
-    fn delegation_depth(&self, _session: &str) -> u32 {
-        // The M1 composition has no delegation registry yet (the batch-0
-        // refusal-arm-in-place ruling): every session reads as a
-        // top-level caller until the delegation registry lands. The W4-b
-        // PRD 19.2 entry records the kept judgment.
-        0
+    fn session_depth(&self, session: &str) -> Result<Option<u32>, String> {
+        let Some(header) = self.session_header(session)? else {
+            return Ok(None);
+        };
+        let depth = header
+            .get("delegationDepth")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Ok(Some(u32::try_from(depth).unwrap_or(u32::MAX)))
+    }
+
+    fn archived_session_ids(&self) -> Vec<String> {
+        self.baseline()
+            .ok()
+            .flatten()
+            .and_then(|baseline| baseline.get("archivedSessionIds").cloned())
+            .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+            .unwrap_or_default()
+    }
+
+    fn workspace(&self, workspace_id: &str) -> Option<WorkspaceInfo> {
+        let baseline = self.baseline().ok().flatten()?;
+        Self::workspace_from_baseline(&baseline, workspace_id)
+    }
+
+    fn workspace_by_main_directory(
+        &self,
+        directory: &str,
+    ) -> Result<Option<WorkspaceInfo>, String> {
+        let Some(baseline) = self.baseline()? else {
+            return Ok(None);
+        };
+        let matches: Vec<WorkspaceInfo> = baseline
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.get("path").and_then(Value::as_str) == Some(directory))
+            .filter_map(Self::workspace_info)
+            .collect();
+        Ok(if matches.len() == 1 {
+            matches.into_iter().next()
+        } else {
+            None
+        })
+    }
+
+    fn attach_session(&self, workspace_id: &str, session: &str) -> Result<(), String> {
+        self.require_ok(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_ATTACH_SESSION,
+            &json!({ "workspaceId": workspace_id, "sessionId": session }),
+        )
+    }
+
+    fn can_create_session(&self) -> bool {
+        true
+    }
+
+    fn create_session(&self, session_id: &str, create: &Value) -> Result<(), String> {
+        let workspace_id = create.get("workspaceId").and_then(Value::as_str);
+        let cwd = if let Some(id) = workspace_id {
+            self.workspace(id)
+                .map(|workspace| workspace.path)
+                .ok_or_else(|| format!("workspace \"{id}\" not found"))?
+        } else {
+            create.get("cwd").and_then(Value::as_str).map_or_else(
+                || {
+                    std::env::current_dir()
+                        .ok()
+                        .and_then(|path| path.to_str().map(str::to_owned))
+                        .unwrap_or_else(|| "/".to_owned())
+                },
+                str::to_owned,
+            )
+        };
+        let requested = create
+            .get("agentPreset")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let preset = if let Some(preset) = &requested {
+            self.require_ok(
+                agent_presets::SERVICE_NAME,
+                agent_presets::METHOD_READ_DOCUMENT,
+                &json!({ "agentPreset": preset }),
+            )?;
+            Some(preset.clone())
+        } else {
+            self.default_preset()
+        };
+        let mut request = json!({
+            "sessionId": session_id,
+            "cwd": cwd,
+            "meta": { "cwd": cwd },
+        });
+        if let Some(preset) = &preset {
+            request["meta"]["agentPreset"] = json!(preset);
+        }
+        if let Ok(selection) = self.call(
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            &json!({}),
+        ) {
+            for key in ["provider", "model", "reasoningEffort"] {
+                if let Some(value) = selection.get(key) {
+                    request[key] = value.clone();
+                }
+            }
+        }
+        self.require_ok(agent::SERVICE_NAME, agent::METHOD_CREATE, &request)?;
+        if let Some(preset) = &preset {
+            self.require_ok(
+                agent_presets::SERVICE_NAME,
+                agent_presets::METHOD_SELECT,
+                &json!({ "agentId": session_id, "agentPreset": preset }),
+            )?;
+        }
+        if let Some(id) = workspace_id {
+            self.require_ok(
+                workspace::SERVICE_NAME,
+                workspace::METHOD_ATTACH_SESSION,
+                &json!({ "workspaceId": id, "sessionId": session_id }),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn resolve_agent(&self, session: &str) -> Result<(), String> {
+        let live = self.call(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            &json!({ "sessionId": session }),
+        )?;
+        if live.get("live").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        self.require_ok(
+            agent::SERVICE_NAME,
+            agent::METHOD_RESUME,
+            &json!({ "sessionId": session }),
+        )
+    }
+
+    fn agent_status(&self, session: &str) -> Option<String> {
+        let live = self
+            .call(
+                agent::SERVICE_NAME,
+                agent::METHOD_LIVE,
+                &json!({ "sessionId": session }),
+            )
+            .ok()?;
+        if live.get("live").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let reply = self
+            .call(
+                agent::SERVICE_NAME,
+                agent::METHOD_STATUS,
+                &json!({ "sessionId": session }),
+            )
+            .ok()?;
+        reply
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 
     fn followup(&self, session: &str, message: &Value) -> Result<(), String> {
-        // The dsh schedule delivery resolves the bound Session through
-        // `sessionController.resolveAgent`, which resumes a stored Session
-        // before the followup. Without this a reminder bound to a cold
-        // session fails with "agent ... is not registered" and stays
-        // overdue forever.
-        let live = self
-            .link
-            .require(
-                fr_wire::services::agent::SERVICE_NAME,
-                fr_wire::services::agent::METHOD_LIVE,
-                &serde_json::to_vec(&json!({ "sessionId": session }))
-                    .map_err(|error| format!("live encode failed: {error}"))?,
-            )
-            .ok()
-            .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
-            .and_then(|value| value.get("live").and_then(Value::as_bool))
-            .unwrap_or(false);
-        if !live {
-            self.link.require(
-                fr_wire::services::agent::SERVICE_NAME,
-                fr_wire::services::agent::METHOD_RESUME,
-                &serde_json::to_vec(&json!({ "sessionId": session }))
-                    .map_err(|error| format!("resume encode failed: {error}"))?,
-            )?;
-        }
-        self.link.require(
-            fr_wire::services::agent::SERVICE_NAME,
-            fr_wire::services::agent::METHOD_FOLLOWUP,
-            &serde_json::to_vec(&json!({ "sessionId": session, "message": message }))
-                .map_err(|error| format!("followup encode failed: {error}"))?,
-        )?;
-        Ok(())
+        self.require_ok(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            &json!({ "sessionId": session, "message": message }),
+        )
+    }
+
+    fn inject(&self, session: &str, message: &Value) -> Result<(), String> {
+        self.require_ok(
+            agent::SERVICE_NAME,
+            agent::METHOD_INJECT,
+            &json!({ "sessionId": session, "message": message }),
+        )
     }
 
     fn flush(&self, session: &str) -> Result<(), String> {
-        self.link.require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_SESSION_FLUSH,
-            &serde_json::to_vec(&json!({ "id": session }))
-                .map_err(|error| format!("flush encode failed: {error}"))?,
+        self.require_ok(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_FLUSH,
+            &json!({ "id": session }),
+        )
+    }
+
+    fn session_has_title(&self, session: &str) -> Result<bool, String> {
+        let reply = self.call(
+            session_title::SERVICE_NAME,
+            session_title::METHOD_GET,
+            &json!({ "id": session }),
         )?;
-        Ok(())
+        Ok(reply
+            .get("snapshot")
+            .is_some_and(|snapshot| !snapshot.is_null()))
+    }
+
+    fn session_title_rename(&self, session: &str, title: &str) -> Result<(), String> {
+        self.require_ok(
+            session_title::SERVICE_NAME,
+            session_title::METHOD_RENAME,
+            &json!({ "id": session, "title": title }),
+        )
     }
 }
 
@@ -209,15 +473,12 @@ fn validate_task_row(row: &Value) -> Result<ScheduleTask, ScheduleLogError> {
     ScheduleTask::from_value(row)
 }
 
-/// Opens the schedule storage domain over the two-phase protocol: the
-/// prepared snapshot's rows decode against the task schema, a stored key
-/// that differs from its record id closes the domain before the refusal,
-/// and the validated open commits (the dsh `ready` arm; a refusal
-/// declines the activation fail-closed).
+/// Opens the schedule storage domain over the two-phase protocol.
 fn open_schedule_domain(link: &HostLink) -> Option<()> {
     let payload = serde_json::to_vec(&json!({
         "name": DOMAIN_NAME,
         "version": DOMAIN_VERSION,
+        "compatibleVersions": COMPATIBLE_DOMAIN_VERSIONS,
         "tables": [DOMAIN_TABLE],
         "hasGlobal": false,
     }))
@@ -267,6 +528,69 @@ fn open_schedule_domain(link: &HostLink) -> Option<()> {
     valid.then_some(())
 }
 
+/// The deployment limits parsed from the activation config.
+#[derive(Debug, Clone, Copy)]
+struct ScheduleConfig {
+    retention: (i64, i64),
+    new_session_interval_seconds: i64,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            retention: (
+                crate::service::DEFAULT_DELIVERY_HISTORY_DAYS,
+                crate::service::DEFAULT_DELIVERY_HISTORY_RECORDS,
+            ),
+            new_session_interval_seconds: crate::service::DEFAULT_NEW_SESSION_INTERVAL_SECONDS,
+        }
+    }
+}
+
+/// Reads one bounded integer config key.
+fn bounded_integer(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    min: i64,
+    max: i64,
+    default: i64,
+) -> Result<i64, String> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_i64()
+            .filter(|number| (min..=max).contains(number))
+            .ok_or_else(|| format!("schedule config {key} must be an integer from {min} to {max}")),
+    }
+}
+
+/// Parses the activation config document.
+fn config_from(config_bytes: &[u8]) -> Result<ScheduleConfig, String> {
+    let value: Value = if config_bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(config_bytes)
+            .map_err(|error| format!("schedule config must be JSON: {error}"))?
+    };
+    let value = if value.is_null() { json!({}) } else { value };
+    let object = value
+        .as_object()
+        .ok_or_else(|| "schedule config must be an object".to_owned())?;
+    let days = bounded_integer(object, "delivery-history-days", 1, 3_650, 30)?;
+    let records = bounded_integer(object, "delivery-history-records", 1, 10_000, 200)?;
+    let interval = bounded_integer(
+        object,
+        "new-session-interval-seconds",
+        crate::service::DEFAULT_NEW_SESSION_INTERVAL_SECONDS,
+        crate::service::MAX_NEW_SESSION_INTERVAL_SECONDS,
+        crate::service::DEFAULT_NEW_SESSION_INTERVAL_SECONDS,
+    )?;
+    Ok(ScheduleConfig {
+        retention: (days, records),
+        new_session_interval_seconds: interval,
+    })
+}
+
 /// The shell state: the copied vtable plus the per-activation service.
 #[derive(Debug)]
 pub struct ShellState {
@@ -289,16 +613,29 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": {},
+        "listen": { "agent/status": EVENT_AGENT_STATUS },
     })
     .to_string()
 }
 
-/// Builds the service over the wire seams and opens the domain (the
-/// activation's fallible face; `None` declines fail-closed).
-fn build_schedules(link: HostLink) -> Option<(Arc<Schedules>, Arc<RuntimeSignal>)> {
+/// Builds the service over the wire seams and opens the domain.
+fn build_schedules(
+    link: HostLink,
+    config: ScheduleConfig,
+) -> Option<(Arc<Schedules>, Arc<RuntimeSignal>)> {
     open_schedule_domain(&link)?;
-    let schedules = Arc::new(Schedules::new(Box::new(WireScheduleSeams { link })));
+    let schedules = Arc::new(Schedules::with_clock_and_limits(
+        Box::new(WireScheduleSeams { link }),
+        config.retention,
+        config.new_session_interval_seconds,
+        Box::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| {
+                    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+                })
+        }),
+    ));
     let signal = Arc::new(RuntimeSignal::default());
     schedules.bind_signal(Arc::clone(&signal));
     Some((schedules, signal))
@@ -319,79 +656,68 @@ pub fn serve_schedule(state: &ShellState, method: u32, payload: &[u8]) -> Result
     } else {
         serde_json::from_slice(payload).map_err(|error| format!("payload must be JSON: {error}"))?
     };
+    let actor = request
+        .get("actorSessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let reply = match method {
         schedule_wire::METHOD_DESCRIBE => json!({
             "plugin": PLUGIN_NAME,
             "service": schedule_wire::SERVICE_NAME,
             "abiVersion": ABI_VERSION,
         }),
-        schedule_wire::METHOD_LIST => {
-            let session_id = require_str(&request, "sessionId")?;
-            let records = schedules.list(&session_id).map_err(|error| error.0)?;
-            json!({
-                "records": records
-                    .iter()
-                    .map(crate::domain::ScheduleRecord::to_value)
-                    .collect::<Vec<_>>(),
-            })
-        }
-        schedule_wire::METHOD_CATALOG => {
-            json!({ "entries": schedules.catalog().map_err(|error| error.0)? })
-        }
-        schedule_wire::METHOD_HISTORY => {
-            let session_id = require_str(&request, "sessionId")?;
-            let id = require_str(&request, "id")?;
-            let limit = request.get("limit").and_then(Value::as_i64);
-            // The grammar refusal is a value (the dsh `history` throws
-            // the input error before the table lookup; the fr
-            // value-face precedent carries {code, message}).
-            let grammar_bad = !limit.is_some_and(|limit| (1..=100).contains(&limit));
-            if grammar_bad {
-                json!({
-                    "code": "invalid_rule",
-                    "message": "Delivery history limit must be a safe integer from 1 through 100.",
-                })
-            } else {
-                let before = request
-                    .get("before")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned);
-                crate::occurrences::delivery_history_page_value(
-                    schedules,
-                    &session_id,
-                    &id,
-                    limit.unwrap_or_default(),
-                    before.as_deref(),
-                )
-            }
-        }
         schedule_wire::METHOD_CREATE => {
-            let session_id = require_str(&request, "sessionId")?;
-            match schedules.create(&session_id, &request) {
-                Ok(record) => json!({ "record": record.to_value() }),
-                // The grammar/refusal values ride the OK channel (the
-                // dsh throw maps to the Remote error document; the fr
-                // value-face precedent carries {code, message} as the
-                // reply value).
+            let body = request.get("request").cloned().unwrap_or(Value::Null);
+            match schedules.create(&body, actor.as_deref()) {
+                Ok(entry) => entry,
                 Err(error) => error.to_error_value(),
             }
         }
-        schedule_wire::METHOD_DELETE => {
-            let session_id = require_str(&request, "sessionId")?;
+        schedule_wire::METHOD_LIST => {
+            let body = request.get("request").cloned().unwrap_or(json!({}));
+            match schedules.list(&body) {
+                Ok(page) => page,
+                Err(error) => error.to_error_value(),
+            }
+        }
+        schedule_wire::METHOD_CATALOG => match schedules.catalog() {
+            Ok(entries) => json!({ "entries": entries }),
+            Err(error) => json!({ "code": "internal_error", "message": error.0 }),
+        },
+        schedule_wire::METHOD_VIEW => {
             let id = require_str(&request, "id")?;
-            match schedules.delete(&session_id, &id) {
-                Ok(value) => value,
+            match schedules.view(&id) {
+                Ok(entry) => entry,
+                Err(error) => json!({ "code": "internal_error", "message": error.0 }),
+            }
+        }
+        schedule_wire::METHOD_HISTORY => match schedules.history(&request) {
+            Ok(page) => page,
+            Err(error) => error.to_error_value(),
+        },
+        schedule_wire::METHOD_EDIT => {
+            let body = request.get("request").cloned().unwrap_or(Value::Null);
+            match schedules.edit(&body, actor.as_deref()) {
+                Ok(result) => result,
                 Err(error) => error.to_error_value(),
             }
         }
-        schedule_wire::METHOD_UPDATE => {
-            let session_id = require_str(&request, "sessionId")?;
-            match schedules.update(&session_id, &request) {
-                Ok(value) => value,
+        schedule_wire::METHOD_DELETE_INACTIVE => match schedules.delete_inactive() {
+            Ok(result) => result,
+            Err(error) => error.to_error_value(),
+        },
+        schedule_wire::METHOD_RUN => {
+            let id = require_str(&request, "id")?;
+            match crate::runtime::run_now(schedules, &id) {
+                Ok(Some((task, true))) => schedules.entry(&task),
+                Ok(Some((_, false))) => {
+                    json!({ "id": id, "code": "schedule_execution_pending" })
+                }
+                Ok(None) => json!({ "id": id, "code": "schedule_not_found" }),
                 Err(error) => error.to_error_value(),
             }
         }
+        schedule_wire::METHOD_DELIVERY_LIMITS => schedules.delivery_limits(),
         other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
     };
     serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
@@ -438,8 +764,8 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     let copied = if host.is_null() {
         None
@@ -455,20 +781,30 @@ unsafe extern "C" fn setup(
         );
         return std::ptr::null_mut();
     };
+    let config_bytes: &[u8] = if config_len == 0 || config.is_null() {
+        &[]
+    } else {
+        // SAFETY: the host contract delivers `config_len` readable bytes.
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
+    };
+    let config = match config_from(config_bytes) {
+        Ok(config) => config,
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PLUGIN_NAME}: activation declined (invalid config: {error})"
+            );
+            return std::ptr::null_mut();
+        }
+    };
     let link = HostLink::new(host_value);
-    let Some((schedules, signal)) = build_schedules(link) else {
+    let Some((schedules, signal)) = build_schedules(link, config) else {
         let _ = writeln!(
             std::io::stderr(),
             "{PLUGIN_NAME}: activation declined (domain open failed)"
         );
         return std::ptr::null_mut();
     };
-    // The D31 grant: `fr-tools-builtin` registers the four schedule_*
-    // tools on every entry, but this plugin mounts only where a schedule
-    // backend exists. The grant lets the committed `builtin-tools` face
-    // forward require calls without a reverse static inject (which would
-    // park headless/acp/sdk at boot because no fr-schedule row exists
-    // there); when this plugin is absent the tools stay fail-closed.
     if let Err(error) = link.grant(
         fr_wire::services::builtin::SERVICE_NAME,
         schedule_wire::SERVICE_NAME,
@@ -480,9 +816,6 @@ unsafe extern "C" fn setup(
         close_schedule_domain(&link);
         return std::ptr::null_mut();
     }
-    // The plugin-owned worker spawns only after every fallible step: a
-    // failed activation cannot leak a thread (the notice-worker pump
-    // discipline).
     let worker = crate::runtime::spawn(Arc::clone(&schedules), Arc::clone(&signal));
     let state = Box::new(ShellState {
         host: copied,
@@ -506,8 +839,6 @@ unsafe extern "C" fn call(
     if handle.is_null() {
         return STATUS_FAILED;
     }
-    // The host contract delivers `in_data` valid for `in_len` readable
-    // bytes; an empty payload arrives as null/0.
     let payload: &[u8] = if in_len == 0 || in_data.is_null() {
         &[]
     } else {
@@ -536,18 +867,47 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    STATUS_FAILED
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle was produced by `setup` and stays valid until
+    // the matching `teardown`; the host serializes calls.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    let bytes: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
+    };
+    if event != EVENT_AGENT_STATUS {
+        return STATUS_FAILED;
+    }
+    if let Some(schedules) = state.schedules.as_ref()
+        && let Ok(payload) = serde_json::from_slice::<Value>(bytes)
+    {
+        let session = payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let status = payload.get("status").and_then(Value::as_str).unwrap_or("");
+        if status == "idle" && !session.is_empty() {
+            schedules.release_idle_session(session);
+        }
+    }
+    // SAFETY: host buffer contract.
+    let _ = unsafe { write_out(br#"{"observed":true}"#, out, cap, out_len) };
+    STATUS_OK
 }
 
 const unsafe extern "C" fn on_next(
@@ -569,20 +929,12 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let mut state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
-    // The runtime stops first (the signal wake makes the wait return),
-    // then the join bounds the teardown at one in-flight delivery (the
-    // dsh `dispose` arm: stop the timer and drain an accepted delivery
-    // before storage closes). The partial move is intended: the handle
-    // is consumed by the join, the rest of the state drops after.
     if let Some(signal) = &state.signal {
         signal.shutdown();
     }
     if let Some(worker) = state.worker.take() {
         let _ = worker.join();
     }
-    // Close the storage domain so a same-process re-arm reopens cleanly
-    // (the fr-workspace teardown judgment; a refused close is a warning —
-    // the domain owner retires it with the tree anyway).
     if let (Some(link), Some(_)) = (&state.link, &state.schedules) {
         close_schedule_domain(link);
     }
@@ -616,15 +968,16 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, descriptor_json};
+    use super::{INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, config_from, descriptor_json};
 
     #[test]
-    fn the_descriptor_names_the_schedule_face_and_the_three_edges() {
+    fn the_descriptor_names_the_schedule_face_and_the_edges() {
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor json");
         assert_eq!(value["name"], serde_json::json!(PLUGIN_NAME));
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
         assert_eq!(value["inject"], serde_json::json!(INJECTED_SERVICES));
+        assert_eq!(value["listen"], serde_json::json!({ "agent/status": 1 }));
         assert_eq!(PROVIDED_SERVICES, &["schedule"]);
         assert_eq!(
             INJECTED_SERVICES,
@@ -636,571 +989,19 @@ mod tests {
             ]
         );
     }
-}
 
-#[cfg(test)]
-mod wire_tests {
-    use super::{ShellState, dispatch};
-    use crate::runtime::RuntimeSignal;
-    use crate::service::Schedules;
-    use crate::service::{ScheduleSeams, ScheduleTask};
-    use serde_json::{Value, json};
-    use std::sync::Arc;
-
-    /// A scripted seams double (the service tests' shape, re-declared
-    /// here because the service module's double is cfg(test)-local to
-    /// its own module tree).
-    #[derive(Default)]
-    struct WireSeams {
-        rows: std::sync::Mutex<std::collections::BTreeMap<String, Value>>,
-        changed: std::sync::atomic::AtomicUsize,
-        followups: std::sync::Mutex<Vec<String>>,
-        flushes: std::sync::Mutex<Vec<String>>,
-        depth: u32,
-    }
-
-    impl std::fmt::Debug for WireSeams {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("WireSeams").finish_non_exhaustive()
-        }
-    }
-
-    impl ScheduleSeams for WireSeams {
-        fn table_entries(&self) -> Result<Vec<(String, Value)>, String> {
-            Ok(self
-                .rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect())
-        }
-
-        fn put_task(&self, id: &str, task: &Value) -> Result<(), String> {
-            self.rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(id.to_owned(), task.clone());
-            Ok(())
-        }
-
-        fn delete_task(&self, id: &str) -> Result<(), String> {
-            self.rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(id);
-            Ok(())
-        }
-
-        fn emit_changed(&self) {
-            self.changed
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-
-        fn delegation_depth(&self, _session: &str) -> u32 {
-            self.depth
-        }
-
-        fn followup(&self, session: &str, _message: &Value) -> Result<(), String> {
-            self.followups
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(session.to_owned());
-            Ok(())
-        }
-
-        fn flush(&self, session: &str) -> Result<(), String> {
-            self.flushes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(session.to_owned());
-            Ok(())
-        }
-    }
-
-    /// Assembles a serving state over the scripted seams (the dispatch
-    /// faces read the service directly; the runtime thread stays
-    /// unspawned — the delivery test drives it synchronously).
-    fn serving(seams: WireSeams) -> (ShellState, Arc<WireSeams>) {
-        let shared = Arc::new(seams);
-        let schedules = Arc::new(Schedules::new(Box::new(SharedSeams(Arc::clone(&shared)))));
-        let signal = Arc::new(RuntimeSignal::default());
-        schedules.bind_signal(Arc::clone(&signal));
-        (
-            ShellState {
-                host: None,
-                schedules: Some(schedules),
-                signal: Some(signal),
-                worker: None,
-                link: None,
-            },
-            shared,
+    #[test]
+    fn config_reads_the_kebab_limits_and_refuses_out_of_range() {
+        let config = config_from(
+            br#"{"delivery-history-days": 7, "delivery-history-records": 50, "new-session-interval-seconds": 120}"#,
         )
-    }
-
-    /// The alias handle the state's service reads through (the two
-    /// owners share one double; the service tests' `SharedSeams`
-    /// judgment).
-    struct SharedSeams(Arc<WireSeams>);
-
-    impl std::fmt::Debug for SharedSeams {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("SharedSeams").finish_non_exhaustive()
-        }
-    }
-
-    impl ScheduleSeams for SharedSeams {
-        fn table_entries(&self) -> Result<Vec<(String, Value)>, String> {
-            self.0.table_entries()
-        }
-
-        fn put_task(&self, id: &str, task: &Value) -> Result<(), String> {
-            self.0.put_task(id, task)
-        }
-
-        fn delete_task(&self, id: &str) -> Result<(), String> {
-            self.0.delete_task(id)
-        }
-
-        fn emit_changed(&self) {
-            self.0.emit_changed();
-        }
-
-        fn delegation_depth(&self, session: &str) -> u32 {
-            self.0.delegation_depth(session)
-        }
-
-        fn followup(&self, session: &str, message: &Value) -> Result<(), String> {
-            self.0.followup(session, message)
-        }
-
-        fn flush(&self, session: &str) -> Result<(), String> {
-            self.0.flush(session)
-        }
-    }
-
-    fn call(state: &ShellState, method: u32, payload: Value) -> Value {
-        let bytes = serde_json::to_vec(&payload).expect("payload json");
-        // The document is consumed by the encode (the moved value is the
-        // wire request; the reply is the caller's).
-        drop(payload);
-        let reply = dispatch(state, method, &bytes).expect("dispatch answers");
-        serde_json::from_slice(&reply).expect("reply json")
-    }
-
-    /// The two-phase open refuses a stored row whose key differs from
-    /// its record id (the activation gate; the migrated judgment
-    /// verbatim).
-    #[test]
-    fn open_refuses_a_row_unbound_to_its_record_id() {
-        let row = json!({
-            "sessionId": "s1",
-            "record": {
-                "id": "schedule-1",
-                "kind": "after",
-                "title": "T",
-                "prompt": "p",
-                "afterSeconds": 60,
-                "scheduledAt": "2030-01-01T00:00:00.000Z",
-            },
-            "status": "active",
-        });
-        let task = ScheduleTask::from_value(&row).expect("the bound row decodes");
-        let _ = task;
-        // The binding check itself: the key/id mismatch is the refusal
-        // arm `open_schedule_domain` drives (its require face is the
-        // host vtable, which this unit face cannot copy — the decode
-        // gate and the binding predicate pin the same fact here).
-        let mismatched_key = "schedule-OTHER";
-        let bound = row
-            .get("record")
-            .and_then(|record| record.get("id"))
-            .and_then(Value::as_str)
-            .is_some_and(|id| id == mismatched_key);
-        assert!(!bound, "the mismatched key must not bind");
-        let bound = row
-            .get("record")
-            .and_then(|record| record.get("id"))
-            .and_then(Value::as_str)
-            .is_some_and(|id| id == "schedule-1");
-        assert!(bound, "the matching key binds");
-    }
-
-    /// The forwarded create persists the row and raises the changed
-    /// edge (the tool forwarder's wire face).
-    #[test]
-    fn create_over_the_wire_persists_and_emits() {
-        let (state, seams) = serving(WireSeams::default());
-        let reply = call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s1",
-                "title": "Report",
-                "prompt": "write the report",
-                "after_seconds": 60,
-            }),
-        );
-        assert_eq!(reply["record"]["kind"], json!("after"));
-        assert_eq!(reply["record"]["title"], json!("Report"));
-        assert_eq!(
-            seams.changed.load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "the durable write raised one changed edge"
-        );
-        {
-            let rows = seams
-                .rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert_eq!(rows.len(), 1);
-            let row = rows.values().next().expect("one stored row");
-            assert_eq!(row["sessionId"], json!("s1"));
-            assert_eq!(row["status"], json!("active"));
-            drop(rows);
-        }
-    }
-
-    /// The list face filters by session in storage order (the five
-    /// `@Remote` faces over the scripted storage).
-    #[test]
-    fn wire_list_filters_by_session_in_storage_order() {
-        let (state, seams) = serving(WireSeams::default());
-        for session in ["s1", "s2"] {
-            call(
-                &state,
-                super::schedule_wire::METHOD_CREATE,
-                json!({
-                    "sessionId": session,
-                    "title": format!("T-{session}"),
-                    "prompt": "p",
-                    "after_seconds": 60,
-                }),
-            );
-        }
-        let listed = call(
-            &state,
-            super::schedule_wire::METHOD_LIST,
-            json!({ "sessionId": "s1" }),
-        );
-        let records = listed["records"].as_array().expect("records");
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["title"], json!("T-s1"));
-        let _ = seams;
-    }
-
-    /// The catalog face sorts by target then id and carries the
-    /// binding/status (the `@Remote('catalog')` shape).
-    #[test]
-    fn wire_catalog_sorts_by_target_then_id() {
-        let (state, _seams) = serving(WireSeams::default());
-        call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s1", "title": "A", "prompt": "p",
-                "after_seconds": 60,
-            }),
-        );
-        call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s2", "title": "B", "prompt": "p",
-                "after_seconds": 120,
-            }),
-        );
-        let entries = call(&state, super::schedule_wire::METHOD_CATALOG, json!({}))["entries"]
-            .as_array()
-            .expect("entries")
-            .clone();
-        assert_eq!(entries.len(), 2);
-        // Both anchored from the same wall clock: the shorter delay
-        // targets first.
-        assert_eq!(entries[0]["title"], json!("A"));
-        assert_eq!(entries[1]["title"], json!("B"));
-        for entry in &entries {
-            assert!(entry.get("sessionId").is_some(), "the binding rides");
-            assert!(entry.get("status").is_some(), "the status rides");
-        }
-    }
-
-    /// The history face refuses out-of-range limits with the stable
-    /// `invalid_rule` value (the dsh `history` grammar).
-    #[test]
-    fn wire_history_refuses_out_of_range_limit() {
-        let (state, _seams) = serving(WireSeams::default());
-        for limit in [0, 101] {
-            let bytes = serde_json::to_vec(&json!({
-                "sessionId": "s1", "id": "schedule-1", "limit": limit,
-            }))
-            .expect("payload json");
-            let reply = dispatch(&state, super::schedule_wire::METHOD_HISTORY, &bytes)
-                .expect("the face answers the grammar refusal as a value");
-            let value: Value = serde_json::from_slice(&reply).expect("reply json");
-            // The grammar refusal is a value (the dsh `history` throws
-            // the input error before the table lookup; the fr
-            // value-face precedent carries {code, message}).
-            assert_eq!(
-                value["code"],
-                json!("invalid_rule"),
-                "limit {limit} refuses"
-            );
-            assert_eq!(
-                value["message"],
-                json!("Delivery history limit must be a safe integer from 1 through 100.")
-            );
-        }
-    }
-
-    /// The history face pages newest-first with the exclusive message
-    /// cursor (the dsh `deliveryHistoryPage` over the fallback).
-    #[test]
-    fn wire_history_pages_by_message_cursor() {
-        let (state, seams) = serving(WireSeams::default());
-        let created = call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s1", "title": "T", "prompt": "p",
-                "after_seconds": 60,
-            }),
-        );
-        let id = created["record"]["id"].as_str().expect("id").to_owned();
-        // Seed the history through the storage rows (the runtime is the
-        // only writer in production; the face reads what it stores).
-        let rows = seams
-            .rows
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut row = rows.get(&id).expect("the stored row").clone();
-        drop(rows);
-        let history = json!({
-            "records": [
-                { "scheduledAt": "2030-01-01T00:00:00.000Z", "deliveredAt": "2030-01-01T00:00:01.000Z", "messageId": "m1", "prompt": "p" },
-                { "scheduledAt": "2030-01-01T00:01:00.000Z", "deliveredAt": "2030-01-01T00:01:01.000Z", "messageId": "m2", "prompt": "p" },
-                { "scheduledAt": "2030-01-01T00:02:00.000Z", "deliveredAt": "2030-01-01T00:02:01.000Z", "messageId": "m3", "prompt": "p" },
-                { "scheduledAt": "2030-01-01T00:03:00.000Z", "deliveredAt": "2030-01-01T00:03:01.000Z", "messageId": "m4", "prompt": "p" },
-                { "scheduledAt": "2030-01-01T00:04:00.000Z", "deliveredAt": "2030-01-01T00:04:01.000Z", "messageId": "m5", "prompt": "p" },
-            ],
-            "earlierRecordsUnavailable": false,
-            "earlierRecordsPruned": false,
-        });
-        row["deliveryHistory"] = history;
-        // The receipt pairing refinement: the lastDelivery must match
-        // the latest saved record, so the seed sets it too.
-        row["lastDelivery"] = json!({
-            "scheduledAt": "2030-01-01T00:04:00.000Z",
-            "deliveredAt": "2030-01-01T00:04:01.000Z",
-            "messageId": "m5",
-        });
-        {
-            let mut rows = seams
-                .rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            rows.insert(id.clone(), row);
-            drop(rows);
-        }
-        let page_one = call(
-            &state,
-            super::schedule_wire::METHOD_HISTORY,
-            json!({ "sessionId": "s1", "id": id, "limit": 2 }),
-        );
-        let records = page_one["records"].as_array().expect("records");
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0]["messageId"], json!("m5"), "newest-first");
-        assert_eq!(records[1]["messageId"], json!("m4"));
-        assert_eq!(page_one["nextBefore"], json!("m4"));
-        assert_eq!(page_one["retention"]["days"], json!(30));
-        assert_eq!(page_one["retention"]["records"], json!(200));
-        let page_two = call(
-            &state,
-            super::schedule_wire::METHOD_HISTORY,
-            json!({ "sessionId": "s1", "id": id, "limit": 2, "before": "m4" }),
-        );
-        let two = page_two["records"].as_array().expect("records");
-        assert_eq!(two[0]["messageId"], json!("m3"));
-        assert_eq!(two[1]["messageId"], json!("m2"));
-        assert_eq!(page_two["nextBefore"], json!("m2"));
-        let ghost = call(
-            &state,
-            super::schedule_wire::METHOD_HISTORY,
-            json!({ "sessionId": "s1", "id": id, "limit": 2, "before": "ghost" }),
-        );
-        assert_eq!(ghost["code"], json!("delivery_cursor_not_found"));
-    }
-
-    /// The delete face answers the not-found value shape (the dsh
-    /// idempotent miss) and removes the bound row with its deliveries.
-    #[test]
-    fn wire_delete_answers_the_not_found_value() {
-        let (state, seams) = serving(WireSeams::default());
-        let created = call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s1", "title": "T", "prompt": "p",
-                "after_seconds": 60,
-            }),
-        );
-        let id = created["record"]["id"].as_str().expect("id").to_owned();
-        let wrong_session = call(
-            &state,
-            super::schedule_wire::METHOD_DELETE,
-            json!({ "sessionId": "s2", "id": id }),
-        );
-        assert_eq!(wrong_session["deleted"], json!(false));
-        assert_eq!(wrong_session["code"], json!("schedule_not_found"));
-        let right = call(
-            &state,
-            super::schedule_wire::METHOD_DELETE,
-            json!({ "sessionId": "s1", "id": id }),
-        );
-        assert_eq!(right["deleted"], json!(true));
-        {
-            let rows = seams
-                .rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert!(rows.is_empty(), "the row and its deliveries go together");
-            drop(rows);
-        }
-    }
-
-    /// The update face carries the CAS value shapes (the conflict, the
-    /// ended, the binding miss, and the subagent refusal).
-    #[test]
-    fn wire_update_carries_the_cas_value_shapes() {
-        let (state, _seams) = serving(WireSeams::default());
-        let created = call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s1", "title": "T", "prompt": "p",
-                "after_seconds": 60,
-            }),
-        );
-        let id = created["record"]["id"].as_str().expect("id").to_owned();
-        let expected = created["record"].clone();
-        // The conflict: a stale expected record without mutating.
-        let conflict = call(
-            &state,
-            super::schedule_wire::METHOD_UPDATE,
-            json!({
-                "sessionId": "s1", "id": id,
-                "expected": { "id": id, "kind": "at", "title": "T", "prompt": "p", "scheduledAt": "2000-01-01T00:00:00.000Z" },
-                "prompt": "raced",
-            }),
-        );
-        assert_eq!(conflict["updated"], json!(false));
-        assert_eq!(conflict["code"], json!("schedule_conflict"));
-        // The binding miss: a wrong session answers the not-found value.
-        let miss = call(
-            &state,
-            super::schedule_wire::METHOD_UPDATE,
-            json!({ "sessionId": "s2", "id": id, "expected": expected }),
-        );
-        assert_eq!(miss["code"], json!("schedule_not_found"));
-        // The subagent refusal (the depth seam injects a child depth).
-        drop(state);
-        let (child_state, _child_seams) = serving(WireSeams {
-            depth: 1,
-            ..WireSeams::default()
-        });
-        let refusal = call(
-            &child_state,
-            super::schedule_wire::METHOD_UPDATE,
-            json!({ "sessionId": "s1", "id": id, "expected": expected }),
-        );
-        assert_eq!(refusal["code"], json!("subagent_session"));
-        assert_eq!(
-            refusal["message"],
-            json!(
-                "This Session belongs to subagent routing, which never receives reminder delivery."
-            )
-        );
-    }
-
-    /// The due task delivers through the wire seams and commits its
-    /// post-delivery state (the migrated runtime's drive, driven
-    /// synchronously through the service handle the state carries).
-    #[test]
-    fn the_due_task_delivers_and_commits() {
-        let (state, seams) = serving(WireSeams::default());
-        let created = call(
-            &state,
-            super::schedule_wire::METHOD_CREATE,
-            json!({
-                "sessionId": "s1", "title": "T", "prompt": "write it",
-                "after_seconds": 1,
-            }),
-        );
-        let id = created["record"]["id"].as_str().expect("id").to_owned();
-        // The runtime thread: the real activation spawns it after the
-        // fallible steps; the poll waits for the commit (no shutdown
-        // race), and the tail stops the signal.
-        let worker = crate::runtime::spawn(
-            Arc::new(Schedules::new(Box::new(SharedSeams(Arc::clone(&seams))))),
-            Arc::clone(state.signal.as_ref().expect("the bound signal")),
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1_400));
-        let committed = (|| {
-            for _ in 0..40 {
-                {
-                    let rows = seams
-                        .rows
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if rows.get(&id).and_then(|row| row.get("status")) == Some(&json!("inactive")) {
-                        return true;
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            false
-        })();
-        assert!(committed, "the due one-shot commits within the window");
-        {
-            let rows = seams
-                .rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let row = rows.get(&id).expect("the row survives");
-            assert_eq!(row["status"], json!("inactive"), "the one-shot deactivates");
-            let last = row.get("lastDelivery").expect("the acknowledgment rides");
-            assert!(last["messageId"].is_string());
-            let history = row.get("deliveryHistory").expect("the history rides");
-            assert_eq!(
-                history["records"].as_array().expect("records").len(),
-                1,
-                "the sent prompt is retained"
-            );
-            drop(rows);
-        }
-        assert_eq!(
-            seams
-                .followups
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_slice(),
-            ["s1"],
-            "one followup to the bound session"
-        );
-        assert_eq!(
-            seams
-                .flushes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_slice(),
-            ["s1"],
-            "one flush checkpoint"
-        );
-        // The teardown discipline: the signal shutdown wakes the parked
-        // wait and the join bounds the thread at one in-flight drive.
-        if let Some(signal) = &state.signal {
-            signal.shutdown();
-        }
-        worker.join().expect("the runtime thread joins");
+        .expect("valid config");
+        assert_eq!(config.retention, (7, 50));
+        assert_eq!(config.new_session_interval_seconds, 120);
+        let defaults = config_from(b"").expect("empty config");
+        assert_eq!(defaults.retention, (30, 200));
+        assert_eq!(defaults.new_session_interval_seconds, 60);
+        config_from(br#"{"new-session-interval-seconds": 59}"#).unwrap_err();
+        config_from(br#"{"delivery-history-days": 0}"#).unwrap_err();
     }
 }

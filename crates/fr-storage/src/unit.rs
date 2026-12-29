@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::atomic::write_atomic;
 use crate::error::{FrStorageError, FrStorageErrorCode};
-use crate::format::{UnitState, key_is_safe, parse, parse_record, serialize, serialize_record};
+use crate::format::{UnitState, key_is_safe, parse_record, serialize, serialize_record};
 
 /// The medium layout of one unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,10 +121,11 @@ impl SingleJsonUnit {
                     .map(|table| (table, Map::new()))
                     .collect(),
             },
-            Some(ref text) => parse(
+            Some(ref text) => crate::format::parse_compatible(
                 text,
                 &descriptor.name,
                 descriptor.version,
+                &descriptor.compatible_versions,
                 &descriptor.tables,
             )?,
         };

@@ -1876,6 +1876,7 @@ dependencies = [
  "jiff",
  "regex",
  "serde_json",
+ "sha2",
  "uuid",
 ]
 

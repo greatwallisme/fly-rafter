@@ -263,20 +263,6 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     "Total rounds used when a create request omits its own cap.",
                 ),
                 integer_property(
-                    "delivery-history-days",
-                    1,
-                    Some(3_650),
-                    30,
-                    "Delivery-history window retained per task, in days.",
-                ),
-                integer_property(
-                    "delivery-history-records",
-                    1,
-                    Some(10_000),
-                    200,
-                    "Retained delivery records per task; the older of the cap and the window wins.",
-                ),
-                integer_property(
                     "blocked-after-consecutive-rounds",
                     1,
                     None,
@@ -824,6 +810,32 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-session-search-sqlite", session_search_row()),
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
+        (
+            "fr-schedule",
+            object(vec![
+                integer_property(
+                    "delivery-history-days",
+                    1,
+                    Some(3_650),
+                    30,
+                    "Delivery-history window retained per task, in days.",
+                ),
+                integer_property(
+                    "delivery-history-records",
+                    1,
+                    Some(10_000),
+                    200,
+                    "Retained delivery records per task; the older of the cap and the window wins.",
+                ),
+                integer_property(
+                    "new-session-interval-seconds",
+                    60,
+                    Some(604_800),
+                    60,
+                    "Shortest spacing, in seconds, from the occurrence of one delivery to the next delivery of one task whose target creates a Session at every delivery.",
+                ),
+            ]),
+        ),
         ("fr-credentials-local", credentials_local_row()),
         ("fr-lsp-stdio", lsp_stdio_row()),
         ("fr-tool-lsp", tool_lsp_row()),

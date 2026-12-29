@@ -481,22 +481,22 @@ fn the_descriptor_table_covers_the_w4a_roster_rows() {
     assert_eq!(changes["resources"]["method"], 8);
 }
 
-// ---- The W4-b schedule adapter pins ----
+// ---- The schedule adapter pins ----
 
 #[test]
 fn schedule_dispatch_forwards_list_and_answers_records() {
-    let records = json!({ "records": [
-        { "id": "schedule-1", "kind": "after", "title": "T", "prompt": "p",
-          "afterSeconds": 60, "scheduledAt": "2030-01-01T00:00:00.000Z" },
-    ]});
+    let page = json!({ "items": [
+        { "id": "schedule-1", "kind": "rrule", "title": "T", "prompt": "p",
+          "rrule": "DTSTART:20260916T090000Z\nRRULE:FREQ=DAILY",
+          "scheduledAt": "2030-01-01T00:00:00.000Z" },
+    ], "shown": 1, "total": 1, "limit": 100, "offset": 0 });
     let services = Scripted::default().with(
         schedule_wire::SERVICE_NAME,
         schedule_wire::METHOD_LIST,
-        records,
+        page,
     );
-    let result =
-        schedule_dispatch(&services, "list", &json!({ "sessionId": "s1" })).expect("owned");
-    assert_eq!(value_of(result)["records"][0]["id"], json!("schedule-1"));
+    let result = schedule_dispatch(&services, "list", &json!({ "active": true })).expect("owned");
+    assert_eq!(value_of(result)["items"][0]["id"], json!("schedule-1"));
     assert_eq!(
         services.calls_of(schedule_wire::SERVICE_NAME, schedule_wire::METHOD_LIST),
         1
@@ -508,30 +508,27 @@ fn schedule_dispatch_refuses_unknown_methods_truthfully() {
     let services = Scripted::default();
     let result = schedule_dispatch(&services, "pause", &json!({}));
     assert!(result.is_none(), "the unknown schedule method is unowned");
-    // The namespace-level owned-unknown refusal rides the dispatcher's
-    // invocation-unavailable arm; the adapter answers None for it.
+    let removed = schedule_dispatch(&services, "update", &json!({}));
+    assert!(removed.is_none(), "the 0.2.1 update method is retired");
 }
 
 #[test]
-fn schedule_dispatch_passes_update_fields_verbatim() {
+fn schedule_dispatch_passes_edit_fields_verbatim() {
     let services = Scripted::default().with(
         schedule_wire::SERVICE_NAME,
-        schedule_wire::METHOD_UPDATE,
-        json!({ "id": "schedule-1", "updated": false, "code": "schedule_conflict" }),
+        schedule_wire::METHOD_EDIT,
+        json!({ "id": "schedule-1", "code": "schedule_conflict" }),
     );
     let args = json!({
-        "sessionId": "s1",
         "id": "schedule-1",
-        "expected": { "id": "schedule-1", "kind": "at" },
-        "change": { "kind": "every", "every_seconds": 120 },
-        "title": "Renamed",
+        "action": "update",
+        "patch": { "title": "Renamed", "active": false },
+        "expectedUpdatedAt": "2026-09-16T00:00:00.000Z",
     });
-    let result = schedule_dispatch(&services, "update", &args).expect("owned");
-    // The false-value shape rides the OK channel (a domain refusal is a
-    // value, not a transport fault).
+    let result = schedule_dispatch(&services, "edit", &args).expect("owned");
     assert_eq!(value_of(result)["code"], json!("schedule_conflict"));
     assert_eq!(
-        services.calls_of(schedule_wire::SERVICE_NAME, schedule_wire::METHOD_UPDATE),
+        services.calls_of(schedule_wire::SERVICE_NAME, schedule_wire::METHOD_EDIT),
         1
     );
 }
@@ -547,7 +544,7 @@ fn schedule_dispatch_forwards_history_with_the_optional_cursor() {
         schedule_wire::METHOD_HISTORY,
         page,
     );
-    let args = json!({ "sessionId": "s1", "id": "schedule-1", "limit": 100, "before": "m4" });
+    let args = json!({ "id": "schedule-1", "limit": 100, "before": "m4" });
     let result = schedule_dispatch(&services, "history", &args).expect("owned");
     assert_eq!(value_of(result)["retention"]["days"], json!(30));
     assert_eq!(
@@ -557,7 +554,30 @@ fn schedule_dispatch_forwards_history_with_the_optional_cursor() {
 }
 
 #[test]
-fn the_descriptor_table_covers_the_w4b_schedule_rows() {
+fn schedule_dispatch_maps_input_errors_to_schedule_input_invalid() {
+    let services = Scripted::default().with(
+        schedule_wire::SERVICE_NAME,
+        schedule_wire::METHOD_CREATE,
+        json!({ "code": "invalid_rule", "message": "bad timing" }),
+    );
+    let result = schedule_dispatch(
+        &services,
+        "create",
+        &json!({
+            "title": "T", "prompt": "p",
+            "timing": { "kind": "rrule", "rrule": "bad" },
+        }),
+    )
+    .expect("owned");
+    let fr_wire::web_rpc::RpcResult::Err(failure) = result else {
+        panic!("input errors are Remote failures");
+    };
+    assert_eq!(failure.error.code, "schedule/input-invalid");
+    assert_eq!(failure.error.details["code"], json!("invalid_rule"));
+}
+
+#[test]
+fn the_descriptor_table_covers_the_schedule_rows() {
     let documents = crate::descriptors::descriptors();
     let find = |method: &str| -> Value {
         documents
@@ -566,25 +586,46 @@ fn the_descriptor_table_covers_the_w4b_schedule_rows() {
             .cloned()
             .unwrap_or_else(|| panic!("missing schedule descriptor {method}"))
     };
-    // The five rows are unary and global (no session resource reader).
-    for method in ["list", "catalog", "history", "delete", "update"] {
+    for method in [
+        "create",
+        "list",
+        "catalog",
+        "view",
+        "history",
+        "edit",
+        "delete",
+        "deleteInactive",
+        "run",
+        "deliveryLimits",
+    ] {
         let document = find(method);
         assert_eq!(document["mode"], "unary", "{method}");
         assert!(document.get("resources").is_none(), "{method} is global");
         assert_eq!(document["cancellation"], json!(false), "{method}");
     }
-    // The update row declares the CAS fields the adapter forwards.
-    let update = find("update");
-    let wires: Vec<&str> = update["parameters"]
-        .as_array()
-        .expect("parameters")
-        .iter()
-        .map(|parameter| parameter["wire"].as_str().expect("wire"))
-        .collect();
+    let wires = |method: &str| -> Vec<String> {
+        find(method)["parameters"]
+            .as_array()
+            .expect("parameters")
+            .iter()
+            .map(|parameter| parameter["wire"].as_str().expect("wire").to_owned())
+            .collect()
+    };
+    assert_eq!(wires("create"), vec!["title", "prompt", "timing", "target"]);
     assert_eq!(
-        wires,
-        vec!["sessionId", "id", "expected", "change", "title", "prompt"]
+        wires("list"),
+        vec!["sessionId", "active", "limit", "offset"]
     );
+    assert_eq!(wires("view"), vec!["id"]);
+    assert_eq!(wires("history"), vec!["sessionId", "id", "limit", "before"]);
+    assert_eq!(wires("delete"), vec!["sessionId", "id"]);
+    assert_eq!(
+        wires("edit"),
+        vec!["id", "action", "patch", "expectedUpdatedAt"]
+    );
+    assert_eq!(wires("catalog"), Vec::<String>::new());
+    assert_eq!(wires("deleteInactive"), Vec::<String>::new());
+    assert_eq!(wires("deliveryLimits"), Vec::<String>::new());
 }
 
 // ---- The W5 feedback adapter pins ----

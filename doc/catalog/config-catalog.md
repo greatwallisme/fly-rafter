@@ -366,9 +366,13 @@ Plugins: 62.
 
 - 配置行 id：`schedule`
 - 出现于 profile：`tui`, `web`
-- dump 状态：`absent`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `delivery-history-days` | integer 或 null 或 表达式（!!js） | 否 | 30 | — | Delivery-history window retained per task, in days. |
+| `delivery-history-records` | integer 或 null 或 表达式（!!js） | 否 | 200 | — | Retained delivery records per task; the older of the cap and the window wins. |
+| `new-session-interval-seconds` | integer 或 null 或 表达式（!!js） | 否 | 60 | — | Shortest spacing, in seconds, from the occurrence of one delivery to the next delivery of one task whose target creates a Session at every delivery. |
 
 ## `fr-sdk`
 
@@ -675,8 +679,6 @@ Plugins: 62.
 | `fs-backend` | string 或 null 或 表达式（!!js） | 否 | local | — | Filesystem backend: the host-local fs domain or the remote SSH helper filesystem provider face (PRD 19.2 entry 141). |
 | `fs-observation-policy` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Require an authoritative prior read before write/edit/delete/apply_patch (the dsh fs-observation-policy row, disabled in the shipped bundles). |
 | `default-max-goal-rounds` | number 或 null 或 表达式（!!js） | 否 | 256.0 | — | Total rounds used when a create request omits its own cap. |
-| `delivery-history-days` | integer 或 null 或 表达式（!!js） | 否 | 30 | — | Delivery-history window retained per task, in days. |
-| `delivery-history-records` | integer 或 null 或 表达式（!!js） | 否 | 200 | — | Retained delivery records per task; the older of the cap and the window wins. |
 | `blocked-after-consecutive-rounds` | integer 或 null 或 表达式（!!js） | 否 | 3 | — | Minimum admitted goal rounds before the model may self-report blocked. |
 | `wait-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 30000.0 | — | Wait duration applied when a wait omits its timeout_ms. |
 | `max-wait-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Hard cap on any single wait; a larger model-supplied timeout clamps down to it. |

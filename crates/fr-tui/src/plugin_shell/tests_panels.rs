@@ -226,10 +226,10 @@ fn schedule_notice_lists_and_deletes_reminders() {
     link.script(
         fr_wire::services::schedule::SERVICE_NAME,
         fr_wire::services::schedule::METHOD_LIST,
-        json!({"records": [{
+        json!({"items": [{
             "id": "r1", "title": "Standup", "kind": "daily",
             "scheduledAt": "2100-01-01T09:00:00.000Z",
-        }]}),
+        }], "shown": 1, "total": 1, "limit": 100, "offset": 0}),
     );
     let model = Model::new("s1", "/work");
     let (text, ok) = schedule_notice(&host, &model, &[]);
@@ -241,7 +241,7 @@ fn schedule_notice_lists_and_deletes_reminders() {
         json!({"entries": [{
             "id": "r1", "title": "Standup", "kind": "daily",
             "scheduledAt": "2100-01-01T09:00:00.000Z",
-            "sessionId": "s1", "status": "active",
+            "target": {"kind": "session", "sessionId": "s1"}, "status": "active",
         }]}),
     );
     let (text, ok) = schedule_notice(&host, &model, &["catalog".to_owned()]);
@@ -252,7 +252,7 @@ fn schedule_notice_lists_and_deletes_reminders() {
     );
     link.script(
         fr_wire::services::schedule::SERVICE_NAME,
-        fr_wire::services::schedule::METHOD_DELETE,
+        fr_wire::services::schedule::METHOD_EDIT,
         json!({"id": "r1", "deleted": true}),
     );
     let (text, ok) = schedule_notice(&host, &model, &["delete".to_owned(), "r1".to_owned()]);
@@ -267,7 +267,7 @@ fn schedule_picker_offers_titles_instead_of_ids() {
     link.script(
         fr_wire::services::schedule::SERVICE_NAME,
         fr_wire::services::schedule::METHOD_LIST,
-        json!({"records": [
+        json!({"items": [
             {
                 "id": "r1", "title": "Standup", "kind": "daily",
                 "scheduledAt": "2100-01-01T09:00:00.000Z",
@@ -276,7 +276,7 @@ fn schedule_picker_offers_titles_instead_of_ids() {
                 "id": "r2", "title": "Review", "kind": "cron",
                 "scheduledAt": "2100-01-02T10:00:00.000Z",
             },
-        ]}),
+        ], "shown": 2, "total": 2, "limit": 100, "offset": 0}),
     );
     let model = Model::new("s1", "/work");
     let picker = schedule_picker(&host, &model, crate::picker::PickerKind::ScheduleDelete)
@@ -1635,10 +1635,10 @@ fn panel_worker_helpers_fetch_job_follow_schedule_terminal_and_changes() {
     link.script(
         fr_wire::services::schedule::SERVICE_NAME,
         fr_wire::services::schedule::METHOD_LIST,
-        json!({"records": [
+        json!({"items": [
             {"id": "r1", "title": "later", "scheduledAt": "1970-01-01T00:01:00.000Z"},
             {"id": "r2", "title": "soon", "scheduledAt": "1970-01-01T00:00:30.000Z"}
-        ]}),
+        ], "shown": 2, "total": 2, "limit": 100, "offset": 0}),
     );
     let (count, next_ms) = fetch_schedule_snapshot(&host, "s1").expect("schedule");
     assert_eq!(count, 2);

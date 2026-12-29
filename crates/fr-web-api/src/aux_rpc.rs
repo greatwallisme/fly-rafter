@@ -1749,14 +1749,12 @@ mod tests {
             ("agentPresets".to_owned(), "readDocument".to_owned()),
             ("agentPresets".to_owned(), "select".to_owned()),
         ]);
-        // The W4-b schedule rows dispatch from the roster adapter; the
-        // five descriptor rows must equal its claimed set exactly.
+        dispatcher.extend(
+            "create list catalog view history edit delete deleteInactive run deliveryLimits"
+                .split_whitespace()
+                .map(|method| ("schedule".to_owned(), method.to_owned())),
+        );
         dispatcher.extend([
-            ("schedule".to_owned(), "list".to_owned()),
-            ("schedule".to_owned(), "catalog".to_owned()),
-            ("schedule".to_owned(), "history".to_owned()),
-            ("schedule".to_owned(), "delete".to_owned()),
-            ("schedule".to_owned(), "update".to_owned()),
             // The W4-c terminal/job rows dispatch from the roster
             // adapter (the schedule judgment; the four streams ride the
             // stream-open face).

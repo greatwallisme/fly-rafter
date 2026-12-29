@@ -17,9 +17,7 @@ use jiff::tz::TimeZone;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::occurrences::{
-    next_cron_target, next_daily_target, next_weekly_target, parse_cron_expression,
-};
+use super::occurrences::parse_cron_expression;
 
 /// Fixed v1 lower bound for a fixed-rate reminder.
 pub const MIN_EVERY_INTERVAL_SECONDS: i64 = 60;
@@ -96,6 +94,16 @@ pub enum ScheduleError {
         /// The stable miss code.
         code: &'static str,
     },
+    /// A remote-coded delivery refusal (dsh `RemoteError`; e.g.
+    /// `schedule/target-archived` or `workspace/not-found`).
+    Target {
+        /// The stable remote error code.
+        code: &'static str,
+        /// The stable diagnostic message.
+        message: String,
+        /// Structured remote error details (dsh `RemoteError` details).
+        details: Value,
+    },
 }
 
 impl From<ScheduleInputError> for ScheduleError {
@@ -116,6 +124,7 @@ impl std::fmt::Display for ScheduleError {
             Self::Input(error) => f.write_str(&error.message),
             Self::Log(error) => f.write_str(&error.0),
             Self::UpdateMiss { code, .. } => f.write_str(code),
+            Self::Target { message, .. } => f.write_str(message),
         }
     }
 }
@@ -132,6 +141,16 @@ impl ScheduleError {
             }),
             Self::UpdateMiss { id, code } => {
                 json!({ "id": id, "updated": false, "code": code })
+            }
+            Self::Target {
+                code,
+                message,
+                details,
+            } => {
+                let mut object = details.as_object().cloned().unwrap_or_default();
+                object.insert("code".to_owned(), json!(code));
+                object.insert("message".to_owned(), json!(message));
+                Value::Object(object)
             }
         }
     }
@@ -478,13 +497,14 @@ pub fn canonicalize_time_zone(value: &str) -> Result<TimeZone, ScheduleInputErro
             "time_zone must be UTC or a valid IANA Area/Location name.",
         ));
     }
+    let canonical = super::zone_aliases::canonical_name(value);
     let zone = jiff::tz::db()
-        .get(value)
+        .get(canonical)
         .map_err(fixed(ScheduleInputError::new(
             "invalid_time_zone",
             "time_zone must be UTC or a valid IANA Area/Location name.",
         )))?;
-    if zone.iana_name().is_none() && value != "UTC" {
+    if zone.iana_name().is_none() && canonical != "UTC" {
         return Err(ScheduleInputError::new(
             "invalid_time_zone",
             "time_zone must resolve to UTC or an IANA Area/Location name.",
@@ -500,10 +520,12 @@ pub fn canonicalize_time_zone(value: &str) -> Result<TimeZone, ScheduleInputErro
 ///
 /// The [`canonicalize_time_zone`] refusals.
 pub fn canonicalize_time_zone_name(value: &str) -> Result<String, ScheduleInputError> {
-    Ok(canonicalize_time_zone(value)?
-        .iana_name()
-        .unwrap_or("UTC")
-        .to_owned())
+    let zone = canonicalize_time_zone(value)?;
+    let canonical = super::zone_aliases::canonical_name(value);
+    if canonical == "UTC" {
+        return Ok("UTC".to_owned());
+    }
+    Ok(zone.iana_name().unwrap_or(canonical).to_owned())
 }
 
 /// Parses one strict local clock time shared by the wall-clock selectors
@@ -709,6 +731,19 @@ pub enum ScheduleRecord {
         /// Committed next UTC instant while active.
         scheduled_at: String,
     },
+    /// RFC 5545 recurrence (dsh `RRuleScheduleRecord`).
+    Rrule {
+        /// Globally unique task identity.
+        id: String,
+        /// Required stored task name.
+        title: String,
+        /// Trimmed reminder content.
+        prompt: String,
+        /// One normalized DTSTART line and one RRULE line.
+        rrule: String,
+        /// Committed next UTC instant while active, or final occurrence.
+        scheduled_at: String,
+    },
 }
 
 impl ScheduleRecord {
@@ -721,7 +756,8 @@ impl ScheduleRecord {
             | Self::Every { id, .. }
             | Self::Daily { id, .. }
             | Self::Weekly { id, .. }
-            | Self::Cron { id, .. } => id,
+            | Self::Cron { id, .. }
+            | Self::Rrule { id, .. } => id,
         }
     }
 
@@ -734,7 +770,8 @@ impl ScheduleRecord {
             | Self::Every { title, .. }
             | Self::Daily { title, .. }
             | Self::Weekly { title, .. }
-            | Self::Cron { title, .. } => title,
+            | Self::Cron { title, .. }
+            | Self::Rrule { title, .. } => title,
         }
     }
 
@@ -747,7 +784,8 @@ impl ScheduleRecord {
             | Self::Every { prompt, .. }
             | Self::Daily { prompt, .. }
             | Self::Weekly { prompt, .. }
-            | Self::Cron { prompt, .. } => prompt,
+            | Self::Cron { prompt, .. }
+            | Self::Rrule { prompt, .. } => prompt,
         }
     }
 
@@ -760,7 +798,8 @@ impl ScheduleRecord {
             | Self::Every { scheduled_at, .. }
             | Self::Daily { scheduled_at, .. }
             | Self::Weekly { scheduled_at, .. }
-            | Self::Cron { scheduled_at, .. } => scheduled_at,
+            | Self::Cron { scheduled_at, .. }
+            | Self::Rrule { scheduled_at, .. } => scheduled_at,
         }
     }
 
@@ -769,7 +808,11 @@ impl ScheduleRecord {
     pub const fn is_recurring(&self) -> bool {
         matches!(
             self,
-            Self::Every { .. } | Self::Daily { .. } | Self::Weekly { .. } | Self::Cron { .. }
+            Self::Every { .. }
+                | Self::Daily { .. }
+                | Self::Weekly { .. }
+                | Self::Cron { .. }
+                | Self::Rrule { .. }
         )
     }
 }
@@ -790,6 +833,7 @@ impl ScheduleRecord {
                 Self::Daily { .. } => "daily",
                 Self::Weekly { .. } => "weekly",
                 Self::Cron { .. } => "cron",
+                Self::Rrule { .. } => "rrule",
             }),
         );
         object.insert("title".to_owned(), json!(self.title()));
@@ -852,6 +896,14 @@ impl ScheduleRecord {
             } => {
                 object.insert("expression".to_owned(), json!(expression));
                 object.insert("timeZone".to_owned(), json!(time_zone));
+                object.insert("scheduledAt".to_owned(), json!(scheduled_at));
+            }
+            Self::Rrule {
+                rrule,
+                scheduled_at,
+                ..
+            } => {
+                object.insert("rrule".to_owned(), json!(rrule));
                 object.insert("scheduledAt".to_owned(), json!(scheduled_at));
             }
         }
@@ -1221,234 +1273,13 @@ pub fn retained_title(record: &ScheduleRecord) -> Result<String, ScheduleLogErro
     decode_stored_title(&json!(record.title()))
 }
 
-/// Builds one relative one-shot record (dsh `createAfterScheduleRecord`).
-///
-/// # Errors
-///
-/// The prompt, delay, title, or range refusals.
-pub fn create_after_schedule_record(
-    id: &str,
-    prompt: &str,
-    after_seconds: i64,
-    now: i64,
-    title: &str,
-) -> Result<ScheduleRecord, ScheduleInputError> {
-    let normalized_prompt = schedule_prompt(prompt)?;
-    if after_seconds <= 0 {
-        return Err(ScheduleInputError::new(
-            "invalid_rule",
-            "after_seconds must be a positive safe integer.",
-        ));
-    }
-    let title = schedule_title(&json!(title))?;
-    let target = now + after_seconds.saturating_mul(1_000);
-    Ok(ScheduleRecord::After {
-        id: id.to_owned(),
-        title,
-        prompt: normalized_prompt,
-        after_seconds,
-        scheduled_at: future_instant(target, now)?,
-    })
-}
-
-/// Builds one absolute one-shot record (dsh `createAtScheduleRecord`).
-///
-/// # Errors
-///
-/// The prompt, title, selector, or range refusals.
-pub fn create_at_schedule_record(
-    id: &str,
-    prompt: &str,
-    at: &Value,
-    now: i64,
-    title: &str,
-) -> Result<ScheduleRecord, ScheduleInputError> {
-    let normalized_prompt = schedule_prompt(prompt)?;
-    let title = schedule_title(&json!(title))?;
-    let target = parse_at_input(at)?;
-    Ok(ScheduleRecord::At {
-        id: id.to_owned(),
-        title,
-        prompt: normalized_prompt,
-        scheduled_at: future_instant(target, now)?,
-    })
-}
-
-/// Builds one fixed-rate record (dsh `createEveryScheduleRecord`).
-///
-/// # Errors
-///
-/// The prompt, interval, title, or range refusals.
-pub fn create_every_schedule_record(
-    id: &str,
-    prompt: &str,
-    every_seconds: i64,
-    now: i64,
-    title: &str,
-) -> Result<ScheduleRecord, ScheduleInputError> {
-    let normalized_prompt = schedule_prompt(prompt)?;
-    if every_seconds < MIN_EVERY_INTERVAL_SECONDS {
-        return Err(ScheduleInputError::new(
-            "frequency_too_high",
-            format!("every_seconds must be at least {MIN_EVERY_INTERVAL_SECONDS}."),
-        ));
-    }
-    let title = schedule_title(&json!(title))?;
-    let target = now + every_seconds.saturating_mul(1_000);
-    Ok(ScheduleRecord::Every {
-        id: id.to_owned(),
-        title,
-        prompt: normalized_prompt,
-        every_seconds,
-        scheduled_at: future_instant(target, now)?,
-    })
-}
-
-/// Builds one daily wall-clock record (dsh `createDailyScheduleRecord`).
-///
-/// # Errors
-///
-/// The prompt, selector, range, or exhaustion refusals.
-pub fn create_daily_schedule_record(
-    id: &str,
-    prompt: &str,
-    daily: &Value,
-    now: i64,
-    title: &str,
-) -> Result<ScheduleRecord, ScheduleInputError> {
-    let normalized_prompt = schedule_prompt(prompt)?;
-    let (time, time_zone) = parse_daily_input(daily)?;
-    if !(MIN_FOUR_DIGIT_YEAR_MS..=MS_OF_MAX_FOUR_DIGIT_YEAR).contains(&now) {
-        return Err(ScheduleInputError::new(
-            "time_out_of_range",
-            "Daily creation time must be a representable four-digit-year UTC instant.",
-        ));
-    }
-    let zone = jiff::tz::db()
-        .get(&time_zone)
-        .map_err(fixed(creation_zone_refusal()))?;
-    let scheduled_at = next_daily_target(&time, &zone, now, None)
-        .map_err(fixed(creation_zone_refusal()))?
-        .ok_or_else(|| {
-            ScheduleInputError::new(
-                "time_out_of_range",
-                "No future daily occurrence is representable as a four-digit-year UTC instant.",
-            )
-        })?;
-    let title = schedule_title(&json!(title))?;
-    Ok(ScheduleRecord::Daily {
-        id: id.to_owned(),
-        title,
-        prompt: normalized_prompt,
-        time,
-        time_zone,
-        scheduled_at,
-    })
-}
-
-/// The zone-get refusal on the already-canonicalized creation zones (a
-/// canonical name always resolves; the failure maps to the range
-/// refusal the dsh arms share).
-fn creation_zone_refusal() -> ScheduleInputError {
-    ScheduleInputError::new(
-        "time_out_of_range",
-        "Daily creation time must be a representable four-digit-year UTC instant.",
-    )
-}
-
-/// Builds one weekly wall-clock record (dsh
-/// `createWeeklyScheduleRecord`).
-///
-/// # Errors
-///
-/// The prompt, selector, range, or exhaustion refusals.
-pub fn create_weekly_schedule_record(
-    id: &str,
-    prompt: &str,
-    weekly: &Value,
-    now: i64,
-    title: &str,
-) -> Result<ScheduleRecord, ScheduleInputError> {
-    let normalized_prompt = schedule_prompt(prompt)?;
-    let (time, time_zone, weekdays) = parse_weekly_input(weekly)?;
-    if !(MIN_FOUR_DIGIT_YEAR_MS..=MS_OF_MAX_FOUR_DIGIT_YEAR).contains(&now) {
-        return Err(ScheduleInputError::new(
-            "time_out_of_range",
-            "Weekly creation time must be a representable four-digit-year UTC instant.",
-        ));
-    }
-    let zone = jiff::tz::db()
-        .get(&time_zone)
-        .map_err(fixed(ScheduleInputError::new(
-            "time_out_of_range",
-            "Weekly creation time must be a representable four-digit-year UTC instant.",
-        )))?;
-    let scheduled_at = next_weekly_target(&time, &zone, &weekdays, now, None)
-        .map_err(fixed(ScheduleInputError::new(
-            "time_out_of_range",
-            "Weekly creation time must be a representable four-digit-year UTC instant.",
-        )))?
-        .ok_or_else(|| {
-            ScheduleInputError::new(
-                "time_out_of_range",
-                "No future weekly occurrence is representable as a four-digit-year UTC instant.",
-            )
-        })?;
-    let title = schedule_title(&json!(title))?;
-    Ok(ScheduleRecord::Weekly {
-        id: id.to_owned(),
-        title,
-        prompt: normalized_prompt,
-        time,
-        time_zone,
-        weekdays,
-        scheduled_at,
-    })
-}
-
-/// Builds one cron wall-clock record (dsh `createCronScheduleRecord`).
-///
-/// # Errors
-///
-/// The prompt, selector, range, or exhaustion refusals.
-pub fn create_cron_schedule_record(
-    id: &str,
-    prompt: &str,
-    cron: &Value,
-    now: i64,
-    title: &str,
-) -> Result<ScheduleRecord, ScheduleInputError> {
-    let normalized_prompt = schedule_prompt(prompt)?;
-    let (expression, time_zone) = parse_cron_input(cron)?;
-    if !(MIN_FOUR_DIGIT_YEAR_MS..=MS_OF_MAX_FOUR_DIGIT_YEAR).contains(&now) {
-        return Err(ScheduleInputError::new(
-            "time_out_of_range",
-            "Cron creation time must be a representable four-digit-year UTC instant.",
-        ));
-    }
-    let parsed = parse_cron_expression(&expression)?;
-    let zone = jiff::tz::db()
-        .get(&time_zone)
-        .map_err(fixed(ScheduleInputError::new(
-            "time_out_of_range",
-            "Cron creation time must be a representable four-digit-year UTC instant.",
-        )))?;
-    let scheduled_at = next_cron_target(&parsed, &zone, now).ok_or_else(|| {
-        ScheduleInputError::new(
-            "time_out_of_range",
-            "No future cron occurrence is representable as a four-digit-year UTC instant.",
-        )
-    })?;
-    let title = schedule_title(&json!(title))?;
-    Ok(ScheduleRecord::Cron {
-        id: id.to_owned(),
-        title,
-        prompt: normalized_prompt,
-        expression,
-        time_zone,
-        scheduled_at,
-    })
-}
+pub use super::timing::{
+    create_after_schedule_record, create_at_schedule_record, create_cron_schedule_record,
+    create_daily_schedule_record, create_every_schedule_record, create_rrule_schedule_record,
+    create_schedule_record, create_weekly_schedule_record, format_schedule_local_time,
+    is_four_digit_instant_ms, normalize_rrule_input, normalize_timing, recurrence_input_error,
+    resolve_rrule_occurrence, timing_of, update_schedule_record, validate_timing,
+};
 
 #[cfg(test)]
 mod tests {

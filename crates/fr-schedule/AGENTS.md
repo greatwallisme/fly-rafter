@@ -1,32 +1,38 @@
 # fr-schedule（crates/fr-schedule/）
 
-schedule 服务（附录 v3 §8.5/§9.1）。
+Host 级 schedule 服务（dsh 0.4 `@deepseek-ai/dsh-schedule`）：任务属于 Host、跨 Session 按 id 管理，目标可以是已有 Session、首次创建后复用的 `new_once` 或每次投递新建的 `new`。
 
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10）。
-- provide：schedule。
-- inject：`storage-domain`, `agent`, `session-persistence`, `builtin-tools`（`builtin-tools` 仅作 D31 grant target：激活期 grant 给已提交的 `builtin-tools` 面调用 `schedule` 的权限，避免 `fr-tools-builtin` 反向静态 inject 导致无 schedule 行的 headless/acp/sdk 启动 Pending）。
-- listen：无。
+- provide：`schedule`。
+- inject：`storage-domain`, `agent`, `session-persistence`, `builtin-tools`（`builtin-tools` 仅作 D31 grant target，避免 headless/acp/sdk 因无 schedule 行启动 Pending）。
+- listen：`agent/status`（idle 释放执行槽并触发 changed/drive）。
+- 配置：`delivery-history-days`（默认 30，1..3650）、`delivery-history-records`（默认 200，1..10000）、`new-session-interval-seconds`（默认 60，60..604800）；schema 行在 `fr-schema` 的 `fr-schedule`。
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — C-ABI 壳：descriptor、激活期两阶段打开 schedule 域、runtime 线程、dispatch（describe/list/catalog/history/delete/update/create）。
-- `src/domain.rs` / `src/occurrences.rs` / `src/service.rs` / `src/runtime.rs` — 任务校验、到点计算、投递历史、服务实现与到期 runtime 线程（自 `fr-tools-builtin` 平移）。
+- `src/plugin_shell.rs` — C-ABI 壳：descriptor、两阶段 storage open（domain v3，compatibleVersions [1,2]）、`WireScheduleSeams`（storage/agent/session-persistence/workspace/agentPresets/agent-default-model/session-title 的 require）、9 个方法分派、`agent/status` 监听、teardown。
+- `src/service.rs` — Host 管理 API（create/list/catalog/view/history/edit/deleteInactive/run/deliveryLimits）、target 校验、involved 记录、变更通知队列、执行槽与投递下限。
+- `src/schedule_task.rs` — `ScheduleTask` 存储模型（v3 行形状，v1/v2 解码默认值：legacy `sessionId` 绑定、`inactive`→`ended`、缺失 history 暴露 legacy lastDelivery、默认 `new_once` 预留 `session-schedule-<sha256(id)>`）。
+- `src/runtime.rs` — 到期 runtime 线程：同会话 recurring 合批、投递目标解析（`new` 先落 `pendingDelivery` 再建 Session、Workspace 归属/attach、命名）、floor、执行槽、`run_now`。
+- `src/domain.rs` / `src/timing.rs` / `src/rrule.rs` / `src/rrule_eval.rs` — 记录词汇与校验、typed timing 创建/更新、RFC 5545 RRULE 解析与有界 occurrence 求值（dsh `util-time` 子集；含 `US/Eastern` 等 CLDR 别名表 `zone_aliases.rs`）。
+- `src/occurrences.rs` / `src/record_decode.rs` / `src/delivery.rs` — daily/weekly/cron/every 解析、记录严格解码、投递回执/历史保留与分页、reminder framing。
 
 ## 数据流与状态机
 
-- 激活：打开 storage-domain 的 `schedule/tasks` 表（行 key 必须等于记录 id，校验失败 fail-closed）→ grant `builtin-tools` 面调用 `schedule` 的 D31 权限（失败回滚关闭域并拒绝激活）→ 全部可失败步骤完成后启动 runtime 线程；teardown 发停止信号、join 线程、关闭 storage 域。
-- 方法：describe(0)/list(1)/catalog(2)/history(3)/delete(4)/update(5)/create(6)（常量在 `fr-wire::services::schedule`）；写面更新 storage 行并发射 `schedule/changed`（发射失败仅 stderr 告警，不影响调用结果）。
-- 到期 occurrence 经 `agent` followup 投递回原会话、经 `session-persistence` flush 检查点；delegation depth 当前恒 0（M1 接线判例，W4-b 已登记）。
+- 激活：解析配置（越界拒绝激活）→ 打开 schedule 域（行解码失败或 key≠record.id → REFUSE）→ grant builtin-tools → spawn runtime 线程；teardown 停止信号、join、关闭域。
+- 管理写面在同一 FIFO（`Schedules::chain`）内校验 target（session 存在、非 archived、非 subagent 子会话、workspace 存在、创建 provider 可用）→ 落行 → `schedule/changed` → requestDrive → 排入变更通知。
+- 投递：`session`/`new_once`/`new` 目标解析 → `agent.followup` + `session-persistence` flush → 提交回执（`targetSessionId`）、历史与下一次 occurrence；到期 recurring 同一 Session 合并为 `[SCHEDULE REMINDER BATCH]`。
 
 ## 失败路径与不变量
 
-- 未知方法 fail-loud（STATUS_FAILED + JSON error 体）。
-- 服务名/方法常量取自 `fr-wire::services`；descriptor 静态边与附录 §9.1 行表一致。
-- storage/agent/persistence 错误上抛为调用失败；store 行与记录 id 失配拒绝激活。
+- 未知方法 fail-loud（STATUS_FAILED + JSON error 体）；服务业务拒绝以 `{code,message}` 值返回（web 适配器映射 `schedule/input-invalid` 与 Remote 码）。
+- target 校验 fail-closed：缺失 Session、archived、subagent 子会话、缺失 workspace、创建 provider 缺失均拒绝。
+- 投递 floor：每任务最小 60 秒；`new` 目标按 `newSessionIntervalSeconds`（≥60）。
+- 已登记偏差（见 task_plan）：archive admission/stop 挂接延后 Phase 10（fr-workspace 尚无 `workspace/session-activity`/`workspace/session-stop`）；Source `submit` 无 fr 生产者未实现；重启后 outstanding-delivery 恢复简化为 live running 判据；`schedule_create` target 描述中的动态间隔文案按默认 60 秒生成。
 
 ## 测试与合约
 
-- `cargo test -p fr-schedule`（domain/occurrences/service/runtime 与壳分派单测）。
-- 合约：REQ-FR-WEB-SCHEDULE（`specs/generated/task-req-fr-web-w4b-schedule.spec.md`；装配常量见 `task-req-fr-web-w0-assembly.spec.md`）。
+- `cargo test -p fr-schedule`（rrule 11 + domain/occurrences/service/runtime/壳）。
+- 合约：REQ-FR-WEB-SCHEDULE（`specs/generated/task-req-fr-web-w4b-schedule.spec.md`，0.4 对齐后随切片更新）。

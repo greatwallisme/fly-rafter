@@ -60,16 +60,6 @@
       "limit": 1500,
       "lines": 2208
     },
-    "crates/fr-schedule/src/domain.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1633
-    },
-    "crates/fr-schedule/src/occurrences.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1946
-    },
     "crates/fr-schema/src/dump.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -165,7 +155,7 @@
     "crates/fr-tools-builtin/src/schema.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2063
+      "lines": 1849
     },
     "crates/fr-tools-builtin/src/search_tools.rs": {
       "kind": "rust-production",
@@ -249,7 +239,7 @@
     "crates/fr-web-api/src/aux_rpc.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1858,
+      "lines": 1856,
       "reason": "web audit 2026-12-27/28: workspace auto-create backfill + commands ensure_live + requestHeader seed + workspace/follow endpoint tests"
     },
     "crates/fr-web-api/src/plugin_shell.rs": {
@@ -764,8 +754,7 @@
     "crates/fr-sandbox/src/workspace_sid.rs": 1,
     "crates/fr-schedule/src/domain.rs": 1,
     "crates/fr-schedule/src/occurrences.rs": 1,
-    "crates/fr-schedule/src/plugin_shell.rs": 2,
-    "crates/fr-schedule/src/service.rs": 1,
+    "crates/fr-schedule/src/plugin_shell.rs": 1,
     "crates/fr-schema/src/dump.rs": 1,
     "crates/fr-schema/src/json_stream.rs": 2,
     "crates/fr-schema/src/lib.rs": 1,
@@ -905,7 +894,6 @@
     "crates/fr-tools-builtin/src/plugin_manager_tools.rs": 1,
     "crates/fr-tools-builtin/src/present_tool.rs": 1,
     "crates/fr-tools-builtin/src/render.rs": 1,
-    "crates/fr-tools-builtin/src/schedule_domain.rs": 1,
     "crates/fr-tools-builtin/src/schedule_forward.rs": 1,
     "crates/fr-tools-builtin/src/search_core.rs": 1,
     "crates/fr-tools-builtin/src/search_tools.rs": 1,
@@ -1041,7 +1029,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 511,
+    "inline_test_modules": 508,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,
@@ -1051,7 +1039,7 @@
     "numbered_files": 0,
     "parts_dirs": 0,
     "thread_sleep_production": 0,
-    "thread_sleep_total": 135,
+    "thread_sleep_total": 133,
     "unsafe_send_sync": 62,
     "unsafe_send_sync_host_link": 0
   },

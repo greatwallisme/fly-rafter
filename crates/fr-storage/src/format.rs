@@ -75,6 +75,29 @@ pub fn parse(
     expected_version: u32,
     tables: &[String],
 ) -> Result<UnitState, FrStorageError> {
+    parse_compatible(text, unit_name, expected_version, &[], tables)
+}
+
+/// Parses file content into unit state, accepting the current version or
+/// any listed compatible predecessor (the dsh `compatibleVersions`
+/// contract).
+///
+/// The returned state always stamps the current version so the next
+/// write persists the current row shape; reads leave the medium
+/// unchanged.
+///
+/// # Errors
+///
+/// Rejects non-JSON content, a non-object document, a missing or foreign
+/// unit header, a version mismatch, a non-object tables member, and a
+/// non-object record map for a declared table.
+pub fn parse_compatible(
+    text: &str,
+    unit_name: &str,
+    expected_version: u32,
+    compatible_versions: &[u32],
+    tables: &[String],
+) -> Result<UnitState, FrStorageError> {
     let foreign = |message: String| {
         FrStorageError::malformed_medium(format!("unit '{unit_name}': {message}"))
     };
@@ -95,7 +118,11 @@ pub fn parse(
         .get("version")
         .and_then(Value::as_u64)
         .ok_or_else(|| foreign("missing or foreign unit header".to_owned()))?;
-    if version != u64::from(expected_version) {
+    let accepted = version == u64::from(expected_version)
+        || compatible_versions
+            .iter()
+            .any(|compatible| u64::from(*compatible) == version);
+    if !accepted {
         return Err(FrStorageError::new(
             FrStorageErrorCode::VersionMismatch,
             format!("unit '{unit_name}': stored version {version} != expected {expected_version}"),
@@ -246,6 +273,32 @@ mod tests {
             .unwrap_err()
             .code,
             FrStorageErrorCode::MalformedMedium
+        );
+    }
+
+    #[test]
+    fn compatible_versions_read_old_rows_and_stamp_the_current_version() {
+        let mut old = sample_state();
+        old.version = 2;
+        let text = serialize("schedule", &old);
+        let parsed = parse_compatible(&text, "schedule", 3, &[1, 2], &["tasks".to_owned()])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            parsed.version, 3,
+            "the next write stamps the current version"
+        );
+        assert_eq!(parsed.tables, old.tables);
+        assert_eq!(
+            parse_compatible(&text, "schedule", 3, &[1], &["tasks".to_owned()])
+                .unwrap_err()
+                .code,
+            FrStorageErrorCode::VersionMismatch
+        );
+        assert_eq!(
+            parse_compatible(&text, "schedule", 3, &[1, 3], &["tasks".to_owned()])
+                .unwrap_err()
+                .code,
+            FrStorageErrorCode::VersionMismatch
         );
     }
 

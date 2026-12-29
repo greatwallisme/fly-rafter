@@ -1271,10 +1271,10 @@ Scenario: schedule_create 参数 title 约束
   那么 参数行 [title:string:req（≤120 字符规则）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: schedule_create 行为 1
-  Test: the_management_flows_drive_the_storage_rows
+  Test: create_resolves_the_target_and_projects_the_model_task
   假设 工具 schedule_create 执行时
   当 达到触发条件时
-  那么 时区 UTC 或 IANA；不存在本地时刻跳过、重复取较早；宕机后循环提醒只补最近一次；管理走 storage domain
+  那么 rrule+target 解析为 Host 目标请求并投影 modelTask（保留 scheduledAtLocal）
 
 Scenario: schedule_delete 调度与呈现
   Test: schedule_registrations_match_the_frozen_catalog
@@ -1307,10 +1307,10 @@ Scenario: schedule_delete 参数 id 约束
   那么 参数行 [id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: schedule_delete 行为 1
-  Test: the_management_flows_drive_the_storage_rows
-  假设 工具 schedule_delete 执行时
+  Test: edit_delete_forwards_and_view_passes_the_not_found_value
+  假设 工具 schedule_edit(delete) 执行时
   当 达到触发条件时
-  那么 活动/非活动均可删，不撤回已入队
+  那么 删除经 edit 转发；view 未命中返回 schedule_not_found 值形
 
 Scenario: schedule_list 调度与呈现
   Test: schedule_registrations_match_the_frozen_catalog
@@ -1331,10 +1331,10 @@ Scenario: schedule_list 说明 section 缺席
   那么 无工具 schedule_list 的说明 section（dsh 真源 tool-schedule 不注入 systemPrompt）；注册表恰十条 tool:* section 且 order 位于 1000-3000
 
 Scenario: schedule_list 行为 1
-  Test: the_management_flows_drive_the_storage_rows
+  Test: list_projects_each_item_and_keeps_the_page_fields
   假设 工具 schedule_list 执行时
   当 达到触发条件时
-  那么 列当前 session 活动提醒
+  那么 列 Host 任务分页并投影 modelTask
 
 Scenario: schedule_update 调度与呈现
   Test: schedule_registrations_match_the_frozen_catalog
@@ -1367,10 +1367,10 @@ Scenario: schedule_update 参数 id 约束
   那么 参数行 [id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: schedule_update 行为 1
-  Test: the_management_flows_drive_the_storage_rows
-  假设 工具 schedule_update 执行时
+  Test: edit_argument_checks_run_before_the_service_call
+  假设 工具 schedule_edit 执行时
   当 达到触发条件时
-  那么 原地改保留 id；改相对延迟须新建；every_seconds 改动按保存时刻重对齐
+  那么 delete 带 patch 字段/update 空 patch 本地拒绝 invalid_selector，转发前不 require 服务
 
 Scenario: ask_user_question 调度与呈现
   Test: interaction_registrations_match_the_frozen_catalog

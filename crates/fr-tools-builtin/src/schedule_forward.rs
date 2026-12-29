@@ -1,27 +1,53 @@
-// Rust guideline compliant 2026-11-26
-//! The four schedule tool bodies' wire forwarding (the 2026-11-26 W4
-//! ruling: `fr-schedule` is the migrated standalone plugin; the tools
-//! forward over the wire).
+// Rust guideline compliant 2026-12-29
+//! The four schedule tool bodies' wire forwarding (dsh 0.4
+//! `tool-schedule/index.ts`): `schedule_create`, `schedule_list`,
+//! `schedule_view`, and `schedule_edit` over the Host-wide
+//! `schedule` service.
 //!
-//! The dsh `tool-schedule` execution order is kept arm-for-arm: the
-//! caller arms, the local input validation, and then the
-//! `ctx.schedule` service face — here a `require` whose reply value is
-//! the tool value verbatim.
-//!
-//! The model input validation stays local (the dsh tool module
-//! validates its tool arguments before touching the service), so a
-//! refusal here never crosses the wire. The list-then-catalog miss
-//! arms of `schedule_update` read through the same forwarded faces
-//! (the dsh code reads the service; the wire is fr's transport for
-//! that read).
+//! Execution reads the acting Session, refuses delegated subagents,
+//! resolves the model target choice to a destination request, and keeps
+//! only declared Schedule input codes; every other failure becomes
+//! `internal_error`.
 
-use serde_json::{Value, json};
+use fr_wire::services::{
+    schedule as schedule_wire, session_persistence, session_projections, workspace,
+};
+use serde_json::{Map, Value, json};
 
-use fr_wire::services::schedule as schedule_wire;
+/// Errors every schedule tool can return (dsh `CALLER_ERRORS`).
+const CALLER_ERRORS: [&str; 2] = ["subagent_session", "internal_error"];
 
-/// The unavailable-face error (dsh `internalError`; the dsh tool body
-/// answers the same value when the composition keeps the schedule
-/// service off).
+/// Errors of a new title, prompt, or recurrence (dsh `CREATE_ERRORS`).
+const CREATE_ERRORS: [&str; 7] = [
+    "invalid_prompt",
+    "invalid_rule",
+    "invalid_time_zone",
+    "not_future",
+    "frequency_too_high",
+    "subagent_session",
+    "internal_error",
+];
+
+/// Errors of an invalid page request (dsh `LIST_ERRORS`).
+const LIST_ERRORS: [&str; 3] = ["invalid_rule", "subagent_session", "internal_error"];
+
+/// Errors of a changed field or an invalid field combination (dsh
+/// `EDIT_ERRORS`).
+const EDIT_ERRORS: [&str; 8] = [
+    "invalid_selector",
+    "invalid_prompt",
+    "invalid_rule",
+    "invalid_time_zone",
+    "not_future",
+    "frequency_too_high",
+    "subagent_session",
+    "internal_error",
+];
+
+/// The update-only patch fields (dsh `PATCH_FIELDS`).
+const PATCH_FIELDS: [&str; 5] = ["title", "prompt", "rrule", "target", "active"];
+
+/// The unavailable-face error (dsh `internalError`).
 #[must_use]
 fn internal_error() -> Value {
     json!({
@@ -30,422 +56,362 @@ fn internal_error() -> Value {
     })
 }
 
-/// Validates the delegation face of the calling session (dsh
-/// `subagentCallerRefusal`; the depth wiring rides the schedule service
-/// seams and the M1 composition reports zero until the delegation
-/// registry lands — the caller face never refuses, the service-side
-/// reminder-target refusal keeps the same constant).
-const fn subagent_caller_refusal(_session: Option<&str>) -> Option<Value> {
-    None
+/// Calls one schedule method and decodes its JSON reply.
+fn forward(
+    link: &crate::plugin_shell::HostLink,
+    method: u32,
+    payload: &Value,
+) -> Result<Value, ()> {
+    let bytes = serde_json::to_vec(payload).map_err(|_error| ())?;
+    let reply = link
+        .require(schedule_wire::SERVICE_NAME, method, &bytes)
+        .map_err(|_error| ())?;
+    serde_json::from_slice(&reply).map_err(|_error| ())
 }
 
-/// One forwarded call's outcome: the reply value, or the internal
-/// error when the schedule face is unreachable (a transport refusal is
-/// not a business value; the dsh operationError keeps tool failures as
-/// values but a missing service is the internal arm).
-fn forward(link: &crate::plugin_shell::HostLink, method: u32, payload: &Value) -> Value {
-    let Ok(bytes) = serde_json::to_vec(payload) else {
+/// Calls one service method and decodes its JSON reply.
+fn call(
+    link: &crate::plugin_shell::HostLink,
+    service: &str,
+    method: u32,
+    payload: &Value,
+) -> Option<Value> {
+    let bytes = serde_json::to_vec(payload).ok()?;
+    let reply = link.require(service, method, &bytes).ok()?;
+    serde_json::from_slice(&reply).ok()
+}
+
+/// Reads the live-or-stored session header, or `None` when absent.
+fn session_header(link: &crate::plugin_shell::HostLink, session: &str) -> Option<Value> {
+    if let Some(reply) = call(
+        link,
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_READ,
+        &json!({ "id": session, "includeEvents": false, "includeSurface": false }),
+    ) {
+        let header = reply.get("header").cloned().unwrap_or(Value::Null);
+        if header.is_object() {
+            return Some(header);
+        }
+    }
+    let reply = call(
+        link,
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        &json!({ "id": session, "includeEvents": false }),
+    )?;
+    let header = reply
+        .get("log")
+        .and_then(|log| log.get("header"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    header.is_object().then_some(header)
+}
+
+/// The delegation depth of the calling Session.
+fn delegation_depth(link: &crate::plugin_shell::HostLink, session: &str) -> u64 {
+    session_header(link, session)
+        .and_then(|header| header.get("delegationDepth").and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
+/// The delegated-caller refusal (dsh `runForCaller` depth guard).
+fn subagent_caller_refusal(link: &crate::plugin_shell::HostLink, session: &str) -> Option<Value> {
+    (delegation_depth(link, session) > 0).then(|| {
+        json!({
+            "code": "subagent_session",
+            "message": "A delegated subagent cannot use scheduled tasks.",
+        })
+    })
+}
+
+/// Runs one Schedule operation for the root Agent that dispatched the
+/// call (dsh `runForCaller`): delegation guard first, then the
+/// operation, keeping only declared input codes.
+fn run_for_caller(
+    link: Option<&crate::plugin_shell::HostLink>,
+    session: Option<&str>,
+    codes: &[&str],
+    operation: impl FnOnce(&crate::plugin_shell::HostLink, &str) -> Value,
+) -> Value {
+    let Some(session) = session else {
         return internal_error();
     };
-    let reply = link.require(schedule_wire::SERVICE_NAME, method, &bytes);
-    // A non-JSON reply body is the same unavailable-face arm (the
-    // transport gave bytes no tool value can ride).
-    reply.map_or_else(
-        |_cause| internal_error(),
-        |body| serde_json::from_slice(&body).unwrap_or_else(|_error| internal_error()),
-    )
+    let Some(link) = link else {
+        return internal_error();
+    };
+    if let Some(refusal) = subagent_caller_refusal(link, session) {
+        return refusal;
+    }
+    let value = operation(link, session);
+    match (
+        value.get("code").and_then(Value::as_str),
+        value.get("message").and_then(Value::as_str),
+    ) {
+        (Some(code), Some(_)) => {
+            if code == "internal_error" {
+                internal_error()
+            } else if codes.contains(&code) {
+                value
+            } else {
+                internal_error()
+            }
+        }
+        _ => value,
+    }
 }
 
-/// Validates the create selector/content arms the open parameter root
-/// cannot express (dsh `validateCreateArgs`).
-pub fn validate_create_args(arguments: &Value) -> Option<Value> {
-    let selector_count = [
-        "after_seconds",
-        "at",
-        "every_seconds",
-        "daily",
-        "weekly",
-        "cron",
-    ]
-    .iter()
-    .filter(|key| arguments.get(**key).is_some())
-    .count();
-    let known = [
-        "prompt",
-        "title",
-        "after_seconds",
-        "at",
-        "every_seconds",
-        "daily",
-        "weekly",
-        "cron",
-    ];
-    let unknown = arguments
-        .as_object()
-        .is_some_and(|object| object.keys().any(|key| !known.contains(&key.as_str())));
-    if unknown || selector_count != 1 {
-        return Some(json!({
-            "code": "invalid_selector",
-            "message": "schedule_create accepts exactly one of after_seconds, at, every_seconds, daily, weekly, or cron.",
-        }));
-    }
-    let prompt = arguments
-        .get("prompt")
+/// Reads one session's composed agent preset (the projection state,
+/// falling back to the header's `agentPreset`).
+fn read_agent_preset(link: &crate::plugin_shell::HostLink, session: &str) -> Option<String> {
+    if let Some(reply) = call(
+        link,
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        &json!({ "id": session, "key": "agentPreset" }),
+    ) && let Some(state) = reply
+        .get("state")
         .and_then(Value::as_str)
-        .unwrap_or("");
-    if prompt.trim().is_empty() {
-        return Some(json!({
-            "code": "invalid_prompt",
-            "message": "prompt must be non-empty after trimming.",
-        }));
-    }
-    let title = arguments.get("title").and_then(Value::as_str).unwrap_or("");
-    if title.trim().is_empty() {
-        return Some(json!({
-            "code": "invalid_prompt",
-            "message": crate::schedule_domain::REQUIRED_TITLE_MESSAGE,
-        }));
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the title cap is a validated positive constant"
-    )]
-    let title_cap = crate::schedule_domain::MAX_TITLE_LENGTH as usize;
-    if title.trim().encode_utf16().count() > title_cap {
-        return Some(json!({
-            "code": "invalid_prompt",
-            "message": format!("title must be at most {} characters.", crate::schedule_domain::MAX_TITLE_LENGTH),
-        }));
-    }
-    if arguments.get("after_seconds").is_some() {
-        let after = arguments.get("after_seconds");
-        let integral = after.and_then(Value::as_i64).is_some();
-        let positive = after
-            .and_then(Value::as_f64)
-            .is_some_and(|value| value > 0.0);
-        if !integral || !positive {
-            return Some(json!({
-                "code": "invalid_rule",
-                "message": "after_seconds must be a positive safe integer.",
-            }));
-        }
-    }
-    if arguments.get("every_seconds").is_some() {
-        let every = arguments.get("every_seconds");
-        if every.and_then(Value::as_i64).is_none() {
-            return Some(json!({
-                "code": "invalid_rule",
-                "message": "every_seconds must be a safe integer.",
-            }));
-        }
-        if let Err(error) = crate::schedule_domain::invalid_interval(every.and_then(Value::as_i64))
-        {
-            return Some(json!({ "code": error.code, "message": error.message }));
-        }
-    }
-    None
-}
-
-/// Validates the update content arms the open parameter root cannot
-/// express (dsh `validateUpdateArgs` arm-for-arm: the selector cap, the
-/// id grammar, the no-change refusal, and the title/prompt texts).
-pub fn validate_update_args(arguments: &Value) -> Option<Value> {
-    let selectors = ["at", "every_seconds", "daily", "weekly", "cron"]
-        .iter()
-        .filter(|key| arguments.get(**key).is_some())
-        .count();
-    let known = [
-        "id",
-        "title",
-        "prompt",
-        "at",
-        "every_seconds",
-        "daily",
-        "weekly",
-        "cron",
-    ];
-    let unknown = arguments
-        .as_object()
-        .is_some_and(|object| object.keys().any(|key| !known.contains(&key.as_str())));
-    if unknown || selectors > 1 {
-        return Some(json!({
-            "code": "invalid_selector",
-            "message": "schedule_update accepts at most one of at, every_seconds, daily, weekly, or cron.",
-        }));
-    }
-    let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
-    if id.is_empty() || id.trim() != id {
-        return Some(json!({
-            "code": "invalid_rule",
-            "message": "schedule_update id must be non-empty without surrounding whitespace.",
-        }));
-    }
-    let title = arguments.get("title").filter(|value| !value.is_null());
-    let prompt = arguments.get("prompt").filter(|value| !value.is_null());
-    if selectors == 0 && title.is_none() && prompt.is_none() {
-        return Some(json!({
-            "code": "invalid_selector",
-            "message": "schedule_update needs a new title, prompt, or one of at, every_seconds, daily, weekly, or cron.",
-        }));
-    }
-    if let Some(title) = title.and_then(Value::as_str) {
-        if title.trim().is_empty() {
-            return Some(json!({
-                "code": "invalid_prompt",
-                "message": crate::schedule_domain::REQUIRED_TITLE_MESSAGE,
-            }));
-        }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the title cap is a validated positive constant"
-        )]
-        let update_title_cap = crate::schedule_domain::MAX_TITLE_LENGTH as usize;
-        if title.trim().encode_utf16().count() > update_title_cap {
-            return Some(json!({
-                "code": "invalid_prompt",
-                "message": format!(
-                    "title must be at most {} characters.",
-                    crate::schedule_domain::MAX_TITLE_LENGTH
-                ),
-            }));
-        }
-    }
-    if let Some(prompt) = prompt.and_then(Value::as_str)
-        && prompt.trim().is_empty()
+        .filter(|state| !state.is_empty())
     {
-        return Some(json!({
-            "code": "invalid_prompt",
-            "message": "prompt must be non-empty after trimming.",
-        }));
+        return Some(state.to_owned());
     }
-    if arguments.get("every_seconds").is_some() {
-        let every = arguments.get("every_seconds");
-        if every.and_then(Value::as_i64).is_none() {
-            return Some(json!({
-                "code": "invalid_rule",
-                "message": "every_seconds must be a safe integer.",
-            }));
-        }
-        if let Err(error) = crate::schedule_domain::invalid_interval(every.and_then(Value::as_i64))
-        {
-            return Some(json!({ "code": error.code, "message": error.message }));
-        }
-    }
-    None
+    session_header(link, session)
+        .and_then(|header| {
+            header
+                .get("agentPreset")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|preset| !preset.is_empty())
 }
 
-/// Names the timing change the update arguments carry (dsh
-/// `timingChangeFrom`: exactly one selector key, `kind` first).
-fn timing_change(arguments: &Value) -> Option<Value> {
-    if arguments.get("at").is_some() {
-        return Some(json!({ "kind": "at", "at": arguments["at"] }));
+/// Resolves one model target choice to a destination request (dsh
+/// `targetFor`).
+fn target_for(link: &crate::plugin_shell::HostLink, session: &str, choice: &str) -> Value {
+    if choice == "this_session" {
+        return json!({ "kind": "session", "sessionId": session });
     }
-    if arguments.get("every_seconds").is_some() {
-        return Some(json!({ "kind": "every", "every_seconds": arguments["every_seconds"] }));
+    let workspace_id = call(
+        link,
+        workspace::SERVICE_NAME,
+        workspace::METHOD_BASELINE,
+        &json!({}),
+    )
+    .and_then(|baseline| {
+        baseline
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|item| {
+                item.get("sessionIds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(session)))
+            })
+            .and_then(|item| {
+                item.get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+    });
+    let cwd = if workspace_id.is_some() {
+        None
+    } else {
+        session_header(link, session)
+            .and_then(|header| header.get("cwd").and_then(Value::as_str).map(str::to_owned))
+    };
+    let preset = read_agent_preset(link, session);
+    let mut create = Map::new();
+    if let Some(workspace_id) = workspace_id {
+        create.insert("workspaceId".to_owned(), json!(workspace_id));
+    } else if let Some(cwd) = cwd {
+        create.insert("cwd".to_owned(), json!(cwd));
     }
-    if arguments.get("daily").is_some() {
-        return Some(json!({ "kind": "daily", "daily": arguments["daily"] }));
+    if let Some(preset) = preset {
+        create.insert("agentPreset".to_owned(), json!(preset));
     }
-    if arguments.get("weekly").is_some() {
-        return Some(json!({ "kind": "weekly", "weekly": arguments["weekly"] }));
-    }
-    if arguments.get("cron").is_some() {
-        return Some(json!({ "kind": "cron", "cron": arguments["cron"] }));
-    }
-    None
+    json!({ "kind": choice, "create": Value::Object(create) })
 }
 
-/// Executes one `schedule_create` (dsh execute): refusal, validation,
-/// then the forwarded create.
-///
-/// The reply record is the view source: the service answers the record
-/// and the dsh tool projects `scheduleView` over it, so the wire value
-/// carries `state` through the same grammar.
+/// Projects one service entry onto the model task (dsh `modelTask`):
+/// keeps timing, destination, status, and edit revision while
+/// withholding Host bookkeeping.
+#[must_use]
+pub fn model_task(task: &Value) -> Value {
+    let mut object = task.as_object().cloned().unwrap_or_default();
+    for key in [
+        "involvedSessionIds",
+        "createdAt",
+        "executionActive",
+        "deliveryFloorEndsAt",
+    ] {
+        object.remove(key);
+    }
+    if let Some(delivery) = object.get("lastDelivery").cloned() {
+        object.insert(
+            "lastDelivery".to_owned(),
+            json!({
+                "scheduledAt": delivery.get("scheduledAt").cloned().unwrap_or(Value::Null),
+                "deliveredAt": delivery.get("deliveredAt").cloned().unwrap_or(Value::Null),
+                "targetSessionId": delivery.get("targetSessionId").cloned().unwrap_or(Value::Null),
+            }),
+        );
+    }
+    Value::Object(object)
+}
+
+/// Executes one `schedule_create` (dsh execute).
 #[must_use]
 pub fn execute_create(
     link: Option<&crate::plugin_shell::HostLink>,
     arguments: &Value,
     session: Option<&str>,
 ) -> Value {
-    if session.is_none() {
-        return internal_error();
-    }
-    if let Some(refusal) = subagent_caller_refusal(session) {
-        return refusal;
-    }
-    if let Some(invalid) = validate_create_args(arguments) {
-        return invalid;
-    }
-    let Some(link) = link else {
-        return internal_error();
-    };
-    let Some(session) = session else {
-        return internal_error();
-    };
-    let mut request = arguments.clone();
-    if let Some(object) = request.as_object_mut() {
-        object.insert("sessionId".to_owned(), json!(session));
-    }
-    let reply = forward(link, schedule_wire::METHOD_CREATE, &request);
-    // The create reply wraps the record in {record: …} (the shell's
-    // success envelope); the model value is the view over that inner
-    // record (the dsh `scheduleView(record, Date.now())` projection). A
-    // value refusal ({code, message}, no record member) passes through
-    // the projection unchanged.
-    let record = reply
-        .get("record")
-        .cloned()
-        .unwrap_or_else(|| reply.clone());
-    crate::schedule_domain::schedule_view_from_wire(&record)
+    run_for_caller(link, session, &CREATE_ERRORS, |link, session| {
+        let target = target_for(
+            link,
+            session,
+            arguments
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let request = json!({
+            "title": arguments.get("title").cloned().unwrap_or(Value::Null),
+            "prompt": arguments.get("prompt").cloned().unwrap_or(Value::Null),
+            "timing": {
+                "kind": "rrule",
+                "rrule": arguments.get("rrule").cloned().unwrap_or(Value::Null),
+            },
+            "target": target,
+        });
+        let payload = json!({ "request": request, "actorSessionId": session });
+        match forward(link, schedule_wire::METHOD_CREATE, &payload) {
+            Ok(entry) if entry.get("kind").is_some() => model_task(&entry),
+            Ok(other) => other,
+            Err(()) => internal_error(),
+        }
+    })
 }
 
 /// Executes one `schedule_list` (dsh execute).
 #[must_use]
-pub fn execute_list(link: Option<&crate::plugin_shell::HostLink>, session: Option<&str>) -> Value {
-    if session.is_none() {
-        return internal_error();
-    }
-    if let Some(refusal) = subagent_caller_refusal(session) {
-        return refusal;
-    }
-    let Some(link) = link else {
-        return internal_error();
-    };
-    let Some(session) = session else {
-        return internal_error();
-    };
-    let reply = forward(
-        link,
-        schedule_wire::METHOD_LIST,
-        &json!({ "sessionId": session }),
-    );
-    let records = reply
-        .get("records")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let views: Vec<Value> = records
-        .iter()
-        .map(crate::schedule_domain::schedule_view_from_wire)
-        .collect();
-    json!(views)
-}
-
-/// Executes one `schedule_delete` (dsh execute): the id check precedes
-/// the agent arms.
-#[must_use]
-pub fn execute_delete(
+pub fn execute_list(
     link: Option<&crate::plugin_shell::HostLink>,
     arguments: &Value,
     session: Option<&str>,
 ) -> Value {
-    let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
-    if id.is_empty() || id.trim() != id {
-        return json!({
-            "code": "invalid_rule",
-            "message": "schedule_delete id must be non-empty without surrounding whitespace.",
-        });
-    }
-    if session.is_none() {
-        return internal_error();
-    }
-    if let Some(refusal) = subagent_caller_refusal(session) {
-        return refusal;
-    }
-    let Some(link) = link else {
-        return internal_error();
-    };
-    let Some(session) = session else {
-        return internal_error();
-    };
-    forward(
-        link,
-        schedule_wire::METHOD_DELETE,
-        &json!({ "sessionId": session, "id": id }),
-    )
+    run_for_caller(link, session, &LIST_ERRORS, |link, _session| {
+        let mut request = Map::new();
+        for key in ["active", "limit", "offset"] {
+            if let Some(value) = arguments.get(key) {
+                request.insert(key.to_owned(), value.clone());
+            }
+        }
+        let payload = json!({ "request": Value::Object(request) });
+        match forward(link, schedule_wire::METHOD_LIST, &payload) {
+            Ok(mut page) if page.get("items").is_some_and(Value::is_array) => {
+                if let Some(items) = page.get_mut("items").and_then(Value::as_array_mut) {
+                    for item in items.iter_mut() {
+                        *item = model_task(item);
+                    }
+                }
+                page
+            }
+            Ok(other) => other,
+            Err(()) => internal_error(),
+        }
+    })
 }
 
-/// Executes one `schedule_update` (dsh execute): the list-then-catalog
-/// miss arms, then the forwarded compare-and-update.
+/// Executes one `schedule_view` (dsh execute).
 #[must_use]
-pub fn execute_update(
+pub fn execute_view(
     link: Option<&crate::plugin_shell::HostLink>,
     arguments: &Value,
     session: Option<&str>,
 ) -> Value {
-    if session.is_none() {
-        return internal_error();
-    }
-    if let Some(refusal) = subagent_caller_refusal(session) {
-        return refusal;
-    }
-    if let Some(invalid) = validate_update_args(arguments) {
-        return invalid;
-    }
-    let Some(link) = link else {
-        return internal_error();
-    };
-    let Some(session) = session else {
-        return internal_error();
-    };
-    let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
-    let listed = forward(
-        link,
-        schedule_wire::METHOD_LIST,
-        &json!({ "sessionId": session }),
-    );
-    let records = listed
-        .get("records")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let expected = records
-        .iter()
-        .find(|record| record.get("id").and_then(Value::as_str) == Some(id))
-        .cloned();
-    let Some(expected) = expected else {
-        // The catalog also holds inactive reminders, which is the one
-        // not-found case the model can act on: it has to create a new
-        // reminder instead (the dsh arm verbatim over the forwarded
-        // catalog read).
-        let catalog = forward(link, schedule_wire::METHOD_CATALOG, &json!({}));
-        let ended = catalog
-            .get("entries")
-            .and_then(Value::as_array)
-            .is_some_and(|entries| {
-                entries.iter().any(|entry| {
-                    entry.get("sessionId").and_then(Value::as_str) == Some(session)
-                        && entry.get("id").and_then(Value::as_str) == Some(id)
-                })
-            });
-        return json!({
-            "id": id,
-            "updated": false,
-            "code": if ended { "schedule_ended" } else { "schedule_not_found" },
+    run_for_caller(link, session, &CALLER_ERRORS, |link, _session| {
+        let payload = json!({ "id": arguments.get("id").cloned().unwrap_or(Value::Null) });
+        match forward(link, schedule_wire::METHOD_VIEW, &payload) {
+            Ok(entry) if entry.get("kind").is_some() => model_task(&entry),
+            Ok(other) => other,
+            Err(()) => internal_error(),
+        }
+    })
+}
+
+/// Executes one `schedule_edit` (dsh execute).
+#[must_use]
+pub fn execute_edit(
+    link: Option<&crate::plugin_shell::HostLink>,
+    arguments: &Value,
+    session: Option<&str>,
+) -> Value {
+    run_for_caller(link, session, &EDIT_ERRORS, |link, session| {
+        let id = arguments.get("id").cloned().unwrap_or(Value::Null);
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let mut request = Map::new();
+        request.insert("id".to_owned(), id);
+        request.insert("action".to_owned(), json!(action));
+        if let Some(expected) = arguments.get("expectedUpdatedAt") {
+            request.insert("expectedUpdatedAt".to_owned(), expected.clone());
+        }
+        if action == "delete" {
+            if PATCH_FIELDS
+                .iter()
+                .any(|field| arguments.get(*field).is_some())
+            {
+                return json!({
+                    "code": "invalid_selector",
+                    "message": "delete accepts only id, action, and expectedUpdatedAt.",
+                });
+            }
+        } else {
+            let mut patch = Map::new();
+            if let Some(title) = arguments.get("title") {
+                patch.insert("title".to_owned(), title.clone());
+            }
+            if let Some(prompt) = arguments.get("prompt") {
+                patch.insert("prompt".to_owned(), prompt.clone());
+            }
+            if let Some(rrule) = arguments.get("rrule") {
+                patch.insert(
+                    "timing".to_owned(),
+                    json!({ "kind": "rrule", "rrule": rrule }),
+                );
+            }
+            if let Some(target) = arguments.get("target") {
+                patch.insert(
+                    "target".to_owned(),
+                    target_for(link, session, target.as_str().unwrap_or("")),
+                );
+            }
+            if let Some(active) = arguments.get("active") {
+                patch.insert("active".to_owned(), active.clone());
+            }
+            if patch.is_empty() {
+                return json!({
+                    "code": "invalid_selector",
+                    "message": "update requires at least one of title, prompt, rrule, target, or active.",
+                });
+            }
+            request.insert("patch".to_owned(), Value::Object(patch));
+        }
+        let payload = json!({
+            "request": Value::Object(request),
+            "actorSessionId": session,
         });
-    };
-    let mut request = json!({
-        "id": id,
-        "expected": expected,
-        "sessionId": session,
-    });
-    if let Some(change) = timing_change(arguments) {
-        request["change"] = change;
-    }
-    if arguments.get("title").is_some() {
-        request["title"] = arguments["title"].clone();
-    }
-    if arguments.get("prompt").is_some() {
-        request["prompt"] = arguments["prompt"].clone();
-    }
-    let result = forward(link, schedule_wire::METHOD_UPDATE, &request);
-    // The committed record is projected onto the view (the dsh
-    // `'record' in result ? scheduleView(result.record, …) : result`).
-    let updated = result.get("updated").and_then(Value::as_bool) == Some(true);
-    if let Some(record) = result.get("record").filter(|_| updated) {
-        return crate::schedule_domain::schedule_view_from_wire(record);
-    }
-    result
+        match forward(link, schedule_wire::METHOD_EDIT, &payload) {
+            Ok(entry) if entry.get("kind").is_some() => model_task(&entry),
+            Ok(other) => other,
+            Err(()) => internal_error(),
+        }
+    })
 }
 
 /// Renders one canonical output value onto the model-facing text block
@@ -456,10 +422,10 @@ pub fn render(_arguments: &Value, value: &Value) -> Vec<Value> {
 }
 
 /// The generic pending presentation (dsh `present`).
-fn present(title: &str, kind: &str, raw_input: Option<&Value>) -> Value {
+fn present(title: &str, kind: &str, raw_input: Option<Value>) -> Value {
     let mut view = json!({ "card": "generic", "title": title, "kind": kind });
     if let Some(raw_input) = raw_input {
-        view["rawInput"] = raw_input.clone();
+        view["rawInput"] = raw_input;
     }
     view
 }
@@ -467,273 +433,99 @@ fn present(title: &str, kind: &str, raw_input: Option<&Value>) -> Value {
 /// The `schedule_create` pending card (dsh `presentCall`).
 #[must_use]
 pub fn present_call_create(arguments: &Value) -> Value {
-    present("Create reminder", "other", arguments.get("prompt"))
+    present(
+        "Create scheduled task",
+        "other",
+        arguments.get("title").cloned(),
+    )
 }
 
 /// The `schedule_list` pending card (dsh `presentCall`).
 #[must_use]
 pub fn present_call_list(_arguments: &Value) -> Value {
-    present("List reminders", "read", None)
+    present("List scheduled tasks", "read", None)
 }
 
-/// The `schedule_delete` pending card (dsh `presentCall`).
+/// The `schedule_view` pending card (dsh `presentCall`).
 #[must_use]
-pub fn present_call_delete(arguments: &Value) -> Value {
-    present("Delete reminder", "other", arguments.get("id"))
+pub fn present_call_view(arguments: &Value) -> Value {
+    present("View scheduled task", "read", arguments.get("id").cloned())
 }
 
-/// The `schedule_update` pending card (dsh `presentCall`).
+/// The `schedule_edit` pending card (dsh `presentCall`).
 #[must_use]
-pub fn present_call_update(arguments: &Value) -> Value {
-    present("Update reminder", "other", arguments.get("id"))
+pub fn present_call_edit(arguments: &Value) -> Value {
+    let title = if arguments.get("action").and_then(Value::as_str) == Some("delete") {
+        "Delete scheduled task"
+    } else {
+        "Edit scheduled task"
+    };
+    present(title, "other", arguments.get("id").cloned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        execute_create, execute_delete, execute_list, execute_update, internal_error,
-        validate_create_args, validate_update_args,
-    };
-    use serde_json::{Value, json};
+    use super::{model_task, present_call_create, present_call_edit};
 
-    /// A scripted schedule face: the replies by method, the require
-    /// count (the local-validation pin asserts zero forwards), and the
-    /// unreachability flag (the internal-error arm).
-    #[derive(Debug, Default)]
-    struct ScriptSchedule {
-        replies: std::sync::Mutex<std::collections::BTreeMap<u32, Value>>,
-        calls: std::sync::atomic::AtomicUsize,
-        fail: std::sync::atomic::AtomicBool,
-    }
-
-    impl ScriptSchedule {
-        fn with(self, method: u32, reply: Value) -> Self {
-            self.replies
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(method, reply);
-            self
-        }
-    }
-
-    /// The `internal_error` value shape pins the dsh `internalError`
-    /// text verbatim.
     #[test]
-    fn the_internal_error_pins_the_dsh_text() {
-        let error = internal_error();
-        assert_eq!(error["code"], json!("internal_error"));
-        assert_eq!(error["message"], json!("The schedule operation failed."));
-    }
-
-    /// The tool validates locally before forwarding: a double selector
-    /// or a blank title refuses with no wire require at all (the dsh
-    /// validateCreateArgs arm precedes the service call).
-    #[test]
-    fn schedule_tool_validates_locally_before_forwarding() {
-        let script: &'static ScriptSchedule = Box::leak(Box::new(ScriptSchedule::default()));
-        let link = crate::plugin_shell::HostLink::new(script_link(script));
-        let no_session = None;
-        // The session-missing arm refuses before any forward.
-        let value = execute_create(
-            Some(&link),
-            &json!({ "title": "T", "prompt": "p", "after_seconds": 60 }),
-            no_session,
-        );
-        assert_eq!(value["code"], json!("internal_error"));
-        // The double selector refuses locally.
-        let value = execute_create(
-            Some(&link),
-            &json!({ "title": "T", "prompt": "p", "after_seconds": 60, "every_seconds": 120 }),
-            Some("s1"),
-        );
-        assert_eq!(value["code"], json!("invalid_selector"));
-        // The blank title refuses locally.
-        let value = execute_create(
-            Some(&link),
-            &json!({ "title": "  ", "prompt": "p", "after_seconds": 60 }),
-            Some("s1"),
-        );
-        assert_eq!(value["code"], json!("invalid_prompt"));
-        // The blank prompt refuses locally (the update arm).
-        let value = execute_update(
-            Some(&link),
-            &json!({ "id": "schedule-1", "prompt": " " }),
-            Some("s1"),
-        );
-        assert_eq!(value["code"], json!("invalid_prompt"));
-        assert_eq!(
-            script.calls.load(std::sync::atomic::Ordering::Relaxed),
-            0,
-            "no wire require happened across the local refusals"
-        );
-    }
-
-    /// The create success envelope: the {record: …} wrapper unwraps
-    /// onto the view (a wrapper-shaped reply must not ride the
-    /// passthrough arm — the code-review regression pin).
-    #[test]
-    fn schedule_create_projects_the_wrapped_record_onto_the_view() {
-        let record = json!({
-            "id": "schedule-1", "kind": "at", "title": "T", "prompt": "p",
-            "scheduledAt": "2100-01-01T00:00:00.000Z",
+    fn model_task_withholds_host_bookkeeping_and_keeps_local_time() {
+        let entry = serde_json::json!({
+            "id": "schedule-1",
+            "kind": "rrule",
+            "title": "T",
+            "prompt": "p",
+            "rrule": "DTSTART:20260916T090000Z\nRRULE:FREQ=DAILY",
+            "scheduledAt": "2026-09-16T09:00:00.000Z",
+            "scheduledAtLocal": "2026-09-16T09:00:00+00:00",
+            "target": { "kind": "session", "sessionId": "s1" },
+            "involvedSessionIds": ["s1"],
+            "status": "active",
+            "createdAt": "2026-09-16T00:00:00.000Z",
+            "updatedAt": "2026-09-16T00:00:00.000Z",
+            "executionActive": true,
+            "deliveryFloorEndsAt": "2026-09-16T00:01:00.000Z",
+            "lastDelivery": {
+                "scheduledAt": "2026-09-16T09:00:00.000Z",
+                "deliveredAt": "2026-09-16T09:00:01.000Z",
+                "messageId": "m1",
+                "targetSessionId": "s1",
+            },
         });
-        let script: &'static ScriptSchedule = Box::leak(Box::new(ScriptSchedule::default().with(
-            fr_wire::services::schedule::METHOD_CREATE,
-            json!({ "record": record }),
-        )));
-        let link = crate::plugin_shell::HostLink::new(script_link(script));
-        let value = execute_create(
-            Some(&link),
-            &json!({ "title": "T", "prompt": "p", "at": "2100-01-01T00:00:00.000Z" }),
-            Some("s1"),
-        );
-        assert_eq!(value["state"], json!("scheduled"));
-        assert_eq!(value["deliveryMode"], json!("host"));
-        assert_eq!(value["kind"], json!("at"));
-        assert_eq!(value["id"], json!("schedule-1"));
-    }
-
-    /// The schedule face being unreachable answers the internal error
-    /// (the dsh unavailable-service arm; the inert link's require
-    /// fails every call).
-    #[test]
-    fn schedule_tool_answers_internal_error_when_the_face_is_absent() {
-        let script: &'static ScriptSchedule = Box::leak(Box::new(ScriptSchedule::default()));
-        script.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-        let link = crate::plugin_shell::HostLink::new(script_link(script));
-        let value = execute_create(
-            Some(&link),
-            &json!({ "title": "T", "prompt": "p", "after_seconds": 60 }),
-            Some("s1"),
-        );
-        assert_eq!(value["code"], json!("internal_error"));
-        // The None link answers the same value (the unbound state).
-        let value = execute_create(
-            None,
-            &json!({ "title": "T", "prompt": "p", "after_seconds": 60 }),
-            Some("s1"),
-        );
-        assert_eq!(value["code"], json!("internal_error"));
-    }
-
-    /// The update tool's miss arms rank over the forward: list misses
-    /// the id, catalog names it bound to this session (the
-    /// `schedule_ended` value; the dsh list-then-catalog order).
-    #[test]
-    fn schedule_update_tool_ranks_the_miss_arms_over_the_forward() {
-        let script: &'static ScriptSchedule = Box::leak(Box::new(
-            ScriptSchedule::default()
-                .with(
-                    fr_wire::services::schedule::METHOD_LIST,
-                    json!({ "records": [] }),
-                )
-                .with(
-                    fr_wire::services::schedule::METHOD_CATALOG,
-                    json!({ "entries": [
-                        { "id": "schedule-1", "kind": "at", "title": "T", "prompt": "p",
-                          "scheduledAt": "2030-01-01T00:00:00.000Z",
-                          "sessionId": "s1", "status": "inactive" },
-                    ]}),
-                ),
-        ));
-        let link = crate::plugin_shell::HostLink::new(script_link(script));
-        let value = execute_update(
-            Some(&link),
-            &json!({ "id": "schedule-1", "prompt": "reworded" }),
-            Some("s1"),
-        );
-        assert_eq!(value["updated"], json!(false));
-        assert_eq!(value["code"], json!("schedule_ended"));
-        // A catalog miss answers schedule_not_found instead.
-        let script: &'static ScriptSchedule = Box::leak(Box::new(
-            ScriptSchedule::default()
-                .with(
-                    fr_wire::services::schedule::METHOD_LIST,
-                    json!({ "records": [] }),
-                )
-                .with(
-                    fr_wire::services::schedule::METHOD_CATALOG,
-                    json!({ "entries": [] }),
-                ),
-        ));
-        let link = crate::plugin_shell::HostLink::new(script_link(script));
-        let value = execute_update(
-            Some(&link),
-            &json!({ "id": "schedule-1", "prompt": "reworded" }),
-            Some("s1"),
-        );
-        assert_eq!(value["code"], json!("schedule_not_found"));
-        // The delete tool's id grammar precedes the forward too.
-        let script: &'static ScriptSchedule = Box::leak(Box::new(ScriptSchedule::default()));
-        let link = crate::plugin_shell::HostLink::new(script_link(script));
-        let value = execute_delete(Some(&link), &json!({ "id": " padded " }), Some("s1"));
-        assert_eq!(value["code"], json!("invalid_rule"));
+        let task = model_task(&entry);
+        assert!(task.get("involvedSessionIds").is_none());
+        assert!(task.get("createdAt").is_none());
+        assert!(task.get("executionActive").is_none());
+        assert!(task.get("deliveryFloorEndsAt").is_none());
+        assert_eq!(task["scheduledAtLocal"], entry["scheduledAtLocal"]);
         assert_eq!(
-            script.calls.load(std::sync::atomic::Ordering::Relaxed),
-            0,
-            "the id grammar refusal never crosses the wire"
+            task["lastDelivery"],
+            serde_json::json!({
+                "scheduledAt": "2026-09-16T09:00:00.000Z",
+                "deliveredAt": "2026-09-16T09:00:01.000Z",
+                "targetSessionId": "s1",
+            })
         );
-        let listed = execute_list(Some(&link), Some("s1"));
-        assert_eq!(
-            listed,
-            json!([]),
-            "the empty records project onto the empty view list"
-        );
-        let _ = validate_create_args;
-        let _ = validate_update_args;
     }
 
-    /// Builds a host vtable whose require rides the scripted double (the
-    /// inert-export base + the require override; the approval
-    /// `HostLink` test judgment).
-    fn script_link(script: &'static ScriptSchedule) -> dougong_abi::HostExports {
-        unsafe extern "C" fn require(
-            host: *mut std::ffi::c_void,
-            _service: *const u8,
-            _service_len: usize,
-            method: u32,
-            _in_data: *const u8,
-            _in_len: usize,
-            out: *mut u8,
-            cap: usize,
-            out_len: *mut usize,
-        ) -> i32 {
-            // SAFETY: the handle is the leaked script double the test
-            // owns (the SetupHost judgment).
-            let script = unsafe { &*host.cast::<ScriptSchedule>() };
-            script
-                .calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if script.fail.load(std::sync::atomic::Ordering::SeqCst) {
-                return dougong_abi::STATUS_FAILED;
-            }
-            let reply = script
-                .replies
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&method)
-                .cloned();
-            let Some(reply) = reply else {
-                return dougong_abi::STATUS_FAILED;
-            };
-            let body = serde_json::to_vec(&reply).expect("reply json");
-            if body.len() > cap {
-                return dougong_abi::STATUS_CAPACITY;
-            }
-            // SAFETY: the host contract guarantees the `cap`-sized
-            // out-buffer and the writable `len` slot; the checked body
-            // fits inside `cap`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len());
-                *out_len = body.len();
-            }
-            dougong_abi::STATUS_OK
-        }
-        let mut exports = fr_wire::vtable::inert_host_exports();
-        exports.host_handle = std::ptr::from_ref(script)
-            .cast_mut()
-            .cast::<std::ffi::c_void>();
-        exports.require = require;
-        exports
+    #[test]
+    fn pending_cards_match_the_dsh_titles_and_raw_inputs() {
+        assert_eq!(
+            present_call_create(&serde_json::json!({ "title": "Report" })),
+            serde_json::json!({
+                "card": "generic",
+                "title": "Create scheduled task",
+                "kind": "other",
+                "rawInput": "Report",
+            })
+        );
+        assert_eq!(
+            present_call_edit(&serde_json::json!({ "id": "s1", "action": "delete" })),
+            serde_json::json!({
+                "card": "generic",
+                "title": "Delete scheduled task",
+                "kind": "other",
+                "rawInput": "s1",
+            })
+        );
     }
 }

@@ -471,14 +471,14 @@ pub(super) fn store_credential(link: &HostLink, reference: &str, value: &str) ->
 /// scheduled time instead of copying it out of a notice.
 pub(super) fn schedule_picker(
     link: &HostLink,
-    model: &Model,
+    _model: &Model,
     kind: PickerKind,
 ) -> Result<Picker, String> {
     use fr_wire::services::schedule;
-    let request = json!({ "sessionId": model.session_id });
+    let request = json!({ "request": {} });
     let value = schedule_call(link, schedule::METHOD_LIST, &request)?;
     let records = value
-        .get("records")
+        .get("items")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -517,7 +517,7 @@ pub(super) fn schedule_picker(
     clippy::too_many_lines,
     reason = "the /schedule subcommands share one wire dispatch and render table"
 )]
-pub(super) fn schedule_notice(link: &HostLink, model: &Model, args: &[String]) -> (String, bool) {
+pub(super) fn schedule_notice(link: &HostLink, _model: &Model, args: &[String]) -> (String, bool) {
     use fr_wire::services::schedule;
     let verb = args.first().map_or("list", String::as_str);
     let rest = args.get(1..).unwrap_or(&[]);
@@ -526,18 +526,18 @@ pub(super) fn schedule_notice(link: &HostLink, model: &Model, args: &[String]) -
             if !rest.is_empty() {
                 return ("/schedule list takes no arguments.".to_owned(), false);
             }
-            let request = json!({ "sessionId": model.session_id });
+            let request = json!({ "request": {} });
             match schedule_call(link, schedule::METHOD_LIST, &request) {
                 Ok(value) => {
                     let records = value
-                        .get("records")
+                        .get("items")
                         .and_then(Value::as_array)
                         .cloned()
                         .unwrap_or_default();
                     if records.is_empty() {
-                        return ("No active reminders for this session.".to_owned(), true);
+                        return ("No scheduled tasks are stored.".to_owned(), true);
                     }
-                    let mut lines = vec!["Active reminders for this session:".to_owned()];
+                    let mut lines = vec!["Scheduled tasks:".to_owned()];
                     for record in &records {
                         lines.push(format!("  {}", schedule_row(record)));
                     }
@@ -570,15 +570,12 @@ pub(super) fn schedule_notice(link: &HostLink, model: &Model, args: &[String]) -
                             .get("status")
                             .and_then(Value::as_str)
                             .unwrap_or("unknown");
-                        let session = entry
-                            .get("sessionId")
+                        let target = entry
+                            .get("target")
+                            .and_then(|target| target.get("sessionId"))
                             .and_then(Value::as_str)
                             .unwrap_or("?");
-                        lines.push(format!(
-                            "  {} [{}] ({session})",
-                            schedule_row(entry),
-                            status
-                        ));
+                        lines.push(format!("  {} [{}] ({target})", schedule_row(entry), status));
                     }
                     (lines.join("\n"), true)
                 }
@@ -595,7 +592,6 @@ pub(super) fn schedule_notice(link: &HostLink, model: &Model, args: &[String]) -
                 .unwrap_or(10)
                 .clamp(1, 100);
             let request = json!({
-                "sessionId": model.session_id,
                 "id": id,
                 "limit": limit,
             });
@@ -625,8 +621,8 @@ pub(super) fn schedule_notice(link: &HostLink, model: &Model, args: &[String]) -
             let Some(id) = rest.first() else {
                 return ("/schedule delete needs a reminder id.".to_owned(), false);
             };
-            let request = json!({ "sessionId": model.session_id, "id": id });
-            match schedule_call(link, schedule::METHOD_DELETE, &request) {
+            let request = json!({ "request": { "id": id, "action": "delete" } });
+            match schedule_call(link, schedule::METHOD_EDIT, &request) {
                 Ok(value) => {
                     if value.get("deleted").and_then(Value::as_bool) == Some(true) {
                         (format!("Reminder deleted: {id}"), true)
@@ -676,16 +672,20 @@ pub(super) fn schedule_row(record: &Value) -> String {
 /// One delivery history row (the receipt's time and message id).
 pub(super) fn delivery_row(record: &Value) -> String {
     let at = record
-        .pointer("/receipt/deliveredAt")
-        .or_else(|| record.pointer("/receipt/scheduledAt"))
+        .get("deliveredAt")
+        .or_else(|| record.get("scheduledAt"))
         .and_then(Value::as_str)
         .unwrap_or("");
     let message = record
-        .pointer("/receipt/messageId")
+        .get("messageId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let target = record
+        .get("targetSessionId")
         .and_then(Value::as_str)
         .unwrap_or("");
     let prompt = record.get("prompt").and_then(Value::as_str).unwrap_or("");
-    format!("{at} · message {message} · {prompt}")
+    format!("{at} · message {message} · {target} · {prompt}")
 }
 
 /// Converts a JS-safe integer-valued f64 timestamp into epoch milliseconds.
@@ -944,11 +944,11 @@ pub(super) fn remove_job_with_session(
 /// Fetches the active reminder count and nearest scheduled instant.
 pub(super) fn fetch_schedule_snapshot(
     link: &HostLink,
-    session: &str,
+    _session: &str,
 ) -> Result<(usize, Option<i64>), String> {
     use fr_wire::services::schedule;
-    let bytes =
-        serde_json::to_vec(&json!({ "sessionId": session })).map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(&json!({ "request": { "active": true } }))
+        .map_err(|error| error.to_string())?;
     let reply = link.require(schedule::SERVICE_NAME, schedule::METHOD_LIST, &bytes)?;
     let value: Value =
         serde_json::from_slice(&reply).map_err(|error| format!("schedule list decode: {error}"))?;
@@ -956,7 +956,7 @@ pub(super) fn fetch_schedule_snapshot(
         return Err(error.to_owned());
     }
     let records = value
-        .get("records")
+        .get("items")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();

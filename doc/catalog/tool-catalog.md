@@ -225,67 +225,53 @@ Request cancellation of a running background job.
 
 ## `schedule_create`
 
-Create a reminder in the current session that delivers prompt when it becomes due. Supply exactly one timing parameter: after_seconds, at, every_seconds, daily, weekly, or cron. Local times that do not exist in the zone are skipped; repeated local times fire once, at the earlier instant. After downtime, a recurring reminder delivers only its latest missed occurrence. Delivery can repeat after a crash.
+Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `prompt` | string | 是 | — | — | Reminder content to present when the target becomes due. |
-| `title` | string | 是 | — | — | Concise task name in the user's language, at most 120 characters. Name only the core action and subject; keep essential target identifiers such as PR numbers and branch names. Do not include execution frequency (e.g. daily, hourly), scheduled dates/times, time zones, task status, or configuration and execution details (e.g. read-only mode, profile-tag filters), even when embedded in the requested or existing title. Do not append parenthetical notes. Put scheduling information in the timing parameters and execution instructions in prompt. |
-| `after_seconds` | number | 否 | — | — | Delay in whole seconds. |
-| `every_seconds` | number | 否 | — | — | Fixed-rate interval in whole seconds, at least 60, aligned to the creation time; changing it with schedule_update re-aligns it to the save time. |
-| `daily` | object | 否 | — | — | Every day at a local time. |
-| `daily.time` | string | 是 | — | — | HH:mm:ss with optional 1-3 fractional digits, for example 23:00:00. |
-| `daily.time_zone` | string | 是 | — | — | UTC or IANA Area/Location, for example Asia/Shanghai. |
-| `weekly` | object | 否 | — | — | On the given weekdays at a local time. |
-| `weekly.time` | string | 是 | — | — | HH:mm:ss with optional 1-3 fractional digits, for example 09:00:00. |
-| `weekly.time_zone` | string | 是 | — | — | UTC or IANA Area/Location, for example Asia/Shanghai. |
-| `weekly.weekdays` | array | 是 | — | — | ISO weekdays, Monday 1 through Sunday 7, without repetitions. |
-| `cron` | object | 否 | — | — | Five-field Vixie cron expression in a time zone. |
-| `cron.expression` | string | 是 | — | — | minute hour day-of-month month day-of-week, for example "*/15 9-17 * * 1-5". When both day fields are restricted, a date matches if either one matches. |
-| `cron.time_zone` | string | 是 | — | — | UTC or IANA Area/Location, for example Asia/Shanghai. |
-| `at` | object 或 string | 否 | — | — | Absolute target: an RFC 3339 date-time with offset, or a local date, time, and IANA time_zone. |
+| `title` | string | 是 | — | — | Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes. |
+| `prompt` | string | 是 | — | — | Instruction delivered at each occurrence. |
+| `rrule` | string | 是 | — | — | Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. DTSTART ends in Z for UTC or carries TZID with an IANA time zone; a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. DTSTART may be in the past; delivery starts with the first occurrence after creation. A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, which accepts at most 31 values. UNTIL is a UTC instant ending in Z. Example: "DTSTART;TZID=Asia/Singapore:20260901T080000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1" |
+| `target` | string | 是 | — | this_session, new_once, new | this_session delivers to this session; new_once delivers to the same new session every time, opened at the first delivery; new opens a different new session for every delivery. New sessions use this session's working directory and preset. With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence that passed meanwhile is delivered. Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, such as a recurring report, and whenever the user asks for a new conversation. |
 
 输出 schema：有。
 
 ## `schedule_list`
 
-List the active reminders in the current session.
-
-该工具没有输入参数。
-
-输出 schema：有。
-
-## `schedule_delete`
-
-Delete a reminder in the current session, active or inactive. Deletion does not retract a reminder message that is already queued.
+List scheduled tasks, including tasks created from other sessions. Active tasks come first, ordered by scheduledAt.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `id` | string | 是 | — | — | Exact schedule id. |
+| `active` | boolean | 否 | — | — | true for active tasks only; false for paused and ended tasks only; omitted for all tasks. |
+| `limit` | integer | 否 | — | — | Page size from 1 to 500; defaults to 100. |
+| `offset` | integer | 否 | — | — | Number of tasks to skip; defaults to 0. |
 
 输出 schema：有。
 
-## `schedule_update`
+## `schedule_view`
 
-Change a reminder in place, keeping its id. Supply a new title, prompt, or at most one timing parameter; omitted fields keep their stored values. To change a relative delay, create a new reminder.
+View one scheduled task by id.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `id` | string | 是 | — | — | Schedule id returned by schedule_list. |
-| `title` | string | 否 | — | — | New task name; follow the schedule_create title rules. |
-| `prompt` | string | 否 | — | — | New reminder content. |
-| `every_seconds` | number | 否 | — | — | Fixed-rate interval in whole seconds, at least 60, aligned to the creation time; changing it with schedule_update re-aligns it to the save time. |
-| `daily` | object | 否 | — | — | Every day at a local time. |
-| `daily.time` | string | 是 | — | — | HH:mm:ss with optional 1-3 fractional digits, for example 23:00:00. |
-| `daily.time_zone` | string | 是 | — | — | UTC or IANA Area/Location, for example Asia/Shanghai. |
-| `weekly` | object | 否 | — | — | On the given weekdays at a local time. |
-| `weekly.time` | string | 是 | — | — | HH:mm:ss with optional 1-3 fractional digits, for example 09:00:00. |
-| `weekly.time_zone` | string | 是 | — | — | UTC or IANA Area/Location, for example Asia/Shanghai. |
-| `weekly.weekdays` | array | 是 | — | — | ISO weekdays, Monday 1 through Sunday 7, without repetitions. |
-| `cron` | object | 否 | — | — | Five-field Vixie cron expression in a time zone. |
-| `cron.expression` | string | 是 | — | — | minute hour day-of-month month day-of-week, for example "*/15 9-17 * * 1-5". When both day fields are restricted, a date matches if either one matches. |
-| `cron.time_zone` | string | 是 | — | — | UTC or IANA Area/Location, for example Asia/Shanghai. |
-| `at` | object 或 string | 否 | — | — | Absolute target: an RFC 3339 date-time with offset, or a local date, time, and IANA time_zone. |
+| `id` | string | 是 | — | — | Task id. |
+
+输出 schema：有。
+
+## `schedule_edit`
+
+Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `id` | string | 是 | — | — | Task id. |
+| `action` | string | 是 | — | update, delete | update applies the provided fields, at least one; delete removes the task. |
+| `title` | string | 否 | — | — | Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes. |
+| `prompt` | string | 否 | — | — | New instruction delivered at each occurrence. |
+| `rrule` | string | 否 | — | — | New recurrence in the schedule_create rrule format. |
+| `target` | string | 否 | — | this_session, new_once, new | Omit to retain the destination and its creation settings. Providing target replaces them; new_once reserves a different Session. New targets capture this Session's working directory and preset. Choices are the same as schedule_create. |
+| `active` | boolean | 否 | — | — | false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule. |
+| `expectedUpdatedAt` | string | 否 | — | — | updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes. |
 
 输出 schema：有。
 

@@ -486,43 +486,39 @@ pub mod subagent_external {
     pub const EVENT_SETTLED: &str = "subagents/external-settled";
 }
 
-/// The `'schedule'` service face (owner crate `fr-schedule`,
-/// appendix v3 §8.5: list/catalog/history/delete/update).
+/// The `'schedule'` service face (owner crate `fr-schedule`; the dsh
+/// 0.4 Host-wide `ctx.schedule` management API).
 pub mod schedule {
     /// The provided service name consumers call.
     pub const SERVICE_NAME: &str = "schedule";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
-    /// One session's active tasks in storage order
-    /// (`{sessionId}` → `{records: [ScheduleRecord]}`; the dsh
-    /// `@Remote('list')` — record values, not views).
-    pub const METHOD_LIST: u32 = 1;
-    /// Every active and inactive reminder with its binding
-    /// (`{}` → `{entries: [record + {sessionId, status, lastDelivery?}]}`;
-    /// the dsh `@Remote('catalog')`, `scheduledAt` then `id` order).
-    pub const METHOD_CATALOG: u32 = 2;
-    /// One task's saved deliveries, newest-first paged
-    /// (`{sessionId, id, limit, before?}` → the dsh
-    /// `ScheduleDeliveryHistoryResult` value shape, including the
-    /// `{code}` refusal values).
-    pub const METHOD_HISTORY: u32 = 3;
-    /// Delete one task within its binding
-    /// (`{sessionId, id}` → `{id, deleted: true}` or the
-    /// `{id, deleted: false, code: 'schedule_not_found'}` value).
-    pub const METHOD_DELETE: u32 = 4;
-    /// The compare-and-update edit
-    /// (`{sessionId, id, expected, change?, title?, prompt?}` → the dsh
-    /// `ScheduleUpdateResult` value shape: `{id, updated, record}` or a
-    /// `{code}` miss/refusal value).
-    pub const METHOD_UPDATE: u32 = 5;
-    /// The creation write: the dsh `ScheduleService.create` is the
-    /// service-side constructor the `schedule_create` tool body calls
-    /// (not an `@Remote` face), so the fr wire band carries it as the
-    /// sixth selector.
-    ///
-    /// `{sessionId, request}` → `{record}` or the `{code, message}`
-    /// value refusal.
-    pub const METHOD_CREATE: u32 = 6;
+    /// Create one Host task (`{request, actorSessionId?}` → the
+    /// `ScheduleCatalogEntry` or a `{code, message}` refusal).
+    pub const METHOD_CREATE: u32 = 1;
+    /// Read one page of Host tasks (`{request: {active?, limit?, offset?}}`
+    /// → the `ScheduleListResult` page or a `{code, message}` refusal).
+    pub const METHOD_LIST: u32 = 2;
+    /// Read every Host task (`{}` → `{entries: [ScheduleCatalogEntry]}`).
+    pub const METHOD_CATALOG: u32 = 3;
+    /// Read one task by id (`{id}` → the entry or the
+    /// `{id, code: 'schedule_not_found'}` value).
+    pub const METHOD_VIEW: u32 = 4;
+    /// One task's saved deliveries (`{id, limit, before?}` → the dsh
+    /// `ScheduleDeliveryHistoryResult` value shape).
+    pub const METHOD_HISTORY: u32 = 5;
+    /// Update or delete one task (`{request, actorSessionId?}` → the
+    /// `ScheduleEditResult` value shape or a `{code, message}` refusal).
+    pub const METHOD_EDIT: u32 = 6;
+    /// Remove every ended Host task (`{}` → `{deleted}`).
+    pub const METHOD_DELETE_INACTIVE: u32 = 7;
+    /// Deliver one task now (`{id}` → the entry, the
+    /// `schedule_execution_pending` / `schedule_not_found` value, or a
+    /// remote refusal such as `schedule/target-archived`).
+    pub const METHOD_RUN: u32 = 8;
+    /// Read effective delivery limits (`{}` →
+    /// `{newSessionIntervalSeconds}`).
+    pub const METHOD_DELIVERY_LIMITS: u32 = 9;
 }
 
 /// The `'agentPresets'` service face (owner crate `fr-agent-preset`,
