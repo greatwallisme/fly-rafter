@@ -270,6 +270,7 @@ pub fn map_anthropic_response(response: &Value) -> Result<WebSearchResult, Strin
                 url: url.to_owned(),
                 title: optional("title"),
                 snippet: snippets.get(url).cloned(),
+                summary: None,
                 published_at: optional("page_age"),
             });
         }

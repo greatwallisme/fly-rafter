@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::web_tools::{
     DEFAULT_FETCH_MAX_OUTPUT_CHARS, DEFAULT_WEB_TOOL_TIMEOUT_MS, WEB_SEARCH_MAX_QUERIES,
-    WEB_SEARCH_MAX_RESULTS,
+    WEB_SEARCH_MAX_RESULTS, WEB_SEARCH_SUMMARY_MAX_CHARS,
 };
 
 /// Largest exactly representable integer accepted from a config number.
@@ -36,6 +36,8 @@ pub struct WebConfig {
     pub search_max_results: usize,
     /// `tool-web.search-max-queries`.
     pub search_max_queries: usize,
+    /// `tool-web.search-summary-max-chars`.
+    pub search_summary_max_chars: usize,
     /// `tool-web.search-timeout-ms`.
     pub search_timeout_ms: f64,
     /// `tool-web.fetch-timeout-ms`.
@@ -63,6 +65,7 @@ impl Default for WebConfig {
             fetch: true,
             search_max_results: WEB_SEARCH_MAX_RESULTS,
             search_max_queries: WEB_SEARCH_MAX_QUERIES,
+            search_summary_max_chars: WEB_SEARCH_SUMMARY_MAX_CHARS,
             search_timeout_ms: DEFAULT_WEB_TOOL_TIMEOUT_MS,
             fetch_timeout_ms: DEFAULT_WEB_TOOL_TIMEOUT_MS,
             fetch_max_output_chars: DEFAULT_FETCH_MAX_OUTPUT_CHARS,
@@ -108,6 +111,12 @@ impl WebConfig {
                 "search-max-queries",
                 "searchMaxQueries",
                 WEB_SEARCH_MAX_QUERIES,
+            )?,
+            search_summary_max_chars: positive_usize(
+                tool_web,
+                "search-summary-max-chars",
+                "searchSummaryMaxChars",
+                WEB_SEARCH_SUMMARY_MAX_CHARS,
             )?,
             search_timeout_ms: positive_number(
                 tool_web,

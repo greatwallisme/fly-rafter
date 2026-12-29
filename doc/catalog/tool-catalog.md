@@ -385,7 +385,7 @@ Search the web for current information. Returns an optional summary answer and a
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `queries` | array | 是 | — | — | 1–4 search queries; their results are merged. |
+| `queries` | array | 是 | — | — | 1–10 search queries; their results are merged. |
 
 输出 schema 顶层键：content, sources, truncated。
 

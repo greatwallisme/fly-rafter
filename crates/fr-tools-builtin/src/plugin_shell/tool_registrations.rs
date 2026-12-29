@@ -366,9 +366,12 @@ pub(super) fn register_tools(
             link,
             fr_wire::services::tools::SERVICE_NAME,
             fr_wire::services::tools::METHOD_REGISTER,
-            serde_json::to_vec(&web_search_registration(web_config.search_timeout_ms))
-                .ok()?
-                .as_slice(),
+            serde_json::to_vec(&web_search_registration(
+                web_config.search_timeout_ms,
+                web_config.search_max_queries,
+            ))
+            .ok()?
+            .as_slice(),
         )?;
     }
     if web_config.fetch {
@@ -485,11 +488,11 @@ pub(super) fn register_tools(
 /// call-for-call; the full face with the configured search budget and
 /// the concurrency-safe provider read).
 #[must_use]
-pub fn web_search_registration(timeout_ms: f64) -> Value {
+pub fn web_search_registration(timeout_ms: f64, max_queries: usize) -> Value {
     json!({
         "name": "web_search",
         "description": crate::catalog_gen::WEB_SEARCH_DESCRIPTION,
-        "parameters": crate::schema::web_search_parameters(),
+        "parameters": crate::schema::web_search_parameters(max_queries),
         "output": {
             "schema": crate::schema::web_search_output_schema(),
             "render": {

@@ -452,17 +452,16 @@ pub fn edit_output_schema() -> Value {
     })
 }
 
-/// The `web_search` parameter table (the catalog-frozen base; the query
-/// cap inside the description text is the baked dsh default).
+/// The `web_search` parameter table; the query description interpolates the configured cap (dsh `` `1–${maxQueries} search queries; their results are merged.` ``).
 #[must_use]
-pub fn web_search_parameters() -> Value {
+pub fn web_search_parameters(max_queries: usize) -> Value {
     json!({
         "type": "object",
         "properties": {
             "queries": {
                 "type": "array",
                 "items": { "type": "string" },
-                "description": catalog_gen::WEB_SEARCH_QUERIES_TEXT,
+                "description": format!("1–{max_queries} search queries; their results are merged."),
             },
         },
         "required": ["queries"],
@@ -503,6 +502,7 @@ pub fn web_search_output_schema() -> Value {
                         "url": { "type": "string", "required": true },
                         "title": { "type": "string" },
                         "snippet": { "type": "string" },
+                        "summary": { "type": "string" },
                         "publishedAt": { "type": "string" },
                     },
                 },

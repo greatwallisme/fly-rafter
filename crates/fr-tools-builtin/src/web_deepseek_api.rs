@@ -17,6 +17,9 @@
 
 use std::io::Read as _;
 use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use fr_net::http::Fetch as _;
 
@@ -41,6 +44,10 @@ pub const DEEPSEEK_WEB_API_BASE_URL: &str = "https://api.deepseek.com/v1/tools";
 
 /// Default Search API result count, the service's own default.
 pub const DEEPSEEK_DEFAULT_COUNT: f64 = 10.0;
+
+/// Default Search requests started per second, the service's
+/// account-wide 5 QPS limit (dsh `DEEPSEEK_SEARCH_REQUESTS_PER_SECOND`).
+pub const DEEPSEEK_SEARCH_REQUESTS_PER_SECOND: f64 = 5.0;
 
 /// Default credential reference named by missing-key diagnostics.
 pub const DEEPSEEK_DEFAULT_API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
@@ -344,6 +351,9 @@ pub struct DeepSeekSearchApiOptions {
     /// Results requested per search, from 1 through 50; a smaller
     /// request bound wins.
     pub count: f64,
+    /// Most Search requests this provider starts in any one-second
+    /// window.
+    pub requests_per_second: f64,
     /// Whether the triggering user question rides the request.
     pub send_original_question: bool,
     /// Read the user question that triggered the search; `None` or a
@@ -357,6 +367,7 @@ impl std::fmt::Debug for DeepSeekSearchApiOptions {
             .field("auth", &self.auth)
             .field("base_url", &self.base_url)
             .field("count", &self.count)
+            .field("requests_per_second", &self.requests_per_second)
             .field("send_original_question", &self.send_original_question)
             .finish_non_exhaustive()
     }
@@ -384,10 +395,14 @@ pub fn map_search_response(response: &Value) -> Result<WebSearchResult, String> 
         let title = item.get("title").and_then(Value::as_str);
         let snippet = item.get("snippet").and_then(Value::as_str);
         let date = item.get("date");
+        let summary = item.get("summary");
         let (Some(url), Some(title), Some(snippet)) = (url, title, snippet) else {
             return Err(invalid_response());
         };
         if url.is_empty()
+            || !(summary.is_none()
+                || summary == Some(&Value::Null)
+                || summary.and_then(Value::as_str).is_some())
             || !(date.is_none()
                 || date == Some(&Value::Null)
                 || date.and_then(Value::as_str).is_some())
@@ -399,6 +414,7 @@ pub fn map_search_response(response: &Value) -> Result<WebSearchResult, String> 
             url: url.to_owned(),
             title: optional(title),
             snippet: optional(snippet),
+            summary: summary.and_then(Value::as_str).and_then(optional),
             published_at: date
                 .and_then(Value::as_str)
                 .filter(|date| !date.is_empty())
@@ -419,13 +435,19 @@ pub fn map_search_response(response: &Value) -> Result<WebSearchResult, String> 
 /// tell the model how the user can configure it.
 pub struct DeepSeekSearchApiProvider {
     options: DeepSeekSearchApiOptions,
+    /// Monotonic start times of requests inside the current window,
+    /// oldest first (the dsh `starts` ring).
+    starts: Mutex<Vec<Instant>>,
+    /// Timed wait carrier for the rate window (the wait ends by timeout;
+    /// no producer signals it).
+    slot_wake: Condvar,
 }
 
 impl std::fmt::Debug for DeepSeekSearchApiProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeepSeekSearchApiProvider")
             .field("options", &self.options)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -433,7 +455,40 @@ impl DeepSeekSearchApiProvider {
     /// Build the provider over one resolved option set.
     #[must_use]
     pub const fn new(options: DeepSeekSearchApiOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            starts: Mutex::new(Vec::new()),
+            slot_wake: Condvar::new(),
+        }
+    }
+
+    /// Wait until fewer than `limit` requests started within the last
+    /// second (inclusive of its first millisecond), then record this
+    /// start (the dsh `waitForRequestSlot`).
+    fn wait_for_request_slot(&self, limit: usize) {
+        let mut starts = self
+            .starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let now = Instant::now();
+            while starts.first().is_some_and(|oldest| {
+                now.saturating_duration_since(*oldest) > Duration::from_secs(1)
+            }) {
+                starts.remove(0);
+            }
+            if starts.is_empty() || starts.len() < limit {
+                starts.push(now);
+                return;
+            }
+            let oldest = starts[0];
+            let wait = (oldest + Duration::from_millis(1001)).saturating_duration_since(now);
+            let (guard, _timeout) = self
+                .slot_wake
+                .wait_timeout(starts, wait)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            starts = guard;
+        }
     }
 }
 
@@ -443,7 +498,9 @@ impl WebSearchProvider for DeepSeekSearchApiProvider {
     }
 
     fn available(&self) -> bool {
-        url::Url::parse(&self.options.base_url).is_ok() && is_positive_integer(self.options.count)
+        url::Url::parse(&self.options.base_url).is_ok()
+            && is_positive_integer(self.options.count)
+            && is_positive_integer(self.options.requests_per_second)
     }
 
     /// Run one search against the `/search` endpoint.
@@ -459,6 +516,12 @@ impl WebSearchProvider for DeepSeekSearchApiProvider {
             ..DEEPSEEK_WEB_API_GUIDANCE.clone()
         };
         let endpoint = format!("{}/search", options.base_url.trim_end_matches('/'));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a positive integer validated by available()"
+        )]
+        self.wait_for_request_slot(options.requests_per_second.max(1.0) as usize);
         let count = request.max_results.map_or(options.count, |max| {
             #[expect(
                 clippy::cast_precision_loss,
@@ -590,6 +653,10 @@ pub fn resolve_search_options(
         .get("count")
         .and_then(Value::as_f64)
         .unwrap_or(DEEPSEEK_DEFAULT_COUNT);
+    let requests_per_second = config
+        .get("search-requests-per-second")
+        .and_then(Value::as_f64)
+        .unwrap_or(DEEPSEEK_SEARCH_REQUESTS_PER_SECOND);
     DeepSeekSearchApiOptions {
         auth,
         base_url: config
@@ -598,6 +665,7 @@ pub fn resolve_search_options(
             .unwrap_or(DEEPSEEK_WEB_API_BASE_URL)
             .to_owned(),
         count,
+        requests_per_second,
         send_original_question: config
             .get("send-original-question")
             .and_then(Value::as_bool)
@@ -681,11 +749,55 @@ mod tests {
         }
     }
 
+    /// The search response mapping keeps a provider summary and refuses
+    /// a non-string one; the rate limiter records starts and honors the
+    /// configured window.
+    #[test]
+    fn map_search_response_keeps_summary_and_the_limiter_records_slots() {
+        let mapped = map_search_response(&json!({
+            "results": [{
+                "url": "https://a.test",
+                "title": "A",
+                "snippet": "short",
+                "summary": "long model-facing summary",
+                "date": null,
+            }],
+        }))
+        .expect("maps");
+        assert_eq!(
+            mapped.sources[0].summary.as_deref(),
+            Some("long model-facing summary")
+        );
+        let absent = map_search_response(&json!({
+            "results": [{ "url": "https://a.test", "title": "A", "snippet": "s", "date": null }],
+        }))
+        .expect("maps");
+        assert!(absent.sources[0].summary.is_none());
+        map_search_response(&json!({
+            "results": [{ "url": "https://a.test", "title": "A", "snippet": "s", "summary": 7, "date": null }],
+        }))
+        .expect_err("a non-string summary refuses");
+        let provider =
+            DeepSeekSearchApiProvider::new(search_options("https://api.example/v1/tools"));
+        for _ in 0..5 {
+            provider.wait_for_request_slot(5);
+        }
+        assert_eq!(
+            provider
+                .starts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            5
+        );
+    }
+
     fn search_options(base_url: &str) -> DeepSeekSearchApiOptions {
         DeepSeekSearchApiOptions {
             auth: auth(),
             base_url: base_url.to_owned(),
             count: DEEPSEEK_DEFAULT_COUNT,
+            requests_per_second: DEEPSEEK_SEARCH_REQUESTS_PER_SECOND,
             send_original_question: false,
             original_question: None,
         }
@@ -734,6 +846,13 @@ mod tests {
         assert!(
             !DeepSeekSearchApiProvider::new(DeepSeekSearchApiOptions {
                 count: 1.5,
+                ..search_options("https://api.example/v1/tools")
+            })
+            .available()
+        );
+        assert!(
+            !DeepSeekSearchApiProvider::new(DeepSeekSearchApiOptions {
+                requests_per_second: 0.0,
                 ..search_options("https://api.example/v1/tools")
             })
             .available()

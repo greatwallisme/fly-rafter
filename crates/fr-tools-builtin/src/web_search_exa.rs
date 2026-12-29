@@ -95,6 +95,7 @@ pub fn map_exa_result(result: &Value) -> Result<Option<WebSearchSource>, String>
         url: url.to_owned(),
         title: optional("title"),
         snippet: Some(snippet),
+        summary: None,
         published_at: optional("publishedDate"),
     }))
 }

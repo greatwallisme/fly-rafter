@@ -707,8 +707,9 @@ Plugins: 62.
 | `tool-web` | object 或 null 或 表达式（!!js） | 否 | — | — | Which web tools to register, search bounds, per-tool budgets, and the fetch output cap. |
 | `tool-web.search` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Register `web_search`. |
 | `tool-web.fetch` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Register `web_fetch`. |
-| `tool-web.search-max-results` | number 或 null 或 表达式（!!js） | 否 | 8.0 | — | Upper bound on sources returned by one `web_search` call. |
-| `tool-web.search-max-queries` | number 或 null 或 表达式（!!js） | 否 | 4.0 | — | Upper bound on queries accepted by one `web_search` call. |
+| `tool-web.search-max-results` | number 或 null 或 表达式（!!js） | 否 | 10.0 | — | Upper bound on sources returned by one `web_search` call. |
+| `tool-web.search-max-queries` | number 或 null 或 表达式（!!js） | 否 | 10.0 | — | Upper bound on queries accepted by one `web_search` call. |
+| `tool-web.search-summary-max-chars` | number 或 null 或 表达式（!!js） | 否 | 800.0 | — | Cap on each source summary in `web_search` output, in characters. |
 | `tool-web.fetch-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 30000.0 | — | Cooperative timeout budget (ms) for `web_fetch`. |
 | `tool-web.search-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 30000.0 | — | Cooperative timeout budget (ms) for `web_search`. |
 | `tool-web.fetch-max-output-chars` | number 或 null 或 表达式（!!js） | 否 | 200000.0 | — | Cap on source characters converted and complete `web_fetch` output characters. |
@@ -717,6 +718,7 @@ Plugins: 62.
 | `web-deepseek-api.api-key-env` | string 或 null 或 表达式（!!js） | 否 | DEEPSEEK_API_KEY | — | Credential reference resolved for each operation. |
 | `web-deepseek-api.base-url` | string 或 null 或 表达式（!!js） | 否 | https://api.deepseek.com/v1/tools | — | API base including its path prefix; `/search` and `/fetch` are appended. |
 | `web-deepseek-api.count` | integer 或 null 或 表达式（!!js） | 否 | 10 | — | Search API results per search, from 1 through 50; a smaller request bound wins. |
+| `web-deepseek-api.search-requests-per-second` | integer 或 null 或 表达式（!!js） | 否 | 5 | — | Most Search API requests started in any one-second window; the service's account-wide 5 QPS limit. |
 | `web-deepseek-api.send-original-question` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Send the triggering user question, bounded to 128 characters, as `ori_question`. |
 | `web-fetch-http` | object 或 null 或 表达式（!!js） | 否 | — | — | The local HTTP fetch provider's transport and size limits plus its user agent. |
 | `web-fetch-http.max-response-bytes` | number 或 null 或 表达式（!!js） | 否 | 5000000.0 | — | Maximum response body size in bytes. |

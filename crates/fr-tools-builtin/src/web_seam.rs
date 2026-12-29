@@ -88,6 +88,10 @@ pub struct WebSearchSource {
     /// The provider snippet, when supplied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// Longer excerpt suited to model reading, when supplied; the
+    /// tool bounds its length (dsh `summary`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// Publication/crawl timestamp as a provider-supplied ISO-8601
     /// string, when supplied.
     #[serde(rename = "publishedAt", skip_serializing_if = "Option::is_none")]
@@ -475,6 +479,9 @@ pub fn search_result_value(result: &WebSearchResult) -> Value {
             if let Some(snippet) = source.snippet.as_ref() {
                 object.insert("snippet".to_owned(), json!(snippet));
             }
+            if let Some(summary) = source.summary.as_ref() {
+                object.insert("summary".to_owned(), json!(summary));
+            }
             if let Some(published_at) = source.published_at.as_ref() {
                 object.insert("publishedAt".to_owned(), json!(published_at));
             }
@@ -488,6 +495,91 @@ pub fn search_result_value(result: &WebSearchResult) -> Value {
     object.insert("sources".to_owned(), Value::Array(sources));
     object.insert("truncated".to_owned(), json!(result.truncated));
     Value::Object(object)
+}
+
+/// The marker appended to a summary the cap shortened (dsh
+/// `SUMMARY_ELLIPSIS`).
+const SUMMARY_ELLIPSIS: &str = "…";
+
+/// Collapse JavaScript whitespace runs to single spaces and trim (the
+/// dsh `source.summary?.replace(/\s+/gu, ' ').trim()` step).
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for character in text.chars() {
+        if crate::web_tools::is_js_whitespace_char(character) {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// Truncate to at most `max_chars` UTF-16 code units without splitting
+/// a surrogate pair (the dsh `truncateWithoutSplittingSurrogatePair`).
+fn truncate_utf16(text: &str, max_chars: usize) -> String {
+    let mut units = 0_usize;
+    let mut out = String::new();
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > max_chars {
+            break;
+        }
+        units += width;
+        out.push(character);
+    }
+    out
+}
+
+/// Bound one source summary to `max_chars` UTF-16 code units including
+/// the ellipsis (the dsh `modelSource` summary step). An empty
+/// collapsed summary yields `None`.
+#[must_use]
+pub fn bound_summary(summary: &str, max_chars: usize) -> Option<String> {
+    let collapsed = collapse_whitespace(summary);
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.encode_utf16().count() <= max_chars {
+        return Some(collapsed);
+    }
+    let keep = max_chars.saturating_sub(SUMMARY_ELLIPSIS.encode_utf16().count());
+    Some(format!(
+        "{}{SUMMARY_ELLIPSIS}",
+        truncate_utf16(&collapsed, keep)
+    ))
+}
+
+/// Apply the deployment's summary cap to one canonical search value
+/// (the dsh `execute` source projection): each source summary is
+/// whitespace-collapsed and bounded; an empty collapsed summary drops
+/// the key.
+#[must_use]
+pub fn bound_search_value(mut value: Value, summary_max_chars: usize) -> Value {
+    if let Some(sources) = value.get_mut("sources").and_then(Value::as_array_mut) {
+        for source in sources {
+            let Some(object) = source.as_object_mut() else {
+                continue;
+            };
+            let Some(summary) = object.get("summary").and_then(Value::as_str) else {
+                continue;
+            };
+            match bound_summary(summary, summary_max_chars) {
+                Some(bounded) => {
+                    object.insert("summary".to_owned(), Value::String(bounded));
+                }
+                None => {
+                    object.remove("summary");
+                }
+            }
+        }
+    }
+    value
 }
 
 /// The wire view of one fetch result (the dsh result value shape).
@@ -673,18 +765,21 @@ mod tests {
                     url: "https://a.example/1".to_owned(),
                     title: None,
                     snippet: None,
+                    summary: None,
                     published_at: None,
                 },
                 WebSearchSource {
                     url: "https://a.example/2".to_owned(),
                     title: None,
                     snippet: None,
+                    summary: None,
                     published_at: None,
                 },
                 WebSearchSource {
                     url: "https://a.example/3".to_owned(),
                     title: None,
                     snippet: None,
+                    summary: None,
                     published_at: None,
                 },
             ],
@@ -696,6 +791,33 @@ mod tests {
         assert!(capped.truncated);
         let exact = cap_sources(over, Some(3));
         assert!(!exact.truncated);
+    }
+
+    /// Summaries collapse JavaScript whitespace, cap in UTF-16 units
+    /// with an ellipsis without splitting a surrogate pair, and drop an
+    /// empty collapsed summary.
+    #[test]
+    fn bound_summary_collapses_caps_and_drops_empty() {
+        assert_eq!(bound_summary("  a\t b\n c  ", 10), Some("a b c".to_owned()));
+        assert_eq!(bound_summary(" \u{FEFF} \n", 10), None);
+        assert_eq!(bound_summary("abcdef", 6), Some("abcdef".to_owned()));
+        assert_eq!(bound_summary("abcdef", 4), Some("abc…".to_owned()));
+        // A surrogate pair at the cut is dropped whole (two UTF-16 units).
+        assert_eq!(bound_summary("a😀b", 3), Some("a…".to_owned()));
+        let value = bound_search_value(
+            json!({
+                "sources": [
+                    { "url": "https://a.test", "summary": "  one   two  " },
+                    { "url": "https://b.test", "summary": "   " },
+                    { "url": "https://c.test", "snippet": "s" },
+                ],
+                "truncated": false,
+            }),
+            3,
+        );
+        assert_eq!(value["sources"][0]["summary"], json!("on…"));
+        assert!(value["sources"][1].get("summary").is_none());
+        assert_eq!(value["sources"][2]["snippet"], json!("s"));
     }
 
     /// The environment fallback rides only when the config value is
@@ -738,6 +860,7 @@ mod tests {
                 url: "https://a.example/".to_owned(),
                 title: Some("A".to_owned()),
                 snippet: None,
+                summary: None,
                 published_at: Some("2026-01-01".to_owned()),
             }],
             truncated: false,

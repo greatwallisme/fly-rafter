@@ -161,7 +161,7 @@ fn pwsh_description_gates_the_windows_appendix() {
 fn web_tools_pin_the_catalog_tables() {
     // web_search: the one `queries` array row, required, string
     // items, the baked cap inside the catalog description.
-    let search = super::web_search_parameters();
+    let search = super::web_search_parameters(crate::web_tools::WEB_SEARCH_MAX_QUERIES);
     let search_keys = search
         .pointer("/properties")
         .and_then(Value::as_object)
@@ -175,7 +175,7 @@ fn web_tools_pin_the_catalog_tables() {
     );
     assert_eq!(
         search_keys["queries"]["description"],
-        serde_json::json!(catalog_gen::WEB_SEARCH_QUERIES_TEXT)
+        serde_json::json!("1–10 search queries; their results are merged.")
     );
     let search_out = super::web_search_output_schema();
     assert_eq!(search_out["additionalProperties"], serde_json::json!(false));
@@ -188,10 +188,10 @@ fn web_tools_pin_the_catalog_tables() {
         .expect("source item properties");
     assert_eq!(
         source_keys.keys().collect::<Vec<_>>(),
-        vec!["url", "title", "snippet", "publishedAt"]
+        vec!["url", "title", "snippet", "summary", "publishedAt"]
     );
     assert_eq!(source_keys["url"]["required"], serde_json::json!(true));
-    for optional in ["publishedAt", "snippet", "title"] {
+    for optional in ["publishedAt", "summary", "snippet", "title"] {
         assert!(
             source_keys[optional].get("required").is_none(),
             "{optional} stays optional"

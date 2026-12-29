@@ -1684,8 +1684,7 @@ impl BuiltinTools {
 
 impl BuiltinTools {
     /// Serves one `web_search` body (the fr-tools body protocol:
-    /// `{call}` in, `{value}|{error}` out; the bounds ride the baked
-    /// tool-web composition).
+    /// `{call}` in, `{value}|{error}` out; the bounds ride the row).
     fn serve_web_search_body(&self, request: &Value) -> Result<Vec<u8>, String> {
         let call = request
             .get("call")
@@ -1697,6 +1696,7 @@ impl BuiltinTools {
             &arguments,
             self.web_config.search_max_results,
             self.web_config.search_max_queries,
+            self.web_config.search_summary_max_chars,
         ) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))
                 .map_err(|error| format!("body reply encode failed: {error}")),

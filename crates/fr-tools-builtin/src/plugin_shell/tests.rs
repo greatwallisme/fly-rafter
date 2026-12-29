@@ -1741,13 +1741,16 @@ fn load_workspace_dependencies_registration_pins_the_row() {
 /// descriptions, the service-route faces, and the configured budgets).
 #[test]
 fn web_registrations_pin_the_full_faces() {
-    let search = super::web_search_registration(60_000.0);
+    let search = super::web_search_registration(60_000.0, 4);
     assert_eq!(search["name"], serde_json::json!("web_search"));
     assert_eq!(
         search["description"],
         serde_json::json!(crate::catalog_gen::WEB_SEARCH_DESCRIPTION)
     );
-    assert_eq!(search["parameters"], crate::schema::web_search_parameters());
+    assert_eq!(
+        search["parameters"],
+        crate::schema::web_search_parameters(4)
+    );
     assert_eq!(
         search["output"]["schema"],
         crate::schema::web_search_output_schema()
@@ -1774,21 +1777,18 @@ fn web_registrations_pin_the_full_faces() {
     );
     assert_eq!(search["isConcurrencySafe"], serde_json::json!(true));
     assert_eq!(search["timeoutMs"], serde_json::json!(60_000.0));
-    // The presentation family (the pending call's search card and
-    // the completed call's web card).
     assert_eq!(
         crate::web_tools::present_search_call(&serde_json::json!({
             "queries": ["a"],
         }))["kind"],
         serde_json::json!("search")
     );
+    let search_meta =
+        serde_json::json!({ "isError": false, "meta": { "sources": [], "truncated": false } });
     assert_eq!(
         crate::web_tools::present_search_result(
             &serde_json::json!({ "queries": ["a"] }),
-            &serde_json::json!({
-                "isError": false,
-                "meta": { "sources": [], "truncated": false },
-            }),
+            &search_meta
         )
         .expect("the search card")["card"],
         serde_json::json!("web")

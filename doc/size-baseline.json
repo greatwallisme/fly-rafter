@@ -234,11 +234,6 @@
       "limit": 1500,
       "lines": 1724
     },
-    "crates/fr-tools-builtin/src/web_tools.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 2116
-    },
     "crates/fr-tools/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -946,7 +941,6 @@
     "crates/fr-tools-builtin/src/web_search_deepseek.rs": 1,
     "crates/fr-tools-builtin/src/web_search_exa.rs": 1,
     "crates/fr-tools-builtin/src/web_search_perplexity.rs": 1,
-    "crates/fr-tools-builtin/src/web_tools.rs": 1,
     "crates/fr-tools-builtin/src/wsd_tools.rs": 1,
     "crates/fr-tools/src/json_schema.rs": 1,
     "crates/fr-tools/src/plugin_shell.rs": 1,
@@ -1058,7 +1052,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 513,
+    "inline_test_modules": 512,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

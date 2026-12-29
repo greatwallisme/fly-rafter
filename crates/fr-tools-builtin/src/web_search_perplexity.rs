@@ -106,6 +106,7 @@ pub fn map_perplexity_result(result: &Value) -> Option<WebSearchSource> {
         url: url.to_owned(),
         title: optional("title"),
         snippet: optional("snippet"),
+        summary: None,
         published_at: optional("date"),
     })
 }
@@ -149,6 +150,7 @@ pub fn map_perplexity_response(response: &Value) -> Result<WebSearchResult, Stri
                     url: url.to_owned(),
                     title: None,
                     snippet: None,
+                    summary: None,
                     published_at: None,
                 })
                 .collect(),

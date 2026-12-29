@@ -450,15 +450,22 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                             "search-max-results",
                             None,
                             None,
-                            8.0,
+                            10.0,
                             "Upper bound on sources returned by one `web_search` call.",
                         ),
                         number_property(
                             "search-max-queries",
                             None,
                             None,
-                            4.0,
+                            10.0,
                             "Upper bound on queries accepted by one `web_search` call.",
+                        ),
+                        number_property(
+                            "search-summary-max-chars",
+                            None,
+                            None,
+                            800.0,
+                            "Cap on each source summary in `web_search` output, in characters.",
                         ),
                         number_property(
                             "fetch-timeout-ms",
@@ -509,6 +516,13 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                             Some(50),
                             10,
                             "Search API results per search, from 1 through 50; a smaller request bound wins.",
+                        ),
+                        integer_property(
+                            "search-requests-per-second",
+                            1,
+                            None,
+                            5,
+                            "Most Search API requests started in any one-second window; the service's account-wide 5 QPS limit.",
                         ),
                         boolean_default_property(
                             "send-original-question",

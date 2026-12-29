@@ -938,6 +938,7 @@ fn builtin_config_pins_web_groups() {
             "fetch",
             "search-max-results",
             "search-max-queries",
+            "search-summary-max-chars",
             "fetch-timeout-ms",
             "search-timeout-ms",
             "fetch-max-output-chars",
@@ -946,6 +947,7 @@ fn builtin_config_pins_web_groups() {
     for key in [
         "search-max-results",
         "search-max-queries",
+        "search-summary-max-chars",
         "fetch-timeout-ms",
         "search-timeout-ms",
         "fetch-max-output-chars",
@@ -974,6 +976,7 @@ fn builtin_config_pins_web_groups() {
             "api-key-env",
             "base-url",
             "count",
+            "search-requests-per-second",
             "send-original-question",
         ]
     );
