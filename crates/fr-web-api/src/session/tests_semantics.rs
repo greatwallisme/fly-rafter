@@ -6,9 +6,12 @@ use serde_json::{Value, json};
 
 use super::tests::Scripted;
 use super::tests::{
-    code, failure_of, fork_script, run, run_stream, stored_faces, three_event_log, value,
+    code, failure_of, fork_script, run, run_stream, stored_faces, stream_code, three_event_log,
+    value,
 };
-use fr_wire::services::{agent, session_persistence, session_projections};
+use fr_wire::services::{
+    agent, session_persistence, session_projections, session_search, workspace,
+};
 
 /// A stored log with three messages inside one turn: the history quota
 /// counts `user/message`/`assistant/message` appends.
@@ -259,4 +262,138 @@ fn session_fork_records_no_parent_session_for_an_ordinary_fork() {
     assert_eq!(create_payload["meta"]["isSeeded"], true);
     assert!(create_payload["meta"].get("parentSession").is_none());
     assert!(create_payload["meta"].get("origin").is_none());
+}
+
+#[test]
+fn search_stream_answers_the_provider_absent_done_frame_and_maps_frames() {
+    let services = Scripted::default();
+    // No session-search provider: the dsh available:false done frame.
+    let open = run_stream(&services, "searchStream", &json!({ "query": "  hit " }));
+    assert_eq!(
+        open.frames,
+        vec![json!({
+            "type": "done",
+            "hasMore": false,
+            "available": false,
+            "complete": true,
+        })]
+    );
+    assert!(open.tail.is_none());
+    assert_eq!(
+        stream_code(&services, "searchStream", &json!({ "query": "   " })),
+        "gateway/bad-request"
+    );
+    assert_eq!(
+        stream_code(
+            &services,
+            "searchStream",
+            &json!({ "query": "x", "archived": "bogus" })
+        ),
+        "gateway/bad-request"
+    );
+}
+
+#[test]
+fn search_stream_maps_frames_and_passes_the_filters() {
+    // An enabled provider maps its frames onto the wire shape and passes
+    // the archived/seen/limit/options filters through.
+    let services = Scripted::default()
+        .with(
+            session_search::SERVICE_NAME,
+            session_search::METHOD_CAPABILITIES,
+            Ok(json!({
+                "enabled": true,
+                "indexedFields": ["title"],
+                "maxLimit": 100,
+            })),
+        )
+        .with(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_BASELINE,
+            Ok(json!({ "archivedSessionIds": ["arch"] })),
+        )
+        .with(
+            session_search::SERVICE_NAME,
+            session_search::METHOD_STREAM,
+            Ok(json!({
+                "frames": [
+                    {
+                        "type": "matches",
+                        "items": [{
+                            "sessionId": "s1",
+                            "title": "T",
+                            "cwd": "/w",
+                            "createdAt": 1,
+                            "match": {
+                                "field": "title",
+                                "seq": 2,
+                                "time": 3,
+                                "snippet": "snip",
+                                "highlights": [{ "start": 0, "end": 1 }],
+                            },
+                        }],
+                    },
+                    {
+                        "type": "done",
+                        "hasMore": true,
+                        "complete": false,
+                        "progress": { "state": "indexing" },
+                    },
+                ],
+            })),
+        );
+    let open = run_stream(
+        &services,
+        "searchStream",
+        &json!({
+            "query": "hit",
+            "archived": "only",
+            "expanded": true,
+            "seen": ["seen1"],
+            "continuation": true,
+        }),
+    );
+    assert_eq!(
+        open.frames[0],
+        json!({
+            "type": "matches",
+            "items": [{
+                "sessionId": "s1",
+                "title": "T",
+                "field": "title",
+                "snippet": "snip",
+                "highlights": [{ "start": 0, "end": 1 }],
+            }],
+        })
+    );
+    assert_eq!(
+        open.frames[1],
+        json!({
+            "type": "done",
+            "hasMore": true,
+            "available": true,
+            "complete": false,
+            "progress": { "state": "indexing" },
+        })
+    );
+    let calls = services.calls();
+    let stream_call = calls
+        .iter()
+        .find(|(service, method, _)| {
+            service == session_search::SERVICE_NAME && *method == session_search::METHOD_STREAM
+        })
+        .expect("stream call");
+    assert_eq!(stream_call.2["query"]["includeSessionIds"], json!(["arch"]));
+    assert_eq!(
+        stream_call.2["query"]["excludeSessionIds"],
+        json!(["seen1"])
+    );
+    assert_eq!(stream_call.2["query"]["limit"], json!(100));
+    assert_eq!(stream_call.2["query"]["requireCwd"], json!(true));
+    assert_eq!(stream_call.2["query"]["origins"], json!([null, "rewind"]));
+    assert_eq!(
+        stream_call.2["options"]["preferContentExcerpt"],
+        json!(true)
+    );
+    assert_eq!(stream_call.2["options"]["continuation"], json!(true));
 }

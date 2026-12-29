@@ -18,7 +18,7 @@
 - `src/search_core.rs` / `src/search_tools.rs` / `src/search_views.rs` — glob/grep。
 - `src/goal*.rs` / `src/plan_*.rs` / `src/todo.rs` / `src/user_questions.rs` — 状态与交互域。
 - `src/skill_runtime.rs` / `src/skill_filesystem.rs` / `src/skill_tools.rs` — skill 能力、文件系统 provider 与加载工具。
-- `src/session_query*.rs` — session-query 引擎与五个模型工具。
+- `src/session_query*.rs` — session-query 引擎与五个模型工具；`src/session_search_tools.rs` — 两个搜索工具体（消费 `session-search` 服务、命中授权与渲染）；`src/session_search_v4.rs` — dsh 0.4.0 `session_search`/`session_event_search` 参数表与描述（`fields` 语义字段）。
 - `src/web_*.rs` — web seam 与各 search/fetch provider。
 - `src/terminal_*.rs` — PTY 工具与渲染。
 - `src/shell_env.rs` — `ShellEnvRegistry`：五内置键（`with_launch_profile()` 读取 `FR_PROFILE`/`FR_PROFILE_DIR` 成对注入）、dsh contributor 拒绝族、`StaticContributor` wire 信封解码。

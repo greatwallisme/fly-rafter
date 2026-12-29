@@ -36,3 +36,5 @@
 
 - `cargo test -p fr-session-store`（service 全量、plugin_shell_e2e、config_defaults、residue）。
 - 主合约：`specs/generated/task-req-fr-session-data-phase3.spec.md`、`specs/generated/task-req-fr-session-backend-phase5.spec.md`。
+
+- `session-persistence` 持久化读面新增 `METHOD_PERSISTED_IDENTITY`（`{}` → `{persistenceId}`，`[kind, root]` JSON 串）与 `METHOD_PERSISTED_LIST` 每行 `revision`（session-search provider 的索引键与增量读取输入）。

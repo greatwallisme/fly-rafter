@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 61.
+Plugins: 62.
 
 ## `fr-acp`
 
@@ -396,6 +396,49 @@ Plugins: 61.
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
+
+## `fr-session-search-sqlite`
+
+- 配置行 id：`session-search`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `index-path` | string 或 null 或 表达式（!!js） | 否 | — | — | Fixed index file, or `:memory:`; omission shares a cache by store and extraction settings. |
+| `journal-mode` | string 或 null 或 表达式（!!js） | 否 | wal | — | SQLite journal mode of the index. |
+| `index-thinking` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Index assistant reasoning so `thinking` is searchable. |
+| `index-tool-results` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Index tool result text so `tool-result` is searchable. |
+| `max-tool-call-bytes` | integer 或 null 或 表达式（!!js） | 否 | 1048576 | — | UTF-8 bytes of tool-call arguments kept per call; `0` keeps all. |
+| `max-tool-result-bytes` | integer 或 null 或 表达式（!!js） | 否 | 4096 | — | UTF-8 bytes of tool-result text kept per result; `0` keeps all. |
+| `max-message-bytes` | integer 或 null 或 表达式（!!js） | 否 | 1048576 | — | UTF-8 bytes of each prompt, response, or reasoning text kept; `0` keeps all. |
+| `default-fields` | array 或 null 或 表达式（!!js） | 否 | ["title", "prompt", "response", "thinking", "tool-call"] | — | Fields searched when a query omits `fields`; unindexed entries are dropped. |
+| `weights` | object 或 null 或 表达式（!!js） | 否 | — | — | Relative ranking weight of each field. |
+| `weights.title` | number 或 null 或 表达式（!!js） | 否 | 4.0 | — | Weight of title matches. |
+| `weights.prompt` | number 或 null 或 表达式（!!js） | 否 | 3.0 | — | Weight of text the user sent. |
+| `weights.response` | number 或 null 或 表达式（!!js） | 否 | 2.0 | — | Weight of assistant response text. |
+| `weights.thinking` | number 或 null 或 表达式（!!js） | 否 | 1.0 | — | Weight of assistant reasoning. |
+| `weights.tool-call` | number 或 null 或 表达式（!!js） | 否 | 1.5 | — | Weight of tool names and arguments. |
+| `weights.tool-result` | number 或 null 或 表达式（!!js） | 否 | 0.5 | — | Weight of tool result text. |
+| `default-limit` | integer 或 null 或 表达式（!!js） | 否 | 20 | — | Hits returned when a query omits `limit`. |
+| `max-limit` | integer 或 null 或 表达式（!!js） | 否 | 100 | — | Largest accepted `limit`. |
+| `snippet-chars` | integer 或 null 或 表达式（!!js） | 否 | 160 | — | Excerpt length in Unicode code points. |
+| `candidate-window` | integer 或 null 或 表达式（!!js） | 否 | 1024 | — | Texts one window of a scan for short non-CJK terms verifies. |
+| `candidate-limit` | integer 或 null 或 表达式（!!js） | 否 | 4096 | — | Newest candidate texts one cross-session search ranks together. |
+| `candidate-depth` | integer 或 null 或 表达式（!!js） | 否 | 65536 | — | Candidate texts one cross-session search verifies at most. |
+| `refresh-interval-ms` | integer 或 null 或 表达式（!!js） | 否 | 86400000 | — | Minimum milliseconds between fallback full-store reconciliations. |
+| `active-search-refresh-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | Shorter minimum milliseconds between background reconciliations while search is actively used. |
+| `build-sessions` | integer 或 null 或 表达式（!!js） | 否 | 2 | — | Sessions one build slice reads before yielding. |
+| `build-slice-ms` | integer 或 null 或 表达式（!!js） | 否 | 50 | — | Milliseconds of indexing after which one build slice stops. |
+| `query-wait-ms` | integer 或 null 或 表达式（!!js） | 否 | 250 | — | Milliseconds a query waits for indexing before answering from the part already indexed. |
+| `background-pause-ms` | integer 或 null 或 表达式（!!js） | 否 | 5 | — | Minimum pause in milliseconds between background indexing slices. |
+| `warmup-cooldown-multiplier` | number 或 null 或 表达式（!!js） | 否 | 3.0 | — | Rest-to-work multiplier applied to warmup slice duration. |
+| `max-warmup-pause-ms` | integer 或 null 或 表达式（!!js） | 否 | 2000 | — | Maximum adaptive pause in milliseconds between two warmup slices. |
+| `warmup-delay-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | Milliseconds after startup before warmup indexing begins. |
+| `warmup` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Index in the background after startup instead of waiting for the first query. |
+| `max-live-buffer-events` | integer 或 null 或 表达式（!!js） | 否 | 10000 | — | Searchable live events one session buffers before falling back to persistence reads. |
+| `compress-doc-bytes` | integer 或 null 或 表达式（!!js） | 否 | 2048 | — | Minimum UTF-8 byte length of stored doc text compressed as Zstandard. |
+| `busy-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | Milliseconds SQLite waits on a concurrent index lock before failing. |
 
 ## `fr-session-stats`
 

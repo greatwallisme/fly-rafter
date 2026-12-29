@@ -950,12 +950,12 @@ fn interaction_registrations_match_the_frozen_catalog() {
 #[test]
 fn session_query_registrations_match_the_frozen_catalog() {
     assert_eq!(
-        crate::catalog_gen::SESSION_SEARCH_DESCRIPTION,
-        "Search prior sessions in the caller workspace and return the strongest matching event from each session."
+        crate::session_search_v4::SESSION_SEARCH_DESCRIPTION,
+        "Search titles, prompts, responses, thinking, and tool activity of prior sessions in the caller workspace and return one representative match per session."
     );
     assert_eq!(
-        crate::catalog_gen::SESSION_EVENT_SEARCH_DESCRIPTION,
-        "Search prior events in one authorized session; the current session excludes the step performing this call."
+        crate::session_search_v4::SESSION_EVENT_SEARCH_DESCRIPTION,
+        "Search titles, prompts, responses, thinking, and tool activity in one authorized session; the current session excludes the step performing this call."
     );
     assert_eq!(
         crate::catalog_gen::SESSION_TRACE_DESCRIPTION,
@@ -972,11 +972,11 @@ fn session_query_registrations_match_the_frozen_catalog() {
     for (composed, frozen) in [
         (
             crate::schema::session_search_parameters(),
-            crate::catalog_gen::SESSION_SEARCH_PARAMETERS_JSON,
+            crate::session_search_v4::SESSION_SEARCH_PARAMETERS_JSON,
         ),
         (
             crate::schema::session_event_search_parameters(),
-            crate::catalog_gen::SESSION_EVENT_SEARCH_PARAMETERS_JSON,
+            crate::session_search_v4::SESSION_EVENT_SEARCH_PARAMETERS_JSON,
         ),
         (
             crate::schema::session_trace_parameters(),
@@ -998,7 +998,8 @@ fn session_query_registrations_match_the_frozen_catalog() {
     // targets; the trace face keeps session_id optional.
     let search = crate::schema::session_search_parameters();
     assert_eq!(search["required"], json!(["query"]));
-    assert!(search["properties"].get("availability").is_some());
+    assert!(search["properties"].get("fields").is_some());
+    assert!(search["properties"].get("availability").is_none());
     let event_search = crate::schema::session_event_search_parameters();
     assert_eq!(event_search["required"], json!(["query"]));
     let event_read = crate::schema::session_event_read_parameters();

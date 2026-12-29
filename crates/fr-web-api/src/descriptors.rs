@@ -286,12 +286,6 @@ const METHODS: &[Method] = &[
         session_scoped: false,
     },
     Method {
-        name: "search",
-        mode: "unary",
-        params: &[text("query", true)],
-        session_scoped: false,
-    },
-    Method {
         // dsh `SessionHistoryController.events` (replaced the deprecated
         // `session/page` alias; the reply adds `cursor`).
         name: "events",
@@ -437,6 +431,20 @@ const METHODS: &[Method] = &[
         session_scoped: true,
     },
     // -- stream ----------------------------------------------------------
+    Method {
+        // dsh `session/searchStream` (replaced the unary `session/search`):
+        // streamed ranked hits over `ctx.sessionSearch`.
+        name: "searchStream",
+        mode: "stream",
+        params: &[
+            text("query", true),
+            text("archived", false),
+            boolean("expanded", false),
+            any("seen", false),
+            boolean("continuation", false),
+        ],
+        session_scoped: false,
+    },
     Method {
         name: "follow",
         mode: "stream",
@@ -941,7 +949,6 @@ mod tests {
     /// unreachable behind `gateway/invocation-unavailable`).
     const W2B_UNARY: &[&str] = &[
         "list",
-        "search",
         "events",
         "projections",
         "modelCatalog",
@@ -991,14 +998,22 @@ mod tests {
             names.contains(&"follow"),
             "missing stream descriptor follow"
         );
-        // Exactly two methods are streams after W2-c2.
+        assert!(
+            names.contains(&"searchStream"),
+            "missing stream descriptor searchStream"
+        );
+        assert!(
+            !names.contains(&"search"),
+            "the unary session/search endpoint is removed"
+        );
+        // Exactly three methods are streams after the searchStream move.
         let mut streams: Vec<&str> = exported
             .iter()
             .filter(|(_, is_stream)| *is_stream)
             .map(|(name, _)| *name)
             .collect();
         streams.sort_unstable();
-        assert_eq!(streams, vec!["control", "follow"]);
+        assert_eq!(streams, vec!["control", "follow", "searchStream"]);
     }
 
     #[test]

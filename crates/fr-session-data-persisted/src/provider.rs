@@ -42,6 +42,9 @@ pub struct PersistedSessionDataService {
     reservations: Arc<Mutex<std::collections::HashMap<String, Box<dyn Reservation>>>>,
     /// The reservation token counter.
     reservation_counter: Arc<std::sync::atomic::AtomicU64>,
+    /// The stable store identity (dsh `SessionPersistence.persistenceId`:
+    /// the JSON pair `[kind, root]`).
+    persistence_id: String,
 }
 
 impl std::fmt::Debug for PersistedSessionDataService {
@@ -84,6 +87,9 @@ impl PersistedSessionDataService {
     ) -> Result<Arc<Self>, PersistError> {
         let known: SharedVocabulary = Arc::new(Mutex::new(known));
         let backend = build_backend(root, Arc::clone(&known), Arc::clone(&warn), config)?;
+        let persistence_id =
+            serde_json::to_string(&[config.backend.as_str(), root.to_string_lossy().as_ref()])
+                .unwrap_or_default();
         Ok(Arc::new(Self {
             backend,
             core: Arc::new(SessionDataServiceCore::new()),
@@ -92,7 +98,14 @@ impl PersistedSessionDataService {
             known,
             reservations: Arc::new(Mutex::new(std::collections::HashMap::new())),
             reservation_counter: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            persistence_id,
         }))
+    }
+
+    /// The stable store identity (dsh `SessionPersistence.persistenceId`).
+    #[must_use]
+    pub fn persistence_id(&self) -> &str {
+        &self.persistence_id
     }
 
     /// The service core (lifetime + State Map).

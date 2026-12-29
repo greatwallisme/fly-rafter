@@ -17,6 +17,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `src/export.rs` — `/api/session.export` ZIP 构建与参数校验。
 - `src/bodies.rs` — 大响应体游标表（dougong 单次回复 16 MiB 上限的分块拉取）。
 - `src/session.rs` + `src/session/tests.rs` — `session` RPC 命名空间（W2-b：16 unary 方法组合既有 domain 服务）。
+- `src/session/search_stream.rs` — `session/searchStream` 流式搜索（dsh 0.4 取代 unary `session/search`；映射 `matches`/`done` 帧与 archived/seen/expanded/continuation 过滤）。
 - `src/session/events.rs` + `src/session/tests_events.rs` — `session/events`（dsh 0.4 取代 `session/page`：回复 `{records, cursor, hasMore}`，省略 `throughSeq` 选观察日志末尾）与 `session.follow` 的 `activate`（dsh `session-follow-activation`：仅 `true` 时在开帧快照后恢复冷普通 Agent，失败受控，subagent 永不普通激活）。
 - `session/fork`：普通 fork 的 meta 不带 `parentSession`（独立会话）。
 - `src/wire_link.rs` — copied vtable 的 `require` 循环与 `grant`。
@@ -31,7 +32,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 ## 失败路径与不变量
 
 - 未知方法 fail-loud（STATUS_FAILED + JSON error 体）。
-- 域失败答 dsh 错误码（`session/*`、`gateway/*`）；域服务不可达答 `gateway/internal`；绝不伪造业务值（`openWorkspacePath` 不伪造 `opened`、`search` 不伪造命中、`projections` 缺失答 `session/projections-unavailable`）。
+- 域失败答 dsh 错误码（`session/*`、`gateway/*`）；域服务不可达答 `gateway/internal`；绝不伪造业务值（`openWorkspacePath` 不伪造 `opened`、`searchStream` 无 provider 答 `available:false` 的 done 帧、`projections` 缺失答 `session/projections-unavailable`）。
 - 服务名常量 owner 侧以测试钉住（附录 v3 §9.1 行表）。
 - descriptor 静态 inject 与附录行表逐字一致；provider 契约卡钉无环。
 - 体游标表在 `teardown` 前清空；无自有线程。

@@ -32,6 +32,7 @@ pub mod message;
 pub mod outbound;
 pub mod services;
 pub mod session_read;
+pub mod session_search;
 pub mod stream;
 mod stream_de;
 pub mod sync;

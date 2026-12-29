@@ -2,16 +2,10 @@
 //! The five model-facing session-query tools (dsh
 //! `@deepseek-ai/dsh-tool-session-query` 1:1).
 //!
-//! The bodies cover workspace-authorized search and read, the
-//! model-safe service-boundary translation, and the text
-//! presentation.
-//!
-//! Q16d-1A: the six tools register unconditionally (the fr headless
-//! directory is a superset of the dsh base).
-//!
-//! Q16d-2A: the two search bodies reach the engine's disabled terminal
-//! state after the same input normalization, filter construction, and
-//! parent authorization the dsh bodies run first.
+//! The bodies cover workspace-authorized search and read, the model-safe
+//! service-boundary translation, and the text presentation. The two search
+//! bodies live in `session_search_tools` and consume the `session-search`
+//! service.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -205,12 +199,23 @@ pub fn call<ValueOut>(
 // Workspace access (dsh workspace-access.ts)
 // ---------------------------------------------------------------------------
 
+impl std::fmt::Debug for SessionQueryRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionQueryRuntime")
+            .field("max_search_results", &self.max_search_results)
+            .finish_non_exhaustive()
+    }
+}
+
+pub use crate::session_search_tools::SessionSearchWire;
+
 /// The runtime the five bodies share (the engine plus the resolved
 /// search bounds).
-#[derive(Debug)]
 pub struct SessionQueryRuntime {
     /// The engine (the provided 'session-query' service's core).
     pub engine: Arc<SessionQueryEngine>,
+    /// The session-search service seam.
+    pub search: Arc<dyn SessionSearchWire>,
     /// The authorized search cap (dsh `Config.maxSearchResults`).
     pub max_search_results: u64,
 }
@@ -1192,145 +1197,6 @@ pub fn present_event_target_call(action: &str, args: &Value) -> Value {
 // Operations (dsh operations.ts)
 // ---------------------------------------------------------------------------
 
-/// Runs one `session_search` call (dsh `executeSessionSearch`).
-///
-/// The caller workspace gate, the query/filter shapes, the parent
-/// authorization, and the corpus-scoped search all run in the dsh
-/// order; the disabled terminal state answers the provider leg.
-///
-/// # Errors
-///
-/// The caller, filter, and provider refusal families.
-pub fn execute_session_search(
-    args: &Value,
-    agent: Option<&str>,
-    runtime: &SessionQueryRuntime,
-) -> Result<Value, BodyError> {
-    let caller = caller_of(agent, runtime)?;
-    if header_cwd(&caller.header).is_none() {
-        return Err(BodyError {
-            code: Some("SESSION_QUERY_TOOL_UNAUTHORIZED".to_owned()),
-            name: "HarnessError".to_owned(),
-            message:
-                "cross-session search is unavailable because the caller session has no workspace"
-                    .to_owned(),
-        });
-    }
-    normalize_query(
-        args.get("query")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
-    build_session_filters(args)?;
-    let event_filter_input = json!({
-        "seqFrom": args.get("event_seq_from"),
-        "seqTo": args.get("event_seq_to"),
-        "timeFrom": args.get("event_time_from"),
-        "timeTo": args.get("event_time_to"),
-        "eventTypes": args.get("event_types"),
-        "surfaces": args.get("event_surfaces"),
-    });
-    // The event-filter shapes validate here (the provider leg consumes
-    // them with the search backend slice).
-    build_event_filters(&event_filter_input)?;
-    let parents = materialize_parent_session_ids(args);
-    let include_roots = args
-        .get("include_root_sessions")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if parents.is_some() || include_roots {
-        let requested = parents.transpose()?.unwrap_or_default();
-        let authorized = authorize_session_ids(&caller, &requested, runtime)?;
-        let mut parent_count = requested
-            .iter()
-            .filter(|id| authorized.contains(*id))
-            .count();
-        if include_roots {
-            parent_count += 1;
-        }
-        if parent_count == 0 {
-            return Ok(json!(format_empty_session_search()));
-        }
-        // The authorized parents plus the root marker compose the
-        // parent clause with the backend slice's request assembly.
-        // The parent clause joins the session filters here; the search
-        // request assembly lands with the backend slice (the disabled
-        // terminal state consumes no filters).
-    }
-    // The workspace clause rides the same request assembly (the cwd
-    // gate already refused the absent directory above).
-    // The provider leg: the disabled terminal state refuses the first
-    // page request (the dsh-base `openAt: 'never'` reachability — the
-    // pager never completes, so the hit paging lands with the backend
-    // slice).
-    call("session search", || runtime.engine.search_sessions())?;
-    Ok(json!(format_empty_session_search()))
-}
-
-/// Runs one `session_event_search` call (dsh `executeEventSearch`).
-///
-/// The authorization, the query and range shapes, and the
-/// current-session step cap run in the dsh order; the disabled terminal
-/// state answers the provider leg.
-///
-/// # Errors
-///
-/// The caller, filter, and provider refusal families.
-pub fn execute_event_search(
-    args: &Value,
-    agent: Option<&str>,
-    runtime: &SessionQueryRuntime,
-) -> Result<Value, BodyError> {
-    let caller = caller_of(agent, runtime)?;
-    let session_id = target_id(args, &caller);
-    authorize_target(&caller, &session_id, runtime)?;
-    normalize_query(
-        args.get("query")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
-    let range_from = args.get("seq_from").and_then(Value::as_f64);
-    let mut range_to = args.get("seq_to").and_then(Value::as_f64);
-    sequence_range_pair(range_from, range_to)?;
-    if session_id == caller.id {
-        // The absent projection marker refuses; the null marker caps
-        // the range to a degenerate `to` the filter validation rejects
-        // (the loop never runs tools outside a step).
-        let Some(step_start) = caller
-            .boundary
-            .as_ref()
-            .and_then(|state| state.get("lastStepStartSeq"))
-        else {
-            return Err(BodyError {
-                code: Some("SESSION_QUERY_TOOL_NO_CURRENT_STEP".to_owned()),
-                name: "HarnessError".to_owned(),
-                message: "current-session search requires an active step boundary".to_owned(),
-            });
-        };
-        let cap = step_start.as_f64().unwrap_or(0.0) - 1.0;
-        range_to = Some(range_to.unwrap_or(9_007_199_254_740_991.0).min(cap));
-    }
-    read_title(&caller, &session_id, runtime)?;
-    if let (Some(from), Some(to)) = (range_from, range_to)
-        && from > to
-    {
-        return Ok(json!(format_empty_event_search()));
-    }
-    let filter_input = json!({
-        "seqFrom": range_from,
-        "seqTo": range_to,
-        "timeFrom": args.get("time_from"),
-        "timeTo": args.get("time_to"),
-        "eventTypes": args.get("event_types"),
-        "surfaces": args.get("surfaces"),
-    });
-    // The filter shapes validate here (the provider leg consumes them
-    // with the search backend slice).
-    build_event_filters(&filter_input)?;
-    call("event search", || runtime.engine.search_events())?;
-    Ok(json!(format_empty_event_search()))
-}
-
 /// Runs one `session_trace` call (dsh `executeSessionTrace`): the
 /// authorization, the lineage read, the visible-ancestor walk, and the
 /// descendant projection.
@@ -1458,6 +1324,10 @@ pub fn render_text(_args: &Value, value: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::session_query::{EngineConfig, QueryLog, QueryWire};
+    use fr_wire::session_search::{
+        SessionSearchCapabilities, SessionSearchRequest, SessionSearchResult,
+        SessionSearchWithinRequest, SessionSearchWithinResult,
+    };
 
     /// The scripted wire for the tool bodies: one live session with a
     /// configurable header, and the projection state.
@@ -1507,7 +1377,38 @@ mod tests {
                 Arc::new(wire),
                 EngineConfig::default(),
             )),
+            search: Arc::new(DisabledSearch),
             max_search_results: BAKED_MAX_SEARCH_RESULTS,
+        }
+    }
+
+    /// A disabled session-search service for the non-search tool tests.
+    struct DisabledSearch;
+
+    impl SessionSearchWire for DisabledSearch {
+        fn capabilities(&self) -> Result<SessionSearchCapabilities, String> {
+            Ok(SessionSearchCapabilities {
+                enabled: false,
+                indexed_fields: Vec::new(),
+                max_limit: 100,
+            })
+        }
+
+        fn search(&self, _request: &SessionSearchRequest) -> Result<SessionSearchResult, String> {
+            Err(
+                "SESSION_SEARCH_DISABLED: session search is unavailable in this deployment"
+                    .to_owned(),
+            )
+        }
+
+        fn search_session(
+            &self,
+            _request: &SessionSearchWithinRequest,
+        ) -> Result<SessionSearchWithinResult, String> {
+            Err(
+                "SESSION_SEARCH_DISABLED: session search is unavailable in this deployment"
+                    .to_owned(),
+            )
         }
     }
 
@@ -1540,81 +1441,6 @@ mod tests {
         assert_eq!(
             normalize_query("  fix   the  lock ").expect("normalized"),
             "fix the lock"
-        );
-    }
-
-    #[test]
-    fn session_search_walks_the_filters_then_hits_the_disabled_state() {
-        let runtime = runtime_with(None);
-        // The missing workspace refuses before the query normalization.
-        let error = execute_session_search(&json!({ "query": "x" }), Some("s1"), &runtime)
-            .expect_err("no workspace");
-        assert_eq!(
-            error.message,
-            "cross-session search is unavailable because the caller session has no workspace"
-        );
-
-        let runtime = runtime_with(Some("/repo"));
-        // The blank query refuses before the provider leg.
-        let error = execute_session_search(&json!({ "query": "  " }), Some("s1"), &runtime)
-            .expect_err("blank");
-        assert_eq!(
-            error.message,
-            "session-search query must contain non-whitespace text"
-        );
-        // The parent ids whose corpus authorization answers nothing
-        // collapse onto the empty text (the empty array itself refuses
-        // the dsh non-empty assert).
-        let value = execute_session_search(
-            &json!({ "query": "x", "parent_session_ids": ["unknown-parent"] }),
-            Some("s1"),
-            &runtime,
-        )
-        .expect("unauthorized parents");
-        assert_eq!(value, json!(format_empty_session_search()));
-        // The provider leg reaches the disabled terminal state.
-        let error = execute_session_search(&json!({ "query": "x" }), Some("s1"), &runtime)
-            .expect_err("disabled");
-        assert_eq!(error.code.as_deref(), Some("SESSION_QUERY_SEARCH_DISABLED"));
-        assert_eq!(
-            error.message,
-            "session search is disabled in this deployment"
-        );
-    }
-
-    #[test]
-    fn event_search_caps_the_current_session_step() {
-        let runtime = runtime_with(Some("/repo"));
-        // The absent boundary marker refuses with the dsh text.
-        let error = execute_event_search(&json!({ "query": "x" }), Some("s1"), &runtime)
-            .expect_err("no boundary");
-        assert_eq!(
-            error.code.as_deref(),
-            Some("SESSION_QUERY_TOOL_NO_CURRENT_STEP")
-        );
-        assert_eq!(
-            error.message,
-            "current-session search requires an active step boundary"
-        );
-
-        // The null marker caps the range to the degenerate bound the
-        // filter validation rejects.
-        let wire = ToolWire {
-            header: json!({ "createdAt": 1_000, "isSeeded": false, "cwd": "/repo" }),
-            boundary: Some(json!({ "lastStepStartSeq": Value::Null })),
-        };
-        let degenerate = SessionQueryRuntime {
-            engine: Arc::new(SessionQueryEngine::new(
-                Arc::new(wire),
-                EngineConfig::default(),
-            )),
-            max_search_results: BAKED_MAX_SEARCH_RESULTS,
-        };
-        let error = execute_event_search(&json!({ "query": "x" }), Some("s1"), &degenerate)
-            .expect_err("degenerate");
-        assert_eq!(
-            error.message,
-            "sequence upper bound must be a non-negative safe integer"
         );
     }
 

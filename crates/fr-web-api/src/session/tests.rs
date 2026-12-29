@@ -382,19 +382,6 @@ fn list_leaves_a_stored_row_title_absent_on_a_cache_miss() {
 }
 
 #[test]
-fn search_answers_the_provider_absent_internal_text() {
-    let services = Scripted::default();
-    assert_eq!(
-        code(&run(&services, "search", &json!({ "query": "  hit " }))),
-        "gateway/internal"
-    );
-    assert_eq!(
-        code(&run(&services, "search", &json!({ "query": "   " }))),
-        "gateway/bad-request"
-    );
-}
-
-#[test]
 fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
     let services = stored_faces(&three_event_log());
     let page = value(run(
@@ -2178,7 +2165,7 @@ fn follow_of(open: super::StreamOpen) -> crate::descriptors::FollowSubscription 
 }
 
 /// The code of a failed stream open.
-fn stream_code(services: &Scripted, method: &str, args: &Value) -> String {
+pub(super) fn stream_code(services: &Scripted, method: &str, args: &Value) -> String {
     let endpoint = format!("session/{method}");
     match super::dispatch_stream(
         services,

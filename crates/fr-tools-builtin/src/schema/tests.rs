@@ -3,14 +3,15 @@
 /// and the enum item lists verbatim).
 #[test]
 fn session_query_pins_the_catalog_tables() {
-    // session_search: 13 keys, `query` required, the availability
-    // and surface enums verbatim.
+    // session_search: 11 keys, `query` required, the semantic-field
+    // enum verbatim (dsh 0.4.0: `fields` replaces availability and
+    // event_types/event_surfaces).
     let search = super::session_search_parameters();
     let keys = search
         .pointer("/properties")
         .and_then(Value::as_object)
         .expect("session_search properties");
-    assert_eq!(keys.len(), 13);
+    assert_eq!(keys.len(), 11);
     assert_eq!(
         search["required"],
         serde_json::json!(["query"]),
@@ -21,47 +22,49 @@ fn session_query_pins_the_catalog_tables() {
         Some(&serde_json::json!("string"))
     );
     assert_eq!(
-        keys.get("availability")
-            .and_then(|row| row.pointer("/items/enum"))
-            .and_then(Value::as_array)
-            .map(std::vec::Vec::as_slice),
-        Some(&[serde_json::json!("live"), serde_json::json!("persisted")][..]),
-    );
-    assert_eq!(
-        keys.get("event_surfaces")
+        keys.get("fields")
             .and_then(|row| row.pointer("/items/enum"))
             .and_then(Value::as_array)
             .map(std::vec::Vec::as_slice),
         Some(
             &[
-                serde_json::json!("current"),
-                serde_json::json!("shadowed"),
-                serde_json::json!("log-only"),
+                serde_json::json!("title"),
+                serde_json::json!("prompt"),
+                serde_json::json!("response"),
+                serde_json::json!("thinking"),
+                serde_json::json!("tool-call"),
+                serde_json::json!("tool-result"),
             ][..]
         ),
     );
+    assert!(keys.get("availability").is_none());
+    assert!(keys.get("event_types").is_none());
+    assert!(keys.get("event_surfaces").is_none());
     assert_eq!(
         keys.get("include_root_sessions")
             .and_then(|row| row.get("type")),
         Some(&serde_json::json!("boolean"))
     );
 
-    // session_event_search: 8 keys, `query` required.
+    // session_event_search: 7 keys, `query` required, the same
+    // semantic-field enum.
     let event_search = super::session_event_search_parameters();
     let event_keys = event_search
         .pointer("/properties")
         .and_then(Value::as_object)
         .expect("session_event_search properties");
-    assert_eq!(event_keys.len(), 8);
+    assert_eq!(event_keys.len(), 7);
     assert_eq!(event_search["required"], serde_json::json!(["query"]));
     assert_eq!(
         event_keys
-            .get("surfaces")
+            .get("fields")
             .and_then(|row| row.pointer("/items/enum"))
             .and_then(Value::as_array)
             .map(std::vec::Vec::len),
-        Some(3)
+        Some(6)
     );
+    assert!(event_keys.get("surfaces").is_none());
+    assert!(event_keys.get("event_types").is_none());
 
     // session_trace: the one optional session_id row, no required.
     let trace = super::session_trace_parameters();

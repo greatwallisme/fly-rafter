@@ -32,6 +32,7 @@ members = [
     "crates/fr-session-data",
     "crates/fr-session-data-persisted",
     "crates/fr-session-store",
+    "crates/fr-session-search-sqlite",
     "crates/fr-session-projections",
     "crates/fr-session-folds",
     "crates/fr-llm",

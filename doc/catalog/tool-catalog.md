@@ -299,40 +299,37 @@ Use only in plan mode. Present your plan for the user's review and, on approval,
 
 ## `session_search`
 
-Search prior sessions in the caller workspace and return the strongest matching event from each session.
+Search titles, prompts, responses, thinking, and tool activity of prior sessions in the caller workspace and return one representative match per session.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `query` | string | 是 | — | — | Literal full-text query over prior session history. |
+| `query` | string | 是 | — | — | Full-text query over prior session history. Every word must appear in the text, ignoring case; quote words to match them as one phrase. |
 | `session_ids` | array | 否 | — | — | Optional session ids to include. |
 | `created_at_from` | string | 否 | — | — | Inclusive timezone-qualified ISO 8601 creation-time lower bound. |
 | `created_at_to` | string | 否 | — | — | Inclusive timezone-qualified ISO 8601 creation-time upper bound. |
 | `parent_session_ids` | array | 否 | — | — | Optional direct parent session ids. |
 | `include_root_sessions` | boolean | 否 | — | — | Include sessions with no parent in the parent filter. |
-| `availability` | array | 否 | — | — | Require at least one selected source availability. |
+| `fields` | array | 否 | — | — | Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones. |
 | `event_seq_from` | integer | 否 | — | — | Inclusive event sequence lower bound. |
 | `event_seq_to` | integer | 否 | — | — | Inclusive event sequence upper bound. |
 | `event_time_from` | string | 否 | — | — | Inclusive timezone-qualified ISO 8601 event-time lower bound. |
 | `event_time_to` | string | 否 | — | — | Inclusive timezone-qualified ISO 8601 event-time upper bound. |
-| `event_types` | array | 否 | — | — | Event types to include. |
-| `event_surfaces` | array | 否 | — | — | Event surfaces to include. |
 
 输出 schema：有。
 
 ## `session_event_search`
 
-Search prior events in one authorized session; the current session excludes the step performing this call.
+Search titles, prompts, responses, thinking, and tool activity in one authorized session; the current session excludes the step performing this call.
 
 | 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `session_id` | string | 否 | — | — | Target session id. Omit for the current session. |
-| `query` | string | 是 | — | — | Literal full-text query over the target session. |
+| `query` | string | 是 | — | — | Full-text query over the target session. Every word must appear in the text, ignoring case; quote words to match them as one phrase. |
+| `fields` | array | 否 | — | — | Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones. |
 | `seq_from` | integer | 否 | — | — | Inclusive event sequence lower bound. |
 | `seq_to` | integer | 否 | — | — | Inclusive event sequence upper bound. |
 | `time_from` | string | 否 | — | — | Inclusive timezone-qualified ISO 8601 event-time lower bound. |
 | `time_to` | string | 否 | — | — | Inclusive timezone-qualified ISO 8601 event-time upper bound. |
-| `event_types` | array | 否 | — | — | Event types to include. |
-| `surfaces` | array | 否 | — | — | Event surfaces to include. |
 
 输出 schema：有。
 

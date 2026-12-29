@@ -219,6 +219,17 @@ pub enum BackendKind {
     Sqlite,
 }
 
+impl BackendKind {
+    /// The wire word of the backend kind (the dsh store kind).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Zstd => "zstd",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
 /// SQLite backend settings (row config `sqlite`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SqliteSettings {

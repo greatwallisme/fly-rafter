@@ -20,6 +20,7 @@ use std::io::Write;
 
 mod events;
 mod history_window;
+mod search_stream;
 #[cfg(test)]
 mod tests_semantics;
 
@@ -39,9 +40,8 @@ use history_window::{
 use crate::services::Services;
 
 /// The `session-projection-cache` service face (owner crate
-/// `fr-session-projection-cache`; the store has no `fr-wire` face module yet,
-/// so the owner-side constants are mirrored here and pinned by the session
-/// tests against the live reply shapes).
+/// `fr-session-projection-cache`; the owner-side constants are mirrored here
+/// and pinned by the session tests against the live reply shapes).
 mod projection_cache {
     /// The provided service name.
     pub const SERVICE_NAME: &str = "session-projection-cache";
@@ -49,11 +49,7 @@ mod projection_cache {
     pub const METHOD_GET_PROJECTIONS_FROM_CACHE: u32 = 0;
 }
 
-/// The dsh session-search query cap in UTF-16 code units.
-const SEARCH_QUERY_MAX_CHARS: usize = 500;
-
-/// The ancestor-walk bound for `forkWorkspace` (the subagent recursion limit:
-/// a lineage deeper than this is not a fork target chain).
+/// The ancestor-walk bound for `forkWorkspace` (the subagent recursion limit).
 const MAX_ANCESTOR_WALK: usize = 8;
 
 /// One decoded RPC call: the endpoint's arguments plus the correlation id.
@@ -78,7 +74,6 @@ pub fn dispatch(
     }
     Some(match method {
         "list" => list(services),
-        "search" => search(call.args),
         "events" => events::events(services, call.args),
         "projections" => projections(services, call.args),
         "modelCatalog" => model_catalog(services),
@@ -97,7 +92,7 @@ pub fn dispatch(
         // A stream endpoint is opened through `webApi#stream-open`, never the
         // unary seat; the gateway answers `gateway/signature-invalid` before it
         // gets here, so these arms are a truthful backstop.
-        "follow" | "control" => RpcResult::failure(RpcError::at_endpoint(
+        "follow" | "control" | "searchStream" => RpcResult::failure(RpcError::at_endpoint(
             fr_wire::web_rpc::CODE_SIGNATURE_INVALID,
             call.endpoint,
             "stream methods must be opened through the stream carrier",
@@ -360,31 +355,6 @@ failed; serving the row without it: {error}"
         .and_then(Value::as_str)
         .map(str::to_owned)
 }
-///
-/// The fr `session-query` engine mounts with the search-disabled terminal
-/// state (`SESSION_QUERY_SEARCH_DISABLED`); the dsh "provider absent" branch
-/// answers `gateway/internal`, which this adapter preserves rather than
-/// fabricating hits.
-fn search(args: &Value) -> RpcResult {
-    let query = args
-        .get("query")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    if query.is_empty() {
-        return bad_request("session search query must not be empty");
-    }
-    if query.chars().count() > SEARCH_QUERY_MAX_CHARS {
-        return bad_request(format!(
-            "session search query must contain at most {SEARCH_QUERY_MAX_CHARS} UTF-16 code units"
-        ));
-    }
-    if query.contains('\0') {
-        return bad_request("session search query must not contain NUL");
-    }
-    internal("session search is unavailable: this deployment does not mount a search backend")
-}
-
 /// Reads one session's exact projections (the dsh `projections` arm): a live
 /// checkpoint block, the stored cache block, or `session/projections-unavailable`.
 fn projections(services: &dyn Services, args: &Value) -> RpcResult {
@@ -1924,6 +1894,15 @@ pub fn dispatch_stream(
         return None;
     }
     Some(match method {
+        "searchStream" => {
+            search_stream::search_stream(services, call.args).map_err(|result| match result {
+                RpcResult::Err(failure) => failure.error,
+                RpcResult::Ok(_) => RpcError::plain(
+                    fr_wire::web_rpc::CODE_INTERNAL,
+                    "session searchStream answered an unary result on the stream path",
+                ),
+            })
+        }
         "follow" => follow(services, call.args).map_err(|result| match result {
             RpcResult::Err(failure) => failure.error,
             RpcResult::Ok(_) => RpcError::plain(

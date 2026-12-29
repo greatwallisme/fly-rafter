@@ -312,6 +312,13 @@ pub mod session_persistence {
     /// `{reservation}` → `{"released": bool}` — releases the reservation
     /// without deleting (dsh `release()`; idempotent).
     pub const METHOD_PERSISTED_RESERVATION_RELEASE: u32 = 1017;
+    /// `{}` → `{"persistenceId": string | null}` — the store identity
+    /// (dsh `SessionPersistence.persistenceId`: the JSON pair
+    /// `[kind, root]`; `null` when the backend has no stable store key).
+    ///
+    /// The session-search provider keys its default disposable index path
+    /// by this identity, so two stores never share one index file.
+    pub const METHOD_PERSISTED_IDENTITY: u32 = 1018;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;

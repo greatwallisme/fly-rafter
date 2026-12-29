@@ -177,6 +177,35 @@ export function parseControlFrame(value: unknown): ControlProjectionFrame {
   return frame as unknown as ControlProjectionFrame
 }
 
+/** One ranked session-search hit (dsh `SessionSearchItem`). */
+export interface SearchStreamItem {
+  readonly sessionId: string
+  readonly title?: string
+  readonly field: string
+  readonly snippet: string
+  readonly highlights: readonly { readonly start: number, readonly end: number }[]
+}
+
+/** One frame of the streamed session search (dsh `SessionSearchFrame`). */
+export type SearchStreamFrame =
+  | { readonly type: 'matches', readonly items: readonly SearchStreamItem[] }
+  | {
+    readonly type: 'done'
+    readonly hasMore: boolean
+    readonly available: boolean
+    readonly complete: boolean
+    readonly progress?: { readonly state: string }
+  }
+
+/** The streamed session-search request (dsh `SessionSearchStreamRequest`). */
+export interface SearchStreamRequest {
+  readonly query: string
+  readonly archived?: 'exclude' | 'include' | 'only'
+  readonly expanded?: boolean
+  readonly seen?: readonly string[]
+  readonly continuation?: boolean
+}
+
 /** The follow request payload (dsh `SessionFollowRequest`). */
 export interface FollowRequest {
   readonly address: SessionAddress
@@ -207,6 +236,8 @@ export interface SessionStreams {
   follow(request: FollowRequest, signal: AbortSignal): AsyncGenerator<FollowFrame, void, void>
   /** Open `session.control` and yield parsed frames (same local terminal rules). */
   control(signal: AbortSignal): AsyncGenerator<ControlFrame, void, void>
+  /** Open `session.searchStream` and yield its `matches`/`done` frames. */
+  searchStream(request: SearchStreamRequest, signal: AbortSignal): AsyncGenerator<SearchStreamFrame, void, void>
   /** `session.page` over the RPC face (the earlier-history walk). */
   page(args: {
     address: SessionAddress
@@ -238,8 +269,31 @@ export function createSessionStreams(mux: RemoteStreamMuxClient, rpc: RpcCaller)
         yield parseControlFrame(value)
       }
     },
+    async *searchStream(request, signal) {
+      for await (const value of mux.open('session/searchStream', { args: request }, signal)) {
+        yield parseSearchStreamFrame(value)
+      }
+    },
     page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/events', args, signal),
   }
+}
+
+/** Validates one `session.searchStream` frame. */
+export function parseSearchStreamFrame(value: unknown): SearchStreamFrame {
+  if (typeof value !== 'object' || value === null) {
+    throw validationError('session search: invalid frame')
+  }
+  const frame = value as Record<string, unknown>
+  if (frame.type === 'matches' && Array.isArray(frame.items)) {
+    return frame as unknown as SearchStreamFrame
+  }
+  if (frame.type === 'done'
+    && typeof frame.hasMore === 'boolean'
+    && typeof frame.available === 'boolean'
+    && typeof frame.complete === 'boolean') {
+    return frame as unknown as SearchStreamFrame
+  }
+  throw validationError('session search: unknown frame type')
 }
 
 /** The session address helper re-exported for the timeline composer. */

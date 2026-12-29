@@ -33,7 +33,7 @@ use rows_tools::{
 mod rows_runtime;
 use rows_runtime::{
     approval_row, compaction_row, credentials_local_row, permission_presets_row, sandbox_row,
-    session_row, storage_row, worktree_row,
+    session_row, session_search_row, storage_row, worktree_row,
 };
 mod rows_web;
 use rows_web::{
@@ -770,6 +770,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-permission-presets", permission_presets_row()),
         ("fr-sandbox", sandbox_row()),
         ("fr-session-store", session_row()),
+        ("fr-session-search-sqlite", session_search_row()),
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
         ("fr-credentials-local", credentials_local_row()),

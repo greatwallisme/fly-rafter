@@ -615,3 +615,41 @@ fn deepseek_config_pins_the_api_key_env_default() {
         0
     );
 }
+
+#[test]
+fn session_search_config_pins_the_index_defaults() {
+    let schema = lookup("fr-session-search-sqlite").expect("the session-search declaration");
+    assert_eq!(default_of(schema, "journal-mode"), serde_json::json!("wal"));
+    assert_eq!(
+        default_of(schema, "index-thinking"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        default_of(schema, "index-tool-results"),
+        serde_json::json!(false)
+    );
+    assert_eq!(default_of(schema, "default-limit"), serde_json::json!(20));
+    assert_eq!(default_of(schema, "max-limit"), serde_json::json!(100));
+    assert_eq!(default_of(schema, "snippet-chars"), serde_json::json!(160));
+    assert_eq!(
+        default_of(schema, "default-fields"),
+        serde_json::json!(["title", "prompt", "response", "thinking", "tool-call"])
+    );
+    assert_eq!(violations(schema, &serde_json::json!({})), 0);
+    assert_eq!(
+        violations(
+            schema,
+            &serde_json::json!({
+                "index-path": ":memory:",
+                "index-tool-results": true,
+                "weights": { "title": 2.0, "tool-result": 0.25 },
+                "default-fields": ["title", "tool-result"]
+            })
+        ),
+        0
+    );
+    assert!(violations(schema, &serde_json::json!({"journal-mode": "memory"})) > 0);
+    assert!(violations(schema, &serde_json::json!({"max-limit": 1001})) > 0);
+    assert!(violations(schema, &serde_json::json!({"snippet-chars": 8})) > 0);
+    assert!(violations(schema, &serde_json::json!({"weights": {"title": -1.0}})) > 0);
+}

@@ -172,6 +172,9 @@ pub const METHOD_SYSTEM_NODES: u32 = fr_wire::services::session_persistence::MET
 /// Method selector: list the stored sessions.
 pub const METHOD_PERSISTED_LIST: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_LIST;
+/// Method selector: the store identity (dsh `persistenceId`).
+pub const METHOD_PERSISTED_IDENTITY: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_IDENTITY;
 
 /// Method selector: read one stored session's balanced cold log.
 pub const METHOD_PERSISTED_COLD_READ: u32 =

@@ -438,6 +438,8 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             "sandbox",
             "permission-presets",
             "session-persistence",
+            // Session full-text search (dsh base/Web `session-search-sqlite`).
+            "session-search",
             "session-projections",
             "session-folds",
             "session-projection-cache",

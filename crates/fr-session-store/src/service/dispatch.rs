@@ -1,14 +1,14 @@
 use super::{
     METHOD_DERIVE_MESSAGES, METHOD_PERSISTED_CAPABILITIES, METHOD_PERSISTED_COLD_APPEND,
     METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_DELETE, METHOD_PERSISTED_EXPORT_TEXT,
-    METHOD_PERSISTED_LIST, METHOD_PERSISTED_REQUEST_HEADER, METHOD_PERSISTED_RESERVATION_DELETE,
-    METHOD_PERSISTED_RESERVATION_RELEASE, METHOD_PERSISTED_RESERVE_DELETION,
-    METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER, METHOD_SESSION_APPEND, METHOD_SESSION_CREATE,
-    METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK,
-    METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
-    METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES, METHOD_TOOL_HISTORY, SessionService,
-    decode_append, projected_read_event, service_create, service_dispose, service_fork,
-    service_fork_seed, service_restore, service_resume,
+    METHOD_PERSISTED_IDENTITY, METHOD_PERSISTED_LIST, METHOD_PERSISTED_REQUEST_HEADER,
+    METHOD_PERSISTED_RESERVATION_DELETE, METHOD_PERSISTED_RESERVATION_RELEASE,
+    METHOD_PERSISTED_RESERVE_DELETION, METHOD_REQUEST_CONTEXT, METHOD_REQUEST_HEADER,
+    METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN,
+    METHOD_SESSION_FLUSH, METHOD_SESSION_FORK, METHOD_SESSION_FORK_SEED, METHOD_SESSION_READ,
+    METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION, METHOD_SYSTEM_NODES,
+    METHOD_TOOL_HISTORY, SessionService, decode_append, projected_read_event, service_create,
+    service_dispose, service_fork, service_fork_seed, service_restore, service_resume,
 };
 use fr_session::session::SurfaceIntent;
 use fr_session_data_persisted::persist::PersistError;
@@ -686,6 +686,13 @@ pub(super) fn service_system_nodes(
 /// # Errors
 ///
 /// Returns the listing failure text the host surfaces as `STATUS_FAILED`.
+pub(super) fn service_persisted_identity(service: &SessionService) -> Result<Vec<u8>, String> {
+    reply_bytes(
+        &serde_json::json!({ "persistenceId": service.provider().persistence_id() }),
+        "persisted-identity",
+    )
+}
+
 pub(super) fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>, String> {
     let snapshots = service
         .provider()
@@ -696,6 +703,7 @@ pub(super) fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>
         .map(|snapshot| {
             serde_json::json!({
                 "header": snapshot.header,
+                "revision": snapshot.revision,
             })
         })
         .collect();
@@ -1154,6 +1162,7 @@ pub fn dispatch(
         METHOD_REQUEST_CONTEXT => service_request_context(service, &request),
         METHOD_SYSTEM_NODES => service_system_nodes(service, &request),
         METHOD_PERSISTED_LIST => service_persisted_list(service),
+        METHOD_PERSISTED_IDENTITY => service_persisted_identity(service),
         METHOD_PERSISTED_DELETE => service_persisted_delete(service, &request),
         METHOD_PERSISTED_CAPABILITIES => service_persisted_capabilities(service),
         METHOD_PERSISTED_RESERVE_DELETION => service_persisted_reserve_deletion(service, &request),

@@ -1152,7 +1152,7 @@ impl BuiltinTools {
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call_frame.get("agent").and_then(Value::as_str);
                 let arguments = call_frame.get("arguments").cloned().unwrap_or(Value::Null);
-                return match crate::session_query_tools::execute_session_search(
+                return match crate::session_search_tools::execute_session_search(
                     &arguments,
                     agent,
                     &self.session_query,
@@ -1171,7 +1171,7 @@ impl BuiltinTools {
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call_frame.get("agent").and_then(Value::as_str);
                 let arguments = call_frame.get("arguments").cloned().unwrap_or(Value::Null);
-                return match crate::session_query_tools::execute_event_search(
+                return match crate::session_search_tools::execute_event_search(
                     &arguments,
                     agent,
                     &self.session_query,

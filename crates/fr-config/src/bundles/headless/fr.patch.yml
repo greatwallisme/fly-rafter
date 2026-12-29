@@ -50,6 +50,10 @@
             approval: never
     - id: session-persistence
       name: fr-session-store
+    # Session full-text search (dsh base/Web bundle `session-search-sqlite`):
+    # the disposable FTS5 trigram index over the persistence service.
+    - id: session-search
+      name: fr-session-search-sqlite
     # The projections relay activation (decision 51): the session-projections
     # service face lives in its own artifact; the relay cold-reads through
     # the session-persistence read face (single root-config source).

@@ -1984,6 +1984,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-session-search-sqlite"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-config",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+ "zstd 0.14.3",
+]
+
+[[package]]
 name = "fr-session-stats"
 version = "0.1.0"
 dependencies = [

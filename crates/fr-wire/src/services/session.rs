@@ -1002,3 +1002,33 @@ pub mod credentials {
     /// Delete one record (dsh `deleteRecord`).
     pub const METHOD_DELETE_RECORD: u32 = 8;
 }
+
+/// The `'session-search'` service face (owner crate
+/// `fr-session-search-sqlite`; the dsh `ctx.sessionSearch` seam).
+///
+/// The selectors sit in the 2100+ band: free of the session-data (2000),
+/// session-stats (1900), time-context (1800), session-title (1700),
+/// goals (1600), skills (1500), session-query (1400), user-questions
+/// (1200) and projections/persistence bands of the shared artifacts.
+///
+/// Error replies carry the closed taxonomy code as a `"<CODE>: <message>"`
+/// prefix (`fr_wire::session_search::parse_wire_error`).
+pub mod session_search {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "session-search";
+    /// Shell metadata echo (`{}`).
+    pub const METHOD_DESCRIBE: u32 = 2100;
+    /// Static capabilities and availability (`{}` →
+    /// `{enabled, indexedFields, maxLimit}`).
+    pub const METHOD_CAPABILITIES: u32 = 2101;
+    /// Streamed cross-session search (`{query, options?}` →
+    /// `{frames: [matches..., done]}`; the provider computes the frames and
+    /// returns them in order).
+    pub const METHOD_STREAM: u32 = 2102;
+    /// Unary cross-session search (`{query, options?}` →
+    /// `{items, hasMore, complete}`; the collector over `stream`).
+    pub const METHOD_SEARCH: u32 = 2103;
+    /// Single-session search (`{query}` →
+    /// `{sessionId, cwd?, items, hasMore, complete}`).
+    pub const METHOD_SEARCH_SESSION: u32 = 2104;
+}

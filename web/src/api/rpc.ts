@@ -169,8 +169,6 @@ export interface SessionApi {
   prompt(request: SessionPromptRequest, signal?: AbortSignal): Promise<SessionPromptValue>
   /** `session.cancel`: stop the running turn. */
   cancel(args: { sessionId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>
-  /** `session.search`: content search (this build mounts search-disabled). */
-  search(args: { query: string }, signal?: AbortSignal): Promise<unknown>
   /** `session.projections`: one session's client-view projection values. */
   projections(args: { sessionId: string }, signal?: AbortSignal): Promise<unknown>
 }
@@ -224,7 +222,6 @@ export function createSessionApi(rpc: RpcCaller): SessionApi {
     page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/events', args, signal),
     prompt: (request, signal) => callApi<SessionPromptValue>(rpc, 'session/prompt', request, signal),
     cancel: (args, signal) => callApi(rpc, 'session/cancel', args, signal),
-    search: (args, signal) => callApi(rpc, 'session/search', args, signal),
     projections: (args, signal) => callApi(rpc, 'session/projections', args, signal),
   }
 }

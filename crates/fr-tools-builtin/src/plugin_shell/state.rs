@@ -436,6 +436,7 @@ impl BuiltinState {
                 Arc::new(WireSessionQuery { link }),
                 crate::session_query::EngineConfig::default(),
             )),
+            search: Arc::new(WireSessionQuery { link }),
             max_search_results: crate::session_query_tools::BAKED_MAX_SEARCH_RESULTS,
         });
         // The web runtime over the row config's provider sections and

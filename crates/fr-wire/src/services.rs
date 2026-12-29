@@ -28,8 +28,8 @@ mod session_family;
 pub use session_family::{
     attachments, compaction, credentials, fs, jobs, llm, llm_anthropic, llm_deepseek, llm_openai,
     permission_presets, sandbox, sandbox_policy, session_data, session_folds, session_projections,
-    session_stats, session_title, shell, spill_store, storage_domain, subprocess, terminals,
-    terminals_browser, time_context, token_meter,
+    session_search, session_stats, session_title, shell, spill_store, storage_domain, subprocess,
+    terminals, terminals_browser, time_context, token_meter,
 };
 
 #[path = "services/mcp.rs"]

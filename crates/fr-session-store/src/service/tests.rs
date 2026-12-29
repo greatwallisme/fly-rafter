@@ -1576,6 +1576,10 @@ fn service_face_constants_match_the_wire_table() {
     assert_eq!(METHOD_SESSION_READ, wire::METHOD_SESSION_READ);
     assert_eq!(super::METHOD_PERSISTED_LIST, wire::METHOD_PERSISTED_LIST);
     assert_eq!(
+        super::METHOD_PERSISTED_IDENTITY,
+        wire::METHOD_PERSISTED_IDENTITY
+    );
+    assert_eq!(
         super::METHOD_PERSISTED_CAPABILITIES,
         wire::METHOD_PERSISTED_CAPABILITIES
     );
@@ -2437,4 +2441,37 @@ fn session_data_invalidate_keeps_a_live_session_binding() {
         .expect("pushed state");
     let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
     assert_eq!(reply["state"], serde_json::json!([1]));
+}
+
+#[test]
+fn persisted_identity_and_list_revision_answer_the_store_identity() {
+    let root = temp_root("persisted-identity");
+    let mut service = make_service_at(root.path());
+    let identity = call(
+        &mut service,
+        super::METHOD_PERSISTED_IDENTITY,
+        &serde_json::json!({}),
+    )
+    .expect("identity");
+    let persistence_id = identity["persistenceId"].as_str().expect("persistenceId");
+    let parsed: serde_json::Value =
+        serde_json::from_str(persistence_id).expect("the identity is the [kind, root] pair");
+    assert_eq!(parsed[0], serde_json::json!("zstd"));
+    assert_eq!(parsed[1], serde_json::json!(root.path().to_string_lossy()));
+
+    store_session(&mut service, "s1");
+    let listing = call(
+        &mut service,
+        super::METHOD_PERSISTED_LIST,
+        &serde_json::json!({}),
+    )
+    .expect("listing");
+    let rows = listing["sessions"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0]["revision"]
+            .as_str()
+            .is_some_and(|revision| !revision.is_empty()),
+        "the listing row carries the persistence revision"
+    );
 }

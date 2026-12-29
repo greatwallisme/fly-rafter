@@ -12,6 +12,7 @@
 ## 关键文件
 
 - `src/services.rs` — 跨插件服务契约入口（跨领域常量、`McpRouteKind` 与按服务族 `pub use`）；服务族实现在 `src/services/{agent,session,mcp,web,misc}.rs`，测试在 `src/services/tests.rs`；`builtin::METHOD_REGISTER_ENV_CONTRIBUTOR=206` 为固定值 shell-env contributor 注册面；`tools` 模块承载监听注册 DTO。
+- `src/session_search.rs` — `session-search` wire 形状（6 语义字段、查询/过滤、流式帧、能力、封闭 `SESSION_SEARCH_*` 错误码与 `parse_wire_error`）；服务面常量在 `services::session_search`（2100+ band）。
 - `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。已知事件的 12 个 `*Data` 各带 `#[serde(flatten)] extra: RawObject`，未知写入者字段在解码/再编码往返中原样保留（`user/message` 的 data 即消息本体，`:extra` 在 `Message` 上）。核心类型化事件含 `environment/change`（`EnvironmentChangeData {id}`，dsh 0.4）。
 - `src/header.rs` — 规范会话头 `SessionHeader` 与 `Origin`（`subagent`/`side`/`rewind`，`as_str`/`from_wire`/`is_subagent`）；`event.rs` 再导出两者以保持既有路径（Phase 4 自 event.rs 拆出以满足尺寸阈值）。
 - `src/message.rs` / `src/content.rs` — 消息、内容块与附件引用。

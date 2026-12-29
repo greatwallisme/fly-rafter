@@ -140,13 +140,55 @@ impl crate::session_query::QueryWire for WireSessionQuery {
     }
 }
 
+impl crate::session_search_tools::SessionSearchWire for WireSessionQuery {
+    fn capabilities(&self) -> Result<fr_wire::session_search::SessionSearchCapabilities, String> {
+        let reply = self.link.require(
+            fr_wire::services::session_search::SERVICE_NAME,
+            fr_wire::services::session_search::METHOD_CAPABILITIES,
+            b"{}",
+        )?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("session-search capabilities decode failed: {error}"))
+    }
+
+    fn search(
+        &self,
+        request: &fr_wire::session_search::SessionSearchRequest,
+    ) -> Result<fr_wire::session_search::SessionSearchResult, String> {
+        let bytes = serde_json::to_vec(request)
+            .map_err(|error| format!("session-search request encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::session_search::SERVICE_NAME,
+            fr_wire::services::session_search::METHOD_SEARCH,
+            &bytes,
+        )?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("session-search reply decode failed: {error}"))
+    }
+
+    fn search_session(
+        &self,
+        request: &fr_wire::session_search::SessionSearchWithinRequest,
+    ) -> Result<fr_wire::session_search::SessionSearchWithinResult, String> {
+        let bytes = serde_json::to_vec(request)
+            .map_err(|error| format!("session-search within request encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::session_search::SERVICE_NAME,
+            fr_wire::services::session_search::METHOD_SEARCH_SESSION,
+            &bytes,
+        )?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("session-search within reply decode failed: {error}"))
+    }
+}
+
 /// The `session_search` registration row (dsh `ctx.tools.register`:
 /// the resolved deadline rides the row; the exclusive default holds).
 #[must_use]
 pub fn session_search_registration() -> Value {
     json!({
         "name": "session_search",
-        "description": crate::catalog_gen::SESSION_SEARCH_DESCRIPTION,
+        "description": crate::session_search_v4::SESSION_SEARCH_DESCRIPTION,
         "parameters": crate::schema::session_search_parameters(),
         "output": {
             "schema": { "type": "string" },
@@ -173,7 +215,7 @@ pub fn session_search_registration() -> Value {
 pub fn session_event_search_registration() -> Value {
     json!({
         "name": "session_event_search",
-        "description": crate::catalog_gen::SESSION_EVENT_SEARCH_DESCRIPTION,
+        "description": crate::session_search_v4::SESSION_EVENT_SEARCH_DESCRIPTION,
         "parameters": crate::schema::session_event_search_parameters(),
         "output": {
             "schema": { "type": "string" },

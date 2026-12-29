@@ -96,6 +96,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "session-persistence",
     "session-projections",
     "session-query",
+    // The standalone session full-text search seam (dsh 0.4 `session-search`).
+    "session-search",
     "session-stats",
     "session-title",
     "shell",

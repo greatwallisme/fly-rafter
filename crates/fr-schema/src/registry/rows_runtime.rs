@@ -395,3 +395,273 @@ pub(super) fn compaction_policy_properties() -> Vec<Property> {
         ),
     ]
 }
+
+/// The `fr-session-search-sqlite` row (dsh `session-search-sqlite` Config
+/// 1:1, kebab-case keys): the disposable FTS5 index location, field
+/// extraction switches and byte caps, ranking weights, result bounds, and
+/// indexing pace.
+pub(super) fn session_search_row() -> Schema {
+    let mut properties = vec![
+        optional_string_property(
+            "index-path",
+            "Fixed index file, or `:memory:`; omission shares a cache by store and extraction settings.",
+        ),
+        string_property(
+            "journal-mode",
+            &["wal", "delete", "truncate", "persist"],
+            "wal",
+            "SQLite journal mode of the index.",
+        ),
+    ];
+    properties.extend(session_search_extraction_properties());
+    properties.extend(session_search_ranking_properties());
+    properties.extend(session_search_pacing_properties());
+    object(properties)
+}
+
+/// The field-extraction switches and byte caps of the search row.
+fn session_search_extraction_properties() -> Vec<Property> {
+    let fields = [
+        "title",
+        "prompt",
+        "response",
+        "thinking",
+        "tool-call",
+        "tool-result",
+    ];
+    vec![
+        boolean_default_property(
+            "index-thinking",
+            true,
+            "Index assistant reasoning so `thinking` is searchable.",
+        ),
+        boolean_default_property(
+            "index-tool-results",
+            false,
+            "Index tool result text so `tool-result` is searchable.",
+        ),
+        integer_property(
+            "max-tool-call-bytes",
+            0,
+            Some(1_048_576),
+            1_048_576,
+            "UTF-8 bytes of tool-call arguments kept per call; `0` keeps all.",
+        ),
+        integer_property(
+            "max-tool-result-bytes",
+            0,
+            Some(1_048_576),
+            4096,
+            "UTF-8 bytes of tool-result text kept per result; `0` keeps all.",
+        ),
+        integer_property(
+            "max-message-bytes",
+            0,
+            Some(1_048_576),
+            1_048_576,
+            "UTF-8 bytes of each prompt, response, or reasoning text kept; `0` keeps all.",
+        ),
+        Property {
+            name: "default-fields".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(Schema::String {
+                    candidates: fields.iter().map(|field| (*field).to_owned()).collect(),
+                    default: None,
+                    description: None,
+                }),
+                default: Some(serde_json::json!([
+                    "title",
+                    "prompt",
+                    "response",
+                    "thinking",
+                    "tool-call"
+                ])),
+                description: Some(
+                    "Fields searched when a query omits `fields`; unindexed entries are dropped."
+                        .to_owned(),
+                ),
+            },
+        },
+    ]
+}
+
+/// The ranking weights, result bounds, and excerpt size of the search row.
+fn session_search_ranking_properties() -> Vec<Property> {
+    vec![
+        group_property(
+            "weights",
+            "Relative ranking weight of each field.",
+            vec![
+                number_property("title", Some(0.0), None, 4.0, "Weight of title matches."),
+                number_property(
+                    "prompt",
+                    Some(0.0),
+                    None,
+                    3.0,
+                    "Weight of text the user sent.",
+                ),
+                number_property(
+                    "response",
+                    Some(0.0),
+                    None,
+                    2.0,
+                    "Weight of assistant response text.",
+                ),
+                number_property(
+                    "thinking",
+                    Some(0.0),
+                    None,
+                    1.0,
+                    "Weight of assistant reasoning.",
+                ),
+                number_property(
+                    "tool-call",
+                    Some(0.0),
+                    None,
+                    1.5,
+                    "Weight of tool names and arguments.",
+                ),
+                number_property(
+                    "tool-result",
+                    Some(0.0),
+                    None,
+                    0.5,
+                    "Weight of tool result text.",
+                ),
+            ],
+        ),
+        integer_property(
+            "default-limit",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            20,
+            "Hits returned when a query omits `limit`.",
+        ),
+        integer_property("max-limit", 1, Some(1000), 100, "Largest accepted `limit`."),
+        integer_property(
+            "snippet-chars",
+            16,
+            Some(4096),
+            160,
+            "Excerpt length in Unicode code points.",
+        ),
+        integer_property(
+            "candidate-window",
+            1,
+            Some(1_000_000),
+            1024,
+            "Texts one window of a scan for short non-CJK terms verifies.",
+        ),
+        integer_property(
+            "candidate-limit",
+            1,
+            Some(10_000_000),
+            4096,
+            "Newest candidate texts one cross-session search ranks together.",
+        ),
+        integer_property(
+            "candidate-depth",
+            1,
+            Some(10_000_000),
+            65_536,
+            "Candidate texts one cross-session search verifies at most.",
+        ),
+    ]
+}
+
+/// The indexing pace, buffering, compression, and lock settings of the
+/// search row.
+fn session_search_pacing_properties() -> Vec<Property> {
+    vec![
+        integer_property(
+            "refresh-interval-ms",
+            0,
+            Some(604_800_000),
+            86_400_000,
+            "Minimum milliseconds between fallback full-store reconciliations.",
+        ),
+        integer_property(
+            "active-search-refresh-ms",
+            0,
+            Some(604_800_000),
+            5_000,
+            "Shorter minimum milliseconds between background reconciliations while search is actively used.",
+        ),
+        integer_property(
+            "build-sessions",
+            1,
+            Some(10_000),
+            2,
+            "Sessions one build slice reads before yielding.",
+        ),
+        integer_property(
+            "build-slice-ms",
+            0,
+            Some(60_000),
+            50,
+            "Milliseconds of indexing after which one build slice stops.",
+        ),
+        integer_property(
+            "query-wait-ms",
+            0,
+            Some(60_000),
+            250,
+            "Milliseconds a query waits for indexing before answering from the part already indexed.",
+        ),
+        integer_property(
+            "background-pause-ms",
+            0,
+            Some(60_000),
+            5,
+            "Minimum pause in milliseconds between background indexing slices.",
+        ),
+        number_property(
+            "warmup-cooldown-multiplier",
+            Some(0.0),
+            Some(20.0),
+            3.0,
+            "Rest-to-work multiplier applied to warmup slice duration.",
+        ),
+        integer_property(
+            "max-warmup-pause-ms",
+            1,
+            Some(60_000),
+            2_000,
+            "Maximum adaptive pause in milliseconds between two warmup slices.",
+        ),
+        integer_property(
+            "warmup-delay-ms",
+            0,
+            Some(300_000),
+            5_000,
+            "Milliseconds after startup before warmup indexing begins.",
+        ),
+        boolean_default_property(
+            "warmup",
+            true,
+            "Index in the background after startup instead of waiting for the first query.",
+        ),
+        integer_property(
+            "max-live-buffer-events",
+            1,
+            Some(1_000_000),
+            10_000,
+            "Searchable live events one session buffers before falling back to persistence reads.",
+        ),
+        integer_property(
+            "compress-doc-bytes",
+            0,
+            Some(1_048_576),
+            2048,
+            "Minimum UTF-8 byte length of stored doc text compressed as Zstandard.",
+        ),
+        integer_property(
+            "busy-timeout-ms",
+            0,
+            Some(60_000),
+            5_000,
+            "Milliseconds SQLite waits on a concurrent index lock before failing.",
+        ),
+    ]
+}
