@@ -6,7 +6,9 @@
 //! (`session/created`, `session/event`, `session/disposed`). The shell owns
 //! the provider state and closes the index on teardown.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_host_link::HostLink;
@@ -14,7 +16,8 @@ use fr_wire::header::SessionHeader;
 use fr_wire::services::session_persistence;
 use fr_wire::services::session_search;
 use fr_wire::session_search::{
-    SessionSearchRequest, SessionSearchStreamRequest, SessionSearchWithinRequest,
+    SessionSearchRequest, SessionSearchStreamFrame, SessionSearchStreamOpenReply,
+    SessionSearchStreamPollReply, SessionSearchStreamRequest, SessionSearchWithinRequest,
 };
 use serde_json::{Value, json};
 
@@ -37,6 +40,93 @@ pub const METHOD_STREAM: u32 = session_search::METHOD_STREAM;
 pub const METHOD_SEARCH: u32 = session_search::METHOD_SEARCH;
 /// Method selector: single-session search.
 pub const METHOD_SEARCH_SESSION: u32 = session_search::METHOD_SEARCH_SESSION;
+/// Method selector: open one streamed search (first frame + poll token).
+pub const METHOD_STREAM_OPEN: u32 = session_search::METHOD_STREAM_OPEN;
+/// Method selector: drain one streamed search.
+pub const METHOD_STREAM_POLL: u32 = session_search::METHOD_STREAM_POLL;
+/// Method selector: release one streamed search early.
+pub const METHOD_STREAM_CLOSE: u32 = session_search::METHOD_STREAM_CLOSE;
+
+/// The maximum live streamed searches one activation keeps; a cancelled
+/// stream's token is released by this bound.
+const MAX_LIVE_SEARCH_STREAMS: usize = 64;
+
+/// The process-wide stream token counter (one search stream per open).
+static NEXT_SEARCH_STREAM: AtomicU64 = AtomicU64::new(0);
+
+/// One live streamed search: the frames not yet delivered.
+struct LiveSearchStream {
+    frames: VecDeque<SessionSearchStreamFrame>,
+}
+
+/// The activation's live streamed searches, in insertion order.
+#[derive(Default)]
+struct SearchStreams {
+    streams: HashMap<String, LiveSearchStream>,
+    order: VecDeque<String>,
+}
+
+impl SearchStreams {
+    /// Parks the frames after the opening one; answers the token, the
+    /// opening frame, and whether the stream ended with it.
+    fn open(
+        &mut self,
+        mut frames: VecDeque<SessionSearchStreamFrame>,
+    ) -> (String, SessionSearchStreamFrame, bool) {
+        let first = frames
+            .pop_front()
+            .unwrap_or(SessionSearchStreamFrame::Done {
+                has_more: false,
+                complete: true,
+                progress: None,
+            });
+        if frames.is_empty() {
+            return (String::new(), first, true);
+        }
+        let token = format!(
+            "s{}-{}",
+            std::process::id(),
+            NEXT_SEARCH_STREAM.fetch_add(1, Ordering::Relaxed)
+        );
+        if self.order.len() >= MAX_LIVE_SEARCH_STREAMS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.streams.remove(&oldest);
+        }
+        self.order.push_back(token.clone());
+        self.streams
+            .insert(token.clone(), LiveSearchStream { frames });
+        (token, first, false)
+    }
+
+    /// Drains the next frame and reports whether the stream is finished.
+    fn poll(&mut self, token: &str, cursor: u64) -> SessionSearchStreamPollReply {
+        let mut frames = Vec::new();
+        let mut closed = true;
+        if let Some(stream) = self.streams.get_mut(token) {
+            if let Some(frame) = stream.frames.pop_front() {
+                frames.push(frame);
+            }
+            if stream.frames.is_empty() {
+                self.streams.remove(token);
+                self.order.retain(|id| id != token);
+            } else {
+                closed = false;
+            }
+        }
+        SessionSearchStreamPollReply {
+            cursor: cursor.saturating_add(u64::try_from(frames.len()).unwrap_or(0)),
+            frames,
+            closed,
+        }
+    }
+
+    /// Releases one stream early.
+    fn close(&mut self, token: &str) {
+        self.streams.remove(token);
+        self.order.retain(|id| id != token);
+    }
+}
 
 /// The descriptor event ids.
 const EV_CREATED: u32 = 1;
@@ -167,6 +257,7 @@ impl PersistenceWire for WirePersistence {
 /// One live activation's state.
 pub struct ShellState {
     provider: Arc<SearchProvider>,
+    streams: Mutex<SearchStreams>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -187,7 +278,53 @@ impl ShellState {
         let wire = Arc::new(WirePersistence { link });
         Ok(Self {
             provider: Arc::new(SearchProvider::new(resolved, wire)),
+            streams: Mutex::new(SearchStreams::default()),
         })
+    }
+
+    /// Opens one streamed search: computes the frames once (the same work
+    /// dsh's generator does on its first iteration), answers the opening
+    /// frame and parks the rest behind a poll token.
+    fn open_stream(&self, request: &SessionSearchStreamRequest) -> Result<Value, String> {
+        let reply = self
+            .provider
+            .stream(request)
+            .map_err(|error| error.to_wire())?;
+        let frames: VecDeque<SessionSearchStreamFrame> = reply.frames.into();
+        let (token, frame, closed) = self
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .open(frames);
+        let open = SessionSearchStreamOpenReply {
+            token,
+            frame,
+            cursor: 1,
+            closed,
+        };
+        serde_json::to_value(open)
+            .map_err(|error| format!("session-search stream open encode failed: {error}"))
+    }
+
+    /// Drains one streamed search: answers the next frame and reports
+    /// `closed` once the terminal frame has been delivered.
+    fn poll_stream(&self, token: &str, cursor: u64) -> Result<Value, String> {
+        let reply = self
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .poll(token, cursor);
+        serde_json::to_value(reply)
+            .map_err(|error| format!("session-search stream poll encode failed: {error}"))
+    }
+
+    /// Releases one streamed search early.
+    fn close_stream(&self, token: &str) -> Value {
+        self.streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close(token);
+        json!({})
     }
 
     /// The service dispatch (the `session-search` face).
@@ -237,6 +374,28 @@ impl ShellState {
                 serde_json::to_value(reply).map_err(|error| {
                     format!("session-search within reply encode failed: {error}")
                 })?
+            }
+            METHOD_STREAM_OPEN => {
+                let request: SessionSearchStreamRequest =
+                    serde_json::from_value(request).map_err(|error| {
+                        format!("session-search stream open request invalid: {error}")
+                    })?;
+                self.open_stream(&request)?
+            }
+            METHOD_STREAM_POLL => {
+                let token = request
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let cursor = request.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+                self.poll_stream(token, cursor)?
+            }
+            METHOD_STREAM_CLOSE => {
+                let token = request
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.close_stream(token)
             }
             other => return Err(format!("unknown session-search method {other}")),
         };

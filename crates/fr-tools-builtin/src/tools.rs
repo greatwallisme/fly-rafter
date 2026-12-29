@@ -120,6 +120,14 @@ pub trait Seams: Send + Sync {
     fn llm(&self) -> Option<&dyn LlmSeam>;
     /// The routing-header seam (the `read_image` route gate).
     fn route_header(&self) -> Option<&dyn RouteHeaderSeam>;
+    /// Reads one session header's origin (`"side"` for a side conversation).
+    ///
+    /// # Errors
+    ///
+    /// The persistence read refusal text.
+    fn session_origin(&self, _session: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Resolves one execution request (dsh `ctx.shell.resolve`).
     ///
     /// # Errors

@@ -1033,4 +1033,16 @@ pub mod session_search {
     /// Single-session search (`{query}` →
     /// `{sessionId, cwd?, items, hasMore, complete}`).
     pub const METHOD_SEARCH_SESSION: u32 = 2104;
+    /// Opens one streamed search.
+    ///
+    /// Request `{query, options?}` → `{token, frame, cursor, closed}`: the
+    /// provider answers the first frame plus a poll token; the adapter tail
+    /// drains the rest through `METHOD_STREAM_POLL` (dsh
+    /// `SessionSearchProvider.stream` yields its frames one at a time).
+    pub const METHOD_STREAM_OPEN: u32 = 2105;
+    /// Drains one search stream (`{token, cursor}` →
+    /// `{frames, cursor, closed}`).
+    pub const METHOD_STREAM_POLL: u32 = 2106;
+    /// Releases one search stream early (`{token}` → `{}`).
+    pub const METHOD_STREAM_CLOSE: u32 = 2107;
 }

@@ -27,5 +27,6 @@ pub mod routes;
 pub mod services;
 pub mod session;
 pub mod settings;
+mod sidechat;
 pub mod upload;
 pub mod wire_link;

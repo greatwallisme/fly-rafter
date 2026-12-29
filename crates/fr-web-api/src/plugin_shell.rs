@@ -81,6 +81,10 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // The session namespace's title read (the display title the list rows
     // and projections pages compose).
     "session-title",
+    // The `session/searchStream` adapter reads the search provider's
+    // capabilities and stream frames (the undeclared gate refuses an
+    // un-injected require).
+    "session-search",
     // The live-first observation read (`follow`/`page` snapshots): the cold
     // read lags the live bus and would hand the follow cursor a stale seq.
     "session-query",
@@ -209,6 +213,9 @@ pub struct ShellState {
     /// The staged upload receipts (the W2-f per-session table; teardown
     /// drops it fail-closed).
     receipts: crate::upload::Receipts,
+    /// The side-conversation parent cache (`sessionId` → `(parentSession,
+    /// createdAt)` for a side session; `None` for an ordinary one).
+    pub(crate) side_origins: Mutex<std::collections::HashMap<String, Option<(String, i64)>>>,
 }
 
 impl ShellState {
@@ -221,6 +228,7 @@ impl ShellState {
             attached: AtomicBool::new(false),
             config,
             receipts: crate::upload::Receipts::new(),
+            side_origins: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -242,7 +250,7 @@ impl ShellState {
 }
 
 /// The services view over the copied vtable (built per call; cheap).
-const fn services_for(link: &WireLink, max_file_bytes: u64) -> WireServices<'_> {
+pub(crate) const fn services_for(link: &WireLink, max_file_bytes: u64) -> WireServices<'_> {
     WireServices {
         link,
         max_file_bytes,
@@ -321,6 +329,12 @@ fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             fr_wire::services::terminals_browser::SERVICE_NAME,
             fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
             json!({ "streamId": format!("term-attach-{rest}"), "cursor": cursor }),
+        )
+    } else if let Some(rest) = stream_id.strip_prefix("search-stream-") {
+        poll_route(
+            fr_wire::services::session_search::SERVICE_NAME,
+            fr_wire::services::session_search::METHOD_STREAM_POLL,
+            json!({ "token": rest, "cursor": cursor }),
         )
     } else {
         poll_route(
@@ -543,6 +557,9 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
                         json!({ "kind": "follow", "follow": follow.to_value() })
                     }
                     Some(crate::session::StreamTail::Control) => json!({ "kind": "control" }),
+                    Some(crate::session::StreamTail::Adapter { stream_id, cursor }) => {
+                        json!({ "kind": "adapter", "streamId": stream_id, "cursor": cursor })
+                    }
                     None => Value::Null,
                 };
                 json!({ "frames": open.frames, "tail": tail })
@@ -593,6 +610,7 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         .or_else(|| crate::settings::dispatch(&services, endpoint, &args))
         .or_else(|| crate::config_batch::dispatch(&services, endpoint, &args))
         .or_else(|| roster_dispatch(&services, endpoint, &args))
+        .or_else(|| crate::sidechat::dispatch(&services, endpoint, &args))
         .or_else(|| upload_dispatch(state, &services, endpoint, &args))
         .unwrap_or_else(|| {
             fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(
@@ -784,7 +802,7 @@ fn describe() -> Result<Vec<u8>, String> {
 }
 
 /// The link over the copied vtable (the pre-attach arm refuses).
-fn link_of(state: &ShellState) -> Result<WireLink, String> {
+pub(crate) fn link_of(state: &ShellState) -> Result<WireLink, String> {
     let host = state
         .host
         .ok_or_else(|| format!("{PLUGIN_NAME}: no host vtable copied"))?;
@@ -850,7 +868,7 @@ fn dispatch_route(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String>
 }
 
 /// The max `/api/file` size (the attachment image limit, else the default).
-fn max_file_bytes(link: &WireLink) -> u64 {
+pub(crate) fn max_file_bytes(link: &WireLink) -> u64 {
     link.require(
         fr_wire::services::attachments::SERVICE_NAME,
         fr_wire::services::attachments::METHOD_IMAGE_LIMITS,
@@ -1300,6 +1318,16 @@ unsafe extern "C" fn on_event(
         && let Some(session_id) = payload.get("sessionId").and_then(Value::as_str)
     {
         state.receipts.drop_session(session_id);
+        state
+            .side_origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id);
+    }
+    // A side conversation's first usage records it on its source (dsh
+    // `onSessionEvent` → `recordSideConversation`).
+    if event_name == fr_wire::services::events::EVENT_SESSION {
+        crate::sidechat::record_usage(state, &payload);
     }
     let reply = bridge_event(state, event_name, &payload);
     // SAFETY: host buffer contract.
@@ -2139,6 +2167,11 @@ mod w4c_stream_poll_tests {
                 ("workspace", m) if m == fr_wire::services::workspace::METHOD_FOLLOW_POLL => {
                     serde_json::json!({ "frames": [], "cursor": 2 })
                 }
+                ("session-search", m)
+                    if m == fr_wire::services::session_search::METHOD_STREAM_POLL =>
+                {
+                    serde_json::json!({ "frames": [], "cursor": 4, "closed": true })
+                }
                 _ => serde_json::json!({ "error": "unscripted" }),
             };
             let bytes = reply.to_string();
@@ -2188,6 +2221,21 @@ mod w4c_stream_poll_tests {
         assert_eq!(attach["cursor"], 5);
         let workspace = poll("ws-legacy", 0);
         assert_eq!(workspace["cursor"], 2, "{workspace}");
+        let search = poll("search-stream-t1", 1);
+        assert_eq!(search["closed"], true, "{search}");
+        assert_eq!(search["cursor"], 4);
+        let recorded = POLLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(
+            recorded.iter().any(|(service, method, key)| {
+                service == fr_wire::services::session_search::SERVICE_NAME
+                    && *method == fr_wire::services::session_search::METHOD_STREAM_POLL
+                    && key == "t1"
+            }),
+            "{recorded:?}"
+        );
         assert!(
             workspace.get("closed").is_some(),
             "the workspace tail answers closed"
@@ -2219,6 +2267,11 @@ mod w4c_stream_poll_tests {
                     "workspace".to_owned(),
                     fr_wire::services::workspace::METHOD_FOLLOW_POLL,
                     String::new()
+                ),
+                (
+                    "session-search".to_owned(),
+                    fr_wire::services::session_search::METHOD_STREAM_POLL,
+                    "t1".to_owned()
                 ),
             ],
             "each prefix routes to its own domain face: {faces:?}"

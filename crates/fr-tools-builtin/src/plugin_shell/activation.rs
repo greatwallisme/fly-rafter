@@ -477,6 +477,7 @@ pub(super) fn projection_relevant_event(kind: &str) -> bool {
             | "command/run"
             | "command/done"
             | "plan/mode"
+            | crate::side_conversations::FORKED_RECORD
     )
 }
 
@@ -534,7 +535,15 @@ pub(super) fn handle_session_event(
                 guard.insert_cells(header.session_id.clone(), cells);
                 Some(rows)
             } else {
-                guard.insert_cells(header.session_id.clone(), ProjectionCells::default());
+                guard.insert_cells(
+                    header.session_id.clone(),
+                    ProjectionCells {
+                        side_conversations: crate::side_conversations::State::new(
+                            &header.session_id,
+                        ),
+                        ..ProjectionCells::default()
+                    },
+                );
                 None
             }
         } else {
@@ -622,7 +631,15 @@ pub(super) fn handle_session_created(
     let mirror: CreatedMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("{EVENT_SESSION_CREATED} payload is invalid: {error}"))?;
     let seeded = seed_cells(link, &mirror.session_id);
-    let (cells, rows) = seeded.unwrap_or_else(|| (ProjectionCells::default(), Value::Null));
+    let (cells, rows) = seeded.unwrap_or_else(|| {
+        (
+            ProjectionCells {
+                side_conversations: crate::side_conversations::State::new(&mirror.session_id),
+                ..ProjectionCells::default()
+            },
+            Value::Null,
+        )
+    });
     // The push requires outside the cell lock (the state-mutex must not
     // straddle a host require; clippy's significant-drop guard).
     push_projection_states(
@@ -706,12 +723,16 @@ pub(super) fn seed_cells(link: &HostLink, id: &str) -> Option<(ProjectionCells, 
         serde_json::from_value(value_of(crate::user_questions::PROJECTION_KEY)).unwrap_or_default();
     let plan =
         serde_json::from_value(value_of(crate::plan_mode::PROJECTION_KEY)).unwrap_or_default();
+    let side_conversations =
+        serde_json::from_value(value_of(crate::side_conversations::PROJECTION_KEY))
+            .unwrap_or_else(|_| crate::side_conversations::State::new(id));
     Some((
         ProjectionCells {
             todos: value_of(crate::todo::PROJECTION_KEY),
             goal,
             questions,
             plan,
+            side_conversations,
         },
         rows,
     ))
@@ -1071,6 +1092,36 @@ pub(super) fn register_plan_policy_section(link: &HostLink) -> Option<()> {
     )
 }
 
+/// Registers the dynamic `sidechat:policy` section (dsh
+/// `registerSidechatPrompt`: order = `PLAN_POLICY` order + 2, retirement,
+/// and the per-assembly text/replacement providers).
+pub(super) fn register_sidechat_policy_section(link: &HostLink) -> Option<()> {
+    step(
+        link,
+        fr_wire::services::system_prompt::SERVICE_NAME,
+        fr_wire::services::system_prompt::METHOD_REGISTER_SECTION,
+        serde_json::to_vec(&json!({
+            "name": crate::service::SIDECHAT_SECTION_NAME,
+            "order": 502.0,
+            "retirement": crate::service::RETIREMENT_TEXT,
+            "replacement": {
+                "textProvider": {
+                    "service": crate::service::SERVICE_NAME,
+                    "method": crate::service::METHOD_SIDECHAT_REPLACEMENT_SECTION,
+                },
+            },
+            "text": {
+                "textProvider": {
+                    "service": crate::service::SERVICE_NAME,
+                    "method": crate::service::METHOD_SIDECHAT_POLICY_SECTION,
+                },
+            },
+        }))
+        .ok()?
+        .as_slice(),
+    )
+}
+
 /// Registers the two prompt sections (dsh `ctx.systemPrompt.section`).
 pub(super) fn register_sections(
     link: &HostLink,
@@ -1128,6 +1179,11 @@ pub(super) fn register_projection(link: &HostLink) -> Option<()> {
             crate::plan_mode::PROJECTION_KEY,
             crate::plan_mode::STATE_VERSION,
             crate::service::METHOD_PLAN_VIEW,
+        ),
+        (
+            crate::side_conversations::PROJECTION_KEY,
+            crate::side_conversations::STATE_VERSION,
+            crate::service::METHOD_SIDE_CONVERSATIONS_VIEW,
         ),
     ] {
         step(

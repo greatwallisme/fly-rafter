@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use fr_wire::web_rpc::RpcResult;
 
 use crate::services::Services;
-use crate::session::{StreamOpen, bad_request, internal};
+use crate::session::{StreamOpen, StreamTail, bad_request, internal};
 
 /// The dsh session-search query cap in UTF-16 code units.
 const SEARCH_QUERY_MAX_CHARS: usize = 500;
@@ -24,9 +24,11 @@ const SEARCH_EXPANDED_LIMIT: u64 = 100;
 /// `SessionController.searchStream`): streamed ranked hits over
 /// `ctx.sessionSearch`, ending with one `done` frame.
 ///
-/// The adapter computes every frame synchronously and returns them as the
-/// opening frames (no live tail): the gateway queues them and ends the
-/// stream. A deployment without a usable search provider answers the dsh
+/// The provider computes the frames once (the work dsh's generator does on
+/// its first iteration) and answers the opening frame plus a poll token; the
+/// adapter returns that frame and an `Adapter` tail whose polls drain the
+/// remaining frames one at a time (the gateway forwards each as it arrives).
+/// A deployment without a usable search provider answers the dsh
 /// `available: false` done frame rather than fabricating hits.
 #[expect(
     clippy::result_large_err,
@@ -75,12 +77,32 @@ pub(super) fn search_stream(
     let reply = services
         .call(
             fr_wire::services::session_search::SERVICE_NAME,
-            fr_wire::services::session_search::METHOD_STREAM,
+            fr_wire::services::session_search::METHOD_STREAM_OPEN,
             &request,
         )
         .map_err(|error| internal(format!("session search failed: {error}")))?;
-    let frames = map_frames(&reply)?;
-    Ok(StreamOpen { frames, tail: None })
+    let frame = reply
+        .get("frame")
+        .and_then(map_frame)
+        .ok_or_else(|| internal("session search ended without a result"))?;
+    let closed = reply.get("closed").and_then(Value::as_bool).unwrap_or(true);
+    let token = reply
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let cursor = reply.get("cursor").and_then(Value::as_u64).unwrap_or(1);
+    let tail = if closed || token.is_empty() {
+        None
+    } else {
+        Some(StreamTail::Adapter {
+            stream_id: format!("search-stream-{token}"),
+            cursor,
+        })
+    };
+    Ok(StreamOpen {
+        frames: vec![frame],
+        tail,
+    })
 }
 
 /// Validates and trims the search query (dsh `normalizeSearchQuery`).
@@ -209,34 +231,13 @@ fn build_request(
     })
 }
 
-/// Maps the provider frames onto the wire `SessionSearchFrame` shape.
-#[expect(
-    clippy::result_large_err,
-    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
-)]
-fn map_frames(reply: &Value) -> Result<Vec<Value>, RpcResult> {
-    let frames = reply
-        .get("frames")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut out: Vec<Value> = Vec::new();
-    for frame in frames {
-        match frame.get("type").and_then(Value::as_str) {
-            Some("matches") => out.push(map_matches(&frame)),
-            Some("done") => out.push(map_done(&frame)),
-            _ => {}
-        }
+/// Maps one provider frame onto the wire `SessionSearchFrame` shape.
+fn map_frame(frame: &Value) -> Option<Value> {
+    match frame.get("type").and_then(Value::as_str) {
+        Some("matches") => Some(map_matches(frame)),
+        Some("done") => Some(map_done(frame)),
+        _ => None,
     }
-    if out
-        .last()
-        .and_then(|frame| frame.get("type"))
-        .and_then(Value::as_str)
-        != Some("done")
-    {
-        return Err(internal("session search ended without a result"));
-    }
-    Ok(out)
 }
 
 /// Maps one `matches` frame's items onto the wire `SessionSearchItem` shape.

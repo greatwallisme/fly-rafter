@@ -219,9 +219,16 @@ impl SqliteBackend {
     }
 
     fn run_archive_pass(&self, now: i64) -> Result<(), PersistError> {
-        let open_ids: HashSet<SessionId> = lock(&self.writers).keys().cloned().collect();
-        let _ = self
-            .with_store_if_exists(|store| store.archive_pass(now, &|id| open_ids.contains(id)))?;
+        // Hold the writers lock across the pass (lock order: writers → store):
+        // a writer registered after a pre-snapshot could buffer events while the
+        // archive evicts the stored prefix (dsh's single-threaded event loop
+        // makes the check and the eviction atomic). Holding the guard keeps
+        // registration out of the window without locking it again from the
+        // `is_open` closure.
+        let writers = lock(&self.writers);
+        let _ = self.with_store_if_exists(|store| {
+            store.archive_pass(now, &|id| writers.contains_key(id))
+        })?;
         Ok(())
     }
 

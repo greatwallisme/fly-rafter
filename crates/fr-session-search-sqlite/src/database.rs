@@ -100,6 +100,33 @@ fn index_error(message: impl Into<String>) -> SessionSearchError {
 
 /// Creates a missing index file with owner-only permissions and leaves an
 /// existing one unchanged.
+/// Creates the index directory with owner-only permissions (dsh
+/// `mkdir(dirname(indexPath), { recursive: true, mode: 0o700 })`); an
+/// existing directory keeps its mode.
+#[cfg(unix)]
+fn create_owner_only_directory(path: &Path) -> Result<(), SessionSearchError> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(|error| {
+            index_error(format!(
+                "failed to create session-search index directory: {error}"
+            ))
+        })
+}
+
+/// Creates the index directory on non-Unix targets (no mode bits).
+#[cfg(not(unix))]
+fn create_owner_only_directory(path: &Path) -> Result<(), SessionSearchError> {
+    std::fs::create_dir_all(path).map_err(|error| {
+        index_error(format!(
+            "failed to create session-search index directory: {error}"
+        ))
+    })
+}
+
 fn create_owner_only_file(path: &Path) -> Result<(), SessionSearchError> {
     OpenOptions::new()
         .append(true)
@@ -150,11 +177,7 @@ pub fn open_search_database(
         if let Some(parent) = file.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                index_error(format!(
-                    "failed to create session-search index directory: {error}"
-                ))
-            })?;
+            create_owner_only_directory(parent)?;
         }
         create_owner_only_file(file)?;
     }

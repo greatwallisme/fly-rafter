@@ -220,6 +220,26 @@ impl Seams for WireSeams {
         Some(self)
     }
 
+    fn session_origin(&self, session: &str) -> Result<Option<String>, String> {
+        let payload = json!({ "id": session, "includeEvents": false, "includeSurface": false });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("session origin encode failed: {error}"))?;
+        let reply = self
+            .link
+            .require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_SESSION_READ,
+                &bytes,
+            )
+            .map_err(|detail| fr_wire::outbound::error_message(&detail))?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("session origin decode failed: {error}"))?;
+        Ok(parsed
+            .pointer("/header/origin")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
     fn shell_resolve(&self, shell: &str, request: &Value) -> Result<Value, String> {
         let payload = json!({ "shell": shell, "request": request });
         let bytes = serde_json::to_vec(&payload)

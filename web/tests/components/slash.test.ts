@@ -847,7 +847,7 @@ describe('menu session end to end (the D4 walkthrough defect)', () => {
     const command = menu.groups.find((group) => group.source === 'command')
     expect(command?.status).toBe('ready')
     expect(command?.items.length ?? 0).toBeGreaterThanOrEqual(2)
-    expect(command?.items.map((item) => item.name)).toEqual(['file', 'model'])
+    expect(command?.items.map((item) => item.name)).toEqual(['file', 'model', 'side'])
     expect(snapshots.length).toBeGreaterThan(0)
   })
 

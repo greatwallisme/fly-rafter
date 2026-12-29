@@ -952,7 +952,9 @@ pub fn parse_header(id: &SessionId, text: &str) -> Result<SessionHeader, Persist
             id.as_str()
         ))
     })?;
-    let version = value.get("version").and_then(JsonValue::as_u64);
+    let version = value
+        .get("version")
+        .and_then(fr_session::persist::v4_checks::safe_u64);
     let Some(version) = version else {
         return Err(PersistError::Corruption(format!(
             "session \"{}\": stored SQLite header has no valid version",

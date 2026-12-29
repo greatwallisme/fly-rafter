@@ -3,11 +3,9 @@
 //! 1:1): exact reads, filters, and traces over the live-preferred
 //! logical corpus.
 //!
-//! Q16d-2A pins the search-disabled terminal state (the dsh-base
-//! `openAt: 'never'` semantics): exact reads, titles, and lineage
-//! traces stay available over the live-preferred corpus while
-//! `searchSessions` and `searchEvents` fail with
-//! `SESSION_QUERY_SEARCH_DISABLED`.
+//! The engine serves exact reads, titles, and lineage traces over the
+//! live-preferred corpus; full-text search is served by the
+//! `session-search` service (dsh 0.4), not by this engine.
 //!
 //! The corpus consumes the wire-backed source seam: the live read face
 //! answers the current session, the persisted faces answer stored
@@ -1861,35 +1859,6 @@ impl SessionQueryEngine {
         }
         Ok(value)
     }
-
-    /// Searches the corpus grouped by session (dsh `searchSessions`):
-    /// the M1 terminal state refuses with the disabled code.
-    ///
-    /// # Errors
-    ///
-    /// The `SESSION_QUERY_SEARCH_DISABLED` refusal.
-    pub fn search_sessions(&self) -> Result<SessionSearchPage, SessionQueryError> {
-        Err(search_disabled())
-    }
-
-    /// Searches events within one session (dsh `searchEvents`): the M1
-    /// terminal state refuses with the disabled code.
-    ///
-    /// # Errors
-    ///
-    /// The `SESSION_QUERY_SEARCH_DISABLED` refusal.
-    pub fn search_events(&self) -> Result<SessionEventSearchPage, SessionQueryError> {
-        Err(search_disabled())
-    }
-}
-
-/// The disabled-search refusal (the Q16d-2A terminal state).
-#[must_use]
-pub fn search_disabled() -> SessionQueryError {
-    SessionQueryError::new(
-        SessionQueryErrorCode::SearchDisabled,
-        "session search is disabled in this deployment",
-    )
 }
 
 /// The last observed seq as the dsh cursor (-1 for empty).
@@ -1960,22 +1929,6 @@ pub struct EventWindow {
     pub start_seq: u64,
     /// Last seq included.
     pub end_seq: u64,
-}
-
-/// The dsh `SessionSearchPage` marker (the search-disabled terminal
-/// state answers no pages; the type pins the API shape).
-#[derive(Debug, Clone)]
-pub struct SessionSearchPage {
-    /// Empty: the terminal state never produces hits.
-    pub items: Vec<()>,
-}
-
-/// The dsh `SessionEventSearchPage` marker (the search-disabled
-/// terminal state answers no pages).
-#[derive(Debug, Clone)]
-pub struct SessionEventSearchPage {
-    /// Empty: the terminal state never produces hits.
-    pub items: Vec<()>,
 }
 
 /// Folds the latest `session/title` snapshot from the typed log (the dsh
@@ -2458,19 +2411,6 @@ mod tests {
         ));
         let observation = prepared_engine.observe("s1").expect("prepared observe");
         assert_eq!(observation.source, "prepared");
-    }
-
-    #[test]
-    fn search_answers_the_disabled_terminal_state() {
-        let engine = engine(ScriptedWire::default());
-        let error = engine.search_sessions().expect_err("sessions search");
-        assert_eq!(error.code, SessionQueryErrorCode::SearchDisabled);
-        assert_eq!(
-            error.message,
-            "session search is disabled in this deployment"
-        );
-        let error = engine.search_events().expect_err("events search");
-        assert_eq!(error.code, SessionQueryErrorCode::SearchDisabled);
     }
 
     #[test]

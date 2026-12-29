@@ -70,9 +70,13 @@ fn session_events_validates_cursors_and_windows_as_bad_request() {
     let address = json!({"kind": "session", "sessionId": "s1"});
     let bad_requests: Vec<(&str, Value)> = vec![
         ("throughSeq", json!(-2)),
+        ("throughSeq", json!(1.5)),
         ("beforeSeq", json!(-1)),
+        ("beforeSeq", json!(0.5)),
         ("maxMessages", json!(0)),
         ("maxMessages", json!(-3)),
+        ("maxMessages", json!(1.5)),
+        ("maxMessages", json!("2")),
     ];
     for (key, bad) in bad_requests {
         let mut args = json!({ "address": address });
@@ -100,6 +104,19 @@ fn session_events_validates_cursors_and_windows_as_bad_request() {
         code(&run(&services, "events", &args)),
         "gateway/bad-request"
     );
+    for window in [
+        json!({ "minTurns": 1 }),
+        json!({ "minMessages": 1 }),
+        json!({ "minMessages": 1.5, "minTurns": 1 }),
+        json!({ "minMessages": 1, "minTurns": 1.5 }),
+    ] {
+        let args = json!({ "address": address, "turnWindow": window });
+        assert_eq!(
+            code(&run(&services, "events", &args)),
+            "gateway/bad-request",
+            "{window}"
+        );
+    }
 }
 
 #[test]
@@ -265,6 +282,21 @@ fn session_fork_records_no_parent_session_for_an_ordinary_fork() {
 }
 
 #[test]
+fn a_non_session_namespace_is_left_to_the_next_adapter() {
+    let services = Scripted::default();
+    let args = json!({});
+    let handled = super::dispatch(
+        &services,
+        None,
+        super::Call {
+            endpoint: "commands/list",
+            args: &args,
+        },
+    );
+    assert!(handled.is_none(), "a foreign namespace is not claimed");
+}
+
+#[test]
 fn search_stream_answers_the_provider_absent_done_frame_and_maps_frames() {
     let services = Scripted::default();
     // No session-search provider: the dsh available:false done frame.
@@ -294,6 +326,54 @@ fn search_stream_answers_the_provider_absent_done_frame_and_maps_frames() {
 }
 
 #[test]
+fn search_stream_closes_with_the_done_frame_alone() {
+    let services = Scripted::default()
+        .with(
+            session_search::SERVICE_NAME,
+            session_search::METHOD_CAPABILITIES,
+            Ok(json!({
+                "enabled": true,
+                "indexedFields": ["title"],
+                "maxLimit": 100,
+            })),
+        )
+        .with(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_BASELINE,
+            Ok(json!({ "archivedSessionIds": [] })),
+        )
+        .with(
+            session_search::SERVICE_NAME,
+            session_search::METHOD_STREAM_OPEN,
+            Ok(json!({
+                "token": "",
+                "frame": {
+                    "type": "done",
+                    "hasMore": false,
+                    "complete": true,
+                },
+                "cursor": 1,
+                "closed": true,
+            })),
+        );
+    let open = run_stream(&services, "searchStream", &json!({ "query": "hit" }));
+    assert_eq!(
+        open.frames,
+        vec![json!({
+            "type": "done",
+            "hasMore": false,
+            "available": true,
+            "complete": true,
+        })]
+    );
+    assert!(open.tail.is_none(), "a closed stream has no adapter tail");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one stream-open scenario asserting the mapped frame, the adapter tail, and every forwarded filter"
+)]
 fn search_stream_maps_frames_and_passes_the_filters() {
     // An enabled provider maps its frames onto the wire shape and passes
     // the archived/seen/limit/options filters through.
@@ -314,32 +394,41 @@ fn search_stream_maps_frames_and_passes_the_filters() {
         )
         .with(
             session_search::SERVICE_NAME,
-            session_search::METHOD_STREAM,
+            session_search::METHOD_STREAM_OPEN,
             Ok(json!({
-                "frames": [
-                    {
-                        "type": "matches",
-                        "items": [{
-                            "sessionId": "s1",
-                            "title": "T",
-                            "cwd": "/w",
-                            "createdAt": 1,
-                            "match": {
-                                "field": "title",
-                                "seq": 2,
-                                "time": 3,
-                                "snippet": "snip",
-                                "highlights": [{ "start": 0, "end": 1 }],
-                            },
-                        }],
-                    },
-                    {
-                        "type": "done",
-                        "hasMore": true,
-                        "complete": false,
-                        "progress": { "state": "indexing" },
-                    },
-                ],
+                "token": "t1",
+                "frame": {
+                    "type": "matches",
+                    "items": [{
+                        "sessionId": "s1",
+                        "title": "T",
+                        "cwd": "/w",
+                        "createdAt": 1,
+                        "match": {
+                            "field": "title",
+                            "seq": 2,
+                            "time": 3,
+                            "snippet": "snip",
+                            "highlights": [{ "start": 0, "end": 1 }],
+                        },
+                    }],
+                },
+                "cursor": 1,
+                "closed": false,
+            })),
+        )
+        .with(
+            session_search::SERVICE_NAME,
+            session_search::METHOD_STREAM_POLL,
+            Ok(json!({
+                "frames": [{
+                    "type": "done",
+                    "hasMore": true,
+                    "complete": false,
+                    "progress": { "state": "indexing" },
+                }],
+                "cursor": 2,
+                "closed": true,
             })),
         );
     let open = run_stream(
@@ -366,21 +455,18 @@ fn search_stream_maps_frames_and_passes_the_filters() {
             }],
         })
     );
-    assert_eq!(
-        open.frames[1],
-        json!({
-            "type": "done",
-            "hasMore": true,
-            "available": true,
-            "complete": false,
-            "progress": { "state": "indexing" },
-        })
-    );
+    match open.tail {
+        Some(super::StreamTail::Adapter { stream_id, cursor }) => {
+            assert_eq!(stream_id, "search-stream-t1");
+            assert_eq!(cursor, 1);
+        }
+        other => panic!("expected an adapter tail, got {other:?}"),
+    }
     let calls = services.calls();
     let stream_call = calls
         .iter()
         .find(|(service, method, _)| {
-            service == session_search::SERVICE_NAME && *method == session_search::METHOD_STREAM
+            service == session_search::SERVICE_NAME && *method == session_search::METHOD_STREAM_OPEN
         })
         .expect("stream call");
     assert_eq!(stream_call.2["query"]["includeSessionIds"], json!(["arch"]));

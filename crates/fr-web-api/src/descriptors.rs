@@ -139,6 +139,10 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("pluginManager", "cancelInstall"),
     ("pluginManager", "removeBundle"),
     ("pluginRegistryProbe", "fastest"),
+    // The sidechat rows (dsh `client-ui-sidechat` host half): the fork of a
+    // side conversation and the unused-archive check.
+    ("sidechat", "fork"),
+    ("sidechat", "archiveUnused"),
 ];
 
 /// One W3-b config-batch method's parameters (`None` for a row outside
@@ -592,6 +596,12 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             Some(("unary", vec![text("sessionId", true)], false))
         }
         ("workspace", "baseline" | "initializeDefault") => Some(("unary", vec![], false)),
+        ("sidechat", "fork") => Some((
+            "unary",
+            vec![text("sessionId", true), text("titlePrefix", false)],
+            false,
+        )),
+        ("sidechat", "archiveUnused") => Some(("unary", vec![text("sessionId", true)], false)),
         ("workspaceFiles", "read") => Some((
             "unary",
             vec![

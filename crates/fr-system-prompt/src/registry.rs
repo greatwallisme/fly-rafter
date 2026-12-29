@@ -110,9 +110,10 @@ pub struct PromptSectionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
     /// Optional trimmed notice before changed text; blank text suppresses
-    /// this notice.
+    /// this notice. A provider endpoint resolves the notice per assembly
+    /// (dsh's `system-prompt/assemble` listener setting `section.replacement`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replacement: Option<String>,
+    pub replacement: Option<SectionText>,
     /// Literal notice, nonempty after trimming, sent when no visible
     /// registration remains to Sessions that previously admitted this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1034,13 +1035,18 @@ impl SystemPromptRegistry {
                         }
                         _ => resolve_text(&spec.text, context, resolver)?,
                     };
+                    let replacement = spec
+                        .replacement
+                        .as_ref()
+                        .map(|replacement| resolve_text(replacement, context, resolver))
+                        .transpose()?;
                     let assembled = AssembledSection {
                         name: spec.name.clone(),
                         order: order_i64(spec.order),
                         text,
                         interpolate: spec.interpolate,
                         complete: spec.complete,
-                        replacement: spec.replacement.clone(),
+                        replacement,
                         retire: None,
                     };
                     if spec.complete == Some(true) {

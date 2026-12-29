@@ -1057,3 +1057,66 @@ fn sqlite_backend_config_defaults_to_zstd_and_selects_sqlite() {
     assert_eq!(sqlite.backend, BackendKind::Sqlite);
     let _ = json!({});
 }
+
+#[test]
+fn sqlite_parse_header_accepts_an_integral_float_version() {
+    let id = SessionId::new("s1");
+    let mut stored = fr_session::persist::header_line::logical_header_value(&header("s1"));
+    stored["version"] = json!(4.0);
+    let parsed = crate::sqlite::store::parse_header(&id, &stored.to_string())
+        .expect("4.0 is an integral version (dsh Number.isSafeInteger)");
+    assert_eq!(parsed.version, 4);
+    stored["version"] = json!(4.5);
+    let error = crate::sqlite::store::parse_header(&id, &stored.to_string())
+        .expect_err("a fractional version is corruption");
+    assert!(
+        error.to_string().contains("no valid version"),
+        "got: {error}"
+    );
+}
+
+#[test]
+fn sqlite_archive_pass_skips_a_session_with_an_open_buffering_writer() {
+    let root = TempRoot::new("archive-open-writer");
+    let config = sqlite_config_with(SqliteSettings {
+        cold_after_days: 1,
+        ..SqliteSettings::default()
+    });
+    let service = provider(root.path(), &config);
+    let mut data = service
+        .create(
+            header("live"),
+            SessionDataCreateOptions {
+                seed: closed_turn(),
+                inherited_event_count: 0,
+                parent_source: None,
+            },
+        )
+        .expect("create");
+    data.flush().expect("flush");
+    // Buffered (unflushed) events while the write handle stays open.
+    data.append(&[turn_start(2, 2), turn_end(3, 2)])
+        .expect("append buffered");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        });
+    service
+        .backend()
+        .run_archive_pass(now + 2 * 86_400_000)
+        .expect("archive pass");
+    let db = rusqlite::Connection::open(db_path(root.path())).expect("db");
+    assert_eq!(
+        query_i64(&db, "SELECT count(*) FROM cold_segments"),
+        0,
+        "a registered writer keeps its session out of the archive"
+    );
+    data.flush().expect("flush buffered");
+    data.close().expect("close");
+    service
+        .backend()
+        .run_archive_pass(now + 2 * 86_400_000)
+        .expect("archive pass after close");
+    assert_eq!(query_i64(&db, "SELECT count(*) FROM cold_segments"), 1);
+}

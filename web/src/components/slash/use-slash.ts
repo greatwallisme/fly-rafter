@@ -61,6 +61,9 @@ export interface UseSlashSurfacesOptions {
   readonly readOnly: boolean
   /** Run one `commands/execute` line (the App owns its outcome surfacing). */
   readonly executeCommandLine: (line: string) => Promise<void>
+  /** Fork one side conversation from the selected session (the `/side`
+   * contribution's action; dsh `sidechat.fork`). */
+  readonly forkSide?: () => Promise<void>
 }
 
 /**
@@ -86,6 +89,8 @@ export function useSlashSurfaces(options: UseSlashSurfacesOptions): SlashSurface
   })
   const executeRef = useRef(options.executeCommandLine)
   executeRef.current = options.executeCommandLine
+  const forkSideRef = useRef(options.forkSide)
+  forkSideRef.current = options.forkSide
   const readOnlyRef = useRef(options.readOnly)
   readOnlyRef.current = options.readOnly
   const inputRef = options.inputRef
@@ -204,6 +209,9 @@ export function useSlashSurfaces(options: UseSlashSurfacesOptions): SlashSurface
           // `/file` runs its own action (dsh `ui-conversation`'s `file`
           // contribution opens the input's file picker); it opens no shell.
           else if (name === 'file') pickFilesRef.current?.()
+          // `/side` forks a side conversation at the source's latest stored
+          // event and opens the child (dsh `client-ui-sidechat`'s `/side`).
+          else if (name === 'side') void forkSideRef.current?.()
         },
         notice: (message) => { appStore.toast(message) },
       },

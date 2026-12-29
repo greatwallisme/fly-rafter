@@ -71,6 +71,7 @@ pub mod session_query_tools;
 pub mod session_search_tools;
 pub mod session_search_v4;
 pub mod shell_env;
+pub mod side_conversations;
 pub mod skill_filesystem;
 pub mod skill_runtime;
 pub mod skill_tools;

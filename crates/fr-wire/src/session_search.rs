@@ -426,6 +426,34 @@ pub struct SessionSearchStreamReply {
     pub frames: Vec<SessionSearchStreamFrame>,
 }
 
+/// One `session-search#stream-open` reply: the opening frame plus the poll
+/// token (`closed` when the opening frame was also the terminal one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSearchStreamOpenReply {
+    /// The poll token (`""` when `closed`).
+    pub token: String,
+    /// The opening frame.
+    pub frame: SessionSearchStreamFrame,
+    /// The next poll cursor (frames delivered so far).
+    pub cursor: u64,
+    /// Whether the stream ended with the opening frame.
+    pub closed: bool,
+}
+
+/// One `session-search#stream-poll` reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSearchStreamPollReply {
+    /// The frames delivered by this poll (at most one frame; empty when the
+    /// token is gone or the stream is closed).
+    pub frames: Vec<SessionSearchStreamFrame>,
+    /// The next poll cursor.
+    pub cursor: u64,
+    /// Whether the stream is finished.
+    pub closed: bool,
+}
+
 /// The unary search request document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchRequest {

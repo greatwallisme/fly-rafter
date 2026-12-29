@@ -53,6 +53,21 @@ export class ForkChildRenameError extends Error {
   }
 }
 
+/** Fork one side conversation (the dsh `sidechat.fork` host call): the child
+ * branches at the source's latest stored event and is listed under its
+ * source once used. */
+export async function sidechatFork(
+  rpc: RpcCaller,
+  sessionId: string,
+  titlePrefix?: string,
+): Promise<string> {
+  const value = await callApi<{ sessionId: string }>(rpc, 'sidechat/fork', {
+    sessionId,
+    ...(titlePrefix === undefined ? {} : { titlePrefix }),
+  })
+  return value.sessionId
+}
+
 /** One fork request (the dsh `ISessions['fork']` options, reduced to what the
  * row menu and the branch button send). */
 export interface ForkOptions {

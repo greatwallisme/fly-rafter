@@ -40,8 +40,20 @@ export function createContributionList(readOnly: boolean): readonly Contribution
       description: MODEL_CONTRIBUTION_DESCRIPTION,
       available: !readOnly,
     },
+    {
+      name: 'side',
+      label: SIDE_CONTRIBUTION_LABEL,
+      description: SIDE_CONTRIBUTION_DESCRIPTION,
+      available: !readOnly,
+    },
   ]
 }
+
+/** The `/side` contribution's label (dsh `client-ui-sidechat` zh `command`). */
+export const SIDE_CONTRIBUTION_LABEL = '侧边对话'
+
+/** The `/side` row's description (dsh `command.description`). */
+export const SIDE_CONTRIBUTION_DESCRIPTION = '从当前位置分支，在右侧栏继续'
 
 /** The `/model` contribution's label (dsh `ui-model-selection` `command.label`). */
 export const MODEL_CONTRIBUTION_LABEL = '模型'

@@ -897,7 +897,7 @@ fn register_projection_registers_foldless_units() {
         let calls = far.calls.lock().expect("calls");
         calls.clone()
     };
-    assert_eq!(recorded.len(), 4, "four foldless registers");
+    assert_eq!(recorded.len(), 5, "five foldless registers");
     for (index, (key, version, view)) in [
         (
             crate::todo::PROJECTION_KEY,
@@ -918,6 +918,11 @@ fn register_projection_registers_foldless_units() {
             crate::plan_mode::PROJECTION_KEY,
             crate::plan_mode::STATE_VERSION,
             crate::service::METHOD_PLAN_VIEW,
+        ),
+        (
+            crate::side_conversations::PROJECTION_KEY,
+            crate::side_conversations::STATE_VERSION,
+            crate::service::METHOD_SIDE_CONVERSATIONS_VIEW,
         ),
     ]
     .into_iter()
@@ -1025,7 +1030,7 @@ fn session_created_seeds_per_session_cells_without_disturbing_others() {
     let changes = updates[0].2["changes"]
         .as_array()
         .expect("the batch carries changes");
-    assert_eq!(changes.len(), 4, "one change per key");
+    assert_eq!(changes.len(), 5, "one change per key");
     for change in changes {
         assert!(change.get("key").is_some());
         assert_eq!(change["seq"], serde_json::json!(-1));
@@ -1082,6 +1087,7 @@ fn the_push_values_are_the_host_fold_states() {
             running: None,
             entered: true,
         },
+        side_conversations: crate::side_conversations::State::new("s1"),
     };
     let states = cells.states();
     // plan: the host fold state (the delivery edge crops it).
@@ -1149,6 +1155,7 @@ fn the_push_views_are_the_client_crops() {
             running: None,
             entered: true,
         },
+        side_conversations: crate::side_conversations::State::new("s1"),
     };
     let views = cells.views();
     assert_eq!(
@@ -1237,21 +1244,6 @@ fn a_created_crossing_keeps_an_already_folded_cell_set() {
         serde_json::json!([{ "content": "folded", "status": "completed" }]),
         "the live fold survives the created crossing"
     );
-}
-
-/// The descriptor must carry the disposal crossing: a listen map without
-/// it means the host never routes the edge and the reclamation above can
-/// never run.
-#[test]
-fn the_descriptor_listens_to_the_disposal_edge() {
-    let parsed: serde_json::Value =
-        serde_json::from_str(super::DESCRIPTOR).expect("descriptor json");
-    assert_eq!(
-        parsed["listen"]["session/disposed"],
-        serde_json::json!(super::EV_SESSION_DISPOSED),
-        "the disposal edge is declared with its dispatch id"
-    );
-    assert_eq!(super::EV_SESSION_DISPOSED, 6);
 }
 
 /// A single refused projection push must not mark the whole durable

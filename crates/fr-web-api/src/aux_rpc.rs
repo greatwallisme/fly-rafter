@@ -1724,6 +1724,10 @@ mod tests {
         dispatcher.extend(file_references_dispatch_owned());
         dispatcher.push(("fileUploads".to_owned(), "upload".to_owned()));
         dispatcher.push(("fileUploads".to_owned(), "limits".to_owned()));
+        // The sidechat rows dispatch from their own adapter (the
+        // `client-ui-sidechat` host half).
+        dispatcher.push(("sidechat".to_owned(), "fork".to_owned()));
+        dispatcher.push(("sidechat".to_owned(), "archiveUnused".to_owned()));
         // The settings namespace dispatches from its own adapter (W3-a); the
         // five descriptor rows must equal its `METHODS` list exactly.
         dispatcher.extend(

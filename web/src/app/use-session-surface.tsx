@@ -4,6 +4,7 @@ import { messageFeedbackControllers } from '../api/feedback-controller.ts'
 import type { WebClient } from '../api/index.ts'
 import { ApiError, sessionAddressOf } from '../api/index.ts'
 import { selectSessionModel } from '../api/model-directory.ts'
+import { sidechatFork } from '../api/session-actions.ts'
 import { refreshSessionProjections } from '../api/projection-refresh.ts'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import { writeClipboardText } from '../api/session-actions.ts'
@@ -252,11 +253,22 @@ export function useSessionSurface(input: useSessionSurfaceInput) {
     const node = convScrollRef.current
     if (node !== null) node.scrollTop = node.scrollHeight
   }, [])
+  const forkSide = useCallback(async (): Promise<void> => {
+    const sourceId = appStore.getSnapshot().sessions.selectedId
+    if (sourceId === undefined) return
+    try {
+      const childId = await sidechatFork(scheduleRpc, sourceId)
+      appStore.selectSession(childId)
+    } catch (error) {
+      appStore.toast(error instanceof Error ? error.message : String(error))
+    }
+  }, [appStore, scheduleRpc])
   const slash = useSlashSurfaces({
     created,
     inputRef: composerInputRef,
     readOnly: readOnlyReason !== undefined,
     executeCommandLine,
+    forkSide,
   })
   // A forwarded `commands/change` frame drops the warm command catalogue (the
   // dsh `directory.invalidateAll`); the next `/` menu re-reads it.

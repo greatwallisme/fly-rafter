@@ -94,6 +94,40 @@ fn plan_sections_register_with_retirement_and_replacement() {
     );
 }
 
+#[test]
+fn sidechat_section_registers_with_order_retirement_and_dynamic_providers() {
+    let recorder: &'static Recorder = Box::leak(Box::new(Recorder {
+        calls: Mutex::new(Vec::new()),
+    }));
+    let exports = HostExports {
+        host_handle: std::ptr::from_ref(recorder)
+            .cast_mut()
+            .cast::<std::ffi::c_void>(),
+        require: record_require,
+        ..fr_wire::vtable::inert_host_exports()
+    };
+    let link = HostLink::new(exports);
+    super::activation::register_sidechat_policy_section(&link)
+        .expect("the sidechat section registers");
+    let calls = recorder.calls.lock().expect("calls").clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let section = &calls[0].2;
+    assert_eq!(section["name"], json!("sidechat:policy"));
+    assert_eq!(section["order"], json!(502.0));
+    assert_eq!(
+        section["retirement"],
+        json!(crate::service::RETIREMENT_TEXT)
+    );
+    assert_eq!(
+        section["replacement"]["textProvider"]["method"],
+        json!(crate::service::METHOD_SIDECHAT_REPLACEMENT_SECTION)
+    );
+    assert_eq!(
+        section["text"]["textProvider"]["method"],
+        json!(crate::service::METHOD_SIDECHAT_POLICY_SECTION)
+    );
+}
+
 /// A plan controller over inert seams (the session-event tests only need
 /// the `agent-preset/selected` offer edge to be a no-op).
 pub(super) fn plan_controller() -> crate::plan_controller::PlanController {

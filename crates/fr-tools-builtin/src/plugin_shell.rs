@@ -71,7 +71,8 @@ pub use activation::{
 use activation::{
     RegistrationRow, build_web_runtime, declare_change_event, read_default_mode,
     register_finalize_listeners, register_plan_policy_section, register_projection,
-    register_sections, register_spill_listeners, step, watch_release_targets,
+    register_sections, register_sidechat_policy_section, register_spill_listeners, step,
+    watch_release_targets,
 };
 
 #[cfg(test)]
@@ -84,6 +85,8 @@ use activation::{SectionGates, prompt_sections_with};
 #[cfg(test)]
 use interactions::{serve_user_questions_answer, serve_user_questions_wait_status};
 
+#[cfg(test)]
+mod extra_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

@@ -2,7 +2,8 @@ use super::{
     HostLink, WireGoalSeams, WirePlanSeams, WirePresentSeams, WireRemoteFs, WireSeams,
     WireSessionAppend, WireSessionQuery, WireStandingPolicy, answer_via_endpoints,
     build_web_runtime, declare_change_event, read_default_mode, register_plan_policy_section,
-    register_projection, register_sections, register_tools, watch_release_targets,
+    register_projection, register_sections, register_sidechat_policy_section, register_tools,
+    watch_release_targets,
 };
 use crate::service::BuiltinTools;
 use crate::shell_env::ShellEnvRegistry;
@@ -28,6 +29,8 @@ pub(super) struct ProjectionCells {
     pub(super) questions: crate::user_questions::FoldState,
     /// The plan-mode fold.
     pub(super) plan: crate::plan_mode::PlanUnitState,
+    /// The side-conversation list fold.
+    pub(super) side_conversations: crate::side_conversations::State,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -38,6 +41,7 @@ impl ProjectionChanges {
     pub(super) const GOAL: u8 = 1 << 1;
     pub(super) const QUESTIONS: u8 = 1 << 2;
     pub(super) const PLAN: u8 = 1 << 3;
+    pub(super) const SIDE_CONVERSATIONS: u8 = 1 << 4;
 
     pub(super) const fn any(self) -> bool {
         self.0 != 0
@@ -48,6 +52,8 @@ impl ProjectionChanges {
             || key == crate::goal::PROJECTION_KEY && self.0 & Self::GOAL != 0
             || key == crate::user_questions::PROJECTION_KEY && self.0 & Self::QUESTIONS != 0
             || key == crate::plan_mode::PROJECTION_KEY && self.0 & Self::PLAN != 0
+            || key == crate::side_conversations::PROJECTION_KEY
+                && self.0 & Self::SIDE_CONVERSATIONS != 0
     }
 }
 
@@ -83,6 +89,9 @@ impl ProjectionCells {
             self.plan = plan;
             changed.mark(ProjectionChanges::PLAN);
         }
+        if self.side_conversations.apply(event) {
+            changed.mark(ProjectionChanges::SIDE_CONVERSATIONS);
+        }
         changed
     }
 
@@ -103,6 +112,10 @@ impl ProjectionCells {
         states.insert(
             crate::plan_mode::PROJECTION_KEY,
             serde_json::to_value(&self.plan).unwrap_or_else(|_| json!({})),
+        );
+        states.insert(
+            crate::side_conversations::PROJECTION_KEY,
+            serde_json::to_value(&self.side_conversations).unwrap_or_else(|_| json!({})),
         );
         states
     }
@@ -137,6 +150,11 @@ impl ProjectionCells {
         views.insert(
             crate::plan_mode::PROJECTION_KEY,
             crate::plan_mode::wire_view(&self.plan),
+        );
+        // `sideConversations`: `view: state => [...state.ids]`.
+        views.insert(
+            crate::side_conversations::PROJECTION_KEY,
+            self.side_conversations.view(),
         );
         views
     }
@@ -527,6 +545,7 @@ impl BuiltinState {
         watch_release_targets(&link)?;
         register_sections(&link, web_config)?;
         register_plan_policy_section(&link)?;
+        register_sidechat_policy_section(&link)?;
         register_projection(&link)?;
         register_tools(
             &link,

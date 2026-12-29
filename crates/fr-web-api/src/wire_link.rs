@@ -11,7 +11,7 @@
 use dougong_abi::{STATUS_CAPACITY, STATUS_OK};
 
 /// The host link the shell keeps (the copied vtable).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct WireLink {
     exports: dougong_abi::HostExports,
 }

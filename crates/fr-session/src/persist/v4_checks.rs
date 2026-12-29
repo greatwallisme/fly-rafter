@@ -98,13 +98,31 @@ fn is_object(value: &Value) -> bool {
     value.is_object()
 }
 
-pub(super) fn count(value: &Value, label: &str) -> Result<u64, V4CheckError> {
-    match value.as_u64() {
-        Some(value) if value <= fr_wire::ids::SAFE_INTEGER_MAX => Ok(value),
-        _ => Err(format_error(format!(
-            "{label} must be a non-negative safe integer"
-        ))),
+/// Reads a JSON number as a non-negative safe integer (dsh
+/// `Number.isSafeInteger`: an integral JSON float such as `4.0` is accepted,
+/// while serde's `as_u64` rejects it; `-0` is refused like dsh).
+#[must_use]
+pub fn safe_u64(value: &Value) -> Option<u64> {
+    if let Some(number) = value.as_u64() {
+        return (number <= fr_wire::ids::SAFE_INTEGER_MAX).then_some(number);
     }
+    let number = value.as_f64()?;
+    if number.fract() != 0.0 || number < 0.0 || (number == 0.0 && number.is_sign_negative()) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the value is checked to be an integral non-negative float before the cast; out-of-range values saturate and are rejected below"
+    )]
+    let integral = number as i128;
+    u64::try_from(integral)
+        .ok()
+        .filter(|value| *value <= fr_wire::ids::SAFE_INTEGER_MAX)
+}
+
+pub(super) fn count(value: &Value, label: &str) -> Result<u64, V4CheckError> {
+    safe_u64(value)
+        .ok_or_else(|| format_error(format!("{label} must be a non-negative safe integer")))
 }
 
 /// Validates the exact native v4 logical header (dsh
@@ -121,7 +139,7 @@ pub(super) fn count(value: &Value, label: &str) -> Result<u64, V4CheckError> {
 pub fn assert_released_v4_header(header: &Value) -> Result<(), V4CheckError> {
     const REQUIRED: [&str; 5] = ["version", "id", "createdAt", "isSeeded", "delegationDepth"];
     const OPTIONAL: [&str; 4] = ["cwd", "parentSession", "origin", "agentPreset"];
-    if !is_object(header) || header.get("version").and_then(Value::as_u64) != Some(4) {
+    if !is_object(header) || header.get("version").and_then(safe_u64) != Some(4) {
         return Err(format_error("expected format v4 header"));
     }
     let object = header.as_object().expect("checked object");

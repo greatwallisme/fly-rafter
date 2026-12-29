@@ -19,6 +19,7 @@ use crate::shell_env::ShellEnvRegistry;
 use crate::tools;
 
 mod plan;
+pub(crate) mod sidechat;
 
 /// The service name this face provides.
 pub const SERVICE_NAME: &str = "builtin-tools";
@@ -182,6 +183,22 @@ pub const METHOD_USER_QUESTIONS_VIEW: u32 = 923;
 pub const METHOD_PLAN_VIEW: u32 = 924;
 /// Method selector: the dynamic `plan:status` section text endpoint.
 pub const METHOD_PLAN_STATUS_SECTION: u32 = 925;
+/// Method selector: the dynamic `sidechat:policy` section text endpoint.
+pub const METHOD_SIDECHAT_POLICY_SECTION: u32 = 926;
+/// Method selector: the dynamic `sidechat:policy` replacement-notice
+/// endpoint (the retirement notice for non-side sessions).
+pub const METHOD_SIDECHAT_REPLACEMENT_SECTION: u32 = 927;
+/// Method selector: the `sideConversations` projection's wire view (the
+/// source's used side conversation ids).
+pub const METHOD_SIDE_CONVERSATIONS_VIEW: u32 = 928;
+/// The `sidechat:policy` section name (dsh `SIDECHAT_SECTION_NAME`).
+pub const SIDECHAT_SECTION_NAME: &str = "sidechat:policy";
+/// The `sidechat:policy` text (dsh 0.4.0 `client-ui-sidechat/src/policy.ts`
+/// source-verbatim; the 0.4.0 extraction anchor moves in Phase 12).
+pub const SIDECHAT_POLICY_TEXT: &str = "This is a side conversation forked from the main conversation at the point above.\nMessages and tool calls here do not appear in the main conversation, though workspace edits affect the shared files.\nAnswer the user's side question directly using read-only inspection by default; do not modify files or run mutating commands unless the user explicitly asks.";
+/// The `sidechat:policy` retirement notice (dsh 0.4.0 `policy.ts`
+/// source-verbatim).
+pub const RETIREMENT_TEXT: &str = "The earlier side-conversation read-only default no longer applies; handle requests under this session's normal permissions and instructions.";
 /// Method selector: the `job_output` tool body.
 pub const METHOD_JOB_OUTPUT_EXECUTE: u32 = 102;
 /// Method selector: the `job_output` render projection.
@@ -1488,6 +1505,19 @@ impl BuiltinTools {
             }
             METHOD_PLAN_STATUS_SECTION => {
                 return self.serve_plan_section_text(&request, true);
+            }
+            METHOD_SIDECHAT_POLICY_SECTION => {
+                return self.serve_sidechat_section_text(&request, false);
+            }
+            METHOD_SIDECHAT_REPLACEMENT_SECTION => {
+                return self.serve_sidechat_section_text(&request, true);
+            }
+            METHOD_SIDE_CONVERSATIONS_VIEW => {
+                let state: crate::side_conversations::State =
+                    serde_json::from_value(state_of(&request)?).map_err(|error| {
+                        format!("sideConversations view state decode failed: {error}")
+                    })?;
+                json!({ "value": state.view() })
             }
             METHOD_PERSISTENT_SHELL_REGISTRATIONS => Self::serve_persistent_shell_registrations(
                 &request,

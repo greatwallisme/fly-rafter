@@ -19,14 +19,17 @@ pub(super) fn events(services: &dyn Services, args: &Value) -> RpcResult {
     let through_seq = args.get("throughSeq").and_then(Value::as_i64);
     let before_seq = args.get("beforeSeq").and_then(Value::as_i64);
     let max_messages = args.get("maxMessages").and_then(Value::as_u64);
-    if through_seq.is_some_and(|through| through < -1) {
+    if args
+        .get("throughSeq")
+        .is_some_and(|value| value.as_i64().is_none_or(|through| through < -1))
+    {
         return bad_request("throughSeq must be an integer greater than or equal to -1");
     }
-    if before_seq.is_some_and(|before| before < 0) {
+    if args
+        .get("beforeSeq")
+        .is_some_and(|value| value.as_i64().is_none_or(|before| before < 0))
+    {
         return bad_request("beforeSeq must be a non-negative safe integer");
-    }
-    if max_messages == Some(0) {
-        return bad_request("maxMessages must be a positive safe integer");
     }
     if let Err(failure) = validate_history_window(args) {
         return failure;

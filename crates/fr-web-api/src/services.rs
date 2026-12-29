@@ -152,6 +152,11 @@ pub trait Services: Send + Sync {
     ///
     /// The transport failure text.
     fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String>;
+    /// Starts one background activation of a cold session (dsh
+    /// `WebController.promote`): the caller returns immediately; the
+    /// implementation runs the activation on its own thread and contains
+    /// failures.
+    fn promote(&self, _session_id: &str) {}
 }
 
 /// The wire-backed [`Services`] implementation (the copied vtable).
@@ -444,6 +449,32 @@ impl Services for WireServices<'_> {
         let reply = self.link.require(service, method, &bytes)?;
         serde_json::from_slice(&reply)
             .map_err(|error| format!("{service}#{method} reply is not JSON: {error}"))
+    }
+
+    fn promote(&self, session_id: &str) {
+        let link = *self.link;
+        let max_file_bytes = self.max_file_bytes;
+        let session = session_id.to_owned();
+        let spawned = std::thread::Builder::new()
+            .name("fr-web-api-session-promote".to_owned())
+            .spawn(move || {
+                let services = WireServices {
+                    link: &link,
+                    max_file_bytes,
+                };
+                if let Err(failure) = crate::session::ensure_live(&services, &session) {
+                    let detail = match failure {
+                        fr_wire::web_rpc::RpcResult::Err(failure) => failure.error.message,
+                        fr_wire::web_rpc::RpcResult::Ok(_) => "unknown failure".to_owned(),
+                    };
+                    eprintln!(
+                        "fr-web-api: session follow activation for \"{session}\" failed: {detail}"
+                    );
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("fr-web-api: session follow activation thread spawn failed: {error}");
+        }
     }
 }
 

@@ -21,6 +21,7 @@ use std::io::Write;
 mod events;
 mod history_window;
 mod search_stream;
+mod stream;
 #[cfg(test)]
 mod tests_semantics;
 
@@ -120,7 +121,7 @@ pub(crate) fn bad_request(message: impl Into<String>) -> RpcResult {
 }
 
 /// A `gateway/internal` failure with empty details.
-fn internal(message: impl Into<String>) -> RpcResult {
+pub(crate) fn internal(message: impl Into<String>) -> RpcResult {
     failure(
         fr_wire::web_rpc::CODE_INTERNAL,
         message,
@@ -1005,7 +1006,7 @@ fn fork(services: &dyn Services, args: &Value) -> RpcResult {
     clippy::result_large_err,
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
 )]
-fn attach_forked_child(
+pub(crate) fn attach_forked_child(
     services: &dyn Services,
     session_id: &str,
     created: &str,
@@ -1045,7 +1046,7 @@ fn attach_forked_child(
 /// omits the route fields so the composition's own default applies, which is
 /// the same closed state the driver's `has no provider/model` diagnostic
 /// reports when nothing supplies a route.
-fn default_selection(services: &dyn Services) -> Option<Value> {
+pub(crate) fn default_selection(services: &dyn Services) -> Option<Value> {
     let reply = services
         .call(
             agent_default_model::SERVICE_NAME,
@@ -1065,7 +1066,7 @@ fn default_selection(services: &dyn Services) -> Option<Value> {
 /// Applies one default selection's route fields onto an Agent create/resume
 /// request (the dsh `agentOptions` spread: every field the selection carries
 /// rides under its wire key).
-fn apply_default_route(request: &mut Value, selection: Option<&Value>) {
+pub(crate) fn apply_default_route(request: &mut Value, selection: Option<&Value>) {
     let Some(selection) = selection else {
         return;
     };
@@ -1088,7 +1089,7 @@ fn apply_default_route(request: &mut Value, selection: Option<&Value>) {
 /// # Errors
 ///
 /// The workspace baseline read, or the ancestor header reads.
-fn fork_workspace(
+pub(crate) fn fork_workspace(
     services: &dyn Services,
     session_id: &str,
     walk_ancestors: bool,
@@ -1788,7 +1789,7 @@ fn session_id_of_address(address: Option<&Value>) -> Option<String> {
 }
 
 /// A `session/not-found` failure for one id.
-fn session_not_found(session_id: &str) -> RpcResult {
+pub(crate) fn session_not_found(session_id: &str) -> RpcResult {
     failure(
         "session/not-found",
         format!("session \"{session_id}\" not found"),
@@ -1805,7 +1806,7 @@ fn default_cwd() -> String {
 }
 
 /// Mints one session identity (the dsh `session-${randomUUID()}`).
-fn mint_session_id() -> String {
+pub(crate) fn mint_session_id() -> String {
     format!("session-{}", uuid::Uuid::new_v4())
 }
 
@@ -1857,26 +1858,7 @@ pub fn session_resource(args: &[Value]) -> Value {
 
 // ---- stream endpoints ------------------------------------------------
 
-/// One stream open's outcome: the opening frames and the live-tail subscription
-/// (the gateway owns the tail, since it already listens to the event bus).
-#[derive(Debug)]
-pub struct StreamOpen {
-    /// The opening frames the gateway queues before it starts the tail.
-    pub frames: Vec<Value>,
-    /// The subscription continuing the stream, or `None` for a fire-and-forget
-    /// open (the gateway then queues `end`).
-    pub tail: Option<StreamTail>,
-}
-
-/// The live tail an adapter reports for a stream endpoint.
-#[derive(Debug)]
-pub enum StreamTail {
-    /// A `session.follow` tail: one session's durable events.
-    Follow(crate::descriptors::FollowSubscription),
-    /// A `session.control` tail: the host-wide projection broadcast (no single
-    /// session; the gateway filters each frame against the opener's principal).
-    Control,
-}
+pub use stream::{StreamOpen, StreamTail};
 
 /// Dispatches one `session/*` stream endpoint, answering `Some` when this
 /// namespace owns it and `None` otherwise.
@@ -1932,39 +1914,35 @@ pub fn dispatch_stream(
     reason = "RpcResult is the wire error document; boxing it would only relocate the same bytes"
 )]
 fn validate_history_window(args: &Value) -> Result<(), RpcResult> {
-    if let Some(max) = args.get("maxMessages").and_then(Value::as_i64)
-        && max <= 0
+    // dsh `validateHistoryWindow`: `Number.isSafeInteger(maxMessages)` —
+    // a float, string, null, or non-positive integer is refused (absent is
+    // the only accepted omission).
+    if let Some(value) = args.get("maxMessages")
+        && value.as_i64().is_none_or(|max| max <= 0)
     {
         return Err(bad_request("maxMessages must be a positive safe integer"));
     }
-    let Some(window) = args.get("turnWindow").filter(|value| value.is_object()) else {
+    let Some(window) = args.get("turnWindow") else {
         return Ok(());
     };
     let max_messages = args
         .get("maxMessages")
         .and_then(Value::as_i64)
         .unwrap_or(50);
-    if let Some(min) = window.get("minMessages").and_then(Value::as_i64)
-        && (min <= 0 || min > max_messages)
-    {
-        return Err(bad_request(
-            "turnWindow.minMessages must be a positive safe integer no greater than maxMessages",
-        ));
-    } else if window
+    let min_messages = window
         .get("minMessages")
-        .is_some_and(|value| !value.is_i64())
-    {
+        .and_then(Value::as_i64)
+        .filter(|min| *min > 0 && *min <= max_messages);
+    if min_messages.is_none() {
         return Err(bad_request(
             "turnWindow.minMessages must be a positive safe integer no greater than maxMessages",
         ));
     }
-    if let Some(min_turns) = window.get("minTurns").and_then(Value::as_i64)
-        && min_turns <= 0
-    {
-        return Err(bad_request(
-            "turnWindow.minTurns must be a positive safe integer",
-        ));
-    } else if window.get("minTurns").is_some_and(|value| !value.is_i64()) {
+    let min_turns = window
+        .get("minTurns")
+        .and_then(Value::as_i64)
+        .filter(|min| *min > 0);
+    if min_turns.is_none() {
         return Err(bad_request(
             "turnWindow.minTurns must be a positive safe integer",
         ));
@@ -2071,8 +2049,12 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
         json!({ "asOfSeq": cursor.max(0), "values": {} }),
     );
     let activates = args.get("activate").and_then(Value::as_bool) == Some(true);
-    if activates && origin.as_deref() != Some("subagent") {
-        let _ = ensure_live(services, &session_id);
+    // dsh `WebController.follow`: promotion is a background task started
+    // before the opening snapshot is delivered (`observation.source ===
+    // 'prepared'` = a cold session); the opening never waits for it and an
+    // activation failure is contained (dsh logs it / emits api-session/error).
+    if activates && face == HistoryFace::Stored && origin.as_deref() != Some("subagent") {
+        services.promote(&session_id);
     }
     Ok(StreamOpen {
         frames: vec![Value::Object(snapshot)],

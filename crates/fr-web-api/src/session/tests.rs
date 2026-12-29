@@ -77,6 +77,13 @@ impl Services for Scripted {
             .cloned()
             .unwrap_or_else(|| Err(format!("{service}#{method} is not scripted")))
     }
+
+    fn promote(&self, session_id: &str) {
+        // The real wire face spawns a background thread; the scripted face
+        // runs the activation inline so the recorded resume call is
+        // deterministic.
+        let _ = super::ensure_live(self, session_id);
+    }
 }
 
 /// Runs one `session/*` call and unwraps the owned result.
@@ -148,21 +155,6 @@ pub(super) fn fork_script() -> Scripted {
             llm::METHOD_LIST_PROVIDERS,
             Ok(json!({ "providers": [] })),
         )
-}
-
-#[test]
-fn a_non_session_namespace_is_left_to_the_next_adapter() {
-    let services = Scripted::default();
-    let args = json!({});
-    let handled = super::dispatch(
-        &services,
-        None,
-        super::Call {
-            endpoint: "commands/list",
-            args: &args,
-        },
-    );
-    assert!(handled.is_none(), "a foreign namespace is not claimed");
 }
 
 #[test]
