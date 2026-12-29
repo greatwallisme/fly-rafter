@@ -123,6 +123,8 @@ pub(super) struct CreateRequest {
     pub(super) seed: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub(super) inherited_event_count: Option<u64>,
+    #[serde(default)]
+    pub(super) mode: Option<String>,
     pub(super) provider: Option<String>,
     pub(super) model: Option<String>,
     pub(super) reasoning_effort: Option<fr_wire::ReasoningEffortId>,

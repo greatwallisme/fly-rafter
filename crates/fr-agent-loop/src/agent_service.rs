@@ -58,6 +58,11 @@ pub const METHOD_MAINTENANCE_END: u32 = 9;
 /// → `{sessionId}`; the dsh `agents.create`; Q9A route projection).
 pub const METHOD_CREATE: u32 = 10;
 
+/// Method selector: create a session from supplied data (the dsh
+/// `agents.createFromData`; accepts seed/inheritedEventCount/meta and
+/// rejects `mode: "restore"` with `AGENT_INVALID_OPTIONS`).
+pub const METHOD_CREATE_FROM_DATA: u32 = 23;
+
 /// Method selector: adopt one persisted session and spawn its driver
 /// over the restored log (the dsh `agents.resume`).
 ///
@@ -137,14 +142,15 @@ mod tests {
     #[test]
     fn face_matches_the_shared_protocol_table() {
         use super::{
-            METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD,
-            METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE,
-            METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
+            METHOD_CANCEL, METHOD_CREATE, METHOD_CREATE_FROM_DATA, METHOD_DESCRIBE, METHOD_DISPOSE,
+            METHOD_FOLD, METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT,
+            METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
             METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND,
             METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
         };
         use fr_wire::services::agent::{
-            METHOD_CANCEL as W_CANCEL, METHOD_CREATE as W_CREATE, METHOD_DESCRIBE as W_DESCRIBE,
+            METHOD_CANCEL as W_CANCEL, METHOD_CREATE as W_CREATE,
+            METHOD_CREATE_FROM_DATA as W_CREATE_FROM_DATA, METHOD_DESCRIBE as W_DESCRIBE,
             METHOD_DISPOSE as W_DISPOSE, METHOD_FOLD as W_FOLD, METHOD_FOLD_INBOX as W_FOLD_INBOX,
             METHOD_FOLLOWUP as W_FOLLOWUP, METHOD_INBOX_MUTATE as W_INBOX_MUTATE,
             METHOD_INJECT as W_INJECT, METHOD_LIVE as W_LIVE, METHOD_LIVE_SET as W_LIVE_SET,
@@ -165,6 +171,7 @@ mod tests {
         assert_eq!(METHOD_MAINTENANCE_POLL, W_POLL);
         assert_eq!(METHOD_MAINTENANCE_END, W_END);
         assert_eq!(METHOD_CREATE, W_CREATE);
+        assert_eq!(METHOD_CREATE_FROM_DATA, W_CREATE_FROM_DATA);
         assert_eq!(METHOD_RESUME, W_RESUME);
         assert_eq!(METHOD_LIVE, W_LIVE);
         assert_eq!(METHOD_LIVE_SET, W_LIVE_SET);

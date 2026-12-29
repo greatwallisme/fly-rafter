@@ -972,11 +972,11 @@ fn fork(services: &dyn Services, args: &Value) -> RpcResult {
     create_request["meta"] = meta;
     // The route fields ride the composition's default model selection (the
     // dsh `agentDefaultModel.currentSelection` that `create` spreads too); an
-    // absent service leaves them off and the driver reports its own
-    // `has no provider/model` diagnostic rather than refusing the fork.
+    // absent service leaves them off and the driver reports its own diagnostic.
     let selection = default_selection(services);
     apply_default_route(&mut create_request, selection.as_ref());
-    let created = match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &create_request) {
+    let method = agent::METHOD_CREATE_FROM_DATA;
+    let created = match services.call(agent::SERVICE_NAME, method, &create_request) {
         Ok(reply) => reply
             .get("sessionId")
             .and_then(Value::as_str)

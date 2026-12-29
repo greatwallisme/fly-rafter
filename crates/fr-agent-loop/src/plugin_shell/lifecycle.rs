@@ -1,10 +1,10 @@
 use super::{
-    CreateRequest, LiveSetRequest, METHOD_CANCEL, METHOD_CREATE, METHOD_DISPOSE, METHOD_FOLD,
-    METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE,
-    METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
-    METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
-    METHOD_STEER, METHOD_VIEW_INBOX, ResumeRequest, SERVICE_NAME, SessionRequest, Shared,
-    ShellState, dispatch, parse, session_mailbox,
+    CreateRequest, LiveSetRequest, METHOD_CANCEL, METHOD_CREATE, METHOD_CREATE_FROM_DATA,
+    METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE,
+    METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
+    METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS,
+    METHOD_STATUS, METHOD_STEER, METHOD_VIEW_INBOX, ResumeRequest, SERVICE_NAME, SessionRequest,
+    Shared, ShellState, dispatch, parse, session_mailbox,
 };
 use crate::agent_events::AgentEvents;
 use crate::configured_agents::ConfiguredCall;
@@ -49,6 +49,10 @@ pub(super) fn dispatch_lifecycle(
         METHOD_CREATE => Some(match current_role(&state.shared) {
             Role::Child => create_session_driver(state, payload),
             _ => parent_lifecycle_arm(state, payload, LifecycleArm::Create),
+        }),
+        METHOD_CREATE_FROM_DATA => Some(match current_role(&state.shared) {
+            Role::Child => create_from_data_session_driver(state, payload),
+            _ => parent_lifecycle_arm(state, payload, LifecycleArm::CreateFromData),
         }),
         METHOD_RESUME => Some(match current_role(&state.shared) {
             Role::Child => resume_session_driver(state, payload),
@@ -141,6 +145,8 @@ pub(super) fn adopt_role(shared: &Shared, current: Role, adopted: Role) -> Resul
 pub(super) enum LifecycleArm {
     /// The dsh `agents.create` face ([`METHOD_CREATE`]).
     Create,
+    /// The dsh `agents.createFromData` face ([`METHOD_CREATE_FROM_DATA`]).
+    CreateFromData,
     /// The dsh `agents.resume` face ([`METHOD_RESUME`]).
     Resume,
 }
@@ -260,6 +266,7 @@ pub(super) fn spawn_session_realm(
     }
     let method = match arm {
         LifecycleArm::Create => METHOD_CREATE,
+        LifecycleArm::CreateFromData => METHOD_CREATE_FROM_DATA,
         LifecycleArm::Resume => METHOD_RESUME,
     };
     let reply = match outbound.realm_require(spawned.realm, SERVICE_NAME, method, payload) {
@@ -284,6 +291,7 @@ impl LifecycleArm {
     pub(super) const fn entry(self) -> &'static str {
         match self {
             Self::Create => "create",
+            Self::CreateFromData => "create-from-data",
             Self::Resume => "resume",
         }
     }
@@ -375,7 +383,7 @@ pub(super) fn configured_payload(
     arm: LifecycleArm,
 ) -> Result<Vec<u8>, String> {
     let mut body = serde_json::json!({ "sessionId": call.session_id });
-    if arm == LifecycleArm::Create
+    if matches!(arm, LifecycleArm::Create | LifecycleArm::CreateFromData)
         && let Some(cwd) = &call.cwd
     {
         body["cwd"] = serde_json::json!(cwd);
@@ -488,6 +496,69 @@ pub(super) fn route_session_method(
 /// Returns the registry, persistence, restore, or spawn refusal.
 pub(super) fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: CreateRequest = parse(payload, "create")?;
+    validate_fresh_create(&request)?;
+    create_session_driver_body(state, request)
+}
+
+/// The dsh `agents.createFromData` face: accepts seed/inheritedEventCount/
+/// meta and rejects `mode: "restore"` (persisted sessions reopen through
+/// `resume`).
+///
+/// # Errors
+///
+/// Returns the same refusals as [`create_session_driver`], plus the
+/// `mode: "restore"` refusal.
+pub(super) fn create_from_data_session_driver(
+    state: &ShellState,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let request: CreateRequest = parse(payload, "create-from-data")?;
+    if request.mode.as_deref() == Some("restore") {
+        return Err(
+            "AGENT_INVALID_OPTIONS: createFromData does not accept mode \"restore\"; use resume"
+                .to_owned(),
+        );
+    }
+    create_session_driver_body(state, request)
+}
+
+/// Rejects the history-bearing inputs a fresh `create` does not accept
+/// (dsh `freshSessionMeta` / `create` validation).
+fn validate_fresh_create(request: &CreateRequest) -> Result<(), String> {
+    if request.seed.as_ref().is_some_and(|seed| !seed.is_empty()) {
+        return Err(
+            "AGENT_INVALID_OPTIONS: create does not accept a non-empty seed; use createFromData"
+                .to_owned(),
+        );
+    }
+    if request.inherited_event_count.is_some_and(|count| count > 0) {
+        return Err(
+            "AGENT_INVALID_OPTIONS: create does not accept inheritedEventCount; use createFromData"
+                .to_owned(),
+        );
+    }
+    if let Some(meta) = request.meta.as_ref().and_then(serde_json::Value::as_object) {
+        if meta.get("isSeeded").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Err(
+                "AGENT_INVALID_OPTIONS: create does not accept meta.isSeeded; use createFromData"
+                    .to_owned(),
+            );
+        }
+        if meta.contains_key("parentSource") {
+            return Err(
+                "AGENT_INVALID_OPTIONS: create does not accept parentSource; use createFromData"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The shared create body behind `create` and `createFromData`.
+fn create_session_driver_body(
+    state: &ShellState,
+    request: CreateRequest,
+) -> Result<Vec<u8>, String> {
     guard_local_driver_registry(state, &request.session_id)?;
     let outbound = state.sessions.outbound;
     // The caller's meta (the subagent child's `childSessionMeta`

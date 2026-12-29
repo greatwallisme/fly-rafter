@@ -256,7 +256,7 @@ fn session_fork_records_no_parent_session_for_an_ordinary_fork() {
     let (_, _, create_payload) = calls
         .iter()
         .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE_FROM_DATA
         })
         .expect("the child Agent is created over the seed");
     assert_eq!(create_payload["meta"]["isSeeded"], true);

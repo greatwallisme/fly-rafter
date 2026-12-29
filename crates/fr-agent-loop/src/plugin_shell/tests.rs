@@ -1,9 +1,9 @@
 use super::{
-    CancelCause, InboundCommand, LifecycleArm, METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE,
-    METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE,
-    METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
-    METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
-    METHOD_STEER, PLUGIN_NAME, SessionMap, ShellState, dispatch, dispatch_lifecycle,
+    CancelCause, InboundCommand, LifecycleArm, METHOD_CANCEL, METHOD_CREATE,
+    METHOD_CREATE_FROM_DATA, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE,
+    METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
+    METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS,
+    METHOD_STATUS, METHOD_STEER, PLUGIN_NAME, SessionMap, ShellState, dispatch, dispatch_lifecycle,
     dispatch_routed, handle_chunk_ready, handle_tools_settled, parent_lifecycle_arm,
     realm_adopt_handshake, session_mailbox, shutdown_and_join,
 };
@@ -1219,6 +1219,60 @@ fn create_arm_spawns_a_session_driver() {
         "create flushes the session header before returning"
     );
 
+    lifecycle_teardown(&state, service);
+}
+
+/// The create/createFromData split: fresh create rejects history-bearing
+/// inputs with `AGENT_INVALID_OPTIONS`; createFromData accepts them and
+/// rejects `mode: "restore"`.
+#[test]
+fn create_rejects_history_inputs_and_create_from_data_accepts_them() {
+    let root = std::env::temp_dir().join(format!(
+        "fr-agent-loop-b3-create-data-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _guard = LifecycleTempRoot(root.clone());
+    let (state, service) = lifecycle_state(&root);
+    for payload in [
+        serde_json::json!({
+            "sessionId": "s1", "cwd": "/repo",
+            "seed": [{ "type": "turn/start", "data": { "turn": 1 } }],
+        }),
+        serde_json::json!({ "sessionId": "s1", "cwd": "/repo", "inheritedEventCount": 1 }),
+        serde_json::json!({ "sessionId": "s1", "cwd": "/repo", "meta": { "isSeeded": true } }),
+        serde_json::json!({ "sessionId": "s1", "cwd": "/repo", "meta": { "parentSource": "p" } }),
+    ] {
+        let error = dispatch_lifecycle(METHOD_CREATE, payload.to_string().as_bytes(), &state)
+            .expect("the create arm serves")
+            .expect_err("history-bearing create refuses");
+        assert!(error.contains("AGENT_INVALID_OPTIONS"), "{error}");
+    }
+    let restore = serde_json::json!({ "sessionId": "s1", "cwd": "/repo", "mode": "restore" });
+    let error = dispatch_lifecycle(
+        METHOD_CREATE_FROM_DATA,
+        restore.to_string().as_bytes(),
+        &state,
+    )
+    .expect("the createFromData arm serves")
+    .expect_err("restore mode refuses");
+    assert!(error.contains("AGENT_INVALID_OPTIONS"), "{error}");
+    let seeded = serde_json::json!({
+        "sessionId": "s1", "cwd": "/repo",
+        "meta": { "isSeeded": true }, "inheritedEventCount": 0,
+    });
+    let reply = dispatch_lifecycle(
+        METHOD_CREATE_FROM_DATA,
+        seeded.to_string().as_bytes(),
+        &state,
+    )
+    .expect("the createFromData arm serves")
+    .expect("createFromData accepts history-bearing inputs");
+    let reply: serde_json::Value = serde_json::from_slice(&reply).expect("reply json");
+    assert_eq!(reply["sessionId"], "s1");
     lifecycle_teardown(&state, service);
 }
 

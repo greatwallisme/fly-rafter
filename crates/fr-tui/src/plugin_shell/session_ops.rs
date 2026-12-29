@@ -458,7 +458,7 @@ pub(super) fn fork_session(
         create["reasoningEffort"] = json!(effort);
     }
     let bytes = serde_json::to_vec(&create).map_err(|error| error.to_string())?;
-    if let Err(error) = link.require(agent::SERVICE_NAME, agent::METHOD_CREATE, &bytes) {
+    if let Err(error) = link.require(agent::SERVICE_NAME, agent::METHOD_CREATE_FROM_DATA, &bytes) {
         return Err(format!("fork creation failed: {error}"));
     }
     let log = match crate::backfill::read_session_log_data(link, &child) {

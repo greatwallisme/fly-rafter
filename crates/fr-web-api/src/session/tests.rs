@@ -135,7 +135,7 @@ pub(super) fn fork_script() -> Scripted {
         )
         .with(
             agent::SERVICE_NAME,
-            agent::METHOD_CREATE,
+            agent::METHOD_CREATE_FROM_DATA,
             Ok(json!({ "sessionId": "session-child" })),
         )
         .with(
@@ -1185,7 +1185,7 @@ fn fork_builds_a_live_child_through_agent_create() {
     let (_, _, create_payload) = calls
         .iter()
         .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE_FROM_DATA
         })
         .expect("the child Agent is created over the seed");
     assert_eq!(create_payload["inheritedEventCount"], 3);
@@ -1216,7 +1216,7 @@ fn fork_omits_cwd_when_the_source_has_none() {
         .calls()
         .into_iter()
         .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE_FROM_DATA
         })
         .expect("create");
     assert!(create.get("cwd").is_none(), "no cwd is substituted");
@@ -1400,7 +1400,7 @@ fn fork_reports_a_workspace_attach_failure() {
 fn fork_reports_an_agent_create_failure() {
     let services = fork_script().with(
         agent::SERVICE_NAME,
-        agent::METHOD_CREATE,
+        agent::METHOD_CREATE_FROM_DATA,
         Err("driver boot failed".to_owned()),
     );
     assert_eq!(
@@ -1417,7 +1417,7 @@ fn fork_omits_the_route_when_the_default_model_is_absent() {
         .calls()
         .into_iter()
         .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE_FROM_DATA
         })
         .expect("create");
     assert!(
@@ -1442,7 +1442,7 @@ fn fork_carries_the_default_model_selection() {
         .calls()
         .into_iter()
         .find(|(service, method, _)| {
-            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE_FROM_DATA
         })
         .expect("create");
     assert_eq!(create["provider"], "p1");

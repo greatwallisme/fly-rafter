@@ -1233,7 +1233,7 @@ fn fork_creates_a_seeded_child_and_switches_to_it() {
     }));
     assert!(calls.iter().any(|(service, method, payload)| {
         service == fr_wire::services::agent::SERVICE_NAME
-            && *method == fr_wire::services::agent::METHOD_CREATE
+            && *method == fr_wire::services::agent::METHOD_CREATE_FROM_DATA
             && payload["sessionId"] == json!(child)
             && payload["cwd"] == json!("/current-cwd")
             && payload["meta"]["cwd"] == json!("/current-cwd")

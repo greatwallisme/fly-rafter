@@ -385,7 +385,7 @@ impl Seams for WireSeams {
         if let Some(max_tokens) = create.route.max_tokens {
             body["maxTokens"] = json!(max_tokens);
         }
-        self.require_json(agent::SERVICE_NAME, agent::METHOD_CREATE, &body)?;
+        self.require_json(agent::SERVICE_NAME, agent::METHOD_CREATE_FROM_DATA, &body)?;
         Ok(())
     }
 

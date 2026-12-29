@@ -48,6 +48,15 @@ pub mod agent {
     /// seed prefix and its inherited cut (dsh `create.seed` /
     /// `create.inheritedEventCount`, Phase 19).
     pub const METHOD_CREATE: u32 = 10;
+    /// Creates a session from supplied data (the dsh `agents.createFromData`).
+    ///
+    /// `{sessionId, cwd, meta?, seed?, inheritedEventCount?, provider?,
+    /// model?, reasoningEffort?, maxTokens?, mode?}` → `{sessionId}`. Unlike
+    /// [`METHOD_CREATE`], this arm accepts a non-empty `seed`/`meta.isSeeded`
+    /// and an `inheritedEventCount`; `mode: "restore"` is rejected with
+    /// `AGENT_INVALID_OPTIONS` (persisted sessions reopen through
+    /// [`METHOD_RESUME`]).
+    pub const METHOD_CREATE_FROM_DATA: u32 = 23;
     /// Adopts one persisted session and spawns its driver over the
     /// restored log (the dsh `agents.resume`).
     ///
