@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use fr_wire::{ContentBlock, Message};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json_schema::{assert_supported_json_schema, validate_json_schema_value};
@@ -147,6 +148,40 @@ impl<'a> ToolRunContext<'a> {
 pub type ToolBody =
     Arc<dyn Fn(&Value, &mut ToolRunContext<'_>) -> Result<Value, ToolError> + Send + Sync>;
 
+/// Literal system prompt section that registering a tool contributes
+/// (dsh `ToolGuidance`).
+///
+/// Rendered only while the viewing scope's registrations resolve the
+/// tool's definition. Under the shipped Native and PTC roots that is while
+/// the scope can call the tool directly or in programs, so a restriction
+/// or a nearer same-name definition hides it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolGuidance {
+    /// Section name; `tool:<name>` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Named section placement (the numeric order).
+    pub order: f64,
+    /// Literal section text.
+    pub text: String,
+    /// Notice for Sessions that saw the section once no registration of it
+    /// remains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<String>,
+}
+
+impl ToolGuidance {
+    /// The section name this guidance registers under (dsh
+    /// `guidance.section ?? "tool:" + name`).
+    #[must_use]
+    pub fn section_name(&self, tool_name: &str) -> String {
+        self.section
+            .clone()
+            .unwrap_or_else(|| format!("tool:{tool_name}"))
+    }
+}
+
 /// A registered tool: its schema plus the execution function.
 pub trait ToolDefinition: Send + Sync {
     /// Tool name (unique within its layer).
@@ -166,6 +201,12 @@ pub trait ToolDefinition: Send + Sync {
     fn parameters(&self) -> &Value;
     /// The canonical output declaration.
     fn output(&self) -> &ToolOutput;
+
+    /// Existing system prompt guidance shown only while the viewing scope's
+    /// registrations resolve this definition (dsh `ToolDefinition.guidance`).
+    fn guidance(&self) -> Option<&ToolGuidance> {
+        None
+    }
 
     /// Run one accepted call and return its canonical value.
     ///

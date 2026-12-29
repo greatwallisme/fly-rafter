@@ -12,7 +12,7 @@ system-prompt 服务工件：有序 section/context 组装、严格插值、工�
 
 ## 关键文件
 
-- `src/registry.rs` — section/context 有序注册、变量、工具 schema provider 与组装；section 允许重名（最近 scope/最新 live 胜出，disposal 揭示下一个；`replacement`/`retirement` 通知；按 session 保留 `sessionSources` 决定退休通知）；`system-prompt/assemble` waterfall 载荷为 `PromptPresentation`（不含 tools）。
+- `src/registry.rs` — `WireAssembleContext` 携带 `toolStep`（`wire-schemas` 按 step 声明列出）；section/context 有序注册、变量、工具 schema provider 与组装；section 允许重名（最近 scope/最新 live 胜出，disposal 揭示下一个；`replacement`/`retirement` 通知；按 session 保留 `sessionSources` 决定退休通知）；`system-prompt/assemble` waterfall 载荷为 `PromptPresentation`（不含 tools）。
 - `src/admission.rs` — `systemSections` 投影 fold（stateVersion 4：`sections`/`complete`/`needsRebuild`；`compaction/summary` 置 `needsRebuild`，无 `sections` 的 `system/message` 重置）与 `assembleSystemAdmission`（append delta / rebuild、supersession/replacement/retirement 通知）。
 - `src/service.rs` — 动态通道服务面：组装/刷新/注册族/工作区指令 compose（方法 2-3 服务 loop step 边界，4-8 为注册面）。
 - `src/interpolate.rs` — 严格 `{{variable}}` 插值与渲染族（逐字语义）；`render_sections` 产出 `RenderedSection`（active/retired）。

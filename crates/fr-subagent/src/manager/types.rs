@@ -78,6 +78,26 @@ pub trait Seams: Send + Sync {
     /// The persistence read refusal.
     fn request_header(&self, id: &str) -> Result<Option<Value>, String>;
 
+    /// The parent's current model selection (dsh `parent.model.current()`:
+    /// the pending pick else the last logged route), or null when none.
+    ///
+    /// # Errors
+    ///
+    /// The projection read refusal.
+    fn model_selection(&self, _id: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
+
+    /// The parent's configured output-token limit (dsh
+    /// `parent.options.maxTokens`).
+    ///
+    /// # Errors
+    ///
+    /// The agent-service status refusal.
+    fn agent_max_tokens(&self, _id: &str) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
     /// One event appended to a live session's log (dsh
     /// `session.append`).
     ///

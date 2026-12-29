@@ -341,6 +341,7 @@ mod tests {
                 arguments: serde_json::json!({ "value": "x" }),
                 agent: None,
                 route: None,
+                tool_step: None,
                 parent: None,
             },
             timeout_ms,

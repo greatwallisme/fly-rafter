@@ -7,7 +7,7 @@
 - 形态：cdylib 插件（ABI v10）；支持 `plugin` feature（默认开）隔离 DSO 导出符号以便 rlib 消费者链接。
 - provide：`builtin-tools`, `fs`, `user-questions`, `plan-mode`, `goals`, `session-query`, `skills`。
 - inject：`tools`, `shell`, `jobs`, `sandbox-policy`, `approval`, `session-persistence`, `system-prompt`, `subprocess`, `attachments`, `llm`, `session-projections`, `session-projection-cache`, `storage-domain`, `terminals`, `working-directory`。
-- listen：`agent/inbox/claimed`, `job/settled`, `session/created`, `session/event-projection`, `session/disposed`。（`agent/pre-step` 的 plan-mode 挂起选择冲刷由 `fr-agent-preset` 代理调用 `plan-mode#METHOD_PRE_STEP_BOUNDARY`，避免 fs 提供方持有实例锁跨 deferred continuation 触发 `reentrancy_cycle`。）
+- listen：`agent/inbox/claimed`, `job/settled`, `session/created`, `session/event-projection`, `session/disposed`。（`agent/pre-step` 的 plan-mode 挂起选择冲刷由 `fr-agent-preset` 代理调用 `plan-mode#METHOD_PRE_STEP_BOUNDARY`，避免 fs 提供方持有实例锁跨 deferred continuation 触发 `reentrancy_cycle`；`agent-preset/selected` 与每个已接纳 pre-step 边界触发 `exit_plan_mode` 条件工具 offer，加载期 `agents.list()` 补齐已存在 Agent。注：`agent/created` 不额外监听——dougong serial 分发把上一监听者返回值作为下一监听者载荷且非空即 bail，第二个监听者会吞掉 hooks SessionStart 桥的载荷。）
 
 ## 关键文件
 

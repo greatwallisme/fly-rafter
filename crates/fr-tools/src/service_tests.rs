@@ -1501,6 +1501,7 @@ fn dispatch_log_fixture() -> WireDispatchLog {
             arguments: json!({}),
             agent: Some("session-1".to_owned()),
             route: None,
+            tool_step: None,
             parent: None,
         },
         sub_call_id: "parent-1:ptc:1".to_owned(),
@@ -1707,6 +1708,7 @@ fn abort_state_probe_reports_the_execution() {
         arguments: json!({ "value": "x" }),
         agent: None,
         route: None,
+        tool_step: None,
         parent: None,
         signal: crate::signal::ToolSignal::plain(deadline.signal().clone()),
     };
@@ -1882,4 +1884,229 @@ fn present_as_wire_round_trip_collapses_one_session() {
     assert_eq!(schemas(Some("s1")), vec!["run_code"]);
     assert!(schemas(Some("s2")).contains(&"echo".to_owned()));
     assert!(schemas(None).contains(&"echo".to_owned()));
+}
+
+/// A tool registration carrying `guidance` registers its system-prompt
+/// section in the same effect and removes it with the tool (dsh
+/// `ToolDefinition.guidance`).
+#[test]
+fn register_guidance_registers_and_unregisters_the_section() {
+    let calls: Arc<std::sync::Mutex<Vec<(u32, Value)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let endpoint: Endpoint = Box::new(move |method, payload| {
+        recorded.lock().expect("calls lock").push((
+            method,
+            serde_json::from_slice(payload).unwrap_or(Value::Null),
+        ));
+        Ok(b"{}".to_vec())
+    });
+    let (_vtable, mut service) = service_with_host(endpoint);
+    let definition = json!({
+        "name": "echo",
+        "description": "Echoes.",
+        "parameters": { "type": "object", "properties": {} },
+        "output": {
+            "schema": { "type": "object", "properties": {} },
+            "render": { "service": "builtin", "method": 10 },
+        },
+        "execute": { "service": "builtin", "method": 9 },
+        "guidance": {
+            "order": 1100.0,
+            "text": "Use echo.",
+            "retirement": "The echo tool is no longer available.",
+        },
+    });
+    let body = serde_json::to_vec(&definition).expect("encode");
+    service
+        .serve(fr_wire::services::tools::METHOD_REGISTER, &body)
+        .expect("register");
+    let section = {
+        let calls = calls.lock().expect("calls lock");
+        calls
+            .iter()
+            .find(|(method, _)| {
+                *method == fr_wire::services::system_prompt::METHOD_REGISTER_SECTION
+            })
+            .map(|(_, payload)| payload.clone())
+            .expect("the guidance section registers")
+    };
+    assert_eq!(section["name"], json!("tool:echo"));
+    assert_eq!(section["order"], json!(1100.0));
+    assert_eq!(section["text"], json!("Use echo."));
+    assert_eq!(
+        section["retirement"],
+        json!("The echo tool is no longer available.")
+    );
+    assert_eq!(section["requiresTool"], json!("echo"));
+    service
+        .serve(
+            fr_wire::services::tools::METHOD_UNREGISTER,
+            br#"{"id": "echo"}"#,
+        )
+        .expect("unregister");
+    let unregistered = {
+        let calls = calls.lock().expect("calls lock");
+        calls.iter().any(|(method, payload)| {
+            *method == fr_wire::services::system_prompt::METHOD_UNREGISTER
+                && payload["kind"] == json!("section")
+                && payload["name"] == json!("tool:echo")
+        })
+    };
+    assert!(
+        unregistered,
+        "the guidance section unregisters with the tool"
+    );
+}
+
+/// A captured model step lists its captured declarations in `wire-schemas`
+/// (not the registry's current view), and a released step refuses.
+#[test]
+fn capture_step_and_wire_schemas_list_the_step_declarations() {
+    let endpoint: Endpoint = Box::new(|_, _| Ok(b"{}".to_vec()));
+    let (_vtable, mut service) = service_with_host(endpoint);
+    for name in ["echo", "alpha"] {
+        let definition = json!({
+            "name": name,
+            "description": "Echoes.",
+            "parameters": { "type": "object", "properties": {} },
+            "output": {
+                "schema": { "type": "object", "properties": {} },
+                "render": { "service": "builtin", "method": 10 },
+            },
+            "execute": { "service": "builtin", "method": 9 },
+        });
+        let body = serde_json::to_vec(&definition).expect("encode");
+        service
+            .serve(fr_wire::services::tools::METHOD_REGISTER, &body)
+            .expect("register");
+    }
+    let captured: Value = serde_json::from_slice(
+        &service
+            .serve(
+                fr_wire::services::tools::METHOD_CAPTURE_STEP,
+                br#"{"agent":"a"}"#,
+            )
+            .expect("capture"),
+    )
+    .expect("decode");
+    let step = captured["step"].as_u64().expect("step id");
+    let later = json!({
+        "name": "later",
+        "description": "Added after the capture.",
+        "parameters": { "type": "object", "properties": {} },
+        "output": {
+            "schema": { "type": "object", "properties": {} },
+            "render": { "service": "builtin", "method": 10 },
+        },
+        "execute": { "service": "builtin", "method": 9 },
+    });
+    service
+        .serve(
+            fr_wire::services::tools::METHOD_REGISTER,
+            &serde_json::to_vec(&later).expect("encode"),
+        )
+        .expect("register later");
+    let step_body = serde_json::to_vec(&json!({ "agent": "a", "toolStep": step })).expect("encode");
+    let reply: Value = serde_json::from_slice(
+        &service
+            .serve(fr_wire::services::tools::METHOD_WIRE_SCHEMAS, &step_body)
+            .expect("wire schemas"),
+    )
+    .expect("decode");
+    let names: Vec<&str> = reply["schemas"]
+        .as_array()
+        .expect("schemas")
+        .iter()
+        .filter_map(|schema| schema["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["echo", "alpha"]);
+    let current: Value = serde_json::from_slice(
+        &service
+            .serve(
+                fr_wire::services::tools::METHOD_WIRE_SCHEMAS,
+                br#"{"agent":"a"}"#,
+            )
+            .expect("wire schemas"),
+    )
+    .expect("decode");
+    let names: Vec<&str> = current["schemas"]
+        .as_array()
+        .expect("schemas")
+        .iter()
+        .filter_map(|schema| schema["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["echo", "alpha", "later"]);
+    service
+        .serve(
+            fr_wire::services::tools::METHOD_RELEASE_STEP,
+            &serde_json::to_vec(&json!({ "step": step })).expect("encode"),
+        )
+        .expect("release");
+    let error = service
+        .serve(fr_wire::services::tools::METHOD_WIRE_SCHEMAS, &step_body)
+        .unwrap_err();
+    assert_eq!(
+        error.0,
+        format!("tools wire-schemas: unknown model step {step}")
+    );
+}
+
+/// A conditional tool registration is listed unscoped but an Agent sees it
+/// only after `set-agent-tools` names it (dsh `AgentToolRegistry`).
+#[test]
+fn set_agent_tools_controls_conditional_visibility() {
+    let endpoint: Endpoint = Box::new(|_, _| Ok(b"{}".to_vec()));
+    let (_vtable, mut service) = service_with_host(endpoint);
+    let definition = json!({
+        "name": "exit_plan_mode",
+        "description": "Exit plan mode.",
+        "parameters": { "type": "object", "properties": {} },
+        "output": {
+            "schema": { "type": "object", "properties": {} },
+            "render": { "service": "builtin", "method": 10 },
+        },
+        "execute": { "service": "builtin", "method": 9 },
+        "conditional": true,
+    });
+    service
+        .serve(
+            fr_wire::services::tools::METHOD_REGISTER,
+            &serde_json::to_vec(&definition).expect("encode"),
+        )
+        .expect("register");
+    let schemas = |service: &mut ToolsService, agent: &str| -> Vec<String> {
+        let body = serde_json::to_vec(&json!({ "agent": agent })).expect("encode");
+        let reply: Value = serde_json::from_slice(
+            &service
+                .serve(fr_wire::services::tools::METHOD_WIRE_SCHEMAS, &body)
+                .expect("wire schemas"),
+        )
+        .expect("decode");
+        reply["schemas"]
+            .as_array()
+            .expect("schemas")
+            .iter()
+            .filter_map(|schema| schema["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(schemas(&mut service, "a"), Vec::<String>::new());
+    service
+        .serve(
+            fr_wire::services::tools::METHOD_SET_AGENT_TOOLS,
+            br#"{"agent":"a","names":["exit_plan_mode"]}"#,
+        )
+        .expect("set agent tools");
+    assert_eq!(schemas(&mut service, "a"), vec!["exit_plan_mode"]);
+    assert_eq!(schemas(&mut service, "b"), Vec::<String>::new());
+    let error = service
+        .serve(
+            fr_wire::services::tools::METHOD_SET_AGENT_TOOLS,
+            br#"{"agent":"b","names":["missing"]}"#,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.0,
+        "cannot add unregistered tool \"missing\" to an Agent"
+    );
 }

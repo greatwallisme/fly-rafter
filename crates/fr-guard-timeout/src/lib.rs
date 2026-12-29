@@ -168,6 +168,7 @@ mod tests {
             arguments: json!({"value": "x"}),
             agent: None,
             route: None,
+            tool_step: None,
             parent: None,
             signal: ToolSignal::plain(fr_timeout::DeadlineSignal::new()),
         }

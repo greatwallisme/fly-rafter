@@ -148,6 +148,14 @@ const OPTIONAL_PATHS: &[&str] = &[
     "data.error.name",
     "data.error.code",
     "data.error.reason",
+    // dsh 0.4 system/message section admissions (the golden fixture is
+    // pinned to the 0.2.1 extraction surface; the live log carries the
+    // section state alongside the legacy source kind).
+    "data.message.source.sections",
+    "data.message.source.sections[].content_index",
+    "data.message.source.sections[].name",
+    "data.message.source.sections[].order",
+    "data.message.source.sections[].state",
 ];
 
 fn workspace_root() -> PathBuf {

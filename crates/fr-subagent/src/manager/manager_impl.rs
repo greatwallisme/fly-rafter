@@ -920,6 +920,67 @@ impl Manager {
         }
         lineage
     }
+    /// The live subagent tree root of one caller (dsh `rootOf`): a resident
+    /// child resolves to its activation's root, a delegated session without
+    /// an active runtime owner refuses `UNAUTHORIZED`, and a top-level
+    /// caller is its own root.
+    ///
+    /// # Errors
+    ///
+    /// The dsh `UNAUTHORIZED` refusals verbatim.
+    pub fn root_of(&self, caller: &str) -> Result<String, SubagentError> {
+        let live = self
+            .seams
+            .agent_live(caller)
+            .map_err(|detail| SubagentError::new("UNAUTHORIZED", detail))?;
+        if !live {
+            return Err(SubagentError::new(
+                "UNAUTHORIZED",
+                "subagent tree access requires the exact live caller",
+            ));
+        }
+        let resident_root = self
+            .resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(caller)
+            .map(|activation| {
+                activation
+                    .ancestry
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| activation.parent_id.clone())
+            });
+        if let Some(root) = resident_root {
+            // The root must still be live (dsh `ctx.agents.get(root.id) ===
+            // root`); a resident child whose root vanished has no active
+            // runtime owner.
+            if self.seams.agent_live(&root).unwrap_or(false) {
+                return Ok(root);
+            }
+            return Err(SubagentError::new(
+                "UNAUTHORIZED",
+                "agent has no active runtime owner",
+            ));
+        }
+        let observation = self
+            .seams
+            .observe(caller)
+            .map_err(|detail| SubagentError::new("UNAUTHORIZED", detail))?;
+        let delegated = observation
+            .header
+            .get("origin")
+            .and_then(serde_json::Value::as_str)
+            == Some("subagent")
+            || observation.header.get("parentSession").is_some();
+        if delegated {
+            return Err(SubagentError::new(
+                "UNAUTHORIZED",
+                "agent has no active runtime owner",
+            ));
+        }
+        Ok(caller.to_owned())
+    }
     /// The durable direct parent of one live or stored session.
     pub(super) fn parent_of(&self, session_id: &str) -> Result<Option<String>, String> {
         let observation = self.seams.observe(session_id)?;
@@ -945,15 +1006,50 @@ impl Manager {
         )
         .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))
     }
-    /// The parent's route as recorded by its latest request header
-    /// (dsh `parentAgentOptionsForDelegation`).
+    /// The parent's current route and output limit (dsh
+    /// `resolveChildAgentOptions`: `parent.model.current()` — the pending
+    /// pick else the last logged route — plus `parent.options.maxTokens`).
     pub(super) fn parent_route(&self, parent_id: &str) -> Result<ChildRoute, SubagentError> {
+        let max_tokens = self
+            .seams
+            .agent_max_tokens(parent_id)
+            .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+        let selection = self
+            .seams
+            .model_selection(parent_id)
+            .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+        let current = selection.as_ref().and_then(|state| {
+            state
+                .get("pending")
+                .filter(|value| !value.is_null())
+                .or_else(|| state.get("lastUsed").filter(|value| !value.is_null()))
+        });
+        if let Some(current) = current {
+            return Ok(ChildRoute {
+                provider: current
+                    .get("provider")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                model: current
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                reasoning_effort: current
+                    .get("reasoningEffort")
+                    .filter(|value| !value.is_null())
+                    .cloned(),
+                max_tokens,
+            });
+        }
         let header = self
             .seams
             .request_header(parent_id)
             .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
         let Some(header) = header else {
-            return Ok(ChildRoute::default());
+            return Ok(ChildRoute {
+                max_tokens,
+                ..ChildRoute::default()
+            });
         };
         let config = header
             .get("config")
@@ -969,7 +1065,7 @@ impl Manager {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
             reasoning_effort: config.get("reasoningEffort").cloned(),
-            max_tokens: None,
+            max_tokens,
         })
     }
     /// The capacity pool one child shares, with one slot reserved (dsh

@@ -126,7 +126,7 @@
     "crates/fr-subagent/src/plugin_shell.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2007
+      "lines": 1861
     },
     "crates/fr-system-prompt/src/service.rs": {
       "kind": "rust-production",
@@ -168,7 +168,7 @@
     "crates/fr-tools-builtin/src/plugin_shell/tests.rs": {
       "kind": "rust-test",
       "limit": 2500,
-      "lines": 2832,
+      "lines": 2815,
       "reason": "pre-existing: Phase 3 commit 6e15bfa grew crates/fr-tools-builtin/src/plugin_shell/tests.rs 2826->2832 without recording it (reproduced on the unchanged HEAD in a detached worktree); Phase 4 does not touch fr-tools-builtin"
     },
     "crates/fr-tools-builtin/src/schema.rs": {
@@ -184,7 +184,7 @@
     "crates/fr-tools-builtin/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2520
+      "lines": 2499
     },
     "crates/fr-tools-builtin/src/session_query.rs": {
       "kind": "rust-production",
@@ -240,13 +240,13 @@
     "crates/fr-tools/src/registry.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1995,
+      "lines": 1964,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tools/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 2758,
+      "lines": 2753,
       "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
     },
     "crates/fr-tui/src/backfill.rs": {

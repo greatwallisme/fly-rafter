@@ -22,16 +22,18 @@ type ScriptedObservation = (Value, u64, Vec<Value>);
 #[derive(Debug, Default)]
 pub struct FakeSeams {
     scripted: Mutex<BTreeMap<String, ScriptedObservation>>,
-    live: Mutex<BTreeSet<String>>,
+    pub(crate) live: Mutex<BTreeSet<String>>,
     statuses: Mutex<BTreeMap<String, &'static str>>,
     appends: Mutex<BTreeMap<String, Vec<(String, Value)>>>,
-    creates: Mutex<Vec<ChildCreate>>,
-    followups: Mutex<BTreeMap<String, Vec<Value>>>,
-    steers: Mutex<BTreeMap<String, Vec<Value>>>,
+    pub(crate) creates: Mutex<Vec<ChildCreate>>,
+    pub(crate) followups: Mutex<BTreeMap<String, Vec<Value>>>,
+    pub(crate) steers: Mutex<BTreeMap<String, Vec<Value>>>,
     injects: Mutex<BTreeMap<String, Vec<Value>>>,
     cancels: Mutex<Vec<(String, Value, bool)>>,
     resumed: Mutex<Vec<(String, crate::manager::ChildRoute)>>,
     request_headers: Mutex<BTreeMap<String, Value>>,
+    model_selections: Mutex<BTreeMap<String, Value>>,
+    max_tokens: Mutex<BTreeMap<String, u64>>,
     projections: Mutex<BTreeMap<(String, String), Value>>,
     directories: Mutex<BTreeMap<String, String>>,
     approval: Mutex<bool>,
@@ -42,24 +44,40 @@ pub struct FakeSeams {
     fail_structured_register: Mutex<bool>,
     fail_structured_unregister: Mutex<bool>,
     /// Scripted failure switches (rollback tests).
-    fail_followup: Mutex<bool>,
+    pub(crate) fail_followup: Mutex<bool>,
     fail_catalog: Mutex<bool>,
     /// The cross-seam call timeline (the ordering pins read it).
     timeline: Mutex<Vec<String>>,
     /// The `observe_from` call starts per session (the incremental-read
     /// pins read it).
-    observe_starts: Mutex<Vec<(String, u64)>>,
+    pub(crate) observe_starts: Mutex<Vec<(String, u64)>>,
     /// The scripted stored-artifact revisions per session.
     revisions: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeSeams {
     /// Scripts one session's observation (header, inherited cut, events).
-    fn script(&self, id: &str, header: Value, inherited: u64, events: Vec<Value>) {
+    pub fn script(&self, id: &str, header: Value, inherited: u64, events: Vec<Value>) {
         self.scripted
             .lock()
             .expect("scripted lock")
             .insert(id.to_owned(), (header, inherited, events));
+    }
+
+    /// Scripts one session's model-selection projection state.
+    pub fn script_model_selection(&self, id: &str, state: Value) {
+        self.model_selections
+            .lock()
+            .expect("model selections lock")
+            .insert(id.to_owned(), state);
+    }
+
+    /// Scripts one session's configured output-token limit.
+    pub fn script_max_tokens(&self, id: &str, max_tokens: u64) {
+        self.max_tokens
+            .lock()
+            .expect("max tokens lock")
+            .insert(id.to_owned(), max_tokens);
     }
 
     /// Reads the events appended to one session through the seam.
@@ -130,6 +148,24 @@ impl Seams for FakeSeams {
             .expect("request headers lock")
             .get(id)
             .cloned())
+    }
+
+    fn model_selection(&self, id: &str) -> Result<Option<Value>, String> {
+        Ok(self
+            .model_selections
+            .lock()
+            .expect("model selections lock")
+            .get(id)
+            .cloned())
+    }
+
+    fn agent_max_tokens(&self, id: &str) -> Result<Option<u64>, String> {
+        Ok(self
+            .max_tokens
+            .lock()
+            .expect("max tokens lock")
+            .get(id)
+            .copied())
     }
 
     fn session_append(&self, id: &str, event_type: &str, data: &Value) -> Result<(), String> {
@@ -391,7 +427,7 @@ fn parent_live_and_dir(seams: &FakeSeams) {
 
 /// One live parent fixture: live, observed at depth zero, with its
 /// directory pinned.
-fn parent_fixture(seams: &FakeSeams) {
+pub fn parent_fixture(seams: &FakeSeams) {
     parent_live_and_dir(seams);
     seams.script("parent-1", json!({ "delegationDepth": 0 }), 0, Vec::new());
 }
@@ -2292,71 +2328,6 @@ fn list_children_resets_when_the_observed_log_is_rewritten() {
 }
 
 #[test]
-fn observe_from_refuses_a_start_beyond_the_log() {
-    let (seams, _manager) = harness(Config {
-        max_depth: 1,
-        max_active: 8,
-    });
-    parent_fixture(&seams);
-    let error = seams
-        .observe_from("parent-1", 1)
-        .expect_err("a start beyond the log refuses");
-    assert!(error.contains("is outside the log"), "{error}");
-}
-
-#[test]
-fn list_children_bounds_the_catalog_cache() {
-    let (seams, manager) = harness(Config {
-        max_depth: 1,
-        max_active: 8,
-    });
-    for index in 0..=crate::manager::CATALOG_CACHE_CAP {
-        let id = format!("parent-{index}");
-        seams.script(
-            &id,
-            json!({ "delegationDepth": 0 }),
-            0,
-            vec![json!({
-                "type": wire::CATALOG_EVENT,
-                "seq": 0,
-                "data": crate::catalog::local_row(
-                    &format!("child-{index}"),
-                    u64::try_from(index).expect("fixture index fits u64"),
-                    "row",
-                    &format!("agent-{index}"),
-                ),
-            })],
-        );
-        manager
-            .list_children(&id)
-            .expect("the catalog read succeeds");
-    }
-    seams
-        .observe_starts
-        .lock()
-        .expect("observe starts lock")
-        .clear();
-    let oldest = "parent-0".to_owned();
-    let newest = format!("parent-{}", crate::manager::CATALOG_CACHE_CAP);
-    manager
-        .list_children(&oldest)
-        .expect("the evicted catalog re-reads");
-    manager
-        .list_children(&newest)
-        .expect("the cached catalog reads");
-    let starts: Vec<(String, u64)> = seams
-        .observe_starts
-        .lock()
-        .expect("observe starts lock")
-        .clone();
-    assert_eq!(
-        starts,
-        vec![(oldest, 0), (newest, 1)],
-        "the oldest entry is evicted and the newest still advances from its tail"
-    );
-}
-
-#[test]
 fn list_children_resets_when_the_header_changes_at_the_same_total() {
     let (seams, manager) = harness(Config {
         max_depth: 1,
@@ -2478,23 +2449,4 @@ fn list_children_preserves_the_tail_error_when_the_snapshot_fails() {
         "{error:?}"
     );
     assert!(error.message.contains("no session parent-1"), "{error:?}");
-}
-#[test]
-#[rustfmt::skip]
-fn send_message_follow_up_queues_instead_of_steering() {
-    let (seams, manager) = harness(Config { max_depth: 1, max_active: 8 });
-    let child = start(&seams, &manager, &spawn_request("research")).child_id;
-    let content = [json!({"type":"text","text":"later"})];
-    manager.send_message_with_delivery("parent-1", &child, &content, crate::manager::Delivery::Queue).expect("queues");
-    let followups = seams.followups.lock().expect("lock");
-    assert_eq!(followups[&child].len(), 2, "initial plus queued follow-up");
-    assert!(followups[&child].iter().any(|m| m["content"].as_array().is_some_and(|b| b.iter().any(|b| b["text"] == "later"))));
-    drop(followups);
-    assert!(!seams.steers.lock().expect("lock").contains_key(&child));
-}
-#[test] #[rustfmt::skip]
-fn parent_follow_up_failure_keeps_the_seam_detail() {
-    let (seams, manager) = harness(Config { max_depth: 1, max_active: 8 }); let child = start(&seams, &manager, &spawn_request("research")).child_id; *seams.fail_followup.lock().expect("lock") = true;
-    let error = manager.send_message_with_delivery(&child, "parent-1", &[json!({"type":"text","text":"later"})], crate::manager::Delivery::Queue).expect_err("refused");
-    assert_eq!(error.code, "PARENT_UNAVAILABLE"); assert!(error.message.contains("scripted followup failure"), "{error}");
 }

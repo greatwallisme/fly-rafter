@@ -73,6 +73,8 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
+            is_subagent: parsed.pointer("/header/origin").and_then(Value::as_str)
+                == Some("subagent"),
         }))
     }
 
@@ -116,6 +118,26 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
             .link
             .emit(crate::goal::ACTIVATION_CHANGED_EVENT, bytes.as_bytes());
     }
+}
+
+/// Whether one session's header carries the subagent origin (dsh
+/// `session.header.origin === 'subagent'`). An unreadable header is
+/// treated as a subagent (fail-closed: the caller is not a root).
+pub(super) fn session_is_subagent(link: HostLink, session: &str) -> bool {
+    let Ok(bytes) = serde_json::to_vec(&json!({ "id": session, "includeSurface": false })) else {
+        return true;
+    };
+    let Ok(reply) = link.require(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_SESSION_READ,
+        &bytes,
+    ) else {
+        return true;
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&reply) else {
+        return true;
+    };
+    parsed.pointer("/header/origin").and_then(Value::as_str) == Some("subagent")
 }
 
 /// Dispatches one question batch through the registered answerer
@@ -203,6 +225,41 @@ impl crate::plan_controller::PlanSeams for WirePlanSeams {
             &bytes,
         )?;
         Ok(())
+    }
+
+    fn set_agent_tools(&self, agent: &str, names: &[String]) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&json!({
+            "agent": agent,
+            "names": names,
+        }))
+        .map_err(|error| format!("plan agent-tools encode failed: {error}"))?;
+        self.link.require(
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_SET_AGENT_TOOLS,
+            &bytes,
+        )?;
+        Ok(())
+    }
+
+    fn list_agents(&self) -> Result<Vec<String>, String> {
+        let reply = self.link.require(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIST,
+            b"{}",
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("agent list decode failed: {error}"))?;
+        Ok(parsed
+            .get("sessionIds")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 }
 

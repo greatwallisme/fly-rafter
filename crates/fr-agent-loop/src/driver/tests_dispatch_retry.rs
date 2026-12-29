@@ -39,6 +39,7 @@ fn zero_parallel_limit_is_rejected_at_group_start() {
         name: "p".to_owned(),
         raw_arguments: String::new(),
         route: None,
+        tool_step: None,
     }];
     let error = driver
         .run_group(1, 1, &planned, ToolExecutionMode::Parallel)

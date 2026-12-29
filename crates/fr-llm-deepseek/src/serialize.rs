@@ -332,6 +332,24 @@ pub fn serialize<S: ::std::hash::BuildHasher>(
     ))
 }
 
+/// Joins one system snapshot's trimmed text blocks with blank lines and
+/// drops an empty snapshot (dsh `extractTextContent({separator: '\n\n',
+/// trim: true})`).
+fn system_snapshot_text(blocks: &[ContentBlock]) -> Result<Option<String>, LlmError> {
+    let mut pieces: Vec<&str> = Vec::new();
+    for block in blocks {
+        let ContentBlock::Known(KnownContentBlock::Text { text: piece }) = block else {
+            return Err(unsupported("non-text system message"));
+        };
+        let trimmed = piece.trim();
+        if !trimmed.is_empty() {
+            pieces.push(trimmed);
+        }
+    }
+    let text = pieces.join("\n\n");
+    Ok((!text.is_empty()).then_some(text))
+}
+
 /// Serialize one non-developer turn into `messages` (dsh loop body): the
 /// tool-change guard, the in-history system update arm, the three content
 /// projections, empty-message skips, the flush before assistants, and the
@@ -385,23 +403,23 @@ fn serialize_turn<'d, S: ::std::hash::BuildHasher>(
     }
     let (wire_content, wire_role, skippable) = match turn {
         Turn::System(blocks) => {
-            let mut text = String::new();
-            for block in blocks {
-                let ContentBlock::Known(KnownContentBlock::Text { text: piece }) = block else {
-                    return Err(unsupported("non-text system message"));
-                };
-                text.push_str(piece);
-            }
+            let Some(text) = system_snapshot_text(blocks)? else {
+                return Ok(());
+            };
             if in_history && !messages.is_empty() {
-                if text.is_empty() {
-                    return Err(unsupported("empty in-history system update"));
-                }
                 system_updates.push(WireMessage {
                     role: WireRole::System,
                     content: vec![WireBlock::Text { text }],
                 });
             } else {
-                *history_system = Some(text);
+                *history_system = Some(
+                    [history_system.as_deref(), Some(text.as_str())]
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                );
             }
             return Ok(());
         }
@@ -1223,12 +1241,13 @@ mod tests {
             "DeepSeek Messages cannot represent non-text system message"
         );
 
-        // An empty in-history system update after a user turn.
+        // An empty in-history system update after a user turn drops out
+        // (dsh `extractTextContent` trims to empty and skips the message).
         let history = vec![
             durable(user_msg(1, vec![text_block("run")])),
             durable(system_msg(2, "")),
         ];
-        let error = serialize(
+        let request = serialize(
             &options("m", Vec::new()),
             &connection(vec![model_entry("m", true)]),
             &history,
@@ -1237,10 +1256,38 @@ mod tests {
             None,
             None,
         )
-        .expect_err("empty in-history update");
+        .expect("empty in-history update drops");
+        assert_eq!(role_names(&request), ["user"]);
+        assert_eq!(request.system, None);
+    }
+
+    #[test]
+    fn system_sections_join_with_blank_lines() {
+        let sections = KnownMessage::System {
+            id: id(1),
+            content: vec![text_block("first section"), text_block("second section")],
+            source: source_of(KnownMessageSource::SystemPrompt {
+                complete: None,
+                reset: None,
+                sections: None,
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        };
+        let history = vec![durable(sections)];
+        let request = serialize(
+            &options("m", Vec::new()),
+            &connection(vec![model_entry("m", true)]),
+            &history,
+            &HashMap::new(),
+            &no_access,
+            None,
+            None,
+        )
+        .expect("serializes");
         assert_eq!(
-            error.message(),
-            "DeepSeek Messages cannot represent empty in-history system update"
+            request.system.as_deref(),
+            Some("first section\n\nsecond section")
         );
     }
 

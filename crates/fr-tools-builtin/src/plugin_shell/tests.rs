@@ -37,6 +37,7 @@ unsafe extern "C" fn refusing_watch(
     dougong_abi::STATUS_FAILED
 }
 
+use super::plan_tests::plan_controller;
 use serde_json::json;
 
 #[test]
@@ -84,11 +85,11 @@ fn a_refused_watch_declines_the_setup() {
 /// open moved to `fr-schedule`). `replies` scripts runtime requires
 /// the test drives after setup (the answer/wait-status faces'
 /// session reads and steers).
-struct SetupHost {
-    watches: std::sync::Mutex<Vec<(String, u32)>>,
-    requires: std::sync::Mutex<Vec<(String, u32)>>,
-    fail_method: std::sync::Mutex<Option<(String, u32)>>,
-    replies: std::sync::Mutex<std::collections::BTreeMap<(String, u32), Vec<u8>>>,
+pub(super) struct SetupHost {
+    pub(super) watches: std::sync::Mutex<Vec<(String, u32)>>,
+    pub(super) requires: std::sync::Mutex<Vec<(String, u32)>>,
+    pub(super) fail_method: std::sync::Mutex<Option<(String, u32)>>,
+    pub(super) replies: std::sync::Mutex<std::collections::BTreeMap<(String, u32), Vec<u8>>>,
 }
 
 unsafe extern "C" fn setup_require(
@@ -245,7 +246,7 @@ fn setup_exports(host: &'static SetupHost) -> dougong_abi::HostExports {
     }
 }
 
-fn setup_link(host: &'static SetupHost) -> HostLink {
+pub(super) fn setup_link(host: &'static SetupHost) -> HostLink {
     HostLink::new(setup_exports(host))
 }
 
@@ -968,7 +969,13 @@ fn session_event_turn_end_requests_the_cache_checkpoint() {
             "data": { "turn": 1, "reason": { "kind": "completed" } },
         },
     });
-    super::handle_session_event(&link, &cells, end.to_string().as_bytes()).expect("the turn end");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        end.to_string().as_bytes(),
+    )
+    .expect("the turn end");
     let recorded: Vec<_> = far.calls.lock().expect("calls").clone();
     assert!(
         recorded.iter().any(|(service, method, payload)| {
@@ -1073,7 +1080,7 @@ fn the_push_values_are_the_host_fold_states() {
             active: true,
             wanted: Some(false),
             running: None,
-            active_at_last_header: Some(true),
+            entered: true,
         },
     };
     let states = cells.states();
@@ -1082,7 +1089,7 @@ fn the_push_values_are_the_host_fold_states() {
         states.get(crate::plan_mode::PROJECTION_KEY),
         Some(&serde_json::json!({
             "active": true, "wanted": false, "running": null,
-            "activeAtLastHeader": true,
+            "entered": true,
         })),
         "plan pushes the host fold: {:?}",
         states.get(crate::plan_mode::PROJECTION_KEY)
@@ -1140,7 +1147,7 @@ fn the_push_views_are_the_client_crops() {
             active: true,
             wanted: Some(false),
             running: None,
-            active_at_last_header: Some(true),
+            entered: true,
         },
     };
     let views = cells.views();
@@ -1277,8 +1284,13 @@ fn a_refused_push_stays_contained_in_the_lane() {
             "data": { "todos": [{ "content": "a", "status": "pending" }] },
         },
     });
-    super::handle_session_event(&link, &cells, write.to_string().as_bytes())
-        .expect("a refused push must not fail the session event lane");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        write.to_string().as_bytes(),
+    )
+    .expect("a refused push must not fail the session event lane");
 }
 
 /// The session-mirror listener folds every event into the four
@@ -1303,8 +1315,13 @@ fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
             "data": { "todos": [{ "content": "ship", "status": "pending" }] },
         },
     });
-    super::handle_session_event(&link, &cells, write.to_string().as_bytes())
-        .expect("the write folds");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        write.to_string().as_bytes(),
+    )
+    .expect("the write folds");
     let updates: Vec<_> = far
         .calls
         .lock()
@@ -1323,8 +1340,13 @@ fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
         "sessionId": "s1",
         "event": { "type": "assistant/message", "seq": 2, "time": 2, "data": {} },
     });
-    super::handle_session_event(&link, &cells, unrelated.to_string().as_bytes())
-        .expect("the unrelated event is a no-op");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        unrelated.to_string().as_bytes(),
+    )
+    .expect("the unrelated event is a no-op");
     let updates = far
         .calls
         .lock()
@@ -1347,8 +1369,13 @@ fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
         "sessionId": "s1",
         "event": { "type": "turn/start", "seq": 3, "time": 3, "data": {} },
     });
-    super::handle_session_event(&link, &cells, turn_start.to_string().as_bytes())
-        .expect("the turn start folds");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        turn_start.to_string().as_bytes(),
+    )
+    .expect("the turn start folds");
     let updates = far
         .calls
         .lock()
@@ -1402,11 +1429,14 @@ fn alternating_sessions_do_not_reseed_the_whole_log() {
             })
             .count()
     };
-    super::handle_session_event(&link, &cells, event("s1", 1).as_bytes()).expect("s1 first event");
+    super::handle_session_event(&link, &cells, &plan_controller(), event("s1", 1).as_bytes())
+        .expect("s1 first event");
     assert_eq!(count_reads(), 1, "the first contact seeds once");
-    super::handle_session_event(&link, &cells, event("s2", 1).as_bytes()).expect("s2 first event");
+    super::handle_session_event(&link, &cells, &plan_controller(), event("s2", 1).as_bytes())
+        .expect("s2 first event");
     assert_eq!(count_reads(), 2, "s2 seeds on its own first contact");
-    super::handle_session_event(&link, &cells, event("s1", 2).as_bytes()).expect("s1 second event");
+    super::handle_session_event(&link, &cells, &plan_controller(), event("s1", 2).as_bytes())
+        .expect("s1 second event");
     assert_eq!(
         count_reads(),
         2,
@@ -1507,8 +1537,13 @@ fn session_event_push_runs_lock_free() {
             "data": { "todos": [{ "content": "x", "status": "pending" }] },
         },
     });
-    super::handle_session_event(&link, &state, write.to_string().as_bytes())
-        .expect("the fold pushes");
+    super::handle_session_event(
+        &link,
+        &state,
+        &plan_controller(),
+        write.to_string().as_bytes(),
+    )
+    .expect("the fold pushes");
     assert!(
         HITS.load(std::sync::atomic::Ordering::Acquire) > 0,
         "the fold must actually push through the require face"
@@ -1529,7 +1564,8 @@ fn session_event_mirror_rejects_a_malformed_payload() {
     }));
     let link = routed_link(far);
     let cells = std::sync::Mutex::new(super::ProjectionState::default());
-    let error = super::handle_session_event(&link, &cells, b"not json").unwrap_err();
+    let error =
+        super::handle_session_event(&link, &cells, &plan_controller(), b"not json").unwrap_err();
     assert!(
         error.contains("session/event payload is invalid"),
         "the refusal names the event: {error}"
@@ -1962,7 +1998,7 @@ fn build_web_runtime_reads_the_provider_config_sections() {
 )]
 fn prompt_sections_pin_the_twelve_tools() {
     let sections = super::prompt_sections();
-    assert_eq!(sections.len(), 13);
+    assert_eq!(sections.len(), 8);
     assert!(
         sections.iter().all(|(name, _, _, _)| !name.contains("todo")
             && !name.contains("image")
@@ -2065,49 +2101,14 @@ fn prompt_sections_pin_the_twelve_tools() {
         "{}",
         sections[1].2
     );
-    assert_eq!(sections[2].0, "tool:read");
-    assert_eq!(sections[2].1, 1100.0);
-    assert!(
-        sections[2]
-            .2
-            .starts_with("Use the read tool — not shell commands like cat"),
-        "{}",
-        sections[2].2
-    );
-    assert_eq!(sections[3].0, "tool:write");
-    assert_eq!(sections[3].1, 1200.0);
-    assert!(
-        sections[3]
-            .2
-            .ends_with("and prefer edit for targeted changes."),
-        "{}",
-        sections[3].2
-    );
-    assert_eq!(sections[4].0, "tool:edit");
-    assert_eq!(sections[4].1, 1300.0);
-    assert!(
-        sections[4].2.starts_with("Read a file before editing it"),
-        "{}",
-        sections[4].2
-    );
-    assert_eq!(sections[5].0, "tool:glob");
-    assert_eq!(sections[5].1, 1400.0);
-    assert!(
-        sections[5]
-            .2
-            .starts_with("Use the glob tool — not shell find"),
-        "{}",
-        sections[5].2
-    );
-    assert_eq!(sections[6].0, "tool:grep");
-    assert_eq!(sections[6].1, 1500.0);
-    assert!(
-        sections[6]
-            .2
-            .ends_with("Use read on a matched file when you need surrounding context."),
-        "{}",
-        sections[6].2
-    );
+    assert_eq!(sections[2].0, "tool:goal");
+    assert_eq!(sections[2].1, 2400.0);
+    assert_eq!(sections[3].0, "tool:jobs");
+    assert_eq!(sections[3].1, 1600.0);
+    assert_eq!(sections[4].0, "tool:session-query");
+    assert_eq!(sections[4].1, 2300.0);
+    // The fs tool guidance (read/write/edit/glob/grep) rides the tool
+    // registrations (dsh `ToolDefinition.guidance`), not this table.
     for (name, order, _, _) in sections {
         assert!(name.starts_with("tool:"));
         assert!((1000.0..=3000.0).contains(&order));
@@ -2198,12 +2199,12 @@ fn pty_section_registers_only_when_enabled() {
         disabled.iter().all(|(name, _, _, _)| name != "tool:pty"),
         "the disabled gate drops the pty section"
     );
-    assert_eq!(disabled.len(), 12);
+    assert_eq!(disabled.len(), 7);
     let enabled = super::prompt_sections_with(super::SectionGates {
         terminals: true,
         web: super::WebSection::Both,
     });
-    assert_eq!(enabled.len(), 13);
+    assert_eq!(enabled.len(), 8);
     let pty = enabled
         .iter()
         .find(|(name, _, _, _)| name == "tool:pty")
@@ -2222,30 +2223,6 @@ fn pty_section_registers_only_when_enabled() {
         "{}",
         pty.2
     );
-}
-
-#[test]
-fn plan_mode_boundary_flush_serves_without_pending_selection() {
-    let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
-        watches: std::sync::Mutex::new(Vec::new()),
-        requires: std::sync::Mutex::new(Vec::new()),
-        fail_method: std::sync::Mutex::new(None),
-        replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-    }));
-    let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
-        panic!("the setup must succeed");
-    };
-    let reply = super::serve_plan_mode(
-        &state,
-        fr_wire::services::plan_mode::METHOD_PRE_STEP_BOUNDARY,
-        br#"{"agent":"s1"}"#,
-    )
-    .expect("the boundary flush serves");
-    let parsed: Value = serde_json::from_slice(&reply).expect("json");
-    assert_eq!(parsed["message"], Value::Null);
-    let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
-    // SAFETY: the raw handle came from `try_new` and is torn down once.
-    unsafe { super::teardown(raw) };
 }
 
 /// The descriptor declares the two completion-notice events, the
@@ -2530,7 +2507,13 @@ fn turn_end_reaches_a_durable_checkpoint_record() {
             "data": { "turn": 1, "reason": { "kind": "completed" } },
         },
     });
-    super::handle_session_event(&link, &cells, end.to_string().as_bytes()).expect("the turn end");
+    super::handle_session_event(
+        &link,
+        &cells,
+        &plan_controller(),
+        end.to_string().as_bytes(),
+    )
+    .expect("the turn end");
     let record = stored
         .lock()
         .expect("lock")

@@ -383,6 +383,9 @@ pub mod subagents {
     /// Recursively list reachable catalogs (`{rootSessionId}` →
     /// `{entries}`; the dsh `listDescendants`).
     pub const METHOD_LIST_DESCENDANTS: u32 = 6;
+    /// Resolve the live subagent tree root of one caller (`{agent}` →
+    /// `{root}`; the dsh `rootOf`).
+    pub const METHOD_ROOT_OF: u32 = 9;
     /// The `subagent` tool body (the dsh tool-subagent execute).
     pub const METHOD_SUBAGENT_TOOL_EXECUTE: u32 = 10;
     /// The `subagent` tool render.

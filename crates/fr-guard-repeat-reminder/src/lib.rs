@@ -475,6 +475,7 @@ mod tests {
             arguments,
             agent: Some("agent-1".to_owned()),
             route: None,
+            tool_step: None,
             parent: None,
             signal: fr_tools::signal::ToolSignal::plain(fr_timeout::DeadlineSignal::new()),
         }

@@ -936,6 +936,9 @@ fn interaction_registrations_match_the_frozen_catalog() {
     assert!(ask_registration.get("presentResult").is_none());
     assert!(exit_registration.get("presentCall").is_some());
     assert!(exit_registration.get("presentResult").is_some());
+    // The exit tool is a conditional Agent tool: declared only after the
+    // Session first enters plan mode (dsh `AgentToolRegistry`).
+    assert_eq!(exit_registration["conditional"], json!(true));
     let card = crate::interaction_tools::present_call_exit(&json!({ "plan": "# Ship\nx" }));
     assert_eq!(card["kind"], json!("other"));
     assert_eq!(card["card"], json!("generic"));

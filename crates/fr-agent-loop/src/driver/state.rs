@@ -248,6 +248,9 @@ pub(super) struct TurnState {
     /// step reuses, so a `SET_OPTIONS` landing mid-step applies from the
     /// next step and never splits the admitted notice from the request.
     assembled_options: AgentOptions,
+    /// The captured model step whose declarations this step's calls admit
+    /// (dsh `ToolStep`).
+    current_tool_step: Option<u64>,
 }
 
 impl TurnState {
@@ -270,6 +273,7 @@ impl TurnState {
             kick_pending: false,
             current_route: None,
             assembled_options: AgentOptions::default(),
+            current_tool_step: None,
         }
     }
 
@@ -391,6 +395,16 @@ impl TurnState {
     /// The selection this step's requests run under.
     pub(super) const fn assembled_options(&self) -> &AgentOptions {
         &self.assembled_options
+    }
+
+    /// Records the captured model step for this step's tool calls.
+    pub(super) const fn set_current_tool_step(&mut self, step: Option<u64>) {
+        self.current_tool_step = step;
+    }
+
+    /// The captured model step whose declarations this step's calls admit.
+    pub(super) const fn current_tool_step(&self) -> Option<u64> {
+        self.current_tool_step
     }
 }
 

@@ -28,11 +28,14 @@ use crate::json_schema::validate_json_schema_value;
 use crate::signal::ToolSignal;
 use crate::types::{
     PostToolDecision, PreToolDecision, RUN_CODE_NAME, ToolError, ToolExecution,
-    ToolExecutionFailure, ToolExecutionInput, ToolExecutionMode, ToolExecutionResult,
-    ToolExecutionSuccess, ToolExecutionToken, ToolFailure, ToolGuard, ToolPresentationMode,
-    ToolSchema, invalid_output_error, text_content, tool_aborted_before_dispatch_result,
-    tool_aborted_result, unknown_tool_error,
+    ToolExecutionFailure, ToolExecutionInput, ToolExecutionResult, ToolExecutionSuccess,
+    ToolExecutionToken, ToolFailure, ToolGuard, ToolPresentationMode, ToolSchema,
+    invalid_output_error, text_content, tool_aborted_before_dispatch_result, tool_aborted_result,
+    unknown_tool_error,
 };
+
+mod step;
+use step::CapturedStep;
 
 /// One failed registration (dsh `register` throws).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,12 +288,23 @@ struct RegistryState {
     restrictions: HashMap<String, Vec<(u64, CompiledRestriction)>>,
     /// The next restriction id (the disposer keys on it).
     next_restriction: u64,
+    /// Per-Agent visible sets (dsh `AgentToolRegistry.set`): an Agent with
+    /// an entry sees only the named conditional tools; other Agents keep
+    /// their own sets. The unscoped view stays unfiltered so restrictions
+    /// and tool order can name a tool before an Agent sees it.
+    agent_tools: HashMap<String, HashSet<String>>,
+    /// Names registered in the Agent tool registry (dsh the included
+    /// `AgentToolRegistry`): only these are filtered by `agent_tools`.
+    agent_registry: HashSet<String>,
     /// Session-scoped presentation modes, overriding the deployment default
     /// for that agent only (dsh `presentAs`).
     modes: HashMap<String, ToolPresentationMode>,
     guards: Vec<ToolGuard>,
     executions: HashMap<u64, CallState>,
     next_token: u64,
+    /// Captured model steps by id (dsh `ToolStep`).
+    steps: HashMap<u64, CapturedStep>,
+    next_step: u64,
     /// The reserved PTC transport, installed by the Phase 17 runtime.
     ptc_transport: Option<Arc<dyn ToolDefinition>>,
     /// Monotonic schema-relevant mutation counter (cache invalidation key).
@@ -322,6 +336,9 @@ pub struct ToolRegistration {
     name: String,
     /// The owning session for a scoped registration; `None` is global.
     scope: Option<String>,
+    /// Whether the registration belongs to the Agent tool registry (the
+    /// conditional-declaration set).
+    conditional: bool,
 }
 
 impl Drop for ToolRegistration {
@@ -334,6 +351,9 @@ impl Drop for ToolRegistration {
                     .get_mut(scope)
                     .is_some_and(|layer| layer.shift_remove(&self.name).is_some())
             } else {
+                if self.conditional {
+                    state.agent_registry.remove(&self.name);
+                }
                 state.tools.shift_remove(&self.name).is_some()
             }
         };
@@ -472,10 +492,14 @@ impl ToolRegistry {
                 scoped: HashMap::new(),
                 restrictions: HashMap::new(),
                 next_restriction: 0,
+                agent_tools: HashMap::new(),
+                agent_registry: HashSet::new(),
                 modes: HashMap::new(),
                 guards: Vec::new(),
                 executions: HashMap::new(),
                 next_token: 0,
+                steps: HashMap::new(),
+                next_step: 0,
                 ptc_transport: None,
                 revision: 0,
             }),
@@ -534,37 +558,6 @@ impl ToolRegistry {
             .restrictions
             .get(agent)
             .is_some_and(|list| list.iter().any(|(_, filter)| !filter.admits(name)))
-    }
-
-    /// The tools one agent may see: its own registrations in registration
-    /// order, then the inherited globals that no restriction the agent holds
-    /// masks (the fr overlay order, which the existing request-header
-    /// anchors depend on; a session's own registrations are outside its own
-    /// capability filter — dsh `view`'s own-layer exemption).
-    fn visible_definitions_for(
-        state: &RegistryState,
-        agent: Option<&str>,
-    ) -> Vec<Arc<dyn ToolDefinition>> {
-        let mut tools: Vec<Arc<dyn ToolDefinition>> = Vec::new();
-        let mut shadowed: HashSet<&str> = HashSet::new();
-        if let Some(agent) = agent
-            && let Some(layer) = state.scoped.get(agent)
-        {
-            for (name, definition) in layer {
-                shadowed.insert(name.as_str());
-                tools.push(Arc::clone(definition));
-            }
-        }
-        for (name, definition) in &state.tools {
-            if shadowed.contains(name.as_str()) {
-                continue;
-            }
-            if agent.is_some_and(|agent| Self::restricts_out(state, agent, name)) {
-                continue;
-            }
-            tools.push(Arc::clone(definition));
-        }
-        tools
     }
 
     /// The model-facing schema names allowed for one agent, BEFORE the
@@ -659,7 +652,7 @@ impl ToolRegistry {
         self: &Arc<Self>,
         definition: Arc<dyn ToolDefinition>,
     ) -> Result<ToolRegistration, RegisterError> {
-        self.register_scope(None, definition)
+        self.register_scope(None, definition, false)
     }
 
     /// Registers a tool in one session's overlay layer (the M3 ACP
@@ -674,7 +667,7 @@ impl ToolRegistry {
         session: &str,
         definition: Arc<dyn ToolDefinition>,
     ) -> Result<ToolRegistration, RegisterError> {
-        self.register_scope(Some(session), definition)
+        self.register_scope(Some(session), definition, false)
     }
 
     /// The shared registration validation and insertion.
@@ -682,6 +675,7 @@ impl ToolRegistry {
         self: &Arc<Self>,
         scope: Option<&str>,
         definition: Arc<dyn ToolDefinition>,
+        conditional: bool,
     ) -> Result<ToolRegistration, RegisterError> {
         let name = definition.name().to_owned();
         let output: &ToolOutput = definition.output();
@@ -732,16 +726,16 @@ impl ToolRegistry {
                 )
             }));
         }
-        match scope {
-            Some(session) => {
-                state
-                    .scoped
-                    .entry(session.to_owned())
-                    .or_default()
-                    .insert(name.clone(), definition);
-            }
-            None => {
-                state.tools.insert(name.clone(), definition);
+        if let Some(session) = scope {
+            state
+                .scoped
+                .entry(session.to_owned())
+                .or_default()
+                .insert(name.clone(), definition);
+        } else {
+            state.tools.insert(name.clone(), definition);
+            if conditional {
+                state.agent_registry.insert(name.clone());
             }
         }
         drop(state);
@@ -750,6 +744,7 @@ impl ToolRegistry {
             registry: Arc::clone(self),
             name,
             scope: scope.map(str::to_owned),
+            conditional,
         })
     }
 
@@ -917,26 +912,7 @@ impl ToolRegistry {
     #[must_use]
     pub fn get_for(&self, agent: Option<&str>, name: &str) -> Option<Arc<dyn ToolDefinition>> {
         let state = recover(&self.state);
-        // A session's own registration is never filtered by its own
-        // restrictions (dsh `view`'s own-layer exemption).
-        if let Some(agent) = agent
-            && let Some(layer) = state.scoped.get(agent)
-            && let Some(definition) = layer.get(name)
-        {
-            return Some(Arc::clone(definition));
-        }
-        if let Some(definition) = state.tools.get(name) {
-            if agent.is_some_and(|agent| Self::restricts_out(&state, agent, name)) {
-                return None;
-            }
-            return Some(Arc::clone(definition));
-        }
-        if Self::mode_in(&state, agent, self.default_mode) != ToolPresentationMode::Native
-            && name == RUN_CODE_NAME
-        {
-            return state.ptc_transport.clone();
-        }
-        None
+        Self::get_for_in(&state, agent, name, self.default_mode)
     }
 
     /// The presentation one agent sees: its own declaration, else the
@@ -1042,25 +1018,6 @@ impl ToolRegistry {
         }
         self.get_for(agent, name)
             .ok_or_else(|| unknown_tool_error(name, None))
-    }
-
-    /// Classifies a pending call; only an exact `true` is parallel, and a
-    /// panicking classifier is exclusive (dsh try/catch fail-closed).
-    #[must_use]
-    pub fn execution_mode(
-        &self,
-        agent: Option<&str>,
-        name: &str,
-        arguments: &Value,
-        nested: bool,
-    ) -> ToolExecutionMode {
-        let Ok(tool) = self.resolve_execution(agent, name, nested) else {
-            return ToolExecutionMode::Exclusive;
-        };
-        match catch_unwind(AssertUnwindSafe(|| tool.concurrency_safe(arguments))) {
-            Ok(Some(true)) => ToolExecutionMode::Parallel,
-            Ok(_) | Err(_) => ToolExecutionMode::Exclusive,
-        }
     }
 
     /// The visible definitions in registration order (global only).
@@ -1394,8 +1351,23 @@ impl ToolRegistry {
         &self,
         input: &ToolExecutionInput,
     ) -> (ToolExecution, Option<ToolExecutionResult>) {
-        let visible = self.get_for(input.agent.as_deref(), &input.name);
-        let collapsed = visible.is_some()
+        let current = self.get_for(input.agent.as_deref(), &input.name);
+        // A model step admits only the exact entries it declared: a call
+        // whose current entry differs from the declared one (or that the
+        // step never declared) resolves no definition, so it fails as
+        // UNKNOWN_TOOL at dispatch (dsh `source.get` with the step).
+        let (visible, step_rejected) = input.tool_step.map_or_else(
+            || (current.clone(), false),
+            |step| {
+                self.declared_definition(step, input.agent.as_deref(), &input.name)
+                    .map_or_else(|| (None, true), |declared| (Some(declared), false))
+            },
+        );
+        // A presentation collapse refuses a model-direct call before policy
+        // (dsh `reject`: the root does not offer the name directly while a
+        // registration exists). A step-undeclared call under the collapse
+        // takes the same refusal.
+        let collapsed = (visible.is_some() || (step_rejected && current.is_some()))
             && self.collapses_for(input.agent.as_deref(), &input.name, input.parent.is_some());
         let mut state = recover(&self.state);
         state.next_token += 1;
@@ -1430,7 +1402,8 @@ impl ToolRegistry {
             arguments: input.arguments.clone(),
             agent: input.agent.clone(),
             route: input.route.clone(),
-            parent: input.parent,
+            tool_step: input.tool_step,
+            parent: input.parent.clone(),
             signal: Arc::clone(&input.signal),
         };
         if collapsed {
@@ -1574,11 +1547,7 @@ impl ToolRegistry {
             view.signal = wrapper_signal;
             return tool_aborted_before_dispatch_result(None);
         }
-        let tool = match self.resolve_execution(
-            view.exec.agent.as_deref(),
-            &view.exec.name,
-            view.exec.nested(),
-        ) {
+        let tool = match self.resolve_execution_for(view.exec) {
             Ok(tool) => tool,
             Err(error) => {
                 view.signal = wrapper_signal;

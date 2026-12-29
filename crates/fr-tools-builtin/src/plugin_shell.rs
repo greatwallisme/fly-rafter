@@ -65,8 +65,8 @@ pub(crate) use activation::WebSection;
 pub(crate) use activation::prompt_sections;
 pub use activation::{
     EV_INBOX_CLAIMED, EV_JOB_SETTLED, EV_SESSION_CREATED, EV_SESSION_DISPOSED, EV_SESSION_EVENT,
-    EVENT_INBOX_CLAIMED, EVENT_JOB_SETTLED, EVENT_SESSION_CREATED, EVENT_SESSION_DISPOSED,
-    EVENT_SESSION_EVENT, PLUGIN_NAME,
+    EVENT_AGENT_CREATED, EVENT_INBOX_CLAIMED, EVENT_JOB_SETTLED, EVENT_SESSION_CREATED,
+    EVENT_SESSION_DISPOSED, EVENT_SESSION_EVENT, PLUGIN_NAME,
 };
 use activation::{
     RegistrationRow, build_web_runtime, declare_change_event, read_default_mode,
@@ -84,6 +84,8 @@ use activation::{SectionGates, prompt_sections_with};
 #[cfg(test)]
 use interactions::{serve_user_questions_answer, serve_user_questions_wait_status};
 
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod projection_cache_tests;
 #[cfg(test)]

@@ -17,11 +17,18 @@ use serde_json::Value;
 /// camelCase shape), the dsh `agent` carrier (the facts object
 /// `WireAssembleContext` serializes, or the legacy session-id string
 /// direct callers still pass), the captured step selection
-/// (`modelSelection`), and the Session's committed section names
-/// (`committedSections`). The set is closed on purpose: a foreign key is a
-/// caller bug, and the `fr-system-prompt` context pin test keeps this list
-/// equal to the serialized field set.
-pub const CONTEXT_KEYS: [&str; 4] = ["sessionId", "agent", "modelSelection", "committedSections"];
+/// (`modelSelection`), the Session's committed section names
+/// (`committedSections`), and the model step whose declared entries the
+/// assembly lists (`toolStep`). The set is closed on purpose: a foreign key
+/// is a caller bug, and the `fr-system-prompt` context pin test keeps this
+/// list equal to the serialized field set.
+pub const CONTEXT_KEYS: [&str; 5] = [
+    "sessionId",
+    "agent",
+    "modelSelection",
+    "committedSections",
+    "toolStep",
+];
 
 /// Reads the assembling session's id out of one context payload.
 ///

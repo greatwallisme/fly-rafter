@@ -28,6 +28,8 @@ pub const METHOD_WAIT_FOR_CHILDREN: u32 = shared::METHOD_WAIT_FOR_CHILDREN;
 pub const METHOD_LIST_CHILDREN: u32 = shared::METHOD_LIST_CHILDREN;
 /// Recursively list reachable catalogs (the dsh `listDescendants`).
 pub const METHOD_LIST_DESCENDANTS: u32 = shared::METHOD_LIST_DESCENDANTS;
+/// Resolve the live subagent tree root of one caller (the dsh `rootOf`).
+pub const METHOD_ROOT_OF: u32 = shared::METHOD_ROOT_OF;
 /// Register one out-of-process provider (the M3 ACP bridge).
 pub const METHOD_REGISTER_EXTERNAL: u32 = shared::METHOD_REGISTER_EXTERNAL;
 /// Dispose every descendant of the given roots child-first (the M3 ACP

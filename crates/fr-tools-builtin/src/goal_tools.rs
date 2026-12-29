@@ -76,6 +76,9 @@ pub struct GoalToolExecution<'a> {
     pub events: Vec<Value>,
     /// The open turn's start seq.
     pub open_turn_start_seq: i64,
+    /// Whether the session header carries the subagent origin (dsh
+    /// `session.header.origin === 'subagent'`; the direct-human gate).
+    pub is_subagent: bool,
 }
 
 /// The hard authority granted to one state-changing call (dsh
@@ -120,7 +123,10 @@ fn goal_error(error: GoalError) -> BodyError {
 
 /// Resolves the immutable event cut and open-turn boundary (dsh
 /// `openTurnEvents`; the turn-boundary projection rides the relay).
-fn open_turn_events(seams: &dyn GoalSeams, session: &str) -> Result<(Vec<Value>, i64), BodyError> {
+fn open_turn_events(
+    seams: &dyn GoalSeams,
+    session: &str,
+) -> Result<(Vec<Value>, i64, bool), BodyError> {
     let boundary = seams
         .projection_state(session, TURN_BOUNDARY_KEY)
         .map_err(|message| harness_error("GOAL_TOOL_DRIVER_REQUIRED", message))?
@@ -135,20 +141,20 @@ fn open_turn_events(seams: &dyn GoalSeams, session: &str) -> Result<(Vec<Value>,
             "goal tools require an open model turn",
         ));
     };
-    let events = read_events(seams, session)?;
-    Ok((events, open_turn_start_seq))
+    let (events, is_subagent) = read_events(seams, session)?;
+    Ok((events, open_turn_start_seq, is_subagent))
 }
 
-/// Reads the session log events (the dsh `snapshotEvents()` face).
-fn read_events(seams: &dyn GoalSeams, session: &str) -> Result<Vec<Value>, BodyError> {
+/// Reads the session log events and the subagent-origin fact (the dsh
+/// `snapshotEvents()` + `session.header.origin` face).
+fn read_events(seams: &dyn GoalSeams, session: &str) -> Result<(Vec<Value>, bool), BodyError> {
     // A live session with nothing stored yet reads as the empty cut
     // (the dsh `snapshotEvents()` on a live session never fails; the
     // store may not have flushed).
-    let events = seams
+    let log = seams
         .read_log(session)
-        .map_err(|message| harness_error("GOAL_TOOL_DRIVER_REQUIRED", message))?
-        .map_or_else(Vec::new, |log| log.events);
-    Ok(events)
+        .map_err(|message| harness_error("GOAL_TOOL_DRIVER_REQUIRED", message))?;
+    Ok(log.map_or_else(|| (Vec::new(), false), |log| (log.events, log.is_subagent)))
 }
 
 /// Resolves and authenticates the calling session and its driver
@@ -168,11 +174,12 @@ pub fn goal_tool_execution<'a>(
             "goal tools require a calling agent",
         ));
     };
-    let (events, open_turn_start_seq) = open_turn_events(seams, session)?;
+    let (events, open_turn_start_seq, is_subagent) = open_turn_events(seams, session)?;
     Ok(GoalToolExecution {
         session,
         events,
         open_turn_start_seq,
+        is_subagent,
     })
 }
 
@@ -192,8 +199,8 @@ fn some_open_turn_event(
 /// Whether the turn carries a host-attested human message (dsh
 /// `hasDirectHumanInput`; the omitted followup/steer source resolves
 /// to `user`, so non-human producers must supply their own source).
-fn has_direct_human_input(execution: &GoalToolExecution<'_>, is_root: bool) -> bool {
-    if !is_root {
+fn has_direct_human_input(execution: &GoalToolExecution<'_>) -> bool {
+    if execution.is_subagent {
         return false;
     }
     some_open_turn_event(execution, |event| {
@@ -236,11 +243,8 @@ fn is_matching_goal_round(execution: &GoalToolExecution<'_>, goal: &GoalView) ->
 /// # Errors
 ///
 /// The dsh refusal text, verbatim.
-pub fn require_direct_human(
-    execution: &GoalToolExecution<'_>,
-    is_root: bool,
-) -> Result<(), BodyError> {
-    if has_direct_human_input(execution, is_root) {
+pub fn require_direct_human(execution: &GoalToolExecution<'_>) -> Result<(), BodyError> {
+    if has_direct_human_input(execution) {
         return Ok(());
     }
     Err(harness_error(
@@ -257,10 +261,9 @@ pub fn require_direct_human(
 /// The dsh refusal text, verbatim.
 pub fn completion_authority(
     execution: &GoalToolExecution<'_>,
-    is_root: bool,
     goal: Option<GoalView>,
 ) -> Result<GoalToolAuthority, BodyError> {
-    if has_direct_human_input(execution, is_root) {
+    if has_direct_human_input(execution) {
         return Ok(GoalToolAuthority::DirectHuman);
     }
     if let Some(goal) = goal
@@ -474,7 +477,7 @@ pub fn execute_create(
     agent: Option<&str>,
 ) -> Result<Value, BodyError> {
     let execution = goal_tool_execution(agent, goals.seams())?;
-    require_direct_human(&execution, true)?;
+    require_direct_human(&execution)?;
     let request = CreateGoalRequest {
         objective: args
             .get("objective")
@@ -531,7 +534,7 @@ pub fn execute_update(
         },
     };
     if args.get("action").and_then(Value::as_str) == Some("edit") {
-        require_direct_human(&execution, true)?;
+        require_direct_human(&execution)?;
         if has_text(blocked_reason) {
             return Err(harness_error(
                 "GOAL_TOOL_INVALID_UPDATE",
@@ -554,7 +557,7 @@ pub fn execute_update(
         args.get("action").and_then(Value::as_str),
         Some("pause" | "resume")
     ) {
-        require_direct_human(&execution, true)?;
+        require_direct_human(&execution)?;
         if has_text(objective)
             || has_round_cap(args.get("max_goal_rounds"))
             || has_text(blocked_reason)
@@ -595,7 +598,7 @@ pub fn execute_update(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let current = goals.get(execution.session).map_err(goal_error)?;
-    let authority = completion_authority(&execution, true, current)?;
+    let authority = completion_authority(&execution, current)?;
     if has_text(objective) || has_round_cap(args.get("max_goal_rounds")) {
         return Err(harness_error(
             "GOAL_TOOL_INVALID_UPDATE",
@@ -829,6 +832,7 @@ mod flow_tests {
     struct ScriptedSeams {
         logs: std::sync::Mutex<std::collections::HashMap<String, Vec<Value>>>,
         boundary: std::sync::Mutex<Option<Value>>,
+        subagent: std::sync::Mutex<bool>,
     }
 
     impl GoalSeams for ScriptedSeams {
@@ -841,6 +845,7 @@ mod flow_tests {
                 .map(|events| ColdGoalLog {
                     inherited_event_count: 0,
                     events: events.clone(),
+                    is_subagent: *self.subagent.lock().expect("lock"),
                 }))
         }
 
@@ -879,6 +884,11 @@ mod flow_tests {
             let cloned = std::sync::Arc::clone(&seams);
             let goals = Goals::with_clock(Box::new(ClonedSeams(cloned)), Box::new(|| 1_000));
             Self { goals, seams }
+        }
+
+        /// Marks the session as a subagent-origin child.
+        fn with_subagent(&self) {
+            *self.seams.subagent.lock().expect("lock") = true;
         }
 
         /// Seeds one host-attested human message into the open turn.
@@ -940,6 +950,25 @@ mod flow_tests {
             execute_get(&rig.goals, Some("s1")).expect("get runs"),
             json!({ "goal": Value::Null })
         );
+        let refusal =
+            execute_create(&rig.goals, &json!({ "objective": "ship it" }), Some("s1")).unwrap_err();
+        assert_eq!(
+            refusal.code.as_deref(),
+            Some("GOAL_TOOL_AUTHORITY_REQUIRED")
+        );
+        assert_eq!(
+            refusal.message,
+            "this goal operation requires a direct human turn on a top-level agent"
+        );
+    }
+
+    /// A subagent-origin session refuses the direct-human gate even with a
+    /// human message in the open turn (dsh `hasDirectHumanInput`).
+    #[test]
+    fn subagent_origin_refuses_the_direct_human_gate() {
+        let rig = Rig::new(true);
+        rig.with_human_message();
+        rig.with_subagent();
         let refusal =
             execute_create(&rig.goals, &json!({ "objective": "ship it" }), Some("s1")).unwrap_err();
         assert_eq!(
@@ -1145,8 +1174,9 @@ mod flow_tests {
                 "data": { "source": { "kind": "goal", "goalId": id, "revision": 1, "round": 2 } },
             })],
             open_turn_start_seq: 0,
+            is_subagent: false,
         };
-        let authority = completion_authority(&execution, false, Some(view.clone())).expect("round");
+        let authority = completion_authority(&execution, Some(view.clone())).expect("round");
         assert!(matches!(authority, GoalToolAuthority::GoalRound(_)));
         assert_eq!(
             harness_error(

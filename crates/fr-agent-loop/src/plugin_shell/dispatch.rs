@@ -95,6 +95,11 @@ pub(super) fn status_reply(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<
             reply["model"] = serde_json::Value::String(model);
         }
     }
+    // The configured output-token limit (dsh `agent.options.maxTokens`; the
+    // subagent child-route inheritance reads it).
+    if let Some(max_tokens) = mailbox.declared_options().max_tokens {
+        reply["maxTokens"] = serde_json::Value::from(max_tokens);
+    }
     Ok(serde_json::to_vec(&reply).unwrap_or_default())
 }
 

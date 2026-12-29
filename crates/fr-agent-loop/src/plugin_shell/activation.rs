@@ -156,7 +156,15 @@ pub(super) unsafe extern "C" fn setup(
     // (agent inject) — receive the capability through this grant instead.
     // The targets are committed by the inject chain (skills →
     // tools-builtin → working-directory), so the timing holds.
-    for target in ["builtin-tools", "working-directory", "approval"] {
+    // `system-prompt` resolves the provider/model prompt variable endpoints
+    // (registered on this activation's agent service) through its own
+    // outbound link, so it needs the same grant.
+    for target in [
+        "builtin-tools",
+        "working-directory",
+        "approval",
+        "system-prompt",
+    ] {
         if let Err(error) = outbound.grant(target, fr_wire::services::agent::SERVICE_NAME) {
             eprintln!("fr-agent-loop: grant {target} <- agent failed: {error:?}");
             return std::ptr::null_mut();

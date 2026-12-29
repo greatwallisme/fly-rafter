@@ -237,6 +237,18 @@ impl Runtime {
         Ok(json!({ "entries": rows.iter().map(control::output_row).collect::<Vec<_>>() }))
     }
 
+    /// Serves `rootOf` (`METHOD_ROOT_OF`): the live subagent tree root of
+    /// one caller.
+    ///
+    /// # Errors
+    ///
+    /// The unauthorized refusal JSON body.
+    pub fn root_of(&self, request: &Value) -> Result<Value, SubagentError> {
+        let caller = string_field(request, "agent")?.to_owned();
+        let root = self.manager.root_of(&caller)?;
+        Ok(json!({ "root": root }))
+    }
+
     /// Serves the descendant listing tool body (`METHOD_LIST_AGENTS_TOOL_EXECUTE`).
     ///
     /// # Errors

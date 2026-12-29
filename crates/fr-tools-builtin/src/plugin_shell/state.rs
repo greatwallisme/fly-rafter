@@ -417,20 +417,21 @@ impl BuiltinState {
         };
         let answerers = Arc::new(crate::user_questions::Answerers::new());
         let ask_answerers = Arc::clone(&answerers);
-        let ask =
-            crate::interaction_tools::InteractionState::production_ask_with(move |questions| {
-                answer_via_endpoints(link, &ask_answerers, questions)
-            });
+        let ask = crate::interaction_tools::InteractionState::production_ask_with(
+            move |questions| answer_via_endpoints(link, &ask_answerers, questions),
+            move |agent| !crate::plugin_shell::goal_and_plan::session_is_subagent(link, agent),
+        );
+        let plans = Arc::new(crate::plan_controller::PlanController::new(Box::new(
+            WirePlanSeams { link },
+        )));
         let interactions = Arc::new(crate::interaction_tools::InteractionState {
             questions: crate::user_questions::TimedWaits::default(),
             plans: Box::new(WireGoalSeams { link }),
             ask,
             disposed: false,
             user_questions_present: true,
+            plan_controller: Some(Arc::clone(&plans)),
         });
-        let plans = Arc::new(crate::plan_controller::PlanController::new(Box::new(
-            WirePlanSeams { link },
-        )));
         let session_query = Arc::new(crate::session_query_tools::SessionQueryRuntime {
             engine: Arc::new(crate::session_query::SessionQueryEngine::new(
                 Arc::new(WireSessionQuery { link }),
@@ -534,6 +535,10 @@ impl BuiltinState {
             web_config,
             terminal_config,
         )?;
+        // Agents created before this service loaded receive no creation
+        // event (dsh `agents.list()` at load): offer the exit tool to every
+        // live Agent whose plan mode was already entered.
+        plans.offer_exit_all();
 
         // The last fallible cross-plugin step: the idempotent vocabulary
         // declaration. A failure here still delivers the watch releases,

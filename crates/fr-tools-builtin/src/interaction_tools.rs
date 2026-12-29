@@ -80,6 +80,9 @@ pub struct InteractionState {
     /// `ctx.get('userQuestions')`); true across M1, the in-crate
     /// service always composes.
     pub user_questions_present: bool,
+    /// The plan-mode controller (the approved review records the silent
+    /// exit selection and keeps the exit tool offered).
+    pub plan_controller: Option<std::sync::Arc<crate::plan_controller::PlanController>>,
 }
 
 impl std::fmt::Debug for InteractionState {
@@ -93,15 +96,19 @@ impl std::fmt::Debug for InteractionState {
 
 impl InteractionState {
     /// The production ask face over the registered answerer endpoint
-    /// chain (the M2 TUI surface; single live root).
-    pub fn production_ask_with<F>(answerer: F) -> AskFace
+    /// chain (the M2 TUI surface; the root check reads the live subagent
+    /// tree, dsh `rootOf(agent) === agent`).
+    pub fn production_ask_with<F, R>(answerer: F, root_check: R) -> AskFace
     where
         F: Fn(&[Question]) -> Result<Value, UserQuestionError> + Send + Sync + 'static,
+        R: Fn(&str) -> bool + Send + Sync + 'static,
     {
         Box::new(move |request, _seams| {
+            let caller_root = request.agent.as_deref().is_none_or(&root_check);
             let seams = AskSeams {
                 answerer: Some(&answerer),
-                ..AskSeams::default()
+                caller_live: true,
+                caller_root,
             };
             crate::user_questions::ask(request, &seams)
         })
@@ -450,6 +457,12 @@ pub fn execute_exit(
             format!("The user chose to keep planning; their feedback: {feedback}")
         }));
     }
+    // Keep plan guidance for the rest of this assistant tool batch: the
+    // silent selection is appended at the next accepted in-turn pre-step,
+    // and the exit tool stays offered (dsh `pendingIntents.set` + `offerExit`).
+    if let Some(controller) = &state.plan_controller {
+        controller.approve_exit(agent).map_err(BodyError::plain)?;
+    }
     Ok(json!({ "approved": true }))
 }
 
@@ -520,6 +533,7 @@ mod tests {
             }),
             disposed: false,
             user_questions_present: true,
+            plan_controller: None,
         }
     }
 
@@ -552,6 +566,7 @@ mod tests {
             ask: InteractionState::production_ask(),
             disposed: false,
             user_questions_present: true,
+            plan_controller: None,
         };
         let args = json!({ "questions": [
             { "id": "q1", "question": "Pick", "header": "H",

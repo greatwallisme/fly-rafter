@@ -296,3 +296,36 @@ fn skills_transform_failure_fails_the_step_boundary() {
     );
     drop(session);
 }
+
+/// The model step captures the tool declarations before assembly and
+/// releases them after the step; every call of the step carries the step
+/// id (dsh `ToolStep.capture` + `tools.execute({toolStep})`).
+#[test]
+fn the_model_step_captures_and_releases_its_tool_declarations() {
+    let harness = harness_with(
+        vec![read_call_script(), ScriptedLlm::text_generation("done")],
+        ToolExecutionMode::Parallel,
+        false,
+        Vec::new(),
+        10,
+        |_| {},
+        None,
+    );
+    let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+    harness.mailbox.enqueue(InboundCommand::Input {
+        target: crate::inbox::InboxTarget::NextTurn,
+        message: user_message("m1", "task"),
+        wakeup: true,
+    });
+    wait_for(
+        &harness.session,
+        |session| !session.typed("turn/end").is_empty(),
+        "the tool turn ends",
+    );
+    drop(thread);
+    let tools = harness.tools.lock().expect("tools lock");
+    assert_eq!(tools.captured, 2, "one capture per model step");
+    assert_eq!(tools.dispatches.len(), 1);
+    assert_eq!(tools.dispatches[0].tool_step, Some(7));
+    assert_eq!(tools.released, vec![7, 7], "each step releases its capture");
+}

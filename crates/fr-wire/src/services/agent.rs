@@ -76,6 +76,9 @@ pub mod agent {
     /// `{sessionId}` → `{live}` — liveness probe; never creates the
     /// session mailbox (the dsh `agents.get` liveness read).
     pub const METHOD_LIVE: u32 = 12;
+    /// `{}` → `{sessionIds}` — the live Agent session ids (the dsh
+    /// `agents.list()` read; the plan-mode load-time exit-tool offer).
+    pub const METHOD_LIST: u32 = 26;
     /// Realm-spawned child handshake (`{"role":"child"}` → `{adopted: true}`).
     ///
     /// The parent activation calls it on its realm-spawned child before
@@ -655,6 +658,14 @@ pub mod tools {
     /// Declares one calling agent's presentation mode (dsh `presentAs`;
     /// the preset executor's ptc face).
     pub const METHOD_PRESENT_AS: u32 = 23;
+    /// Captures one model step's declared entries (dsh `ToolStep.capture`;
+    /// `{agent?}` → `{step}`).
+    pub const METHOD_CAPTURE_STEP: u32 = 24;
+    /// Releases one captured model step (`{step}` → `{}`).
+    pub const METHOD_RELEASE_STEP: u32 = 25;
+    /// Replaces the registered tools one Agent sees (dsh
+    /// `AgentToolRegistry.set`; `{agent, names}` → `{}`).
+    pub const METHOD_SET_AGENT_TOOLS: u32 = 26;
 
     /// The decision stages accepting endpoint registration (Q101′A); the
     /// serde kebab-case forms are the dsh event names verbatim.

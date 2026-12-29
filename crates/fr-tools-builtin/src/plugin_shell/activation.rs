@@ -63,6 +63,9 @@ pub const EVENT_SESSION_CREATED: &str = fr_wire::services::events::EVENT_SESSION
 /// the host pump re-emits it under the dsh `session/disposed` word).
 pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
 
+/// The agent-created event (the plan-mode exit-tool offer edge).
+pub const EVENT_AGENT_CREATED: &str = fr_wire::services::events::EVENT_AGENT_CREATED;
+
 /// The static descriptor: one provided service, fourteen injected
 /// seams (the terminals band rides the baked-gated terminal family)
 /// (the search tools' subprocess face rides the injection), and the
@@ -328,15 +331,22 @@ pub(super) unsafe extern "C" fn on_event(
     let outcome = match event {
         EV_JOB_SETTLED => handle_job_settled(state, payload),
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
-        EV_SESSION_EVENT => handle_session_event(&state.link, &state.projections, payload),
+        EV_SESSION_EVENT => {
+            handle_session_event(&state.link, &state.projections, &state.plans, payload)
+        }
         EV_SESSION_CREATED => handle_session_created(&state.link, &state.projections, payload),
         EV_SESSION_DISPOSED => handle_session_disposed(&state.projections, payload),
         _ => Err(format!("unknown event id {event}")),
     };
     match outcome {
         Ok(()) => {
-            // SAFETY: host buffer contract; an empty JSON object reply.
-            if unsafe { write_out(b"{}", out, cap, out_len) } {
+            // Echo the input payload: a serial dispatch hands each listener's
+            // reply to the next listener, so the chain keeps the original
+            // payload for later listeners (e.g. the hooks SessionStart
+            // bridge); a non-null reply would bail the chain.
+            let reply: &[u8] = if payload.is_empty() { b"null" } else { payload };
+            // SAFETY: host buffer contract.
+            if unsafe { write_out(reply, out, cap, out_len) } {
                 STATUS_OK
             } else {
                 STATUS_CAPACITY
@@ -485,6 +495,7 @@ pub(super) fn projection_relevant_event(kind: &str) -> bool {
 pub(super) fn handle_session_event(
     link: &HostLink,
     state: &std::sync::Mutex<ProjectionState>,
+    plans: &crate::plan_controller::PlanController,
     payload: &[u8],
 ) -> Result<(), String> {
     let header: SessionEventHeaderMirror = serde_json::from_slice(payload)
@@ -567,6 +578,12 @@ pub(super) fn handle_session_event(
             changes,
         )
         .ok_or_else(|| "projection state push failed".to_owned())?;
+    }
+    // A blank Session's preset change moves its live Agent into this
+    // service's scope without a creation event (dsh `agent-preset/selected`
+    // listener): offer the exit tool again.
+    if kind == "agent-preset/selected" {
+        plans.offer_exit_for(&header.session_id);
     }
     let is_turn_end = kind == fr_wire::event::event_type::TURN_END;
     // The turn/end checkpoint runs after this registrant's fold: the cache
@@ -962,36 +979,6 @@ pub fn prompt_sections_with(
             Some("pwsh"),
         ),
         (
-            "tool:read".to_owned(),
-            1100.0,
-            crate::catalog_gen::READ_SECTION_TEXT.to_owned(),
-            Some("read"),
-        ),
-        (
-            "tool:write".to_owned(),
-            1200.0,
-            crate::fs_tools::write_section_text(true),
-            Some("write"),
-        ),
-        (
-            "tool:edit".to_owned(),
-            1300.0,
-            crate::catalog_gen::EDIT_SECTION_TEXT.to_owned(),
-            Some("edit"),
-        ),
-        (
-            "tool:glob".to_owned(),
-            1400.0,
-            crate::catalog_gen::GLOB_SECTION_TEXT.to_owned(),
-            Some("glob"),
-        ),
-        (
-            "tool:grep".to_owned(),
-            1500.0,
-            crate::search_tools::grep_section_text(true),
-            Some("grep"),
-        ),
-        (
             "tool:goal".to_owned(),
             2400.0,
             crate::schema::goal_section_text(crate::goal_tools::BAKED_BLOCKED_AFTER),
@@ -1040,10 +1027,10 @@ pub fn prompt_sections_with(
     sections
 }
 
-/// Registers the dynamic `plan:policy` section (the dsh
-/// `ctx.systemPrompt.section` text fn over the wire textProvider
-/// endpoint; the deployment guidance renders only while plan mode is
-/// active or pending for the assembling session).
+/// Registers the dynamic `plan:policy` and `plan:status` sections (the dsh
+/// `ctx.systemPrompt.section` text fns over the wire textProvider
+/// endpoints; the deployment guidance renders only while plan mode is
+/// entered or pending for the assembling session).
 pub(super) fn register_plan_policy_section(link: &HostLink) -> Option<()> {
     step(
         link,
@@ -1052,10 +1039,30 @@ pub(super) fn register_plan_policy_section(link: &HostLink) -> Option<()> {
         serde_json::to_vec(&json!({
             "name": crate::plan_mode::POLICY_SECTION,
             "order": 500.0,
+            "retirement": crate::plan_mode::POLICY_SECTION_RETIREMENT,
             "text": {
                 "textProvider": {
                     "service": crate::service::SERVICE_NAME,
                     "method": crate::service::METHOD_PLAN_POLICY_SECTION,
+                },
+            },
+        }))
+        .ok()?
+        .as_slice(),
+    )?;
+    step(
+        link,
+        fr_wire::services::system_prompt::SERVICE_NAME,
+        fr_wire::services::system_prompt::METHOD_REGISTER_SECTION,
+        serde_json::to_vec(&json!({
+            "name": crate::plan_mode::STATUS_SECTION,
+            "order": 501.0,
+            "retirement": crate::plan_mode::STATUS_SECTION_RETIREMENT,
+            "replacement": "",
+            "text": {
+                "textProvider": {
+                    "service": crate::service::SERVICE_NAME,
+                    "method": crate::service::METHOD_PLAN_STATUS_SECTION,
                 },
             },
         }))

@@ -95,6 +95,7 @@ fn the_context_key_set_is_pinned_to_the_serialized_shape() {
             reasoning_effort: None,
         }),
         committed_sections: Some(vec!["a".to_owned()]),
+        tool_step: Some(7),
     };
     let serialized = serde_json::to_value(&full).expect("the full context encodes");
     let keys: Vec<&str> = serialized

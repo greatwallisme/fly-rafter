@@ -101,6 +101,7 @@ fn execution_from_wire(exec: WireExecution) -> ToolExecution {
         name: exec.name,
         arguments: exec.arguments,
         route: exec.route,
+        tool_step: exec.tool_step,
     }
 }
 
@@ -142,6 +143,7 @@ impl ToolsFace for ToolsClient {
             arguments: exec.arguments.clone(),
             nested: false,
             agent: Some(self.agent.clone()),
+            tool_step: exec.tool_step,
         };
         let Ok(reply) = self.require(METHOD_EXECUTION_MODE, &request) else {
             return ToolExecutionMode::Exclusive;
@@ -164,6 +166,7 @@ impl ToolsFace for ToolsClient {
             arguments: exec.arguments.clone(),
             agent: Some(self.agent.clone()),
             route: exec.route.clone(),
+            tool_step: exec.tool_step,
             parent: None,
         };
         let reply = self.require(METHOD_PREPARE, &call)?;
@@ -334,6 +337,33 @@ impl ToolsFace for ToolsClient {
             let _ = self.require(METHOD_CANCEL, &CancelRequest { token });
         }
     }
+
+    /// Captures the entries the registry offers this Agent now (dsh
+    /// `ToolStep.capture`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the capture transport or decode failure text.
+    fn capture_step(&mut self) -> Result<u64, String> {
+        let reply = self.require(
+            fr_wire::services::tools::METHOD_CAPTURE_STEP,
+            &serde_json::json!({ "agent": self.agent }),
+        )?;
+        let parsed: serde_json::Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("tools capture-step reply is invalid: {error}"))?;
+        parsed
+            .get("step")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "tools capture-step reply carries no step".to_owned())
+    }
+
+    /// Releases one captured model step.
+    fn release_step(&mut self, step: u64) {
+        let _ = self.require(
+            fr_wire::services::tools::METHOD_RELEASE_STEP,
+            &serde_json::json!({ "step": step }),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -478,6 +508,7 @@ mod tests {
             name: "echo".to_owned(),
             arguments: serde_json::json!({ "value": "x" }),
             route: None,
+            tool_step: None,
         }
     }
 
@@ -603,6 +634,7 @@ mod tests {
             name: "missing".to_owned(),
             arguments: serde_json::json!({}),
             route: None,
+            tool_step: None,
         };
         let ToolPrepared::Dispatch { exec: minted } =
             client.prepare(&missing).expect("prepare over the wire")

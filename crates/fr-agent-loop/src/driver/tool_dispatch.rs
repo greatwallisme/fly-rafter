@@ -31,10 +31,15 @@ pub(super) struct ToolGroup<'a> {
     touched_paths: &'a mut Vec<String>,
     next_id: &'a dyn Fn() -> MessageId,
     current_route: Option<ToolRoute>,
+    tool_step: Option<u64>,
     max_parallel: usize,
 }
 
 impl<'a> ToolGroup<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the group carries the step's route and tool-step facts beside the pipeline seams"
+    )]
     pub(super) fn new(
         tools: &'a mut dyn ToolsFace,
         events: &'a mut dyn EventSink,
@@ -42,6 +47,7 @@ impl<'a> ToolGroup<'a> {
         touched_paths: &'a mut Vec<String>,
         next_id: &'a dyn Fn() -> MessageId,
         current_route: Option<ToolRoute>,
+        tool_step: Option<u64>,
         max_parallel: usize,
     ) -> Self {
         Self {
@@ -51,6 +57,7 @@ impl<'a> ToolGroup<'a> {
             touched_paths,
             next_id,
             current_route,
+            tool_step,
             max_parallel,
         }
     }
@@ -63,6 +70,7 @@ impl<'a> ToolGroup<'a> {
                 name: view.name.clone(),
                 raw_arguments: view.raw_arguments.clone(),
                 route: self.current_route.clone(),
+                tool_step: self.tool_step,
             })
             .collect()
     }

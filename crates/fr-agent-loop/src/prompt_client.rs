@@ -125,6 +125,7 @@ impl SystemPromptClient {
                 reasoning_effort: facts.reasoning_effort.clone(),
             }),
             committed_sections: facts.committed_sections.clone(),
+            tool_step: facts.tool_step,
         }
     }
 }

@@ -183,6 +183,9 @@ pub(super) fn register_tools(
         if let Some(timeout_ms) = timeout_ms {
             registration["timeoutMs"] = json!(timeout_ms);
         }
+        if let Some(guidance) = guidance_for(name) {
+            registration["guidance"] = guidance;
+        }
         step(
             link,
             fr_wire::services::tools::SERVICE_NAME,
@@ -1125,9 +1128,51 @@ pub fn ask_user_question_registration() -> Value {
     })
 }
 
+/// The system prompt guidance a tool registration carries (dsh
+/// `ToolDefinition.guidance`): the section renders only while the viewing
+/// scope's registrations resolve the tool.
+fn guidance_for(name: &str) -> Option<Value> {
+    let (order, text, retirement) = match name {
+        "read" => (
+            1100.0,
+            crate::catalog_gen::READ_SECTION_TEXT.to_owned(),
+            "The read tool is no longer available. Its guidance no longer applies.",
+        ),
+        "write" => (
+            1200.0,
+            crate::fs_tools::write_section_text(true),
+            "The write tool is no longer available. Its guidance no longer applies.",
+        ),
+        "edit" => (
+            1300.0,
+            crate::catalog_gen::EDIT_SECTION_TEXT.to_owned(),
+            "The edit tool is no longer available. Its guidance no longer applies.",
+        ),
+        "glob" => (
+            1400.0,
+            crate::catalog_gen::GLOB_SECTION_TEXT.to_owned(),
+            "The glob tool is no longer available. Its guidance no longer applies.",
+        ),
+        "grep" => (
+            1500.0,
+            crate::search_tools::grep_section_text(true),
+            "The grep tool is no longer available. Its guidance no longer applies.",
+        ),
+        _ => return None,
+    };
+    Some(json!({
+        "order": order,
+        "text": text,
+        "retirement": retirement,
+    }))
+}
+
 /// The `exit_plan_mode` registration row (dsh plan-mode
-/// `ctx.tools.register`: the catalog-stable schema that stays mounted
-/// while plan mode is inactive).
+/// `ctx.tools.register`).
+///
+/// The catalog-stable schema stays mounted while plan mode is inactive;
+/// it is declared to an Agent only after its plan mode is selected or
+/// entered.
 #[must_use]
 pub fn exit_plan_mode_registration() -> Value {
     json!({
@@ -1153,6 +1198,7 @@ pub fn exit_plan_mode_registration() -> Value {
             "service": crate::service::SERVICE_NAME,
             "method": crate::service::METHOD_EXIT_PLAN_PRESENT_RESULT,
         },
+        "conditional": true,
     })
 }
 

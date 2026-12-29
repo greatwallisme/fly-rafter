@@ -18,6 +18,8 @@ use crate::render;
 use crate::shell_env::ShellEnvRegistry;
 use crate::tools;
 
+mod plan;
+
 /// The service name this face provides.
 pub const SERVICE_NAME: &str = "builtin-tools";
 
@@ -178,6 +180,8 @@ pub const METHOD_USER_QUESTIONS_VIEW: u32 = 923;
 /// Method selector: the `plan` projection's wire view (`{active,
 /// pending}`).
 pub const METHOD_PLAN_VIEW: u32 = 924;
+/// Method selector: the dynamic `plan:status` section text endpoint.
+pub const METHOD_PLAN_STATUS_SECTION: u32 = 925;
 /// Method selector: the `job_output` tool body.
 pub const METHOD_JOB_OUTPUT_EXECUTE: u32 = 102;
 /// Method selector: the `job_output` render projection.
@@ -1480,35 +1484,10 @@ impl BuiltinTools {
                 ))
             }
             METHOD_PLAN_POLICY_SECTION => {
-                // The dsh section text fn: the deployment guidance only
-                // renders while plan mode is active or pending for the
-                // assembling context's session; without a session the
-                // dsh arm returns empty.
-                let context = request;
-                let session = context.get("sessionId").and_then(Value::as_str);
-                let text = session.map_or_else(String::new, |session| {
-                    let plans = &self.interactions.plans;
-                    plans
-                        .projection_state(session, crate::plan_mode::PROJECTION_KEY)
-                        .ok()
-                        .flatten()
-                        .map(|state| {
-                            let logged = crate::plan_mode::logged_active(Some(&state));
-                            let pending =
-                                state.get("wanted").is_some_and(|wanted| !wanted.is_null())
-                                    || state
-                                        .pointer("/running/wanted")
-                                        .is_some_and(|wanted| !wanted.is_null());
-                            if logged || pending {
-                                crate::catalog_gen::PLAN_MODE_SECTION_TEXT.to_owned()
-                            } else {
-                                String::new()
-                            }
-                        })
-                        .unwrap_or_default()
-                });
-                return serde_json::to_vec(&text)
-                    .map_err(|error| format!("section text encode failed: {error}"));
+                return self.serve_plan_section_text(&request, false);
+            }
+            METHOD_PLAN_STATUS_SECTION => {
+                return self.serve_plan_section_text(&request, true);
             }
             METHOD_PERSISTENT_SHELL_REGISTRATIONS => Self::serve_persistent_shell_registrations(
                 &request,

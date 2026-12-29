@@ -40,6 +40,10 @@ use crate::types::{
     ToolExecutionToken, ToolPresentationMode, text_content,
 };
 
+mod step;
+pub use step::WireToolCallParent;
+use step::wire_schemas_scope;
+
 /// The service name this face provides.
 pub const SERVICE_NAME: &str = "tools";
 
@@ -265,6 +269,9 @@ struct WireRegistration {
     /// Kept alive for its `Drop` (the deregistration disposer).
     _registration: crate::registry::ToolRegistration,
     owner: Option<u64>,
+    /// The system-prompt section this tool's guidance registered, when any
+    /// (unregistered with the tool).
+    guidance_section: Option<String>,
 }
 
 /// One server-held restriction with its request fingerprint (the
@@ -398,9 +405,12 @@ pub struct WireExecution {
     /// The model route the call executes under, when the caller knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<crate::types::ToolRoute>,
-    /// Token of the enclosing transport execution, when nested.
+    /// Model step whose declarations admit this call (dsh `ToolStep`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<ToolExecutionToken>,
+    pub tool_step: Option<u64>,
+    /// The enclosing program execution, when nested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::types::ToolCallParent>,
 }
 
 /// Projects one execution onto its wire form.
@@ -415,7 +425,8 @@ pub fn wire_execution(exec: &ToolExecution) -> WireExecution {
         arguments: exec.arguments.clone(),
         agent: exec.agent.clone(),
         route: exec.route.clone(),
-        parent: exec.parent,
+        tool_step: exec.tool_step,
+        parent: exec.parent.clone(),
     }
 }
 
@@ -441,9 +452,12 @@ pub struct WireCall {
     /// The model route the call executes under, when the caller knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<crate::types::ToolRoute>,
-    /// Token of the enclosing transport execution, when nested.
+    /// Model step whose declarations admit this call (dsh `ToolStep`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<ToolExecutionToken>,
+    pub tool_step: Option<u64>,
+    /// The enclosing program execution, when nested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<WireToolCallParent>,
 }
 
 impl WireCall {
@@ -459,7 +473,8 @@ impl WireCall {
             arguments: self.arguments,
             agent: self.agent,
             route: self.route,
-            parent: self.parent,
+            tool_step: self.tool_step,
+            parent: self.parent.map(WireToolCallParent::into_parent),
             signal: ToolSignal::plain(DeadlineSignal::new()),
         }
     }
@@ -524,6 +539,9 @@ pub struct ExecutionModeRequest {
     /// overlay scope).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Model step whose declarations admit the call (dsh `ToolStep`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_step: Option<u64>,
 }
 
 /// The dispatch request (fast-path enqueue).
@@ -1003,23 +1021,6 @@ pub enum LogReply {
 /// Reads the optional calling-agent scope from a read payload: the
 /// system-prompt assemble context carries `sessionId`, while direct callers
 /// may send `agent`.
-/// Decodes the optional scope and the caller's cached schema revision for
-/// `wire-schemas`; the small context object is the only payload parsed here.
-fn wire_schemas_scope(payload: &[u8]) -> Result<(Option<String>, Option<u64>), ServiceError> {
-    if payload.is_empty() {
-        return Ok((None, None));
-    }
-    let value: Value = serde_json::from_slice(payload)
-        .map_err(|error| ServiceError(format!("scope payload decode failed: {error}")))?;
-    let agent = value
-        .get("agent")
-        .and_then(Value::as_str)
-        .or_else(|| value.get("sessionId").and_then(Value::as_str))
-        .map(str::to_owned);
-    let revision = value.get("schemaRevision").and_then(Value::as_u64);
-    Ok((agent, revision))
-}
-
 fn scoped_agent_field(payload: &[u8]) -> Result<Option<String>, ServiceError> {
     if payload.is_empty() {
         return Ok(None);
@@ -1762,11 +1763,12 @@ impl ToolsService {
             METHOD_UNREGISTER_LISTENER => self.serve_unregister_listener(payload),
             METHOD_EXECUTION_MODE => {
                 let request: ExecutionModeRequest = decode(payload, "execution-mode")?;
-                let mode = self.registry.execution_mode(
+                let mode = self.registry.execution_mode_for(
                     request.agent.as_deref(),
                     &request.name,
                     &request.arguments,
                     request.nested,
+                    request.tool_step,
                 );
                 encode(&mode)
             }
@@ -1811,13 +1813,20 @@ impl ToolsService {
                 encode(&result)
             }
             METHOD_WIRE_SCHEMAS => {
-                let (agent, known_revision) = wire_schemas_scope(payload)?;
+                let (agent, known_revision, tool_step) = wire_schemas_scope(payload)?;
                 let revision = self.registry.revision();
                 if known_revision == Some(revision) {
                     return encode(&serde_json::json!({
                         "unchanged": true,
                         "revision": revision,
                     }));
+                }
+                // A model step's declarations come from its captured entries
+                // (dsh `ToolStep.declarations`), not the registry's current
+                // view: additions and replacements made while the model
+                // responds take effect in the next step.
+                if let Some(step) = tool_step {
+                    return self.serve_wire_schemas_step(agent.as_deref(), step, revision);
                 }
                 if let Some((cached_revision, body)) = self.schema_cache.get(&agent)
                     && *cached_revision == revision
@@ -1877,6 +1886,9 @@ impl ToolsService {
             fr_wire::services::tools::METHOD_RELEASE_BY_OWNER => self.serve_release(payload),
             fr_wire::services::tools::METHOD_RESTRICT => self.serve_restrict(payload),
             fr_wire::services::tools::METHOD_PRESENT_AS => self.serve_present_as(payload),
+            fr_wire::services::tools::METHOD_CAPTURE_STEP => self.serve_capture_step(payload),
+            fr_wire::services::tools::METHOD_RELEASE_STEP => self.serve_release_step(payload),
+            fr_wire::services::tools::METHOD_SET_AGENT_TOOLS => self.serve_set_agent_tools(payload),
             METHOD_SET_PTC_TRANSPORT
             | METHOD_LIST_ALL
             | METHOD_DEFER_CONTEXTS
@@ -1902,66 +1914,36 @@ impl ToolsService {
         self.prune_dead_wire_registrations();
         let request: WireToolRegistration = decode(payload, "register")?;
         let scope = request.agent.clone();
+        let conditional = request.conditional.unwrap_or(false);
         let definition = WireToolDefinition::build(seam, request, Arc::clone(&self.interner));
         let name = crate::definition::ToolDefinition::name(&definition).to_owned();
+        let guidance = crate::definition::ToolDefinition::guidance(&definition).cloned();
         let registration = match &scope {
             Some(agent) => self.registry.register_scoped(agent, Arc::new(definition)),
+            None if conditional => self.registry.register_agent_tool(Arc::new(definition)),
             None => self.registry.register(Arc::new(definition)),
         }
         .map_err(|error| ServiceError(error.to_string()))?;
+        let guidance_section = match &guidance {
+            Some(guidance) => match self.register_guidance(&name, guidance) {
+                Ok(section) => Some(section),
+                Err(error) => {
+                    drop(registration);
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
         let id = scope.map_or_else(|| name.clone(), |agent| format!("{agent}\u{0}{name}"));
         self.wire_registrations.insert(
             id.clone(),
             WireRegistration {
                 _registration: registration,
                 owner: seam.caller_activation(),
+                guidance_section,
             },
         );
         encode(&serde_json::json!({ "id": id }))
-    }
-
-    /// Releases every wire registration owned by one activation; an
-    /// unknown owner is a no-op (the kernel delivery is idempotent).
-    ///
-    /// # Errors
-    ///
-    /// The payload decode refusal.
-    fn serve_release(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
-        let request: Value = decode(payload, "release")?;
-        let owner = request
-            .get("owner")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| ServiceError("tools release payload requires owner".to_owned()))?;
-        self.wire_registrations
-            .retain(|_, entry| entry.owner != Some(owner));
-        self.prune_dead_wire_registrations();
-        encode(&serde_json::json!({}))
-    }
-
-    /// Drops wire registrations whose owner activation is gone (an
-    /// orphaned teardown past the kernel's cleanup budget); the dropped
-    /// disposers unregister the tools.
-    fn prune_dead_wire_registrations(&mut self) {
-        let Some(seam) = self.seam else {
-            return;
-        };
-        self.wire_registrations
-            .retain(|_, entry| entry.owner.is_none_or(|id| seam.activation_alive(id)));
-    }
-
-    /// Removes one wire registration by id; a second call is a no-op.
-    ///
-    /// # Errors
-    ///
-    /// The payload decode refusal.
-    fn serve_unregister(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
-        let request: Value = decode(payload, "unregister")?;
-        let id = request
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ServiceError("tools unregister payload requires id".to_owned()))?;
-        let dropped = self.wire_registrations.remove(id);
-        encode(&serde_json::json!({ "removed": dropped.is_some() }))
     }
 
     /// Restricts one agent's inherited global layer (the preset
@@ -2404,6 +2386,15 @@ pub struct WireToolRegistration {
         skip_serializing_if = "Option::is_none"
     )]
     pub present_result: Option<WireEndpoint>,
+    /// System prompt guidance registered with the tool (dsh
+    /// `ToolDefinition.guidance`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<crate::definition::ToolGuidance>,
+    /// Whether the tool belongs to the Agent tool registry (dsh the
+    /// included `AgentToolRegistry`): listed unscoped, offered to an Agent
+    /// only after `set-agent-tools` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional: Option<bool>,
 }
 
 /// The body reply (the dsh `Result<Value, ToolError>` over the wire).
@@ -2590,6 +2581,10 @@ impl crate::definition::ToolDefinition for WireToolDefinition {
 
     fn output(&self) -> &crate::definition::ToolOutput {
         &self.output
+    }
+
+    fn guidance(&self) -> Option<&crate::definition::ToolGuidance> {
+        self.spec.guidance.as_ref()
     }
 
     fn execute(

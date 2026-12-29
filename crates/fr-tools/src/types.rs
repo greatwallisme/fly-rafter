@@ -303,6 +303,33 @@ pub struct ToolRoute {
     pub model: String,
 }
 
+/// Where one tool call runs on a non-local execution host (dsh
+/// `ToolHostTarget`). The local host has no id; fr's execution hosts land
+/// in Phase 9, so the carrier exists and stays `None` until then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolHostTarget {
+    /// Non-local host id.
+    pub id: String,
+    /// Absolute directory on the host; absent uses the host's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// The enclosing program execution a nested call runs under (dsh
+/// `ToolCallParent`): the token that identifies the enclosing execution and
+/// the target it was prepared with, which the nested call inherits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallParent {
+    /// Opaque identity of the enclosing execution.
+    pub token: ToolExecutionToken,
+    /// Target the enclosing execution was prepared with; `None` is the
+    /// local host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<ToolHostTarget>,
+}
+
 /// Caller-supplied description of one tool call.
 #[derive(Debug, Clone)]
 pub struct ToolExecutionInput {
@@ -320,8 +347,11 @@ pub struct ToolExecutionInput {
     pub agent: Option<AgentRef>,
     /// The model route the call executes under, when the caller knows it.
     pub route: Option<ToolRoute>,
-    /// Token of the enclosing transport execution, when nested.
-    pub parent: Option<ToolExecutionToken>,
+    /// Model step whose declarations admit this call and its nested program
+    /// calls (dsh `ToolStep`); `None` resolves the registry's current entries.
+    pub tool_step: Option<u64>,
+    /// The enclosing program execution, when nested.
+    pub parent: Option<ToolCallParent>,
     /// Caller-owned cancellation for this invocation.
     pub signal: Arc<ToolSignal>,
 }
@@ -346,8 +376,10 @@ pub struct ToolExecution {
     pub agent: Option<AgentRef>,
     /// The model route the call executes under, when the caller knows it.
     pub route: Option<ToolRoute>,
-    /// Token of the enclosing transport execution, when nested.
-    pub parent: Option<ToolExecutionToken>,
+    /// Model step whose declarations admit this call (dsh `ToolStep`).
+    pub tool_step: Option<u64>,
+    /// The enclosing program execution, when nested.
+    pub parent: Option<ToolCallParent>,
     /// Caller-owned cancellation for this invocation.
     pub signal: Arc<ToolSignal>,
 }

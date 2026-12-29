@@ -102,6 +102,7 @@ fn input_for(name: &str, arguments: Value) -> ToolExecutionInput {
         arguments,
         agent: None,
         route: None,
+        tool_step: None,
         parent: None,
         signal: ToolSignal::plain(DeadlineSignal::new()),
     }
@@ -1768,4 +1769,145 @@ fn scoped_registrations_are_private_to_the_owning_session() {
     assert!(registry.get_for(Some("s1"), "mcp__x__echo").is_none());
     assert!(registry.get_for(Some("s2"), "mcp__x__echo").is_some());
     drop(independent);
+}
+
+/// A model step admits only the exact definitions it captured: a replaced
+/// or added tool fails the step's calls as `UNKNOWN_TOOL`, and the next
+/// step admits the new entries (dsh `ToolStep.declares`).
+#[test]
+fn tool_step_declarations_admit_only_the_captured_definition() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let first = registry.register(echo_tool("swap")).expect("register");
+    let _alpha = registry.register(echo_tool("alpha")).expect("register");
+    let step = registry.capture_step(None);
+    let names: Vec<String> = registry
+        .step_declarations(step)
+        .expect("captured")
+        .iter()
+        .map(|definition| definition.name().to_owned())
+        .collect();
+    assert_eq!(names, vec!["swap", "alpha"]);
+    drop(first);
+    let _replacement = registry.register(echo_tool("swap")).expect("register");
+    let _later = registry.register(echo_tool("later")).expect("register");
+    let mut call = input_for("swap", json!({"value": "x"}));
+    call.tool_step = Some(step);
+    let result = registry.execute(&call);
+    let ToolExecutionResult::Failure(failure) = &result else {
+        panic!("the replaced tool must fail the step: {result:?}");
+    };
+    assert_eq!(failure.error.message, "unknown tool \"swap\"");
+    let mut late = input_for("later", json!({"value": "x"}));
+    late.tool_step = Some(step);
+    let result = registry.execute(&late);
+    let ToolExecutionResult::Failure(failure) = &result else {
+        panic!("the added tool must fail the step: {result:?}");
+    };
+    assert_eq!(failure.error.message, "unknown tool \"later\"");
+    // The next step admits the replacement and the addition.
+    let next = registry.capture_step(None);
+    let mut call = input_for("swap", json!({"value": "new"}));
+    call.tool_step = Some(next);
+    assert!(!registry.execute(&call).is_error());
+    let mut late = input_for("later", json!({"value": "late"}));
+    late.tool_step = Some(next);
+    assert!(!registry.execute(&late).is_error());
+    registry.release_step(step);
+    assert!(registry.step_declarations(step).is_none());
+}
+
+/// The Agent tool registry: a conditional tool is listed unscoped but an
+/// Agent sees it only after `set_agent_tools` names it; unknown names
+/// refuse with the dsh message (dsh `AgentToolRegistry`).
+#[test]
+fn agent_tool_registry_set_controls_conditional_tools() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let _echo = registry.register(echo_tool("echo")).expect("register");
+    let _exit = registry
+        .register_agent_tool(echo_tool("exit_plan_mode"))
+        .expect("register conditional");
+    assert!(registry.get_for(None, "exit_plan_mode").is_some());
+    assert!(registry.get_for(Some("a"), "exit_plan_mode").is_none());
+    assert_eq!(
+        visible_names(&registry, None),
+        vec!["echo", "exit_plan_mode"]
+    );
+    assert_eq!(visible_names(&registry, Some("a")), vec!["echo"]);
+    registry
+        .set_agent_tools("a", &["exit_plan_mode".to_owned()])
+        .expect("set");
+    assert!(registry.get_for(Some("a"), "exit_plan_mode").is_some());
+    assert_eq!(
+        visible_names(&registry, Some("a")),
+        vec!["echo", "exit_plan_mode"]
+    );
+    assert_eq!(
+        registry
+            .set_agent_tools("b", &["echo".to_owned()])
+            .unwrap_err()
+            .to_string(),
+        "cannot add unregistered tool \"echo\" to an Agent"
+    );
+    assert_eq!(
+        registry
+            .set_agent_tools("b", &["echo".to_owned(), "missing".to_owned()])
+            .unwrap_err()
+            .to_string(),
+        "cannot add unregistered tools \"echo\", \"missing\" to an Agent"
+    );
+    // An empty set hides the conditional tool again.
+    registry.set_agent_tools("a", &[]).expect("clear");
+    assert!(registry.get_for(Some("a"), "exit_plan_mode").is_none());
+}
+
+/// Under the `ptc` presentation the root offers only its program entry, so
+/// the captured step declares only the transport (dsh
+/// `PtcToolRegistry.getAll`).
+#[test]
+fn step_capture_under_ptc_declares_only_the_transport() {
+    let (registry, _kept) = three_tool_registry();
+    registry.set_ptc_transport(Some(echo_transport()));
+    let _ptc = registry
+        .present_as("s1", ToolPresentationMode::Ptc)
+        .expect("present");
+    let step = registry.capture_step(Some("s1"));
+    let names: Vec<String> = registry
+        .step_declarations(step)
+        .expect("captured")
+        .iter()
+        .map(|definition| definition.name().to_owned())
+        .collect();
+    assert_eq!(names, vec!["run_code"]);
+    let native = registry.capture_step(Some("s2"));
+    let names: Vec<String> = registry
+        .step_declarations(native)
+        .expect("captured")
+        .iter()
+        .map(|definition| definition.name().to_owned())
+        .collect();
+    assert_eq!(names, vec!["echo", "alpha", "beta"]);
+}
+
+/// A call the model step did not declare resolves no definition and is
+/// classified exclusive (dsh `executionMode` over the step lookup).
+#[test]
+fn execution_mode_for_step_undeclared_is_exclusive() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let _echo = registry.register(echo_tool("echo")).expect("register");
+    let step = registry.capture_step(None);
+    let parallel = DefineTool {
+        concurrency_safe: Some(Arc::new(|args| args.get("value").is_some())),
+        ..echo_tool_fields("late")
+    };
+    let _late = registry
+        .register(Arc::new(parallel.build().expect("builds")))
+        .expect("register");
+    assert_eq!(
+        registry.execution_mode_for(None, "late", &json!({"value": "x"}), false, Some(step)),
+        ToolExecutionMode::Exclusive
+    );
+    assert_eq!(
+        registry.execution_mode_for(None, "late", &json!({"value": "x"}), false, None),
+        ToolExecutionMode::Parallel
+    );
 }

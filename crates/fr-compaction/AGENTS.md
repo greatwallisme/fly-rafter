@@ -22,7 +22,7 @@
 - `src/checkpoint.rs` / `src/brand.rs` / `src/types.rs` / `src/config.rs` — checkpoint 源、事务身份、词汇与配置。`compaction/summary` 带可选 `omittedSeqs`/`toolResultLimits`（dsh `2026-12-13-compaction-summary-request-omissions`），由摘要适配省略循环按需写入。
 - `src/recent_messages.rs` — checkpoint 内 `<recent-messages>` 引用（dsh `recent-messages.ts` 1:1）。
 - `src/prompts.rs` — 生成的压缩提示词（0.2.1 抽取面，禁止手改）；`src/prompts_v4.rs` 是 0.4.0-rc.1 的压缩提示词常量（Phase 12 从 0.4.0 锚点再生成 `prompts.rs` 后并入）。
-- `src/plugin_shell.rs` — dylib 壳入口/公共 re-export：compact-now、两个 spill 回调端点、四个自动监听器、summary-error relay。子模块：`plugin_shell/host_link.rs`（vtable 包装）、`plugin_shell/state.rs`（ShellState/Relay/镜像与视图）、`plugin_shell/maintenance.rs`（WindowGuard/begin-poll-end 与手动压缩）、`plugin_shell/spill.rs`（spill 端点/策略/通知）、`plugin_shell/event_service.rs`（on_event/on_next 与自动压缩监听臂/摘要恢复钩）、`plugin_shell/activation.rs`（setup/call/dispatch/teardown/接线）、`plugin_shell/tests.rs`。
+- `src/plugin_shell.rs` — dylib 壳入口/公共 re-export：compact-now、两个 spill 回调端点、四个自动监听器、summary-error relay；`agent/pre-step` 监听器在模型切换时对目标上下文做 `requireBelowThreshold` 压力压缩，失败以 `MODEL_SWITCH_COMPACTION_FAILED` 拒绝。子模块：`plugin_shell/host_link.rs`（vtable 包装）、`plugin_shell/state.rs`（ShellState/Relay/镜像与视图）、`plugin_shell/maintenance.rs`（WindowGuard/begin-poll-end 与手动压缩）、`plugin_shell/spill.rs`（spill 端点/策略/通知）、`plugin_shell/event_service.rs`（on_event/on_next 与自动压缩监听臂/摘要恢复钩）、`plugin_shell/activation.rs`（setup/call/dispatch/teardown/接线）、`plugin_shell/tests.rs`。
 
 ## 数据流与状态机
 

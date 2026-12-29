@@ -133,6 +133,9 @@ pub struct ColdGoalLog {
     pub inherited_event_count: u64,
     /// The preserved events in log order.
     pub events: Vec<Value>,
+    /// Whether the session header carries the subagent origin (dsh
+    /// `session.header.origin === 'subagent'`; the direct-human gate).
+    pub is_subagent: bool,
 }
 
 /// A validated create request with every default materialized.
@@ -865,6 +868,7 @@ mod tests {
             Ok(logs.get(session).map(|events| ColdGoalLog {
                 inherited_event_count: 0,
                 events: events.clone(),
+                is_subagent: false,
             }))
         }
 

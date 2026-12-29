@@ -154,6 +154,10 @@ pub struct AssembleFacts {
     pub reasoning_effort: Option<String>,
     /// The Session's committed section names (retirement eligibility).
     pub committed_sections: Option<Vec<String>>,
+    /// The model step whose declared entries the assembly lists (dsh
+    /// `AssembleContext.toolStep`); absent when inspecting the root's
+    /// current entries.
+    pub tool_step: Option<u64>,
 }
 
 /// The loop-side system-prompt face (Q81-A; the real crate is Phase 15).
@@ -324,6 +328,8 @@ pub struct ToolExecution {
     /// The model route the call executes under (the dsh request-header
     /// config twin; the MCP image-admission gate reads it).
     pub route: Option<fr_tools::types::ToolRoute>,
+    /// The model step whose declarations admit this call (dsh `ToolStep`).
+    pub tool_step: Option<u64>,
 }
 
 /// The live concurrency mode of one tool (dsh `executionMode`): parallel
@@ -442,6 +448,18 @@ pub trait ToolsFace: Send {
     /// Aborts the registry caller signal of every currently in-flight call
     /// (the loop-side cancellation propagation; default no-op for doubles).
     fn cancel_in_flight(&mut self) {}
+    /// Captures the entries the registry offers the Agent now (dsh
+    /// `ToolStep.capture`); the step's declarations are the exact
+    /// definitions its model step sees.
+    ///
+    /// # Errors
+    ///
+    /// Returns the capture failure text.
+    fn capture_step(&mut self) -> Result<u64, String> {
+        Ok(0)
+    }
+    /// Releases one captured model step (dsh `ToolStep` lifetime).
+    fn release_step(&mut self, _step: u64) {}
 }
 
 /// One failure traveling through the driver's control flow.
@@ -628,6 +646,9 @@ pub(super) struct EnterStep {
     pub(super) messages: Vec<Message>,
     pub(super) starts_request_series: bool,
     pub(super) assembly: PromptAssembly,
+    /// The captured model step whose declarations this step's calls admit
+    /// (dsh `ToolStep`).
+    pub(super) tool_step: Option<u64>,
 }
 
 /// How one `turn()` invocation ended for the outer loop (dsh `return
@@ -674,6 +695,8 @@ pub(super) struct PlannedCall {
     pub(super) raw_arguments: String,
     /// The model route the call executes under.
     pub(super) route: Option<fr_tools::types::ToolRoute>,
+    /// The model step whose declarations admit this call.
+    pub(super) tool_step: Option<u64>,
 }
 
 impl PlannedCall {
@@ -683,6 +706,7 @@ impl PlannedCall {
             name: self.name.clone(),
             arguments: parse_arguments(&self.raw_arguments),
             route: self.route.clone(),
+            tool_step: self.tool_step,
         }
     }
 }

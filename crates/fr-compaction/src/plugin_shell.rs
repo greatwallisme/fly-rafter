@@ -74,4 +74,6 @@ use spill::spill_failure_notice;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_model_switch;
+#[cfg(test)]
 mod tests_seed;

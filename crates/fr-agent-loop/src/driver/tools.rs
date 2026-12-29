@@ -162,6 +162,7 @@ impl LoopDriver {
 
     fn tool_group_with(&mut self, max_parallel: usize) -> ToolGroup<'_> {
         let current_route = self.state.current_route();
+        let tool_step = self.state.current_tool_step();
         let (inbox, touched_paths) = self.state.inbox_and_touched_mut();
         ToolGroup::new(
             self.seams.tools_mut(),
@@ -170,6 +171,7 @@ impl LoopDriver {
             touched_paths,
             self.io.next_id_ref(),
             current_route,
+            tool_step,
             max_parallel,
         )
     }

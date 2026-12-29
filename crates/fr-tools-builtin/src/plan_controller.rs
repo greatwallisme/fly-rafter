@@ -80,6 +80,22 @@ pub trait PlanSeams: std::fmt::Debug + Send + Sync {
     ///
     /// The agent-service refusal text.
     fn inject(&self, session: &str, message: Value) -> Result<(), String>;
+
+    /// Replaces the registered tools one Agent sees (the exit tool's
+    /// conditional declaration, dsh `AgentToolRegistry.set`).
+    ///
+    /// # Errors
+    ///
+    /// The tools-service refusal text.
+    fn set_agent_tools(&self, agent: &str, names: &[String]) -> Result<(), String>;
+
+    /// Lists the live Agent session ids (the load-time `agents.list()`
+    /// pass that offers the exit tool to already-created Agents).
+    ///
+    /// # Errors
+    ///
+    /// The agent-service refusal text.
+    fn list_agents(&self) -> Result<Vec<String>, String>;
 }
 
 /// One pending in-turn selection.
@@ -160,6 +176,7 @@ impl PlanController {
                         narrate: true,
                     },
                 );
+            self.offer_exit(session);
             return Ok(if logged == active {
                 SetOutcome::Cancelled
             } else {
@@ -171,6 +188,7 @@ impl PlanController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(session);
+            self.offer_exit(session);
             return Ok(SetOutcome::Cancelled);
         }
         self.seams.append_plan_mode(session, active)?;
@@ -178,16 +196,15 @@ impl PlanController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session);
-        if let Some(narration) = self.narration(session, active)? {
-            self.seams.inject(session, narration)?;
-        }
+        self.offer_exit(session);
+        self.seams.inject(session, Self::narration(active))?;
         Ok(SetOutcome::Committed)
     }
 
     /// Flushes one pending selection at an accepted pre-step boundary
     /// (dsh `onBoundary`); answers the narration message to append to
-    /// the step's model-visible batch, when the last header told the
-    /// model the other mode.
+    /// the step's model-visible batch for a user selection. The exit tool
+    /// is offered on every accepted boundary (dsh's pre-step listener).
     ///
     /// # Errors
     ///
@@ -204,6 +221,7 @@ impl PlanController {
             .get(session)
             .copied();
         let Some(pending) = pending else {
+            self.offer_exit(session);
             return Ok(None);
         };
         let logged = self.logged_active(session)?;
@@ -214,10 +232,93 @@ impl PlanController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session);
+        self.offer_exit(session);
         if !pending.narrate {
             return Ok(None);
         }
-        self.narration(session, pending.active)
+        Ok(Some(Self::narration(pending.active)))
+    }
+
+    /// Records the silent exit selection after an approved plan review (dsh
+    /// `exit_plan_mode` execute): the next accepted in-turn pre-step commits
+    /// it without a narration, and the exit tool stays offered for the rest
+    /// of the batch.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the signature keeps the seam shape.
+    pub fn approve_exit(&self, session: &str) -> Result<(), String> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                session.to_owned(),
+                Pending {
+                    active: false,
+                    narrate: false,
+                },
+            );
+        self.offer_exit(session);
+        Ok(())
+    }
+
+    /// The pending selection target for one session, if any (the section
+    /// text functions read it).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the pending lock is poisoned (a holder panicked).
+    #[must_use]
+    pub fn pending_active(&self, session: &str) -> Option<bool> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .map(|pending| pending.active)
+    }
+
+    /// Offers the exit tool to one Agent (the `agent-preset/selected`
+    /// listener face).
+    pub fn offer_exit_for(&self, session: &str) {
+        self.offer_exit(session);
+    }
+
+    /// Offers the exit tool to every live Agent (dsh `agents.list()` at
+    /// load: Agents created before the service loaded receive no creation
+    /// event).
+    pub fn offer_exit_all(&self) {
+        let Ok(agents) = self.seams.list_agents() else {
+            return;
+        };
+        for agent in agents {
+            self.offer_exit(&agent);
+        }
+    }
+
+    /// Adds the exit tool for an Agent once its plan mode is selected or has
+    /// been entered; withdraws a cancelled first entry (dsh `offerExit`).
+    fn offer_exit(&self, session: &str) {
+        let state = self
+            .seams
+            .projection_state(session, PLAN_KEY)
+            .ok()
+            .flatten();
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .map(|pending| pending.active);
+        let active = pending.unwrap_or_else(|| crate::plan_mode::logged_active(state.as_ref()));
+        let offered = active || crate::plan_mode::entered(state.as_ref());
+        let names = if offered {
+            vec![crate::plan_mode::EXIT_TOOL.to_owned()]
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = self.seams.set_agent_tools(session, &names) {
+            eprintln!("fr-tools-builtin: plan-mode offerExit failed: {error}");
+        }
     }
 
     /// The logged mode from the `plan` projection. A session whose `plan`
@@ -243,18 +344,8 @@ impl PlanController {
             .is_none_or(|value| value.is_null()))
     }
 
-    /// Builds the user-switch narration when the last logged header
-    /// described the other mode (dsh `narration`).
-    fn narration(&self, session: &str, target: bool) -> Result<Option<Value>, String> {
-        let Some(state) = self.seams.projection_state(session, PLAN_KEY)? else {
-            return Ok(None);
-        };
-        let Some(told) = state.get("activeAtLastHeader").and_then(Value::as_bool) else {
-            return Ok(None);
-        };
-        if told == target {
-            return Ok(None);
-        }
+    /// Builds the user-switch narration (dsh `narration`).
+    fn narration(target: bool) -> Value {
         let text = if target {
             ENTER_NARRATION
         } else {
@@ -264,12 +355,12 @@ impl PlanController {
         // a fresh identity. Omitting it produced a message the wire layer used
         // to accept only because a malformed known payload was silently
         // demoted to the opaque fallback.
-        Ok(Some(json!({
+        json!({
             "role": "user",
             "id": uuid::Uuid::new_v4().to_string(),
             "content": [{ "type": "text", "text": text }],
             "source": { "kind": "plan-mode", "form": "notice", "summary": text },
-        })))
+        })
     }
 }
 
@@ -285,6 +376,8 @@ mod tests {
         turn: Arc<Mutex<Option<Value>>>,
         appended: Arc<Mutex<Vec<bool>>>,
         injected: Arc<Mutex<Vec<Value>>>,
+        agent_tools: Arc<Mutex<std::collections::HashMap<String, Vec<String>>>>,
+        agents: Arc<Mutex<Vec<String>>>,
     }
 
     impl PlanSeams for FakeSeams {
@@ -299,15 +392,14 @@ mod tests {
         fn append_plan_mode(&self, _session: &str, active: bool) -> Result<(), String> {
             self.appended.lock().expect("appended").push(active);
             let mut plan = self.plan.lock().expect("plan");
-            // A plan/mode append changes the logged mode only; the last
-            // header fact updates at the next request header.
-            let told = plan
+            let entered = plan
                 .as_ref()
-                .and_then(|state| state.get("activeAtLastHeader").cloned())
-                .unwrap_or(Value::Null);
+                .and_then(|state| state.get("entered"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             *plan = Some(json!({
                 "active": active,
-                "activeAtLastHeader": told,
+                "entered": entered || active,
             }));
             Ok(())
         }
@@ -316,13 +408,25 @@ mod tests {
             self.injected.lock().expect("injected").push(message);
             Ok(())
         }
+
+        fn set_agent_tools(&self, agent: &str, names: &[String]) -> Result<(), String> {
+            self.agent_tools
+                .lock()
+                .expect("agent_tools")
+                .insert(agent.to_owned(), names.to_vec());
+            Ok(())
+        }
+
+        fn list_agents(&self) -> Result<Vec<String>, String> {
+            Ok(self.agents.lock().expect("agents").clone())
+        }
     }
 
-    fn seams(active: bool, open_turn: bool, told: Option<bool>) -> FakeSeams {
+    fn seams(active: bool, open_turn: bool, entered: bool) -> FakeSeams {
         FakeSeams {
             plan: Arc::new(Mutex::new(Some(json!({
                 "active": active,
-                "activeAtLastHeader": told,
+                "entered": entered,
             })))),
             turn: Arc::new(Mutex::new(Some(json!({
                 "openTurnStartSeq": open_turn.then_some(7),
@@ -333,7 +437,7 @@ mod tests {
 
     #[test]
     fn set_commits_immediately_between_turns_and_narrates() {
-        let fake = seams(false, false, Some(false));
+        let fake = seams(false, false, false);
         let probe = fake.clone();
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(
@@ -351,13 +455,22 @@ mod tests {
             injected[0].pointer("/source/kind"),
             Some(&json!("plan-mode"))
         );
+        // Entering offers the exit tool to the Agent.
+        assert_eq!(
+            probe
+                .agent_tools
+                .lock()
+                .expect("agent_tools")
+                .get("s")
+                .cloned(),
+            Some(vec!["exit_plan_mode".to_owned()])
+        );
     }
 
     #[test]
     fn plan_pending_and_narration() {
-        // Committed enter: the header told the model the default mode, so
-        // the enter narration rides the same call.
-        let fake = seams(false, false, Some(false));
+        // Committed enter: the enter narration rides the same call.
+        let fake = seams(false, false, false);
         let probe = fake.clone();
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(
@@ -384,8 +497,9 @@ mod tests {
             .expect("the injected notice carries a minted identity");
         assert!(!id.is_empty(), "the identity is non-empty");
 
-        // Committed off: the leave narration.
-        let fake = seams(true, false, Some(true));
+        // Committed off: the leave narration; the exit tool stays offered
+        // because the Session has entered plan mode.
+        let fake = seams(true, false, true);
         let probe = fake.clone();
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(
@@ -397,9 +511,18 @@ mod tests {
             injected[0].pointer("/content/0/text"),
             Some(&json!(LEAVE_NARRATION))
         );
+        assert_eq!(
+            probe
+                .agent_tools
+                .lock()
+                .expect("agent_tools")
+                .get("s")
+                .cloned(),
+            Some(vec!["exit_plan_mode".to_owned()])
+        );
 
         // Queued entry: the boundary flush appends and narrates the enter.
-        let fake = seams(false, true, Some(false));
+        let fake = seams(false, true, false);
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(
             controller.set("s", true).expect("queue on"),
@@ -420,7 +543,7 @@ mod tests {
 
         // Cancelled: a queued selection reversed back to the logged mode
         // before the boundary; the following repeat is a noop.
-        let fake = seams(false, true, Some(false));
+        let fake = seams(false, true, false);
         let probe = fake.clone();
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(
@@ -436,19 +559,29 @@ mod tests {
             probe.injected.lock().expect("injected").is_empty(),
             "a cancelled selection narrates nothing"
         );
+        // A cancelled first entry withdraws the exit tool again.
+        assert_eq!(
+            probe
+                .agent_tools
+                .lock()
+                .expect("agent_tools")
+                .get("s")
+                .cloned(),
+            Some(Vec::new())
+        );
     }
 
     #[test]
     fn set_queues_during_an_open_turn_and_flushes_at_the_boundary() {
-        let fake = seams(true, true, Some(true));
+        let fake = seams(true, true, true);
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(controller.set("s", false).expect("set"), SetOutcome::Queued);
         assert_eq!(
             controller.get("s").expect("get"),
             json!({ "active": true, "pending": false })
         );
-        // The boundary append flushes the pending target; the last header
-        // told the model the opposite mode, so the narration rides out.
+        // The boundary append flushes the pending target and narrates the
+        // leave.
         let flushed = controller.flush_at_boundary("s").expect("flush");
         assert_eq!(
             flushed
@@ -464,7 +597,7 @@ mod tests {
 
     #[test]
     fn repeated_selection_is_a_noop_and_cancels_on_the_logged_state() {
-        let fake = seams(false, true, Some(false));
+        let fake = seams(false, true, false);
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(controller.set("s", false).expect("set"), SetOutcome::Noop);
         assert_eq!(controller.set("s", true).expect("set"), SetOutcome::Queued);
@@ -473,6 +606,51 @@ mod tests {
             SetOutcome::Cancelled
         );
         assert_eq!(controller.set("s", false).expect("set"), SetOutcome::Noop);
+    }
+
+    #[test]
+    fn approve_exit_queues_a_silent_leave_and_keeps_the_exit_tool() {
+        let fake = seams(true, true, true);
+        let probe = fake.clone();
+        let controller = PlanController::new(Box::new(fake));
+        controller.approve_exit("s").expect("approve");
+        assert_eq!(
+            controller.get("s").expect("get"),
+            json!({ "active": true, "pending": false })
+        );
+        let flushed = controller.flush_at_boundary("s").expect("flush");
+        assert!(flushed.is_none(), "the silent exit narrates nothing");
+        assert_eq!(
+            controller.get("s").expect("get"),
+            json!({ "active": false })
+        );
+        assert_eq!(
+            probe
+                .agent_tools
+                .lock()
+                .expect("agent_tools")
+                .get("s")
+                .cloned(),
+            Some(vec!["exit_plan_mode".to_owned()])
+        );
+    }
+
+    #[test]
+    fn offer_exit_all_offers_the_exit_tool_to_live_agents() {
+        let fake = seams(false, false, true);
+        *fake.agents.lock().expect("agents") = vec!["a1".to_owned(), "a2".to_owned()];
+        let probe = fake.clone();
+        let controller = PlanController::new(Box::new(fake));
+        controller.offer_exit_all();
+        let tools = probe.agent_tools.lock().expect("agent_tools");
+        assert_eq!(
+            tools.get("a1").cloned(),
+            Some(vec!["exit_plan_mode".to_owned()])
+        );
+        assert_eq!(
+            tools.get("a2").cloned(),
+            Some(vec!["exit_plan_mode".to_owned()])
+        );
     }
 
     #[test]

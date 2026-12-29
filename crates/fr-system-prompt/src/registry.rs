@@ -195,6 +195,11 @@ pub struct WireAssembleContext {
     /// for this Session. Absent on registry-only assemblies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed_sections: Option<Vec<String>>,
+    /// The model step whose declared entries the assembly lists (dsh
+    /// `AssembleContext.toolStep`); absent when inspecting the root's
+    /// current entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_step: Option<u64>,
 }
 
 /// The captured step selection prompt variables read (dsh

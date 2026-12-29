@@ -727,9 +727,22 @@ pub(super) struct ScriptedTools {
     /// A one-shot settle-pull failure (the tools-availability probe):
     /// the next `settled` reports it instead of the queue.
     pub(super) settle_fault: Option<String>,
+    /// Captured model steps (dsh `ToolStep.capture`).
+    pub(super) captured: usize,
+    /// Released model step ids (dsh `ToolStep` lifetime).
+    pub(super) released: Vec<u64>,
 }
 
 impl ToolsFace for ScriptedTools {
+    fn capture_step(&mut self) -> Result<u64, String> {
+        self.captured += 1;
+        Ok(7)
+    }
+
+    fn release_step(&mut self, step: u64) {
+        self.released.push(step);
+    }
+
     fn execution_mode(&mut self, exec: &ToolExecution) -> ToolExecutionMode {
         self.mode_overrides
             .get(exec.call_id.as_str())
@@ -859,6 +872,14 @@ impl super::LlmFace for SharedLlm {
 pub(super) struct SharedTools(pub(super) Arc<Mutex<ScriptedTools>>);
 
 impl ToolsFace for SharedTools {
+    fn capture_step(&mut self) -> Result<u64, String> {
+        self.0.lock().expect("tools double lock").capture_step()
+    }
+
+    fn release_step(&mut self, step: u64) {
+        self.0.lock().expect("tools double lock").release_step(step);
+    }
+
     fn execution_mode(&mut self, exec: &ToolExecution) -> ToolExecutionMode {
         self.0
             .lock()
@@ -957,8 +978,7 @@ pub(super) fn harness_with_prompt(
         realm_require: fr_wire::vtable::realm_stubs::require,
         ..fr_wire::vtable::inert_host_exports()
     });
-    let events = AgentEvents::new(outbound, Arc::new(|_warning: &str| {}));
-    let events = Arc::new(events);
+    let events = Arc::new(AgentEvents::new(outbound, Arc::new(|_warning: &str| {})));
     let map = SessionMap::new(outbound);
     let mailbox = session_mailbox(&map, "s1");
     let reads = TestReads {
@@ -985,6 +1005,8 @@ pub(super) fn harness_with_prompt(
         in_flight_now: Vec::new(),
         timeline: Vec::new(),
         settle_fault: None,
+        captured: 0,
+        released: Vec::new(),
     }));
     let llm = Arc::new(Mutex::new(ScriptedLlm {
         session: Arc::clone(&session),
@@ -1124,6 +1146,8 @@ pub(super) fn zero_limit_driver(
         in_flight_now: Vec::new(),
         timeline: Vec::new(),
         settle_fault: None,
+        captured: 0,
+        released: Vec::new(),
     }));
     LoopDriver::new(
         "s1",
@@ -1202,6 +1226,8 @@ pub(super) fn harness_with(
         in_flight_now: Vec::new(),
         timeline: Vec::new(),
         settle_fault: None,
+        captured: 0,
+        released: Vec::new(),
     }));
     let llm = Arc::new(Mutex::new(ScriptedLlm {
         session: Arc::clone(&session),
@@ -1659,6 +1685,8 @@ pub(super) fn harness_with_dispatch(
         in_flight_now: Vec::new(),
         timeline: Vec::new(),
         settle_fault: None,
+        captured: 0,
+        released: Vec::new(),
     }));
     let llm = Arc::new(Mutex::new(ScriptedLlm {
         session: Arc::clone(&session),

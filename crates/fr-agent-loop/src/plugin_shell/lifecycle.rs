@@ -1,10 +1,10 @@
 use super::{
     CreateRequest, LiveSetRequest, METHOD_CANCEL, METHOD_CREATE, METHOD_CREATE_FROM_DATA,
     METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE,
-    METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
-    METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS,
-    METHOD_STATUS, METHOD_STEER, METHOD_VIEW_INBOX, ResumeRequest, SERVICE_NAME, SessionRequest,
-    Shared, ShellState, dispatch, parse, session_mailbox,
+    METHOD_INJECT, METHOD_LIST, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN,
+    METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME,
+    METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, METHOD_VIEW_INBOX, ResumeRequest,
+    SERVICE_NAME, SessionRequest, Shared, ShellState, dispatch, parse, session_mailbox,
 };
 use crate::agent_events::AgentEvents;
 use crate::driver::AgentOptions;
@@ -58,6 +58,7 @@ pub(super) fn dispatch_lifecycle(
         }),
         METHOD_LIVE => Some(live_probe(state, payload)),
         METHOD_LIVE_SET => Some(live_set(state, payload)),
+        METHOD_LIST => Some(list_live(state)),
         METHOD_REALM_ADOPT => Some(realm_adopt_handshake(state, payload)),
         METHOD_DISPOSE => Some(match current_role(&state.shared) {
             Role::Child => dispose_local_session(state, payload),
@@ -909,6 +910,36 @@ pub(super) fn live_set(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, St
         );
     }
     Ok(serde_json::to_vec(&serde_json::json!({ "live": live })).unwrap_or_default())
+}
+
+/// The live Agent session ids at this activation (the dsh `agents.list()`
+/// read): the registered realms at the parent, the attached drivers at a
+/// child. Never mints a mailbox.
+///
+/// # Errors
+///
+/// Returns the payload encode refusal.
+pub(super) fn list_live(state: &ShellState) -> Result<Vec<u8>, String> {
+    let mut ids: Vec<String> = match current_role(&state.shared) {
+        Role::Child => state
+            .drivers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect(),
+        _ => state
+            .shared
+            .realms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect(),
+    };
+    ids.sort();
+    serde_json::to_vec(&serde_json::json!({ "sessionIds": ids }))
+        .map_err(|error| format!("agent list encode failed: {error}"))
 }
 
 /// Whether one session is live at this activation: a registered realm at

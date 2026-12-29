@@ -49,6 +49,10 @@ pub mod catalog_gen;
 pub(crate) mod manager_tests;
 #[cfg(test)]
 mod tests_catalog;
+#[cfg(test)]
+mod tests_manager_extra;
+#[cfg(test)]
+mod tests_root_of;
 
 // The generated catalog constants' drift gate: scripts/source/sync-from-dsh.py tool-catalog
 // regenerates both the builtin and the subagent artifacts, so `--check`

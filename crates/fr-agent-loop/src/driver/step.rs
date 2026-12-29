@@ -85,6 +85,15 @@ impl LoopDriver {
             .reads_mut()
             .system_sections()
             .map_err(DriverError::Session)?;
+        // The model step captures the entries the registry offers the Agent
+        // now (dsh `ToolStep.capture` in preStep before assemble): the
+        // assembly lists these declarations and every call of the step
+        // executes only them.
+        let tool_step = self
+            .seams
+            .tools_mut()
+            .capture_step()
+            .map_err(DriverError::Tool)?;
         let facts = AssembleFacts {
             provider: Some(model_selection.provider.clone()),
             model: Some(model_selection.model.clone()),
@@ -96,12 +105,15 @@ impl LoopDriver {
                     .map(|section| section.name.clone())
                     .collect(),
             ),
+            tool_step: Some(tool_step),
         };
-        let assembly = self
-            .seams
-            .prompt_mut()
-            .assemble(&facts)
-            .map_err(DriverError::Prompt)?;
+        let assembly = match self.seams.prompt_mut().assemble(&facts) {
+            Ok(assembly) => assembly,
+            Err(error) => {
+                self.seams.tools_mut().release_step(tool_step);
+                return Err(DriverError::Prompt(error));
+            }
+        };
         self.poll()?;
         // The kernel chain runs the bus listeners first (dsh: one kernel
         // waterfall wraps every listener and the default tail; the fr port
@@ -232,7 +244,10 @@ impl LoopDriver {
         };
         let decision = self.append_route_change_notice(decision, &options, claimed_count, step);
         Ok(match decision {
-            PreStepDecision::Reject => PreparedStep::Reject,
+            PreStepDecision::Reject => {
+                self.seams.tools_mut().release_step(tool_step);
+                PreparedStep::Reject
+            }
             PreStepDecision::Enter {
                 messages,
                 starts_request_series,
@@ -240,6 +255,7 @@ impl LoopDriver {
                 messages,
                 starts_request_series,
                 assembly,
+                tool_step: Some(tool_step),
             }),
         })
     }
@@ -301,6 +317,7 @@ impl LoopDriver {
     pub(super) fn step(&mut self, enter: &EnterStep) -> Result<Option<StepEndReason>, DriverError> {
         self.running_position("step outside running phase")?;
         let (turn, step) = self.running_position("step outside running phase")?;
+        self.state.set_current_tool_step(enter.tool_step);
         self.poll()?;
         let mut first_attempt = true;
         loop {
@@ -326,6 +343,7 @@ impl LoopDriver {
                         .as_ref()
                         .map(|effort| effort.as_str().to_owned()),
                     committed_sections: None,
+                    tool_step: enter.tool_step,
                 };
                 self.seams
                     .prompt_mut()

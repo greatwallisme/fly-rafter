@@ -143,6 +143,9 @@ impl LoopDriver {
             self.journal
                 .begin_step_recovery(ToolCallRecovery::new(OpenTurnCloseCause::Interrupted));
             let step_result = self.step(&enter);
+            if let Some(tool_step) = enter.tool_step {
+                self.seams.tools_mut().release_step(tool_step);
+            }
             let step_result = match step_result {
                 Ok(end) => Ok(end),
                 Err(error) => match self.journal.recover_step_results() {

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 const RETRY_CHAIN_VALUE: &[u8] = br#"{"kind":"retry"}"#;
 
-fn checkpoint_batch(text: &str) -> serde_json::Value {
+pub(super) fn checkpoint_batch(text: &str) -> serde_json::Value {
     serde_json::json!({
         "generationId": "g1",
         "chunks": [
@@ -469,7 +469,7 @@ unsafe extern "C" fn host_emit(
 
 /// A scratch root that removes itself on drop — panic paths included
 /// (temp-dir hygiene is the test's own duty; nothing outlives the run).
-struct TempRoot(std::path::PathBuf);
+pub(super) struct TempRoot(std::path::PathBuf);
 
 impl std::ops::Deref for TempRoot {
     type Target = std::path::PathBuf;
@@ -506,7 +506,7 @@ fn temp_root(name: &str) -> TempRoot {
 /// The harness shell over the real session store plus the scripted
 /// meter/llm/agent faces: one created session with an open turn,
 /// four priced messages, and a routed request header.
-fn harness(
+pub(super) fn harness(
     name: &str,
     llm_batches: Vec<serde_json::Value>,
     auto: bool,
@@ -650,7 +650,7 @@ fn harness_seeded(
 /// resolving a deferred continuation like the host does (the rest of
 /// the chain is empty, so the identity echoes back through
 /// `on_next`).
-fn drive(state: &mut ShellState, event: u32, payload: &[u8]) -> (i32, Vec<u8>) {
+pub(super) fn drive(state: &mut ShellState, event: u32, payload: &[u8]) -> (i32, Vec<u8>) {
     let mut out = vec![0_u8; 4096];
     let mut len = 0_usize;
     // SAFETY: the handle aliases the live harness shell; the buffer
@@ -691,7 +691,7 @@ fn drive(state: &mut ShellState, event: u32, payload: &[u8]) -> (i32, Vec<u8>) {
     (resolved, chain)
 }
 
-fn event_types(host: &TestHost) -> Vec<String> {
+pub(super) fn event_types(host: &TestHost) -> Vec<String> {
     let sessions = host.sessions.lock().expect("host session lock");
     let session = sessions
         .store()

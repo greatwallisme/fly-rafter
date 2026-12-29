@@ -332,6 +332,27 @@ impl Seams for WireSeams {
         Ok(parsed.get("header").cloned())
     }
 
+    fn model_selection(&self, id: &str) -> Result<Option<Value>, String> {
+        let parsed = self.require_json(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &json!({ "id": id, "key": "modelSelection" }),
+        )?;
+        Ok(parsed
+            .get("state")
+            .filter(|state| !state.is_null())
+            .cloned())
+    }
+
+    fn agent_max_tokens(&self, id: &str) -> Result<Option<u64>, String> {
+        let parsed = self.require_json(
+            agent::SERVICE_NAME,
+            agent::METHOD_STATUS,
+            &json!({ "sessionId": id }),
+        )?;
+        Ok(parsed.get("maxTokens").and_then(Value::as_u64))
+    }
+
     fn session_append(&self, id: &str, event_type: &str, data: &Value) -> Result<(), String> {
         self.require_json(
             session_persistence::SERVICE_NAME,

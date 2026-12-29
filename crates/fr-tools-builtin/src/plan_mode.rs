@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 /// The projection key this fold registers under.
 pub const PROJECTION_KEY: &str = "plan";
 
-/// The projection state schema version (dsh stateVersion 3).
-pub const STATE_VERSION: u64 = 3;
+/// The projection state schema version (dsh stateVersion 5).
+pub const STATE_VERSION: u64 = 5;
 
 /// The durable plan-mode event (the dsh `SessionEventMap` merge
 /// extension; log-only, non-surface, whole-value replace, the last one
@@ -35,6 +35,28 @@ pub const EXIT_TOOL: &str = "exit_plan_mode";
 
 /// The `plan:policy` prompt-section name.
 pub const POLICY_SECTION: &str = "plan:policy";
+
+/// The `plan:policy` retirement notice (dsh verbatim).
+pub const POLICY_SECTION_RETIREMENT: &str =
+    "Plan mode is no longer available. Its instructions no longer apply.";
+
+/// The `plan:status` prompt-section name.
+pub const STATUS_SECTION: &str = "plan:status";
+
+/// The `plan:status` retirement notice (dsh verbatim).
+pub const STATUS_SECTION_RETIREMENT: &str = "Plan mode is inactive.";
+
+/// The `plan:policy` prefix rendered while plan mode is entered or pending
+/// (dsh verbatim).
+pub const POLICY_PREFIX: &str =
+    "The following instructions apply only while plan mode is active.\n\n";
+
+/// The `plan:status` text while plan mode is active (dsh verbatim).
+pub const STATUS_ACTIVE: &str = "Plan mode is active. Follow the plan-mode instructions.";
+
+/// The `plan:status` text while plan mode is inactive (dsh verbatim).
+pub const STATUS_INACTIVE: &str =
+    "Plan mode is inactive. The plan-mode instructions no longer apply.";
 
 /// The review question's id, echoed in the answer this tool reads.
 pub const REVIEW_ID: &str = "plan-review";
@@ -63,9 +85,10 @@ pub struct PlanUnitState {
     /// The latest plan command awaiting its paired settlement.
     #[serde(default)]
     pub running: Option<RunningCommand>,
-    /// Active state recorded by the latest request header, or null.
+    /// Whether the Session has ever entered plan mode (the exit tool stays
+    /// declared after the first entry).
     #[serde(default)]
-    pub active_at_last_header: Option<bool>,
+    pub entered: bool,
 }
 
 /// The latest plan command awaiting its paired settlement.
@@ -154,18 +177,18 @@ pub fn apply_event(state: &PlanUnitState, event: &Value) -> PlanUnitState {
                 ..state.clone()
             }
         }
-        Some("plan/mode") => PlanUnitState {
-            active: data
+        Some("plan/mode") => {
+            let active = data
                 .and_then(|data| data.get("active"))
                 .and_then(Value::as_bool)
-                .unwrap_or(state.active),
-            wanted: None,
-            ..state.clone()
-        },
-        Some("request/header") => PlanUnitState {
-            active_at_last_header: Some(state.active),
-            ..state.clone()
-        },
+                .unwrap_or(state.active);
+            PlanUnitState {
+                active,
+                wanted: None,
+                entered: state.entered || active,
+                ..state.clone()
+            }
+        }
         _ => state.clone(),
     }
 }
@@ -189,6 +212,47 @@ pub fn logged_active(state: Option<&Value>) -> bool {
         .and_then(|state| state.get("active"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// Reads the entered fact from a serialized plan state (dsh
+/// `planState(session).entered`).
+#[must_use]
+pub fn entered(state: Option<&Value>) -> bool {
+    state
+        .and_then(|state| state.get("entered"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The `plan:policy` section text (dsh `plan:policy` text fn): the
+/// deployment guidance renders while plan mode is entered or pending, with
+/// the active-only prefix.
+#[must_use]
+pub fn policy_section_text(
+    state: Option<&Value>,
+    pending_active: Option<bool>,
+    section: &str,
+) -> String {
+    if entered(state) || pending_active == Some(true) {
+        format!("{POLICY_PREFIX}{section}")
+    } else {
+        String::new()
+    }
+}
+
+/// The `plan:status` section text (dsh `plan:status` text fn): empty until
+/// the Session has entered plan mode or a selection is active.
+#[must_use]
+pub fn status_section_text(state: Option<&Value>, pending_active: Option<bool>) -> String {
+    let active = pending_active.unwrap_or_else(|| logged_active(state));
+    if !entered(state) && !active {
+        return String::new();
+    }
+    if active {
+        STATUS_ACTIVE.to_owned()
+    } else {
+        STATUS_INACTIVE.to_owned()
+    }
 }
 
 /// The plan's first markdown heading (any level), or `None` when it has
@@ -294,8 +358,9 @@ mod tests {
         assert_eq!(pending["active"], json!(false));
         let state: PlanUnitState = serde_json::from_value(pending).expect("state");
         assert_eq!(wire_view(&state)["pending"], json!(true));
-        // The mode event commits and clears the selection; the header
-        // records what the last assembly told the model.
+        // The mode event commits and clears the selection; entering marks
+        // the Session as having entered plan mode (the exit tool stays
+        // declared after the first entry).
         let committed = fold(&json!([
             event(
                 "command/run",
@@ -306,15 +371,44 @@ mod tests {
                 json!({ "commandId": "c", "kind": "success" })
             ),
             event(CHANGE_EVENT, json!({ "active": true })),
-            event("request/header", json!({})),
         ]));
         assert_eq!(committed["active"], json!(true));
         assert_eq!(committed["wanted"], Value::Null);
-        assert_eq!(committed["activeAtLastHeader"], json!(true));
+        assert_eq!(committed["entered"], json!(true));
         assert_eq!(
             wire_view(&serde_json::from_value::<PlanUnitState>(committed).expect("state"))["pending"],
             json!(false)
         );
+        // Leaving keeps the entered fact.
+        let left = fold(&json!([
+            event(CHANGE_EVENT, json!({ "active": true })),
+            event(CHANGE_EVENT, json!({ "active": false })),
+        ]));
+        assert_eq!(left["active"], json!(false));
+        assert_eq!(left["entered"], json!(true));
+    }
+
+    #[test]
+    fn section_texts_follow_the_entered_and_pending_facts() {
+        let inactive = json!({ "active": false, "entered": false });
+        let entered = json!({ "active": false, "entered": true });
+        let active = json!({ "active": true, "entered": true });
+        assert_eq!(policy_section_text(Some(&inactive), None, "guide"), "");
+        assert_eq!(
+            policy_section_text(Some(&inactive), Some(true), "guide"),
+            format!("{POLICY_PREFIX}guide")
+        );
+        assert_eq!(
+            policy_section_text(Some(&entered), None, "guide"),
+            format!("{POLICY_PREFIX}guide")
+        );
+        assert_eq!(status_section_text(Some(&inactive), None), "");
+        assert_eq!(
+            status_section_text(Some(&inactive), Some(true)),
+            STATUS_ACTIVE
+        );
+        assert_eq!(status_section_text(Some(&entered), None), STATUS_INACTIVE);
+        assert_eq!(status_section_text(Some(&active), None), STATUS_ACTIVE);
     }
 
     #[test]
