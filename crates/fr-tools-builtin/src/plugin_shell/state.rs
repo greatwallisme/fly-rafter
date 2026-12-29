@@ -286,6 +286,7 @@ impl BuiltinState {
             persistent_config,
             "local",
             false,
+            &crate::ask_config::AskConfig::default(),
         )
     }
 
@@ -305,6 +306,7 @@ impl BuiltinState {
         persistent_config: &crate::persistent::PersistentConfig,
         fs_backend: &str,
         observation_enabled: bool,
+        ask_config: &crate::ask_config::AskConfig,
     ) -> Option<Self> {
         let link = link?;
 
@@ -529,6 +531,7 @@ impl BuiltinState {
             None,
             std::sync::Arc::new(web),
             web_config.clone(),
+            *ask_config,
             Some(std::sync::Arc::clone(&skills)),
             crate::present_tool::PresentTool::new(
                 crate::present_tool::DEFAULT_MAX_FILES,
@@ -555,6 +558,7 @@ impl BuiltinState {
             attachments_mounted,
             web_config,
             terminal_config,
+            ask_config,
         )?;
         // Agents created before this service loaded receive no creation
         // event (dsh `agents.list()` at load): offer the exit tool to every

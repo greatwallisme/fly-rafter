@@ -209,6 +209,50 @@ pub fn execute_ask(
     (state.ask)(&request, &seams).map_err(ask_body_error)
 }
 
+/// Serves one `ask_user_question` execute frame (the tool-row body
+/// protocol: `{call}` in, `{value}|{error}` out).
+///
+/// # Errors
+///
+/// The frame decode or body reply encode refusal.
+pub fn serve_ask_execute(
+    request: &Value,
+    state: &InteractionState,
+    config: &crate::ask_config::AskConfig,
+) -> Result<Vec<u8>, String> {
+    let call = request
+        .get("call")
+        .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
+    let agent = call.get("agent").and_then(Value::as_str);
+    let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
+    let call_id = call
+        .get("call_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let value = execute_ask_for_mode(&arguments, agent, call_id, state, config);
+    wire_body_reply(value)
+}
+
+/// Dispatches the `ask_user_question` body by the row's selected tool
+/// definition (legacy blocking or timed foreground wait).
+///
+/// # Errors
+///
+/// The validation texts and the ask taxonomy.
+pub fn execute_ask_for_mode(
+    args: &Value,
+    agent: Option<&str>,
+    call_id: &str,
+    state: &InteractionState,
+    config: &crate::ask_config::AskConfig,
+) -> Result<Value, BodyError> {
+    if config.timed {
+        execute_timed_ask(args, agent, call_id, state, config.timeout_seconds)
+    } else {
+        execute_ask(args, agent, state)
+    }
+}
+
 /// Validates the timed variant's timeout (dsh `validateTimeout`).
 ///
 /// # Errors
@@ -256,11 +300,12 @@ pub fn execute_timed_ask(
     agent: Option<&str>,
     call_id: &str,
     state: &InteractionState,
+    default_timeout_seconds: i64,
 ) -> Result<Value, BodyError> {
     let timeout = validate_timed_timeout(
         args.get("timeout")
             .and_then(Value::as_i64)
-            .unwrap_or(BAKED_TIMEOUT_SECONDS),
+            .unwrap_or(default_timeout_seconds),
     )?;
     let questions = questions_from_args(args)?;
     validate_question_ids(&questions)?;
@@ -666,10 +711,25 @@ mod tests {
         // A timed call without an agent refuses before the wait starts.
         let single = json!({ "questions": [{ "id": "q1", "question": "Pick" }], "timeout": 1 });
         assert_eq!(
-            execute_timed_ask(&single, None, "call-1", &state)
+            execute_timed_ask(&single, None, "call-1", &state, BAKED_TIMEOUT_SECONDS,)
                 .unwrap_err()
                 .message,
             "timed questions require a live agent"
+        );
+    }
+
+    #[test]
+    fn timed_ask_default_timeout_validates_the_configured_value() {
+        let state = state_with(
+            json!({"active": false}),
+            Err(UserQuestionError::no_provider()),
+        );
+        let single = json!({ "questions": [{ "id": "q1", "question": "Pick" }] });
+        let error = execute_timed_ask(&single, Some("s1"), "call-1", &state, 0)
+            .expect_err("a zero default timeout refuses");
+        assert_eq!(
+            error.message,
+            "timeout must be -1 or a positive integer up to 2147483 seconds"
         );
     }
 

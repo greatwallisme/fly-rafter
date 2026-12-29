@@ -46,6 +46,36 @@ pub const APPLY_PATCH_GUIDANCE: &str = "Prefer apply_patch over separate edit ca
      once applying starts, operations run in order, stop at the first failure, and are not rolled back, \
      so re-read affected files before retrying when needed.";
 
+/// The shared skipped-answer guidance sentence (dsh
+/// `skippedAnswerGuidance`, in both `ask_user_question` descriptions).
+pub const SKIPPED_ANSWER_GUIDANCE: &str = "An answer item with empty selected and no custom means the user skipped that question: \
+     continue without it, do not ask it again, and do not treat the skip as permission.";
+
+/// The legacy `ask_user_question` tool description (dsh
+/// `packages/interaction/tool-ask-user/src/index.ts`).
+pub const ASK_USER_QUESTION_LEGACY_DESCRIPTION: &str = "Ask the user a concise question when you need confirmation, a choice, or missing information \
+     before proceeding. An answer item with empty selected and no custom means the user skipped \
+     that question: continue without it, do not ask it again, and do not treat the skip as \
+     permission.";
+
+/// The timed `ask_user_question` tool description (dsh
+/// `packages/interaction/tool-ask-user/src/timed.ts`).
+pub const ASK_USER_QUESTION_TIMED_DESCRIPTION: &str = "Ask brief, direct, self-contained questions about missing information, preferences, or \
+     decisions. Use user-facing terms; assume no knowledge of background work or internal names. \
+     Use distinct stable question IDs. An answer item with empty selected and no custom means the \
+     user skipped that question: continue without it, do not ask it again, and do not treat the \
+     skip as permission. A pending result instead means no answer batch arrived before the \
+     timeout and the user can still answer.";
+
+/// The `present` tool description (dsh 0.4
+/// `packages/deliverables/tool-present/src/index.ts`).
+pub const PRESENT_DESCRIPTION: &str = "Declare existing files as final deliverables for the user. \
+     Hosts may show presented files only after your turn ends, so call it once the files are final. \
+     If the user needs to review files earlier, such as before a tool call that waits for their answer, \
+     link them in your message instead. Use it when the user needs a separate file, especially Office \
+     documents, spreadsheets, and slide decks; prefer your final response when that suffices. \
+     The user opens the current files; their contents are not copied.";
+
 /// Composes the `write` guidance the way the dsh template does.
 #[must_use]
 pub fn write_guidance(with_edit: bool) -> String {

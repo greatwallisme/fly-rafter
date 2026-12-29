@@ -7,14 +7,14 @@
 //! subset; the output contract is the dsh value-schema DSL (per-property
 //! `required`, `oneOf` unions, explicit `additionalProperties`).
 //! Q97-A pins each tool's complete table; the variants here are the
-//! registration-time facts dsh bakes in: the job-backed composition
-//! always advertises `run_in_background`, and a confining executor
-//! always advertises the escalation pair.
+//! registration-time facts dsh bakes in (job-backed background, confinement).
 
 use serde_json::{Value, json};
 
 mod apply_patch;
+mod ask;
 pub use apply_patch::{apply_patch_output_schema, apply_patch_parameters};
+pub use ask::timed_ask_user_question_parameters;
 
 use crate::catalog_gen;
 use crate::tools::timeout_ms_description;

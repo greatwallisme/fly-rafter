@@ -458,6 +458,7 @@ pub struct BuiltinTools {
     wsd: Option<std::sync::Arc<crate::wsd_tools::WorkspaceDependenciesTool>>,
     web: std::sync::Arc<crate::web_seam::WebRuntime>,
     web_config: crate::web_config::WebConfig,
+    ask_config: crate::ask_config::AskConfig,
     skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
     present: std::sync::Arc<crate::present_tool::PresentTool>,
     terminal_config: crate::terminal_tools::TerminalConfig,
@@ -496,6 +497,7 @@ impl BuiltinTools {
         wsd: Option<std::sync::Arc<crate::wsd_tools::WorkspaceDependenciesTool>>,
         web: std::sync::Arc<crate::web_seam::WebRuntime>,
         web_config: crate::web_config::WebConfig,
+        ask_config: crate::ask_config::AskConfig,
         skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
         present: crate::present_tool::PresentTool,
         terminal_config: crate::terminal_tools::TerminalConfig,
@@ -516,6 +518,7 @@ impl BuiltinTools {
             wsd,
             web,
             web_config,
+            ask_config,
             skills,
             present: std::sync::Arc::new(present),
             terminal_config,
@@ -1067,14 +1070,11 @@ impl BuiltinTools {
                 json!(crate::schedule_forward::present_call_update(&args))
             }
             METHOD_ASK_EXECUTE => {
-                let call = request
-                    .get("call")
-                    .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
-                let agent = call.get("agent").and_then(Value::as_str);
-                let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let value =
-                    crate::interaction_tools::execute_ask(&arguments, agent, &self.interactions);
-                return crate::interaction_tools::wire_body_reply(value);
+                return crate::interaction_tools::serve_ask_execute(
+                    &request,
+                    &self.interactions,
+                    &self.ask_config,
+                );
             }
             METHOD_EXIT_PLAN_EXECUTE => {
                 let call = request

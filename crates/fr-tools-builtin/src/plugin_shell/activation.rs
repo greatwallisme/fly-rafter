@@ -150,6 +150,13 @@ pub(super) unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         }
     };
+    let ask_config = match crate::ask_config::AskConfig::parse(&config_value) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fr-tools-builtin: setup refused: {error}");
+            return std::ptr::null_mut();
+        }
+    };
     let observation_enabled = match config_value.get("fs-observation-policy") {
         None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Bool(flag)) => *flag,
@@ -172,6 +179,7 @@ pub(super) unsafe extern "C" fn setup(
         &persistent_config,
         fs_backend,
         observation_enabled,
+        &ask_config,
     ) else {
         // Decline activation (null handle): a half-wired tools fabric
         // must not exist.

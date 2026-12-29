@@ -78,13 +78,10 @@ fn a_refused_watch_declines_the_setup() {
     assert!(watch_release_targets(&HostLink::new(exports)).is_none());
 }
 
-/// The full setup router: answers every activation-time require and
-/// records the watch registrations; `fail_method` injects the late
-/// require failure that drives the rollback arm (the projections
-/// registration's refusal is the W4-b carrier after the schedule
-/// open moved to `fr-schedule`). `replies` scripts runtime requires
-/// the test drives after setup (the answer/wait-status faces'
-/// session reads and steers).
+/// The full setup router: answers every activation-time require, records the
+/// watch registrations, and lets `fail_method` inject the late require failure
+/// that drives the rollback arm; `replies` scripts the runtime requires the
+/// test drives after setup (the answer/wait-status faces' reads and steers).
 pub(super) struct SetupHost {
     pub(super) watches: std::sync::Mutex<Vec<(String, u32)>>,
     pub(super) requires: std::sync::Mutex<Vec<(String, u32)>>,
@@ -582,6 +579,7 @@ fn register_tools_enumerates_the_baked_section_17_names() {
         true,
         &crate::web_config::WebConfig::default(),
         &crate::terminal_tools::TerminalConfig::default(),
+        &crate::ask_config::AskConfig::default(),
     )
     .expect("registers");
     let recorded: Vec<(String, u32, Value)> = {
@@ -687,6 +685,7 @@ fn register_tools_never_registers_the_excluded_names() {
         true,
         &crate::web_config::WebConfig::default(),
         &crate::terminal_tools::TerminalConfig::default(),
+        &crate::ask_config::AskConfig::default(),
     )
     .expect("registers");
     let recorded: Vec<(String, u32, Value)> = {
@@ -1867,6 +1866,7 @@ fn web_registration_gates_and_budgets_follow_the_row_config() {
         true,
         &config,
         &crate::terminal_tools::TerminalConfig::default(),
+        &crate::ask_config::AskConfig::default(),
     )
     .expect("registers");
     let recorded: Vec<(String, u32, Value)> = {

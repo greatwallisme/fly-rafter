@@ -920,7 +920,9 @@ fn interaction_registrations_match_the_frozen_catalog() {
     // The scheduling faces: both stay exclusive (no isConcurrencySafe),
     // and only exit mounts the call/result card endpoints (the dsh
     // plan-mode presentation; ask renders the raw JSON text).
-    let ask_registration = crate::plugin_shell::ask_user_question_registration();
+    let ask_registration = crate::plugin_shell::ask_user_question_registration(
+        &crate::ask_config::AskConfig::default(),
+    );
     let exit_registration = crate::plugin_shell::exit_plan_mode_registration();
     for registration in [&ask_registration, &exit_registration] {
         assert!(
@@ -1065,7 +1067,7 @@ fn present_registration_matches_the_frozen_catalog() {
     let registration = crate::plugin_shell::present_registration();
     assert_eq!(
         registration["description"],
-        Value::String(catalog_gen::PRESENT_DESCRIPTION.to_owned())
+        Value::String(crate::tool_texts_v4::PRESENT_DESCRIPTION.to_owned())
     );
     assert_eq!(registration["parameters"], frozen);
     assert!(

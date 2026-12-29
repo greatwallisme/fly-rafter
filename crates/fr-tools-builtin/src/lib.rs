@@ -37,6 +37,7 @@
 //! since 18d; this crate keeps the tool body over its service.
 
 pub mod apply_patch_tool;
+pub mod ask_config;
 pub mod attribution;
 pub mod catalog_gen;
 pub use fr_fs_domain::{fence, fs_domain, fs_patch, fs_types, fsio};

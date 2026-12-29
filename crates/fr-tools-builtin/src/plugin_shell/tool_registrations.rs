@@ -34,6 +34,7 @@ pub(super) fn register_tools(
     attachments_mounted: bool,
     web_config: &crate::web_config::WebConfig,
     terminal_config: &crate::terminal_tools::TerminalConfig,
+    ask_config: &crate::ask_config::AskConfig,
 ) -> Option<()> {
     let tools: Vec<RegistrationRow> = vec![
         (
@@ -342,7 +343,7 @@ pub(super) fn register_tools(
     // registration (Q16d-1A; the two search bodies carry the resolved
     // deadline, the three read bodies the concurrency-safe fact).
     for registration in [
-        ask_user_question_registration(),
+        ask_user_question_registration(ask_config),
         exit_plan_mode_registration(),
         session_search_registration(),
         session_event_search_registration(),
@@ -1091,13 +1092,26 @@ pub fn schedule_delete_registration() -> Value {
 /// the blocking legacy default: no presentCall, no presentationMeta,
 /// and the timed schema variant stays the Q16d-3A pure arm).
 #[must_use]
-pub fn ask_user_question_registration() -> Value {
+pub fn ask_user_question_registration(config: &crate::ask_config::AskConfig) -> Value {
+    let (description, parameters, output_schema) = if config.timed {
+        (
+            crate::tool_texts_v4::ASK_USER_QUESTION_TIMED_DESCRIPTION,
+            crate::schema::timed_ask_user_question_parameters(config.timeout_seconds),
+            crate::schema::timed_ask_user_question_output_schema(),
+        )
+    } else {
+        (
+            crate::tool_texts_v4::ASK_USER_QUESTION_LEGACY_DESCRIPTION,
+            crate::schema::ask_user_question_parameters(),
+            crate::schema::ask_user_question_output_schema(),
+        )
+    };
     json!({
         "name": "ask_user_question",
-        "description": crate::catalog_gen::ASK_USER_QUESTION_DESCRIPTION,
-        "parameters": crate::schema::ask_user_question_parameters(),
+        "description": description,
+        "parameters": parameters,
         "output": {
-            "schema": crate::schema::ask_user_question_output_schema(),
+            "schema": output_schema,
             "render": {
                 "service": crate::service::SERVICE_NAME,
                 "method": crate::service::METHOD_ASK_RENDER,
@@ -1334,7 +1348,7 @@ pub fn todo_write_registration() -> Value {
 pub fn present_registration() -> Value {
     json!({
         "name": "present",
-        "description": crate::catalog_gen::PRESENT_DESCRIPTION,
+        "description": crate::tool_texts_v4::PRESENT_DESCRIPTION,
         "parameters": crate::schema::present_parameters(),
         "output": {
             "schema": crate::schema::present_output_schema(),
