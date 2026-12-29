@@ -238,20 +238,51 @@ impl SessionReads for SessionReadsClient {
 
     fn system_prompt_nodes(
         &mut self,
-    ) -> Result<Vec<crate::runtime_context::SystemPromptNode>, SessionClientError> {
+    ) -> Result<crate::runtime_context::SystemNodesView, SessionClientError> {
         // The dedicated arm returns only the surviving system/message nodes,
         // not the whole log or the transcript (bug.md R1). They arrive in
         // surface order, so the fold reads them directly.
         #[derive(serde::Deserialize)]
         struct Reply {
             events: Vec<SessionEvent>,
+            #[serde(default)]
+            surface_empty: bool,
         }
         let reply: Reply = self.read_typed(
             wire::METHOD_SYSTEM_NODES,
             &serde_json::json!({ "id": self.session_id }),
         )?;
         let pairs = reply.events.iter().map(|event| (event.seq, event));
-        Ok(system_prompt_nodes(pairs))
+        Ok(crate::runtime_context::SystemNodesView {
+            nodes: system_prompt_nodes(pairs),
+            surface_empty: reply.surface_empty,
+        })
+    }
+
+    fn system_sections(
+        &mut self,
+    ) -> Result<fr_system_prompt::admission::SectionAdmissions, SessionClientError> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            #[serde(default)]
+            state: Option<fr_system_prompt::admission::SectionAdmissions>,
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "id": self.session_id,
+            "key": fr_system_prompt::admission::PROJECTION_KEY,
+        }))
+        .map_err(|error| SessionClientError::Reply(error.to_string()))?;
+        let reply = self
+            .outbound
+            .require(
+                fr_wire::services::session_projections::SERVICE_NAME,
+                fr_wire::services::session_projections::METHOD_STATE_OF,
+                &body,
+            )
+            .map_err(SessionClientError::Transport)?;
+        let decoded: Reply = serde_json::from_slice(&reply)
+            .map_err(|error| SessionClientError::Reply(error.to_string()))?;
+        Ok(decoded.state.unwrap_or_default())
     }
 }
 

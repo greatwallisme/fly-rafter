@@ -133,6 +133,8 @@ pub mod session_folds {
     pub const METHOD_AGENT_INBOX_VIEW: u32 = 4;
     /// `modelSelection` wire view (`{state}` → `{value}`).
     pub const METHOD_AGENT_MODEL_SELECTION_VIEW: u32 = 5;
+    /// `systemSections` fold (the same request envelope).
+    pub const METHOD_AGENT_SYSTEM_SECTIONS_FOLD: u32 = 6;
     /// `subagentCatalog` fold.
     pub const METHOD_SUBAGENT_CATALOG_FOLD: u32 = 10;
     /// `subagentTiming` fold.

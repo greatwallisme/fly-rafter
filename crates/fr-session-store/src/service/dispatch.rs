@@ -569,8 +569,12 @@ pub(super) struct RequestContextReply<'a> {
 
 /// The `system-nodes` reply body.
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct SystemNodesReply<'a> {
     pub(super) events: Vec<&'a SessionEvent>,
+    /// Whether the session surface has no nodes at all (the first
+    /// system-prompt commitment reserves a head only then).
+    pub(super) surface_empty: bool,
 }
 
 /// Serves one live session's latest request-header snapshot (the dsh
@@ -670,13 +674,20 @@ pub(super) fn service_system_nodes(
         .store
         .get(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
-    let events: Vec<&SessionEvent> = session
-        .surface_events()
+    let surface = session.surface_events();
+    let surface_empty = surface.is_empty();
+    let events: Vec<&SessionEvent> = surface
         .into_iter()
         .map(|(_seq, event)| event)
         .filter(|event| matches!(event.data, SessionEventData::SystemMessage(_)))
         .collect();
-    encode_reply(&SystemNodesReply { events }, "system-nodes")
+    encode_reply(
+        &SystemNodesReply {
+            events,
+            surface_empty,
+        },
+        "system-nodes",
+    )
 }
 
 /// Serves the stored-session listing (the session-query corpus's

@@ -5,7 +5,7 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v10；`crate-type = ["cdylib", "rlib"]`，`default = ["plugin-export"]`）。
-- provide：`session-folds`（方法 0 describe；1-5 agent 的 turnBoundary/inbox/modelSelection fold + view；10-13 / 20-23 subagent 的四个投影 fold + view）。
+- provide：`session-folds`（方法 0 describe；1-6 agent 的 turnBoundary/inbox/modelSelection/systemSections fold + view；10-13 / 20-23 subagent 的四个投影 fold + view）。
 - inject：`session-projections`（仅为 setup 期 grant 的目标先提交；服务处理器只做纯 JSON 计算，不 require 任何服务、不等待锁）。listen：空。
 - setup 向 `session-projections` 发放 D31 grant（relay 调用本服务的权限）。
 

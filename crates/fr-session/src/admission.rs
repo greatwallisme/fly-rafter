@@ -514,14 +514,14 @@ mod tests {
         }
     }
 
-    const fn active(order: u64, content_index: u64) -> SystemPromptSectionStatus {
+    const fn active(order: i64, content_index: u64) -> SystemPromptSectionStatus {
         SystemPromptSectionStatus::Active {
             order,
             content_index,
         }
     }
 
-    const fn retired(order: Option<u64>, content_index: Option<u64>) -> SystemPromptSectionStatus {
+    const fn retired(order: Option<i64>, content_index: Option<u64>) -> SystemPromptSectionStatus {
         SystemPromptSectionStatus::Retired {
             order,
             content_index,

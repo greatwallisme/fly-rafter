@@ -17,7 +17,8 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 - `src/inbox.rs` / `src/loop_inbox.rs` — durable inbox fold 与 JS-splice 归一化 planner；每次变更经 `agent/inbox/spliced` 落日志。
 - `src/phase.rs` — 三相位：`idle` / `maintenance`（结构化任务占用循环，新 step 拒绝）/ `running`。
 - `src/assistant_stream.rs` — 单次模型 attempt 的紧凑 durable stream 与有序增量。
-- `src/turn_boundary.rs` / `src/runtime_context.rs` — turn/step 边界与 runtime-context 投影状态。
+- `src/turn_boundary.rs` / `src/runtime_context.rs` — turn/step 边界与 runtime-context 投影状态；`system_updates` 把 `systemSections` 已提交状态与本次 assembly 的 `RenderedSection` 比较，产出 `system/message` 写入（append delta / compaction 后 rebuild）。
+- `src/fold_endpoint.rs` — 激活级投影 fold 端点（turnBoundary/inbox/modelSelection/systemSections）；`systemSections` 委托 `fr_system_prompt::admission::apply`。
 - `src/outbound.rs` — 类型化 outbound 层；每个 loop 线程持有自己的副本。
 - `src/session_client.rs` / `src/tools_client.rs` / `src/llm_client.rs` / `src/prompt_client.rs` / `src/skill_client.rs` — 消费侧服务客户端。
 - `src/realm_parent.rs` — 子 realm 父激活角色与自工件路径发现（18e fiber_realm）。

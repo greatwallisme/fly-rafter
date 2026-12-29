@@ -51,11 +51,24 @@ pub type Variables = IndexMap<String, Option<String>>;
 pub struct AssembledSection {
     /// The contributing section's unique name.
     pub name: String,
+    /// The source's placement order.
+    #[serde(default)]
+    pub order: i64,
     /// The resolved (but not yet interpolated) section text.
     pub text: String,
     /// Whether to interpolate prompt variables; absent means true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interpolate: Option<bool>,
+    /// This contribution exclusively supersedes earlier system-prompt
+    /// sections from admission onward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete: Option<bool>,
+    /// Notice preceding an ordinary update to this section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+    /// This literal text retires a disposed registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire: Option<bool>,
 }
 
 /// One resolved dynamic context contribution (dsh `AssembledContext`).
@@ -80,6 +93,20 @@ pub struct ContextSnapshotSection {
     pub name: String,
     /// The rendered context text.
     pub text: String,
+}
+
+/// Prompt text contributions that the assembly waterfall may transform
+/// (dsh `PromptPresentation`): sections and contexts stay uninterpolated
+/// until rendered; tool declarations are owned by their providers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPresentation {
+    /// Sections in canonical order.
+    pub sections: Vec<AssembledSection>,
+    /// Contexts in canonical order.
+    pub contexts: Vec<AssembledContext>,
+    /// Prompt variables in registration order.
+    pub variables: Variables,
 }
 
 /// A merge-extensible assembled model input (dsh `PromptAssembly`);
@@ -197,13 +224,49 @@ fn utf16_prefix(text: &str, len: usize) -> String {
     String::from_utf16_lossy(&text.encode_utf16().take(len).collect::<Vec<u16>>())
 }
 
-/// Interpolate strict `{{variable}}` references, drop empty sections, and
-/// join the rest with blank lines (dsh `renderPrompt`).
+/// Interpolate strict `{{variable}}` references, trim each section, drop
+/// empty text, and join the rest with blank lines (dsh `renderPrompt`).
 ///
 /// # Errors
 ///
 /// Returns the first malformed, unknown, or valueless reference error.
 pub fn render_prompt(assembly: &PromptAssembly) -> Result<String, PromptError> {
+    let mut rendered = Vec::with_capacity(assembly.sections.len());
+    for section in &assembly.sections {
+        if section.retire == Some(true) {
+            continue;
+        }
+        let text = if interpolates(section.interpolate) {
+            interpolate_input(
+                &InterpolationInput {
+                    name: &section.name,
+                    text: &section.text,
+                },
+                &assembly.variables,
+                "section",
+            )?
+        } else {
+            section.text.clone()
+        };
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            rendered.push(trimmed.to_owned());
+        }
+    }
+    Ok(rendered.join("\n\n"))
+}
+
+/// The rendered section admissions one assembly contributes (dsh
+/// `assemble`'s `renderedSections`): interpolate, trim, and attribute each
+/// section as active or retired.
+///
+/// # Errors
+///
+/// Returns the first interpolation error or the distinct-name refusal.
+pub fn render_sections(
+    assembly: &PromptAssembly,
+) -> Result<Vec<crate::admission::RenderedSection>, PromptError> {
+    use crate::admission::RenderedSection;
     let mut rendered = Vec::with_capacity(assembly.sections.len());
     for section in &assembly.sections {
         let text = if interpolates(section.interpolate) {
@@ -218,10 +281,45 @@ pub fn render_prompt(assembly: &PromptAssembly) -> Result<String, PromptError> {
         } else {
             section.text.clone()
         };
-        rendered.push(text);
+        if section.retire == Some(true) {
+            rendered.push(RenderedSection::Retired {
+                name: section.name.clone(),
+                order: section.order,
+                notice: text.trim().to_owned(),
+                complete: section.complete == Some(true),
+            });
+        } else {
+            rendered.push(RenderedSection::Active {
+                name: section.name.clone(),
+                order: section.order,
+                text: text.trim().to_owned(),
+                replacement: section
+                    .replacement
+                    .as_deref()
+                    .map(|notice| notice.trim().to_owned()),
+                complete: section.complete == Some(true),
+            });
+        }
     }
-    rendered.retain(|text| !text.is_empty());
-    Ok(rendered.join("\n\n"))
+    crate::admission::assert_distinct_sections(&rendered).map_err(PromptError::new)?;
+    Ok(rendered)
+}
+
+/// The rendered prompt from already-rendered section admissions (dsh
+/// `renderPrompt` over `renderedSections`): retired sections and empty
+/// text drop out, the rest join with blank lines.
+#[must_use]
+pub fn render_prompt_from_sections(sections: &[crate::admission::RenderedSection]) -> String {
+    sections
+        .iter()
+        .filter_map(|section| match section {
+            crate::admission::RenderedSection::Active { text, .. } if !text.is_empty() => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The attributed runtime-context contributions with variables resolved
@@ -290,8 +388,12 @@ mod tests {
                 .iter()
                 .map(|(name, text)| AssembledSection {
                     name: (*name).to_string(),
+                    order: 0,
                     text: (*text).to_string(),
                     interpolate: None,
+                    complete: None,
+                    replacement: None,
+                    retire: None,
                 })
                 .collect(),
             contexts: Vec::new(),

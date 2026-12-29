@@ -1,11 +1,11 @@
 use super::LoopDriver;
-use super::instruction_flow::{InstructionFlow, tools_changed};
+use super::instruction_flow::InstructionFlow;
 use super::request::effective_selection;
 use super::retry::AttemptEnd;
 use super::turn_boundary::decode_pre_step_decision;
 use super::{
-    AdmissionInputs, AgentOptions, DriverError, EVENT_PRE_STEP, EnterStep, PreparedStep,
-    RequestBuild, StepEndReason, is_runtime_context_message, is_user_message,
+    AdmissionInputs, AgentOptions, AssembleFacts, DriverError, EVENT_PRE_STEP, EnterStep,
+    PreparedStep, RequestBuild, StepEndReason, is_runtime_context_message, is_user_message,
 };
 use crate::agent_events::ModelSelectionPayload;
 use crate::agent_events::PreStepDecision;
@@ -14,10 +14,8 @@ use crate::agent_events::PreStepPayload;
 use crate::inbox::InboxTarget;
 use crate::model_selection::route_change_notice;
 use crate::outbound::WATERFALL_MODE;
-use crate::runtime_context::SystemPromptDecisionInput;
-use crate::runtime_context::project_system_prompt;
+use crate::runtime_context::system_updates;
 use fr_wire::RawObject;
-use fr_wire::call_config::SystemPromptUpdate;
 use fr_wire::event::AppendOp;
 use fr_wire::event::SurfaceOp;
 use fr_wire::event::SystemMessageData;
@@ -82,10 +80,27 @@ impl LoopDriver {
             reasoning_effort: reasoning_effort.map(|effort| effort.as_str().to_owned()),
         };
         let claimed_count = claimed.len();
+        let committed = self
+            .seams
+            .reads_mut()
+            .system_sections()
+            .map_err(DriverError::Session)?;
+        let facts = AssembleFacts {
+            provider: Some(model_selection.provider.clone()),
+            model: Some(model_selection.model.clone()),
+            reasoning_effort: model_selection.reasoning_effort.clone(),
+            committed_sections: Some(
+                committed
+                    .sections
+                    .iter()
+                    .map(|section| section.name.clone())
+                    .collect(),
+            ),
+        };
         let assembly = self
             .seams
             .prompt_mut()
-            .assemble()
+            .assemble(&facts)
             .map_err(DriverError::Prompt)?;
         self.poll()?;
         // The kernel chain runs the bus listeners first (dsh: one kernel
@@ -287,7 +302,6 @@ impl LoopDriver {
         self.running_position("step outside running phase")?;
         let (turn, step) = self.running_position("step outside running phase")?;
         self.poll()?;
-        let rendered_prompt = enter.assembly.rendered_prompt.clone();
         let mut first_attempt = true;
         loop {
             let (config, prepared) = self.prepare_request(turn, step)?;
@@ -303,9 +317,19 @@ impl LoopDriver {
             let current = if first_attempt {
                 enter.assembly.clone()
             } else {
+                let facts = AssembleFacts {
+                    provider: Some(config.provider.clone()),
+                    model: Some(config.model.clone()),
+                    reasoning_effort: config
+                        .controls
+                        .reasoning_effort
+                        .as_ref()
+                        .map(|effort| effort.as_str().to_owned()),
+                    committed_sections: None,
+                };
                 self.seams
                     .prompt_mut()
-                    .refresh_context(&enter.assembly)
+                    .refresh_context(&enter.assembly, &facts)
                     .map_err(DriverError::Prompt)?
             };
             let context = self.journal.runtime_context().project(
@@ -316,26 +340,10 @@ impl LoopDriver {
             self.poll()?;
             let starts_request_series = first_attempt && enter.starts_request_series;
             let prepared_ref = prepared.as_ref();
-            let in_history = prepared_ref.is_some_and(|p| {
-                p.model.system_prompt_update == Some(SystemPromptUpdate::InHistory)
-            });
-            let surface_generation = self
-                .seams
-                .reads_mut()
-                .surface_generation()
-                .map_err(DriverError::Session)?;
-            let tools_changed_now = prepared_ref.is_none_or(|p| p.model.tool_update.is_none())
-                && tools_changed(self.state.persisted_header(), &enter.assembly.tools);
-            let starts_series = starts_request_series
-                || self.state.request_surface_generation() != surface_generation
-                || tools_changed_now;
             self.admit_step_inputs(
                 enter,
                 &AdmissionInputs {
-                    rendered_prompt: &rendered_prompt,
                     context: context.as_ref(),
-                    in_history,
-                    starts_series,
                     first_attempt,
                     turn,
                     step,
@@ -393,26 +401,26 @@ impl LoopDriver {
         admission: &AdmissionInputs<'_>,
     ) -> Result<(), DriverError> {
         let AdmissionInputs {
-            rendered_prompt,
             context,
-            in_history,
-            starts_series,
             first_attempt,
             turn,
             step,
         } = *admission;
-        let nodes = self
+        let state = self
+            .seams
+            .reads_mut()
+            .system_sections()
+            .map_err(DriverError::Session)?;
+        let view = self
             .seams
             .reads_mut()
             .system_prompt_nodes()
             .map_err(DriverError::Session)?;
-        let commits = project_system_prompt(
-            &nodes,
-            rendered_prompt,
-            SystemPromptDecisionInput {
-                in_history,
-                starts_series,
-            },
+        let commits = system_updates(
+            &state,
+            &enter.assembly.system_sections,
+            !first_attempt,
+            &view,
             || self.io.next_id(),
         );
         for commit in commits {

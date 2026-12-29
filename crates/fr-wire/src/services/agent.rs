@@ -142,6 +142,16 @@ pub mod agent {
     /// loop inbox (one `agent/inbox/spliced` append), exactly as `steer`
     /// and `followup` do.
     pub const METHOD_INBOX_MUTATE: u32 = 19;
+    /// Prompt-variable provider endpoint: `{{provider}}` (dsh agent-loop
+    /// init registers the `provider` variable reading
+    /// `context.modelSelection?.provider ?? context.agent?.options.provider`).
+    ///
+    /// The system-prompt service calls this endpoint with the serialized
+    /// assemble context; the reply is the JSON string or `null`.
+    pub const METHOD_PROMPT_VARIABLE_PROVIDER: u32 = 24;
+    /// Prompt-variable provider endpoint: `{{model}}` (the same fallback
+    /// over `model`).
+    pub const METHOD_PROMPT_VARIABLE_MODEL: u32 = 25;
 }
 
 /// The `'session-persistence'` service face (owner crate `fr-session`).

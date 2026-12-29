@@ -529,10 +529,14 @@ mod tests {
         );
         let section = br#"{"name":"x","order":1,"text":"t"}"#;
         dispatch(&mut state, METHOD_REGISTER_SECTION, section).expect("register");
+        // Repeated names are allowed (dsh 0.4): the latest live registration
+        // wins, and an empty retirement is refused through the error shape.
+        dispatch(&mut state, METHOD_REGISTER_SECTION, section).expect("repeat");
+        let invalid = br#"{"name":"y","order":1,"text":"t","retirement":"  "}"#;
         let failure =
-            dispatch(&mut state, METHOD_REGISTER_SECTION, section).expect_err("duplicate");
+            dispatch(&mut state, METHOD_REGISTER_SECTION, invalid).expect_err("empty retirement");
         assert!(
-            matches!(failure, super::ShellFailure::Text(ref text) if text.contains("already registered")),
+            matches!(failure, super::ShellFailure::Text(ref text) if text.contains("requires nonempty literal text")),
             "{failure:?}"
         );
     }

@@ -1,11 +1,12 @@
 use crate::loop_inbox::InboxError;
-use crate::runtime_context::SystemPromptNode;
+use crate::runtime_context::SystemNodesView;
 use crate::session_client::SessionClientError;
 use fr_llm::adapter::GenerateOptions;
 use fr_llm::adapter::LlmCallConfig;
 use fr_llm::adapter::ResolvedModelInfo;
 use fr_llm::error::LlmError;
 use fr_llm::retry_policy::RetryPolicy;
+use fr_system_prompt::admission::{RenderedSection, SectionAdmissions};
 use fr_wire::ContentBlock;
 use fr_wire::SessionSeq;
 use fr_wire::call_config::AdapterDefaults;
@@ -101,29 +102,58 @@ pub trait SessionReads: Send {
     ///
     /// Returns the transport or decode refusal.
     fn surface_generation(&mut self) -> Result<u64, SessionClientError>;
-    /// The `system/message` surface nodes in surface order, as the
-    /// system-prompt projection reads them.
+    /// The `system/message` surface nodes in surface order, plus whether
+    /// the whole surface is empty, as the system-prompt admission reads
+    /// them.
     ///
     /// # Errors
     ///
     /// Returns the transport or decode refusal.
-    fn system_prompt_nodes(&mut self) -> Result<Vec<SystemPromptNode>, SessionClientError>;
+    fn system_prompt_nodes(&mut self) -> Result<SystemNodesView, SessionClientError>;
+    /// The Session's committed system-prompt section state (the
+    /// `systemSections` projection).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn system_sections(&mut self) -> Result<SectionAdmissions, SessionClientError>;
 }
 
 /// One system-prompt assembly (dsh `PromptAssembly` reduced to the faces
-/// the driver consumes: the rendered prompt, the context sections with
-/// their joined text, and the assembled tool schemas).
+/// the driver consumes).
+///
+/// The reduced faces are the rendered prompt, the rendered section
+/// admissions, the context sections with their joined text, and the
+/// assembled tool schemas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptAssembly {
     /// The rendered prompt (dsh `renderPrompt(assembly)`), stable for the
     /// step's whole retry loop.
     pub rendered_prompt: String,
+    /// The rendered section admissions (dsh `assemble`'s
+    /// `renderedSections`), stable for the step's whole retry loop.
+    pub system_sections: Vec<RenderedSection>,
     /// The rendered context sections (dsh `renderContextSections`).
     pub context_sections: Vec<ContextSnapshotSection>,
     /// The joined context text (dsh `joinContextSections(sections)`).
     pub joined_sections: String,
     /// The assembled tool schemas.
     pub tools: Vec<ToolSchema>,
+}
+
+/// The per-assembly caller facts the system-prompt service reads (dsh
+/// `AssembleContext`: the captured step selection and the Session's
+/// committed section names).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssembleFacts {
+    /// The captured step selection's provider.
+    pub provider: Option<String>,
+    /// The captured step selection's model.
+    pub model: Option<String>,
+    /// The captured step selection's reasoning effort.
+    pub reasoning_effort: Option<String>,
+    /// The Session's committed section names (retirement eligibility).
+    pub committed_sections: Option<Vec<String>>,
 }
 
 /// The loop-side system-prompt face (Q81-A; the real crate is Phase 15).
@@ -134,14 +164,18 @@ pub trait SystemPromptFace: Send {
     /// # Errors
     ///
     /// Returns the assembly failure text.
-    fn assemble(&mut self) -> Result<PromptAssembly, String>;
+    fn assemble(&mut self, facts: &AssembleFacts) -> Result<PromptAssembly, String>;
     /// Re-reads the volatile context sections for one attempt (dsh
     /// `systemPrompt.refreshContext`).
     ///
     /// # Errors
     ///
     /// Returns the refresh failure text.
-    fn refresh_context(&mut self, assembly: &PromptAssembly) -> Result<PromptAssembly, String>;
+    fn refresh_context(
+        &mut self,
+        assembly: &PromptAssembly,
+        facts: &AssembleFacts,
+    ) -> Result<PromptAssembly, String>;
 }
 
 /// The loop-side workspace-instructions bridge (Q88-A): one compose
@@ -571,10 +605,7 @@ pub(super) enum PreparedStep {
 /// One attempt's admission decision inputs (dsh the system-prompt
 /// project and context-admission parameters).
 pub(super) struct AdmissionInputs<'a> {
-    pub(super) rendered_prompt: &'a str,
     pub(super) context: Option<&'a Message>,
-    pub(super) in_history: bool,
-    pub(super) starts_series: bool,
     pub(super) first_attempt: bool,
     pub(super) turn: u64,
     pub(super) step: u64,

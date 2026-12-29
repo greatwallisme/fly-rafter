@@ -482,8 +482,7 @@ impl PromptService {
         })
     }
 
-    /// Attaches the copied require vtable (callback endpoints resolve
-    /// through it; without one, endpoint providers fail assembly).
+    /// Attaches the copied require vtable (endpoints resolve through it).
     pub const fn attach_require_seam(&mut self, seam: RequireSeam) {
         self.require = Some(seam);
     }
@@ -499,12 +498,10 @@ impl PromptService {
         &mut self.registry
     }
 
-    /// Drops one session's compose state (the `session/disposed`
-    /// reclamation: the dsh reference keeps `instructionVersions` and
-    /// `baselinePreparations` in `WeakMap`s that die with the session
-    /// object, so the fr tables must be told explicitly).
+    /// Drops one session's compose state and retained section sources.
     pub fn forget_session(&mut self, session: &str) {
         self.sessions.remove(session);
+        self.registry.forget_session(session);
     }
 
     /// The number of sessions the compose state still remembers (the
@@ -1503,7 +1500,7 @@ mod tests {
     }
 
     #[test]
-    fn register_section_round_trips_and_duplicates_fail() {
+    fn register_section_round_trips_and_repeats_use_the_latest() {
         let mut service = service(MemoryFs::new());
         let spec = serde_json::json!({
             "name": "guide",
@@ -1516,22 +1513,25 @@ mod tests {
             spec.to_string().as_bytes(),
         )
         .expect("register");
-        let failure = serve(
+        let updated = serde_json::json!({
+            "name": "guide",
+            "order": 100.0,
+            "text": "updated guidance"
+        });
+        serve(
             &mut service,
             METHOD_REGISTER_SECTION,
-            spec.to_string().as_bytes(),
+            updated.to_string().as_bytes(),
         )
-        .expect_err("duplicate");
-        assert!(
-            failure
-                .0
-                .contains("prompt section \"guide\" is already registered"),
-            "{}",
-            failure.0
-        );
+        .expect("repeat");
         let reply = serve(&mut service, METHOD_ASSEMBLE, b"{}").expect("assemble");
         let assembly: PromptAssembly = serde_json::from_slice(&reply).expect("assembly");
-        assert!(assembly.sections.iter().any(|s| s.name == "guide"));
+        let section = assembly
+            .sections
+            .iter()
+            .find(|s| s.name == "guide")
+            .expect("guide section");
+        assert_eq!(section.text, "updated guidance");
     }
 
     #[test]

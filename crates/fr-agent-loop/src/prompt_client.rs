@@ -21,15 +21,15 @@
 use fr_system_prompt::instructions::state::VisibleMessage;
 use fr_system_prompt::interpolate::{
     ContextSnapshotSection as WireContextSection, PromptAssembly as WireAssembly,
-    join_context_sections, render_context_sections, render_prompt,
+    join_context_sections, render_context_sections, render_prompt_from_sections, render_sections,
 };
-use fr_system_prompt::registry::WireAssembleContext;
+use fr_system_prompt::registry::{WireAssembleContext, WireModelSelection};
 use fr_system_prompt::service::{
     ComposeReply, ComposeRequest, InstructionMessage, METHOD_ASSEMBLE, METHOD_COMPOSE_INSTRUCTIONS,
     METHOD_REFRESH_CONTEXT, RefreshRequest, SERVICE_NAME,
 };
 
-use crate::driver::{InstructionsBridge, PromptAssembly, SystemPromptFace};
+use crate::driver::{AssembleFacts, InstructionsBridge, PromptAssembly, SystemPromptFace};
 use crate::outbound::{Outbound, RequireError};
 use fr_wire::ids::MessageId;
 use fr_wire::message::Message;
@@ -43,12 +43,14 @@ fn call_error(context: &str, error: impl std::fmt::Display) -> String {
 /// Reduces one wire assembly to the driver's render product (dsh the
 /// agent's `renderPrompt`/`renderContextSections` calls).
 fn reduce(wire: &mut WireAssembly) -> Result<PromptAssembly, String> {
-    let rendered_prompt = render_prompt(wire).map_err(|error| error.0)?;
+    let system_sections = render_sections(wire).map_err(|error| error.0)?;
+    let rendered_prompt = render_prompt_from_sections(&system_sections);
     let sections = render_context_sections(wire).map_err(|error| error.0)?;
     let joined_sections = join_context_sections(&sections);
     let tools = std::mem::take(&mut wire.tools);
     Ok(PromptAssembly {
         rendered_prompt,
+        system_sections,
         context_sections: sections
             .into_iter()
             .map(
@@ -113,17 +115,23 @@ impl SystemPromptClient {
             .map_err(|error: RequireError| call_error("transport", error))
     }
 
-    fn assemble_context(&self) -> WireAssembleContext {
+    fn assemble_context(&self, facts: &AssembleFacts) -> WireAssembleContext {
         WireAssembleContext {
             session_id: Some(self.session_id.clone()),
             agent: None,
+            model_selection: Some(WireModelSelection {
+                provider: facts.provider.clone(),
+                model: facts.model.clone(),
+                reasoning_effort: facts.reasoning_effort.clone(),
+            }),
+            committed_sections: facts.committed_sections.clone(),
         }
     }
 }
 
 impl SystemPromptFace for SystemPromptClient {
-    fn assemble(&mut self) -> Result<PromptAssembly, String> {
-        let context = self.assemble_context();
+    fn assemble(&mut self, facts: &AssembleFacts) -> Result<PromptAssembly, String> {
+        let context = self.assemble_context(facts);
         let reply = self.require(METHOD_ASSEMBLE, &context)?;
         let mut wire: WireAssembly =
             serde_json::from_slice(&reply).map_err(|error| call_error("assemble", error))?;
@@ -132,7 +140,11 @@ impl SystemPromptFace for SystemPromptClient {
         Ok(product)
     }
 
-    fn refresh_context(&mut self, assembly: &PromptAssembly) -> Result<PromptAssembly, String> {
+    fn refresh_context(
+        &mut self,
+        assembly: &PromptAssembly,
+        facts: &AssembleFacts,
+    ) -> Result<PromptAssembly, String> {
         // The cached wire document carries sections/variables; the product
         // carries the tool list (moved out during `assemble`), so only this
         // rare refresh path clones it back onto the request.
@@ -143,7 +155,7 @@ impl SystemPromptFace for SystemPromptClient {
         cached.tools.clone_from(&assembly.tools);
         let request = RefreshRequest {
             assembly: cached,
-            context: self.assemble_context(),
+            context: self.assemble_context(facts),
         };
         let reply = self.require(METHOD_REFRESH_CONTEXT, &request)?;
         let mut wire: WireAssembly =
@@ -347,6 +359,8 @@ mod tests {
                 text: SectionText::Literal("hello {{name}}".to_owned()),
                 interpolate: None,
                 complete: None,
+                replacement: None,
+                retirement: None,
                 requires_tool: None,
             };
             fr_system_prompt::service::serve(
@@ -402,14 +416,16 @@ mod tests {
             ..fr_wire::vtable::inert_host_exports()
         });
         let mut client = SystemPromptClient::new(outbound, "s1");
-        let assembly = client.assemble().expect("assemble over wire");
+        let assembly = client
+            .assemble(&crate::driver::AssembleFacts::default())
+            .expect("assemble over wire");
         assert_eq!(
             assembly.rendered_prompt,
             "You are an AI agent powered by Fly Rafter.\n\nhello world"
         );
         assert_eq!(assembly.joined_sections, String::new());
         let refreshed = client
-            .refresh_context(&assembly)
+            .refresh_context(&assembly, &crate::driver::AssembleFacts::default())
             .expect("refresh over wire");
         assert_eq!(refreshed, assembly);
         // Without a prior assemble there is nothing to refresh (the
@@ -428,7 +444,9 @@ mod tests {
             }),
             "s1",
         );
-        fresh.refresh_context(&assembly).unwrap_err();
+        fresh
+            .refresh_context(&assembly, &crate::driver::AssembleFacts::default())
+            .unwrap_err();
         release(service);
     }
 
@@ -537,7 +555,9 @@ mod tests {
             ..fr_wire::vtable::inert_host_exports()
         });
         let mut client = SystemPromptClient::new(outbound, "s1");
-        let error = client.assemble().expect_err("host rejected");
+        let error = client
+            .assemble(&crate::driver::AssembleFacts::default())
+            .expect_err("host rejected");
         assert!(error.contains("down"));
         let mut bridge = InstructionsClient::new(outbound, "s1", "/proj");
         let error = bridge

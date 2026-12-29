@@ -61,10 +61,10 @@ use types::{
     StepEndReason, ToolSlot, TurnFlow, request_proposal, to_wire_config, turn_failure,
 };
 pub use types::{
-    AgentOptions, DrainedGeneration, DriverDeps, DriverError, InstructionsBridge, LlmFace,
-    PreparedCall, PromptAssembly, RestoreView, SessionReads, SkillPreStep, SystemPromptFace,
-    TOOL_ABORTED_BEFORE_DISPATCH, ToolExecution, ToolExecutionMode, ToolExecutionResult,
-    ToolPrepared, ToolSettlement, ToolsFace,
+    AgentOptions, AssembleFacts, DrainedGeneration, DriverDeps, DriverError, InstructionsBridge,
+    LlmFace, PreparedCall, PromptAssembly, RestoreView, SessionReads, SkillPreStep,
+    SystemPromptFace, TOOL_ABORTED_BEFORE_DISPATCH, ToolExecution, ToolExecutionMode,
+    ToolExecutionResult, ToolPrepared, ToolSettlement, ToolsFace,
 };
 mod instruction_flow;
 #[cfg(test)]

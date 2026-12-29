@@ -268,8 +268,8 @@ fn setup_registers_turn_boundary_and_inbox_with_fold_grant() {
         .collect();
     assert_eq!(
         registers.len(),
-        3,
-        "exactly three projection registrations (turnBoundary, inbox, modelSelection)"
+        4,
+        "exactly four projection registrations (turnBoundary, inbox, modelSelection, systemSections)"
     );
     let rows: Vec<serde_json::Value> = registers
         .iter()
@@ -315,6 +315,16 @@ fn setup_registers_turn_boundary_and_inbox_with_fold_grant() {
             "method": session_folds::METHOD_AGENT_MODEL_SELECTION_VIEW,
         })
     );
+    assert_eq!(rows[3]["key"], "systemSections");
+    assert_eq!(rows[3]["stateVersion"], 4);
+    assert_eq!(
+        rows[3]["fold"],
+        serde_json::json!({
+            "service": session_folds::SERVICE_NAME,
+            "method": session_folds::METHOD_AGENT_SYSTEM_SECTIONS_FOLD,
+        })
+    );
+    assert!(rows[3].get("view").is_none(), "systemSections is host-only");
 }
 
 #[test]

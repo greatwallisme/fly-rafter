@@ -45,6 +45,9 @@ pub fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         session_folds::METHOD_AGENT_MODEL_SELECTION_FOLD => {
             fr_agent_loop::fold_endpoint::serve_model_selection(payload)
         }
+        session_folds::METHOD_AGENT_SYSTEM_SECTIONS_FOLD => {
+            fr_agent_loop::fold_endpoint::serve_system_sections(payload)
+        }
         session_folds::METHOD_AGENT_INBOX_VIEW => fr_agent_loop::fold_endpoint::serve_view(payload),
         session_folds::METHOD_AGENT_MODEL_SELECTION_VIEW => {
             fr_agent_loop::fold_endpoint::serve_model_selection_view(payload)

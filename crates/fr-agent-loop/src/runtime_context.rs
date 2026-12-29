@@ -16,7 +16,9 @@ use std::collections::HashSet;
 use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject};
 use fr_wire::event::{SessionEvent, SessionEventData, SurfaceOp};
 use fr_wire::ids::{MessageId, SessionSeq};
-use fr_wire::message::{ContextSnapshotSection, KnownMessage, Message, MessageSource};
+use fr_wire::message::{
+    ContextSnapshotSection, KnownMessage, KnownMessageSource, Message, MessageSource,
+};
 use serde::{Deserialize, Serialize};
 
 /// The message-source kind owning runtime-context snapshots.
@@ -49,29 +51,24 @@ pub struct SystemPromptCommit {
     pub intent: SystemPromptIntent,
 }
 
-/// The request-series facts one prompt decision is made under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SystemPromptDecisionInput {
-    /// Whether the prepared route for this attempt reads a later `system`
-    /// message as the effective prompt.
-    pub in_history: bool,
-    /// Whether prompt admission must consolidate: a pre-step listener
-    /// declared a new series, the surface changed since the last request, or
-    /// assembled tools changed on a route without tool-update support.
-    pub starts_series: bool,
-}
-
-/// One surviving `system/message` surface node with its effective text.
-///
-/// `text` is `None` when the node carries no single text block (dsh
-/// `undefined`), `Some("")` for empty content, and `Some(text)` for a
-/// single text block — the distinction decides dormancy and freshness.
+/// One surviving `system/message` surface node (dsh `SystemSurfaceNode`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPromptNode {
     /// The surface event's sequence number.
     pub seq: SessionSeq,
-    /// The node's effective text, tri-stated as the dsh projection reads it.
-    pub text: Option<String>,
+    /// Whether the logged content array has no blocks (a node with empty
+    /// text blocks is not empty).
+    pub is_empty: bool,
+}
+
+/// The surviving system nodes plus whether the whole surface is empty
+/// (the first-commitment head reservation reads both).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemNodesView {
+    /// The surviving `system/message` nodes in surface order.
+    pub nodes: Vec<SystemPromptNode>,
+    /// Whether the session surface has no nodes at all.
+    pub surface_empty: bool,
 }
 
 /// The last retained runtime-context snapshot.
@@ -109,19 +106,6 @@ fn text_of(message: &Message) -> Option<String> {
     match &content[0] {
         ContentBlock::Known(KnownContentBlock::Text { text }) => Some(text.clone()),
         _ => None,
-    }
-}
-
-/// The effective text of one system node: empty content reads as the empty
-/// string, otherwise the strict single-text read (dsh `systemNodes`).
-fn node_text(message: &Message) -> Option<String> {
-    let Message::Known(known) = message else {
-        return None;
-    };
-    if known.content().is_empty() {
-        Some(String::new())
-    } else {
-        text_of(message)
     }
 }
 
@@ -214,79 +198,103 @@ where
             let SessionEventData::SystemMessage(data) = &event.data else {
                 return None;
             };
-            Some(SystemPromptNode {
-                seq,
-                text: node_text(&data.message),
-            })
+            let is_empty = match &data.message {
+                Message::Known(known) => known.content().is_empty(),
+                Message::Other(_) => false,
+            };
+            Some(SystemPromptNode { seq, is_empty })
         })
         .collect()
 }
 
-fn append_commit(id: MessageId, text: &str) -> SystemPromptCommit {
-    SystemPromptCommit {
-        message: create_system_message(id, text),
-        intent: SystemPromptIntent {
-            surface_op: SurfaceOp::Append(fr_wire::event::AppendOp),
-            source_event_seqs: None,
-        },
-    }
+/// Builds one empty system message carrying empty section admissions (dsh
+/// `createMessage({role:'system', content:[], source:{kind:'system-prompt', sections:[]}})`).
+fn empty_system_message(id: MessageId) -> Message {
+    Message::Known(Box::new(KnownMessage::System {
+        id,
+        content: Vec::new(),
+        source: MessageSource::Known(KnownMessageSource::SystemPrompt {
+            complete: None,
+            reset: None,
+            sections: Some(Vec::new()),
+            extra: RawObject::new(),
+        }),
+        extra: RawObject::new(),
+    }))
 }
 
-fn replace_commit(id: MessageId, seq: SessionSeq, text: &str) -> SystemPromptCommit {
-    SystemPromptCommit {
-        message: create_system_message(id, text),
-        intent: SystemPromptIntent {
-            surface_op: SurfaceOp::Replace(fr_wire::event::ReplaceOp {
-                op: fr_wire::event::ReplaceTag,
-                start_seq: seq,
-                end_seq: seq,
-            }),
-            source_event_seqs: Some(vec![seq]),
-        },
-    }
-}
-
-/// Decides how a rendered system prompt reaches the surface without owning
-/// the commit (dsh `SystemPromptProjection.project`).
+/// The `system/message` writes that bring a Session's committed sections to
+/// one assembly's rendered sections (dsh `PromptAssembly.systemUpdates`).
 ///
-/// The first prompt, even empty, reserves surface node 0; a capable
-/// continuing series appends changed nonempty text after the cached history;
-/// an incapable route, broken series, or cleared prompt instead normalizes
-/// the first system node and empties later active nodes. Dormant empty tails
-/// supply no effective text and need no repeated replacements.
-///
-/// `next_id` supplies each created message's stable identity (the dsh
-/// helper generates a fresh uuid internally; the seam keeps the fold pure).
+/// A retry writes only the rebuild an intervening compaction requires; the
+/// first commitment reserves a system head even without instructions; a
+/// rebuild clears later non-empty system nodes and replaces the head last.
 #[must_use]
-pub fn project_system_prompt(
-    nodes: &[SystemPromptNode],
-    rendered: &str,
-    input: SystemPromptDecisionInput,
+pub fn system_updates(
+    state: &fr_system_prompt::admission::SectionAdmissions,
+    sections: &[fr_system_prompt::admission::RenderedSection],
+    retry: bool,
+    view: &SystemNodesView,
     mut next_id: impl FnMut() -> MessageId,
 ) -> Vec<SystemPromptCommit> {
-    let Some(head) = nodes.first() else {
-        return vec![append_commit(next_id(), rendered)];
-    };
-    let latest = nodes
-        .iter()
-        .rev()
-        .find(|node| node.text.as_deref() != Some(""))
-        .unwrap_or(head);
-    if !input.in_history || input.starts_series || rendered.is_empty() {
-        let mut updates: Vec<SystemPromptCommit> = nodes[1..]
-            .iter()
-            .filter(|node| node.text.as_deref() != Some(""))
-            .map(|node| replace_commit(next_id(), node.seq, ""))
-            .collect();
-        if head.text.as_deref() != Some(rendered) {
-            updates.push(replace_commit(next_id(), head.seq, rendered));
-        }
-        return updates;
-    }
-    if latest.text.as_deref() == Some(rendered) {
+    use fr_system_prompt::admission::{SystemAdmission, assemble_system_admission};
+    if retry && !state.needs_rebuild {
         return Vec::new();
     }
-    vec![append_commit(next_id(), rendered)]
+    match assemble_system_admission(state, sections, &mut next_id) {
+        SystemAdmission::Append { messages } => {
+            let messages = if messages.is_empty() && view.surface_empty {
+                vec![empty_system_message(next_id())]
+            } else {
+                messages
+            };
+            messages
+                .into_iter()
+                .map(|message| SystemPromptCommit {
+                    message,
+                    intent: SystemPromptIntent {
+                        surface_op: SurfaceOp::Append(fr_wire::event::AppendOp),
+                        source_event_seqs: None,
+                    },
+                })
+                .collect()
+        }
+        SystemAdmission::Rebuild { message } => {
+            let mut updates = Vec::new();
+            for node in view.nodes.iter().skip(1) {
+                if node.is_empty {
+                    continue;
+                }
+                updates.push(SystemPromptCommit {
+                    message: empty_system_message(next_id()),
+                    intent: SystemPromptIntent {
+                        surface_op: SurfaceOp::Replace(fr_wire::event::ReplaceOp {
+                            op: fr_wire::event::ReplaceTag,
+                            start_seq: node.seq,
+                            end_seq: node.seq,
+                        }),
+                        source_event_seqs: Some(vec![node.seq]),
+                    },
+                });
+            }
+            let intent = view.nodes.first().map_or(
+                SystemPromptIntent {
+                    surface_op: SurfaceOp::Append(fr_wire::event::AppendOp),
+                    source_event_seqs: None,
+                },
+                |head| SystemPromptIntent {
+                    surface_op: SurfaceOp::Replace(fr_wire::event::ReplaceOp {
+                        op: fr_wire::event::ReplaceTag,
+                        start_seq: head.seq,
+                        end_seq: head.seq,
+                    }),
+                    source_event_seqs: Some(vec![head.seq]),
+                },
+            );
+            updates.push(SystemPromptCommit { message, intent });
+            updates
+        }
+    }
 }
 
 /// Tracks the last retained runtime-context snapshot without owning its
@@ -387,9 +395,8 @@ impl RuntimeContextProjection {
 #[cfg(test)]
 mod tests {
     use super::{
-        CLEARED_MARKER, RetainedSnapshot, RuntimeContextProjection, SOURCE_KIND,
-        SystemPromptCommit, SystemPromptDecisionInput, SystemPromptNode, create_system_message,
-        project_system_prompt, system_prompt_nodes,
+        CLEARED_MARKER, RetainedSnapshot, RuntimeContextProjection, SOURCE_KIND, SystemPromptNode,
+        system_prompt_nodes,
     };
     use fr_wire::content::RawObject;
     use fr_wire::event::{
@@ -419,10 +426,10 @@ mod tests {
         }
     }
 
-    fn node(seq: u64, text: Option<&str>) -> SystemPromptNode {
+    fn node(seq: u64, is_empty: bool) -> SystemPromptNode {
         SystemPromptNode {
             seq: session_seq(seq),
-            text: text.map(str::to_owned),
+            is_empty,
         }
     }
 
@@ -469,114 +476,160 @@ mod tests {
             .collect()
     }
 
-    fn assert_replace(commit: &SystemPromptCommit, seq: u64, text: &str) {
-        assert_eq!(
-            commit.intent.source_event_seqs,
-            Some(vec![session_seq(seq)])
-        );
-        assert_eq!(
-            commit.intent.surface_op,
-            SurfaceOp::Replace(ReplaceOp {
-                op: ReplaceTag,
-                start_seq: session_seq(seq),
-                end_seq: session_seq(seq),
-            })
-        );
-        assert_eq!(
-            commit.message,
-            create_system_message(commit_message_id(commit), text)
-        );
-    }
-
-    fn commit_message_id(commit: &SystemPromptCommit) -> MessageId {
-        match &commit.message {
-            Message::Known(known) => known.id().clone(),
-            Message::Other(_) => panic!("commit messages keep their known shape"),
+    fn active(name: &str, order: i64, text: &str) -> fr_system_prompt::admission::RenderedSection {
+        fr_system_prompt::admission::RenderedSection::Active {
+            name: name.to_owned(),
+            order,
+            text: text.to_owned(),
+            replacement: None,
+            complete: false,
         }
     }
 
-    fn assert_append(commit: &SystemPromptCommit, text: &str) {
-        assert_eq!(commit.intent.source_event_seqs, None);
-        assert_eq!(commit.intent.surface_op, SurfaceOp::Append(AppendOp));
-        assert_eq!(
-            commit.message,
-            create_system_message(commit_message_id(commit), text)
-        );
+    fn committed(
+        name: &str,
+        order: i64,
+        text: &str,
+    ) -> fr_system_prompt::admission::CommittedSection {
+        fr_system_prompt::admission::CommittedSection {
+            name: name.to_owned(),
+            order,
+            text: text.to_owned(),
+        }
     }
 
-    /// Covers the head-absent arm (the first prompt reserves surface node 0
-    /// even when empty) and the created message wire shape.
+    fn view(nodes: Vec<SystemPromptNode>) -> super::SystemNodesView {
+        super::SystemNodesView {
+            surface_empty: nodes.is_empty(),
+            nodes,
+        }
+    }
+
+    /// The first commitment reserves an empty system head even without
+    /// instructions (dsh `systemUpdates`).
     #[test]
-    fn first_prompt_reserves_node_zero_even_empty() {
-        let commits = project_system_prompt(&[], "", input(true, false), ids());
+    fn first_commitment_reserves_an_empty_head() {
+        let state = fr_system_prompt::admission::SectionAdmissions::default();
+        let commits = super::system_updates(&state, &[], false, &view(Vec::new()), ids());
         assert_eq!(commits.len(), 1);
-        assert_append(&commits[0], "");
+        assert_eq!(commits[0].intent.surface_op, SurfaceOp::Append(AppendOp));
         let Message::Known(known) = &commits[0].message else {
             panic!("commit messages keep their known shape");
         };
         assert_eq!(known.content(), [] as [fr_wire::content::ContentBlock; 0]);
-
-        let commits = project_system_prompt(&[], "prompt", input(false, false), ids());
-        assert_append(&commits[0], "prompt");
+        // A non-empty surface without instructions writes nothing.
+        let commits = super::system_updates(
+            &state,
+            &[],
+            false,
+            &super::SystemNodesView {
+                surface_empty: false,
+                nodes: Vec::new(),
+            },
+            ids(),
+        );
+        assert_eq!(commits, Vec::new());
     }
 
-    /// Covers the normalization arm: an incapable route (or broken series,
-    /// or cleared prompt) empties later active nodes and rewrites the head;
-    /// dormant empty tails are left alone; an already-matching head is not
-    /// rewritten while its successors still normalize.
+    /// Unchanged committed sections produce no writes; a changed section
+    /// appends a delta with the default replacement notice.
     #[test]
-    fn normalization_empties_tail_and_rewrites_head() {
-        let nodes = vec![
-            node(1, Some("old")),
-            node(2, Some("")),
-            node(3, Some("stale")),
-            node(4, None),
-        ];
-        let commits = project_system_prompt(&nodes, "new", input(false, false), ids());
-        assert_eq!(commits.len(), 3);
-        assert_replace(&commits[0], 3, "");
-        assert_replace(&commits[1], 4, "");
-        assert_replace(&commits[2], 1, "new");
-
-        // A matching head avoids its own rewrite but still empties the tail.
-        let nodes = vec![node(1, Some("same")), node(3, Some("stale"))];
-        let commits = project_system_prompt(&nodes, "same", input(false, false), ids());
+    fn changed_sections_append_a_delta() {
+        let state = fr_system_prompt::admission::SectionAdmissions {
+            sections: vec![committed("a", 1, "old")],
+            complete: false,
+            needs_rebuild: false,
+        };
+        let commits = super::system_updates(
+            &state,
+            &[active("a", 1, "old")],
+            false,
+            &view(vec![node(1, false)]),
+            ids(),
+        );
+        assert_eq!(commits, Vec::new());
+        let commits = super::system_updates(
+            &state,
+            &[active("a", 1, "new")],
+            false,
+            &view(vec![node(1, false)]),
+            ids(),
+        );
         assert_eq!(commits.len(), 1);
-        assert_replace(&commits[0], 3, "");
-
-        // A cleared prompt also normalizes (rendered empty).
-        let nodes = vec![node(1, Some("old")), node(2, Some("stale"))];
-        let commits = project_system_prompt(&nodes, "", input(true, false), ids());
-        assert_eq!(commits.len(), 2);
-        assert_replace(&commits[0], 2, "");
-        assert_replace(&commits[1], 1, "");
+        assert_eq!(commits[0].intent.surface_op, SurfaceOp::Append(AppendOp));
+        let Message::Known(known) = &commits[0].message else {
+            panic!("commit messages keep their known shape");
+        };
+        let texts: Vec<&str> = known
+            .content()
+            .iter()
+            .filter_map(|block| match block {
+                fr_wire::content::ContentBlock::Known(
+                    fr_wire::content::KnownContentBlock::Text { text },
+                ) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "The following replaces the earlier instructions from a.",
+                "new"
+            ]
+        );
     }
 
-    /// Covers the incremental arm: a capable continuing series appends
-    /// changed text after the cached history, and an unchanged latest text
-    /// commits nothing.
+    /// A retry writes only the rebuild an intervening compaction requires:
+    /// later non-empty system nodes are emptied, then the head is replaced.
     #[test]
-    fn capable_series_appends_changed_text() {
-        let nodes = vec![node(1, Some("base")), node(2, Some("latest"))];
-        let commits = project_system_prompt(&nodes, "latest", input(true, false), ids());
-        assert_eq!(commits, [] as [SystemPromptCommit; 0]);
-
-        let commits = project_system_prompt(&nodes, "fresh", input(true, false), ids());
-        assert_eq!(commits.len(), 1);
-        assert_append(&commits[0], "fresh");
-
-        // A series restart consolidates even on a capable route.
-        let commits = project_system_prompt(&nodes, "latest", input(true, true), ids());
-        assert_eq!(commits.len(), 2);
-        assert_replace(&commits[0], 2, "");
-        assert_replace(&commits[1], 1, "latest");
+    fn retry_writes_only_a_pending_rebuild() {
+        let state = fr_system_prompt::admission::SectionAdmissions {
+            sections: vec![committed("a", 1, "A")],
+            complete: false,
+            needs_rebuild: true,
+        };
+        let nodes = view(vec![node(1, false), node(2, false), node(3, true)]);
+        let commits = super::system_updates(&state, &[active("a", 1, "A")], true, &nodes, ids());
+        assert_eq!(commits.len(), 2, "tail emptied, head replaced");
+        assert_eq!(
+            commits[0].intent.source_event_seqs,
+            Some(vec![session_seq(2)])
+        );
+        assert_eq!(
+            commits[0].intent.surface_op,
+            SurfaceOp::Replace(ReplaceOp {
+                op: ReplaceTag,
+                start_seq: session_seq(2),
+                end_seq: session_seq(2),
+            })
+        );
+        assert_eq!(
+            commits[1].intent.source_event_seqs,
+            Some(vec![session_seq(1)])
+        );
+        let Message::Known(known) = &commits[1].message else {
+            panic!("commit messages keep their known shape");
+        };
+        let MessageSource::Known(KnownMessageSource::SystemPrompt { reset, .. }) = known.source()
+        else {
+            panic!("system-prompt source");
+        };
+        assert!(reset.is_some(), "the rebuilt head carries reset");
+        // Without a pending rebuild a retry writes nothing.
+        let settled = fr_system_prompt::admission::SectionAdmissions {
+            needs_rebuild: false,
+            ..state
+        };
+        assert_eq!(
+            super::system_updates(&settled, &[active("a", 1, "A")], true, &nodes, ids()),
+            Vec::new()
+        );
     }
 
-    /// Covers the node collection from surface events: non-system events
-    /// are skipped, empty content reads as the empty string, and a
-    /// multi-block node reads as `None`.
+    /// The node collection reads the content-array emptiness (dsh
+    /// `SystemSurfaceNode.isEmpty`) and skips non-system events.
     #[test]
-    fn system_nodes_read_tri_state_text() {
+    fn system_nodes_read_content_emptiness() {
         let system_event = |seq: u64, content: Vec<fr_wire::content::ContentBlock>| SessionEvent {
             seq: session_seq(seq),
             time: 0,
@@ -622,10 +675,7 @@ mod tests {
                 &system_event(3, vec![text_block("a"), text_block("b")]),
             ),
         ]);
-        assert_eq!(
-            nodes,
-            vec![node(1, Some("head")), node(2, Some("")), node(3, None),]
-        );
+        assert_eq!(nodes, vec![node(1, false), node(2, true), node(3, false)]);
     }
 
     /// Covers the restore scan: newest first, an owned snapshot off the
@@ -691,13 +741,6 @@ mod tests {
             source: MessageSource::Other(source),
             extra: RawObject::new(),
         }))
-    }
-
-    fn input(in_history: bool, starts_series: bool) -> SystemPromptDecisionInput {
-        SystemPromptDecisionInput {
-            in_history,
-            starts_series,
-        }
     }
 
     /// Covers the event follow: an owned user message updates retention; a

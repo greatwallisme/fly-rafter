@@ -199,6 +199,39 @@ pub(super) unsafe extern "C" fn setup(
         {
             return std::ptr::null_mut();
         }
+        // dsh agent-loop init registers the provider/model prompt variables
+        // (`context.modelSelection ?? context.agent.options`). The endpoints
+        // live on this activation's agent service; the watch release
+        // unregisters them with the activation.
+        for (name, method) in [
+            (
+                "provider",
+                fr_wire::services::agent::METHOD_PROMPT_VARIABLE_PROVIDER,
+            ),
+            (
+                "model",
+                fr_wire::services::agent::METHOD_PROMPT_VARIABLE_MODEL,
+            ),
+        ] {
+            let request = serde_json::json!({
+                "name": name,
+                "valueProvider": {
+                    "service": fr_wire::services::agent::SERVICE_NAME,
+                    "method": method,
+                },
+            });
+            let Ok(bytes) = serde_json::to_vec(&request) else {
+                return std::ptr::null_mut();
+            };
+            if let Err(error) = outbound.require(
+                fr_wire::services::system_prompt::SERVICE_NAME,
+                fr_wire::services::system_prompt::METHOD_REGISTER_VARIABLE,
+                &bytes,
+            ) {
+                eprintln!("fr-agent-loop: prompt variable {name} register failed: {error:?}");
+                return std::ptr::null_mut();
+            }
+        }
     }
     let state = Box::new(ShellState::new(outbound));
     Box::into_raw(state).cast::<std::os::raw::c_void>()

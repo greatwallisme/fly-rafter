@@ -60,6 +60,12 @@ pub fn registrations() -> Vec<Value> {
             session_folds::METHOD_AGENT_MODEL_SELECTION_FOLD,
             Some(session_folds::METHOD_AGENT_MODEL_SELECTION_VIEW),
         ),
+        (
+            fr_system_prompt::admission::PROJECTION_KEY,
+            fr_system_prompt::admission::STATE_VERSION,
+            session_folds::METHOD_AGENT_SYSTEM_SECTIONS_FOLD,
+            None,
+        ),
     ]
     .into_iter()
     .map(|(key, version, method, view)| {
@@ -79,6 +85,9 @@ pub fn registrations() -> Vec<Value> {
                 json!(["turn/start", "turn/end", "step/start", "step/end"])
             }
             inbox::PROJECTION_KEY => json!([EVENT_INBOX_SPLICED]),
+            fr_system_prompt::admission::PROJECTION_KEY => {
+                json!(["system/message", "compaction/summary"])
+            }
             _ => json!(["model/selection", "request/header"]),
         };
         row["eventTypes"] = event_types;
@@ -168,6 +177,39 @@ pub fn serve_inbox(payload: &[u8]) -> Result<Vec<u8>, String> {
 /// The payload decode refusal or the model-selection state decode refusal.
 pub fn serve_model_selection(payload: &[u8]) -> Result<Vec<u8>, String> {
     serve_kind(FoldKind::ModelSelection, payload)
+}
+
+/// Serves the `systemSections` fold endpoint (`session-folds` method): the
+/// committed system-prompt section state (dsh `sectionAdmissionsDefinition`).
+///
+/// # Errors
+///
+/// The payload decode refusal or a malformed seed/row.
+pub fn serve_system_sections(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("fold payload must be JSON: {error}"))?;
+    let events = request
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "fold payload requires an events array".to_owned())?;
+    let seed = request.get("seed").filter(|value| !value.is_null());
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+    let mut state: fr_system_prompt::admission::SectionAdmissions = seed
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| format!("systemSections seed decode: {error}"))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    for row in events {
+        let event = decode_row(row)?;
+        if skip_row(event.seq.get(), from_seq) {
+            continue;
+        }
+        state = fr_system_prompt::admission::apply(&state, &event);
+    }
+    let reply = json!({ "state": state });
+    serde_json::to_vec(&reply).map_err(|error| format!("fold reply encode: {error}"))
 }
 
 fn serve_kind(kind: FoldKind, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -393,7 +435,7 @@ mod tests {
     fn registrations_carry_each_owns_endpoint() {
         use fr_wire::services::session_folds;
         let rows = registrations();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["key"], json!(turn_boundary::PROJECTION_KEY));
         assert_eq!(rows[0]["stateVersion"], json!(turn_boundary::STATE_VERSION));
         assert_eq!(

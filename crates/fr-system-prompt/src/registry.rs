@@ -17,14 +17,14 @@
 //! hint verbatim.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::interpolate::{
-    AssembledContext, AssembledSection, PromptAssembly, PromptError, Variables,
+    AssembledContext, AssembledSection, PromptAssembly, PromptError, PromptPresentation, Variables,
 };
 use crate::orders::{CONTEXT_ORDERS, SECTION_ORDERS};
 use crate::prompts::{HARNESS_IDENTITY_TEXT, PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION};
@@ -88,7 +88,8 @@ pub struct ToolProviderRegistration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSectionSpec {
-    /// Unique name within its scope; a duplicate registration throws.
+    /// Logical source name; the nearest scope and latest registration in
+    /// that scope win (repeated names are allowed).
     pub name: String,
     /// The owning session for a session-scoped section (the M3 ACP
     /// dynamic MCP mounts); absent for the global layer. Assembly only
@@ -108,6 +109,14 @@ pub struct PromptSectionSpec {
     /// one effective complete section fails assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
+    /// Optional trimmed notice before changed text; blank text suppresses
+    /// this notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+    /// Literal notice, nonempty after trimming, sent when no visible
+    /// registration remains to Sessions that previously admitted this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<String>,
     /// The single tool this section's guidance is about (a tool-guidance
     /// section). Assembly includes the section ONLY when this tool is in
     /// the session's restriction-allowed tool set, so a preset that
@@ -177,6 +186,31 @@ pub struct WireAssembleContext {
     /// The requesting agent's options, when an agent is bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<WireAgentFacts>,
+    /// The captured step selection (dsh `context.modelSelection`); absent
+    /// outside agent steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<WireModelSelection>,
+    /// The Session's committed section names (the `systemSections`
+    /// projection), used to decide whether a disposed registration retires
+    /// for this Session. Absent on registry-only assemblies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_sections: Option<Vec<String>>,
+}
+
+/// The captured step selection prompt variables read (dsh
+/// `ModelSelection` reduced to the wire fields).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireModelSelection {
+    /// The selected provider id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The selected model id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The selected reasoning effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// The agent facts prompt providers may read (dsh
@@ -256,20 +290,25 @@ pub trait ProviderResolver {
 }
 
 /// One `system-prompt/assemble` waterfall listener (Q87-A in-process
-/// seam). Dropping `next` vetoes the rest of the chain and this
-/// listener's return value becomes authoritative.
+/// seam).
+///
+/// Dropping `next` vetoes the rest of the chain and this listener's
+/// return value becomes authoritative. The payload is the presentation
+/// (sections, contexts, variables); tool declarations stay provider-owned
+/// (dsh 0.4).
 pub type AssembleListener = Arc<
     dyn for<'a> Fn(
-            PromptAssembly,
+            PromptPresentation,
             &'a WireAssembleContext,
             AssembleNext<'a>,
-        ) -> Result<PromptAssembly, String>
+        ) -> Result<PromptPresentation, String>
         + Send
         + Sync,
 >;
 
 /// The continuation token one waterfall listener either calls or drops.
-pub type AssembleNext<'a> = Box<dyn FnOnce(PromptAssembly) -> Result<PromptAssembly, String> + 'a>;
+pub type AssembleNext<'a> =
+    Box<dyn FnOnce(PromptPresentation) -> Result<PromptPresentation, String> + 'a>;
 
 /// Disposer handle for one tool-provider registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,14 +349,34 @@ const HARNESS_IDENTITY_SECTION: &str = "harness:identity";
 const DUPLICATE_HINT: &str =
     " (for a per-agent override, register through that agent's `agent.ctx` instead)";
 
-/// The registry (dsh `SystemPrompt`): one global layer.
+/// One live section registration: a unique id (so disposal order can be
+/// looked up from per-session retained copies) plus its definition.
+#[derive(Debug, Clone, PartialEq)]
+struct SectionRegistration {
+    id: u64,
+    definition: PromptSectionSpec,
+}
+
+/// One effective section definition for an assembly: a live registration or
+/// a disposed registration's retirement notice.
+enum SectionSource {
+    Live(PromptSectionSpec),
+    Retired {
+        name: String,
+        order: f64,
+        notice: String,
+    },
+}
+
+/// The registry (dsh `SystemPrompt`): one global layer plus session-scoped
+/// sections.
 #[derive(Default)]
 pub struct SystemPromptRegistry {
     include_runtime_context: bool,
     persona_prefix: String,
     persona_suffix: String,
     tool_order: Option<Vec<String>>,
-    sections: IndexMap<String, PromptSectionSpec>,
+    sections: IndexMap<String, Vec<SectionRegistration>>,
     contexts: IndexMap<String, PromptContextSpec>,
     variables: IndexMap<String, VariableSource>,
     tool_providers: IndexMap<u64, ToolProviderRegistration>,
@@ -330,6 +389,14 @@ pub struct SystemPromptRegistry {
     /// or tool-universe changes.
     section_cache: std::sync::Mutex<std::collections::HashMap<String, String>>,
     section_tool_key: std::sync::Mutex<Option<String>>,
+    /// Registration ids in disposal order (dsh `disposedAt`).
+    disposed: HashMap<u64, u64>,
+    next_registration: u64,
+    next_disposal: u64,
+    /// Per-session retained registrations (dsh `sessionSources`): the
+    /// visible registrations captured at each assembly, including disposed
+    /// ones awaiting their retirement notice.
+    session_sources: std::sync::Mutex<HashMap<String, HashMap<String, Vec<SectionRegistration>>>>,
 }
 
 impl std::fmt::Debug for SystemPromptRegistry {
@@ -349,6 +416,10 @@ impl std::fmt::Debug for SystemPromptRegistry {
             .field("listeners", &self.waterfall.len())
             .field("section cache", &self.section_cache)
             .field("section tool key", &self.section_tool_key)
+            .field("disposed", &self.disposed.len())
+            .field("next registration", &self.next_registration)
+            .field("next disposal", &self.next_disposal)
+            .field("session sources", &self.session_sources)
             .finish()
     }
 }
@@ -359,8 +430,8 @@ fn compare_names(a: &str, b: &str) -> Ordering {
 }
 
 /// The registry key of one section registration: the bare name for the
-/// global layer, a NUL-joined key for a session scope (names are unique
-/// within a scope, so the same name may exist globally and per session).
+/// global layer, a NUL-joined key for a session scope (the same name may
+/// exist globally and per session).
 fn section_key(name: &str, session_id: Option<&str>) -> String {
     session_id.map_or_else(
         || name.to_owned(),
@@ -368,12 +439,13 @@ fn section_key(name: &str, session_id: Option<&str>) -> String {
     )
 }
 
-/// Order sections by explicit placement, then deterministically by name
-/// (dsh `comparePromptSections`).
-fn compare_prompt_sections(a: &PromptSectionSpec, b: &PromptSectionSpec) -> Ordering {
-    a.order
-        .total_cmp(&b.order)
-        .then_with(|| compare_names(&a.name, &b.name))
+/// Narrow one section placement to the wire's signed integer order.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "section placements are integral (the generated tables and plugin registrations); the wire narrows to i64"
+)]
+const fn order_i64(order: f64) -> i64 {
+    order as i64
 }
 
 /// Resolve one registered text against the resolver seam.
@@ -441,18 +513,17 @@ impl SystemPromptRegistry {
         // Keep harness-owned openers independent of the selected loop
         // plugin (dsh `includeHarnessIdentity ?? true`).
         if config.include_harness_identity.unwrap_or(true) {
-            registry.sections.insert(
-                HARNESS_IDENTITY_SECTION.to_string(),
-                PromptSectionSpec {
-                    session_id: None,
-                    name: HARNESS_IDENTITY_SECTION.to_string(),
-                    order: order_value("HARNESS_IDENTITY"),
-                    text: SectionText::Literal(HARNESS_IDENTITY_TEXT.to_string()),
-                    interpolate: None,
-                    complete: None,
-                    requires_tool: None,
-                },
-            );
+            registry.register_section(PromptSectionSpec {
+                session_id: None,
+                name: HARNESS_IDENTITY_SECTION.to_string(),
+                order: order_value("HARNESS_IDENTITY"),
+                text: SectionText::Literal(HARNESS_IDENTITY_TEXT.to_string()),
+                interpolate: None,
+                complete: None,
+                replacement: None,
+                retirement: None,
+                requires_tool: None,
+            })?;
         }
         for (name, order_name, text) in [
             (
@@ -466,18 +537,17 @@ impl SystemPromptRegistry {
                 registry.persona_suffix.clone(),
             ),
         ] {
-            registry.sections.insert(
-                name.to_string(),
-                PromptSectionSpec {
-                    session_id: None,
-                    name: name.to_string(),
-                    order: order_value(order_name),
-                    text: SectionText::Literal(text),
-                    interpolate: None,
-                    complete: None,
-                    requires_tool: None,
-                },
-            );
+            registry.register_section(PromptSectionSpec {
+                session_id: None,
+                name: name.to_string(),
+                order: order_value(order_name),
+                text: SectionText::Literal(text),
+                interpolate: None,
+                complete: None,
+                replacement: None,
+                retirement: None,
+                requires_tool: None,
+            })?;
         }
         if !registry.include_runtime_context {
             registry.suppress_runtime_context();
@@ -499,11 +569,13 @@ impl SystemPromptRegistry {
         context_order(name)
     }
 
-    /// Registers one ordered prompt section (dsh `section`).
+    /// Registers one ordered prompt section (dsh `section`). Repeated names
+    /// are allowed: the nearest scope and latest registration in that scope
+    /// win; disposal reveals the next live definition.
     ///
     /// # Errors
     ///
-    /// Returns the verbatim duplicate-name or non-finite-order failure.
+    /// Returns the verbatim non-finite-order or empty-retirement failure.
     pub fn register_section(&mut self, spec: PromptSectionSpec) -> Result<(), PromptError> {
         self.clear_section_cache();
         if !spec.order.is_finite() {
@@ -512,29 +584,60 @@ impl SystemPromptRegistry {
                 spec.name
             )));
         }
-        let key = section_key(&spec.name, spec.session_id.as_deref());
-        if self.sections.contains_key(&key) {
+        if spec
+            .retirement
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
             return Err(PromptError::new(format!(
-                "prompt section \"{}\" is already registered{DUPLICATE_HINT}",
+                "retirement for prompt section \"{}\" requires nonempty literal text",
                 spec.name
             )));
         }
-        self.sections.insert(key, spec);
+        let key = section_key(&spec.name, spec.session_id.as_deref());
+        let id = self.next_registration;
+        self.next_registration += 1;
+        self.sections
+            .entry(key)
+            .or_default()
+            .push(SectionRegistration {
+                id,
+                definition: spec,
+            });
         Ok(())
     }
 
     /// Removes one global section registration; an absent name is a no-op
-    /// (the dsh disposer is idempotent).
+    /// (the dsh disposer is idempotent). The latest live registration for
+    /// the name is the one disposed; its disposal order is recorded so a
+    /// Session that admitted the name receives the retirement notice.
     pub fn unregister_section(&mut self, name: &str) {
-        self.clear_section_cache();
-        self.sections.shift_remove(&section_key(name, None));
+        self.unregister_section_scoped(name, None);
     }
 
     /// Removes one section registration in its scope; an absent entry is a
     /// no-op.
     pub fn unregister_section_scoped(&mut self, name: &str, session_id: Option<&str>) {
         self.clear_section_cache();
-        self.sections.shift_remove(&section_key(name, session_id));
+        let key = section_key(name, session_id);
+        let removed = self.sections.get_mut(&key).and_then(Vec::pop);
+        if let Some(registration) = removed {
+            if self.sections.get(&key).is_some_and(Vec::is_empty) {
+                self.sections.shift_remove(&key);
+            }
+            let order = self.next_disposal;
+            self.next_disposal += 1;
+            self.disposed.insert(registration.id, order);
+        }
+    }
+
+    /// Drops one session's retained section sources (the session-disposed
+    /// reclamation; dsh's `WeakMap` dies with the Session object).
+    pub fn forget_session(&mut self, session: &str) {
+        self.session_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session);
     }
 
     /// Registers one ordered dynamic context (dsh `context`).
@@ -646,17 +749,95 @@ impl SystemPromptRegistry {
         !self.suppressions.is_empty()
     }
 
-    /// The section definitions visible to one assembling context: the
-    /// global layer plus the context session's scoped sections (the M3
-    /// ACP dynamic MCP mounts).
-    fn visible_sections<'a>(&'a self, context: &WireAssembleContext) -> Vec<&'a PromptSectionSpec> {
-        let assembling_session = context.session_id.as_deref();
-        self.sections
-            .values()
-            .filter(|section| {
-                section.session_id.is_none() || section.session_id.as_deref() == assembling_session
-            })
-            .collect()
+    /// The effective section definitions for one assembling context: the
+    /// global layer plus the context session's scoped sections, resolving
+    /// repeated names (nearest scope, latest live registration) and
+    /// emitting retirement notices for admitted names whose registrations
+    /// were all disposed.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the session-sources lock stays held across the retained-map update and retirement scan so concurrent assemblies see one consistent map"
+    )]
+    fn effective_sections(&self, context: &WireAssembleContext) -> Vec<SectionSource> {
+        let session_id = context.session_id.as_deref();
+        let mut visible: IndexMap<String, Vec<SectionRegistration>> = IndexMap::new();
+        for (key, registrations) in &self.sections {
+            if !key.contains('\0') {
+                visible
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(registrations.iter().cloned());
+            }
+        }
+        if let Some(session) = session_id {
+            for (key, registrations) in &self.sections {
+                if let Some((scope, name)) = key.split_once('\0')
+                    && scope == session
+                {
+                    visible
+                        .entry(name.to_owned())
+                        .or_default()
+                        .extend(registrations.iter().cloned());
+                }
+            }
+        }
+        let admitted: HashSet<&str> = context
+            .committed_sections
+            .as_deref()
+            .map(|names| names.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let mut effective: IndexMap<String, SectionSource> = IndexMap::new();
+        for (name, registrations) in &visible {
+            if let Some(last) = registrations.last() {
+                effective.insert(name.clone(), SectionSource::Live(last.definition.clone()));
+            }
+        }
+        if let Some(session) = session_id {
+            let mut sources = self
+                .session_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = sources.entry(session.to_owned()).or_default();
+            for (name, registrations) in &visible {
+                entry.insert(name.clone(), registrations.clone());
+            }
+            let mut forgotten = Vec::new();
+            for (name, registrations) in entry.iter() {
+                if visible.contains_key(name) {
+                    continue;
+                }
+                let last_disposed = registrations
+                    .iter()
+                    .filter_map(|registration| {
+                        self.disposed
+                            .get(&registration.id)
+                            .map(|order| (*order, &registration.definition))
+                    })
+                    .max_by_key(|(order, _)| *order);
+                let Some((_, definition)) = last_disposed else {
+                    continue;
+                };
+                if !admitted.contains(name.as_str()) {
+                    forgotten.push(name.clone());
+                    continue;
+                }
+                let notice = definition.retirement.clone().unwrap_or_else(|| {
+                    format!("The earlier instructions from {name} no longer apply.")
+                });
+                effective.insert(
+                    name.clone(),
+                    SectionSource::Retired {
+                        name: name.clone(),
+                        order: definition.order,
+                        notice,
+                    },
+                );
+            }
+            for name in forgotten {
+                entry.remove(&name);
+            }
+        }
+        effective.into_values().collect()
     }
 
     /// Collects the tool providers' schemas, the pre-restriction name
@@ -738,25 +919,42 @@ impl SystemPromptRegistry {
             };
             variables.insert(name.clone(), value);
         }
-        let mut section_definitions = self.visible_sections(context);
+        let mut section_definitions = self.effective_sections(context);
         // Gate tool-guidance sections on the session's allowed tool set: a
         // section whose tool the preset excludes is omitted, matching dsh
         // (where the section lives in the tool plugin and is absent when the
         // preset does not mount it). A `None` available set (legacy
         // providers) leaves sections ungated.
         if let Some(available) = &available_names {
-            section_definitions.retain(|section| {
-                section
+            section_definitions.retain(|section| match section {
+                SectionSource::Live(spec) => spec
                     .requires_tool
                     .as_ref()
-                    .is_none_or(|tool| available.contains(tool))
+                    .is_none_or(|tool| available.contains(tool)),
+                SectionSource::Retired { .. } => true,
             });
         }
-        section_definitions.sort_unstable_by(|a, b| compare_prompt_sections(a, b));
+        section_definitions.sort_unstable_by(|a, b| {
+            let (a_order, a_name) = match a {
+                SectionSource::Live(spec) => (spec.order, spec.name.as_str()),
+                SectionSource::Retired { name, order, .. } => (*order, name.as_str()),
+            };
+            let (b_order, b_name) = match b {
+                SectionSource::Live(spec) => (spec.order, spec.name.as_str()),
+                SectionSource::Retired { name, order, .. } => (*order, name.as_str()),
+            };
+            a_order
+                .total_cmp(&b_order)
+                .then_with(|| compare_names(a_name, b_name))
+        });
         let complete_names: Vec<&str> = section_definitions
             .iter()
-            .filter(|section| section.complete == Some(true))
-            .map(|section| section.name.as_str())
+            .filter_map(|section| match section {
+                SectionSource::Live(spec) if spec.complete == Some(true) => {
+                    Some(spec.name.as_str())
+                }
+                _ => None,
+            })
             .collect();
         if complete_names.len() > 1 {
             let listed = complete_names
@@ -799,42 +997,68 @@ impl SystemPromptRegistry {
         }
         let mut sections = Vec::with_capacity(section_definitions.len());
         for section in section_definitions {
-            let text = match &section.text {
-                SectionText::Endpoint { text_provider } if section.name != "plan:policy" => {
-                    let key = format!(
-                        "{}:{}:{}:{}",
-                        section.name, text_provider.service, text_provider.method, context_json
-                    );
-                    let cached = self
-                        .section_cache
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(&key)
-                        .cloned();
-                    if let Some(text) = cached {
-                        text
-                    } else {
-                        let text = resolver
-                            .text(text_provider, context)
-                            .map_err(PromptError::new)?;
-                        self.section_cache
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(key, text.clone());
-                        text
+            match section {
+                SectionSource::Live(spec) => {
+                    let text = match &spec.text {
+                        SectionText::Endpoint { text_provider } if spec.name != "plan:policy" => {
+                            let key = format!(
+                                "{}:{}:{}:{}",
+                                spec.name,
+                                text_provider.service,
+                                text_provider.method,
+                                context_json
+                            );
+                            let cached = self
+                                .section_cache
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(&key)
+                                .cloned();
+                            if let Some(text) = cached {
+                                text
+                            } else {
+                                let text = resolver
+                                    .text(text_provider, context)
+                                    .map_err(PromptError::new)?;
+                                self.section_cache
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(key, text.clone());
+                                text
+                            }
+                        }
+                        _ => resolve_text(&spec.text, context, resolver)?,
+                    };
+                    let assembled = AssembledSection {
+                        name: spec.name.clone(),
+                        order: order_i64(spec.order),
+                        text,
+                        interpolate: spec.interpolate,
+                        complete: spec.complete,
+                        replacement: spec.replacement.clone(),
+                        retire: None,
+                    };
+                    if spec.complete == Some(true) {
+                        complete_section = Some(assembled.clone());
                     }
+                    sections.push(assembled);
                 }
-                _ => resolve_text(&section.text, context, resolver)?,
-            };
-            let assembled = AssembledSection {
-                name: section.name.clone(),
-                text,
-                interpolate: section.interpolate,
-            };
-            if section.complete == Some(true) {
-                complete_section = Some(assembled.clone());
+                SectionSource::Retired {
+                    name,
+                    order,
+                    notice,
+                } => {
+                    sections.push(AssembledSection {
+                        name,
+                        order: order_i64(order),
+                        text: notice,
+                        interpolate: Some(false),
+                        complete: None,
+                        replacement: None,
+                        retire: Some(true),
+                    });
+                }
             }
-            sections.push(assembled);
         }
         let mut ordered_contexts: Vec<&PromptContextSpec> = self.contexts.values().collect();
         ordered_contexts.sort_by(|a, b| a.order.total_cmp(&b.order));
@@ -844,16 +1068,21 @@ impl SystemPromptRegistry {
             .map(|spec| resolve_context(spec, context, resolver))
             .collect::<Result<_, _>>()?;
         let tools = order_tools(&collected, self.tool_order.as_deref(), &known_names)?;
-        let assembly = PromptAssembly {
+        let presentation = PromptPresentation {
             sections,
             contexts,
-            tools,
             variables,
         };
         let listeners = self.waterfall.clone();
-        let transformed = run_waterfall(&listeners, assembly, context, |payload| {
-            Ok::<PromptAssembly, String>(payload)
+        let transformed = run_waterfall(&listeners, presentation, context, |payload| {
+            Ok::<PromptPresentation, String>(payload)
         })?;
+        let transformed = PromptAssembly {
+            sections: transformed.sections,
+            contexts: transformed.contexts,
+            tools,
+            variables: transformed.variables,
+        };
         if complete_section.is_none() && !suppressed {
             return Ok(transformed);
         }
@@ -946,17 +1175,17 @@ impl SystemPromptRegistry {
 /// outermost frame (dsh dispatch order, Q87-A).
 fn run_waterfall(
     listeners: &[AssembleListener],
-    assembly: PromptAssembly,
+    presentation: PromptPresentation,
     context: &WireAssembleContext,
-    tail: impl FnOnce(PromptAssembly) -> Result<PromptAssembly, String>,
-) -> Result<PromptAssembly, PromptError> {
+    tail: impl FnOnce(PromptPresentation) -> Result<PromptPresentation, String>,
+) -> Result<PromptPresentation, PromptError> {
     let Some((first, rest)) = listeners.split_first() else {
-        return tail(assembly).map_err(PromptError::new);
+        return tail(presentation).map_err(PromptError::new);
     };
     let inner = Box::new(move |payload| {
         run_waterfall(rest, payload, context, tail).map_err(|error| error.0)
     });
-    first(assembly, context, inner).map_err(PromptError::new)
+    first(presentation, context, inner).map_err(PromptError::new)
 }
 
 /// A builtin placement as a finite section order (the generated tables
@@ -996,925 +1225,4 @@ fn valid_variable_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use super::*;
-    use crate::interpolate::render_prompt;
-
-    fn endpoint(service: &str, method: u32) -> EndpointRef {
-        EndpointRef {
-            service: service.to_string(),
-            method,
-        }
-    }
-
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "test placements are small integers, exact in f64"
-    )]
-    fn literal_section(name: &str, order: i64, text: &str) -> PromptSectionSpec {
-        PromptSectionSpec {
-            session_id: None,
-            name: name.to_string(),
-            order: order as f64,
-            text: SectionText::Literal(text.to_string()),
-            interpolate: None,
-            complete: None,
-            requires_tool: None,
-        }
-    }
-
-    /// Drives every endpoint from lookup tables and records nothing else.
-    struct FakeResolver {
-        texts: HashMap<EndpointRef, String>,
-        variables: HashMap<EndpointRef, Option<String>>,
-        tools: HashMap<EndpointRef, ToolProviderResult>,
-    }
-
-    impl ProviderResolver for FakeResolver {
-        fn text(
-            &mut self,
-            endpoint: &EndpointRef,
-            _context: &WireAssembleContext,
-        ) -> Result<String, String> {
-            self.texts
-                .get(endpoint)
-                .cloned()
-                .ok_or_else(|| format!("no text fake for {endpoint:?}"))
-        }
-
-        fn variable(
-            &mut self,
-            endpoint: &EndpointRef,
-            _context: &WireAssembleContext,
-        ) -> Result<Option<String>, String> {
-            self.variables
-                .get(endpoint)
-                .cloned()
-                .ok_or_else(|| format!("no variable fake for {endpoint:?}"))
-        }
-
-        fn tools(
-            &mut self,
-            endpoint: &EndpointRef,
-            _context: &WireAssembleContext,
-        ) -> Result<ToolProviderResult, String> {
-            self.tools
-                .get(endpoint)
-                .cloned()
-                .ok_or_else(|| format!("no tools fake for {endpoint:?}"))
-        }
-    }
-
-    fn blank_resolver() -> FakeResolver {
-        FakeResolver {
-            texts: HashMap::new(),
-            variables: HashMap::new(),
-            tools: HashMap::new(),
-        }
-    }
-
-    /// The assemble context's serialized key set is exactly the closed set
-    /// the runtime-context text endpoints accept (`fr-wire`'s shared
-    /// reader): a new context field must be added there too, or every
-    /// `sandbox-policy`/`approval`/`working-directory` context resolve
-    /// would refuse the payload.
-    #[test]
-    fn the_context_key_set_is_pinned_to_the_serialized_shape() {
-        let full = super::WireAssembleContext {
-            session_id: Some("s1".to_owned()),
-            agent: Some(super::WireAgentFacts {
-                provider: Some("p".to_owned()),
-                model: Some("m".to_owned()),
-            }),
-        };
-        let serialized = serde_json::to_value(&full).expect("the full context encodes");
-        let keys: Vec<&str> = serialized
-            .as_object()
-            .expect("an object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, fr_wire::context::CONTEXT_KEYS);
-    }
-
-    /// Session-scoped sections are visible only to their own session, the
-    /// same name is free across sessions and beside a global section, and
-    /// the scoped disposer removes only its own entry.
-    #[test]
-    fn scoped_sections_are_visible_only_to_their_session() {
-        fn texts(registry: &SystemPromptRegistry, session: &str) -> Vec<(String, String)> {
-            let context: WireAssembleContext =
-                serde_json::from_value(serde_json::json!({ "sessionId": session }))
-                    .expect("context");
-            let mut resolver = blank_resolver();
-            registry
-                .assemble(&context, &mut resolver)
-                .expect("assemble")
-                .sections
-                .into_iter()
-                .map(|section| (section.name, section.text))
-                .collect()
-        }
-        let mut registry =
-            SystemPromptRegistry::new(&RegistryConfig::default()).expect("default config");
-        registry
-            .register_section(literal_section("guide", 100, "global"))
-            .expect("global section");
-        let mut first = literal_section("mcp:a", 200, "first instructions");
-        first.session_id = Some("s1".to_owned());
-        registry.register_section(first).expect("first scoped");
-        let mut second = literal_section("mcp:b", 200, "second instructions");
-        second.session_id = Some("s2".to_owned());
-        registry.register_section(second).expect("second scoped");
-        let mut shared = literal_section("guide", 300, "session guide");
-        shared.session_id = Some("s1".to_owned());
-        registry
-            .register_section(shared)
-            .expect("a scoped name may repeat beside the global one");
-
-        let first = texts(&registry, "s1");
-        assert!(
-            first
-                .iter()
-                .any(|(name, text)| name == "mcp:a" && text == "first instructions")
-        );
-        assert!(
-            first
-                .iter()
-                .any(|(name, text)| name == "guide" && text == "session guide")
-        );
-        assert!(!first.iter().any(|(name, _)| name == "mcp:b"));
-        let second = texts(&registry, "s2");
-        assert!(
-            second
-                .iter()
-                .any(|(name, text)| name == "mcp:b" && text == "second instructions")
-        );
-        assert!(!second.iter().any(|(name, _)| name == "mcp:a"));
-        let third = texts(&registry, "s3");
-        assert!(
-            !third
-                .iter()
-                .any(|(name, _)| name == "mcp:a" || name == "mcp:b")
-        );
-        assert!(
-            third
-                .iter()
-                .any(|(name, text)| name == "guide" && text == "global")
-        );
-
-        registry.unregister_section_scoped("mcp:a", Some("s1"));
-        assert!(
-            !texts(&registry, "s1")
-                .iter()
-                .any(|(name, text)| name == "mcp:a" && text == "first instructions")
-        );
-        assert!(
-            texts(&registry, "s2")
-                .iter()
-                .any(|(name, _)| name == "mcp:b")
-        );
-    }
-
-    /// A tool-guidance section (`requires_tool`) renders only when its tool
-    /// is in the session's restriction-allowed set (`available_names` from
-    /// the tools provider). A preset that excludes a tool excludes its
-    /// guidance too (the 2026-11-30 defect: minimal shipped bash/read/write
-    /// guidance with none of those tools).
-    #[test]
-    fn tool_guidance_sections_follow_the_available_tool_set() {
-        fn section_names(
-            registry: &SystemPromptRegistry,
-            resolver: &mut FakeResolver,
-        ) -> Vec<String> {
-            registry
-                .assemble(&WireAssembleContext::default(), resolver)
-                .expect("assemble")
-                .sections
-                .into_iter()
-                .map(|section| section.name)
-                .collect()
-        }
-        fn tool_result(available: &[&str]) -> ToolProviderResult {
-            ToolProviderResult {
-                schemas: available
-                    .iter()
-                    .map(|name| fr_wire::call_config::ToolSchema {
-                        defer_loading: None,
-                        name: (*name).to_string(),
-                        description: String::new(),
-                        parameters: serde_json::Map::new(),
-                    })
-                    .collect(),
-                known_names: None,
-                available_names: Some(available.iter().map(|s| (*s).to_string()).collect()),
-            }
-        }
-        let mut registry =
-            SystemPromptRegistry::new(&RegistryConfig::default()).expect("default config");
-        let mut bash = literal_section("tool:bash", 1000, "bash guidance");
-        bash.requires_tool = Some("bash".to_string());
-        registry.register_section(bash).expect("bash section");
-        let mut read = literal_section("tool:read", 1100, "read guidance");
-        read.requires_tool = Some("read".to_string());
-        registry.register_section(read).expect("read section");
-        registry
-            .register_section(literal_section("harness", 100, "always"))
-            .expect("ungated section");
-        registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 10),
-        });
-
-        // Allows only ["bash"]: bash guidance stays, read guidance drops.
-        let mut resolver = FakeResolver {
-            texts: HashMap::new(),
-            variables: HashMap::new(),
-            tools: HashMap::from([(endpoint("tools", 10), tool_result(&["bash"]))]),
-        };
-        let names = section_names(&registry, &mut resolver);
-        assert!(names.contains(&"tool:bash".to_string()), "{names:?}");
-        assert!(!names.contains(&"tool:read".to_string()), "{names:?}");
-        assert!(names.contains(&"harness".to_string()), "{names:?}");
-
-        // Allows nothing: both guidance sections drop, the ungated one stays.
-        let mut none = FakeResolver {
-            texts: HashMap::new(),
-            variables: HashMap::new(),
-            tools: HashMap::from([(endpoint("tools", 10), tool_result(&[]))]),
-        };
-        let names = section_names(&registry, &mut none);
-        assert!(!names.contains(&"tool:bash".to_string()), "{names:?}");
-        assert!(!names.contains(&"tool:read".to_string()), "{names:?}");
-        assert!(names.contains(&"harness".to_string()), "{names:?}");
-    }
-
-    #[test]
-    fn constructor_registers_identity_and_both_personas() {
-        let registry =
-            SystemPromptRegistry::new(&RegistryConfig::default()).expect("default config");
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        let names: Vec<&str> = assembly.sections.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "harness:identity",
-                "deployment:persona-prefix",
-                "deployment:persona-suffix"
-            ]
-        );
-        assert_eq!(assembly.sections[0].text, HARNESS_IDENTITY_TEXT);
-        assert_eq!(
-            SystemPromptRegistry::get_section_order("HARNESS_IDENTITY"),
-            Some(-1000)
-        );
-    }
-
-    #[test]
-    fn constructor_omits_identity_when_disabled() {
-        let registry = SystemPromptRegistry::new(&RegistryConfig {
-            include_harness_identity: Some(false),
-            persona_prefix: Some("custom persona".to_string()),
-            ..RegistryConfig::default()
-        })
-        .expect("config");
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(assembly.sections.len(), 2, "persona slots only");
-        assert_eq!(assembly.sections[0].text, "custom persona");
-    }
-
-    #[test]
-    fn constructor_suppresses_runtime_context_when_disabled() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig {
-            include_runtime_context: Some(false),
-            ..RegistryConfig::default()
-        })
-        .expect("config");
-        registry
-            .register_context(PromptContextSpec {
-                name: "optional".to_string(),
-                order: 100.0,
-                text: SectionText::Literal("cwd".to_string()),
-                interpolate: None,
-                required: None,
-            })
-            .expect("register");
-        registry
-            .register_context(PromptContextSpec {
-                name: "must".to_string(),
-                order: 110.0,
-                text: SectionText::Literal("policy".to_string()),
-                interpolate: None,
-                required: Some(true),
-            })
-            .expect("register");
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        let names: Vec<&str> = assembly.contexts.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["must"], "required context survives suppression");
-    }
-
-    #[test]
-    fn duplicate_section_name_throws_with_the_ctx_hint() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry
-            .register_section(literal_section("s", 10, "one"))
-            .expect("first");
-        let error = registry
-            .register_section(literal_section("s", 20, "two"))
-            .unwrap_err();
-        assert_eq!(
-            error.0,
-            "prompt section \"s\" is already registered (for a per-agent override, register through that agent's `agent.ctx` instead)"
-        );
-    }
-
-    #[test]
-    fn non_finite_orders_throw() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        let mut section = literal_section("s", 1, "t");
-        section.order = f64::NAN;
-        assert_eq!(
-            registry.register_section(section).unwrap_err().0,
-            "prompt section \"s\" order must be a finite number"
-        );
-        let context = PromptContextSpec {
-            name: "c".to_string(),
-            order: f64::INFINITY,
-            text: SectionText::Literal(String::new()),
-            interpolate: None,
-            required: None,
-        };
-        assert_eq!(
-            registry.register_context(context).unwrap_err().0,
-            "prompt context \"c\" order must be a finite number"
-        );
-    }
-
-    #[test]
-    fn sections_sort_by_order_then_code_unit_name() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        for (name, order) in [("beta", 10), ("alpha", 10), ("late", 900)] {
-            registry
-                .register_section(literal_section(name, order, name))
-                .expect("register");
-        }
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        let names: Vec<String> = assembly
-            .sections
-            .iter()
-            .map(|s| s.name.clone())
-            .filter(|name| name != "harness:identity" && !name.starts_with("deployment:"))
-            .collect();
-        assert_eq!(names, ["alpha", "beta", "late"]);
-    }
-
-    #[test]
-    fn complete_conflict_names_both_sections() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        for name in ["a", "b"] {
-            let mut section = literal_section(name, 10, name);
-            section.complete = Some(true);
-            registry.register_section(section).expect("register");
-        }
-        let mut resolver = blank_resolver();
-        let error = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .unwrap_err();
-        assert_eq!(
-            error.0,
-            "multiple complete prompt sections are active: \"a\", \"b\""
-        );
-    }
-
-    #[test]
-    fn complete_section_restored_after_the_waterfall() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        let mut complete = literal_section("whole", 10, "the whole prompt");
-        complete.complete = Some(true);
-        registry.register_section(complete).expect("register");
-        registry
-            .register_section(literal_section("extra", 20, "extra"))
-            .expect("register");
-        registry.on_assemble(Arc::new(|mut assembly, _context, next| {
-            // The listener replaces the sections wholesale; the registry
-            // still restores the complete section afterwards.
-            assembly.sections.push(AssembledSection {
-                name: "listener".to_string(),
-                text: String::new(),
-                interpolate: None,
-            });
-            next(assembly)
-        }));
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(assembly.sections.len(), 1);
-        assert_eq!(assembly.sections[0].name, "whole");
-        assert_eq!(assembly.sections[0].text, "the whole prompt");
-    }
-
-    #[test]
-    fn waterfall_listener_can_veto_the_chain() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry.on_assemble(Arc::new(|assembly, _context, _next| {
-            // Dropping `next` vetoes the rest of the chain.
-            Ok(PromptAssembly {
-                sections: vec![AssembledSection {
-                    name: "veto".to_string(),
-                    text: "kept".to_string(),
-                    interpolate: None,
-                }],
-                ..assembly
-            })
-        }));
-        registry.on_assemble(Arc::new(|assembly, _context, next| {
-            let mut payload = assembly;
-            payload.sections.push(AssembledSection {
-                name: "second".to_string(),
-                text: String::new(),
-                interpolate: None,
-            });
-            next(payload)
-        }));
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        let names: Vec<&str> = assembly.sections.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["veto"]);
-    }
-
-    #[test]
-    fn endpoints_resolve_text_variables_and_tools() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry
-            .register_section(PromptSectionSpec {
-                session_id: None,
-                name: "endpoint".to_string(),
-                order: 5.0,
-                text: SectionText::Endpoint {
-                    text_provider: endpoint("tools", 4),
-                },
-                interpolate: None,
-                complete: None,
-                requires_tool: None,
-            })
-            .expect("register");
-        registry
-            .register_variable(
-                "cwd",
-                VariableSource::Endpoint {
-                    value_provider: endpoint("env", 2),
-                },
-            )
-            .expect("register");
-        registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 6),
-        });
-        let mut resolver = FakeResolver {
-            texts: HashMap::from([(endpoint("tools", 4), "working at {{cwd}}".to_string())]),
-            variables: HashMap::from([(endpoint("env", 2), Some("/w".to_string()))]),
-            tools: HashMap::from([(
-                endpoint("tools", 6),
-                ToolProviderResult {
-                    schemas: vec![fr_wire::call_config::ToolSchema {
-                        defer_loading: None,
-                        name: "bash".to_string(),
-                        description: "shell".to_string(),
-                        parameters: serde_json::Map::new(),
-                    }],
-                    known_names: Some(vec!["bash".to_string(), "hidden".to_string()]),
-                    available_names: None,
-                },
-            )]),
-        };
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(assembly.variables.get("cwd"), Some(&Some("/w".to_string())));
-        assert_eq!(assembly.tools.len(), 1);
-        assert_eq!(assembly.tools[0].name, "bash");
-        let rendered = render_prompt(&assembly).expect("render");
-        assert!(rendered.contains("working at /w"), "{rendered}");
-    }
-
-    #[test]
-    fn tool_provider_registration_is_idempotent() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        let first = registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 10),
-        });
-        let second = registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 10),
-        });
-        assert_eq!(first, second, "the same endpoint reuses its token");
-        let other = registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 11),
-        });
-        assert_ne!(first, other);
-    }
-
-    #[test]
-    fn configured_tool_order_applies_to_collected_schemas() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig {
-            tool_order: Some(vec!["z".to_string(), "<unlisted-tools>".to_string()]),
-            ..RegistryConfig::default()
-        })
-        .expect("config");
-        let schema = |name: &str| fr_wire::call_config::ToolSchema {
-            defer_loading: None,
-            name: name.to_string(),
-            description: String::new(),
-            parameters: serde_json::Map::new(),
-        };
-        registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 6),
-        });
-        let mut resolver = FakeResolver {
-            texts: HashMap::new(),
-            variables: HashMap::new(),
-            tools: HashMap::from([(
-                endpoint("tools", 6),
-                ToolProviderResult {
-                    schemas: vec![schema("a"), schema("z")],
-                    known_names: None,
-                    available_names: None,
-                },
-            )]),
-        };
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        let names: Vec<&str> = assembly.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["z", "a"], "rest entry inserts unlisted tools");
-    }
-
-    #[test]
-    fn invalid_tool_order_fails_construction() {
-        let error = SystemPromptRegistry::new(&RegistryConfig {
-            tool_order: Some(vec!["only".to_string()]),
-            ..RegistryConfig::default()
-        })
-        .unwrap_err();
-        assert_eq!(
-            error.0,
-            "toolOrder must contain the \"<unlisted-tools>\" rest entry (where unlisted tools are inserted)"
-        );
-    }
-
-    #[test]
-    fn refresh_reruns_contexts_and_keeps_accepted_sections() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry
-            .register_section(literal_section("stable", 10, "section text"))
-            .expect("register");
-        registry
-            .register_context(PromptContextSpec {
-                name: "volatile".to_string(),
-                order: 100.0,
-                text: SectionText::Endpoint {
-                    text_provider: endpoint("env", 2),
-                },
-                interpolate: None,
-                required: None,
-            })
-            .expect("register");
-        let mut resolver = FakeResolver {
-            texts: HashMap::from([(endpoint("env", 2), "first".to_string())]),
-            variables: HashMap::new(),
-            tools: HashMap::new(),
-        };
-        let accepted = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(accepted.contexts[0].text, "first");
-        resolver
-            .texts
-            .insert(endpoint("env", 2), "second".to_string());
-        let refreshed = registry
-            .refresh_context(&accepted, &WireAssembleContext::default(), &mut resolver)
-            .expect("refresh");
-        assert_eq!(refreshed.contexts[0].text, "second");
-        assert_eq!(refreshed.sections, accepted.sections);
-        assert_eq!(refreshed.tools, accepted.tools);
-    }
-
-    #[test]
-    fn refresh_restores_missing_required_contexts_in_order() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry
-            .register_context(PromptContextSpec {
-                name: "later".to_string(),
-                order: 200.0,
-                text: SectionText::Literal("later".to_string()),
-                interpolate: None,
-                required: Some(true),
-            })
-            .expect("register");
-        registry
-            .register_context(PromptContextSpec {
-                name: "missing".to_string(),
-                order: 150.0,
-                text: SectionText::Literal("middle".to_string()),
-                interpolate: None,
-                required: Some(true),
-            })
-            .expect("register");
-        // An accepted assembly that predates the "missing" registration.
-        let accepted = PromptAssembly {
-            sections: Vec::new(),
-            contexts: vec![AssembledContext {
-                name: "later".to_string(),
-                text: "stale".to_string(),
-                interpolate: None,
-            }],
-            tools: Vec::new(),
-            variables: IndexMap::new(),
-        };
-        let mut resolver = blank_resolver();
-        let refreshed = registry
-            .refresh_context(&accepted, &WireAssembleContext::default(), &mut resolver)
-            .expect("refresh");
-        let names: Vec<(&str, &str)> = refreshed
-            .contexts
-            .iter()
-            .map(|c| (c.name.as_str(), c.text.as_str()))
-            .collect();
-        assert_eq!(names, [("missing", "middle"), ("later", "later")]);
-    }
-
-    #[test]
-    fn refresh_keeps_waterfall_additions_without_providers() {
-        let registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        let accepted = PromptAssembly {
-            sections: Vec::new(),
-            contexts: vec![AssembledContext {
-                name: "expert".to_string(),
-                text: "from listener".to_string(),
-                interpolate: None,
-            }],
-            tools: Vec::new(),
-            variables: IndexMap::new(),
-        };
-        let mut resolver = blank_resolver();
-        let refreshed = registry
-            .refresh_context(&accepted, &WireAssembleContext::default(), &mut resolver)
-            .expect("refresh");
-        assert_eq!(refreshed.contexts, accepted.contexts);
-    }
-
-    #[test]
-    fn suppression_release_restores_optional_contexts() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry
-            .register_context(PromptContextSpec {
-                name: "optional".to_string(),
-                order: 100.0,
-                text: SectionText::Literal("cwd".to_string()),
-                interpolate: None,
-                required: None,
-            })
-            .expect("register");
-        let token = registry.suppress_runtime_context();
-        let mut resolver = blank_resolver();
-        let suppressed = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(suppressed.contexts, Vec::new());
-        registry.release_suppression(token);
-        let restored = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(restored.contexts.len(), 1);
-    }
-
-    #[test]
-    fn variable_registration_validates_and_rejects_duplicates() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        let error = registry
-            .register_variable(
-                "BadName",
-                VariableSource::Literal {
-                    value: String::new(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(
-            error.0,
-            "invalid prompt variable name \"BadName\" (must match /^[a-z][a-z0-9_]*$/)"
-        );
-        registry
-            .register_variable(
-                "good",
-                VariableSource::Literal {
-                    value: "v".to_string(),
-                },
-            )
-            .expect("register");
-        let error = registry
-            .register_variable(
-                "good",
-                VariableSource::Literal {
-                    value: "w".to_string(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(
-            error.0,
-            "prompt variable \"good\" is already registered (for a per-agent override, register through that agent's `agent.ctx` instead)"
-        );
-    }
-
-    #[test]
-    fn unregister_removes_contributions() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        registry
-            .register_section(literal_section("gone", 10, "text"))
-            .expect("register");
-        registry.unregister_section("gone");
-        // Unregistering an absent name stays a no-op.
-        registry.unregister_section("gone");
-        let mut resolver = blank_resolver();
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert!(!assembly.sections.iter().any(|s| s.name == "gone"));
-    }
-    /// Scenario: variable interpolation and tool-order reordering — one
-    /// assembly asserting both halves of the Then (variables take their
-    /// runtime values, and the tool sections re-order under the
-    /// configured `toolOrder` with the rest insertion).
-    #[test]
-    fn interpolation_and_tool_order_recompose_the_assembly() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig {
-            tool_order: Some(vec!["z".to_string(), "<unlisted-tools>".to_string()]),
-            ..RegistryConfig::default()
-        })
-        .expect("config");
-        registry
-            .register_section(literal_section("greet", 10, "working at {{cwd}}"))
-            .expect("register");
-        registry
-            .register_variable(
-                "cwd",
-                VariableSource::Literal {
-                    value: "/w".to_string(),
-                },
-            )
-            .expect("register");
-        registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 6),
-        });
-        let schema = |name: &str| fr_wire::call_config::ToolSchema {
-            defer_loading: None,
-            name: name.to_string(),
-            description: "tool".to_string(),
-            parameters: serde_json::Map::new(),
-        };
-        let mut resolver = FakeResolver {
-            texts: HashMap::new(),
-            variables: HashMap::new(),
-            tools: HashMap::from([(
-                endpoint("tools", 6),
-                ToolProviderResult {
-                    // Delivered out of order; the configured order with
-                    // the rest marker must recompose them.
-                    schemas: vec![schema("a"), schema("z")],
-                    known_names: Some(vec!["a".to_string(), "z".to_string()]),
-                    available_names: None,
-                },
-            )]),
-        };
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(assembly.variables.get("cwd"), Some(&Some("/w".to_string())));
-        let names: Vec<&str> = assembly.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["z", "a"]);
-        let rendered = render_prompt(&assembly).expect("render");
-        assert!(rendered.contains("working at /w"), "{rendered}");
-    }
-
-    /// Scenario: equal-order name sorting and unlisted tools — equal-order
-    /// sections fall back to code-unit name order while unlisted tools
-    /// insert lexicographically at the rest marker.
-    #[test]
-    fn equal_orders_and_unlisted_tools_sort_deterministically() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig {
-            tool_order: Some(vec!["m".to_string(), "<unlisted-tools>".to_string()]),
-            ..RegistryConfig::default()
-        })
-        .expect("config");
-        registry
-            .register_section(literal_section("b-second", 10, "b text"))
-            .expect("register");
-        registry
-            .register_section(literal_section("a-first", 10, "a text"))
-            .expect("register");
-        registry.register_tools(ToolProviderRegistration {
-            provider: endpoint("tools", 6),
-        });
-        let schema = |name: &str| fr_wire::call_config::ToolSchema {
-            defer_loading: None,
-            name: name.to_string(),
-            description: "tool".to_string(),
-            parameters: serde_json::Map::new(),
-        };
-        let mut resolver = FakeResolver {
-            texts: HashMap::new(),
-            variables: HashMap::new(),
-            tools: HashMap::from([(
-                endpoint("tools", 6),
-                ToolProviderResult {
-                    schemas: vec![schema("x"), schema("m"), schema("b")],
-                    known_names: Some(vec!["x".to_string(), "m".to_string(), "b".to_string()]),
-                    available_names: None,
-                },
-            )]),
-        };
-        let assembly = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        let pair: Vec<&str> = assembly
-            .sections
-            .iter()
-            .map(|s| s.name.as_str())
-            .filter(|name| *name != "harness:identity")
-            .filter(|name| !name.starts_with("deployment:"))
-            .collect();
-        assert_eq!(pair, ["a-first", "b-second"]);
-        let tools: Vec<&str> = assembly.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tools, ["m", "b", "x"]);
-    }
-
-    /// Scenario: complete section is unique — two effective complete
-    /// sections fail, one survives the waterfall as the sole section, and
-    /// a refresh reruns only the context providers.
-    #[test]
-    fn complete_conflict_and_refresh_context_only() {
-        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
-        let mut first = literal_section("first", 10, "the whole prompt");
-        first.complete = Some(true);
-        let mut second = literal_section("second", 20, "another whole");
-        second.complete = Some(true);
-        registry.register_section(first).expect("register");
-        registry.register_section(second).expect("register");
-        let mut resolver = blank_resolver();
-        let conflict = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect_err("two complete sections refuse");
-        assert!(conflict.0.contains("complete"), "{}", conflict.0);
-        registry.unregister_section("second");
-        registry
-            .register_context(PromptContextSpec {
-                name: "volatile".to_string(),
-                order: 100.0,
-                text: SectionText::Endpoint {
-                    text_provider: endpoint("env", 2),
-                },
-                interpolate: None,
-                required: None,
-            })
-            .expect("register");
-        registry.on_assemble(Arc::new(|mut assembly, _context, next| {
-            assembly.sections.push(AssembledSection {
-                name: "listener".to_string(),
-                text: String::new(),
-                interpolate: None,
-            });
-            next(assembly)
-        }));
-        let mut resolver = FakeResolver {
-            texts: HashMap::from([(endpoint("env", 2), "first".to_string())]),
-            variables: HashMap::new(),
-            tools: HashMap::new(),
-        };
-        let accepted = registry
-            .assemble(&WireAssembleContext::default(), &mut resolver)
-            .expect("assemble");
-        assert_eq!(accepted.sections.len(), 1);
-        assert_eq!(accepted.sections[0].name, "first");
-        resolver
-            .texts
-            .insert(endpoint("env", 2), "second".to_string());
-        let refreshed = registry
-            .refresh_context(&accepted, &WireAssembleContext::default(), &mut resolver)
-            .expect("refresh");
-        assert_eq!(refreshed.contexts[0].text, "second");
-        assert_eq!(refreshed.sections, accepted.sections);
-    }
-}
+mod tests;

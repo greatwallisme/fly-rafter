@@ -128,12 +128,6 @@
       "limit": 1500,
       "lines": 2007
     },
-    "crates/fr-system-prompt/src/registry.rs": {
-      "kind": "rust-production",
-      "limit": 1500,
-      "lines": 1920,
-      "reason": "streaming session-event decoders, targeted mirror payloads, prompt/tool schema caches, and session/tool buffer reuse add typed protocol code on this hot path"
-    },
     "crates/fr-system-prompt/src/service.rs": {
       "kind": "rust-production",
       "limit": 1500,
@@ -856,7 +850,6 @@
     "crates/fr-system-prompt/src/instructions/state.rs": 1,
     "crates/fr-system-prompt/src/interpolate.rs": 1,
     "crates/fr-system-prompt/src/plugin_shell.rs": 1,
-    "crates/fr-system-prompt/src/registry.rs": 1,
     "crates/fr-system-prompt/src/service.rs": 1,
     "crates/fr-system-prompt/src/tool_order.rs": 1,
     "crates/fr-time-context/src/domain.rs": 1,
@@ -1043,7 +1036,7 @@
     "direct_fs_reads": 0,
     "direct_lock_expect": 0,
     "include_macro": 0,
-    "inline_test_modules": 516,
+    "inline_test_modules": 515,
     "internal_test_feature": 0,
     "loop_driver_impls_outside_engine": 0,
     "loop_driver_pub_fields": 0,

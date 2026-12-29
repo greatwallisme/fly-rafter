@@ -111,8 +111,9 @@ pub struct SystemPromptSectionState {
 pub enum SystemPromptSectionStatus {
     /// Active: attributed text sits at `contentIndex`.
     Active {
-        /// The section's order among the message's sources.
-        order: u64,
+        /// The section's order among the message's sources (signed: the
+        /// harness identity sits at -1000).
+        order: i64,
         /// Index of the content block holding the section text.
         content_index: u64,
     },
@@ -122,7 +123,7 @@ pub enum SystemPromptSectionStatus {
     Retired {
         /// Present only on older retirement records.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        order: Option<u64>,
+        order: Option<i64>,
         /// Must be absent on a retired record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_index: Option<u64>,

@@ -2,9 +2,9 @@ use super::{
     CancelRequest, EVENT_CHUNK_READY, EVENT_TOOLS_SETTLED, InboundCommand, InboxMutateAction,
     InboxMutateRequest, METHOD_CANCEL, METHOD_DESCRIBE, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE,
     METHOD_INJECT, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
-    METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, MessageRequest, PLUGIN_NAME,
-    SERVICE_NAME, SendRequest, SessionMap, SessionRequest, SetOptionsRequest, StatusRequest,
-    WindowRequest, session_mailbox,
+    METHOD_PROMPT_VARIABLE_MODEL, METHOD_PROMPT_VARIABLE_PROVIDER, METHOD_SEND, METHOD_SET_OPTIONS,
+    METHOD_STATUS, METHOD_STEER, MessageRequest, PLUGIN_NAME, SERVICE_NAME, SendRequest,
+    SessionMap, SessionRequest, SetOptionsRequest, StatusRequest, WindowRequest, session_mailbox,
 };
 use crate::driver::AgentOptions;
 use crate::inbox::InboxTarget;
@@ -226,6 +226,8 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
             mailbox.enqueue(InboundCommand::MaintenanceEnd);
         }
         METHOD_INBOX_MUTATE => return inbox_mutate(sessions, payload),
+        METHOD_PROMPT_VARIABLE_PROVIDER => return prompt_variable(payload, true),
+        METHOD_PROMPT_VARIABLE_MODEL => return prompt_variable(payload, false),
         _ => return Err(format!("unknown agent method {method}")),
     }
     Ok(serde_json::to_vec(&serde_json::json!({ "queued": true })).unwrap_or_default())
@@ -236,6 +238,25 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
 /// `inbox` projection to decide whether the id still pends (a stale id
 /// answers `{accepted:false, found:false}` and enqueues nothing), then
 /// hand the durable splice to the loop thread.
+/// Serves one prompt-variable provider endpoint (dsh agent-loop init):
+/// `context.modelSelection?.<field> ?? context.agent?.options.<field>`.
+/// The reply is the JSON string or `null`.
+fn prompt_variable(payload: &[u8], provider: bool) -> Result<Vec<u8>, String> {
+    let context: serde_json::Value = parse(payload, "prompt-variable")?;
+    let field = if provider { "provider" } else { "model" };
+    let value = context
+        .get("modelSelection")
+        .and_then(|selection| selection.get(field))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            context
+                .get("agent")
+                .and_then(|agent| agent.get(field))
+                .and_then(serde_json::Value::as_str)
+        });
+    serde_json::to_vec(&value).map_err(|error| format!("prompt-variable reply encode: {error}"))
+}
+
 pub(super) fn inbox_mutate(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: InboxMutateRequest = parse(payload, "inbox-mutate")?;
     let found = inbox_holds(sessions, &request.session_id, &request.item_id);

@@ -9,8 +9,6 @@ use crate::runtime_context::RuntimeContextProjection;
 use fr_wire::ContentBlock;
 use fr_wire::KnownContentBlock;
 use fr_wire::RawObject;
-use fr_wire::call_config::ToolSchema;
-use fr_wire::event::EpochHeader;
 use fr_wire::ids::MessageId;
 use fr_wire::ids::ToolCallId;
 use fr_wire::message::KnownMessage;
@@ -527,19 +525,4 @@ impl<'a> InstructionFlow<'a> {
         }
         Ok(())
     }
-}
-
-/// Whether the assembled tool schemas differ from the logged request
-/// header's (dsh `toolsChanged`, agent.ts:294: the canonical header
-/// with the assembled tools fails `headerEquals` against the logged
-/// baseline — the schema compare is the order-sensitive wire JSON).
-///
-/// # Errors
-///
-/// Returns the request-header read failure.
-pub(super) fn tools_changed(baseline: Option<&EpochHeader>, tools: &[ToolSchema]) -> bool {
-    let Some(baseline) = baseline else {
-        return false;
-    };
-    !fr_session::session::header_tools_equal(baseline.tools.as_deref(), tools)
 }

@@ -368,27 +368,70 @@ impl SessionReads for TestReads {
 
     fn system_prompt_nodes(
         &mut self,
-    ) -> Result<Vec<crate::runtime_context::SystemPromptNode>, SessionClientError> {
+    ) -> Result<crate::runtime_context::SystemNodesView, SessionClientError> {
         if let Some(error) = self.injected(ReadFault::SystemPromptNodes) {
             return Err(error);
         }
         let session = self.session.lock().expect("test session lock");
-        Ok(session
-            .events
+        let surface = surface_events(&session.events);
+        let nodes = surface
             .iter()
             .filter_map(|event| match &event.data {
-                SessionEventData::SystemMessage(data)
-                    if matches!(event.surface_op, Some(SurfaceOp::Append(_))) =>
-                {
+                SessionEventData::SystemMessage(data) => {
+                    let is_empty = match &data.message {
+                        Message::Known(known) => known.content().is_empty(),
+                        Message::Other(_) => false,
+                    };
                     Some(crate::runtime_context::SystemPromptNode {
                         seq: event.seq,
-                        text: single_text(&data.message),
+                        is_empty,
                     })
                 }
                 _ => None,
             })
-            .collect())
+            .collect();
+        let surface_empty = surface.is_empty();
+        drop(surface);
+        drop(session);
+        Ok(crate::runtime_context::SystemNodesView {
+            nodes,
+            surface_empty,
+        })
     }
+
+    fn system_sections(
+        &mut self,
+    ) -> Result<fr_system_prompt::admission::SectionAdmissions, SessionClientError> {
+        let session = self.session.lock().expect("test session lock");
+        let mut state = fr_system_prompt::admission::SectionAdmissions::default();
+        for event in &session.events {
+            state = fr_system_prompt::admission::apply(&state, event);
+        }
+        drop(session);
+        Ok(state)
+    }
+}
+
+/// The surviving surface events in order (append adds, replace swaps the
+/// cited range for the replacing event).
+fn surface_events(events: &[fr_wire::event::SessionEvent]) -> Vec<&fr_wire::event::SessionEvent> {
+    let mut surface: Vec<&fr_wire::event::SessionEvent> = Vec::new();
+    for event in events {
+        match &event.surface_op {
+            Some(SurfaceOp::Append(_)) => surface.push(event),
+            Some(SurfaceOp::Replace(op)) => {
+                let start = surface.iter().position(|entry| entry.seq == op.start_seq);
+                let end = surface.iter().position(|entry| entry.seq == op.end_seq);
+                if let (Some(start), Some(end)) = (start, end) {
+                    surface.splice(start..=end, [event]);
+                } else {
+                    surface.push(event);
+                }
+            }
+            None => {}
+        }
+    }
+    surface
 }
 
 pub(super) fn surface_seqs(
@@ -419,11 +462,18 @@ pub(super) struct FixedPrompt {
 }
 
 impl SystemPromptFace for FixedPrompt {
-    fn assemble(&mut self) -> Result<PromptAssembly, String> {
+    fn assemble(
+        &mut self,
+        _facts: &crate::driver::AssembleFacts,
+    ) -> Result<PromptAssembly, String> {
         Ok(self.assembly())
     }
 
-    fn refresh_context(&mut self, _assembly: &PromptAssembly) -> Result<PromptAssembly, String> {
+    fn refresh_context(
+        &mut self,
+        _assembly: &PromptAssembly,
+        _facts: &crate::driver::AssembleFacts,
+    ) -> Result<PromptAssembly, String> {
         Ok(self.assembly())
     }
 }
@@ -432,6 +482,7 @@ impl FixedPrompt {
     pub(super) fn assembly(&self) -> PromptAssembly {
         PromptAssembly {
             rendered_prompt: self.text.to_owned(),
+            system_sections: Vec::new(),
             context_sections: Vec::new(),
             joined_sections: String::new(),
             tools: Vec::new(),
@@ -862,16 +913,24 @@ pub(super) struct MutablePrompt {
 }
 
 impl SystemPromptFace for MutablePrompt {
-    fn assemble(&mut self) -> Result<PromptAssembly, String> {
+    fn assemble(
+        &mut self,
+        _facts: &crate::driver::AssembleFacts,
+    ) -> Result<PromptAssembly, String> {
         Ok(PromptAssembly {
             rendered_prompt: self.text.to_owned(),
+            system_sections: Vec::new(),
             context_sections: Vec::new(),
             joined_sections: String::new(),
             tools: self.tools.lock().expect("prompt tools lock").clone(),
         })
     }
 
-    fn refresh_context(&mut self, assembly: &PromptAssembly) -> Result<PromptAssembly, String> {
+    fn refresh_context(
+        &mut self,
+        assembly: &PromptAssembly,
+        _facts: &crate::driver::AssembleFacts,
+    ) -> Result<PromptAssembly, String> {
         Ok(assembly.clone())
     }
 }
