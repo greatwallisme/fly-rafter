@@ -628,8 +628,7 @@ fn register_tools_enumerates_the_baked_section_17_names() {
         // The cordis inspect pair registers since the preset-mode
         // slice flipped the Q16f-B gate (the cordis preset row is
         // honored by the executor's allow table).
-        "cordis_inspect_list",
-        "cordis_inspect_query",
+        "cordis_inspect",
         "create_goal",
         "edit",
         "exit_plan_mode",
@@ -1603,59 +1602,47 @@ fn working_directory_seams_carry_refusal_texts() {
     assert_eq!(calls[0].1, fr_wire::services::working_directory::METHOD_SET);
     assert_eq!(calls[0].2, serde_json::json!({ "agent": "s1", "path": "" }));
 }
-/// The inspect pair pins its registration rows with the gate on
-/// (the 2026-11-29 preset-mode slice: the cordis preset row is now
-/// honored by the executor's allow table, so the pair registers and
+/// The merged `cordis_inspect` row pins its registration with the gate
+/// on (the 2026-11-29 preset-mode slice: the cordis preset row is now
+/// honored by the executor's allow table, so the tool registers and
 /// the preset restriction masks it per session; the honest
-/// empty-registry semantics stay PRD 19.2 条 27). The list row rides
-/// the generic read call card and the query row echoes its
-/// three-name identity.
+/// empty-registry semantics stay PRD 19.2 条 27).
 #[test]
 fn cordis_inspect_registrations_pin_the_rows() {
-    // The compile-time gate: the const pin rides the preset-mode
-    // flip (the pair now registers unconditionally).
     const _: () = assert!(crate::inspect_tools::BAKED_CORDIS_INSPECT);
-    let list = super::cordis_inspect_list_registration();
-    assert_eq!(list["name"], serde_json::json!("cordis_inspect_list"));
+    let row = super::cordis_inspect_registration();
+    assert_eq!(row["name"], serde_json::json!("cordis_inspect"));
     assert_eq!(
-        list["description"],
-        serde_json::json!(crate::catalog_gen::CORDIS_INSPECT_LIST_DESCRIPTION)
+        row["description"],
+        serde_json::json!(crate::inspect_tools::CORDIS_INSPECT_DESCRIPTION)
     );
     assert_eq!(
-        list["presentCall"]["method"],
-        serde_json::json!(crate::service::METHOD_INSPECT_LIST_PRESENT_CALL)
+        row["parameters"],
+        crate::schema::cordis_inspect_parameters()
     );
     assert_eq!(
-        crate::inspect_tools::present_call_list(),
-        serde_json::json!({
-            "card": "generic",
-            "kind": "read",
-            "title": "List Cordis Inspect Providers",
-        })
+        row["output"]["schema"],
+        crate::schema::inspect_output_schema()
     );
-    for absent in [
-        "isConcurrencySafe",
-        "presentResult",
-        "presentationMeta",
-        "timeoutMs",
-    ] {
-        assert!(list.get(absent).is_none(), "{absent} stays absent");
+    assert_eq!(row["isConcurrencySafe"], serde_json::json!(true));
+    assert_eq!(
+        row["execute"]["method"],
+        serde_json::json!(crate::service::METHOD_INSPECT_EXECUTE)
+    );
+    assert_eq!(
+        row["output"]["render"]["method"],
+        serde_json::json!(crate::service::METHOD_INSPECT_RENDER)
+    );
+    assert_eq!(
+        row["presentCall"]["method"],
+        serde_json::json!(crate::service::METHOD_INSPECT_PRESENT_CALL)
+    );
+    for absent in ["presentResult", "presentationMeta", "timeoutMs"] {
+        assert!(row.get(absent).is_none(), "{absent} stays absent");
     }
-    let query = super::cordis_inspect_query_registration();
-    assert_eq!(query["name"], serde_json::json!("cordis_inspect_query"));
     assert_eq!(
-        query["parameters"],
-        crate::schema::cordis_inspect_query_parameters()
-    );
-    assert_eq!(
-        query["presentCall"]["method"],
-        serde_json::json!(crate::service::METHOD_INSPECT_QUERY_PRESENT_CALL)
-    );
-    assert_eq!(
-        crate::inspect_tools::present_call_query(&serde_json::json!({
-            "platform": "host",
-            "provider": "tools",
-            "method": "schema",
+        crate::inspect_tools::present_call(&serde_json::json!({
+            "query": { "platform": "host", "provider": "tools", "method": "schema" },
         }))["title"],
         serde_json::json!("Query Cordis host tools.schema")
     );

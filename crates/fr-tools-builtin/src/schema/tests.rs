@@ -434,20 +434,19 @@ fn skill_pins_the_catalog_table() {
     }
 }
 
-/// The inspect pair pins their catalog rows (Q97-A: the query's
-/// four rows and the list's empty object, verbatim texts
-/// included). The query table is compiled from the author DSL: the
-/// per-property required flags fold into the root `required` array
-/// and the `input` `json` row lowers to the annotation-only form
-/// (no bogus `"type": "json"`, which the provider rejects).
+/// The merged `cordis_inspect` table pins the optional `query` object
+/// and its four rows (the `input` row lowers to the annotation-only
+/// form — no bogus `"type": "json"`, which the provider rejects).
 #[test]
 fn cordis_inspect_tools_pin_the_catalog_tables() {
-    let list = super::cordis_inspect_list_parameters();
-    assert_eq!(
-        list,
-        serde_json::json!({ "type": "object", "properties": {} })
-    );
-    let query = super::cordis_inspect_query_parameters();
+    let parameters = super::cordis_inspect_parameters();
+    assert_eq!(parameters["type"], serde_json::json!("object"));
+    assert!(parameters.get("required").is_none());
+    let query = parameters
+        .pointer("/properties/query")
+        .expect("the query object");
+    assert_eq!(query["type"], serde_json::json!("object"));
+    assert_eq!(query["additionalProperties"], serde_json::json!(false));
     let keys = query
         .pointer("/properties")
         .and_then(Value::as_object)
@@ -460,9 +459,6 @@ fn cordis_inspect_tools_pin_the_catalog_tables() {
         keys["platform"]["enum"],
         serde_json::json!(["host", "client"])
     );
-    // The per-property requireds fold into the root required array
-    // (the compiled parameter table never carries a nested
-    // `required: true`).
     assert_eq!(
         query["required"],
         serde_json::json!(["platform", "provider", "method"])
@@ -476,11 +472,8 @@ fn cordis_inspect_tools_pin_the_catalog_tables() {
     }
     assert_eq!(
         keys["platform"]["description"],
-        serde_json::json!(catalog_gen::CORDIS_INSPECT_QUERY_PLATFORM_TEXT)
+        serde_json::json!(crate::inspect_tools::CORDIS_INSPECT_PLATFORM_TEXT)
     );
-    // The `input` row is any JSON value: the compiled form carries no
-    // `type` keyword (annotation-only), never the author `"json"`
-    // spelling the provider rejects.
     assert_eq!(
         keys["input"].get("type"),
         None,
@@ -488,12 +481,10 @@ fn cordis_inspect_tools_pin_the_catalog_tables() {
     );
     assert_eq!(
         keys["input"]["description"],
-        serde_json::json!(catalog_gen::CORDIS_INSPECT_QUERY_INPUT_TEXT)
+        serde_json::json!(crate::inspect_tools::CORDIS_INSPECT_INPUT_TEXT)
     );
-    // The whole table passes the raw-schema gate the registration and
-    // provider faces enforce.
-    fr_tools::json_schema::assert_supported_json_schema(&query)
-        .expect("the query parameter table is a valid schema");
+    fr_tools::json_schema::assert_supported_json_schema(&parameters)
+        .expect("the cordis_inspect parameter table is a valid schema");
 }
 
 /// The output contract's three union arms carry the exact key sets.

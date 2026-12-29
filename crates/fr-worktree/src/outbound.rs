@@ -9,7 +9,9 @@
 //! Git and Node command, and `tools` for the abort-state probe.
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
-use fr_wire::services::{fs, sandbox, sandbox_policy, subprocess, tools, working_directory};
+use fr_wire::services::{
+    fs, sandbox, sandbox_policy, session_persistence, subprocess, tools, working_directory,
+};
 use serde_json::{Value, json};
 
 /// The copied host vtable wrapper (callable until this activation's
@@ -312,6 +314,56 @@ impl Outbound {
         self.call_json(
             subprocess::SERVICE_NAME,
             subprocess::METHOD_DISPOSE,
+            &payload,
+        )
+        .map(|_| ())
+    }
+
+    /// `session-persistence` read: the session's plugin records of the
+    /// requested types (live read first, cold read fallback).
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text or a reply without an events
+    /// array.
+    pub fn session_events(&self, session: &str, types: &[&str]) -> Result<Vec<Value>, String> {
+        let payload = json!({ "id": session, "types": types });
+        let reply = self
+            .call_json(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_READ,
+                &payload,
+            )
+            .or_else(|_| {
+                self.call_json(
+                    session_persistence::SERVICE_NAME,
+                    session_persistence::METHOD_PERSISTED_COLD_READ,
+                    &payload,
+                )
+            })?;
+        let log = reply.get("log").unwrap_or(&reply);
+        Ok(log
+            .get("events")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// `session-persistence` append: one plugin record on the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns the service refusal text.
+    pub fn session_append(
+        &self,
+        session: &str,
+        record_type: &str,
+        data: &Value,
+    ) -> Result<(), String> {
+        let payload = json!({ "id": session, "type": record_type, "data": data });
+        self.call_json(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
             &payload,
         )
         .map(|_| ())

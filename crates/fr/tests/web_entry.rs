@@ -2128,7 +2128,7 @@ async fn collect_four_preset_faces(
         ]
         .iter()
         .all(|name| names.iter().any(|n| n == name))
-            && !names.iter().any(|name| name == "cordis_inspect_list")
+            && !names.iter().any(|name| name == "cordis_inspect")
             && !names.iter().any(|name| name == "session_search")
     })
     .await;
@@ -2143,8 +2143,7 @@ async fn collect_four_preset_faces(
     })
     .await;
     let cordis = wait_for_schema_names(tools, &ids["cordis"], deadline, |names| {
-        names.iter().any(|name| name == "cordis_inspect_list")
-            && names.iter().any(|name| name == "cordis_inspect_query")
+        names.iter().any(|name| name == "cordis_inspect")
             && names.iter().any(|name| name == "bash")
             && names.iter().any(|name| name == "web_search")
             && !names.iter().any(|name| name == RUN_CODE_TOOL)
@@ -2439,11 +2438,11 @@ fn web_preset_keeps_static_mcp_tools_visible() {
         let standard = wait_for_schema_names(&tools, &ids["standard"], deadline, |names| {
             mcp_present(names)
                 && names.iter().any(|name| name == "web_search")
-                && !names.iter().any(|name| name == "cordis_inspect_list")
+                && !names.iter().any(|name| name == "cordis_inspect")
         })
         .await;
         assert!(
-            !standard.iter().any(|name| name == "cordis_inspect_list"),
+            !standard.iter().any(|name| name == "cordis_inspect"),
             "standard still masks unselected builtins: {standard:?}"
         );
         let minimal = wait_for_schema_names(&tools, &ids["minimal"], deadline, |names| {
@@ -2451,7 +2450,7 @@ fn web_preset_keeps_static_mcp_tools_visible() {
                 && names.iter().any(|name| name == "read_image")
                 && names.iter().any(|name| name == "bash")
                 && !names.iter().any(|name| name == "web_search")
-                && !names.iter().any(|name| name == "cordis_inspect_list")
+                && !names.iter().any(|name| name == "cordis_inspect")
         })
         .await;
         assert!(
@@ -2479,7 +2478,7 @@ fn assert_standard_face(standard: &[String]) {
             "standard carries {present}: {standard:?}"
         );
     }
-    for masked in ["cordis_inspect_list", "cordis_inspect_query", RUN_CODE_TOOL] {
+    for masked in ["cordis_inspect", RUN_CODE_TOOL] {
         assert!(
             !standard.iter().any(|name| name == masked),
             "standard masks {masked}: {standard:?}"
@@ -2490,8 +2489,7 @@ fn assert_standard_face(standard: &[String]) {
 /// Asserts cordis is exactly standard plus the two inspect tools.
 fn assert_cordis_extends_standard(standard: &[String], cordis: &[String]) {
     let mut expected: Vec<String> = standard.to_vec();
-    expected.push("cordis_inspect_list".to_owned());
-    expected.push("cordis_inspect_query".to_owned());
+    expected.push("cordis_inspect".to_owned());
     expected.sort();
     assert_eq!(
         cordis, expected,

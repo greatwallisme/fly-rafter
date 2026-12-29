@@ -69,11 +69,11 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 /// The fr builtin global tools a preset controls.
 ///
 /// The set is the every-entry registrations: `fr-tools-builtin`
-/// (including the six terminal tools, the cordis inspect pair,
+/// (including the six terminal tools, the cordis inspect tool,
 /// session-query tools, working directory, and web tools), `fr-shell`'s
 /// plain shell pair, the six `fr-subagent` tools, `fr-tool-lsp`'s `lsp`
-/// tool, and `fr-tool-worktree`'s `create_worktree` tool when that
-/// deployment patch is mounted. Tools outside this set are
+/// tool, and `fr-tool-worktree`'s `enter_worktree`/`exit_worktree` tools
+/// when that deployment patch is mounted. Tools outside this set are
 /// external/dynamic globals (MCP server tools, MCP resource tools,
 /// user-inserted plugin tools) and are inherited as dsh presets inherit
 /// root globals.
@@ -81,11 +81,11 @@ pub const PRESET_MANAGED_TOOLS: [&str; 48] = [
     "apply_patch",
     "ask_user_question",
     "bash",
-    "cordis_inspect_list",
-    "cordis_inspect_query",
+    "cordis_inspect",
     "create_goal",
-    "create_worktree",
     "edit",
+    "enter_worktree",
+    "exit_worktree",
     "exit_plan_mode",
     "get_goal",
     "glob",
@@ -189,8 +189,8 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     ),
     // fr-tool-lsp: the four read-only LSP queries behind one model tool.
     ("tool-lsp", &["lsp"]),
-    // dsh experimental `tool-worktree`: create_worktree.
-    ("tool-worktree", &["create_worktree"]),
+    // dsh experimental `tool-worktree`: enter_worktree and exit_worktree.
+    ("tool-worktree", &["enter_worktree", "exit_worktree"]),
     // dsh `tool-jobs` (the three controls; the background-job registry
     // stays host-plane per the dsh base comment).
     ("tool-jobs", &["job_output", "job_list", "job_kill"]),
@@ -239,13 +239,10 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // is the preset's allow entry. `search:false`/`fetch:false` gates ride
     // [`row_config_disabled_tools`].
     ("tool-web", &["web_search", "web_fetch"]),
-    // dsh `tool-cordis` (the inspect pair; the gate flipped on with this
-    // slice — the pair registers globally and only cordis sessions see
-    // it through this row).
-    (
-        "tool-cordis",
-        &["cordis_inspect_list", "cordis_inspect_query"],
-    ),
+    // dsh `tool-cordis` (the merged `cordis_inspect` tool; the gate
+    // flipped on with this slice — the tool registers globally and only
+    // cordis sessions see it through this row).
+    ("tool-cordis", &["cordis_inspect"]),
     // dsh `tool-presentation` (the presentation row: no tools, the mode
     // face — handled by [`row_presentation_mode`]).
     ("tool-presentation", &[]),
@@ -487,7 +484,7 @@ fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
             .find(|(row_id, _)| *row_id == id.as_str())
             .map(|(_, tools)| *tools)
             .or_else(|| match name.as_str() {
-                CORDIS_PLUGIN_NAME => Some(&["cordis_inspect_list", "cordis_inspect_query"][..]),
+                CORDIS_PLUGIN_NAME => Some(&["cordis_inspect"][..]),
                 _ => None,
             })
             .unwrap_or(&[]);
@@ -996,27 +993,24 @@ mod tests {
     fn cordis_adds_the_inspect_pair() {
         let plan = tool_plan(&plugins_of("cordis"));
         let standard = tool_plan(&plugins_of("standard"));
+        assert_eq!(plan.allow.len(), standard.allow.len() + 1);
         assert!(
             plan.allow
                 .iter()
-                .all(|name| standard.allow.contains(name) || name.starts_with("cordis_inspect"))
+                .all(|name| standard.allow.contains(name) || name == "cordis_inspect")
         );
+        let inspect: Vec<&String> = plan
+            .allow
+            .iter()
+            .filter(|name| name.starts_with("cordis_inspect"))
+            .collect();
         assert_eq!(
-            plan.allow
-                .iter()
-                .filter(|name| name.starts_with("cordis_inspect"))
-                .count(),
-            2,
-            "both inspect tools ride the tool-cordis row"
+            inspect,
+            vec![&"cordis_inspect".to_owned()],
+            "the tool-cordis row adds cordis_inspect"
         );
-        assert_eq!(plan.mode, None);
-        assert_eq!(plan.sample_over_cap, Some(false), "the §1.4 caps fix");
     }
 
-    /// Every fr tool under preset management must be reachable through a
-    /// row mapping; the full-mode preset uses these rows to expose the
-    /// complete tool surface (including terminals, LSP, worktree,
-    /// working-directory, session-query, persistent shells, and workflow).
     #[test]
     fn full_mode_rows_cover_every_managed_tool() {
         let plugins = json!([

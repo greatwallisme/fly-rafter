@@ -247,9 +247,10 @@ fn write_patch(root: &TempRoot) -> PathBuf {
     patch
 }
 
-/// The real-assembly probe: `create_worktree` creates the branch and
-/// checkout, enters it, and a relative `read` of `.git` confirms the
-/// session cwd changed (the worktree `.git` is a gitdir pointer file).
+/// The real-assembly probe: `enter_worktree` creates the branch and
+/// checkout (no existing worktree of that name), enters it, a relative
+/// `read` of `.git` confirms the session cwd changed, and `exit_worktree`
+/// returns to the source checkout.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -260,7 +261,7 @@ fn create_worktree_over_the_real_assembly() {
     let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![
         tool_call_body(
-            "create_worktree",
+            "enter_worktree",
             &serde_json::json!({ "name": "topic" }),
             "toolu_1",
         ),
@@ -269,6 +270,7 @@ fn create_worktree_over_the_real_assembly() {
             &serde_json::json!({ "file_path": ".git" }),
             "toolu_2",
         ),
+        tool_call_body("exit_worktree", &serde_json::json!({}), "toolu_3"),
         final_body("worktree done"),
     ]);
     let root = TempRoot::new("create");
@@ -297,7 +299,7 @@ fn create_worktree_over_the_real_assembly() {
     let checkout = root.workspace.join(".agents/worktrees/topic");
     assert!(
         checkout.is_dir(),
-        "the checkout exists at {}",
+        "the checkout exists at {}; stdout={stdout} stderr={stderr}",
         checkout.display()
     );
     assert_eq!(
@@ -319,6 +321,7 @@ fn create_worktree_over_the_real_assembly() {
     );
     let mut created: Option<serde_json::Value> = None;
     let mut entered: Option<String> = None;
+    let mut exited: Option<serde_json::Value> = None;
     for line in stdout.lines() {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -335,10 +338,12 @@ fn create_worktree_over_the_real_assembly() {
                 created = serde_json::from_str(result).ok();
             }
             Some("toolu_2") => entered = Some(result.to_owned()),
+            Some("toolu_3") => exited = serde_json::from_str(result).ok(),
             _ => {}
         }
     }
-    let created = created.expect("the create_worktree tool result JSON");
+    let created = created.expect("the enter_worktree tool result JSON");
+    assert_eq!(created["created"], serde_json::json!(true));
     assert_eq!(
         created["path"],
         serde_json::json!(checkout.display().to_string())
@@ -359,6 +364,12 @@ fn create_worktree_over_the_real_assembly() {
         entered.contains("gitdir:"),
         "the relative .git read confirms the session entered the checkout: {entered}"
     );
+    let exited = exited.expect("the exit_worktree tool result JSON");
+    assert_eq!(
+        exited["repositoryRoot"],
+        serde_json::json!(root.workspace.display().to_string())
+    );
+    assert_eq!(exited["branch"], serde_json::json!("topic"));
     assert!(
         stdout.contains("worktree done"),
         "the final answer lands: {stdout}"
@@ -377,13 +388,13 @@ fn create_worktree_refuses_an_existing_branch_over_the_real_assembly() {
     let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![
         tool_call_body(
-            "create_worktree",
+            "enter_worktree",
             &serde_json::json!({ "name": "topic" }),
             "toolu_1",
         ),
         tool_call_body(
-            "create_worktree",
-            &serde_json::json!({ "name": "topic" }),
+            "enter_worktree",
+            &serde_json::json!({ "name": "topic", "from": "HEAD" }),
             "toolu_2",
         ),
         final_body("refusal observed"),

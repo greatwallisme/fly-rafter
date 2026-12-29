@@ -397,17 +397,14 @@ pub(super) fn register_tools(
     // mounts neither tool — web-app/desktop compositions only — so the
     // baked gate stays off; the Q16f-B ruling).
     if crate::inspect_tools::BAKED_CORDIS_INSPECT {
-        for registration in [
-            cordis_inspect_list_registration(),
-            cordis_inspect_query_registration(),
-        ] {
-            step(
-                link,
-                fr_wire::services::tools::SERVICE_NAME,
-                fr_wire::services::tools::METHOD_REGISTER,
-                serde_json::to_vec(&registration).ok()?.as_slice(),
-            )?;
-        }
+        step(
+            link,
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_REGISTER,
+            serde_json::to_vec(&cordis_inspect_registration())
+                .ok()?
+                .as_slice(),
+        )?;
     }
     // The workspace-dependencies tool (dsh `tool-workspace-
     // dependencies`; the Q16f-E ruling — the baked composition mounts
@@ -623,55 +620,30 @@ pub fn skill_registration() -> Value {
     })
 }
 
-/// The `cordis_inspect_list` registration row (dsh `ctx.tools.
-/// register`; the baked gate stays off per the Q16f-B ruling).
+/// The `cordis_inspect` registration row (dsh `tool-cordis`
+/// `cordis_inspect`; the gate is on per the preset-mode slice).
 #[must_use]
-pub fn cordis_inspect_list_registration() -> Value {
+pub fn cordis_inspect_registration() -> Value {
     json!({
-        "name": "cordis_inspect_list",
-        "description": crate::catalog_gen::CORDIS_INSPECT_LIST_DESCRIPTION,
-        "parameters": crate::schema::cordis_inspect_list_parameters(),
+        "name": "cordis_inspect",
+        "description": crate::inspect_tools::CORDIS_INSPECT_DESCRIPTION,
+        "parameters": crate::schema::cordis_inspect_parameters(),
         "output": {
             "schema": crate::schema::inspect_output_schema(),
             "render": {
                 "service": crate::service::SERVICE_NAME,
-                "method": crate::service::METHOD_INSPECT_LIST_RENDER,
+                "method": crate::service::METHOD_INSPECT_RENDER,
             },
         },
         "execute": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_INSPECT_LIST_EXECUTE,
+            "method": crate::service::METHOD_INSPECT_EXECUTE,
         },
         "presentCall": {
             "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_INSPECT_LIST_PRESENT_CALL,
+            "method": crate::service::METHOD_INSPECT_PRESENT_CALL,
         },
-    })
-}
-
-/// The `cordis_inspect_query` registration row (dsh `ctx.tools.
-/// register`; the baked gate stays off per the Q16f-B ruling).
-#[must_use]
-pub fn cordis_inspect_query_registration() -> Value {
-    json!({
-        "name": "cordis_inspect_query",
-        "description": crate::catalog_gen::CORDIS_INSPECT_QUERY_DESCRIPTION,
-        "parameters": crate::schema::cordis_inspect_query_parameters(),
-        "output": {
-            "schema": crate::schema::inspect_output_schema(),
-            "render": {
-                "service": crate::service::SERVICE_NAME,
-                "method": crate::service::METHOD_INSPECT_QUERY_RENDER,
-            },
-        },
-        "execute": {
-            "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_INSPECT_QUERY_EXECUTE,
-        },
-        "presentCall": {
-            "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_INSPECT_QUERY_PRESENT_CALL,
-        },
+        "isConcurrencySafe": true,
     })
 }
 

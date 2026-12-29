@@ -382,18 +382,12 @@ pub const METHOD_WEB_FETCH_PRESENT_CALL: u32 = 181;
 pub const METHOD_WEB_FETCH_PRESENT_RESULT: u32 = 182;
 /// Method selector: the `web_fetch` presentation metadata.
 pub const METHOD_WEB_FETCH_PRESENTATION_META: u32 = 183;
-/// Method selector: the `cordis_inspect_list` tool body.
-pub const METHOD_INSPECT_LIST_EXECUTE: u32 = 186;
-/// Method selector: the `cordis_inspect_list` render projection.
-pub const METHOD_INSPECT_LIST_RENDER: u32 = 187;
-/// Method selector: the `cordis_inspect_list` pending-call presentation.
-pub const METHOD_INSPECT_LIST_PRESENT_CALL: u32 = 188;
-/// Method selector: the `cordis_inspect_query` tool body.
-pub const METHOD_INSPECT_QUERY_EXECUTE: u32 = 189;
-/// Method selector: the `cordis_inspect_query` render projection.
-pub const METHOD_INSPECT_QUERY_RENDER: u32 = 190;
-/// Method selector: the `cordis_inspect_query` present-call presentation.
-pub const METHOD_INSPECT_QUERY_PRESENT_CALL: u32 = 191;
+/// Method selector: the `cordis_inspect` tool body.
+pub const METHOD_INSPECT_EXECUTE: u32 = 186;
+/// Method selector: the `cordis_inspect` render projection.
+pub const METHOD_INSPECT_RENDER: u32 = 187;
+/// Method selector: the `cordis_inspect` pending-call presentation.
+pub const METHOD_INSPECT_PRESENT_CALL: u32 = 188;
 /// Method selector: the `load_workspace_dependencies` tool body.
 pub const METHOD_WSD_EXECUTE: u32 = 195;
 /// Method selector: the `load_workspace_dependencies` render
@@ -678,27 +672,13 @@ impl BuiltinTools {
                 let result = request.get("result").cloned().unwrap_or(Value::Null);
                 tools::present_result(&args, &result).unwrap_or(Value::Null)
             }
-            METHOD_INSPECT_LIST_EXECUTE => {
-                let call = request
-                    .get("call")
-                    .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
-                let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                return match crate::inspect_tools::execute_list(&self.inspect, &arguments) {
-                    Ok(value) => serde_json::to_vec(&json!({ "value": value }))
-                        .map_err(|error| format!("body reply encode failed: {error}")),
-                    Err(error) => serde_json::to_vec(&json!({
-                        "error": { "message": error.message, "name": error.name },
-                    }))
-                    .map_err(|error| format!("body error encode failed: {error}")),
-                };
-            }
-            METHOD_INSPECT_QUERY_EXECUTE => {
+            METHOD_INSPECT_EXECUTE => {
                 let call = request
                     .get("call")
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                return match crate::inspect_tools::execute_query(&self.inspect, &arguments, agent) {
+                return match crate::inspect_tools::execute(&self.inspect, &arguments, agent) {
                     Ok(value) => serde_json::to_vec(&json!({ "value": value }))
                         .map_err(|error| format!("body reply encode failed: {error}")),
                     Err(error) => serde_json::to_vec(&json!({
@@ -707,17 +687,14 @@ impl BuiltinTools {
                     .map_err(|error| format!("body error encode failed: {error}")),
                 };
             }
-            METHOD_INSPECT_LIST_RENDER | METHOD_INSPECT_QUERY_RENDER => {
+            METHOD_INSPECT_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
                 json!(crate::inspect_tools::render(&args, &value))
             }
-            METHOD_INSPECT_LIST_PRESENT_CALL => {
-                json!(crate::inspect_tools::present_call_list())
-            }
-            METHOD_INSPECT_QUERY_PRESENT_CALL => {
+            METHOD_INSPECT_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::inspect_tools::present_call_query(&args))
+                json!(crate::inspect_tools::present_call(&args))
             }
             METHOD_WSD_EXECUTE => {
                 let call = request
@@ -2274,16 +2251,12 @@ const DESCRIBE_APPLY_PATCH_METHODS: [&str; 5] = [
     "apply_patch.presentationMeta",
 ];
 
-/// The 16f batch-2 inspect rows: the two cordis-inspect tools' faces
-/// (the dsh `tool-cordis` registration reality; the pair stays baked
-/// off — the rows describe the service methods, not a mounted tool).
-const DESCRIBE_INSPECT_METHODS: [&str; 6] = [
-    "cordis_inspect_list.execute",
-    "cordis_inspect_list.render",
-    "cordis_inspect_list.presentCall",
-    "cordis_inspect_query.execute",
-    "cordis_inspect_query.render",
-    "cordis_inspect_query.presentCall",
+/// The `cordis_inspect` tool's three faces (the dsh `tool-cordis`
+/// registration reality).
+const DESCRIBE_INSPECT_METHODS: [&str; 3] = [
+    "cordis_inspect.execute",
+    "cordis_inspect.render",
+    "cordis_inspect.presentCall",
 ];
 
 /// The 16f batch-2 lsp rows: the one tool's three faces (the dsh
@@ -2311,9 +2284,9 @@ const DESCRIBE_PLUGIN_MANAGER_METHODS: [&str; 3] = [
 /// describe row).
 const DESCRIBE_SKILL_METHODS: [&str; 3] = ["skill.execute", "skill.render", "skill.presentCall"];
 
-const fn describe_methods() -> [&'static str; 169] {
+const fn describe_methods() -> [&'static str; 166] {
     let mut index = 0;
-    let mut methods: [&'static str; 169] = [""; 169];
+    let mut methods: [&'static str; 166] = [""; 166];
     while index < 93 {
         methods[index] = DESCRIBE_BASE_METHODS[index];
         index += 1;
@@ -2339,28 +2312,28 @@ const fn describe_methods() -> [&'static str; 169] {
         apply_patch_index += 1;
     }
     let mut inspect_index = 0;
-    while inspect_index < 6 {
+    while inspect_index < 3 {
         methods[151 + inspect_index] = DESCRIBE_INSPECT_METHODS[inspect_index];
         inspect_index += 1;
     }
     let mut lsp_index = 0;
     while lsp_index < 3 {
-        methods[157 + lsp_index] = DESCRIBE_LSP_METHODS[lsp_index];
+        methods[154 + lsp_index] = DESCRIBE_LSP_METHODS[lsp_index];
         lsp_index += 1;
     }
     let mut wsd_index = 0;
     while wsd_index < 3 {
-        methods[160 + wsd_index] = DESCRIBE_WSD_METHODS[wsd_index];
+        methods[157 + wsd_index] = DESCRIBE_WSD_METHODS[wsd_index];
         wsd_index += 1;
     }
     let mut plugin_manager_index = 0;
     while plugin_manager_index < 3 {
-        methods[163 + plugin_manager_index] = DESCRIBE_PLUGIN_MANAGER_METHODS[plugin_manager_index];
+        methods[160 + plugin_manager_index] = DESCRIBE_PLUGIN_MANAGER_METHODS[plugin_manager_index];
         plugin_manager_index += 1;
     }
     let mut skill_index = 0;
     while skill_index < 3 {
-        methods[166 + skill_index] = DESCRIBE_SKILL_METHODS[skill_index];
+        methods[163 + skill_index] = DESCRIBE_SKILL_METHODS[skill_index];
         skill_index += 1;
     }
     methods
@@ -2436,7 +2409,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_web_pair() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 169);
+        assert_eq!(methods.len(), 166);
         for name in [
             "web_search.execute",
             "web_search.presentResult",
@@ -2454,15 +2427,15 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_apply_patch_band() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 169);
+        assert_eq!(methods.len(), 166);
         for name in [
             "apply_patch.execute",
             "apply_patch.render",
             "apply_patch.presentCall",
             "apply_patch.presentResult",
             "apply_patch.presentationMeta",
-            "cordis_inspect_list.execute",
-            "cordis_inspect_query.presentCall",
+            "cordis_inspect.execute",
+            "cordis_inspect.presentCall",
         ] {
             assert!(methods.contains(&name), "missing {name}");
         }
@@ -2475,7 +2448,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_terminal_family() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 169);
+        assert_eq!(methods.len(), 166);
         for name in [
             "terminal_send.execute",
             "terminal_send.presentResult",
@@ -2500,9 +2473,9 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_skill_band() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 169);
+        assert_eq!(methods.len(), 166);
         assert_eq!(
-            &methods[166..],
+            &methods[163..],
             &["skill.execute", "skill.render", "skill.presentCall",]
         );
         for absent in [

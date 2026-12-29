@@ -45,9 +45,9 @@ mod tool_registrations;
 use tool_registrations::register_tools;
 
 pub use tool_registrations::{
-    apply_patch_registration, ask_user_question_registration, cordis_inspect_list_registration,
-    cordis_inspect_query_registration, create_goal_registration, exit_plan_mode_registration,
-    get_goal_registration, job_kill_registration, job_list_registration, job_output_registration,
+    apply_patch_registration, ask_user_question_registration, cordis_inspect_registration,
+    create_goal_registration, exit_plan_mode_registration, get_goal_registration,
+    job_kill_registration, job_list_registration, job_output_registration,
     load_workspace_dependencies_registration, persistent_bash_registration,
     persistent_pwsh_registration, plugin_manager_registration, present_registration,
     schedule_create_registration, schedule_delete_registration, schedule_list_registration,

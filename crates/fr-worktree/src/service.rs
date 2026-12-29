@@ -16,12 +16,63 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use fr_timeout::TimeoutReason;
-use fr_wire::services::worktrees::{CreateWorktreeRequest, CreatedWorktree};
+use fr_wire::services::worktrees::{
+    CreateWorktreeRequest, CreatedWorktree, EnterWorktreeRequest, EnteredWorktree, ExitedWorktree,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::config::{Config, relative_path};
 use crate::outbound::Outbound;
+
+/// Plugin record type of a checkout this service created for the
+/// Session, written after the Session entered it (dsh
+/// `CREATED_RECORD`).
+pub const CREATED_RECORD: &str = "plugin:worktree/created";
+/// Plugin record type of an existing checkout the Session entered,
+/// written after the Session entered it (dsh `ENTERED_RECORD`).
+pub const ENTERED_RECORD: &str = "plugin:worktree/entered";
+
+/// The worktree failure code for a name that is not a relative path
+/// inside the pool (dsh `WORKTREE_INVALID_ARGUMENT`).
+pub const WORKTREE_INVALID_ARGUMENT: &str = "WORKTREE_INVALID_ARGUMENT";
+/// The worktree failure code for a name the pool holds no registered
+/// worktree of (dsh `WORKTREE_NOT_FOUND`).
+pub const WORKTREE_NOT_FOUND: &str = "WORKTREE_NOT_FOUND";
+/// The worktree failure code for an exit outside any recorded worktree
+/// (dsh `WORKTREE_NOT_ENTERED`).
+pub const WORKTREE_NOT_ENTERED: &str = "WORKTREE_NOT_ENTERED";
+/// The worktree failure code for a failing Git or directory command
+/// (dsh `WORKTREE_COMMAND_FAILED`).
+pub const WORKTREE_COMMAND_FAILED: &str = "WORKTREE_COMMAND_FAILED";
+
+/// One worktree failure: a stable dsh code plus the model-facing
+/// message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeError {
+    /// The stable failure code.
+    pub code: &'static str,
+    /// The model-facing message.
+    pub message: String,
+}
+
+impl WorktreeError {
+    /// Builds one coded failure.
+    #[must_use]
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Wraps a command or working-directory refusal as
+    /// `WORKTREE_COMMAND_FAILED`.
+    #[must_use]
+    pub fn command_failed(message: impl Into<String>) -> Self {
+        Self::new(WORKTREE_COMMAND_FAILED, message)
+    }
+}
 
 /// The environment selectors cleared for every worktree command (dsh
 /// `GIT_ENV`): inherited repository, attribute-tree, command-line
@@ -233,6 +284,288 @@ impl Worktrees {
         self.create_checkout(&operation, agent, &spec)
     }
 
+    /// Runs one confined Git command with the managed environment
+    /// (dsh `gitRunner`).
+    fn run_git(
+        &self,
+        operation: &Operation<'_>,
+        policy: &Value,
+        directory: &str,
+        args: &[&str],
+        allowed: &[i32],
+        overrides: &[(String, String)],
+    ) -> Result<CommandOutput, String> {
+        let mut command = vec![
+            self.config.git_command.clone(),
+            "-c".to_owned(),
+            "core.hooksPath=/dev/null".to_owned(),
+            "-c".to_owned(),
+            "core.fsmonitor=false".to_owned(),
+        ];
+        command.extend(args.iter().map(|arg| (*arg).to_owned()));
+        operation.run_command(policy, directory, &command, allowed, overrides)
+    }
+
+    /// Resolves the repository root, pool, and target of one enter
+    /// request (the dsh `enterCheckout` lookup prefix).
+    fn enter_targets(
+        &self,
+        operation: &Operation<'_>,
+        policy: &Value,
+        agent: &str,
+        name: &str,
+    ) -> Result<(String, Value, Value, String, String), WorktreeError> {
+        let cwd = self
+            .outbound
+            .working_directory_ensure(agent, operation.token)
+            .map_err(WorktreeError::command_failed)?;
+        operation
+            .check_signal()
+            .map_err(WorktreeError::command_failed)?;
+        let root_output = self
+            .run_git(
+                operation,
+                policy,
+                &cwd,
+                &["rev-parse", "--show-toplevel"],
+                &[0],
+                &[],
+            )
+            .map_err(WorktreeError::command_failed)?;
+        let root_text = strip_line_ending(&root_output.stdout);
+        let root_target = self
+            .outbound
+            .fs_resolve(root_text, Some(&cwd))
+            .map_err(WorktreeError::command_failed)?;
+        let repository_root = self
+            .outbound
+            .fs_process_path(&root_target)
+            .map_err(WorktreeError::command_failed)?;
+        let pool = self
+            .outbound
+            .fs_resolve(&self.config.directory, Some(&repository_root))
+            .map_err(WorktreeError::command_failed)?;
+        let pool_path = self
+            .outbound
+            .fs_process_path(&pool)
+            .map_err(WorktreeError::command_failed)?;
+        let target = self
+            .outbound
+            .fs_resolve(name, Some(&pool_path))
+            .map_err(WorktreeError::command_failed)?;
+        let target_path = self
+            .outbound
+            .fs_process_path(&target)
+            .map_err(WorktreeError::command_failed)?;
+        Ok((repository_root, pool, target, target_path, pool_path))
+    }
+
+    /// Moves the calling Session into an existing worktree in the pool
+    /// of the checkout it works in (dsh `WorktreeService.enter`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the dsh refusal text: an invalid name, a directory that
+    /// is not a registered worktree of the repository, a failing Git
+    /// command, timeout/cancellation, or the working-directory
+    /// refusal.
+    pub fn enter(
+        &self,
+        agent: &str,
+        request: &EnterWorktreeRequest,
+        token: Option<u64>,
+        tool_call: Option<&Value>,
+    ) -> Result<EnteredWorktree, WorktreeError> {
+        let _active = self
+            .lifetime
+            .enter()
+            .map_err(WorktreeError::command_failed)?;
+        let operation = Operation {
+            service: self,
+            token,
+            tool_call,
+        };
+        operation
+            .check_signal()
+            .map_err(WorktreeError::command_failed)?;
+        if !relative_path(&request.name) {
+            return Err(WorktreeError::new(
+                WORKTREE_INVALID_ARGUMENT,
+                "worktree name must be a relative path inside the worktree pool",
+            ));
+        }
+        let policy = self
+            .outbound
+            .sandbox_policy_resolve(agent)
+            .map_err(WorktreeError::command_failed)?;
+        operation
+            .check_signal()
+            .map_err(WorktreeError::command_failed)?;
+        let (repository_root, pool, target, target_path, pool_path) =
+            self.enter_targets(&operation, &policy, agent, &request.name)?;
+        let not_found = || {
+            WorktreeError::new(
+                WORKTREE_NOT_FOUND,
+                format!(
+                    "cannot enter worktree {}: {pool_path} holds no registered worktree of that name",
+                    quote(&request.name)
+                ),
+            )
+        };
+        if !self
+            .outbound
+            .fs_contains(&pool, &target)
+            .map_err(WorktreeError::command_failed)?
+        {
+            return Err(not_found());
+        }
+        let listing = self
+            .run_git(
+                &operation,
+                &policy,
+                &repository_root,
+                &["worktree", "list", "--porcelain", "-z"],
+                &[0],
+                &[],
+            )
+            .map_err(WorktreeError::command_failed)?;
+        let mut matched_fields: Option<Vec<String>> = None;
+        for (path, fields) in worktree_records(&listing.stdout) {
+            let recorded = self
+                .outbound
+                .fs_resolve(&path, Some(&repository_root))
+                .map_err(WorktreeError::command_failed)?;
+            if target_key_of(&recorded) == target_key_of(&target) {
+                matched_fields = Some(fields);
+                break;
+            }
+        }
+        let Some(fields) = matched_fields else {
+            return Err(not_found());
+        };
+        let branch = fields
+            .iter()
+            .find_map(|field| field.strip_prefix("branch refs/heads/"))
+            .map(str::to_owned);
+        let path = self
+            .outbound
+            .working_directory_set(agent, &target_path, operation.token)
+            .map_err(WorktreeError::command_failed)?;
+        let entered = EnteredWorktree {
+            path,
+            branch,
+            repository_root,
+        };
+        let record = serde_json::to_value(&entered).map_err(|error| {
+            WorktreeError::command_failed(format!("worktree record encode failed: {error}"))
+        })?;
+        self.outbound
+            .session_append(agent, ENTERED_RECORD, &record)
+            .map_err(WorktreeError::command_failed)?;
+        Ok(entered)
+    }
+
+    /// Returns the calling Session from the worktree it works in to the
+    /// checkout it entered that worktree from (dsh
+    /// `WorktreeService.exit`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the dsh `WORKTREE_NOT_ENTERED` refusal text when no
+    /// recorded worktree contains the current directory, or the
+    /// working-directory refusal.
+    pub fn exit(
+        &self,
+        agent: &str,
+        token: Option<u64>,
+        tool_call: Option<&Value>,
+    ) -> Result<ExitedWorktree, WorktreeError> {
+        let _active = self
+            .lifetime
+            .enter()
+            .map_err(WorktreeError::command_failed)?;
+        let operation = Operation {
+            service: self,
+            token,
+            tool_call,
+        };
+        operation
+            .check_signal()
+            .map_err(WorktreeError::command_failed)?;
+        let cwd = self
+            .outbound
+            .working_directory_ensure(agent, operation.token)
+            .map_err(WorktreeError::command_failed)?;
+        operation
+            .check_signal()
+            .map_err(WorktreeError::command_failed)?;
+        let events = self
+            .outbound
+            .session_events(agent, &[CREATED_RECORD, ENTERED_RECORD])
+            .map_err(WorktreeError::command_failed)?;
+        let mut entered: Vec<EnteredWorktree> = Vec::new();
+        let mut created: Vec<CreatedWorktree> = Vec::new();
+        for event in &events {
+            let Some(data) = event.get("data") else {
+                continue;
+            };
+            match event.get("type").and_then(Value::as_str) {
+                Some(ENTERED_RECORD) => {
+                    let Ok(record) = serde_json::from_value::<EnteredWorktree>(data.clone()) else {
+                        continue;
+                    };
+                    entered.retain(|existing| existing.path != record.path);
+                    entered.push(record);
+                }
+                Some(CREATED_RECORD) => {
+                    let Ok(record) = serde_json::from_value::<CreatedWorktree>(data.clone()) else {
+                        continue;
+                    };
+                    created.push(record);
+                }
+                _ => {}
+            }
+        }
+        let mut left: Option<ExitedWorktree> = None;
+        let entered_records = entered.into_iter().map(|entry| ExitedWorktree {
+            path: entry.path,
+            branch: entry.branch,
+            base_commit: None,
+            repository_root: entry.repository_root,
+        });
+        let created_records = created.into_iter().map(|creation| ExitedWorktree {
+            path: creation.path,
+            branch: Some(creation.branch),
+            base_commit: Some(creation.base_commit),
+            repository_root: creation.repository_root,
+        });
+        for record in entered_records.chain(created_records) {
+            if path_within(&record.path, &cwd)
+                && left
+                    .as_ref()
+                    .is_none_or(|found| record.path.len() >= found.path.len())
+            {
+                left = Some(record);
+            }
+        }
+        let Some(left) = left else {
+            return Err(WorktreeError::new(
+                WORKTREE_NOT_ENTERED,
+                format!(
+                    "cannot exit a worktree: no recorded worktree contains the working directory {}",
+                    json!(&cwd)
+                ),
+            ));
+        };
+        operation
+            .check_signal()
+            .map_err(WorktreeError::command_failed)?;
+        self.outbound
+            .working_directory_set(agent, &left.repository_root, operation.token)
+            .map_err(WorktreeError::command_failed)?;
+        Ok(left)
+    }
+
     /// Resolves the request into the branch and local revision (dsh
     /// `resolve`).
     fn resolve(&self, request: &CreateWorktreeRequest) -> Result<WorktreeSpec, String> {
@@ -396,12 +729,17 @@ impl Worktrees {
             let canonical_path =
                 self.outbound
                     .working_directory_set(agent, &path, operation.token)?;
-            Ok(CreatedWorktree {
+            let created = CreatedWorktree {
                 path: canonical_path,
                 branch: spec.branch.clone(),
                 base_commit: base_commit.clone(),
                 repository_root: repository_root.clone(),
-            })
+            };
+            let record = serde_json::to_value(&created)
+                .map_err(|error| format!("worktree record encode failed: {error}"))?;
+            self.outbound
+                .session_append(agent, CREATED_RECORD, &record)?;
+            Ok(created)
         })();
         outcome.map_err(|error| {
             format!(
@@ -577,6 +915,44 @@ impl Operation<'_> {
     }
 }
 
+/// Quotes one string the way dsh `JSON.stringify` does.
+fn quote(value: &str) -> String {
+    json!(value).to_string()
+}
+
+/// The target key from one `fs.resolve` reply object.
+fn target_key_of(target: &Value) -> &str {
+    target
+        .get("target_key")
+        .or_else(|| target.get("targetKey"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// Whether `path` equals `root` or lies beneath it.
+fn path_within(root: &str, path: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+}
+
+/// Parses `git worktree list --porcelain -z` into `(path, fields)`
+/// records (dsh `registration` scan).
+fn worktree_records(listing: &str) -> Vec<(String, Vec<String>)> {
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    for field in listing.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            entries.push((path.to_owned(), vec![field.to_owned()]));
+        } else if !field.is_empty()
+            && let Some((_, fields)) = entries.last_mut()
+        {
+            fields.push(field.to_owned());
+        }
+    }
+    entries
+}
+
 /// Removes one trailing newline (optionally CRLF) from a command line
 /// (dsh `replace(/\r?\n$/, '')`).
 fn strip_line_ending(text: &str) -> &str {
@@ -733,6 +1109,46 @@ mod tests {
         )));
         assert!(overrides.contains(&("GIT_CONFIG_VALUE_3".to_owned(), "false".to_owned())));
         assert!(config_overrides(&[]).contains(&("GIT_CONFIG_COUNT".to_owned(), "0".to_owned())));
+    }
+
+    /// The porcelain record scan groups `worktree ` headers with their
+    /// trailing fields and ignores record separators.
+    #[test]
+    fn worktree_records_parse_the_porcelain_stream() {
+        let listing = "worktree /repo\0HEAD abc\0branch refs/heads/main\0\0worktree /repo/.agents/worktrees/topic\0HEAD def\0branch refs/heads/topic\0\0";
+        let records = worktree_records(listing);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0, "/repo");
+        assert_eq!(
+            records[0].1,
+            vec![
+                "worktree /repo".to_owned(),
+                "HEAD abc".to_owned(),
+                "branch refs/heads/main".to_owned()
+            ]
+        );
+        assert_eq!(records[1].0, "/repo/.agents/worktrees/topic");
+        assert!(records[1].1.contains(&"branch refs/heads/topic".to_owned()));
+        assert_eq!(worktree_records(""), Vec::new());
+    }
+
+    /// Containment compares whole path segments and accepts both
+    /// separators.
+    #[test]
+    fn path_within_checks_segment_boundaries() {
+        assert!(path_within(
+            "/repo/.agents/worktrees/topic",
+            "/repo/.agents/worktrees/topic"
+        ));
+        assert!(path_within(
+            "/repo/.agents/worktrees/topic",
+            "/repo/.agents/worktrees/topic/src"
+        ));
+        assert!(!path_within(
+            "/repo/.agents/worktrees/topic",
+            "/repo/.agents/worktrees/topic2"
+        ));
+        assert!(path_within("C:\\repo\\wt", "C:\\repo\\wt\\src"));
     }
 
     /// The line-ending strip removes only one trailing newline pair.

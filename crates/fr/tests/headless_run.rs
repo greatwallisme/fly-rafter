@@ -1311,15 +1311,15 @@ fn the_provider_request_carries_only_valid_tool_schemas() {
                 assert_no_bogus_schema_types(schema, &format!("tools[{name}].input_schema"));
             }
         }
-        // The inspect pair is present in the plain-native tool set, so this
-        // request also exercises the fixed schema end to end.
+        // The merged inspect tool is present in the plain-native tool set,
+        // so this request also exercises the fixed schema end to end.
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool.get("name").and_then(serde_json::Value::as_str))
             .collect();
         assert!(
-            names.contains(&"cordis_inspect_query"),
-            "the plain-native tool set carries cordis_inspect_query: {names:?}"
+            names.contains(&"cordis_inspect"),
+            "the plain-native tool set carries cordis_inspect: {names:?}"
         );
     }
     assert!(

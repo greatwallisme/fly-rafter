@@ -1043,6 +1043,14 @@ pub mod worktrees {
     /// record `{path, branch, baseCommit, repositoryRoot}` (dsh
     /// `WorktreeService.create`).
     pub const METHOD_CREATE: u32 = 1;
+    /// `{agent, request: {name}, token?, tool_call?}` → the entered
+    /// checkout record `{path, branch?, repositoryRoot}` (dsh
+    /// `WorktreeService.enter`).
+    pub const METHOD_ENTER: u32 = 2;
+    /// `{agent, token?, tool_call?}` → the left checkout record
+    /// `{path, branch?, baseCommit?, repositoryRoot}` (dsh
+    /// `WorktreeService.exit`).
+    pub const METHOD_EXIT: u32 = 3;
 
     /// The `CreateWorktreeRequest` wire shape (dsh
     /// `packages/experimental/worktree/src/types.ts`).
@@ -1069,6 +1077,49 @@ pub mod worktrees {
         /// Resolved commit object name.
         #[serde(rename = "baseCommit")]
         pub base_commit: String,
+        /// Canonical root of the source checkout.
+        #[serde(rename = "repositoryRoot")]
+        pub repository_root: String,
+    }
+
+    /// The `EnterWorktreeRequest` wire shape: the checkout directory
+    /// relative to the pool.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EnterWorktreeRequest {
+        /// Checkout directory relative to the pool.
+        pub name: String,
+    }
+
+    /// The `EnteredWorktree` wire shape (dsh
+    /// `packages/experimental/worktree/src/types.ts`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EnteredWorktree {
+        /// Canonical absolute checkout directory.
+        pub path: String,
+        /// Branch checked out there at entry; absent on a detached HEAD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        /// Canonical root of the checkout whose pool holds the worktree.
+        #[serde(rename = "repositoryRoot")]
+        pub repository_root: String,
+    }
+
+    /// The checkout record `exit` reports: a creation (with
+    /// `baseCommit`) or an entry.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ExitedWorktree {
+        /// Canonical absolute checkout directory.
+        pub path: String,
+        /// Branch checked out there; absent on a detached HEAD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        /// Resolved commit object name of a creation.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "baseCommit"
+        )]
+        pub base_commit: Option<String>,
         /// Canonical root of the source checkout.
         #[serde(rename = "repositoryRoot")]
         pub repository_root: String,

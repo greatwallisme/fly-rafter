@@ -548,55 +548,38 @@ pub fn web_fetch_output_schema() -> Value {
     })
 }
 
-/// The `cordis_inspect_list` parameter table (the catalog-frozen base:
-/// the empty object).
+/// The `cordis_inspect` parameter table (dsh `tool-cordis`
+/// `cordis_inspect`): the optional `query` object with its four rows.
 #[must_use]
-pub fn cordis_inspect_list_parameters() -> Value {
+pub fn cordis_inspect_parameters() -> Value {
     json!({
         "type": "object",
-        "properties": {},
+        "properties": {
+            "query": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "platform": {
+                        "type": "string",
+                        "enum": ["host", "client"],
+                        "description": crate::inspect_tools::CORDIS_INSPECT_PLATFORM_TEXT,
+                    },
+                    "provider": {
+                        "type": "string",
+                        "description": crate::inspect_tools::CORDIS_INSPECT_PROVIDER_TEXT,
+                    },
+                    "method": {
+                        "type": "string",
+                        "description": crate::inspect_tools::CORDIS_INSPECT_METHOD_TEXT,
+                    },
+                    "input": {
+                        "description": crate::inspect_tools::CORDIS_INSPECT_INPUT_TEXT,
+                    },
+                },
+                "required": ["platform", "provider", "method"],
+            },
+        },
     })
-}
-
-/// The `cordis_inspect_query` parameter table (the dsh catalog base,
-/// authored in the value-schema DSL and compiled to the raw JSON Schema
-/// subset the registration/provider gates accept).
-///
-/// dsh authors this table as `input: { type: 'json' }` with per-property
-/// `required: true`; its define-time walk lowers both. Writing that
-/// author shape as raw JSON Schema (the pre-fix table did) shipped a
-/// literal `"type": "json"` to the model provider, which rejects the
-/// whole `tools` array ("\"json\" is not valid under any of the schemas
-/// listed in the 'anyOf' keyword") and fails every session's first
-/// turn. The compiler lowers `json` to the annotation-only form and
-/// folds the per-property requireds into the root `required` array; the
-/// result matches the documented catalog block
-/// [`catalog_gen::CORDIS_INSPECT_QUERY_PARAMETERS_JSON`] exactly.
-#[must_use]
-pub fn cordis_inspect_query_parameters() -> Value {
-    fr_tools::schema::parameter_schema_spec_to_json_schema(&json!({
-        "platform": {
-            "type": "string",
-            "required": true,
-            "enum": ["host", "client"],
-            "description": catalog_gen::CORDIS_INSPECT_QUERY_PLATFORM_TEXT,
-        },
-        "provider": {
-            "type": "string",
-            "required": true,
-            "description": catalog_gen::CORDIS_INSPECT_QUERY_PROVIDER_TEXT,
-        },
-        "method": {
-            "type": "string",
-            "required": true,
-            "description": catalog_gen::CORDIS_INSPECT_QUERY_METHOD_TEXT,
-        },
-        "input": {
-            "type": "json",
-            "description": catalog_gen::CORDIS_INSPECT_QUERY_INPUT_TEXT,
-        },
-    }))
-    .unwrap_or_else(|_| json!({ "type": "object", "properties": {} }))
 }
 
 /// The inspect output contract (the dsh `{ type: 'json' }` shape both

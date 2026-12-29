@@ -138,7 +138,6 @@
     "crates/fr-system-prompt/src/verify.rs": 3,
     "crates/fr-tool-lsp/src/schema.rs": 1,
     "crates/fr-tool-workflow/src/schema.rs": 1,
-    "crates/fr-tool-worktree/src/schema.rs": 1,
     "crates/fr-tools-builtin/src/fs_diff.rs": 3,
     "crates/fr-tools-builtin/src/fs_read_render.rs": 1,
     "crates/fr-tools-builtin/src/fs_sandbox.rs": 1,

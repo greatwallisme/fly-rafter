@@ -10,7 +10,8 @@
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_wire::services::worktrees::{
-    CreateWorktreeRequest, METHOD_CREATE, METHOD_DESCRIBE, SERVICE_NAME,
+    CreateWorktreeRequest, EnterWorktreeRequest, METHOD_CREATE, METHOD_DESCRIBE, METHOD_ENTER,
+    METHOD_EXIT, SERVICE_NAME,
 };
 use serde_json::{Value, json};
 
@@ -25,7 +26,7 @@ pub const PLUGIN_NAME: &str = "fr-worktree";
 const DESCRIPTOR: &str = concat!(
     r#"{"name":"fr-worktree","version":""#,
     env!("CARGO_PKG_VERSION"),
-    r#"","provide":["worktrees"],"inject":["working-directory","fs","subprocess","sandbox","sandbox-policy","tools"]}"#
+    r#"","provide":["worktrees"],"inject":["working-directory","fs","subprocess","sandbox","sandbox-policy","session-persistence","tools"]}"#
 );
 
 /// The shell state: the owned worktree domain.
@@ -47,7 +48,8 @@ impl ShellState {
     /// # Errors
     ///
     /// Returns the payload decode refusal, the missing required field,
-    /// an unknown method, or the domain creation refusal.
+    /// an unknown method, or the domain creation refusal (the enter and
+    /// exit refusals carry their dsh code as a `"<CODE>: "` prefix).
     pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = if payload.is_empty() {
             json!({})
@@ -60,7 +62,7 @@ impl ShellState {
                 "name": PLUGIN_NAME,
                 "service": SERVICE_NAME,
                 "abiVersion": dougong_abi::ABI_VERSION,
-                "methods": ["describe", "create"],
+                "methods": ["describe", "create", "enter", "exit"],
             }),
             METHOD_CREATE => {
                 let agent = request
@@ -80,6 +82,43 @@ impl ShellState {
                     .create(agent, &create_request, token, tool_call)?;
                 serde_json::to_value(created)
                     .map_err(|error| format!("worktrees create reply encode failed: {error}"))?
+            }
+            METHOD_ENTER => {
+                let agent = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "worktrees enter payload requires agent".to_owned())?;
+                let enter_request: EnterWorktreeRequest = request
+                    .get("request")
+                    .cloned()
+                    .ok_or_else(|| "worktrees enter payload requires request".to_owned())
+                    .and_then(|value| {
+                        serde_json::from_value(value).map_err(|error| {
+                            format!("worktrees enter request decode failed: {error}")
+                        })
+                    })?;
+                let token = request.get("token").and_then(Value::as_u64);
+                let tool_call = request.get("tool_call").filter(|value| value.is_object());
+                let entered = self
+                    .service
+                    .enter(agent, &enter_request, token, tool_call)
+                    .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                serde_json::to_value(entered)
+                    .map_err(|error| format!("worktrees enter reply encode failed: {error}"))?
+            }
+            METHOD_EXIT => {
+                let agent = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "worktrees exit payload requires agent".to_owned())?;
+                let token = request.get("token").and_then(Value::as_u64);
+                let tool_call = request.get("tool_call").filter(|value| value.is_object());
+                let exited = self
+                    .service
+                    .exit(agent, token, tool_call)
+                    .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                serde_json::to_value(exited)
+                    .map_err(|error| format!("worktrees exit reply encode failed: {error}"))?
             }
             other => {
                 return Err(format!("{PLUGIN_NAME} provides no service method {other}"));
@@ -262,6 +301,7 @@ mod tests {
                 "subprocess",
                 "sandbox",
                 "sandbox-policy",
+                "session-persistence",
                 "tools"
             ])
         );
@@ -277,7 +317,10 @@ mod tests {
                 .expect("describe JSON");
         assert_eq!(reply["name"], json!("fr-worktree"));
         assert_eq!(reply["service"], json!("worktrees"));
-        assert_eq!(reply["methods"], json!(["describe", "create"]));
+        assert_eq!(
+            reply["methods"],
+            json!(["describe", "create", "enter", "exit"])
+        );
     }
 
     /// A create without the calling agent refuses through the error

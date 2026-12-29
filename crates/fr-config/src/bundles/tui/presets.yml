@@ -46,7 +46,7 @@
     backend: !!js "env.FR_SSH_HOST === null ? 'local' : 'ssh'"
 
 - insert:
-    # full: every fr-managed tool (terminal_*, lsp, create_worktree,
+    # full: every fr-managed tool (terminal_*, lsp, enter/exit_worktree,
     # the session-query tools, the persistent shell twins, workflow,
     # cordis inspect, and the standard tool set).
     - id: preset-full
