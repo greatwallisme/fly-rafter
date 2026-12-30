@@ -19,7 +19,7 @@ members = [
     "crates/fr-ide",
     "crates/fr-agent-preset",
     "crates/fr-feedback",
-    "crates/fr-office-to-pdf",
+    "crates/fr-office-kit",
     "crates/fr-plugin-inventory",
     "crates/fr-changes",
     "crates/fr-timeout",
@@ -103,6 +103,8 @@ members = [
     "crates/fr-mcp-manager",
     "crates/fr-mcp-manager-server",
     "crates/fr-terminal-panel",
+    "crates/fr-skill-office",
+    "crates/fr-tool-document",
 ]
 
 [workspace.package]
@@ -212,6 +214,9 @@ fr-session-store = { path = "crates/fr-session-store" }
 fr-timeout = { path = "crates/fr-timeout" }
 fr-host-link = { path = "crates/fr-host-link" }
 fr-fs-util = { path = "crates/fr-fs-util" }
+fr-office-kit = { path = "crates/fr-office-kit" }
+fr-skill-office = { path = "crates/fr-skill-office" }
+fr-tool-document = { path = "crates/fr-tool-document" }
 fr-fs-domain = { path = "crates/fr-fs-domain" }
 fr-net = { path = "crates/fr-net" }
 fr-attachment = { path = "crates/fr-attachment" }

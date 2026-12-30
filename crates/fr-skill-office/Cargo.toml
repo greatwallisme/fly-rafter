@@ -1,0 +1,29 @@
+[package]
+name = "fr-skill-office"
+description = "Fly Rafter bundled office skill plugin: the dsh skill-office parity (one progressively loaded office skill with pythonEnvironment)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+fr-host-link.workspace = true
+fr-fs-util.workspace = true
+fr-schema.workspace = true
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
+
+[lints]
+workspace = true

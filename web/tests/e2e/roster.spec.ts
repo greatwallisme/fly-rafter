@@ -152,7 +152,7 @@ test('item 7: every roster namespace answers over /api (not invocation-unavailab
       ['messageFeedback/list', { sessionId: 'probe-session' }],
       ['sessionFeedback/record', { sessionId: 'probe-session', kind: 'x' }],
       ['sessionReferenceResolver/remoteExportCandidates', { query: '' }],
-      ['officeToPdf/getGeneration', {}],
+      ['officeKit/generation', {}],
       ['pluginInventory/list', {}],
       ['pluginManager/listBundles', {}],
       ['pluginManager/registries', {}],

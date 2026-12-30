@@ -112,8 +112,9 @@ impl ToolsService {
         encode(&serde_json::json!({}))
     }
 
-    /// Serves `set-agent-tools` (`{agent, names}` → `{}`; dsh
-    /// `AgentToolRegistry.set`).
+    /// Serves `set-agent-tools` (`{agent, names, source?}` → `{}`; dsh
+    /// `AgentToolRegistry.set`). `source` selects the registering plugin's
+    /// set; omission keeps the original single-source behavior.
     pub(super) fn serve_set_agent_tools(&self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
         let request: Value = decode(payload, "set-agent-tools")?;
         let agent = request
@@ -123,6 +124,11 @@ impl ToolsService {
             .ok_or_else(|| {
                 ServiceError("tools set-agent-tools payload requires agent".to_owned())
             })?;
+        let source = request
+            .get("source")
+            .and_then(Value::as_str)
+            .filter(|source| !source.is_empty())
+            .unwrap_or("default");
         let names: Vec<String> = request
             .get("names")
             .and_then(Value::as_array)
@@ -135,7 +141,7 @@ impl ToolsService {
             })
             .unwrap_or_default();
         self.registry
-            .set_agent_tools(agent, &names)
+            .set_agent_tools(agent, source, &names)
             .map_err(|error| ServiceError(error.0))?;
         encode(&serde_json::json!({}))
     }

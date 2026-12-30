@@ -143,14 +143,14 @@ describe('right dock document (I8): suffix dispatch', () => {
 
   it('renders the office converter-absent failure honestly, never a fabricated PDF', async () => {
     const { rpc, calls } = scriptedRpc({
-      'officeToPdf/render': () => ({
+      'officeKit/render': () => ({
         ok: false,
         error: { code: 'unavailable', message: 'Office file rendering requires a converter engine.' },
       }),
     })
     const doc = await loadDocument(rpc, 's', 'report.docx')
     expect(doc).toEqual({ kind: 'failed', message: 'Office file rendering requires a converter engine.' })
-    expect(calls).toEqual(['officeToPdf/render'])
+    expect(calls).toEqual(['officeKit/render'])
   })
 
   it('surfaces a transport failure as the failed arm rather than throwing', async () => {

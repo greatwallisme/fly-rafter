@@ -44,6 +44,17 @@ pub const EV_SESSION_CREATED: u32 = 4;
 /// reclamation edge, REQ-FR-SESSION-23).
 pub const EV_SESSION_DISPOSED: u32 = 6;
 
+/// The remote skill-provider callback over the copied host link.
+struct WireProviderCall {
+    link: HostLink,
+}
+
+impl crate::skill_remote::ProviderCall for WireProviderCall {
+    fn call(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.link.require(service, method, payload)
+    }
+}
+
 /// The kernel event names this artifact listens for (the fr-shell owner
 /// crate keeps the same words; the string stays verbatim).
 pub const EVENT_JOB_SETTLED: &str = "job/settled";
@@ -207,6 +218,23 @@ pub(super) unsafe extern "C" fn setup(
     Box::into_raw(Box::new(state)).cast::<c_void>()
 }
 
+fn serve_skills(state: &BuiltinState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    // The `'skills'` service's own selector band: the pre-step transform over
+    // the wire session reads plus the invocation-neutral catalog the TUI `/`
+    // menu lists; every method lives on this artifact's export table, so the
+    // band must cover all of it — a gap silently refuses the selector.
+    let reads = WireSessionQuery { link: state.link };
+    let remote: std::sync::Arc<dyn crate::skill_remote::ProviderCall> =
+        std::sync::Arc::new(WireProviderCall { link: state.link });
+    let deps = crate::skill_tools::SkillServiceDeps {
+        runtime: state.tools().skills(),
+        seams: state.tools().seams(),
+        reads: &reads,
+        remote: Some(&remote),
+    };
+    crate::skill_tools::serve(&deps, method, payload)
+}
+
 pub(super) unsafe extern "C" fn call(
     handle: *mut c_void,
     method: u32,
@@ -282,23 +310,11 @@ pub(super) unsafe extern "C" fn call(
             advertised: state.fs().sandbox_mode().is_some(),
         };
         crate::sre_tools::serve(&deps, method, payload)
-    } else if (fr_wire::services::skills::METHOD_PRE_STEP..=fr_wire::services::skills::METHOD_LIST)
+    } else if (fr_wire::services::skills::METHOD_PRE_STEP
+        ..=fr_wire::services::skills::METHOD_UNREGISTER_PROVIDER)
         .contains(&method)
     {
-        // The `'skills'` service's own selector band: the pre-step
-        // transform over the wire session reads (the dsh `agent/pre-step`
-        // listeners' service carrier) plus the invocation-neutral catalog
-        // the TUI `/` menu lists (the per-artifact method-space judgment).
-        // Both methods live on this artifact's export table, so the band
-        // must cover all of it — a gap here silently refuses the selector
-        // with the artifact-wide "unknown method" fallback.
-        let reads = WireSessionQuery { link: state.link };
-        let deps = crate::skill_tools::SkillServiceDeps {
-            runtime: state.tools().skills(),
-            seams: state.tools().seams(),
-            reads: &reads,
-        };
-        crate::skill_tools::serve(&deps, method, payload)
+        serve_skills(state, method, payload)
     } else if (fr_wire::services::user_questions::METHOD_ASK
         ..=fr_wire::services::user_questions::METHOD_UNREGISTER_ANSWERER)
         .contains(&method)

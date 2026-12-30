@@ -396,6 +396,14 @@ pub mod skills {
     /// gesture pass, which recognizes the leading `/name` in the submitted
     /// text; this selector only answers WHAT can be named.
     pub const METHOD_LIST: u32 = 1501;
+    /// `{name, list: {service, method}, get: {service, method}}` →
+    /// `{token}` — register one remote skill provider.
+    ///
+    /// This is the dsh `ctx.skills.registerProvider` across the wire; the
+    /// provider's endpoints are called back over `require`.
+    pub const METHOD_REGISTER_PROVIDER: u32 = 1502;
+    /// `{token}` → `{}` — unregister one remote skill provider by token.
+    pub const METHOD_UNREGISTER_PROVIDER: u32 = 1503;
 }
 
 /// The `'user-questions'` service face (owner crate `fr-tools-builtin`;

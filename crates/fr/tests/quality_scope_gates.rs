@@ -138,11 +138,14 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     // The webhook runtime and GitHub adapter faces (PRD 19.2 entry 139).
     "webhook-github",
     "webhookRuntime",
+    // The dsh 0.4 Office tool and skill-provider faces.
+    "document-tools",
+    "skill-office",
     // M5 Web rows (appendix v3 §9.1; PRD 4.4 amended 2026-11-23).
     "agentPresets",
     "connection",
     "messageFeedback",
-    "officeToPdf",
+    "officeKit",
     "pluginInventory",
     "pluginManager",
     "remoteAccess",

@@ -148,6 +148,8 @@
               searchTimeoutMs: 60000
           - id: present
             name: fr-tools-builtin
+          - id: tool-document
+            name: fr-tool-document
 
 # ---- ptc (order 2) ----
 - insert:
@@ -253,6 +255,8 @@
               searchTimeoutMs: 60000
           - id: present
             name: fr-tools-builtin
+          - id: tool-document
+            name: fr-tool-document
           - id: tool-registry-ptc
             name: fr-agent-preset/registry-ptc
 

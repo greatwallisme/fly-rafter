@@ -37,15 +37,19 @@ use std::sync::{Arc, OnceLock};
 use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject};
 use fr_wire::ids::MessageId;
 use fr_wire::message::{KnownMessage, Message, MessageSource};
-use fr_wire::services::skills::{METHOD_LIST, METHOD_PRE_STEP, SERVICE_NAME};
+use fr_wire::services::skills::{
+    METHOD_LIST, METHOD_PRE_STEP, METHOD_REGISTER_PROVIDER, METHOD_UNREGISTER_PROVIDER,
+    SERVICE_NAME,
+};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::session_query::QueryWire;
+use crate::skill_remote::ProviderCall;
 use crate::skill_runtime::{
-    SkillLookupOptions, SkillRegistry, SkillResourceBase, SkillSummary, escape_text,
-    is_model_invocable, is_skill_name, is_user_invocable, render_skill_content,
+    SkillLookupOptions, SkillRegistry, SkillSummary, escape_text, is_model_invocable,
+    is_skill_name, is_user_invocable, render_skill_content,
 };
 use crate::tools::BodyError;
 
@@ -151,6 +155,9 @@ pub struct SkillServiceDeps<'a> {
     /// The session read seam (the session-query wire judgment; the dsh
     /// `agent.session` events scan).
     pub reads: &'a dyn QueryWire,
+    /// The remote provider callback seam (the dsh in-process provider
+    /// closures' wire carrier); `None` refuses provider registration.
+    pub remote: Option<&'a std::sync::Arc<dyn ProviderCall>>,
 }
 
 /// Normalizes one catalog description onto the UTF-16 budget (the dsh
@@ -663,43 +670,6 @@ pub fn pre_step(
     gesture_pass(deps, session, messages)
 }
 
-/// Encodes one resource base onto the wire shape (the dsh spread: the
-/// camelCase wire keys, protocol exemption).
-#[must_use]
-pub fn resource_base_value(base: &SkillResourceBase) -> Value {
-    match base {
-        SkillResourceBase::Directory { path } => json!({
-            "kind": "directory",
-            "path": path,
-        }),
-        SkillResourceBase::Url { url } => json!({
-            "kind": "url",
-            "url": url,
-        }),
-        SkillResourceBase::Opaque { description } => json!({
-            "kind": "opaque",
-            "description": description,
-        }),
-    }
-}
-
-/// Decodes one wire resource base (the schema oneOf).
-#[must_use]
-fn resource_base_from_value(value: &Value) -> Option<SkillResourceBase> {
-    match value.get("kind").and_then(Value::as_str)? {
-        "directory" => Some(SkillResourceBase::Directory {
-            path: value.get("path").and_then(Value::as_str)?.to_owned(),
-        }),
-        "url" => Some(SkillResourceBase::Url {
-            url: value.get("url").and_then(Value::as_str)?.to_owned(),
-        }),
-        "opaque" => Some(SkillResourceBase::Opaque {
-            description: value.get("description").and_then(Value::as_str)?.to_owned(),
-        }),
-        _ => None,
-    }
-}
-
 /// The `skill` tool body (the dsh execute, index.ts:128-158, 1:1): the
 /// name-grammar gate, the cwd ensure, the list lookup, and the double
 /// invocability check on both the summary and the loaded definition.
@@ -773,7 +743,10 @@ pub fn execute(
     value.insert("name".to_owned(), json!(skill.name));
     value.insert("provider".to_owned(), json!(skill.provider));
     if let Some(base) = &skill.resource_base {
-        value.insert("resourceBase".to_owned(), resource_base_value(base));
+        value.insert(
+            "resourceBase".to_owned(),
+            crate::skill_remote::resource_base_value(base),
+        );
     }
     value.insert("content".to_owned(), json!(skill.content));
     Ok(Value::Object(value))
@@ -795,7 +768,9 @@ pub fn render(_args: &Value, value: &Value) -> Vec<Value> {
         .get("content")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let resource_base = value.get("resourceBase").and_then(resource_base_from_value);
+    let resource_base = value
+        .get("resourceBase")
+        .and_then(crate::skill_remote::resource_base_from_value);
     let text = render_skill_content(name, provider, resource_base.as_ref(), content);
     vec![json!({ "type": "text", "text": text })]
 }
@@ -880,6 +855,12 @@ pub fn serve(deps: &SkillServiceDeps<'_>, method: u32, payload: &[u8]) -> Result
             serde_json::to_vec(&json!({ "skills": skills }))
                 .map_err(|error| format!("{SERVICE_NAME} reply encode failed: {error}"))
         }
+        METHOD_REGISTER_PROVIDER => {
+            crate::skill_remote::register_provider(&deps.runtime.registry, payload, deps.remote)
+        }
+        METHOD_UNREGISTER_PROVIDER => {
+            crate::skill_remote::unregister_provider(&deps.runtime.registry, payload)
+        }
         other => Err(format!("unknown {SERVICE_NAME} method {other}")),
     }
 }
@@ -887,8 +868,8 @@ pub fn serve(deps: &SkillServiceDeps<'_>, method: u32, payload: &[u8]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skill_runtime::SkillResourceBase;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-
     /// The scripted cross-plugin seam: a fixed workdir, everything else
     /// unused (the sre `ScriptSeams` judgment).
     struct ScriptSeams {
@@ -1119,6 +1100,7 @@ mod tests {
                 runtime: &self.runtime,
                 seams: &self.seams,
                 reads: &self.reads,
+                remote: None,
             }
         }
     }
@@ -1714,10 +1696,16 @@ mod tests {
                 description: "ask".to_owned(),
             },
         ] {
-            let encoded = resource_base_value(&base);
-            assert_eq!(resource_base_from_value(&encoded), Some(base));
+            let encoded = crate::skill_remote::resource_base_value(&base);
+            assert_eq!(
+                crate::skill_remote::resource_base_from_value(&encoded),
+                Some(base)
+            );
         }
-        assert_eq!(resource_base_from_value(&json!({ "kind": "bogus" })), None);
+        assert_eq!(
+            crate::skill_remote::resource_base_from_value(&json!({ "kind": "bogus" })),
+            None
+        );
     }
 
     #[test]

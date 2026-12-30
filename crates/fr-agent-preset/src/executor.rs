@@ -77,12 +77,15 @@ const PRESET_MOUNTS: &[(&str, &str)] = &[("persistent-bash", "bash"), ("persiste
 /// external/dynamic globals (MCP server tools, MCP resource tools,
 /// user-inserted plugin tools) and are inherited as dsh presets inherit
 /// root globals.
-pub const PRESET_MANAGED_TOOLS: [&str; 49] = [
+pub const PRESET_MANAGED_TOOLS: [&str; 52] = [
     "apply_patch",
     "ask_user_question",
     "bash",
     "cordis_inspect",
     "create_goal",
+    "document_convert",
+    "document_recalculate",
+    "document_render",
     "edit",
     "enter_worktree",
     "exit_worktree",
@@ -144,6 +147,15 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     ("tool-skill", &["skill"]),
     // dsh `tool-present` (the deliverables declaration tool).
     ("present", &["present"]),
+    // dsh `tool-document` (the skill-activated Office tools).
+    (
+        "tool-document",
+        &[
+            "document_render",
+            "document_convert",
+            "document_recalculate",
+        ],
+    ),
     // dsh `tool-fs` (read/write/edit/read_image/apply_patch over one
     // fr-tools registration; the row config decides which faces a
     // preset exposes — see [`row_config_disabled_tools`]).
@@ -890,6 +902,9 @@ mod tests {
             "present",
             "list_subagent_models",
             "workflow",
+            "document_render",
+            "document_convert",
+            "document_recalculate",
         ]
         .iter()
         .map(ToString::to_string)
@@ -1014,12 +1029,17 @@ mod tests {
     fn cordis_adds_the_inspect_pair() {
         let plan = tool_plan(&plugins_of("cordis"));
         let standard = tool_plan(&plugins_of("standard"));
-        assert_eq!(plan.allow.len(), standard.allow.len() + 1);
-        assert!(
-            plan.allow
-                .iter()
-                .all(|name| standard.allow.contains(name) || name == "cordis_inspect")
+        // The dsh Creator preset carries no `tool-document` row: its allow
+        // set is standard minus the three Office tools plus cordis_inspect.
+        assert_eq!(
+            plan.allow.len(),
+            standard.allow.len() - 3 + 1,
+            "cordis differs from standard by the Office tools and cordis_inspect"
         );
+        assert!(plan.allow.iter().all(|name| {
+            (standard.allow.contains(name) && !name.starts_with("document_"))
+                || name == "cordis_inspect"
+        }));
         let inspect: Vec<&String> = plan
             .allow
             .iter()
@@ -1065,6 +1085,7 @@ mod tests {
             {"id": "tool-todo", "name": "fr-tools-builtin"},
             {"id": "tool-web", "name": "fr-tools-builtin"},
             {"id": "present", "name": "fr-tools-builtin"},
+            {"id": "tool-document", "name": "fr-tool-document"},
             {"id": "tool-cordis", "name": "fr-tools-builtin/cordis"},
             {"id": "tool-terminal", "name": "fr-tools-builtin"},
             {"id": "tool-session-query", "name": "fr-tools-builtin"},

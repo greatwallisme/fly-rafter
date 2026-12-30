@@ -38,13 +38,17 @@ impl ToolRegistry {
         agent: Option<&str>,
     ) -> Vec<Arc<dyn ToolDefinition>> {
         let mut tools = Self::base_visible_definitions_for(state, agent);
-        // The AgentToolRegistry per-Agent set (dsh `AgentToolRegistry.getAll`):
-        // an Agent sees a conditional tool only when its set names it.
+        // The AgentToolRegistry per-Agent sets (dsh `AgentToolRegistry.getAll`):
+        // an Agent sees a conditional tool only when one source's set names it.
         if let Some(agent) = agent {
-            let names = state.agent_tools.get(agent);
+            let sources = state.agent_tools.get(agent);
             tools.retain(|definition| {
                 !state.agent_registry.contains(definition.name())
-                    || names.is_some_and(|names| names.contains(definition.name()))
+                    || sources.is_some_and(|sources| {
+                        sources
+                            .values()
+                            .any(|names| names.contains(definition.name()))
+                    })
             });
         }
         tools
@@ -100,14 +104,20 @@ impl ToolRegistry {
         self.register_scope(None, definition, true)
     }
 
-    /// Replaces the registered tools one Agent sees (dsh
-    /// `AgentToolRegistry.set`). Other Agents, including the Agent's
-    /// descendants, keep their own sets.
+    /// Replaces the registered tools one Agent sees for one source (the fr
+    /// carrier for dsh's per-plugin `AgentToolRegistry.set`). Other sources
+    /// and other Agents, including the Agent's descendants, keep their own
+    /// sets.
     ///
     /// # Errors
     ///
     /// Returns the dsh refusal when a name is not registered here.
-    pub fn set_agent_tools(&self, agent: &str, names: &[String]) -> Result<(), RestrictError> {
+    pub fn set_agent_tools(
+        &self,
+        agent: &str,
+        source: &str,
+        names: &[String],
+    ) -> Result<(), RestrictError> {
         let mut state = recover(&self.state);
         let unknown: Vec<&str> = names
             .iter()
@@ -125,9 +135,20 @@ impl ToolRegistry {
                 "cannot add unregistered tool{plural} {listed} to an Agent"
             )));
         }
-        state
-            .agent_tools
-            .insert(agent.to_owned(), names.iter().cloned().collect());
+        if names.is_empty() {
+            if let Some(sources) = state.agent_tools.get_mut(agent) {
+                sources.remove(source);
+                if sources.is_empty() {
+                    state.agent_tools.remove(agent);
+                }
+            }
+        } else {
+            state
+                .agent_tools
+                .entry(agent.to_owned())
+                .or_default()
+                .insert(source.to_owned(), names.iter().cloned().collect());
+        }
         drop(state);
         self.note_tools_change();
         Ok(())
@@ -241,7 +262,7 @@ impl ToolRegistry {
             && !state
                 .agent_tools
                 .get(agent)
-                .is_some_and(|names| names.contains(name))
+                .is_some_and(|sources| sources.values().any(|names| names.contains(name)))
         {
             return None;
         }

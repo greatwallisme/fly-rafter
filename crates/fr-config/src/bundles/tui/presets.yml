@@ -196,6 +196,8 @@
               searchTimeoutMs: 60000
           - id: present
             name: fr-tools-builtin
+          - id: tool-document
+            name: fr-tool-document
           - id: tool-cordis
             name: fr-tools-builtin/cordis
           - id: tool-terminal

@@ -1782,8 +1782,8 @@ mod tests {
                 "sessionReferenceResolver".to_owned(),
                 "remoteExportCandidates".to_owned(),
             ),
-            ("officeToPdf".to_owned(), "render".to_owned()),
-            ("officeToPdf".to_owned(), "getGeneration".to_owned()),
+            ("officeKit".to_owned(), "render".to_owned()),
+            ("officeKit".to_owned(), "generation".to_owned()),
             ("pluginInventory".to_owned(), "list".to_owned()),
             (
                 "pluginManager".to_owned(),

@@ -1,6 +1,6 @@
 [package]
-name = "fr-office-to-pdf"
-description = "M5 office-to-PDF conversion: render/getGeneration (appendix v3 §8.5/§9.1)"
+name = "fr-tool-document"
+description = "Fly Rafter document tool plugin: the dsh tool-document parity (skill-activated document_render/document_convert/document_recalculate)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,9 +11,11 @@ categories.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+doctest = false
 
 [dependencies]
 fr-host-link.workspace = true
+fr-schema.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 serde_json.workspace = true

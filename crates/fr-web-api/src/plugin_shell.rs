@@ -124,7 +124,7 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // `undeclared_dependency` even though their descriptors registered (the
     // W6-g acceptance probe caught exactly this).
     "subagents",
-    "officeToPdf",
+    "officeKit",
     "pluginInventory",
     "pluginManager",
 ];
@@ -644,7 +644,7 @@ fn roster_dispatch(
             | "subagents"
             | "directoryPicker"
             | "sessionReferenceResolver"
-            | "officeToPdf"
+            | "officeKit"
             | "pluginInventory"
             | "pluginManager"
             | "pluginRegistryProbe"
@@ -672,7 +672,7 @@ fn roster_dispatch(
         "sessionReferenceResolver" => {
             crate::roster::session_references::session_references_dispatch(services, method, args)
         }
-        "officeToPdf" => crate::roster::office::office_dispatch(services, method, args),
+        "officeKit" => crate::roster::office::office_dispatch(services, method, args),
         "pluginInventory" => crate::roster::plugins::inventory_dispatch(services, method, args),
         "pluginManager" => crate::roster::plugins::manager_dispatch(services, method, args),
         "pluginRegistryProbe" => crate::roster::plugins::registry_probe_dispatch(),
@@ -1831,7 +1831,7 @@ mod tests {
     #[test]
     fn every_roster_domain_service_is_injected() {
         // The W6-g acceptance probe caught real undeclared-dependency refusals:
-        // the `pluginInventory`/`pluginManager`/`officeToPdf`/`subagents`
+        // the `pluginInventory`/`pluginManager`/`officeKit`/`subagents`
         // descriptors registered, but `web-api` did not inject their services,
         // so every call answered `undeclared_dependency` (rendered to the
         // browser as a dead roster face). This pins the inject set against the
@@ -1841,7 +1841,7 @@ mod tests {
             // The W5 roster tails (the undeclared gate refuses an un-injected
             // require — the same judgment the settings/schedule rows carry).
             "subagents",
-            "officeToPdf",
+            "officeKit",
             "pluginInventory",
             "pluginManager",
             // The domain reads the earlier roster rows already depend on; kept

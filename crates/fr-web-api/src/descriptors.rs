@@ -125,8 +125,8 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("directoryPicker", "list"),
     ("directoryPicker", "createDirectory"),
     ("sessionReferenceResolver", "remoteExportCandidates"),
-    ("officeToPdf", "render"),
-    ("officeToPdf", "getGeneration"),
+    ("officeKit", "render"),
+    ("officeKit", "generation"),
     // The W5 plugin rows (appendix v3 §11.5): the inventory snapshot,
     // the manager 12-method band, and the registry probe dead arm.
     ("pluginInventory", "list"),
@@ -809,7 +809,7 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("agentId", true), text("query", false)],
             true,
         )),
-        ("officeToPdf", "render") => Some((
+        ("officeKit", "render") => Some((
             "unary",
             vec![
                 any("workspaceFileScope", true),
@@ -823,8 +823,8 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         // no-argument rows fold together (the directoryPicker pick /
         // office getGeneration shapes match).
         (
-            "directoryPicker" | "officeToPdf" | "pluginInventory" | "pluginRegistryProbe",
-            "pick" | "getGeneration" | "list" | "fastest",
+            "directoryPicker" | "officeKit" | "pluginInventory" | "pluginRegistryProbe",
+            "pick" | "generation" | "list" | "fastest",
         )
         | ("pluginManager", "listVersionExemptions" | "listBundles" | "registries")
         | ("schedule", "catalog" | "deleteInactive" | "deliveryLimits") => {

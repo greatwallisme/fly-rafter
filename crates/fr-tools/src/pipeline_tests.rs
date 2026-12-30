@@ -1845,7 +1845,7 @@ fn agent_tool_registry_set_controls_conditional_tools() {
     );
     assert_eq!(visible_names(&registry, Some("a")), vec!["echo"]);
     registry
-        .set_agent_tools("a", &["exit_plan_mode".to_owned()])
+        .set_agent_tools("a", "default", &["exit_plan_mode".to_owned()])
         .expect("set");
     assert!(registry.get_for(Some("a"), "exit_plan_mode").is_some());
     assert_eq!(
@@ -1854,21 +1854,59 @@ fn agent_tool_registry_set_controls_conditional_tools() {
     );
     assert_eq!(
         registry
-            .set_agent_tools("b", &["echo".to_owned()])
+            .set_agent_tools("b", "default", &["echo".to_owned()])
             .unwrap_err()
             .to_string(),
         "cannot add unregistered tool \"echo\" to an Agent"
     );
     assert_eq!(
         registry
-            .set_agent_tools("b", &["echo".to_owned(), "missing".to_owned()])
+            .set_agent_tools("b", "default", &["echo".to_owned(), "missing".to_owned()])
             .unwrap_err()
             .to_string(),
         "cannot add unregistered tools \"echo\", \"missing\" to an Agent"
     );
     // An empty set hides the conditional tool again.
-    registry.set_agent_tools("a", &[]).expect("clear");
+    registry
+        .set_agent_tools("a", "default", &[])
+        .expect("clear");
     assert!(registry.get_for(Some("a"), "exit_plan_mode").is_none());
+}
+
+/// Source-scoped Agent tool sets: two plugins (dsh's per-plugin
+/// `AgentToolRegistry`s) can each name their own conditional tools without
+/// clobbering the other's set.
+#[test]
+fn agent_tool_registry_sets_are_scoped_by_source() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let _echo = registry.register(echo_tool("echo")).expect("register");
+    let _one = registry
+        .register_agent_tool(echo_tool("document_render"))
+        .expect("register conditional");
+    let _two = registry
+        .register_agent_tool(echo_tool("exit_plan_mode"))
+        .expect("register conditional");
+    registry
+        .set_agent_tools("a", "tool-document", &["document_render".to_owned()])
+        .expect("source one");
+    registry
+        .set_agent_tools("a", "plan", &["exit_plan_mode".to_owned()])
+        .expect("source two");
+    assert_eq!(
+        visible_names(&registry, Some("a")),
+        vec!["echo", "document_render", "exit_plan_mode"]
+    );
+    registry
+        .set_agent_tools("a", "tool-document", &[])
+        .expect("clear one");
+    assert_eq!(
+        visible_names(&registry, Some("a")),
+        vec!["echo", "exit_plan_mode"]
+    );
+    registry
+        .set_agent_tools("a", "plan", &[])
+        .expect("clear two");
+    assert_eq!(visible_names(&registry, Some("a")), vec!["echo"]);
 }
 
 /// Under the `ptc` presentation the root offers only its program entry, so

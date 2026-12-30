@@ -211,6 +211,14 @@
     # projection-cache manifest.
     - id: workspace
       name: fr-workspace
+    - id: office-kit
+      name: fr-office-kit
+    - id: skill-office
+      name: fr-skill-office
+      config:
+        python-environment: user
+    - id: tool-document
+      name: fr-tool-document
     # Reminders: the four schedule tools are registered on every entry by
     # tools-builtin, so the service face must exist here too or those
     # tools answer `internal_error` (the 2026-12-04 parity audit).

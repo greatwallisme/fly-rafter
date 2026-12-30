@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+pub use crate::skill_text::{escape_attr, escape_text, render_skill_content};
+
 /// The default completed-catalog cache capacity (dsh
 /// `DEFAULT_COLLECT_CACHE_ENTRIES`).
 pub const DEFAULT_COLLECT_CACHE_ENTRIES: usize = 128;
@@ -66,28 +68,6 @@ pub fn is_skill_name(name: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     })
-}
-
-/// Escapes model-facing prose embedded inside skill attribute values so
-/// provider-supplied text cannot break out of the attribute (dsh
-/// `escapeAttr`).
-#[must_use]
-pub fn escape_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-}
-
-/// Escapes model-facing prose embedded inside skill markup so
-/// provider-supplied text cannot open or close framing tags (dsh
-/// `escapeText`).
-#[must_use]
-pub fn escape_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Optional provider-specific base used by loaded skill bodies to
@@ -159,6 +139,13 @@ pub enum SkillLocator {
         path: String,
         /// The directory relative resources resolve against.
         directory: String,
+    },
+    /// A remote provider locator: the provider loads the body by name
+    /// through its registered endpoints (the dsh `locator: unknown`
+    /// across the wire).
+    Remote {
+        /// The skill name the provider resolves.
+        name: String,
     },
 }
 
@@ -267,68 +254,6 @@ pub const fn is_model_invocable(skill: &SkillSummary) -> bool {
 #[must_use]
 pub const fn is_user_invocable(skill: &SkillSummary) -> bool {
     skill.invocation.user_invocable
-}
-
-/// Renders the resource hint lines of one loaded skill (dsh
-/// `renderResourceHint`): the four arms' texts are verbatim.
-#[must_use]
-fn render_resource_hint(provider: &str, base: Option<&SkillResourceBase>) -> Vec<String> {
-    let Some(base) = base else {
-        return vec![
-            format!(
-                "Resources for this skill are managed by provider \"{}\".",
-                escape_text(provider)
-            ),
-            "Load referenced resources only as needed.".to_owned(),
-        ];
-    };
-    match base {
-        SkillResourceBase::Directory { path } => vec![
-            format!("Base directory for this skill: {}", escape_text(path)),
-            "Resolve relative paths mentioned by this skill against the base directory before \
-using them. Load referenced resources only as needed."
-                .to_owned(),
-        ],
-        SkillResourceBase::Url { url } => vec![
-            format!("Base URL for this skill: {}", escape_text(url)),
-            "Resolve relative URLs mentioned by this skill against the base URL before using \
-them. Load referenced resources only as needed."
-                .to_owned(),
-        ],
-        SkillResourceBase::Opaque { description } => vec![
-            format!("Resources for this skill: {}", escape_text(description)),
-            "Load referenced resources only as needed.".to_owned(),
-        ],
-    }
-}
-
-/// Renders one loaded skill for the model (dsh `renderSkillContent`).
-///
-/// The output is shared verbatim by the `skill` tool result and the
-/// user-explicit invocation injection, so the model sees one canonical
-/// `<skill_content>` shape on both paths. The name rides an escaped
-/// attribute; the body is embedded verbatim (skills are trusted local
-/// content, and user-supplied invocation text stays outside this
-/// wrapper).
-#[must_use]
-pub fn render_skill_content(
-    name: &str,
-    provider: &str,
-    resource_base: Option<&SkillResourceBase>,
-    content: &str,
-) -> String {
-    let mut lines = vec![
-        format!("<skill_content name=\"{}\">", escape_attr(name)),
-        "<skill_resources>".to_owned(),
-    ];
-    lines.extend(render_resource_hint(provider, resource_base));
-    lines.push("</skill_resources>".to_owned());
-    lines.push(String::new());
-    lines.push("<skill_instructions>".to_owned());
-    lines.push(content.to_owned());
-    lines.push("</skill_instructions>".to_owned());
-    lines.push("</skill_content>".to_owned());
-    lines.join("\n")
 }
 
 /// Caller context for cwd-sensitive provider work (dsh
@@ -591,6 +516,25 @@ impl SkillRegistry {
         }))
     }
 
+    /// Removes one provider registration by name (the fr carrier for the
+    /// registration disposer held by a remote provider plugin). Returns
+    /// whether a provider was removed and invalidates completed catalogs.
+    pub fn unregister_provider(&self, name: &str) -> bool {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = inner.providers.len();
+        inner
+            .providers
+            .retain(|registered| registered.provider.name() != name);
+        let removed = inner.providers.len() != before;
+        if removed {
+            inner.invalidate();
+        }
+        removed
+    }
+
     /// Registers a runtime skill into the layer (dsh `register`):
     /// same-name runtime entries are first-wins; a duplicate logs the
     /// dsh warning and returns a no-op disposer so it cannot remove the
@@ -735,7 +679,7 @@ impl SkillProvider for RuntimeSkillProvider {
     ) -> Result<Option<SkillDefinition>, String> {
         match &candidate.locator {
             SkillLocator::Runtime(definition) => Ok(Some(definition.as_ref().clone())),
-            SkillLocator::Local { .. } => Ok(None),
+            SkillLocator::Local { .. } | SkillLocator::Remote { .. } => Ok(None),
         }
     }
 }
@@ -1182,7 +1126,7 @@ mod tests {
         ) -> Result<Option<SkillDefinition>, String> {
             match &candidate.locator {
                 SkillLocator::Runtime(definition) => Ok(Some(definition.as_ref().clone())),
-                SkillLocator::Local { .. } => Ok(None),
+                SkillLocator::Local { .. } | SkillLocator::Remote { .. } => Ok(None),
             }
         }
     }

@@ -1,4 +1,4 @@
-/** The `officeToPdf` api surface (LEDGER I8: the document-preview tab's
+/** The `officeKit` api surface (LEDGER I8: the document-preview tab's
  * office arm). The `render` face forwards the whole file through the
  * converter: a successful conversion answers a PDF resource, while a
  * deployment without a converter answers the domain's own
@@ -16,14 +16,14 @@ export type OfficeRenderResult =
   | { readonly ok: true, readonly url?: string, readonly data?: string, readonly generation?: number }
   | { readonly ok: false, readonly error: { readonly code: string, readonly message: string } }
 
-/** Renders one office document to PDF (the dsh `officeToPdf.render`). */
+/** Renders one office document to PDF (the dsh `officeKit.render`). */
 export async function officeRender(
   rpc: RpcCaller,
   sessionId: string,
   path: string,
-  priority: 'interactive' | 'background' = 'interactive',
+  priority: 'foreground' | 'background' = 'foreground',
 ): Promise<OfficeRenderResult> {
-  const raw = await callApi<unknown>(rpc, 'officeToPdf/render', {
+  const raw = await callApi<unknown>(rpc, 'officeKit/render', {
     workspaceFileScope: { sessionId },
     path,
     priority,

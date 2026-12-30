@@ -265,8 +265,17 @@
       name: fr-feedback
       config:
         max-note-bytes: 4096
-    - id: office-to-pdf
-      name: fr-office-to-pdf
+    # The shared Office provider and the skill-activated document tools (dsh
+    # web-app/sdk-app rows; the bundled office skill selects the user's
+    # existing Python on the Web profile).
+    - id: office-kit
+      name: fr-office-kit
+    - id: skill-office
+      name: fr-skill-office
+      config:
+        python-environment: user
+    - id: tool-document
+      name: fr-tool-document
     # The per-turn changed-files domain (the dsh workspace-changes port;
     # the web bundle is its only mount, the dsh web-app row). The five
     # bounds are the dsh Config defaults (kebab keys); the schema row

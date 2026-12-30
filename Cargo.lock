@@ -1843,13 +1843,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "fr-office-to-pdf"
+name = "fr-office-kit"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-fs-util",
  "fr-host-link",
+ "fr-office-kit",
+ "fr-schema",
  "fr-wire",
+ "libc",
+ "serde",
  "serde_json",
+ "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -2179,6 +2187,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-skill-office"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-fs-util",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "serde_json",
+ "serde_yaml_ng",
+ "uuid",
+]
+
+[[package]]
 name = "fr-ssh"
 version = "0.1.0"
 dependencies = [
@@ -2335,6 +2357,17 @@ dependencies = [
  "fr-session",
  "fr-wire",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-tool-document"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
  "serde_json",
 ]
 

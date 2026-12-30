@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 67.
+Plugins: 69.
 
 ## `fr-acp`
 
@@ -334,13 +334,42 @@ Plugins: 67.
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
-## `fr-office-to-pdf`
+## `fr-office-kit`
 
-- 配置行 id：`office-to-pdf`
-- 出现于 profile：`web`
-- dump 状态：`absent`
+- 配置行 id：`office-kit`
+- 出现于 profile：`tui`, `sdk`, `web`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `max-concurrent-conversions` | integer 或 null 或 表达式（!!js） | 否 | 2 | — | Maximum simultaneous conversions. |
+| `max-queued-jobs` | integer 或 null 或 表达式（!!js） | 否 | 8 | — | Maximum metadata-only jobs awaiting admission. |
+| `max-readers` | integer 或 null 或 表达式（!!js） | 否 | 32 | — | Maximum outstanding conversion readers. |
+| `max-source-bytes` | integer 或 null 或 表达式（!!js） | 否 | 104857600 | — | Maximum reserved bytes across admitted source reads. |
+| `max-background-conversions` | integer 或 null 或 表达式（!!js） | 否 | 1 | — | Maximum concurrent background jobs; zero refuses speculative work. |
+| `max-cached-entries` | integer 或 null 或 表达式（!!js） | 否 | 8 | — | Maximum retained content-addressed outputs. |
+| `max-cached-bytes` | integer 或 null 或 表达式（!!js） | 否 | 134217728 | — | Maximum retained output bytes. |
+| `max-source-entries` | integer 或 null 或 表达式（!!js） | 否 | 64 | — | Maximum retained source-version aliases. |
+| `output-directory` | string 或 null 或 表达式（!!js） | 否 | — | — | Absolute directory for converted and recalculated files; omitted uses `<FR_HOME>/office-kit/outputs`. |
+| `output-retention-ms` | integer 或 null 或 表达式（!!js） | 否 | 86400000 | — | Milliseconds a converted or recalculated file is kept. |
+| `max-output-store-bytes` | integer 或 null 或 表达式（!!js） | 否 | 536870912 | — | Maximum bytes across retained converted and recalculated files. |
+| `timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 60000 | — | Conversion deadline in milliseconds. |
+| `max-input-bytes` | integer 或 null 或 表达式（!!js） | 否 | 52428800 | — | Maximum authorized source bytes. |
+| `max-output-bytes` | integer 或 null 或 表达式（!!js） | 否 | 104857600 | — | Maximum complete PDF, converted, or recalculated file bytes. |
+| `max-image-resolution` | integer 或 null 或 表达式（!!js） | 否 | 192 | — | Image resolution in DPI of PDF exports. |
+| `max-archive-entries` | integer 或 null 或 表达式（!!js） | 否 | 10000 | — | Maximum OOXML ZIP entries. |
+| `max-uncompressed-bytes` | integer 或 null 或 表达式（!!js） | 否 | 262144000 | — | Maximum total declared uncompressed OOXML bytes. |
+| `font-directories` | array 或 null 或 表达式（!!js） | 否 | — | — | Absolute font roots; omission uses the Kit platform defaults. |
+| `font-fallbacks` | array 或 null 或 表达式（!!js） | 否 | — | — | Ordered font-family preference groups; each group needs at least two names. |
+| `max-font-files` | integer 或 null 或 表达式（!!js） | 否 | 20000 | — | Maximum physical font files indexed by each converter. |
+| `max-font-file-bytes` | integer 或 null 或 表达式（!!js） | 否 | 268435456 | — | Maximum individual font-file bytes. |
+| `max-loaded-font-bytes` | integer 或 null 或 表达式（!!js） | 否 | 536870912 | — | Maximum original font bytes loaded for a conversion. |
+| `renderers` | object 或 null 或 表达式（!!js） | 否 | — | — |  |
+| `renderers.office` | array 或 null 或 表达式（!!js） | 否 | ["libreoffice"] | — | Renderer order for non-PDF inputs; excludes poppler. |
+| `renderers.pdf` | array 或 null 或 表达式（!!js） | 否 | ["poppler", "libreoffice"] | — | Renderer order for PDF inputs. |
+| `poppler` | object 或 null 或 表达式（!!js） | 否 | — | — |  |
+| `poppler.pdftoppm` | string 或 null 或 表达式（!!js） | 否 | pdftoppm | — | `pdftoppm` executable: a bare PATH name or an absolute path. |
+| `poppler.pdfinfo` | string 或 null 或 表达式（!!js） | 否 | pdfinfo | — | `pdfinfo` executable: a bare PATH name or an absolute path. |
 
 ## `fr-permission-presets`
 
@@ -605,6 +634,17 @@ Plugins: 67.
 | `bash-local.max-timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Upper bound for per-call timeout overrides, in milliseconds. |
 | `bash-local.max-output-bytes` | number 或 null 或 表达式（!!js） | 否 | 64000.0 | — | Per-stream in-memory output cap; overflow spills to a temp file. |
 
+## `fr-skill-office`
+
+- 配置行 id：`skill-office`
+- 出现于 profile：`tui`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `asset-root` | string 或 null 或 表达式（!!js） | 否 | — | — | Absolute assets directory containing the `office` skill folder; omitted uses the packaged asset. |
+| `python-environment` | string 或 null 或 表达式（!!js） | 否 | workspace-dependencies | — | Python environment named at the end of the office skill. |
+
 ## `fr-ssh`
 
 - 配置行 id：`ssh-runtime`
@@ -690,6 +730,20 @@ Plugins: 67.
 |---|---|---|---|---|---|
 | `time-zone` | string 或 null 或 表达式（!!js） | 否 | — | — | Fallback display zone when the open turn has no unique browser zone; omitted uses the process zone. |
 | `refresh-interval-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Minimum milliseconds between durable injections in one session; 0 injects at every eligible step. |
+
+## `fr-tool-document`
+
+- 配置行 id：`tool-document`
+- 出现于 profile：`tui`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `activation-skills` | array 或 null 或 表达式（!!js） | 否 | ["office"] | — | Skill names whose successful loading admits the three Office tools. |
+| `max-images` | integer 或 null 或 表达式（!!js） | 否 | 20 | — | Maximum images one render returns. |
+| `max-image-pixels` | integer 或 null 或 表达式（!!js） | 否 | 8388608 | — | Maximum pixels of each image. |
+| `max-image-dimension` | integer 或 null 或 表达式（!!js） | 否 | 8192 | — | Maximum width and height of each image. |
+| `max-image-bytes` | integer 或 null 或 表达式（!!js） | 否 | 33554432 | — | Maximum PNG bytes across all images of one render. |
 
 ## `fr-tool-lsp`
 

@@ -126,6 +126,14 @@
     # `deliverable-file-references` row, 1:1); independent of `present`.
     - id: deliverable-file-references
       name: fr-deliverable-file-references
+    - id: office-kit
+      name: fr-office-kit
+    - id: skill-office
+      name: fr-skill-office
+      config:
+        python-environment: user
+    - id: tool-document
+      name: fr-tool-document
     - id: agent-loop
       name: fr-agent-loop
     # The preset registry row (the 2026-11-29 preset-mode slice): the

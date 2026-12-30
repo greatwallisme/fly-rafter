@@ -9,7 +9,7 @@ W0–W6-f 各切片把 M5 的五入口能力实现完毕，但附录 §13 的九
 
 **缺口一（PRD 18.5 第 3 项，真缺陷）**：PRD 18.5 的对话时间线要求「流式 markdown、工具卡、reasoning」。样本页 `app.js` 有 `thinkRow`（`reasoningRoot`/`reasoningTitle`/`reasoningSummary`/`thinkBody`），样式表也已逐字节移植进 `web/src/styles/chat.css`，但 `web/src/components/ChatFlow.tsx` 的 `contentText()` 只拼接 `type==='text'` 块，`reasoning` 块被整块丢弃——只有 reasoning 的 assistant 消息会渲染成空正文。dsh 有专门的 `packages/client/ui-chat/src/client/chat/ReasoningRow.tsx`。W1-e-3 合约只显式排除了「markdown 富渲染」，从未排除 reasoning。
 
-**缺口二（§13 第 7 条取证逮住，真装配缺陷）**：`fr-web-api` 的 `INJECTED_SERVICES` 缺 `subagents`/`officeToPdf`/`pluginInventory`/`pluginManager` 四项。这四个命名空间的 descriptor 都注册了（`descriptors.rs` 有行），但适配器 `require` 这些服务时因未 inject 被 dougong 的 `undeclared_dependency` 门拒绝，浏览器调用恒答 `undeclared_dependency`（渲染为死面）。这正是装配完备性纪律点名的盲区：五道门只验证「写了的写得对」，完备性只有合同全集与真机探点两个来源。
+**缺口二（§13 第 7 条取证逮住，真装配缺陷）**：`fr-web-api` 的 `INJECTED_SERVICES` 缺 `subagents`/`officeKit`/`pluginInventory`/`pluginManager` 四项。这四个命名空间的 descriptor 都注册了（`descriptors.rs` 有行），但适配器 `require` 这些服务时因未 inject 被 dougong 的 `undeclared_dependency` 门拒绝，浏览器调用恒答 `undeclared_dependency`（渲染为死面）。这正是装配完备性纪律点名的盲区：五道门只验证「写了的写得对」，完备性只有合同全集与真机探点两个来源。
 
 其余七条是取证落测，不是新能力：第 3 条需要一次真实 web 装配下的 turn 会话日志与冻结 dsh golden 同型；第 7 条需要浏览器逐 namespace 真实调用；第 8 条需要 18.5 九项的浏览器证据。
 
@@ -17,7 +17,7 @@ W0–W6-f 各切片把 M5 的五入口能力实现完毕，但附录 §13 的九
 
 - **时间线 reasoning 行按样本 `thinkRow` 逐值转写**：`ChatFlow` 在 `assistant/message` 分支先渲染 `ReasoningRow`（根 `disclosureRoot reasoningRoot`、`disclosureRow` 按钮带 think 字形 + hover chevron、`disclosureTitle reasoningTitle`「思考」、`toolSep` 装饰、`reasoningSummary` 折叠摘要、`thinkBody` 展开全文），再渲染正文块。摘要取思考文本首个非空行；展开/折叠镜像样本 `bindDisclosures`（`data-expanded` + `hidden`），用 React `useState` 承载（样本是 DOM 点击切换，无状态库）。think 字形逐值取自样本 `thinkSvg`（14px 盒、1.3 stroke、三条路径），落在 `icons.tsx` 的 `IconThinkOutlineRegular`。文字按 React 默认转义逐字呈现（与正文块同语义，不引 markdown 库）。dsh 的 `ReasoningRow` 在 `reasoning` 与 `text` 之外还带 Markdown 富渲染，本片按 PRD 19.2 条 81 只做纯文本。
 
-- **roster 域服务注入按适配器真实 require 补齐**：`INJECTED_SERVICES` 增 `subagents`/`officeToPdf`/`pluginInventory`/`pluginManager`（后两者都由 `fr-plugin-inventory` provide）。`sessionReferenceResolver` 用 `session-persistence`、`directoryPicker` 用 `fs`、`subagents` 派发用 `agent`——这三个此前已注入，不重复。补一条等值钉测 `every_roster_domain_service_is_injected` 锁住整个集合。
+- **roster 域服务注入按适配器真实 require 补齐**：`INJECTED_SERVICES` 增 `subagents`/`officeKit`/`pluginInventory`/`pluginManager`（后两者都由 `fr-plugin-inventory` provide）。`sessionReferenceResolver` 用 `session-persistence`、`directoryPicker` 用 `fs`、`subagents` 派发用 `agent`——这三个此前已注入，不重复。补一条等值钉测 `every_roster_domain_service_is_injected` 锁住整个集合。
 
 - **web turn 日志同型复用 golden 三维判据**：`web_entry.rs` 加一条探针，在真实 web 装配上（真 cdylib + 网关 `rpc-dispatch` 面的 `session/create` 与 `session/prompt`，`llm-primary` 行经 patch 指向脚本 provider，`FR_PERMISSION_MODE=danger-full-access` 与本机无沙箱后端对齐）驱动一轮 bash 往返，读回落盘 v4 日志与冻结 golden 比较工具名集、事件类型集、每类字段路径集。Web 入口在 `user/message.source` 上记 `rpcId`（恒）/`clientTimeZone`/`principal`（可选）——dsh `session-controller/src/index.ts:480-486` 的入口差异，六个路径作可选放行。
 
@@ -98,7 +98,7 @@ W0–W6-f 各切片把 M5 的五入口能力实现完毕，但附录 §13 的九
   测试: every_roster_domain_service_is_injected
   层级: unit
   假设 读 fr-web-api 的 INJECTED_SERVICES
-  当 逐个核对 subagents/officeToPdf/pluginInventory/pluginManager 及 workspace/schedule/jobs/terminals/messageFeedback/sessionFeedback/fs/session-persistence/agent
+  当 逐个核对 subagents/officeKit/pluginInventory/pluginManager 及 workspace/schedule/jobs/terminals/messageFeedback/sessionFeedback/fs/session-persistence/agent
   那么 每项都在集合内（缺任一项即 undeclared_dependency，浏览器面变死）
 
 场景: 每个 roster unary 命名空间应答非 undeclared

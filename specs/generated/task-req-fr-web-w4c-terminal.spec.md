@@ -50,7 +50,7 @@ Web 右栏用户终端与 composer 任务菜单的后端与前端承载：fr-she
 
 - xterm.js 渲染与全 ANSI 仿真
 - unattended idle 回收（dsh TerminalRetention 定时臂）
-- directoryPicker/subagents/feedback/sessionReference/officeToPdf/pluginManager 面（W5 尾批）
+- directoryPicker/subagents/feedback/sessionReference/officeKit/pluginManager 面（W5 尾批）
 - Playwright e2e 面（W6）
 
 ## 完成条件

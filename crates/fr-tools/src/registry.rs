@@ -290,11 +290,11 @@ struct RegistryState {
     restrictions: HashMap<String, Vec<(u64, CompiledRestriction)>>,
     /// The next restriction id (the disposer keys on it).
     next_restriction: u64,
-    /// Per-Agent visible sets (dsh `AgentToolRegistry.set`): an Agent with
-    /// an entry sees only the named conditional tools; other Agents keep
-    /// their own sets. The unscoped view stays unfiltered so restrictions
-    /// and tool order can name a tool before an Agent sees it.
-    agent_tools: HashMap<String, HashSet<String>>,
+    /// Per-Agent visible sets grouped by registering source (the fr carrier
+    /// for dsh's per-plugin `AgentToolRegistry`): an Agent sees a conditional
+    /// tool when any source's set names it. The unscoped view stays unfiltered
+    /// so restrictions and tool order can name a tool before an Agent sees it.
+    agent_tools: HashMap<String, std::collections::BTreeMap<String, HashSet<String>>>,
     /// Names registered in the Agent tool registry (dsh the included
     /// `AgentToolRegistry`): only these are filtered by `agent_tools`.
     agent_registry: HashSet<String>,

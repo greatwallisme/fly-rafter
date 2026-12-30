@@ -50,10 +50,10 @@ pub use web_family::{
 #[path = "services/misc.rs"]
 mod misc_family;
 pub use misc_family::{
-    agent_presets, auxiliary_model, events, forwarded_events, fs_ssh, message_feedback,
-    office_to_pdf, plugin_inventory, plugin_manager, ptc_runtime, sandbox_ssh, schedule,
-    session_feedback, ssh, subagent_external, subagents, subprocess_ssh, workflow,
-    workflow_library, workflow_tool, workspace_changes,
+    agent_presets, auxiliary_model, document_tools, events, forwarded_events, fs_ssh,
+    message_feedback, office_kit, plugin_inventory, plugin_manager, ptc_runtime, sandbox_ssh,
+    schedule, session_feedback, skill_office, ssh, subagent_external, subagents, subprocess_ssh,
+    workflow, workflow_library, workflow_tool, workspace_changes,
 };
 
 /// The `web/connection/attach` event name.

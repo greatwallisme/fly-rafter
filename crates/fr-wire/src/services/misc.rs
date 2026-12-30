@@ -628,23 +628,96 @@ pub mod session_feedback {
     pub const METHOD_RECORD: u32 = 10;
 }
 
-/// The `'officeToPdf'` service face (owner crate `fr-office-to-pdf`,
-/// appendix v3 §8.5: converter-absent structured unavailability).
-pub mod office_to_pdf {
+/// The `'officeKit'` service face (owner crate `fr-office-kit`; dsh
+/// `@deepseek-ai/dsh-office-kit` 1:1): shared Office rendering,
+/// conversion, recalculation, and authorized workspace-file previews.
+///
+/// Every method answers the result object on success or a body-level
+/// failure envelope `{"error": {"name": "OfficeKitError", "code":
+/// "<lowercase code>", "message": "..."}}` (the fs-face body protocol);
+/// the lowercase code is the dsh `OfficeKitErrorCode` wire word.
+pub mod office_kit {
     /// The provided service name consumers call.
-    pub const SERVICE_NAME: &str = "officeToPdf";
+    pub const SERVICE_NAME: &str = "officeKit";
+    /// Face metadata echo (`{plugin, service, abiVersion, outputDirectory}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{extension, priority, source}` → `{pdf: base64, missingFonts,
+    /// cacheKey, generation}` (the dsh `convert`).
+    pub const METHOD_CONVERT: u32 = 1;
+    /// Render images from one document (the dsh `renderImages`).
+    ///
+    /// Request `{extension, source, renderer?, pages?, sheet?, range?, dpi?,
+    /// maxImages, maxPixels, maxDimension, maxBytes}` → reply `{images:
+    /// [{png: base64, width, height, page?, sheet?, range?}], pageCount,
+    /// dpi, missingFonts, renderer}`.
+    pub const METHOD_RENDER_IMAGES: u32 = 2;
+    /// `{extension, format, sheet?, source, output: {owner, name}}` →
+    /// `{path, bytes, pageCount?, missingFonts}` (the dsh `convertTo`).
+    pub const METHOD_CONVERT_TO: u32 = 3;
+    /// `{extension, format, source, output: {owner, name}}` → `{path,
+    /// bytes, pageCount?, missingFonts}` (the dsh `recalculate`).
+    pub const METHOD_RECALCULATE: u32 = 4;
+    /// `{}` → `{runtime: object | null}` (the dsh `discoverRuntime`).
+    pub const METHOD_DISCOVER_RUNTIME: u32 = 5;
+    /// `{request}` → the interactive editor document (the dsh
+    /// `openDocument`; fr has no interactive editor, so the reply is the
+    /// `unavailable` failure envelope).
+    pub const METHOD_OPEN_DOCUMENT: u32 = 6;
+    /// Render one workspace file for preview (the dsh `@Remote render`).
+    ///
+    /// Request `{workspaceFileScope, path, priority, version?, bytes?}` →
+    /// reply `{absolutePath, version, bytes, data: base64, missingFonts,
+    /// generation}` or the structured render failure; fr keeps the
+    /// structured body the web client reads.
+    pub const METHOD_RENDER: u32 = 7;
+    /// `{}` → `{generation}` (the dsh `@Remote('generation')` read).
+    pub const METHOD_GENERATION: u32 = 8;
+    /// `{}` → `{outputDirectory}` — the absolute Host directory of the
+    /// private output store (the dsh `officeKit.outputDirectory` read the
+    /// tool consumer checks against its execution world).
+    pub const METHOD_OUTPUT_DIRECTORY: u32 = 9;
+}
+
+/// The `'document-tools'` endpoint face (owner crate `fr-tool-document`;
+/// the dsh `tool-document` execute/render/presentCall endpoints).
+pub mod document_tools {
+    /// The provided service name the tool rows reference.
+    pub const SERVICE_NAME: &str = "document-tools";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
-    /// `{workspaceFileScope, path, priority}` → the render result.
-    ///
-    /// The converter-absent structured unavailability is the reply
-    /// body's failure envelope, never a fabricated PDF (the dsh
-    /// `@Remote render` face over an absent engine).
-    pub const METHOD_RENDER: u32 = 1;
-    /// `{}` → `{generation}` — the rendering generation token (the dsh
-    /// `@Remote('generation')` read; constant while the engine is
-    /// absent).
-    pub const METHOD_GET_GENERATION: u32 = 2;
+    /// `document_render` body endpoint.
+    pub const METHOD_RENDER_EXECUTE: u32 = 1;
+    /// `document_render` output render endpoint.
+    pub const METHOD_RENDER_RENDER: u32 = 2;
+    /// `document_render` pending-call presentation endpoint.
+    pub const METHOD_RENDER_PRESENT_CALL: u32 = 3;
+    /// `document_convert` body endpoint.
+    pub const METHOD_CONVERT_EXECUTE: u32 = 4;
+    /// `document_convert` output render endpoint.
+    pub const METHOD_CONVERT_RENDER: u32 = 5;
+    /// `document_convert` pending-call presentation endpoint.
+    pub const METHOD_CONVERT_PRESENT_CALL: u32 = 6;
+    /// `document_recalculate` body endpoint.
+    pub const METHOD_RECALCULATE_EXECUTE: u32 = 7;
+    /// `document_recalculate` output render endpoint.
+    pub const METHOD_RECALCULATE_RENDER: u32 = 8;
+    /// `document_recalculate` pending-call presentation endpoint.
+    pub const METHOD_RECALCULATE_PRESENT_CALL: u32 = 9;
+}
+
+/// The `'skill-office'` callback face (owner crate `fr-skill-office`):
+/// the remote skill-provider endpoints the `skills` registry calls back
+/// through `skills#METHOD_REGISTER_PROVIDER`.
+pub mod skill_office {
+    /// The provided service name.
+    pub const SERVICE_NAME: &str = "skill-office";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{cwd?}` → `{candidates: [...], complete}` (the dsh provider
+    /// `list`).
+    pub const METHOD_PROVIDER_LIST: u32 = 1;
+    /// `{name, cwd?}` → `{skill: {...} | null}` (the dsh provider `get`).
+    pub const METHOD_PROVIDER_GET: u32 = 2;
 }
 
 /// The `'pluginInventory'` service face (owner crate `fr-plugin-inventory`,
