@@ -853,6 +853,33 @@ fn auxiliary_route_object() -> Schema {
     ])
 }
 
+/// The `fr-latest-reminder` declaration (dsh `dsh-latest-reminder`
+/// Config 1:1, kebab-case keys): the reminder language and the fallback
+/// IANA zone.
+pub(super) fn latest_reminder_row() -> Schema {
+    object(vec![
+        Property {
+            name: "language".to_owned(),
+            required: false,
+            schema: Schema::String {
+                candidates: ["zh", "en", "ja", "es", "fr", "de", "ru", "pt"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                default: None,
+                description: Some(
+                    "Language of the weekday and language segments; omit to use the host process language, or English when it has no entry."
+                        .to_owned(),
+                ),
+            },
+        },
+        optional_string_property(
+            "time-zone",
+            "Zone of the date when the person's message reports no browser zone.",
+        ),
+    ])
+}
+
 /// The `fr-auxiliary-model` declaration (dsh `dsh-auxiliary-model` Config
 /// 1:1, kebab-case keys): the shared model selection, the shared reasoning
 /// effort, and the automatic candidate order.

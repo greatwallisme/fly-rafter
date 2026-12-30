@@ -140,15 +140,40 @@ fn missing_fields(args: &Value, requires: &[&str]) -> Option<RpcResult> {
     )))
 }
 
-/// Calls one feedback face and maps only the transport refusal (the
-/// business ok/failure envelope rides the reply body verbatim).
+/// The coded live-resolution refusals the feedback engine raises on the
+/// failure channel (the dsh `liveSession` `RemoteError` codes).
+const LIVE_RESOLUTION_CODES: [&str; 2] = ["session/not-found", "session/agent-busy"];
+
+/// Extracts one coded live-resolution refusal from a transport failure
+/// text (the service body carries `{"error": "<code>: <message>"}`).
+pub(super) fn coded_live_failure(error: &str) -> Option<(&'static str, String)> {
+    let start = error.find("{\"error\":")?;
+    let doc: Value = serde_json::from_str(&error[start..]).ok()?;
+    let text = doc.get("error")?.as_str()?;
+    for code in LIVE_RESOLUTION_CODES {
+        if let Some(message) = text.strip_prefix(&format!("{code}: ")) {
+            return Some((code, message.to_owned()));
+        }
+    }
+    None
+}
+
+/// Calls one feedback face and maps the transport refusal: the coded
+/// live-resolution failures keep their dsh `RemoteError` codes, every
+/// other transport fault is `gateway/internal` (the business ok/failure
+/// envelope rides the reply body verbatim).
 fn call(services: &dyn Services, service: &str, wire_method: u32, args: &Value) -> RpcResult {
     match services.call(service, wire_method, args) {
         Ok(reply) => RpcResult::value(reply),
-        Err(error) => RpcResult::failure(RpcError::new(
-            fr_wire::web_rpc::CODE_INTERNAL,
-            error,
-            json!({}),
-        )),
+        Err(error) => {
+            if let Some((code, message)) = coded_live_failure(&error) {
+                return RpcResult::failure(RpcError::new(code, message, json!({})));
+            }
+            RpcResult::failure(RpcError::new(
+                fr_wire::web_rpc::CODE_INTERNAL,
+                error,
+                json!({}),
+            ))
+        }
     }
 }

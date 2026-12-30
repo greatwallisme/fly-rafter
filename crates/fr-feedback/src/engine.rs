@@ -2,19 +2,21 @@
 //! The feedback engine (the dsh `message-feedback` + `command-feedback`
 //! port over the fr wire faces).
 //!
-//! The dsh services compose the Session objects in-process; the fr faces
-//! cross the dougong wire, so the engine folds the current items from the
-//! persisted log read (`session-persistence` `PERSISTED_COLD_READ`) and
-//! lands every mutation through the cold append face
-//! (`PERSISTED_COLD_APPEND`, the 2026-11-26 user ruling: the cold arm
-//! never constructs a Session or driver). The per-session operation
-//! serialization (the dsh `operationTails` promise chain) rides a
-//! mutex-per-session map; a live session's own write claim makes the
-//! cold append refuse (the single-writer exclusion), which is the dsh
-//! live-owner branch's ordering guarantee carried on the lease.
+//! Every message-feedback operation resolves the wire Session id to a
+//! live Session first (the dsh 0.4 `liveSession`): a live Session answers
+//! directly, a cold ordinary Session resumes through its stored route,
+//! and a subagent child whose Agent is gone refuses `session/agent-busy`.
+//! The engine folds the current items from the live log read
+//! (`session-persistence` `SESSION_READ`), appends every material
+//! mutation to the live log (`SESSION_APPEND`), and awaits the durability
+//! flush (`SESSION_FLUSH`, the dsh `applyToLiveSession`). The per-session
+//! operation serialization (the dsh `operationTails` promise chain) rides
+//! a mutex-per-session map.
 //!
 //! Every business refusal is the dsh ok/failure envelope on the OK
-//! channel — the wire failure channel is reserved for transport faults.
+//! channel; the wire failure channel carries transport faults and the
+//! live-resolution refusals (`session/not-found`, `session/agent-busy`,
+//! `gateway/internal`).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -132,62 +134,6 @@ impl Engine {
         result
     }
 
-    /// Reads one stored session's raw log events (the dsh
-    /// `handle.read()` on the cold path); `None` for an absent session.
-    fn read_events(&self, session_id: &str) -> Result<Option<Vec<Value>>, String> {
-        let call = |payload: &Value| {
-            self.host.call(
-                session_persistence::SERVICE_NAME,
-                session_persistence::METHOD_PERSISTED_COLD_READ,
-                payload,
-            )
-        };
-        let probe = call(&json!({ "id": session_id, "includeEvents": false }))?;
-        let Some(log) = probe.get("log") else {
-            return Ok(None);
-        };
-        let Some(total) = log.get("total").and_then(Value::as_u64) else {
-            let events = log
-                .get("events")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            return Ok(Some(events));
-        };
-        let mut events = Vec::new();
-        let mut from = 0_u64;
-        let mut page = 128_u64.min(total.max(1));
-        while from < total {
-            let to = from.saturating_add(page).min(total);
-            let reply = match call(&json!({ "id": session_id, "from": from, "to": to })) {
-                Ok(reply) => reply,
-                Err(error)
-                    if page > 1
-                        && (error.contains("ABI reply ceiling")
-                            || error.contains("reply still exceeds")) =>
-                {
-                    page = ((to - from) / 2).max(1);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let raw = reply
-                .get("log")
-                .and_then(|log| log.get("events"))
-                .and_then(Value::as_array)
-                .ok_or_else(|| "feedback cold read page requires events".to_owned())?;
-            if raw.is_empty() {
-                return Err(format!(
-                    "feedback cold read page {from}..{to} returned no events"
-                ));
-            }
-            let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
-            events.extend(raw.iter().cloned());
-            from = from.saturating_add(page_len);
-        }
-        Ok(Some(events))
-    }
-
     /// Whether the session is live in this deployment (the dsh
     /// `ctx.sessions.get` first probe).
     #[must_use]
@@ -203,29 +149,157 @@ impl Engine {
             .unwrap_or(false)
     }
 
-    /// Appends one log-only event to a stored session (the cold arm) or
-    /// the live session (the live arm). Returns the appended seq.
-    fn append_event(
+    /// Reads one stored Session's header origin (the subagent check).
+    fn header_origin(&self, session_id: &str) -> Option<String> {
+        let listing = self
+            .host
+            .call(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_PERSISTED_LIST,
+                &json!({}),
+            )
+            .ok()?;
+        listing.get("sessions")?.as_array()?.iter().find_map(|row| {
+            let header = row.get("header")?;
+            (header.get("id").and_then(Value::as_str) == Some(session_id))
+                .then(|| {
+                    header
+                        .get("origin")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .flatten()
+        })
+    }
+
+    /// Resolves one wire Session id to a live Session (the dsh
+    /// `liveSession`): a live Session answers directly; a cold ordinary
+    /// Session resumes through its stored route; a subagent child whose
+    /// Agent is gone refuses `session/agent-busy`.
+    fn resolve_live(&self, session_id: &str) -> Result<(), String> {
+        if self.is_live(session_id) {
+            return Ok(());
+        }
+        if self.header_origin(session_id).as_deref() == Some("subagent") {
+            return Err(format!(
+                "session/agent-busy: session \"{session_id}\" is owned by subagent routing"
+            ));
+        }
+        let mut resume = json!({ "sessionId": session_id });
+        if let Ok(route) = self.host.call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+            &json!({ "id": session_id }),
+        ) {
+            let config = route
+                .get("header")
+                .and_then(|header| header.get("config"))
+                .unwrap_or(&Value::Null);
+            for field in ["provider", "model", "reasoningEffort"] {
+                if let Some(value) = config.get(field).and_then(Value::as_str) {
+                    resume[field] = json!(value);
+                }
+            }
+        }
+        match self
+            .host
+            .call(agent::SERVICE_NAME, agent::METHOD_RESUME, &resume)
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.contains("not found") => Err(format!(
+                "session/not-found: session \"{session_id}\" not found"
+            )),
+            Err(error) => Err(format!(
+                "gateway/internal: resume failed for session \"{session_id}\": {error}"
+            )),
+        }
+    }
+
+    /// Reads one live Session's raw log events in bounded pages (the dsh
+    /// live `handle.read()`); `None` when the store reports it not live.
+    fn read_live_events(&self, session_id: &str) -> Result<Option<Vec<Value>>, String> {
+        let call = |payload: &Value| {
+            self.host.call(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_READ,
+                payload,
+            )
+        };
+        let probe = match call(&json!({
+            "id": session_id,
+            "includeEvents": false,
+            "includeSurface": false,
+        })) {
+            Ok(reply) => reply,
+            Err(error) if error.contains("is not live in this store") => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let total = probe.get("total").and_then(Value::as_u64).unwrap_or(0);
+        let mut events = Vec::new();
+        let mut from = 0_u64;
+        let mut page = 128_u64.min(total.max(1));
+        while from < total {
+            let to = from.saturating_add(page).min(total);
+            let reply = match call(&json!({
+                "id": session_id,
+                "from": from,
+                "to": to,
+                "includeSurface": false,
+            })) {
+                Ok(reply) => reply,
+                Err(error)
+                    if page > 1
+                        && (error.contains("ABI reply ceiling")
+                            || error.contains("reply still exceeds")) =>
+                {
+                    page = ((to - from) / 2).max(1);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let raw = reply
+                .get("events")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "feedback live read page requires events".to_owned())?;
+            if raw.is_empty() {
+                return Err(format!(
+                    "feedback live read page {from}..{to} returned no events"
+                ));
+            }
+            let page_len = u64::try_from(raw.len()).map_err(|error| error.to_string())?;
+            events.extend(raw.iter().cloned());
+            from = from.saturating_add(page_len);
+        }
+        Ok(Some(events))
+    }
+
+    /// Appends one log-only event to the live Session and awaits its
+    /// durability flush (the dsh `applyToLiveSession`); `None` flushes
+    /// without appending (the matching no-op and absent delete arms).
+    fn append_live(
         &self,
         session_id: &str,
-        live: bool,
-        type_name: &str,
+        type_name: Option<&str>,
         data: &Value,
-    ) -> Result<u64, String> {
-        let reply = if live {
+    ) -> Result<(), String> {
+        if let Some(type_name) = type_name {
             self.host.call(
                 session_persistence::SERVICE_NAME,
                 session_persistence::METHOD_SESSION_APPEND,
                 &json!({ "id": session_id, "type": type_name, "data": data }),
-            )?
-        } else {
-            self.host.call(
-                session_persistence::SERVICE_NAME,
-                session_persistence::METHOD_PERSISTED_COLD_APPEND,
-                &json!({ "id": session_id, "type": type_name, "data": data }),
-            )?
-        };
-        Ok(reply.get("seq").and_then(Value::as_u64).unwrap_or_default())
+            )?;
+        }
+        let reply = self.host.call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_FLUSH,
+            &json!({ "id": session_id }),
+        )?;
+        if reply.get("participated").and_then(Value::as_bool) != Some(true) {
+            return Err(format!(
+                "message-feedback: no durability listener participated for live session '{session_id}'"
+            ));
+        }
+        Ok(())
     }
 
     /// The session-missing failure (the dsh
@@ -299,7 +373,8 @@ impl Engine {
     /// The transport failure text.
     pub fn list(&self, session_id: &str) -> Result<Value, String> {
         self.enqueue(session_id, || {
-            let Some(events) = self.read_events(session_id)? else {
+            self.resolve_live(session_id)?;
+            let Some(events) = self.read_live_events(session_id)? else {
                 return Ok(Self::session_not_found(session_id));
             };
             let items = Self::current_items(&events, session_id);
@@ -378,11 +453,11 @@ impl Engine {
             }));
         }
         self.enqueue(session_id, || {
-            let Some(events) = self.read_events(session_id)? else {
+            self.resolve_live(session_id)?;
+            let Some(events) = self.read_live_events(session_id)? else {
                 return Ok(Self::session_not_found(session_id));
             };
-            let target = message_event_seq(&events, message_id);
-            let Some(target_seq) = target else {
+            if message_event_seq(&events, message_id).is_none() {
                 return Ok(json!({
                     "ok": false,
                     "error": {
@@ -391,7 +466,7 @@ impl Engine {
                         "messageId": message_id,
                     },
                 }));
-            };
+            }
             let items = Self::current_items(&events, session_id);
             let existing = items
                 .iter()
@@ -423,8 +498,10 @@ impl Engine {
                     && same_note
                     && same_category
                 {
-                    // A matching no-op retains the version and appends
-                    // nothing (the dsh `append()` empty arm).
+                    // A matching no-op retains the version, appends no
+                    // event, and still awaits the durability flush (the dsh
+                    // `append()` empty arm).
+                    self.append_live(session_id, None, &Value::Null)?;
                     return Ok(json!({ "ok": true, "value": current.clone() }));
                 }
             }
@@ -432,7 +509,7 @@ impl Engine {
             let mut item = json!({
                 "messageId": message_id,
                 "rating": rating,
-                "version": format!("{}-{target_seq}", uuid::Uuid::new_v4()),
+                "version": uuid::Uuid::new_v4().to_string(),
             });
             let Some(object) = item.as_object_mut() else {
                 return Ok(json!({}));
@@ -463,11 +540,9 @@ impl Engine {
                     )
                 ),
             );
-            let live = self.is_live(session_id);
-            self.append_event(
+            self.append_live(
                 session_id,
-                live,
-                "feedback/message-put",
+                Some("feedback/message-put"),
                 &json!({ "sessionId": session_id, "item": item }),
             )?;
             Ok(json!({ "ok": true, "value": item }))
@@ -487,7 +562,8 @@ impl Engine {
         if_version: Option<&str>,
     ) -> Result<Value, String> {
         self.enqueue(session_id, || {
-            let Some(events) = self.read_events(session_id)? else {
+            self.resolve_live(session_id)?;
+            let Some(events) = self.read_live_events(session_id)? else {
                 return Ok(Self::session_not_found(session_id));
             };
             let items = Self::current_items(&events, session_id);
@@ -496,7 +572,8 @@ impl Engine {
                 .find(|item| item.get("messageId").and_then(Value::as_str) == Some(message_id));
             let Some(current) = existing else {
                 // The stable absent postcondition (the first deletion and
-                // every retry share it).
+                // every retry share it); the empty append still flushes.
+                self.append_live(session_id, None, &Value::Null)?;
                 return Ok(json!({ "ok": true, "value": { "absent": true } }));
             };
             let existing_version = current.get("version").and_then(Value::as_str);
@@ -509,11 +586,9 @@ impl Engine {
                     },
                 }));
             }
-            let live = self.is_live(session_id);
-            self.append_event(
+            self.append_live(
                 session_id,
-                live,
-                "feedback/message-delete",
+                Some("feedback/message-delete"),
                 &json!({ "sessionId": session_id, "messageId": message_id }),
             )?;
             Ok(json!({ "ok": true, "value": { "absent": true } }))
@@ -551,7 +626,11 @@ impl Engine {
         if let Some(name) = category_value {
             data.insert("category".to_owned(), json!(name));
         }
-        self.append_event(session_id, true, "feedback/record", &Value::Object(data))?;
+        self.host.call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            &json!({ "id": session_id, "type": "feedback/record", "data": Value::Object(data) }),
+        )?;
         Ok(json!({ "ok": true, "value": { "recorded": true } }))
     }
 }
@@ -598,34 +677,90 @@ const fn epoch_millis_of(duration: std::time::Duration) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use serde_json::{Value, json};
 
     use super::Engine;
     use crate::engine::Host;
 
-    /// A scripted host whose cold log is shared and mutable, so the write
-    /// faces (put/delete/record) can append and the next read sees the
-    /// appended event (the dsh `sessionPersistence` round trip).
-    #[derive(Default, Clone)]
-    struct AppendingHost {
-        log: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    /// A scripted live host: the live log is shared and mutable, the
+    /// durability flush participates by default.
+    #[derive(Clone)]
+    struct LiveHost {
+        log: Arc<Mutex<Vec<Value>>>,
+        live: bool,
+        origin: Option<String>,
+        resumable: bool,
+        flush_participated: bool,
     }
 
-    impl Host for AppendingHost {
+    impl Default for LiveHost {
+        fn default() -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                live: true,
+                origin: None,
+                resumable: false,
+                flush_participated: true,
+            }
+        }
+    }
+
+    impl Host for LiveHost {
         fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
             use fr_wire::services::agent;
             use fr_wire::services::session_persistence as persist;
             let id = payload["id"].as_str().unwrap_or_default();
-            if id != "s1" {
-                return Ok(json!({}));
-            }
+            let agent_id = payload["sessionId"].as_str().unwrap_or_default();
             match (service, method) {
-                (agent::SERVICE_NAME, agent::METHOD_LIVE) => Ok(json!({ "live": false })),
-                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_COLD_READ) => {
-                    let log = self.log.lock().expect("log lock").clone();
-                    Ok(json!({ "log": { "events": log } }))
+                (agent::SERVICE_NAME, agent::METHOD_LIVE) => {
+                    Ok(json!({ "live": self.live && agent_id == "s1" }))
                 }
-                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_COLD_APPEND) => {
+                (agent::SERVICE_NAME, agent::METHOD_RESUME) => {
+                    if self.resumable {
+                        Ok(json!({ "sessionId": agent_id }))
+                    } else {
+                        Err(format!("session \"{agent_id}\" not found"))
+                    }
+                }
+                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_LIST) => Ok(json!({
+                    "sessions": [{
+                        "header": {
+                            "id": "s1",
+                            "origin": self.origin.clone().map_or(Value::Null, Value::String),
+                        },
+                    }],
+                })),
+                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_REQUEST_HEADER) => Ok(json!({})),
+                (persist::SERVICE_NAME, persist::METHOD_SESSION_READ) => {
+                    if id != "s1" {
+                        return Err(format!("session \"{id}\" is not live in this store"));
+                    }
+                    let log = self.log.lock().expect("log lock").clone();
+                    let total = log.len();
+                    let from =
+                        usize::try_from(payload.get("from").and_then(Value::as_u64).unwrap_or(0))
+                            .unwrap_or(usize::MAX)
+                            .min(total);
+                    let to = payload
+                        .get("to")
+                        .and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or(total)
+                        .min(total);
+                    let include = payload
+                        .get("includeEvents")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let events = if include {
+                        json!(log[from..to])
+                    } else {
+                        json!([])
+                    };
+                    Ok(json!({ "events": events, "total": total }))
+                }
+                (persist::SERVICE_NAME, persist::METHOD_SESSION_APPEND) => {
                     let mut log = self.log.lock().expect("log lock");
                     let seq = log.len() as u64;
                     log.push(json!({
@@ -634,35 +769,11 @@ mod tests {
                         "time": 2_000,
                         "data": payload["data"].clone(),
                     }));
-                    // Release the scripted log lock before building the
-                    // reply (the guard is not needed past the push).
                     drop(log);
                     Ok(json!({ "seq": seq }))
                 }
-                (service, method) => Err(format!("scripted host: unknown call {service}#{method}")),
-            }
-        }
-    }
-
-    /// A scripted host whose cold append refuses (the write-admission gate).
-    #[derive(Default, Clone)]
-    struct ScriptHost {
-        log: Vec<Value>,
-    }
-
-    impl Host for ScriptHost {
-        fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
-            use fr_wire::services::agent;
-            use fr_wire::services::session_persistence as persist;
-            match (service, method) {
-                (agent::SERVICE_NAME, agent::METHOD_LIVE) => Ok(json!({ "live": false })),
-                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_COLD_READ) => {
-                    let id = payload["id"].as_str().unwrap_or_default();
-                    if id == "s1" {
-                        Ok(json!({ "log": { "events": self.log } }))
-                    } else {
-                        Ok(json!({}))
-                    }
+                (persist::SERVICE_NAME, persist::METHOD_SESSION_FLUSH) => {
+                    Ok(json!({ "participated": self.flush_participated }))
                 }
                 (service, method) => Err(format!("scripted host: unknown call {service}#{method}")),
             }
@@ -699,6 +810,10 @@ mod tests {
         })
     }
 
+    fn make_engine(host: LiveHost) -> Engine {
+        Engine::new(Box::new(host), super::DEFAULT_MAX_NOTE_BYTES)
+    }
+
     /// The fold: puts upsert by message id in first-creation order,
     /// deletes remove, other sessions' rows never cross.
     #[test]
@@ -722,28 +837,52 @@ mod tests {
         );
     }
 
-    /// The list face answers the folded items for a stored session and
-    /// the session-not-found failure for an absent one.
+    /// The list face answers the folded items for a live session; an
+    /// unresolvable id refuses `session/not-found`, and a subagent child
+    /// without an Agent refuses `session/agent-busy`.
     #[test]
-    fn list_answers_items_and_session_not_found() {
+    fn list_answers_items_and_refuses_unresolvable_sessions() {
         let mut log = Vec::new();
         seed_message(&mut log, "m1");
         log.push(put_event(1, "s1", &item("m1", "positive", "v-1")));
-        let engine = Engine::new(
-            Box::new(ScriptHost { log: log.clone() }),
-            super::DEFAULT_MAX_NOTE_BYTES,
-        );
+        let host = LiveHost {
+            log: Arc::new(Mutex::new(log)),
+            ..LiveHost::default()
+        };
+        let engine = make_engine(host);
         let reply = engine.list("s1").expect("list");
         assert_eq!(reply["ok"], json!(true));
         assert_eq!(
             reply["value"]["items"],
             json!([item("m1", "positive", "v-1")])
         );
-        let absent = engine.list("gone").expect("transport ok");
-        assert_eq!(
-            absent,
-            json!({ "ok": false, "error": { "code": "session-not-found", "sessionId": "gone" } })
-        );
+        let error = engine.list("gone").expect_err("not found");
+        assert!(error.contains("session/not-found"), "{error}");
+
+        let subagent = LiveHost {
+            live: false,
+            origin: Some("subagent".to_owned()),
+            ..LiveHost::default()
+        };
+        let error = make_engine(subagent).list("s1").expect_err("busy");
+        assert!(error.contains("session/agent-busy"), "{error}");
+    }
+
+    /// A cold ordinary Session resumes through its stored route before the
+    /// list reads its live log.
+    #[test]
+    fn a_cold_ordinary_session_resumes_before_reading() {
+        let mut log = Vec::new();
+        seed_message(&mut log, "m1");
+        let host = LiveHost {
+            log: Arc::new(Mutex::new(log)),
+            live: false,
+            resumable: true,
+            ..LiveHost::default()
+        };
+        let reply = make_engine(host).list("s1").expect("resumed list");
+        assert_eq!(reply["ok"], json!(true));
+        assert_eq!(reply["value"]["items"], json!([]));
     }
 
     /// The note gates: blank refuses note-blank, over-cap refuses
@@ -753,7 +892,13 @@ mod tests {
     fn put_refuses_blank_oversized_invalid_rating_and_unknown_target() {
         let mut log = Vec::new();
         seed_message(&mut log, "m1");
-        let engine = Engine::new(Box::new(ScriptHost { log }), 16);
+        let engine = Engine::new(
+            Box::new(LiveHost {
+                log: Arc::new(Mutex::new(log)),
+                ..LiveHost::default()
+            }),
+            16,
+        );
         let blank = engine
             .put("s1", "m1", "positive", Some("   "), None, None)
             .expect("transport ok");
@@ -778,24 +923,27 @@ mod tests {
             .put("s1", "m1", "positive", None, Some("not-a-category"), None)
             .expect("transport ok");
         assert_eq!(bad_category["error"]["code"], json!("invalid-category"));
+        let missing_target = engine
+            .put("s1", "absent", "positive", None, None, None)
+            .expect("transport ok");
+        assert_eq!(missing_target["error"]["code"], json!("target-not-found"));
     }
 
-    /// The cold-write arm (the dsh `ifVersion: null` semantics): the first
-    /// rating creates the item against an absent version, a stale observed
-    /// version conflicts with the authoritative current item, and a
-    /// matching version replaces it. This is the store the patch surface
-    /// could not reach while the wire gate demanded a non-empty string.
+    /// The live mutation arm (the dsh `ifVersion: null` semantics): the
+    /// first rating creates the item against an absent version, a stale
+    /// observed version conflicts with the authoritative current item, a
+    /// matching version replaces it, and the matching no-op flushes without
+    /// appending.
     #[test]
-    fn put_cold_writes_then_gates_on_the_observed_version() {
-        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        seed_message(&mut log.lock().expect("log lock"), "m1");
-        let engine = Engine::new(
-            Box::new(AppendingHost {
-                log: std::sync::Arc::clone(&log),
-            }),
-            super::DEFAULT_MAX_NOTE_BYTES,
-        );
-        // `None` is the explicit `null`: create against an absent item.
+    fn put_writes_the_live_log_and_gates_on_the_observed_version() {
+        let mut log = Vec::new();
+        seed_message(&mut log, "m1");
+        let host = LiveHost {
+            log: Arc::new(Mutex::new(log)),
+            ..LiveHost::default()
+        };
+        let log_ref = Arc::clone(&host.log);
+        let engine = make_engine(host);
         let created = engine
             .put("s1", "m1", "positive", None, None, None)
             .expect("transport ok");
@@ -804,22 +952,91 @@ mod tests {
             .as_str()
             .expect("the created item carries a version")
             .to_owned();
+        let after_create = log_ref.lock().expect("log lock").len();
+        assert_eq!(after_create, 2, "seed message plus one put event");
         // A stale observed version conflicts and reports the current item.
         let conflict = engine
             .put("s1", "m1", "negative", None, None, Some("stale-version"))
             .expect("transport ok");
         assert_eq!(conflict["error"]["code"], json!("version-conflict"));
         assert_eq!(conflict["error"]["current"]["version"], json!(version));
+        // The matching no-op appends nothing.
+        let noop = engine
+            .put("s1", "m1", "positive", None, None, Some(&version))
+            .expect("transport ok");
+        assert_eq!(noop["value"]["version"], json!(version));
+        assert_eq!(log_ref.lock().expect("log lock").len(), after_create);
         // The matching version replaces the rating and mints a new token.
         let replaced = engine
             .put("s1", "m1", "negative", None, None, Some(&version))
             .expect("transport ok");
         assert_eq!(replaced["value"]["rating"], json!("negative"));
         assert_ne!(replaced["value"]["version"], json!(version));
+        assert_eq!(log_ref.lock().expect("log lock").len(), after_create + 1);
         // A second explicit-null write now conflicts (an item exists).
         let second_cold = engine
             .put("s1", "m1", "positive", None, None, None)
             .expect("transport ok");
         assert_eq!(second_cold["error"]["code"], json!("version-conflict"));
+        // Delete absent flushes without appending; a present delete appends.
+        let absent = engine.delete("s1", "other", Some("v")).expect("delete");
+        assert_eq!(absent["value"]["absent"], json!(true));
+        assert_eq!(log_ref.lock().expect("log lock").len(), after_create + 1);
+        let current = engine.delete("s1", "m1", Some("wrong")).expect("delete");
+        assert_eq!(current["error"]["code"], json!("version-conflict"));
+        let deleted = engine
+            .delete("s1", "m1", replaced["value"]["version"].as_str())
+            .expect("delete");
+        assert_eq!(deleted["value"]["absent"], json!(true));
+        assert_eq!(log_ref.lock().expect("log lock").len(), after_create + 2);
+    }
+
+    /// A flush that no durability listener participated in refuses the
+    /// mutation with the dsh message.
+    #[test]
+    fn a_silent_flush_refuses_the_mutation() {
+        let mut log = Vec::new();
+        seed_message(&mut log, "m1");
+        let engine = make_engine(LiveHost {
+            log: Arc::new(Mutex::new(log)),
+            flush_participated: false,
+            ..LiveHost::default()
+        });
+        let error = engine
+            .put("s1", "m1", "positive", None, None, None)
+            .expect_err("flush refused");
+        assert_eq!(
+            error,
+            "message-feedback: no durability listener participated for live session 's1'"
+        );
+    }
+
+    /// The session-level record requires a live session and appends the
+    /// remark without flushing (the dsh `recordFeedback` eager append).
+    #[test]
+    fn record_session_requires_live_and_appends_the_remark() {
+        let host = LiveHost::default();
+        let log_ref = Arc::clone(&host.log);
+        let engine = make_engine(host);
+        let reply = engine
+            .record_session("s1", Some("  nice  "), Some("task-result"))
+            .expect("record");
+        assert_eq!(reply["ok"], json!(true));
+        assert_eq!(reply["value"]["recorded"], json!(true));
+        let log = log_ref.lock().expect("log lock");
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["type"], json!("feedback/record"));
+        assert_eq!(log[0]["data"]["text"], json!("nice"));
+        assert_eq!(log[0]["data"]["category"], json!("task-result"));
+
+        let cold = make_engine(LiveHost {
+            live: false,
+            ..LiveHost::default()
+        });
+        let absent = cold.record_session("s1", Some("x"), None).expect("record");
+        assert_eq!(
+            absent,
+            json!({ "ok": false, "error": { "code": "session-not-found", "sessionId": "s1" } })
+        );
     }
 }

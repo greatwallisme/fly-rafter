@@ -98,6 +98,8 @@ members = [
     "crates/fr-tool-session-control",
     "crates/fr-auxiliary-model",
     "crates/fr-auxiliary-model-slot",
+    "crates/fr-deliverable-file-references",
+    "crates/fr-latest-reminder",
 ]
 
 [workspace.package]
@@ -241,6 +243,8 @@ fr-tool-session-list = { path = "crates/fr-tool-session-list" }
 fr-tool-session-control = { path = "crates/fr-tool-session-control" }
 fr-auxiliary-model = { path = "crates/fr-auxiliary-model" }
 fr-auxiliary-model-slot = { path = "crates/fr-auxiliary-model-slot" }
+fr-deliverable-file-references = { path = "crates/fr-deliverable-file-references" }
+fr-latest-reminder = { path = "crates/fr-latest-reminder" }
 fr-ssh = { path = "crates/fr-ssh" }
 fr-ssh-helper-runtime = { path = "crates/fr-ssh-helper-runtime" }
 fr-fs-ssh = { path = "crates/fr-fs-ssh" }

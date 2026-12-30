@@ -59,20 +59,11 @@ impl Drop for TempHome {
 }
 
 /// The web rows whose artifacts the W0 probe requires (appendix v3 §9.1).
+#[rustfmt::skip]
 const REQUIRED_ARTIFACTS: &[&str] = &[
-    "fr-web",
-    "fr-auxiliary-model",
-    "fr-auxiliary-model-slot",
-    "fr-web-connection",
-    "fr-web-gateway",
-    "fr-web-api",
-    "fr-remote-access",
-    "fr-settings",
-    "fr-workspace",
-    "fr-schedule",
-    "fr-agent-preset",
-    "fr-feedback",
-    "fr-office-to-pdf",
+    "fr-web", "fr-auxiliary-model", "fr-auxiliary-model-slot", "fr-deliverable-file-references",
+    "fr-web-connection", "fr-web-gateway", "fr-web-api", "fr-remote-access", "fr-settings",
+    "fr-workspace", "fr-schedule", "fr-agent-preset", "fr-feedback", "fr-office-to-pdf",
     "fr-plugin-inventory",
 ];
 

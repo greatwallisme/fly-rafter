@@ -1483,6 +1483,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-deliverable-file-references"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-feedback"
 version = "0.1.0"
 dependencies = [
@@ -1620,6 +1630,20 @@ dependencies = [
  "serde",
  "serde_json",
  "tungstenite",
+]
+
+[[package]]
+name = "fr-latest-reminder"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-config",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "jiff",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

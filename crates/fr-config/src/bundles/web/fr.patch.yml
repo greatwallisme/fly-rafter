@@ -117,6 +117,10 @@
       name: fr-auxiliary-model-slot
       config:
         task: auto-review
+    # Shared file-link and result-delivery guidance (the dsh web-app/sdk-app
+    # `deliverable-file-references` row, 1:1); independent of `present`.
+    - id: deliverable-file-references
+      name: fr-deliverable-file-references
     # Optional session_send_message tool (the dsh web-app `tool-session-control`
     # row, disabled by default): it activates targets through the Session
     # controller services and lets an Agent message any ordinary Session.

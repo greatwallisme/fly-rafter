@@ -122,6 +122,10 @@
       name: fr-auxiliary-model-slot
       config:
         task: auto-review
+    # Shared file-link and result-delivery guidance (the dsh web-app/sdk-app
+    # `deliverable-file-references` row, 1:1); independent of `present`.
+    - id: deliverable-file-references
+      name: fr-deliverable-file-references
     - id: agent-loop
       name: fr-agent-loop
     # The preset registry row (the 2026-11-29 preset-mode slice): the

@@ -844,3 +844,19 @@ fn session_feedback_record_refuses_missing_session() {
     };
     assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
 }
+
+#[test]
+fn coded_live_failure_extracts_the_dsh_codes() {
+    use crate::roster::feedback::coded_live_failure;
+    assert_eq!(
+        coded_live_failure(
+            "require messageFeedback.1 failed with host status 1: {\"error\":\"session/not-found: session \\\"s1\\\" not found\"}"
+        ),
+        Some(("session/not-found", "session \"s1\" not found".to_owned()))
+    );
+    assert_eq!(
+        coded_live_failure("{\"error\":\"session/agent-busy: owned\"}"),
+        Some(("session/agent-busy", "owned".to_owned()))
+    );
+    assert_eq!(coded_live_failure("the require refused"), None);
+}

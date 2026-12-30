@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 65.
+Plugins: 66.
 
 ## `fr-acp`
 
@@ -178,6 +178,14 @@ Plugins: 65.
 | `launch-environment.process` | object 或 null 或 表达式（!!js） | 否 | — | — |  |
 | `launch-environment.project` | object 或 null 或 表达式（!!js） | 否 | — | — |  |
 | `launch-environment.user` | object 或 null 或 表达式（!!js） | 否 | — | — |  |
+
+## `fr-deliverable-file-references`
+
+- 配置行 id：`deliverable-file-references`
+- 出现于 profile：`sdk`, `web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-feedback`
 
