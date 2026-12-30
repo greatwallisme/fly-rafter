@@ -146,6 +146,20 @@ pub(super) fn attachment_row() -> Schema {
             2,
             "Maximum simultaneous native image transformations per store.",
         ),
+        number_property(
+            "request-image-min-shrink-factor",
+            Some(1.0),
+            None,
+            1.1,
+            "Minimum divisor of the long edge after an oversized request-image encoding; greater than one.",
+        ),
+        number_property(
+            "request-image-byte-headroom",
+            Some(0.0),
+            Some(1.0),
+            0.95,
+            "Fraction of the hard byte limit used to estimate the next request-image size; greater than zero and at most one.",
+        ),
     ])
 }
 

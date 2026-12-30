@@ -12,7 +12,7 @@ use serde_json::Value;
 /// The dsh `namePrefix` default.
 pub const DEFAULT_DIRECTORY: &str = ".agents/worktrees";
 /// The dsh generated-name prefix default.
-pub const DEFAULT_NAME_PREFIX: &str = "worktree-";
+pub const DEFAULT_NAME_PREFIX: &str = "dsh-";
 /// The dsh executable defaults.
 pub const DEFAULT_GIT_COMMAND: &str = "git";
 /// The dsh Node executable default (sandboxed directory allocation).
@@ -173,7 +173,7 @@ mod tests {
         );
         let config = Config::default();
         assert_eq!(config.directory, ".agents/worktrees");
-        assert_eq!(config.name_prefix, "worktree-");
+        assert_eq!(config.name_prefix, "dsh-");
         assert_eq!(config.git_command, "git");
         assert_eq!(config.node_command, "node");
         assert_eq!(config.timeout_ms, 60_000);

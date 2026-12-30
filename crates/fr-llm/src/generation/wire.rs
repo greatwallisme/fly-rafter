@@ -1,4 +1,3 @@
-use crate::adapter::CallPurpose;
 use crate::adapter::GenerateOptions;
 use crate::adapter::LlmCallConfig;
 use crate::adapter::ModelModality;
@@ -50,7 +49,7 @@ pub struct WireGenerateOptions {
     /// Session identity for replay cursor separation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<fr_wire::SessionId>,
-    /// What this call is for (`compaction` | `session-title`).
+    /// Producer-declared auxiliary request purpose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
 }
@@ -154,7 +153,7 @@ impl<'a> WireGenerateOptionsRef<'a> {
             max_tokens: options.max_tokens,
             stop: options.stop.as_ref(),
             session_id: options.session_id.as_ref(),
-            purpose: options.purpose.as_ref().map(|purpose| purpose.as_str()),
+            purpose: options.purpose.as_deref(),
         }
     }
 }
@@ -488,7 +487,7 @@ impl From<GenerateOptions> for WireGenerateOptions {
             // `signal` never crosses the wire: the hub mints the abort
             // signal and injects it before dispatch (B2).
             session_id: options.session_id,
-            purpose: options.purpose.map(|purpose| purpose.as_str().to_owned()),
+            purpose: options.purpose,
         }
     }
 }
@@ -508,11 +507,7 @@ impl From<WireGenerateOptions> for GenerateOptions {
             stop: options.stop,
             signal: None,
             session_id: options.session_id,
-            purpose: options.purpose.and_then(|purpose| match purpose.as_str() {
-                "compaction" => Some(CallPurpose::Compaction),
-                "session-title" => Some(CallPurpose::SessionTitle),
-                _ => None,
-            }),
+            purpose: options.purpose,
         }
     }
 }

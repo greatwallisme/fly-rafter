@@ -280,7 +280,7 @@ impl Worktrees {
             tool_call,
         };
         operation.check_signal()?;
-        let spec = self.resolve(request)?;
+        let spec = self.resolve(agent, request)?;
         self.create_checkout(&operation, agent, &spec)
     }
 
@@ -568,11 +568,15 @@ impl Worktrees {
 
     /// Resolves the request into the branch and local revision (dsh
     /// `resolve`).
-    fn resolve(&self, request: &CreateWorktreeRequest) -> Result<WorktreeSpec, String> {
+    fn resolve(
+        &self,
+        agent: &str,
+        request: &CreateWorktreeRequest,
+    ) -> Result<WorktreeSpec, String> {
         let branch = request
             .name
             .clone()
-            .unwrap_or_else(|| format!("{}{}", self.config.name_prefix, Uuid::new_v4()));
+            .unwrap_or_else(|| generated_worktree_name(&self.config.name_prefix, agent));
         if !relative_path(&branch) || branch.starts_with('-') {
             return Err("worktree name must be a relative Git branch name".to_owned());
         }
@@ -930,6 +934,72 @@ fn target_key_of(target: &Value) -> &str {
 }
 
 /// Whether `path` equals `root` or lies beneath it.
+/// Generates a branch and checkout name from the Session id (dsh
+/// `generatedWorktreeName`): the prefix, the first eight hexadecimal digits
+/// of the first UUID in the Session id, a hyphen, and four random
+/// hexadecimal digits. A Session id without a UUID gets eight random
+/// hexadecimal digits after the prefix instead.
+#[must_use]
+fn generated_worktree_name(prefix: &str, session_id: &str) -> String {
+    let bytes = Uuid::new_v4();
+    let random = bytes.as_bytes();
+    let hex = |slice: &[u8]| -> String {
+        use std::fmt::Write as _;
+        let mut text = String::with_capacity(slice.len() * 2);
+        for byte in slice {
+            let _ = write!(text, "{byte:02x}");
+        }
+        text
+    };
+    first_uuid(session_id).map_or_else(
+        || format!("{prefix}{}", hex(&random[..4])),
+        |uuid| format!("{prefix}{}-{}", &uuid[..8], hex(&random[..2])),
+    )
+}
+
+/// Finds the first UUID in `text` (case-insensitive, dsh `UUID` regex) and
+/// returns its hexadecimal digits without hyphens.
+fn first_uuid(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let pattern = [8_usize, 4, 4, 4, 12];
+    for start in 0..bytes.len().saturating_sub(35) {
+        let mut offset = 0;
+        let mut valid = true;
+        for (part, length) in pattern.iter().enumerate() {
+            if part > 0 {
+                if bytes.get(start + offset) != Some(&b'-') {
+                    valid = false;
+                    break;
+                }
+                offset += 1;
+            }
+            for index in 0..*length {
+                if !bytes
+                    .get(start + offset + index)
+                    .is_some_and(u8::is_ascii_hexdigit)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+            if !valid {
+                break;
+            }
+            offset += length;
+        }
+        if valid {
+            return Some(
+                bytes[start..start + 36]
+                    .iter()
+                    .filter(|byte| **byte != b'-')
+                    .map(|byte| char::from(*byte).to_ascii_lowercase())
+                    .collect(),
+            );
+        }
+    }
+    None
+}
+
 fn path_within(root: &str, path: &str) -> bool {
     path == root
         || path
@@ -1170,36 +1240,58 @@ mod tests {
             Outbound::new(fr_wire::vtable::inert_host_exports()),
             Config::default(),
         );
+        let session = "6b1f02c4-1234-4abc-8def-0123456789ab";
         let generated = service
-            .resolve(&CreateWorktreeRequest::default())
+            .resolve(session, &CreateWorktreeRequest::default())
             .expect("default resolves");
-        assert!(generated.branch.starts_with("worktree-"));
-        assert_eq!(generated.branch.len(), "worktree-".len() + 36);
+        assert!(generated.branch.starts_with("dsh-6b1f02c4-"));
+        assert_eq!(generated.branch.len(), "dsh-6b1f02c4-".len() + 4);
+        assert!(
+            generated
+                .branch
+                .trim_start_matches("dsh-6b1f02c4-")
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+        );
+        let random_only = service
+            .resolve("session-without-uuid", &CreateWorktreeRequest::default())
+            .expect("default resolves");
+        assert!(random_only.branch.starts_with("dsh-"));
+        assert_eq!(random_only.branch.len(), "dsh-".len() + 8);
         assert_eq!(generated.revision, "HEAD");
         assert_eq!(
             service
-                .resolve(&CreateWorktreeRequest {
-                    name: Some("../escape".to_owned()),
-                    from: None,
-                })
+                .resolve(
+                    session,
+                    &CreateWorktreeRequest {
+                        name: Some("../escape".to_owned()),
+                        from: None,
+                    },
+                )
                 .expect_err("traversal rejects"),
             "worktree name must be a relative Git branch name"
         );
         assert_eq!(
             service
-                .resolve(&CreateWorktreeRequest {
-                    name: Some("-flag".to_owned()),
-                    from: None,
-                })
+                .resolve(
+                    session,
+                    &CreateWorktreeRequest {
+                        name: Some("-flag".to_owned()),
+                        from: None,
+                    },
+                )
                 .expect_err("leading dash rejects"),
             "worktree name must be a relative Git branch name"
         );
         assert_eq!(
             service
-                .resolve(&CreateWorktreeRequest {
-                    name: Some("topic".to_owned()),
-                    from: Some(String::new()),
-                })
+                .resolve(
+                    session,
+                    &CreateWorktreeRequest {
+                        name: Some("topic".to_owned()),
+                        from: Some(String::new()),
+                    },
+                )
                 .expect_err("empty from rejects"),
             "worktree from must name a local commit, branch, or tag"
         );

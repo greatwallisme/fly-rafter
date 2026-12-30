@@ -244,7 +244,7 @@ pub(super) fn worktree_row() -> Schema {
         string_property(
             "name-prefix",
             &[],
-            "worktree-",
+            "dsh-",
             "Prefix for automatically generated branch and checkout names.",
         ),
         string_property(

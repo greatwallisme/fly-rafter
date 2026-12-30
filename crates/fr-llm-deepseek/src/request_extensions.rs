@@ -7,7 +7,7 @@
 //! the full mechanism is kept for structural 1:1 parity.
 
 use crate::codes::REQUEST_EXTENSION_CODE;
-use fr_llm::adapter::{AbortSignal, CallPurpose};
+use fr_llm::adapter::AbortSignal;
 use fr_llm::error::LlmError;
 use serde_json::Value;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ pub struct ExtensionRequest<'a> {
     /// Session identity carried by the model request, when present.
     pub session_id: Option<&'a str>,
     /// Auxiliary request classification, when present.
-    pub purpose: Option<CallPurpose>,
+    pub purpose: Option<&'a str>,
     /// Cancellation for request preparation; providers must stop promptly
     /// after abort.
     pub signal: Option<&'a AbortSignal>,
@@ -319,7 +319,7 @@ mod tests {
             &ExtensionRequest {
                 body: &body(),
                 session_id: Some("session-1"),
-                purpose: Some(CallPurpose::Compaction),
+                purpose: Some("compaction"),
                 signal: None,
             },
             Some(&prepare),

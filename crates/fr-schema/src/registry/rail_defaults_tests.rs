@@ -224,6 +224,8 @@ fn attachment_config_pins_the_image_limits() {
             "normalized-image-max-dimension",
             "normalized-image-max-bytes",
             "image-compression-concurrency",
+            "request-image-min-shrink-factor",
+            "request-image-byte-headroom",
         ]
     );
     for (key, expected) in [
@@ -243,6 +245,14 @@ fn attachment_config_pins_the_image_limits() {
             "{key}"
         );
     }
+    assert_eq!(
+        default_of(schema, "request-image-min-shrink-factor"),
+        serde_json::json!(1.1)
+    );
+    assert_eq!(
+        default_of(schema, "request-image-byte-headroom"),
+        serde_json::json!(0.95)
+    );
     assert_eq!(
         violations(
             schema,

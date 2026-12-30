@@ -74,6 +74,10 @@ pub struct ResponsesTranslator {
     stop_reason: Option<FinishReason>,
     saw_terminal: bool,
     settled: bool,
+    /// The first completed function call whose arguments were not one JSON
+    /// object (dsh pi-ai `argumentsError`); thrown at the terminal response
+    /// unless it stopped at the token ceiling.
+    arguments_error: Option<fr_llm::error::LlmError>,
 }
 
 impl ResponsesTranslator {
@@ -105,6 +109,7 @@ impl ResponsesTranslator {
             stop_reason: None,
             saw_terminal: false,
             settled: false,
+            arguments_error: None,
         }
     }
 
@@ -498,6 +503,20 @@ impl ResponsesTranslator {
             .and_then(Value::as_str)
             .filter(|arguments| !arguments.is_empty())
             .unwrap_or(if partial.is_empty() { "{}" } else { partial });
+        // Completed tool arguments must be one JSON object; the first
+        // failure is thrown at the terminal response (dsh pi-ai
+        // `argumentsError`) and emits no block-end.
+        if let Some(problem) = crate::json_parse::completed_tool_arguments_problem(source) {
+            if self.arguments_error.is_none() {
+                self.arguments_error = Some(fr_llm::error::invalid_tool_arguments_problem(
+                    name, &problem,
+                ));
+            }
+            if let RespBlock::ToolCall { partial_json, .. } = &mut self.blocks[position] {
+                *partial_json = None;
+            }
+            return true;
+        }
         let arguments = parse_streaming_json(Some(source)).to_string();
         let block = KnownContentBlock::ToolCall {
             id: ToolCallId::new(id.clone()),
@@ -601,6 +620,14 @@ impl ResponsesTranslator {
                 .any(|block| matches!(block, RespBlock::ToolCall { .. }))
         {
             self.stop_reason = Some(FinishReason::Known(FinishReasonKind::ToolCalls));
+        }
+        if let Some(error) = &self.arguments_error
+            && !matches!(
+                self.stop_reason,
+                Some(FinishReason::Known(FinishReasonKind::MaxTokens { .. }))
+            )
+        {
+            return Err(error.clone());
         }
         Ok(())
     }
@@ -1235,5 +1262,72 @@ mod tests {
             .clone()
             .expect("blocks");
         assert_eq!(blocks.len(), 1, "unknown items leave no block");
+    }
+    /// Completed function-call arguments that are not one JSON object fail
+    /// with `INVALID_TOOL_ARGUMENTS` at the terminal response and emit no
+    /// block-end; a max-output-token incomplete response keeps them.
+    #[test]
+    fn invalid_completed_tool_arguments_fail_unless_truncated() {
+        let mut translator = ResponsesTranslator::new("m");
+        chunks(
+            &mut translator,
+            json!({"type": "response.created", "response": {"id": "r"}}),
+        );
+        chunks(
+            &mut translator,
+            json!({"type": "response.output_item.added", "output_index": 0,
+                   "item": {"type": "function_call", "call_id": "call_1", "id": "item_1",
+                            "name": "count", "arguments": ""}}),
+        );
+        let closed = chunks(
+            &mut translator,
+            json!({"type": "response.output_item.done", "output_index": 0,
+                   "item": {"type": "function_call", "call_id": "call_1", "id": "item_1",
+                            "name": "count", "arguments": "[1]"}}),
+        );
+        assert!(!closed.iter().any(|chunk| matches!(
+            chunk,
+            StreamChunk::Known(KnownStreamChunk::BlockEnd {
+                block: ContentBlock::Known(KnownContentBlock::ToolCall { .. }),
+                ..
+            })
+        )));
+        let error = translator
+            .translate_event(&event(json!({
+                "type": "response.completed",
+                "response": {"id": "r", "status": "completed", "output": []},
+            })))
+            .expect_err("invalid arguments");
+        assert_eq!(error.code(), fr_llm::error::INVALID_TOOL_ARGUMENTS_CODE);
+        assert_eq!(
+            error.message(),
+            "Tool call \"count\": Tool arguments must be a JSON object\n\nReceived arguments:\n[1]"
+        );
+
+        let mut truncated = ResponsesTranslator::new("m");
+        chunks(
+            &mut truncated,
+            json!({"type": "response.created", "response": {"id": "r"}}),
+        );
+        chunks(
+            &mut truncated,
+            json!({"type": "response.output_item.added", "output_index": 0,
+                   "item": {"type": "function_call", "call_id": "call_1", "id": "item_1",
+                            "name": "count", "arguments": ""}}),
+        );
+        chunks(
+            &mut truncated,
+            json!({"type": "response.output_item.done", "output_index": 0,
+                   "item": {"type": "function_call", "call_id": "call_1", "id": "item_1",
+                            "name": "count", "arguments": "{\"value\":"}}),
+        );
+        truncated
+            .translate_event(&event(json!({
+                "type": "response.incomplete",
+                "response": {"id": "r", "status": "incomplete",
+                             "incomplete_details": {"reason": "max_output_tokens"}},
+            })))
+            .expect("truncated keeps");
+        truncated.end_of_stream().expect("truncated settles");
     }
 }

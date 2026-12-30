@@ -33,9 +33,18 @@ pub const DEFAULT_MAX_REQUEST_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// config.ts:60).
 pub const DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET: u64 = 2048 * 2048;
 
-/// Default raw encoded-byte target (dsh `DEFAULT_REQUEST_IMAGE_MAX_BYTES`,
-/// config.ts:62).
+/// Default hard per-image encoded-byte cap (dsh
+/// `DEFAULT_REQUEST_IMAGE_MAX_BYTES`, config.ts:62).
 pub const DEFAULT_REQUEST_IMAGE_MAX_BYTES: u64 = 1024 * 1024;
+/// Number of equal image allocations used to derive the default hard
+/// per-image byte limit (dsh `DEFAULT_REQUEST_IMAGE_BUDGET_COUNT`).
+pub const DEFAULT_REQUEST_IMAGE_BUDGET_COUNT: u64 = 20;
+/// Default maximum request image width when no override applies (dsh
+/// `DEFAULT_REQUEST_IMAGE_MAX_WIDTH`).
+pub const DEFAULT_REQUEST_IMAGE_MAX_WIDTH: u64 = 2000;
+/// Default maximum request image height when no override applies (dsh
+/// `DEFAULT_REQUEST_IMAGE_MAX_HEIGHT`).
+pub const DEFAULT_REQUEST_IMAGE_MAX_HEIGHT: u64 = 2000;
 
 /// Context capacity assumed for a model neither the entry nor the route
 /// sizes (dsh `DEFAULT_CONTEXT_WINDOW`, config.ts:65).
@@ -128,8 +137,12 @@ pub struct ResolvedRouteProfile {
     pub max_request_image_bytes: u64,
     /// Total-pixel budget for each request image version.
     pub request_image_pixel_budget: u64,
-    /// Raw encoded-byte target for each request image version.
+    /// Hard encoded-byte cap for each request image version.
     pub request_image_max_bytes: u64,
+    /// Number of equal image allocations in the aggregate request bound.
+    pub request_image_budget_count: u64,
+    /// Maximum request image width and height override, when configured.
+    pub request_image_max_dimension: Option<u64>,
     /// The frozen retry policy (fr-llm shared vocabulary).
     pub retry_policy: RetryPolicy,
 }
@@ -525,6 +538,8 @@ pub fn resolve_route_profile(
     let mut max_request_image_bytes: Option<u64> = None;
     let mut request_image_pixel_budget: Option<u64> = None;
     let mut request_image_max_bytes: Option<u64> = None;
+    let mut request_image_budget_count: Option<u64> = None;
+    let mut request_image_max_dimension: Option<u64> = None;
     let mut retry_policy_raw: Option<serde_json::Value> = None;
     for (key, member) in map {
         match key.as_str() {
@@ -657,6 +672,22 @@ pub fn resolve_route_profile(
                     )
                 })?);
             }
+            "request-image-budget-count" => {
+                request_image_budget_count = Some(member.as_u64().ok_or_else(|| {
+                    invalid(
+                        provider,
+                        "profile key \"request-image-budget-count\" must be a positive integer",
+                    )
+                })?);
+            }
+            "request-image-max-dimension" => {
+                request_image_max_dimension = Some(member.as_u64().ok_or_else(|| {
+                    invalid(
+                        provider,
+                        "profile key \"request-image-max-dimension\" must be a positive integer",
+                    )
+                })?);
+            }
             "retry-policy" => {
                 retry_policy_raw = Some(member.clone());
             }
@@ -712,6 +743,28 @@ pub fn resolve_route_profile(
             "request-image-max-bytes must be a positive safe integer",
         ));
     }
+    let request_image_budget_count =
+        request_image_budget_count.unwrap_or(DEFAULT_REQUEST_IMAGE_BUDGET_COUNT);
+    if request_image_budget_count == 0 || request_image_budget_count > SAFE_INTEGER_MAX {
+        return Err(invalid(
+            provider,
+            "request-image-budget-count must be a positive safe integer",
+        ));
+    }
+    if request_image_budget_count > max_request_image_bytes / 4 {
+        return Err(invalid(
+            provider,
+            "max-request-image-bytes must allow four base64 bytes per request-image-budget-count",
+        ));
+    }
+    if let Some(dimension) = request_image_max_dimension
+        && (dimension == 0 || dimension > SAFE_INTEGER_MAX)
+    {
+        return Err(invalid(
+            provider,
+            "request-image-max-dimension must be a positive safe integer",
+        ));
+    }
     let default_input = default_input.unwrap_or_else(|| vec![Modality::Text]);
     if default_input.is_empty() {
         return Err(invalid(
@@ -763,6 +816,8 @@ pub fn resolve_route_profile(
         max_request_image_bytes,
         request_image_pixel_budget,
         request_image_max_bytes,
+        request_image_budget_count,
+        request_image_max_dimension,
         retry_policy,
     })
 }
@@ -1001,6 +1056,29 @@ mod tests {
             ),
             "got: {err}"
         );
+    }
+    #[test]
+    fn image_budget_count_and_dimension_defaults_and_bounds() {
+        let route = resolve("p", &minimal()).expect("defaults");
+        assert_eq!(route.request_image_budget_count, 20);
+        assert_eq!(route.request_image_max_dimension, None);
+        assert_eq!(route.request_image_max_bytes, 1024 * 1024);
+        // A budget count larger than the aggregate allows four base64 bytes
+        // per share is rejected.
+        let mut profile = minimal();
+        profile["max-request-image-bytes"] = serde_json::json!(64);
+        profile["request-image-budget-count"] = serde_json::json!(17);
+        let error = resolve("p", &profile).expect_err("budget count exceeds four bytes per share");
+        assert_eq!(
+            error,
+            "fr-llm-openai: provider \"p\" max-request-image-bytes must allow four base64 bytes per request-image-budget-count"
+        );
+        let mut profile = minimal();
+        profile["request-image-budget-count"] = serde_json::json!(4);
+        profile["request-image-max-dimension"] = serde_json::json!(1000);
+        let configured = resolve("p", &profile).expect("configured");
+        assert_eq!(configured.request_image_budget_count, 4);
+        assert_eq!(configured.request_image_max_dimension, Some(1000));
     }
 }
 // Rust guideline compliant 2026-10-26

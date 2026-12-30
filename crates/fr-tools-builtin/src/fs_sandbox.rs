@@ -95,6 +95,18 @@ pub fn resolve_policy(
         .get("justification")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let escalation_present = requested.is_some()
+        || justification
+            .as_deref()
+            .is_some_and(|justification| !justification.trim().is_empty());
+    // The schema omits both fields without a sandboxing filesystem; reject
+    // them before pairing checks (dsh `resolvePolicy`).
+    if !advertised && escalation_present {
+        return Err(BodyError::tool_args(
+            "sandbox_permissions and justification are not available in this composition \
+(no sandboxing filesystem to escalate)",
+        ));
+    }
     fr_sandbox::escalation::validate_escalation_args(
         requested.as_deref(),
         justification.as_deref(),
@@ -104,15 +116,15 @@ pub fn resolve_policy(
         .policy()
         .resolve_policy(agent)
         .map_err(BodyError::plain)?;
+    if escalation_present && standing.is_none() {
+        return Err(BodyError::tool_args(
+            "sandbox_permissions and justification are not available in this composition \
+(no sandboxing filesystem to escalate)",
+        ));
+    }
     let (Some(requested), Some(justification)) = (requested, justification) else {
         return Ok(standing);
     };
-    if !advertised || standing.is_none() {
-        return Err(BodyError::plain(
-            "sandbox_permissions is not available in this composition (no sandboxing \
-filesystem to escalate)",
-        ));
-    }
     let standing = standing.expect("checked above");
     let effective = fr_sandbox::seam::SandboxMode::parse(
         standing
@@ -411,11 +423,25 @@ mod tests {
             false,
         )
         .expect_err("unadvertised refused");
+        assert_eq!(unadvertised.code.as_deref(), Some("INVALID_ARGS"));
+        assert_eq!(unadvertised.name, "ToolArgsError");
         assert_eq!(
             unadvertised.message,
-            "sandbox_permissions is not available in this composition (no sandboxing \
-filesystem to escalate)"
+            "invalid arguments: sandbox_permissions and justification are not available in \
+this composition (no sandboxing filesystem to escalate)"
         );
+        // A lone justification is rejected the same way before pairing.
+        let lone = resolve_policy(
+            &scripted,
+            &json!({ "justification": "need it" }),
+            Some("s1"),
+            "c1",
+            "write",
+            false,
+        )
+        .expect_err("unadvertised lone justification");
+        assert_eq!(lone.code.as_deref(), Some("INVALID_ARGS"));
+        assert_eq!(lone.name, "ToolArgsError");
         let mut rejected = seams();
         rejected.approval_word = "rejected".to_owned();
         let error = resolve_policy(

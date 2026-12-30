@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use fr_wire::services::{
     agent, agent_default_model, agent_presets as agent_presets_wire, attachments, llm,
-    session_persistence, session_projections, session_query, session_title, workspace,
+    session_persistence, session_projections, session_title, workspace,
 };
 
 use fr_wire::web_rpc::{RpcError, RpcResult};
@@ -1697,56 +1697,6 @@ fn open_workspace_path(args: &Value) -> RpcResult {
 
 // ---- shared helpers --------------------------------------------------
 
-/// Reads one session's whole log (the dsh `inspect`/`inspectApiSession`
-/// read: `ctx.sessionQuery.observeSession`).
-///
-/// The observation face is live-first (`session-query`'s `observe`):
-/// `{source: "live"|"prepared", header, inheritedEventCount, events}`. Going
-/// through it — rather than the persistence cold read — is what keeps the
-/// follow snapshot's cursor equal to the live bus sequence: the cold read
-/// serves disk batches that lag the live log and synthesize open-turn closers,
-/// so a snapshot taken from it hands the gateway a cursor the next live event
-/// then skips past (`session event stream skipped seq N`).
-///
-/// The reply is reshaped into the `{header, inheritedEventCount, events}`
-/// document every reader in this module already consumes.
-fn read_log(services: &dyn Services, session_id: &str) -> Result<Option<Value>, String> {
-    let reply = match services.call(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        &json!({ "id": session_id }),
-    ) {
-        Ok(reply) => reply,
-        // An absent session is the query face's not-found refusal, not a
-        // transport fault: the callers below map `Ok(None)` to
-        // `session/not-found` (the dsh not-found arm), so swallowing this
-        // one code keeps that behavior while every real fault still surfaces
-        // as `gateway/internal`.
-        Err(error) if error.contains("SESSION_QUERY_SESSION_NOT_FOUND") => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if reply.get("header").is_none_or(Value::is_null) {
-        return Ok(None);
-    }
-    let mut log = serde_json::Map::new();
-    log.insert(
-        "header".to_owned(),
-        reply.get("header").cloned().unwrap_or(Value::Null),
-    );
-    log.insert(
-        "inheritedEventCount".to_owned(),
-        reply
-            .get("inheritedEventCount")
-            .cloned()
-            .unwrap_or_else(|| json!(0)),
-    );
-    log.insert(
-        "events".to_owned(),
-        reply.get("events").cloned().unwrap_or_else(|| json!([])),
-    );
-    Ok(Some(Value::Object(log)))
-}
-
 /// One stored session header's `origin` word (`None` when the read fails or
 /// the header carries none).
 fn header_origin(services: &dyn Services, session_id: &str) -> Option<String> {
@@ -2182,39 +2132,24 @@ fn projection_baseline(services: &dyn Services) -> Result<Value, RpcResult> {
 }
 
 /// The `session.attachment` unary endpoint (the dsh `commands.attachment`): read
-/// one image proven reachable from the addressed session's log.
+/// one durable image using the supplied complete reference without consulting
+/// Session history.
 ///
-/// The staged upload receipt is never an authorization token: only an attachment
-/// the session log already references can be read.
+/// Connection authentication and gateway permission checks still apply; any
+/// identity authorized to call the endpoint for the supplied `sessionId` may
+/// read an image in the same store, including one referenced only by another
+/// Session or by no Session. The handler does not check image membership or
+/// Session existence.
 fn attachment(services: &dyn Services, args: &Value) -> RpcResult {
-    let session_id = match require_string(args, "sessionId") {
-        Ok(id) => id,
-        Err(error) => return error,
+    if let Err(error) = require_string(args, "sessionId") {
+        return error;
+    }
+    let Some(reference) = args.get("attachment").filter(|value| value.is_object()) else {
+        return bad_request("attachment must be an object");
     };
-    let attachment_id = match require_string(args, "attachmentId") {
-        Ok(id) => id,
-        Err(error) => return error,
-    };
-    let log = match read_log(services, &session_id) {
-        Ok(Some(log)) => log,
-        Ok(None) => return session_not_found(&session_id),
-        Err(error) => {
-            return internal(format!(
-                "attachment authorization unavailable for session \"{session_id}\": {error}"
-            ));
-        }
-    };
-    let events = log
-        .get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let Some(reference) = referenced_image(&events, &attachment_id) else {
-        return failure(
-            "session/attachment-invalid",
-            "Image is not referenced by this session.",
-            json!({ "reason": "ATTACHMENT_NOT_REFERENCED" }),
-        );
+    let reference: fr_wire::ImageAttachmentRef = match serde_json::from_value(reference.clone()) {
+        Ok(reference) => reference,
+        Err(error) => return bad_request(format!("attachment is invalid: {error}")),
     };
     match services.call(
         attachments::SERVICE_NAME,
@@ -2222,18 +2157,21 @@ fn attachment(services: &dyn Services, args: &Value) -> RpcResult {
         &json!({ "ref": reference }),
     ) {
         Ok(reply) => {
-            let stored = reply.get("ref").cloned().unwrap_or(reference);
+            let stored = reply
+                .get("ref")
+                .cloned()
+                .unwrap_or_else(|| json!(reference));
             let data = reply.get("data").cloned().unwrap_or(Value::Null);
             RpcResult::value(json!({ "attachment": stored, "data": data }))
         }
         // The read face answers `AttachmentError` as `{error:{code}}`; any other
         // failure is internal and never echoes a host path.
-        Err(error) => attachment_error_code(&error).map_or_else(
+        Err(error) => attachment_error_detail(&error).map_or_else(
             || internal("Unable to read image attachment."),
-            |reason| {
+            |(message, reason)| {
                 failure(
                     "session/attachment-invalid",
-                    "Image is not available.",
+                    message,
                     json!({ "reason": reason }),
                 )
             },
@@ -2241,95 +2179,27 @@ fn attachment(services: &dyn Services, args: &Value) -> RpcResult {
     }
 }
 
-/// Finds an image block in the log events whose attachment id matches (the dsh
-/// `referencedImage`/`imageInEvent`).
-fn referenced_image(events: &[Value], attachment_id: &str) -> Option<Value> {
-    events
-        .iter()
-        .find_map(|event| image_in_event(event, attachment_id))
-}
-
-/// The `attachment` reference of one `image` content block in an event, when its
-/// `attachmentId` matches (the dsh `imageInEvent`).
-///
-/// dsh reads the first-party content field each event type declares: `content`
-/// for user/tool-dispatch messages, `message.content` for system/developer/tool
-/// results, `inserted[].content` for inbox splices, and `summary`/`rawOutput`
-/// for compaction. fr stores the same payloads under `data`, so the switch must
-/// mirror dsh or a genuinely-referenced image is reported unreadable.
-fn image_in_event(event: &Value, attachment_id: &str) -> Option<Value> {
-    let data = event.get("data")?;
-    let kind = event
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    match kind {
-        "user/message" | "tool/ptc-dispatch" => {
-            image_in_content(data.get("content"), attachment_id)
-        }
-        "system/message" | "developer/message" | "tool/result" | "team/message/queued" => {
-            image_in_content(
-                data.get("message")
-                    .and_then(|message| message.get("content")),
-                attachment_id,
-            )
-        }
-        "agent/inbox/spliced" => data
-            .get("inserted")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find_map(|message| image_in_content(message.get("content"), attachment_id)),
-        "compaction/summary" => image_in_content(data.get("summary"), attachment_id)
-            .or_else(|| image_in_content(data.get("rawOutput"), attachment_id)),
-        "assistant/message" => image_in_content(
-            data.get("message")
-                .and_then(|message| message.get("content")),
-            attachment_id,
-        ),
-        _ => None,
-    }
-}
-
-/// The matching image reference inside one content array (the dsh `imageBlockIn`).
-fn image_in_content(content: Option<&Value>, attachment_id: &str) -> Option<Value> {
-    content?.as_array()?.iter().find_map(|block| {
-        if block.get("type").and_then(Value::as_str) != Some("image") {
-            return None;
-        }
-        let reference = block.get("attachment")?;
-        reference
-            .get("attachmentId")
+/// Extracts one `AttachmentError` document's message and code from a service
+/// failure string.
+fn attachment_error_detail(error: &str) -> Option<(String, String)> {
+    fn detail_of(document: &Value) -> Option<(String, String)> {
+        let body = document.get("attachmentError")?;
+        let code = body.get("code").and_then(Value::as_str)?.to_owned();
+        let message = body
+            .get("message")
             .and_then(Value::as_str)
-            .is_some_and(|id| id == attachment_id)
-            .then(|| reference.clone())
-    })
-}
-
-/// The `AttachmentError` code carried by one failed read (the dsh
-/// `error.code` on an `AttachmentError`), or `None` for a non-attachment failure.
-///
-/// The read face answers a failure with a `{attachmentError:{code,message}}`
-/// body. The direct face surfaces that body verbatim as the error string; a
-/// dougong transport wrapper may embed it inside a `{code,class,message}`
-/// document whose `message` carries the body. Both are searched, so a genuine
-/// `AttachmentError` keeps its code instead of collapsing to `gateway/internal`.
-fn attachment_error_code(error: &str) -> Option<String> {
-    fn code_of(document: &Value) -> Option<String> {
-        document
-            .get("attachmentError")
-            .and_then(|body| body.get("code"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+            .unwrap_or("Image is not available.")
+            .to_owned();
+        Some((message, code))
     }
     let start = error.find('{')?;
     let document: Value = serde_json::from_str(&error[start..]).ok()?;
-    code_of(&document).or_else(|| {
+    detail_of(&document).or_else(|| {
         // A nested transport wrapper: the attachment body rides in `message`.
         document
             .get("message")
             .and_then(Value::as_str)
-            .and_then(attachment_error_code)
+            .and_then(attachment_error_detail)
     })
 }
 

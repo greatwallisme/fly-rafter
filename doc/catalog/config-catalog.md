@@ -111,7 +111,7 @@ Plugins: 67.
 
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 30000 | — | Milliseconds one git command may run before the turn's record is abandoned. |
+| `timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 3000 | — | Milliseconds one git command may run before the turn's record is abandoned. |
 | `output-max-bytes` | integer 或 null 或 表达式（!!js） | 否 | 8388608 | — | Bytes of git output retained per command; a larger diff listing abandons the record. |
 | `max-files` | integer 或 null 或 表达式（!!js） | 否 | 500 | — | Maximum files carried by one summary; the total still reports the complete count. |
 | `max-file-bytes` | integer 或 null 或 表达式（!!js） | 否 | 2097152 | — | Bytes a file may hold to be captured around a file-tool edit or read from a snapshot for its comparison. |
@@ -274,6 +274,8 @@ Plugins: 67.
 | `reasoning-effort` | string 或 null 或 表达式（!!js） | 否 | — | — | Default thinking effort; absent means the adapter's own default applies. |
 | `base-url` | string 或 null 或 表达式（!!js） | 否 | — | — | Endpoint base; `$DEEPSEEK_BASE_URL` (trusted layers) overrides at activation. |
 | `api-key-env` | string 或 null 或 表达式（!!js） | 否 | DEEPSEEK_API_KEY | — | Environment variable carrying the DeepSeek API key. |
+| `models-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 5000 | — | Deadline of one model-listing request and of a first-use wait, in milliseconds. |
+| `models-max-age-ms` | integer 或 null 或 表达式（!!js） | 否 | 600000 | — | Interval between automatic model-listing refreshes after first use, in milliseconds; zero refreshes on each access only. |
 
 ## `fr-llm-openai`
 
@@ -1063,7 +1065,7 @@ section。
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `directory` | string 或 null 或 表达式（!!js） | 否 | .agents/worktrees | — | Relative checkout pool inside the source repository. |
-| `name-prefix` | string 或 null 或 表达式（!!js） | 否 | worktree- | — | Prefix for automatically generated branch and checkout names. |
+| `name-prefix` | string 或 null 或 表达式（!!js） | 否 | dsh- | — | Prefix for automatically generated branch and checkout names. |
 | `git-command` | string 或 null 或 表达式（!!js） | 否 | git | — | Executable name or absolute execution-world path of a Git release that honors GIT_NO_LAZY_FETCH. |
 | `node-command` | string 或 null 或 表达式（!!js） | 否 | node | — | Node executable used for sandboxed directory allocation. |
 | `timeout-ms` | number 或 null 或 表达式（!!js） | 否 | 60000.0 | — | Deadline in milliseconds for one command. |

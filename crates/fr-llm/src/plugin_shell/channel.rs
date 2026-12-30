@@ -441,8 +441,16 @@ fn require_failure(text: &str) -> LlmError {
         .get("code")
         .and_then(serde_json::Value::as_str)
         .unwrap_or(TRANSPORT_CODE);
-    LlmError::try_new(message, code, None, None, None, None)
-        .expect("the recovered face failure is non-empty")
+    LlmError::from_failure(&fr_wire::Failure {
+        message: message.to_owned(),
+        code: code.to_owned(),
+        status: None,
+        provider_retry_after_ms: None,
+        request_id: None,
+        trace_id: None,
+        offload_images: None,
+    })
+    .expect("the recovered face failure is non-empty")
 }
 
 /// The [`GenerationSource`] over one provider plugin's generation-face

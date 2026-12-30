@@ -43,3 +43,6 @@ M5 workspace-changes 域：按顶层 turn 汇总 git 工作树快照的改动文
 - `cargo test -p fr-changes`（33：paths/numstat/capture/compare/git/recorder 各面 + webApi 可选 grant 的三条 setup 测试；git 用例用 `scratch::TempDir` 守卫清理）。
 - 路由合约：`specs/generated/task-req-fr-web-w1d-api.spec.md`（`/api/changes.summary` / `/api/changes.diff` 的 400/404/500、五字段投影、`cache-control: no-store`）；消费面：W5-e3 交付物卡 `specs/generated/task-req-fr-web-w5e3-components.spec.md`。
 - 装配回执：W5-g 收口记录于 `.planning/2026-11-22-m5-web-entry/`；`crates/fr/tests/residue.rs` 钉 `fr-changes-` 临时目录零残留。
+
+## 0.4 对齐（Phase 9 切片 2）
+- `timeout-ms` 默认值 30000 → 3000（`DEFAULT_TIMEOUT_MS`、`GitLimits`、schema 行、web/tui bundle、catalog）。

@@ -29,7 +29,17 @@ pub const DEFAULT_MAX_REQUEST_FILES_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum number of represented images per chat request (dsh
 /// `request-pricing.ts`).
 pub const DEFAULT_MAX_IMAGES_PER_REQUEST: u64 = 600;
+/// Fixed provider hard limit on one encoded request image (dsh
+/// `defaults.ts` `MAX_IMAGE_BYTES`).
+pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 /// Encoded-byte target for one deterministic request preview when a catalog
 /// entry declares image input without an explicit bound (dsh
-/// `request-pricing.ts`).
-pub const DEFAULT_REQUEST_IMAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// `request-pricing.ts` `DEFAULT_REQUEST_IMAGE_TARGET_BYTES`).
+pub const DEFAULT_REQUEST_IMAGE_TARGET_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Default deadline of one model-listing request and of a first-use wait
+/// (dsh `DEFAULT_MODELS_TIMEOUT_MS`).
+pub const DEFAULT_MODELS_TIMEOUT_MS: u64 = 5_000;
+/// Default interval between automatic listing refreshes after first use
+/// (dsh `DEFAULT_MODELS_MAX_AGE_MS`).
+pub const DEFAULT_MODELS_MAX_AGE_MS: u64 = 600_000;

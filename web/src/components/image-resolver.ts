@@ -54,9 +54,20 @@ export function useImageResolver(
     const cached = cache.current.get(attachment.attachmentId)
     if (cached !== undefined) return cached
     inflight.current.add(attachment.attachmentId)
+    const reference: Record<string, unknown> = {
+      attachmentId: attachment.attachmentId,
+    }
+    if (attachment.mediaType !== undefined) reference.mediaType = attachment.mediaType
+    if (attachment.bytes !== undefined) reference.bytes = attachment.bytes
+    if (attachment.width !== undefined) reference.width = attachment.width
+    if (attachment.height !== undefined) reference.height = attachment.height
+    if (attachment.name !== undefined) reference.name = attachment.name
+    if (attachment.originalDimensions !== undefined) {
+      reference.originalDimensions = attachment.originalDimensions
+    }
     void callApi<AttachmentReply>(rpc, 'session/attachment', {
       sessionId,
-      attachmentId: attachment.attachmentId,
+      attachment: reference,
     })
       .then((reply) => {
         const data = reply.data

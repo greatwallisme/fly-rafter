@@ -1,4 +1,4 @@
-use super::{RequestFailure, route_image_target, static_error, transport_wrapped};
+use super::{RequestFailure, route_image_target, static_error};
 use crate::codes::UNSUPPORTED_REASONING_EFFORT_CODE;
 use crate::config::ResolvedRouteProfile;
 use crate::models::LevelMapping;
@@ -331,7 +331,12 @@ pub(super) fn resolve_versions(
                 Ok(version) => {
                     versions.insert(attachment.attachment_id.clone(), version);
                 }
-                Err(_failed) => return Err(RequestFailure::Direct(transport_wrapped())),
+                Err(failed) => {
+                    return Err(RequestFailure::Direct(LlmError::from_static(
+                        failed.message(),
+                        failed.code(),
+                    )));
+                }
             }
         }
     }

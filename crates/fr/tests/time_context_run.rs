@@ -129,6 +129,10 @@ impl MockMessages {
                         common::answer_title_rejection(&mut stream);
                         continue;
                     }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
+                        continue;
+                    }
                     common::answer_scripted(&mut stream, SSE_BODY);
                     served = true;
                 } else {
@@ -478,6 +482,10 @@ impl MockTwoSteps {
                 let request = common::read_http_request(&mut stream);
                 if common::is_title_request(&request) {
                     common::answer_title_rejection(&mut stream);
+                    continue;
+                }
+                if common::is_model_listing_request(&request) {
+                    common::answer_model_listing(&mut stream);
                     continue;
                 }
                 // Step one asks for the tool, step two settles.

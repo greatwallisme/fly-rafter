@@ -222,6 +222,10 @@ impl DynamicMessages {
                                 common::answer_title_rejection(&mut stream);
                                 return;
                             }
+                            if common::is_model_listing_request(&request) {
+                                common::answer_model_listing(&mut stream);
+                                return;
+                            }
                             let parsed = request_json(&request);
                             let latest = latest_message_text(&parsed);
                             let sent_child = Arc::clone(&sent);

@@ -427,17 +427,10 @@ pub(super) fn handle_error_response(
     let failure = provider_error(&raw, Some(status), Some(&lookup), (dependencies.now_ms)());
     let message = files.error_message(status, failure.message(), &detail);
     let facts = failure.failure();
-    let rebuilt = LlmError::try_new(
-        &message,
-        &facts.code,
-        facts.status,
-        facts.provider_retry_after_ms,
-        facts
-            .request_id
-            .as_ref()
-            .map(fr_wire::ProviderRequestId::as_str),
-        facts.offload_images,
-    )
+    let rebuilt = LlmError::from_failure(&fr_wire::Failure {
+        message,
+        ..facts.clone()
+    })
     .and_then(|error| {
         error.with_trace_id(
             facts
@@ -450,17 +443,23 @@ pub(super) fn handle_error_response(
     Err(RequestFailure::Llm(rebuilt))
 }
 
+/// Re-raises one attachment-store failure with its own code (dsh
+/// `AttachmentError` escaping the adapter records its code on `turn/end`).
+pub(super) fn attachment_failure(error: &fr_attachment::AttachmentError) -> LlmError {
+    LlmError::from_static(error.message(), error.code())
+}
+
 pub(super) fn failure_of_prepare(error: PrepareImagesError) -> RequestFailure {
     match error {
         PrepareImagesError::Llm(error) => RequestFailure::Llm(error),
-        PrepareImagesError::Attachment(error) => RequestFailure::Other(error.message().to_owned()),
+        PrepareImagesError::Attachment(error) => RequestFailure::Llm(attachment_failure(&error)),
     }
 }
 
 pub(super) fn failure_of_store(error: FileStoreError) -> RequestFailure {
     match error {
         FileStoreError::Llm(error) => RequestFailure::Llm(error),
-        FileStoreError::Attachment(error) => RequestFailure::Other(error.message().to_owned()),
+        FileStoreError::Attachment(error) => RequestFailure::Llm(attachment_failure(&error)),
         FileStoreError::Index { message } => RequestFailure::Other(message),
     }
 }

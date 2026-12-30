@@ -28,7 +28,7 @@ pub(super) fn changes_row() -> Schema {
             "timeout-ms",
             1,
             None,
-            30_000,
+            3_000,
             "Milliseconds one git command may run before the turn's record is abandoned.",
         ),
         integer_property(

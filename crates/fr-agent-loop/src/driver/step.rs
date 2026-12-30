@@ -28,7 +28,15 @@ fn pre_step_dispatch_error(error: &crate::outbound::DispatchError) -> DriverErro
     if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&error.detail)
         && let Some(code) = value.get("code").and_then(serde_json::Value::as_str)
         && let Some(message) = value.get("error").and_then(serde_json::Value::as_str)
-        && let Ok(llm) = fr_llm::error::LlmError::try_new(message, code, None, None, None, None)
+        && let Ok(llm) = fr_llm::error::LlmError::from_failure(&fr_wire::Failure {
+            message: message.to_owned(),
+            code: code.to_owned(),
+            status: None,
+            provider_retry_after_ms: None,
+            request_id: None,
+            trace_id: None,
+            offload_images: None,
+        })
     {
         return DriverError::Llm(llm);
     }

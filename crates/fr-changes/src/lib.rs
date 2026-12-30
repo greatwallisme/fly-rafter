@@ -32,7 +32,7 @@ pub use paths::canonical_path;
 pub use recorder::{RecorderEnvironment, TurnRecorder};
 
 /// The five default bounds (the dsh `Config` defaults, kebab-case keys).
-pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_TIMEOUT_MS: u64 = 3_000;
 /// The dsh `outputMaxBytes` default: 8 MiB of git output per command.
 pub const DEFAULT_OUTPUT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// The dsh `maxFiles` default.
@@ -115,3 +115,6 @@ fn positive_integer(value: &serde_json::Value, field: &str) -> Result<u64, Strin
     }
     u64::try_from(number).map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+mod tests;

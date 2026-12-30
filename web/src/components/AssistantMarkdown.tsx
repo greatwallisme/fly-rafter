@@ -30,9 +30,11 @@ export type AssistantBlock =
 export interface ImageAttachment {
   readonly attachmentId: string
   readonly mediaType?: string
+  readonly bytes?: number
   readonly name?: string
   readonly width?: number
   readonly height?: number
+  readonly originalDimensions?: { readonly width: number, readonly height: number }
 }
 
 /** Props of one assistant message body. */
@@ -206,14 +208,24 @@ function imageAttachmentOf(ref: Record<string, unknown>): ImageAttachment {
   const attachment: {
     attachmentId: string
     mediaType?: string
+    bytes?: number
     name?: string
     width?: number
     height?: number
+    originalDimensions?: { readonly width: number, readonly height: number }
   } = { attachmentId: ref.attachmentId as string }
   if (typeof ref.mediaType === 'string') attachment.mediaType = ref.mediaType
+  if (typeof ref.bytes === 'number') attachment.bytes = ref.bytes
   if (typeof ref.name === 'string') attachment.name = ref.name
   if (typeof ref.width === 'number') attachment.width = ref.width
   if (typeof ref.height === 'number') attachment.height = ref.height
+  const original = ref.originalDimensions
+  if (typeof original === 'object' && original !== null) {
+    const dims = original as Record<string, unknown>
+    if (typeof dims.width === 'number' && typeof dims.height === 'number') {
+      attachment.originalDimensions = { width: dims.width, height: dims.height }
+    }
+  }
   return attachment
 }
 

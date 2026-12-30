@@ -40,7 +40,11 @@ pub(super) fn register_tools(
         (
             "bash",
             crate::schema::bash_description(),
-            crate::schema::bash_parameters(true, advertise_escalation, true),
+            crate::schema::bash_parameters(
+                terminal_config.enable_run_in_background,
+                advertise_escalation,
+                true,
+            ),
             crate::schema::shell_output_schema(),
             false,
             crate::service::METHOD_BASH_EXECUTE,
@@ -54,7 +58,11 @@ pub(super) fn register_tools(
         (
             "pwsh",
             crate::schema::pwsh_description(advertise_escalation),
-            crate::schema::pwsh_parameters(true, advertise_escalation, true),
+            crate::schema::pwsh_parameters(
+                terminal_config.enable_run_in_background,
+                advertise_escalation,
+                true,
+            ),
             crate::schema::shell_output_schema(),
             false,
             crate::service::METHOD_PWSH_EXECUTE,

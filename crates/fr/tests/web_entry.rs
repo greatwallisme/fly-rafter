@@ -1607,6 +1607,10 @@ impl WebMockProvider {
                         common::answer_title_rejection(&mut stream);
                         continue;
                     }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
+                        continue;
+                    }
                     let body = bodies[served.min(bodies.len() - 1)];
                     common::answer_scripted(&mut stream, body);
                     served += 1;

@@ -132,9 +132,13 @@ fn assert_image_capable_route(
                 .any(|modality| modality == "image" || modality.as_str() == Some("image"))
         });
     if !declares_image {
-        return Err(BodyError::plain(format!(
-            "cannot read \"{requested_path}\" as an image: model \"{model}\" does not declare image input; switch to an image-capable model to read images"
-        )));
+        return Err(BodyError {
+            code: Some("MODEL_DOES_NOT_SUPPORT_IMAGES".to_owned()),
+            name: "ImageInputError".to_owned(),
+            message: format!(
+                "cannot read \"{requested_path}\" as an image: model \"{model}\" does not declare image input; switch to an image-capable model to read images"
+            ),
+        });
     }
     Ok(())
 }
@@ -1009,6 +1013,8 @@ mod tests {
             Some("session-1"),
         )
         .expect_err("text only");
+        assert_eq!(error.code.as_deref(), Some("MODEL_DOES_NOT_SUPPORT_IMAGES"));
+        assert_eq!(error.name, "ImageInputError");
         assert!(
             error.message.ends_with(
                 " does not declare image input; switch to an image-capable model to read images",

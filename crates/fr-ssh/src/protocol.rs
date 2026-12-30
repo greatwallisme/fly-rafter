@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Wire version shared by the installed helper and client package.
-pub const SSH_PROTOCOL_VERSION: u32 = 2;
+/// Wire version shared by the client package, the installed helper and its
+/// embedded PTC worker.
+pub const SSH_PROTOCOL_VERSION: u32 = 3;
 /// Maximum prepared or running process handles owned by one helper.
 pub const SSH_MAX_PROCESS_HANDLES: usize = 128;
 /// Maximum open text iterators owned by one helper.

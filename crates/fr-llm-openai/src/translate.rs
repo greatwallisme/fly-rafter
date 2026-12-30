@@ -280,11 +280,8 @@ impl Translator {
         }
         let chunks = self.apply_delta(choice.get("delta"));
         if let Some(FinishReason::Known(FinishReasonKind::Error { failure })) = &self.reason {
-            return Err(
-                LlmError::try_new(&failure.message, &failure.code, None, None, None, None).expect(
-                    "mapped stop-reason messages and codes satisfy the LlmError invariants",
-                ),
-            );
+            return Err(LlmError::from_failure(failure)
+                .expect("mapped stop-reason messages and codes satisfy the LlmError invariants"));
         }
         Ok(chunks)
     }
@@ -396,45 +393,13 @@ impl Translator {
             .blocks
             .iter()
             .any(|block| matches!(block, OpenBlock::ToolCall { .. }));
-        // Kinds captured before the close loop replaces the blocks (the
-        // replay envelope needs them after); the reasoning block's field
-        // signature is its fallback when no `reasoning_details` streamed.
-        let kinds: Vec<&'static str> = self.blocks.iter().map(OpenBlock::kind).collect();
+        // The reasoning block's field signature is its fallback when no
+        // `reasoning_details` streamed.
         let reasoning_field = self.blocks.iter().find_map(|block| match block {
             OpenBlock::Reasoning { signature, .. } => *signature,
             _ => None,
         });
-        for local in 0..self.blocks.len() {
-            let block = std::mem::replace(
-                &mut self.blocks[local],
-                OpenBlock::Text {
-                    text: String::new(),
-                },
-            );
-            let content = match block {
-                OpenBlock::Text { text } => KnownContentBlock::Text { text },
-                OpenBlock::Reasoning { text, .. } => KnownContentBlock::Reasoning { text },
-                OpenBlock::ToolCall {
-                    id,
-                    name,
-                    partial_arguments,
-                } => {
-                    // The single toolcall_end lenient parse (Q75-C): parsed
-                    // then stringified back to the durable raw form.
-                    let parsed = parse_streaming_json(Some(&partial_arguments));
-                    KnownContentBlock::ToolCall {
-                        id: ToolCallId::new(id),
-                        name,
-                        arguments: parsed.to_string(),
-                    }
-                }
-            };
-            chunks.push(StreamChunk::Known(KnownStreamChunk::BlockEnd {
-                index: local as u64,
-                block: ContentBlock::Known(content),
-            }));
-        }
-
+        let mut emitted_kinds: Vec<&'static str> = Vec::new();
         // dsh post-loop: without a finish reason on a non-supporting
         // endpoint the content decides (tool calls → toolUse, else stop);
         // a supporting endpoint without one is a thrown error.
@@ -454,13 +419,62 @@ impl Translator {
                 ));
             }
         };
+        let truncated = matches!(
+            reason,
+            FinishReason::Known(FinishReasonKind::MaxTokens { .. })
+        );
+        for local in 0..self.blocks.len() {
+            let block = std::mem::replace(
+                &mut self.blocks[local],
+                OpenBlock::Text {
+                    text: String::new(),
+                },
+            );
+            let kind = block.kind();
+            let content = match block {
+                OpenBlock::Text { text } => KnownContentBlock::Text { text },
+                OpenBlock::Reasoning { text, .. } => KnownContentBlock::Reasoning { text },
+                OpenBlock::ToolCall {
+                    id,
+                    name,
+                    partial_arguments,
+                } => {
+                    // Completed tool arguments must be one JSON object; a
+                    // length-limited run keeps the malformed call without
+                    // emitting its block-end (dsh pi-ai `argumentsError`).
+                    if let Some(problem) =
+                        crate::json_parse::completed_tool_arguments_problem(&partial_arguments)
+                    {
+                        if truncated {
+                            continue;
+                        }
+                        return Err(fr_llm::error::invalid_tool_arguments_problem(
+                            &name, &problem,
+                        ));
+                    }
+                    // The single toolcall_end lenient parse (Q75-C): parsed
+                    // then stringified back to the durable raw form.
+                    let parsed = parse_streaming_json(Some(&partial_arguments));
+                    KnownContentBlock::ToolCall {
+                        id: ToolCallId::new(id),
+                        name,
+                        arguments: parsed.to_string(),
+                    }
+                }
+            };
+            chunks.push(StreamChunk::Known(KnownStreamChunk::BlockEnd {
+                index: local as u64,
+                block: ContentBlock::Known(content),
+            }));
+            emitted_kinds.push(kind);
+        }
         self.settled = true;
         chunks.push(StreamChunk::Known(KnownStreamChunk::Usage {
             usage: self.usage,
         }));
         chunks.push(StreamChunk::Known(KnownStreamChunk::Finish {
             reason,
-            replay_state: Some(self.replay_envelope(&kinds, reasoning_field)),
+            replay_state: Some(self.replay_envelope(&emitted_kinds, reasoning_field)),
             request_id: None,
             trace_id: None,
         }));
@@ -622,7 +636,7 @@ mod tests {
                 .translate_chunk(&chunk(json!({
                     "choices": [{"delta": {"tool_calls": [
                         {"index": 0, "id": "c1", "function": {"name": "sh", "arguments": "{\"cm"}},
-                        {"index": 0, "function": {"arguments": "d\":\"ls\"}}"}},
+                        {"index": 0, "function": {"arguments": "d\":\"ls\"}"}},
                     ]}}],
                 })))
                 .expect("tool deltas"),
@@ -791,6 +805,73 @@ mod tests {
             panic!("finish expected");
         };
         assert_eq!(*reason, FinishReason::Known(FinishReasonKind::Stop));
+    }
+
+    /// Completed tool arguments that are not one JSON object fail with
+    /// `INVALID_TOOL_ARGUMENTS` and emit no block-end; a length-limited run
+    /// keeps the truncated call without error (dsh pi-ai `argumentsError`).
+    #[test]
+    fn invalid_completed_tool_arguments_fail_unless_truncated() {
+        let mut translator = Translator::new("m", true);
+        translator
+            .translate_chunk(&chunk(json!({
+                "choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "id": "c1", "function": {"name": "count", "arguments": "{\"value\":\"unfinished"}},
+                ]}}],
+            })))
+            .expect("tool delta");
+        translator
+            .translate_chunk(&chunk(json!({
+                "choices": [{"finish_reason": "tool_calls", "delta": {}}],
+            })))
+            .expect("finish reason");
+        let error = translator.end_of_stream().expect_err("invalid arguments");
+        assert_eq!(error.code(), fr_llm::error::INVALID_TOOL_ARGUMENTS_CODE);
+        assert!(error.message().contains("{\"value\":\"unfinished"));
+        assert!(error.message().starts_with("Tool call \"count\": "));
+
+        let mut non_object = Translator::new("m", true);
+        non_object
+            .translate_chunk(&chunk(json!({
+                "choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "id": "c1", "function": {"name": "count", "arguments": "[1]"}},
+                ]}}],
+            })))
+            .expect("tool delta");
+        non_object
+            .translate_chunk(&chunk(json!({
+                "choices": [{"finish_reason": "tool_calls", "delta": {}}],
+            })))
+            .expect("finish reason");
+        let error = non_object
+            .end_of_stream()
+            .expect_err("non-object arguments");
+        assert_eq!(
+            error.message(),
+            "Tool call \"count\": Tool arguments must be a JSON object\n\nReceived arguments:\n[1]"
+        );
+
+        let mut truncated = Translator::new("m", true);
+        truncated
+            .translate_chunk(&chunk(json!({
+                "choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "id": "c1", "function": {"name": "count", "arguments": "{\"value\":"}},
+                ]}}],
+            })))
+            .expect("tool delta");
+        truncated
+            .translate_chunk(&chunk(json!({
+                "choices": [{"finish_reason": "length", "delta": {}}],
+            })))
+            .expect("finish reason");
+        let chunks = truncated.end_of_stream().expect("truncated keeps");
+        assert!(!chunks.iter().any(|chunk| matches!(
+            chunk,
+            StreamChunk::Known(KnownStreamChunk::BlockEnd {
+                block: ContentBlock::Known(KnownContentBlock::ToolCall { .. }),
+                ..
+            })
+        )));
     }
 
     /// An error finish reason throws with the verbatim mapped message (the

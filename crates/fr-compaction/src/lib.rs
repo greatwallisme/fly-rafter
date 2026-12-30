@@ -37,6 +37,10 @@
 //!   fr models them as `u64` (`fr_wire::SessionSeq`), so the shadow-event
 //!   payload structs serialize the same wire shapes.
 
+/// The auxiliary request purpose this producer declares (dsh
+/// `LlmRequestPurposeMap` declaration in `compaction-basic/types`).
+pub const COMPACTION_PURPOSE: &str = "compaction";
+
 pub mod brand;
 pub mod checkpoint;
 pub mod command_face;

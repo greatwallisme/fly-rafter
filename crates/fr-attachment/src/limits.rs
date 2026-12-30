@@ -84,8 +84,15 @@ impl ImageAttachmentLimits {
     }
 }
 
+/// Default minimum shrink divisor for oversized request images (dsh
+/// `DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR`).
+pub const DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR: f64 = 1.1;
+/// Default hard-limit headroom fraction (dsh
+/// `DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM`).
+pub const DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM: f64 = 0.95;
+
 /// The local store configuration (the dsh `attachment-local` `Config`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AttachmentConfig {
     /// Explicit harness home; omitted follows `FR_HOME`, then `~/.fly-rafter`.
     pub home: Option<String>,
@@ -107,6 +114,12 @@ pub struct AttachmentConfig {
     pub normalized_image_max_bytes: u64,
     /// Maximum simultaneous image transformations in this instance.
     pub image_compression_concurrency: usize,
+    /// Minimum divisor of the long edge after an oversized encoding
+    /// (dsh `requestImageMinShrinkFactor`, greater than one).
+    pub request_image_min_shrink_factor: f64,
+    /// Fraction of the hard byte limit used to estimate the next size
+    /// (dsh `requestImageByteHeadroom`, in (0, 1]).
+    pub request_image_byte_headroom: f64,
 }
 
 impl AttachmentConfig {
@@ -124,6 +137,8 @@ impl AttachmentConfig {
             normalized_image_max_dimension: DEFAULT_NORMALIZED_IMAGE_MAX_DIMENSION,
             normalized_image_max_bytes: DEFAULT_NORMALIZED_IMAGE_MAX_BYTES,
             image_compression_concurrency: DEFAULT_IMAGE_COMPRESSION_CONCURRENCY,
+            request_image_min_shrink_factor: DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR,
+            request_image_byte_headroom: DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM,
         }
     }
 
@@ -164,6 +179,23 @@ impl AttachmentConfig {
             return Err(format!(
                 "fr-attachment: image-compression-concurrency must be an integer from 1 through {MAX_IMAGE_COMPRESSION_CONCURRENCY}"
             ));
+        }
+        if !self.request_image_min_shrink_factor.is_finite()
+            || self.request_image_min_shrink_factor <= 1.0
+        {
+            return Err(
+                "fr-attachment: request-image-min-shrink-factor must be a finite number greater than one"
+                    .to_owned(),
+            );
+        }
+        if !self.request_image_byte_headroom.is_finite()
+            || self.request_image_byte_headroom <= 0.0
+            || self.request_image_byte_headroom > 1.0
+        {
+            return Err(
+                "fr-attachment: request-image-byte-headroom must be a finite number in (0, 1]"
+                    .to_owned(),
+            );
         }
         Ok(())
     }

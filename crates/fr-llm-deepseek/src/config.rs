@@ -19,7 +19,8 @@ use crate::defaults::{
     DEFAULT_IMAGE_OFFLOAD_BYTE_QUANTUM, DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM,
     DEFAULT_INLINE_IMAGE_OFFLOAD_BYTE_QUANTUM, DEFAULT_MAX_IMAGES_PER_REQUEST,
     DEFAULT_MAX_INLINE_REQUEST_IMAGE_BYTES, DEFAULT_MAX_REQUEST_FILES_BYTES, DEFAULT_MAX_TOKENS,
-    DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    DEFAULT_MODELS_MAX_AGE_MS, DEFAULT_MODELS_TIMEOUT_MS, DEFAULT_REQUEST_IMAGE_TARGET_BYTES,
+    DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_IMAGE_BYTES,
 };
 use crate::models::{CatalogModel, ImagePixelBudget, default_models};
 use crate::types::{ConnectionOptions, EffortLevel, FilePolicy, RequestDefaults, ThinkingMode};
@@ -48,6 +49,11 @@ pub struct ConfigOptions {
     pub default_context_window: Option<u64>,
     /// Advisory models; omission resolves the built-in catalog.
     pub models: Option<Vec<CatalogModel>>,
+    /// Deadline of one model-listing request and of a first-use wait.
+    pub models_timeout_ms: Option<u64>,
+    /// Listing refresh interval after first use; zero disables automatic
+    /// refresh.
+    pub models_max_age_ms: Option<u64>,
     /// Maximum provider idle time while one stream read is outstanding
     /// (positive finite, capped at `MAX_TIMER_DELAY_MS`).
     pub stream_idle_timeout_ms: Option<f64>,
@@ -180,7 +186,7 @@ fn validate_model_entry(model: &CatalogModel) -> Result<(), String> {
         ));
     }
     let has_image = input_modalities.contains(&ModelModality::Image);
-    if !has_image && (model.image_pixel_budget.is_some() || model.image_max_bytes.is_some()) {
+    if !has_image && (model.image_pixel_budget.is_some() || model.image_target_bytes.is_some()) {
         return Err(format!(
             "llm-deepseek: text-only catalog model \"{}\" cannot declare image request limits",
             model.id
@@ -194,11 +200,11 @@ fn validate_model_entry(model: &CatalogModel) -> Result<(), String> {
             model.id
         ));
     }
-    if let Some(budget) = model.image_max_bytes
-        && !positive_safe_int(budget)
+    if let Some(budget) = model.image_target_bytes
+        && (!positive_safe_int(budget) || budget > MAX_IMAGE_BYTES)
     {
         return Err(format!(
-            "llm-deepseek: catalog model \"{}\" imageMaxBytes must be a positive safe integer",
+            "llm-deepseek: catalog model \"{}\" imageTargetBytes must be a positive safe integer no greater than 32 MiB",
             model.id
         ));
     }
@@ -253,10 +259,10 @@ fn resolve_models(models: Option<&[CatalogModel]>) -> Result<Vec<CatalogModel>, 
             max_tokens: model.max_tokens,
             input_modalities: Some(input_modalities),
             image_pixel_budget: model.image_pixel_budget.filter(|_| has_image),
-            image_max_bytes: has_image.then(|| {
+            image_target_bytes: has_image.then(|| {
                 model
-                    .image_max_bytes
-                    .unwrap_or(DEFAULT_REQUEST_IMAGE_MAX_BYTES)
+                    .image_target_bytes
+                    .unwrap_or(DEFAULT_REQUEST_IMAGE_TARGET_BYTES)
             }),
             system_prompt_update: model.system_prompt_update,
             tool_update: model.tool_update,
@@ -449,6 +455,20 @@ pub fn resolve_adapter_options(
             "llm-deepseek: filesApiTimeoutMs must be a positive finite number no greater than {MAX_TIMER_DELAY_MS}"
         ));
     }
+    let models_timeout_ms = options
+        .models_timeout_ms
+        .unwrap_or(DEFAULT_MODELS_TIMEOUT_MS);
+    if models_timeout_ms == 0 || models_timeout_ms > 2_147_483_647 {
+        return Err(format!(
+            "llm-deepseek: modelsTimeoutMs must be a positive finite number no greater than {MAX_TIMER_DELAY_MS}"
+        ));
+    }
+    let models_max_age_ms = options
+        .models_max_age_ms
+        .unwrap_or(DEFAULT_MODELS_MAX_AGE_MS);
+    if models_max_age_ms > SAFE_INTEGER_MAX {
+        return Err("llm-deepseek: modelsMaxAgeMs must be a non-negative safe integer".to_owned());
+    }
     let file_policy = resolve_file_policy(options)?;
     let base_url = options
         .base_url
@@ -481,6 +501,8 @@ pub fn resolve_adapter_options(
         files_api_timeout_ms,
         file_policy,
         retry_policy,
+        models_timeout_ms,
+        models_max_age_ms,
     })
 }
 
@@ -521,15 +543,15 @@ mod tests {
             Some(&[ModelModality::Text, ModelModality::Image][..])
         );
         assert_eq!(
-            models[0].image_max_bytes,
-            Some(DEFAULT_REQUEST_IMAGE_MAX_BYTES)
+            models[0].image_target_bytes,
+            Some(DEFAULT_REQUEST_IMAGE_TARGET_BYTES)
         );
         assert_eq!(models[1].id, "deepseek-v4-pro");
         assert_eq!(
             models[1].input_modalities.as_deref(),
             Some(&[ModelModality::Text][..])
         );
-        assert_eq!(models[1].image_max_bytes, None);
+        assert_eq!(models[1].image_target_bytes, None);
         // Omission uses normal mode with the shared defaults.
         assert_eq!(
             resolved.retry_policy,
@@ -537,6 +559,7 @@ mod tests {
                 max_retries: 5,
                 retryable_codes: [
                     "EMPTY_RESPONSE",
+                    "INVALID_TOOL_ARGUMENTS",
                     "RATE_LIMIT",
                     "SERVER",
                     "TIMEOUT",
@@ -678,7 +701,7 @@ mod tests {
             max_tokens: None,
             input_modalities: None,
             image_pixel_budget: None,
-            image_max_bytes: None,
+            image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
         };
@@ -702,7 +725,7 @@ mod tests {
         );
         // A text-only entry cannot declare image request limits.
         let mut text_only = entry("m");
-        text_only.image_max_bytes = Some(1_024);
+        text_only.image_target_bytes = Some(1_024);
         let options = ConfigOptions {
             models: Some(vec![text_only]),
             ..ConfigOptions::default()
@@ -721,6 +744,62 @@ mod tests {
         assert_eq!(
             resolve_adapter_options(&options, None).expect_err("empty modalities"),
             "llm-deepseek: catalog model \"m\" inputModalities must not be empty"
+        );
+    }
+    #[test]
+    fn listing_timing_defaults_and_bounds() {
+        let resolved = resolve_adapter_options(&ConfigOptions::default(), None).expect("defaults");
+        assert_eq!(resolved.models_timeout_ms, 5_000);
+        assert_eq!(resolved.models_max_age_ms, 600_000);
+        let zero_timeout = ConfigOptions {
+            models_timeout_ms: Some(0),
+            ..ConfigOptions::default()
+        };
+        assert_eq!(
+            resolve_adapter_options(&zero_timeout, None).expect_err("zero timeout"),
+            "llm-deepseek: modelsTimeoutMs must be a positive finite number no greater than 2147483647"
+        );
+        let huge_age = ConfigOptions {
+            models_max_age_ms: Some(SAFE_INTEGER_MAX + 1),
+            ..ConfigOptions::default()
+        };
+        assert_eq!(
+            resolve_adapter_options(&huge_age, None).expect_err("huge age"),
+            "llm-deepseek: modelsMaxAgeMs must be a non-negative safe integer"
+        );
+        let disabled = ConfigOptions {
+            models_max_age_ms: Some(0),
+            ..ConfigOptions::default()
+        };
+        assert_eq!(
+            resolve_adapter_options(&disabled, None)
+                .expect("zero disables automatic refresh")
+                .models_max_age_ms,
+            0
+        );
+    }
+
+    #[test]
+    fn image_target_bytes_rejects_over_the_provider_hard_limit() {
+        let entry = CatalogModel {
+            id: "m".to_owned(),
+            name: None,
+            description: None,
+            context_window: None,
+            max_tokens: None,
+            input_modalities: Some(vec![ModelModality::Text, ModelModality::Image]),
+            image_pixel_budget: None,
+            image_target_bytes: Some(crate::defaults::MAX_IMAGE_BYTES + 1),
+            system_prompt_update: None,
+            tool_update: None,
+        };
+        let options = ConfigOptions {
+            models: Some(vec![entry]),
+            ..ConfigOptions::default()
+        };
+        assert_eq!(
+            resolve_adapter_options(&options, None).expect_err("over 32 MiB"),
+            "llm-deepseek: catalog model \"m\" imageTargetBytes must be a positive safe integer no greater than 32 MiB"
         );
     }
 }

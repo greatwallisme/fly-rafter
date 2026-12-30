@@ -93,6 +93,25 @@ pub fn answer_scripted(stream: &mut TcpStream, body: &str) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
+/// Whether one request is the `DeepSeek` `/models` listing request.
+pub fn is_model_listing_request(request: &str) -> bool {
+    request.lines().next().is_some_and(|line| {
+        line.starts_with("GET ")
+            && line
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|path| path.ends_with("/models"))
+    })
+}
+
+/// Answers a listing request without consuming a scripted conversation body
+/// (the route keeps its bundled catalog).
+pub fn answer_model_listing(stream: &mut TcpStream) {
+    let _ = stream
+        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
 /// Answers one request with the title rejection.
 pub fn answer_title_rejection(stream: &mut TcpStream) {
     let _ = stream.write_all(TITLE_REJECTION.as_bytes());

@@ -95,7 +95,7 @@ impl GitRunner {
         Ok(Self::new(
             executable,
             GitLimits {
-                timeout_ms: 30_000,
+                timeout_ms: 3_000,
                 output_max_bytes: 8 * 1024 * 1024,
             },
         ))

@@ -1983,19 +1983,6 @@ pub(super) fn three_event_log() -> Value {
     })
 }
 
-/// Reshapes one legacy `{log: {header, events}}` fixture into the observation
-/// shape `session-query#observe` answers (`{source, header, inheritedEventCount,
-/// events}`), so the follow/page stubs exercise the live-first read.
-fn observation_of(stored: &Value) -> Value {
-    let log = stored.get("log").cloned().unwrap_or(Value::Null);
-    json!({
-        "source": "live",
-        "header": log.get("header").cloned().unwrap_or(Value::Null),
-        "inheritedEventCount": log.get("inheritedEventCount").cloned().unwrap_or_else(|| json!(0)),
-        "events": log.get("events").cloned().unwrap_or_else(|| json!([])),
-    })
-}
-
 /// Scripts the stored-session faces the windowed page/follow path rides:
 /// `agent#live-set` answers not-live, and
 /// `session-persistence#persisted-cold-read` answers one bounded window.
@@ -2928,180 +2915,109 @@ fn control_refuses_the_unary_seat() {
     assert_eq!(error.error.code, "gateway/signature-invalid");
 }
 
-/// One log event carrying an image content block for `attachment_id`.
-fn image_event(attachment_id: &str) -> Value {
+/// One complete image attachment reference.
+fn image_ref(attachment_id: &str) -> Value {
     json!({
-        "type": "user/message",
-        "seq": 0,
-        "data": { "content": [{
-            "type": "image",
-            "attachment": {"attachmentId": attachment_id, "mediaType": "image/png"}
-        }]}
+        "attachmentId": attachment_id,
+        "mediaType": "image/png",
+        "bytes": 5,
+        "width": 1,
+        "height": 1
     })
 }
 
-fn log_with(events: &[Value]) -> Value {
-    json!({"header": {"id": "s1"}, "inheritedEventCount": 0, "events": events})
-}
-
 #[test]
-fn attachment_reads_an_image_the_log_references() {
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(
-                &json!({ "log": log_with(&[image_event("att-1")]) }),
-            )),
-        )
-        .with(
-            attachments::SERVICE_NAME,
-            attachments::METHOD_READ_IMAGE,
-            Ok(json!({
-                "ref": {"attachmentId": "att-1", "mediaType": "image/png"},
-                "data": "aGVsbG8="
-            })),
-        );
+fn attachment_reads_an_image_from_the_supplied_reference_without_log_access() {
+    let services = Scripted::default().with(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_READ_IMAGE,
+        Ok(json!({ "ref": image_ref("att-1"), "data": "aGVsbG8=" })),
+    );
     let value = value(run(
         &services,
         "attachment",
-        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+        &json!({"sessionId": "s1", "attachment": image_ref("att-1")}),
     ));
     assert_eq!(value["data"], "aGVsbG8=");
     assert_eq!(value["attachment"]["attachmentId"], "att-1");
+    let calls = services.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|(service, _, _)| service == attachments::SERVICE_NAME),
+        "only the attachment read face is touched: {calls:?}"
+    );
+    // The supplied reference is forwarded verbatim.
+    assert_eq!(calls[0].2["ref"], image_ref("att-1"));
 }
 
 #[test]
-fn attachment_finds_an_image_nested_in_a_tool_result() {
-    // A tool-produced image lives at `data.message.content`; the reference scan
-    // must look there (dsh `imageInEvent` for `tool/result`), not only at
-    // `data.content`.
-    let tool_result = json!({
-        "type": "tool/result",
-        "seq": 1,
-        "data": { "message": { "content": [{
-            "type": "image",
-            "attachment": {"attachmentId": "att-9", "mediaType": "image/png"}
-        }]}}
-    });
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(&json!({ "log": log_with(&[tool_result]) }))),
-        )
-        .with(
-            attachments::SERVICE_NAME,
-            attachments::METHOD_READ_IMAGE,
-            Ok(json!({"ref": {"attachmentId": "att-9"}, "data": "aGk="})),
-        );
+fn attachment_does_not_check_session_existence_or_membership() {
+    // dsh checks neither Session existence nor image membership: any identity
+    // authorized for the endpoint may read an image in the same store.
+    let services = Scripted::default().with(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_READ_IMAGE,
+        Ok(json!({ "ref": image_ref("att-9"), "data": "aGk=" })),
+    );
     let value = value(run(
         &services,
         "attachment",
-        &json!({"sessionId": "s1", "attachmentId": "att-9"}),
+        &json!({"sessionId": "ghost", "attachment": image_ref("att-9")}),
     ));
     assert_eq!(value["data"], "aGk=");
+    assert_eq!(value["attachment"]["attachmentId"], "att-9");
 }
 
 #[test]
-fn attachment_rejects_an_unreferenced_id() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(observation_of(
-            &json!({ "log": log_with(&[image_event("att-1")]) }),
-        )),
-    );
-    let error = failure_of(run(
-        &services,
-        "attachment",
-        &json!({"sessionId": "s1", "attachmentId": "att-2"}),
-    ));
-    assert_eq!(error.error.code, "session/attachment-invalid");
-    assert_eq!(error.error.details["reason"], "ATTACHMENT_NOT_REFERENCED");
-}
-
-#[test]
-fn attachment_reports_a_missing_session() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Ok(json!({})),
-    );
-    let error = failure_of(run(
-        &services,
-        "attachment",
-        &json!({"sessionId": "ghost", "attachmentId": "att-1"}),
-    ));
-    assert_eq!(error.error.code, "session/not-found");
-    assert_eq!(error.error.details["sessionId"], "ghost");
-}
-
-#[test]
-fn attachment_maps_a_log_read_failure_to_internal() {
-    let services = Scripted::default().with(
-        session_query::SERVICE_NAME,
-        session_query::METHOD_OBSERVE,
-        Err("transport down".to_owned()),
-    );
+fn attachment_requires_a_complete_reference() {
+    let services = Scripted::default();
+    // The retired `{sessionId, attachmentId}` shape is a bad request.
     let error = failure_of(run(
         &services,
         "attachment",
         &json!({"sessionId": "s1", "attachmentId": "att-1"}),
     ));
-    assert_eq!(error.error.code, "gateway/internal");
-    assert!(
-        error
-            .error
-            .message
-            .contains("attachment authorization unavailable for session"),
-        "got {}",
-        error.error.message
-    );
+    assert_eq!(error.error.code, "gateway/bad-request");
+    // A partial reference is rejected before the store is called.
+    let error = failure_of(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachment": {"attachmentId": "att-1"}}),
+    ));
+    assert_eq!(error.error.code, "gateway/bad-request");
+    assert_eq!(services.calls().len(), 0);
 }
 
 #[test]
 fn attachment_maps_an_attachment_error_to_invalid() {
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(&json!({ "log": log_with(&[image_event("att-1")]) }))),
-        )
-        .with(
-            attachments::SERVICE_NAME,
-            attachments::METHOD_READ_IMAGE,
-            // The read face's real failure body (fr-attachment `attachmentError`).
-            Err(r#"{"attachmentError":{"code":"ATTACHMENT_DIGEST_MISMATCH","message":"digest mismatch"}}"#.to_owned()),
-        );
+    let services = Scripted::default().with(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_READ_IMAGE,
+        // The read face's real failure body (fr-attachment `attachmentError`).
+        Err(r#"{"attachmentError":{"code":"ATTACHMENT_DIGEST_MISMATCH","message":"digest mismatch"}}"#.to_owned()),
+    );
     let error = failure_of(run(
         &services,
         "attachment",
-        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+        &json!({"sessionId": "s1", "attachment": image_ref("att-1")}),
     ));
     assert_eq!(error.error.code, "session/attachment-invalid");
+    assert_eq!(error.error.message, "digest mismatch");
     assert_eq!(error.error.details["reason"], "ATTACHMENT_DIGEST_MISMATCH");
 }
 
 #[test]
 fn attachment_maps_an_unknown_read_failure_to_internal_without_paths() {
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(
-                &json!({ "log": log_with(&[image_event("att-1")]) }),
-            )),
-        )
-        .with(
-            attachments::SERVICE_NAME,
-            attachments::METHOD_READ_IMAGE,
-            Err("attachment store exploded at /secret/host/path".to_owned()),
-        );
+    let services = Scripted::default().with(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_READ_IMAGE,
+        Err("attachment store exploded at /secret/host/path".to_owned()),
+    );
     let error = failure_of(run(
         &services,
         "attachment",
-        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+        &json!({"sessionId": "s1", "attachment": image_ref("att-1")}),
     ));
     assert_eq!(error.error.code, "gateway/internal");
     assert_eq!(error.error.message, "Unable to read image attachment.");
@@ -3109,46 +3025,6 @@ fn attachment_maps_an_unknown_read_failure_to_internal_without_paths() {
         !error.error.message.contains("/secret"),
         "no host path is echoed"
     );
-}
-
-#[test]
-fn attachment_has_no_write_side_effects() {
-    let services = Scripted::default()
-        .with(
-            session_query::SERVICE_NAME,
-            session_query::METHOD_OBSERVE,
-            Ok(observation_of(
-                &json!({ "log": log_with(&[image_event("att-1")]) }),
-            )),
-        )
-        .with(
-            attachments::SERVICE_NAME,
-            attachments::METHOD_READ_IMAGE,
-            Ok(json!({"ref": {"attachmentId": "att-1"}, "data": "aGk="})),
-        );
-    value(run(
-        &services,
-        "attachment",
-        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
-    ));
-    let calls = services.calls();
-    let services_seen: Vec<&str> = calls
-        .iter()
-        .map(|(service, _, _)| service.as_str())
-        .collect();
-    assert!(
-        services_seen.iter().all(|service| {
-            *service == session_query::SERVICE_NAME || *service == attachments::SERVICE_NAME
-        }),
-        "only the read faces are touched: {services_seen:?}"
-    );
-    // The observation face is a live-first read, never a persistence append.
-    let query_methods: Vec<u32> = calls
-        .iter()
-        .filter(|(service, _, _)| service == session_query::SERVICE_NAME)
-        .map(|(_, method, _)| *method)
-        .collect();
-    assert_eq!(query_methods, vec![session_query::METHOD_OBSERVE]);
 }
 
 /// The follow snapshot must come from the live-first observation face, not the

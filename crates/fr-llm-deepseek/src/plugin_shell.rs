@@ -229,7 +229,8 @@ impl fr_attachment::AttachmentRead for WireAttachmentRead {
             "target": {
                 "width": target.width,
                 "height": target.height,
-                "maxBytes": target.max_bytes,
+                "maxImageBytes": target.max_image_bytes,
+                "imageTargetBytes": target.image_target_bytes,
             },
         });
         let bytes = serde_json::to_vec(&payload).map_err(|error| {
@@ -578,6 +579,8 @@ fn production_dependencies(
     let ambient_base_url = fr_config::process::var(crate::config::BASE_URL_ENV).ok();
     let options = crate::config::ConfigOptions {
         base_url: row.base_url.clone(),
+        models_timeout_ms: row.models_timeout_ms,
+        models_max_age_ms: row.models_max_age_ms,
         ..crate::config::ConfigOptions::default()
     };
     let connection = std::sync::Arc::new(crate::config::resolve_adapter_options(
@@ -593,7 +596,6 @@ fn production_dependencies(
         eprintln!("fr-llm-deepseek: {error}; treating the execution world as remote (no-path)");
     }
     let auth_link = AccessLink { host };
-    let catalog_connection = std::sync::Arc::clone(&connection);
     let mut dependencies = crate::types::Dependencies::new(
         std::sync::Arc::new(move || (*connection).clone()),
         std::sync::Arc::new(move |_connection: &crate::types::ConnectionOptions| {
@@ -621,19 +623,97 @@ fn production_dependencies(
     // image as "requires a vision model and attachment service".
     dependencies.attachments = Some(wire_attachment_read(host));
     dependencies.file_read_path = Some(wire_file_read_path(host, remote_world));
+    wire_listing_cache(&mut dependencies);
+    Ok(dependencies)
+}
+
+/// Wires the model-listing cache into the dependency callbacks (dsh
+/// `createModelListingCache` + `registerDeepSeekProvider`): the base options
+/// stay unmerged; `options` reads the current listing, `connect` waits for
+/// the first load, and `discover_models` projects the listed catalog.
+fn wire_listing_cache(dependencies: &mut crate::types::Dependencies) {
+    let catalog_connection = std::sync::Arc::new((dependencies.options)());
+    // The model-listing cache (dsh `ModelListingCache`): one credential-scoped
+    // `/models` listing with first-use wait, automatic background refresh,
+    // and last-known-good retention. The cache lives as long as the
+    // dependencies that hold its closures; dropping them stops the refresher.
+    let cache = {
+        let connection = std::sync::Arc::clone(&catalog_connection);
+        let resolve_auth = std::sync::Arc::clone(&dependencies.resolve_auth);
+        let connection_for_auth = std::sync::Arc::clone(&catalog_connection);
+        let now_ms = std::sync::Arc::clone(&dependencies.now_ms);
+        crate::listing_cache::ModelListingCache::new(crate::listing_cache::ListingDependencies {
+            settings: std::sync::Arc::new(move || {
+                crate::listing::model_listing_url(&connection.base_url).map(|url| {
+                    crate::listing_cache::ListingSettings {
+                        url,
+                        timeout_ms: connection.models_timeout_ms,
+                        max_age_ms: connection.models_max_age_ms,
+                    }
+                })
+            }),
+            credential: std::sync::Arc::new(move |_url| {
+                resolve_auth(&connection_for_auth)
+                    .ok()
+                    .map(|auth| auth.headers)
+            }),
+            load: crate::listing_cache::fetch_loader(std::sync::Arc::clone(&dependencies.fetch)),
+            now_ms: std::sync::Arc::new(move || u64::try_from((*now_ms)()).unwrap_or(0)),
+            info: std::sync::Arc::new(|message| eprintln!("fr-llm-deepseek: {message}")),
+            warn: std::sync::Arc::new(|message| eprintln!("fr-llm-deepseek: {message}")),
+            changed: std::sync::Arc::new(|| {}),
+        })
+    };
+    let base_options = std::sync::Arc::clone(&dependencies.options);
+    let merged_connection =
+        |connection: &mut crate::types::ConnectionOptions,
+         listing: Option<&crate::listing::ModelListing>| {
+            connection.models = crate::listed_catalog::resolve_listed_catalog(
+                listing,
+                &connection.models,
+                connection.max_tokens,
+            );
+        };
+    {
+        let base_options = std::sync::Arc::clone(&base_options);
+        let cache = std::sync::Arc::clone(&cache);
+        dependencies.options = std::sync::Arc::new(move || {
+            let mut connection = base_options();
+            merged_connection(&mut connection, cache.current().listing.as_ref());
+            connection
+        });
+    }
+    {
+        let base_options = std::sync::Arc::clone(&base_options);
+        let cache = std::sync::Arc::clone(&cache);
+        dependencies.connect = Some(std::sync::Arc::new(move || {
+            let mut connection = base_options();
+            // Exact-model lookups and prepared calls await the first listing
+            // load (dsh `connect`); `options` stays non-blocking.
+            let view = cache.view();
+            merged_connection(&mut connection, view.listing.as_ref());
+            Ok(connection)
+        }));
+    }
     // The advisory catalog (the dsh `llm-deepseek-api-key` `discoverModels`):
-    // the route's declared models projected through `catalogModelInfo`, which
-    // the runtime's `llm#listModels` then answers. Without this the runtime
+    // the listed catalog projected through `catalogModelInfo`, which the
+    // runtime's `llm#listModels` then answers. Without this the runtime
     // advertises no DeepSeek entry, so `session/modelCatalog` and the browser
     // `/model` menu stay empty even though the route serves turns.
-    dependencies.discover_models = Some(std::sync::Arc::new(move |provider: &str| {
-        catalog_connection
-            .models
-            .iter()
-            .map(|model| crate::model_info::catalog_model_info(provider, model))
-            .collect()
-    }));
-    Ok(dependencies)
+    {
+        let base_options = std::sync::Arc::clone(&base_options);
+        let cache = std::sync::Arc::clone(&cache);
+        dependencies.discover_models = Some(std::sync::Arc::new(move |provider: &str| {
+            let mut connection = base_options();
+            let view = cache.view();
+            merged_connection(&mut connection, view.listing.as_ref());
+            connection
+                .models
+                .iter()
+                .map(|model| crate::model_info::catalog_model_info(provider, model))
+                .collect()
+        }));
+    }
 }
 
 /// One activation row's config (dsh `static Config`): the connection facts
@@ -648,6 +728,8 @@ fn production_dependencies(
 pub struct RowConfig {
     base_url: Option<String>,
     api_key_env: String,
+    models_timeout_ms: Option<u64>,
+    models_max_age_ms: Option<u64>,
 }
 
 impl Default for RowConfig {
@@ -655,6 +737,8 @@ impl Default for RowConfig {
         Self {
             base_url: None,
             api_key_env: crate::auth::DEFAULT_API_KEY_ENV.to_owned(),
+            models_timeout_ms: None,
+            models_max_age_ms: None,
         }
     }
 }
@@ -689,9 +773,24 @@ impl RowConfig {
                 );
             }
         };
+        let optional_integer = |key: &str| -> Result<Option<u64>, String> {
+            match value.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::Number(number)) => {
+                    number.as_u64().map(Some).ok_or_else(|| {
+                        format!("fr-llm-deepseek config: {key} must be a non-negative integer")
+                    })
+                }
+                Some(_) => Err(format!(
+                    "fr-llm-deepseek config: {key} must be a non-negative integer"
+                )),
+            }
+        };
         Ok(Self {
             base_url,
             api_key_env,
+            models_timeout_ms: optional_integer("models-timeout-ms")?,
+            models_max_age_ms: optional_integer("models-max-age-ms")?,
         })
     }
 }
@@ -1025,7 +1124,8 @@ mod tests {
             fr_llm::adapter::ImageRequestTarget {
                 width: 4,
                 height: 3,
-                max_bytes: 1024,
+                max_image_bytes: 1024,
+                image_target_bytes: 1024,
             },
             None,
         )

@@ -79,7 +79,7 @@ pub(super) fn prepare_extensions(
     let request = ExtensionRequest {
         body,
         session_id: options.session_id.as_ref().map(fr_wire::SessionId::as_str),
-        purpose: options.purpose,
+        purpose: options.purpose.as_deref(),
         signal: options.signal.as_ref(),
     };
     let prepare: Option<&PreparedExtensionSeam<'_>> =

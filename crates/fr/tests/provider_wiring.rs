@@ -53,6 +53,10 @@ impl MockProvider {
                         common::answer_title_rejection(&mut stream);
                         continue;
                     }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
+                        continue;
+                    }
                     request_thread
                         .lock()
                         .expect("request lock")

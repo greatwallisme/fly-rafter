@@ -48,3 +48,7 @@
 - `cargo test -p fr-tools-builtin`（域单测 + schedule + verify）。
 - e2e：`cargo test -p fr --test ptc_run`（真实工具管线）；`tui_entry` 仅入口帮助/config，`headless_run` 不发工具调用。
 - 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（REQ-FR-BUILTIN-TOOLS）。
+
+## 0.4 对齐（Phase 9 切片 2）
+- `BodyError::tool_args`（`ToolArgsError`/`INVALID_ARGS` + `invalid arguments: ` 前缀）；bash/pwsh 未广告升级字段（含单 justification）与 `enable-run-in-background: false` 时的后台请求以 `INVALID_ARGS` 拒绝；shell 参数校验同用 `INVALID_ARGS`；write/edit/apply_patch 无沙箱后端升级字段 `INVALID_ARGS`（no sandboxing filesystem to escalate）；`read_image` 无图像路由 `ImageInputError`/`MODEL_DOES_NOT_SUPPORT_IMAGES`。
+- `tools/tests.rs`：`tools.rs` 的内联测试模块移到外部测试文件（size ratchet 下降）。

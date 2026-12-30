@@ -567,18 +567,8 @@ impl From<InboxError> for DriverError {
 /// LlmError(message, code, failure)`): the failure already passed the
 /// constructor's validation when the adapter produced it.
 pub fn llm_error(failure: &fr_wire::Failure) -> LlmError {
-    LlmError::try_new(
-        &failure.message,
-        &failure.code,
-        failure.status,
-        failure.provider_retry_after_ms,
-        failure
-            .request_id
-            .as_ref()
-            .map(fr_wire::ProviderRequestId::as_str),
-        failure.offload_images,
-    )
-    .expect("a stream failure re-passes the constructor validation it was born under")
+    LlmError::from_failure(failure)
+        .expect("a stream failure re-passes the constructor validation it was born under")
 }
 
 /// Joins one error's display chain with `": "` (dsh `errorChain`).

@@ -42,3 +42,7 @@
 - 图片/存储链：`cargo test -p fr-attachment`；`cargo test -p fr --test headless_run` 仅验证工件装载，不断言附件链。
 - 服务面钉测：`read_image_round_trips_the_stored_bytes`（图片回读）、`read_file_round_trips_the_stored_bytes`（文件回读，`READ_FILE`=8）、`read_file_refuses_a_missing_object`（缺对象拒绝为 `ATTACHMENT_NOT_FOUND`，不回空字节——导出侧依赖该失败）。
 - 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（read_image 消费面 + attachments 面文件回读两场景）。
+
+## 0.4 对齐（Phase 9 切片 2）
+- `request_image_pipeline.rs`：transform v7；`ImageRequestTarget` 双字节目标（`max_image_bytes`/`image_target_bytes`）+ `RequestImageResizePolicy`（`min_shrink_factor` 1.1 / `byte_headroom` 0.95）；超过硬上限按 divisor 收缩，1x1 仍超限报 `IMAGE_REQUEST_TOO_LARGE`。
+- `limits.rs`/`plugin_shell.rs`：配置键 `request-image-min-shrink-factor`、`request-image-byte-headroom`；线协议目标字段 `maxImageBytes`/`imageTargetBytes`。

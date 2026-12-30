@@ -798,7 +798,7 @@ mod tests {
 
     /// The setup config: all five bounds at their dsh defaults.
     const CONFIG: &[u8] = br#"{
-        "timeout-ms": 30000,
+        "timeout-ms": 3000,
         "output-max-bytes": 8388608,
         "max-files": 500,
         "max-file-bytes": 2097152,

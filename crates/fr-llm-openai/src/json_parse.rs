@@ -630,6 +630,38 @@ pub fn parse_streaming_json(partial_json: Option<&str>) -> Value {
     )
 }
 
+/// The pi-ai `toolcall_end` finalization problem text for completed tool
+/// arguments.
+///
+/// Empty/whitespace is `{}`; otherwise the repair path must parse one JSON
+/// object. Returns `None` when valid, or the `argumentsError` text (dsh pi-ai
+/// wraps it as `Tool call "<name>": <text>`).
+#[must_use]
+pub fn completed_tool_arguments_problem(text: &str) -> Option<String> {
+    if trim_ecmascript(text).is_empty() {
+        return None;
+    }
+    let strict_outcome = strict_parse(text)
+        .or_else(|_| parse_number_text(text))
+        .or_else(|original| {
+            let repaired = repair_json(text);
+            if repaired == text {
+                Err(original)
+            } else {
+                strict_parse(&repaired)
+            }
+        });
+    match strict_outcome {
+        Ok(Value::Object(_)) => None,
+        Ok(_) => Some(format!(
+            "Tool arguments must be a JSON object\n\nReceived arguments:\n{text}"
+        )),
+        Err(_) => Some(format!(
+            "Unexpected token in JSON\n\nReceived arguments:\n{text}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

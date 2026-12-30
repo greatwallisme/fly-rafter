@@ -274,6 +274,8 @@ pub struct LocalAttachmentStore {
     pub image_limits: ImageAttachmentLimits,
     /// The provider-independent normalization policy.
     pub normalization_policy: NormalizationPolicy,
+    /// The request-image resize controls.
+    request_image_policy: crate::request_image_pipeline::RequestImageResizePolicy,
     compression: CompressionLimiter,
     request_inflight: Mutex<HashMap<String, Arc<SharedRequest>>>,
 }
@@ -315,6 +317,10 @@ impl LocalAttachmentStore {
                 max_pixels: config.normalized_image_max_pixels,
                 max_dimension: config.normalized_image_max_dimension,
                 max_bytes: config.normalized_image_max_bytes,
+            },
+            request_image_policy: crate::request_image_pipeline::RequestImageResizePolicy {
+                min_shrink_factor: config.request_image_min_shrink_factor,
+                byte_headroom: config.request_image_byte_headroom,
             },
             compression: CompressionLimiter::new(config.image_compression_concurrency),
             request_inflight: Mutex::new(HashMap::new()),
@@ -479,8 +485,7 @@ impl LocalAttachmentStore {
         if signal.is_some_and(AbortSignal::is_aborted) {
             return Err(abort_error(signal));
         }
-        let variant =
-            request_image_variant_id(reference, (target.width, target.height, target.max_bytes));
+        let variant = request_image_variant_id(reference, &target, &self.request_image_policy);
         let key = variant;
         let (shared, is_runner) = SharedRequest::register(&self.request_inflight, &key);
         if is_runner {
@@ -497,7 +502,8 @@ impl LocalAttachmentStore {
                             reference: stored.reference,
                             data: stored.data,
                         },
-                        (target.width, target.height, target.max_bytes),
+                        &target,
+                        &self.request_image_policy,
                         Some(shared_signal),
                     )
                 });
@@ -638,7 +644,8 @@ mod tests {
         let target = fr_llm::adapter::ImageRequestTarget {
             width: 6,
             height: 4,
-            max_bytes: 1024 * 1024,
+            max_image_bytes: 1024 * 1024,
+            image_target_bytes: 1024 * 1024,
         };
         let version = store
             .read_image_request(&reference, target, None)

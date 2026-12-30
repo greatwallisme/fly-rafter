@@ -382,7 +382,7 @@ const METHODS: &[Method] = &[
         // denied exactly as dsh denies it.
         name: "attachment",
         mode: "unary",
-        params: &[text("sessionId", true), text("attachmentId", true)],
+        params: &[text("sessionId", true), any("attachment", true)],
         session_scoped: true,
     },
     Method {

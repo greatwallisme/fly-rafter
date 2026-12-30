@@ -14,11 +14,14 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use fr_llm::adapter::CallPurpose;
 use fr_llm::assembler::BlockAssembler;
 use fr_llm::generation::{DrainReply, WireGenerateOptions, WireRequestMessage};
 use fr_wire::ContentBlock;
 use fr_wire::call_config::{FinishReason, FinishReasonKind};
+
+/// The auxiliary request purpose this producer declares (dsh
+/// `LlmRequestPurposeMap` declaration in `session-title-llm`).
+pub const SESSION_TITLE_PURPOSE: &str = "session-title";
 
 /// Capability-owned timeout reason code for auxiliary title requests
 /// (the dsh `SESSION_TITLE_TIMEOUT_CODE` verbatim).
@@ -367,7 +370,7 @@ pub fn execute_session_title_llm(
         max_tokens: Some(config.max_output_tokens),
         stop: None,
         session_id: Some(fr_wire::SessionId::new(session_id.to_owned())),
-        purpose: Some(CallPurpose::SessionTitle.as_str().to_owned()),
+        purpose: Some(SESSION_TITLE_PURPOSE.to_owned()),
     };
     let record = title_llm_request_record(
         title_provider,

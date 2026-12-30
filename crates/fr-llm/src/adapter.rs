@@ -33,26 +33,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// What one model call is for (dsh `GenerateOptions.purpose`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallPurpose {
-    /// A compaction request over a full session.
-    Compaction,
-    /// A session-title request.
-    SessionTitle,
-}
-
-impl CallPurpose {
-    /// The dsh wire value.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Compaction => "compaction",
-            Self::SessionTitle => "session-title",
-        }
-    }
-}
-
 /// Caller cancellation for one model call: the query face of the dsh
 /// `AbortSignal` the seam reads.
 ///
@@ -285,8 +265,10 @@ pub struct GenerateOptions {
     pub signal: Option<AbortSignal>,
     /// Session identity for replay cursor separation.
     pub session_id: Option<SessionId>,
-    /// What this call is for.
-    pub purpose: Option<CallPurpose>,
+    /// Provider-neutral classification for an auxiliary model call, declared
+    /// by its producer (dsh `LlmRequestPurposeMap`: the shared crate declares
+    /// no purpose; ordinary conversation requests leave it unset).
+    pub purpose: Option<String>,
 }
 
 /// Provider, model, and sampling scalars of one conversation's requests,
@@ -428,16 +410,19 @@ pub struct ResolvedModelInfo {
     pub tool_update: Option<ToolUpdate>,
 }
 
-/// The image dimensions and byte target one adapter sends (dsh
-/// `ImageRequestTarget`).
+/// The image dimensions and byte targets one adapter sends (dsh
+/// `ImageRequestTarget`): a hard encoded-byte limit and a preferred
+/// encoded-byte target no greater than it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageRequestTarget {
     /// Requested width in pixels.
     pub width: u32,
     /// Requested height in pixels.
     pub height: u32,
-    /// Encoded byte ceiling for the sent image.
-    pub max_bytes: u64,
+    /// Hard encoded-byte limit for the sent image.
+    pub max_image_bytes: u64,
+    /// Preferred encoded-byte target for the sent image.
+    pub image_target_bytes: u64,
 }
 
 /// One image occurrence's price under one exact route (dsh
@@ -656,7 +641,8 @@ pub trait LlmAdapter: Send + Sync + 'static {
         ImageRequestTarget {
             width: image.width,
             height: image.height,
-            max_bytes: image.bytes,
+            max_image_bytes: image.bytes,
+            image_target_bytes: image.bytes,
         }
     }
 
@@ -878,22 +864,16 @@ mod tests {
         );
     }
 
-    /// The bound scenario: the purpose vocabulary carries exactly the two
-    /// dsh values.
+    /// The bound scenario: a producer-declared purpose string round-trips
+    /// without a shared vocabulary (dsh `LlmRequestPurposeMap`).
     #[test]
     fn generate_options_purpose_values() {
         let mut compaction = bare_options();
-        compaction.purpose = Some(CallPurpose::Compaction);
+        compaction.purpose = Some("compaction".to_owned());
         let mut title = bare_options();
-        title.purpose = Some(CallPurpose::SessionTitle);
-        assert_eq!(
-            compaction.purpose.map(CallPurpose::as_str),
-            Some("compaction")
-        );
-        assert_eq!(
-            title.purpose.map(CallPurpose::as_str),
-            Some("session-title")
-        );
+        title.purpose = Some("session-title".to_owned());
+        assert_eq!(compaction.purpose.as_deref(), Some("compaction"));
+        assert_eq!(title.purpose.as_deref(), Some("session-title"));
     }
 
     /// Equality is field-wise with element-wise `stop`; the agent-loop mark

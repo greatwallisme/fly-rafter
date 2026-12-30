@@ -17,7 +17,8 @@
 
 use crate::error::ATTACHMENT_PROJECTION_UNSUPPORTED_CODE;
 use crate::request_image::{ImageColorSpace, ImageSampleDepth, RequestImageAttachment};
-use fr_llm::adapter::AbortSignal;
+use fr_llm::adapter::{AbortSignal, ImageRequestTarget};
+use fr_llm::projection::{long_edge_dimensions, request_image_dimensions_with_caps};
 use fr_wire::{ImageAttachmentRef, ImageMediaType};
 use image::ColorType;
 use image::ImageEncoder as _;
@@ -224,7 +225,7 @@ pub fn encoded_alpha_is_compatible(
 
 /// Transform version included in every cache and upload-index identity
 /// (dsh `REQUEST_IMAGE_TRANSFORM_VERSION`).
-pub const REQUEST_IMAGE_TRANSFORM_VERSION: &str = "request-image-v6";
+pub const REQUEST_IMAGE_TRANSFORM_VERSION: &str = "request-image-v7";
 /// Shared ladder for both encoders: spaced so each step buys a real size
 /// reduction (dsh `IMAGE_ENCODING_QUALITIES`).
 pub const IMAGE_ENCODING_QUALITIES: [u32; 3] = [85, 75, 60];
@@ -232,15 +233,42 @@ pub const IMAGE_ENCODING_QUALITIES: [u32; 3] = [85, 75, 60];
 /// about 5% size (dsh `WEBP_ENCODING_EFFORT`, libwebp `method`).
 pub const WEBP_ENCODING_EFFORT: i32 = 0;
 
+/// Resolved encoder controls for deterministic byte-limit enforcement
+/// (dsh `RequestImageResizePolicy`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RequestImageResizePolicy {
+    /// Minimum divisor of the long edge after an oversized encoding;
+    /// greater than one.
+    pub min_shrink_factor: f64,
+    /// Fraction of the hard byte limit used to estimate the next size;
+    /// greater than zero and at most one.
+    pub byte_headroom: f64,
+}
+
+impl Default for RequestImageResizePolicy {
+    fn default() -> Self {
+        Self {
+            min_shrink_factor: crate::limits::DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR,
+            byte_headroom: crate::limits::DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM,
+        }
+    }
+}
+
 /// The exact descriptor string one identity digests (dsh `descriptor`):
 /// field order and JSON spelling are load-bearing for `variant_id`.
-fn descriptor(attachment: &ImageAttachmentRef, target: (u32, u32, u64)) -> String {
+fn descriptor(
+    attachment: &ImageAttachmentRef,
+    target: &ImageRequestTarget,
+    policy: &RequestImageResizePolicy,
+) -> String {
     format!(
         concat!(
             "{{\"transformVersion\":\"{version}\",",
             "\"attachmentId\":\"{id}\",",
             "\"targetWidth\":{w},\"targetHeight\":{h},",
-            "\"encodedByteBudget\":{max_bytes},",
+            "\"maxImageBytes\":{max_bytes},",
+            "\"imageTargetBytes\":{target_bytes},",
+            "\"resize\":{{\"minShrinkFactor\":{min_shrink},\"byteHeadroom\":{headroom}}},",
             "\"encoding\":{{\"webpQualities\":[{q0},{q1},{q2}],",
             "\"webpEffort\":{effort},",
             "\"jpegQualities\":[{q0},{q1},{q2}],",
@@ -249,9 +277,12 @@ fn descriptor(attachment: &ImageAttachmentRef, target: (u32, u32, u64)) -> Strin
         ),
         version = REQUEST_IMAGE_TRANSFORM_VERSION,
         id = attachment.attachment_id.as_str(),
-        w = target.0,
-        h = target.1,
-        max_bytes = target.2,
+        w = target.width,
+        h = target.height,
+        max_bytes = target.max_image_bytes,
+        target_bytes = target.image_target_bytes,
+        min_shrink = policy.min_shrink_factor,
+        headroom = policy.byte_headroom,
         q0 = IMAGE_ENCODING_QUALITIES[0],
         q1 = IMAGE_ENCODING_QUALITIES[1],
         q2 = IMAGE_ENCODING_QUALITIES[2],
@@ -265,9 +296,10 @@ fn descriptor(attachment: &ImageAttachmentRef, target: (u32, u32, u64)) -> Strin
 #[must_use]
 pub fn request_image_variant_id(
     attachment: &ImageAttachmentRef,
-    target: (u32, u32, u64),
+    target: &ImageRequestTarget,
+    policy: &RequestImageResizePolicy,
 ) -> String {
-    let digest = Sha256::digest(descriptor(attachment, target).as_bytes());
+    let digest = Sha256::digest(descriptor(attachment, target, policy).as_bytes());
     let mut hex = String::with_capacity(64 + 7);
     hex.push_str("sha256:");
     for byte in digest {
@@ -461,8 +493,9 @@ pub struct StoredImage {
 }
 
 /// Validate one route-chosen target (dsh `validateTarget`): every field
-/// positive, in declaration order.
-fn validate_target(target: (u32, u32, u64)) -> Result<(), AttachmentError> {
+/// positive, in declaration order, and the preferred target no greater
+/// than the hard limit.
+fn validate_target(target: &ImageRequestTarget) -> Result<(), AttachmentError> {
     let positive = |value: u64, name: &str| {
         if value == 0 {
             return Err(AttachmentError::new(
@@ -472,9 +505,17 @@ fn validate_target(target: (u32, u32, u64)) -> Result<(), AttachmentError> {
         }
         Ok(())
     };
-    positive(u64::from(target.0), "Image request width")?;
-    positive(u64::from(target.1), "Image request height")?;
-    positive(target.2, "Image request maxBytes")
+    positive(u64::from(target.width), "Image request width")?;
+    positive(u64::from(target.height), "Image request height")?;
+    positive(target.max_image_bytes, "Image request maxImageBytes")?;
+    positive(target.image_target_bytes, "Image request imageTargetBytes")?;
+    if target.image_target_bytes > target.max_image_bytes {
+        return Err(AttachmentError::new(
+            "Image request imageTargetBytes must not exceed maxImageBytes.",
+            INVALID_ATTACHMENT_REF_CODE,
+        ));
+    }
+    Ok(())
 }
 
 /// Resize by the source long edge only, so the encoder derives the short
@@ -524,7 +565,7 @@ fn resized_long_edge(source: &image::DynamicImage, target: (u32, u32)) -> image:
 pub(crate) fn encode_ladder(
     pixels: &image::RgbaImage,
     has_alpha: bool,
-    max_bytes: u64,
+    image_target_bytes: u64,
 ) -> Result<EncodedImage, AttachmentError> {
     let (width, height) = pixels.dimensions();
     let rgba = pixels.as_raw().clone();
@@ -560,7 +601,7 @@ pub(crate) fn encode_ladder(
                 }) as Box<dyn FnOnce() -> Result<EncodedImage, AttachmentError>>
             })
             .collect();
-    match encode_first_within_limit(attempts, max_bytes)? {
+    match encode_first_within_limit(attempts, image_target_bytes)? {
         LadderOutcome::Fit(encoded) | LadderOutcome::Smallest(encoded) => Ok(encoded),
     }
 }
@@ -575,13 +616,14 @@ pub(crate) fn encode_ladder(
 pub fn read_request_image_file(
     root: &Path,
     attachment: &StoredImage,
-    target: (u32, u32, u64),
+    target: &ImageRequestTarget,
+    policy: &RequestImageResizePolicy,
     signal: Option<&AbortSignal>,
 ) -> Result<RequestImageAttachment, AttachmentError> {
     ensure_live(signal)?;
     validate_target(target)?;
     let source = detect_image(&attachment.data)?;
-    let variant_id = request_image_variant_id(&attachment.reference, target);
+    let variant_id = request_image_variant_id(&attachment.reference, target, policy);
     let hash = variant_id
         .strip_prefix("sha256:")
         .map_or_else(|| variant_id.clone(), str::to_owned);
@@ -591,7 +633,7 @@ pub fn read_request_image_file(
     let version = if let Some(version) = cached {
         version
     } else {
-        let created = create_request_image(attachment, target, source.has_alpha)?;
+        let created = create_request_image(attachment, target, source.has_alpha, policy, signal)?;
         if created.data == attachment.data {
             VerifiedRequestImage {
                 has_alpha: source.has_alpha,
@@ -625,12 +667,14 @@ pub fn read_request_image_file(
 /// `createRequestImage`).
 fn create_request_image(
     attachment: &StoredImage,
-    target: (u32, u32, u64),
+    target: &ImageRequestTarget,
     has_alpha: bool,
+    policy: &RequestImageResizePolicy,
+    signal: Option<&AbortSignal>,
 ) -> Result<VerifiedRequestImage, AttachmentError> {
-    if u64::from(target.0) >= u64::from(attachment.reference.width)
-        && u64::from(target.1) >= u64::from(attachment.reference.height)
-        && attachment.data.len() as u64 <= target.2
+    if u64::from(target.width) >= u64::from(attachment.reference.width)
+        && u64::from(target.height) >= u64::from(attachment.reference.height)
+        && attachment.data.len() as u64 <= target.image_target_bytes
     {
         return Ok(VerifiedRequestImage {
             data: attachment.data.clone(),
@@ -647,15 +691,64 @@ fn create_request_image(
         .map_err(|_error| invalid_image())?
         .decode()
         .map_err(|_error| invalid_image())?;
-    let resized = resized_long_edge(&source, (target.0, target.1));
-    let encoded = encode_ladder(&resized.to_rgba8(), has_alpha, target.2)?;
-    Ok(VerifiedRequestImage {
-        data: encoded.data,
-        media_type: encoded.media_type,
-        width: encoded.width,
-        height: encoded.height,
-        has_alpha,
-    })
+    let source_width = attachment.reference.width;
+    let source_height = attachment.reference.height;
+    let long_edge = if source_width >= source_height {
+        target.width
+    } else {
+        target.height
+    };
+    let mut dimensions = long_edge_dimensions(source_width, source_height, long_edge);
+    if dimensions.width > target.width || dimensions.height > target.height {
+        dimensions = request_image_dimensions_with_caps(
+            source_width,
+            source_height,
+            u64::MAX,
+            target.width,
+            target.height,
+        );
+    }
+    loop {
+        ensure_live(signal)?;
+        let resized = resized_long_edge(&source, (dimensions.width, dimensions.height));
+        let encoded = encode_ladder(&resized.to_rgba8(), has_alpha, target.image_target_bytes)?;
+        ensure_live(signal)?;
+        if encoded.data.len() as u64 <= target.max_image_bytes {
+            return Ok(VerifiedRequestImage {
+                data: encoded.data,
+                media_type: encoded.media_type,
+                width: encoded.width,
+                height: encoded.height,
+                has_alpha,
+            });
+        }
+        let long_edge = encoded.width.max(encoded.height);
+        if long_edge == 1 {
+            return Err(AttachmentError::new(
+                format!(
+                    "Image still exceeds the {}-byte request limit at 1x1 pixels. Increase the image byte limit.",
+                    target.max_image_bytes
+                ),
+                crate::error::IMAGE_REQUEST_TOO_LARGE_CODE,
+            ));
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "encoded byte counts are far below 2^53; the ratio mirrors the dsh JS arithmetic"
+        )]
+        let divisor = policy.min_shrink_factor.max(
+            ((encoded.data.len() as f64) / (policy.byte_headroom * target.max_image_bytes as f64))
+                .sqrt(),
+        );
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the divisor is positive and finite; the floor stays far below 2^32"
+        )]
+        let shrunk = (f64::from(long_edge) / divisor).floor() as u32;
+        let next_edge = 1.max(long_edge.saturating_sub(1).min(shrunk));
+        dimensions = long_edge_dimensions(source_width, source_height, next_edge);
+    }
 }
 
 /// The cache path of one variant hash (dsh `cachePath`): the
@@ -673,7 +766,7 @@ pub fn cache_path(root: &Path, hash: &str) -> PathBuf {
 /// abort rethrows).
 fn read_cached(
     path: &Path,
-    target: (u32, u32, u64),
+    target: &ImageRequestTarget,
     expected_alpha: bool,
     signal: Option<&AbortSignal>,
 ) -> Result<Option<VerifiedRequestImage>, AttachmentError> {
@@ -685,14 +778,17 @@ fn read_cached(
         ensure_live(signal)?;
         return Ok(None);
     };
+    if data.len() as u64 > target.max_image_bytes {
+        return Ok(None);
+    }
     let Ok(detected) = detect_image(&data) else {
         ensure_live(signal)?;
         return Ok(None);
     };
     if detected.depth != DetectedDepth::Uchar
         || detected.space != DetectedSpace::Srgb
-        || detected.width > target.0
-        || detected.height > target.1
+        || detected.width > target.width
+        || detected.height > target.height
         || !encoded_alpha_is_compatible(
             Some(expected_alpha),
             (detected.media_type, detected.has_alpha),
@@ -812,6 +908,20 @@ mod tests {
     use super::*;
     use fr_wire::ids::AttachmentId;
 
+    fn target(
+        width: u32,
+        height: u32,
+        max_image_bytes: u64,
+        image_target_bytes: u64,
+    ) -> ImageRequestTarget {
+        ImageRequestTarget {
+            width,
+            height,
+            max_image_bytes,
+            image_target_bytes,
+        }
+    }
+
     fn reference(id: &str, width: u32, height: u32, bytes: u64) -> ImageAttachmentRef {
         ImageAttachmentRef {
             attachment_id: AttachmentId::new(id),
@@ -851,10 +961,14 @@ mod tests {
     #[test]
     fn descriptor_and_variant_id_pin_dsh_identity() {
         let attachment = reference("sha256:abc", 64, 48, 100);
-        let variant = request_image_variant_id(&attachment, (32, 32, 512));
+        let variant = request_image_variant_id(
+            &attachment,
+            &target(32, 32, 512, 512),
+            &RequestImageResizePolicy::default(),
+        );
         assert_eq!(
             variant,
-            "sha256:be2e08caf897b12548ee81391d2357b87ffd33e680b13409ff5a71bdfb1c55b3"
+            "sha256:262e04f7a4a736e7e5ad5bcf47c5befedec7078382150c19276c3d0a446387cd"
         );
     }
 
@@ -920,18 +1034,36 @@ mod tests {
     #[test]
     fn validate_target_pins_positive_messages() {
         assert_eq!(
-            validate_target((0, 32, 512)).unwrap_err().message(),
+            validate_target(&target(0, 32, 512, 512))
+                .unwrap_err()
+                .message(),
             "Image request width must be a positive integer."
         );
         assert_eq!(
-            validate_target((32, 0, 512)).unwrap_err().message(),
+            validate_target(&target(32, 0, 512, 512))
+                .unwrap_err()
+                .message(),
             "Image request height must be a positive integer."
         );
         assert_eq!(
-            validate_target((32, 32, 0)).unwrap_err().message(),
-            "Image request maxBytes must be a positive integer."
+            validate_target(&target(32, 32, 0, 0))
+                .unwrap_err()
+                .message(),
+            "Image request maxImageBytes must be a positive integer."
         );
-        assert!(matches!(validate_target((32, 32, 512)), Ok(())));
+        assert_eq!(
+            validate_target(&target(32, 32, 512, 0))
+                .unwrap_err()
+                .message(),
+            "Image request imageTargetBytes must be a positive integer."
+        );
+        let inverted = validate_target(&target(32, 32, 512, 1024)).unwrap_err();
+        assert_eq!(inverted.code(), INVALID_ATTACHMENT_REF_CODE);
+        assert_eq!(
+            inverted.message(),
+            "Image request imageTargetBytes must not exceed maxImageBytes."
+        );
+        assert!(matches!(validate_target(&target(32, 32, 512, 512)), Ok(())));
     }
 
     /// The ladder stops at the first fitting candidate and keeps the
@@ -980,7 +1112,13 @@ mod tests {
         let version = read_request_image_file(
             &root,
             &attachment,
-            (16, 16, u64::try_from(data.len()).unwrap()),
+            &target(
+                16,
+                16,
+                u64::try_from(data.len()).unwrap(),
+                u64::try_from(data.len()).unwrap(),
+            ),
+            &RequestImageResizePolicy::default(),
             None,
         )
         .unwrap();
@@ -1003,8 +1141,15 @@ mod tests {
             reference: reference("sha256:ladder", 8, 8, data.len() as u64),
             data: data.clone(),
         };
-        let target = (8, 8, 16);
-        let version = read_request_image_file(&root, &attachment, target, None).unwrap();
+        let request_target = target(8, 8, 4096, 16);
+        let version = read_request_image_file(
+            &root,
+            &attachment,
+            &request_target,
+            &RequestImageResizePolicy::default(),
+            None,
+        )
+        .unwrap();
         assert_eq!(version.media_type, ImageMediaType::Jpeg);
         assert_ne!(version.data, data);
         assert!(!version.has_alpha);
@@ -1014,7 +1159,14 @@ mod tests {
         let cached_path = cache_path(&root, &version.variant_id[7..]);
         assert!(cached_path.exists());
         // The second call reads the same variant from the cache.
-        let again = read_request_image_file(&root, &attachment, target, None).unwrap();
+        let again = read_request_image_file(
+            &root,
+            &attachment,
+            &request_target,
+            &RequestImageResizePolicy::default(),
+            None,
+        )
+        .unwrap();
         assert_eq!(again.data, version.data);
         assert_eq!(again.variant_id, version.variant_id);
         let _ = std::fs::remove_dir_all(&root);
@@ -1030,10 +1182,57 @@ mod tests {
             reference: reference("sha256:alpha", 8, 8, data.len() as u64),
             data,
         };
-        let version = read_request_image_file(&root, &attachment, (4, 4, 1_048_576), None).unwrap();
+        let version = read_request_image_file(
+            &root,
+            &attachment,
+            &target(4, 4, 1_048_576, 1_048_576),
+            &RequestImageResizePolicy::default(),
+            None,
+        )
+        .unwrap();
         assert_eq!(version.media_type, ImageMediaType::Webp);
         assert!(version.has_alpha);
         assert_eq!((version.width, version.height), (4, 4));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// A hard limit that cannot fit even a 1x1 encoding fails with
+    /// `IMAGE_REQUEST_TOO_LARGE`, and a hard limit below the first
+    /// encoding shrinks the raster before settling.
+    #[test]
+    fn hard_limit_shrinks_and_reports_image_request_too_large() {
+        let root = std::env::temp_dir().join(format!("fr-rip-shrink-{}", std::process::id()));
+        let data = png_bytes(64, 64, false);
+        let attachment = StoredImage {
+            reference: reference("sha256:shrink", 64, 64, data.len() as u64),
+            data,
+        };
+        let version = read_request_image_file(
+            &root,
+            &attachment,
+            &target(64, 64, 1024, 16),
+            &RequestImageResizePolicy::default(),
+            None,
+        )
+        .expect("shrinks under the hard limit");
+        assert!(version.bytes <= 1024);
+        assert!(version.width <= 64 && version.height <= 64);
+
+        let impossible = read_request_image_file(
+            &root,
+            &attachment,
+            &target(64, 64, 1, 1),
+            &RequestImageResizePolicy::default(),
+            None,
+        )
+        .expect_err("1x1 cannot fit one byte");
+        assert_eq!(
+            impossible.code(),
+            crate::error::IMAGE_REQUEST_TOO_LARGE_CODE
+        );
+        assert_eq!(
+            impossible.message(),
+            "Image still exceeds the 1-byte request limit at 1x1 pixels. Increase the image byte limit."
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

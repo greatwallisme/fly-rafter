@@ -813,7 +813,7 @@ fn generate_options_wire_round_trips_without_signal() {
         stop: Some(vec!["\n".to_owned()]),
         signal: Some(AbortSignal::new()),
         session_id: Some(fr_wire::SessionId::new("s1")),
-        purpose: Some(crate::adapter::CallPurpose::Compaction),
+        purpose: Some("compaction".to_owned()),
     };
     let wire = WireGenerateOptions::from(options.clone());
     let owned_begin = BeginRequest {

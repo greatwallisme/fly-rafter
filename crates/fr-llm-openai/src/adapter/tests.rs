@@ -1582,3 +1582,28 @@ fn credential_store_resolution_openai_wins_over_the_environment() {
     // SAFETY: same single-threaded test context as the set above.
     unsafe { std::env::remove_var("OPENAI_API_KEY") };
 }
+
+/// The route target derives the effective per-image cap from the
+/// aggregate allocation and the 2000px default dimensions
+/// (dsh `resolveImageRequestBudget` / `requestImageTarget`).
+#[test]
+fn route_image_target_uses_allocated_cap_and_default_dimensions() {
+    let mut profile = route_profile("openai-completions", "https://gw.example/v1");
+    profile.max_request_image_bytes = 20 * 1024 * 1024;
+    profile.request_image_budget_count = 20;
+    profile.request_image_max_bytes = 2 * 1024 * 1024;
+    let image = fr_wire::ImageAttachmentRef {
+        attachment_id: AttachmentId::new("a"),
+        media_type: fr_wire::ImageMediaType::Png,
+        bytes: 100,
+        width: 4096,
+        height: 2048,
+        name: None,
+        original_dimensions: None,
+    };
+    let target = super::route_image_target(&image, &profile);
+    // allocated = floor(20 MiB / 20 / 4) * 3 = 786_432 raw bytes.
+    assert_eq!(target.max_image_bytes, 786_432);
+    assert_eq!(target.image_target_bytes, 786_432);
+    assert_eq!((target.width, target.height), (2000, 1000));
+}

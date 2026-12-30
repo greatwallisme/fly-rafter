@@ -30,6 +30,11 @@
 //! the fr conversion layers degrade unusable replay state silently (their
 //! documented face), so a callback seam here would observe nothing.
 
+mod route_image;
+#[cfg(test)]
+mod route_image_tests;
+use route_image::route_image_target;
+
 use crate::codes::{
     NO_ADAPTER_CODE, UNKNOWN_MODEL_CODE, UNSUPPORTED_CONTENT_CODE, UNSUPPORTED_OPTION_CODE,
     UNSUPPORTED_REASONING_EFFORT_CODE,
@@ -59,7 +64,7 @@ use fr_llm::error::{
 use fr_llm::js_string::trim_ecmascript;
 use fr_llm::projection::{
     ImageRepresentation, ImageRequestBudget, content_has_image, offloaded_image_text,
-    project_offloaded_images, request_image_dimensions, required_image_offload,
+    project_offloaded_images, required_image_offload,
 };
 use fr_net::http::{Fetch, HttpMethod, HttpRequest};
 use fr_timeout::{IdleWatchdog, idle_watchdog, timeout_of};
@@ -488,24 +493,6 @@ impl AnthropicAdapter {
             ));
         }
         Ok(route_image_target(image, profile))
-    }
-}
-
-/// The dimensions and byte target one route applies to every request
-/// image (dsh `requestImageTarget` over the route budgets).
-fn route_image_target(
-    image: &ImageAttachmentRef,
-    profile: &ResolvedRouteProfile,
-) -> fr_llm::adapter::ImageRequestTarget {
-    let dimensions = request_image_dimensions(
-        image.width,
-        image.height,
-        profile.request_image_pixel_budget,
-    );
-    fr_llm::adapter::ImageRequestTarget {
-        width: dimensions.width,
-        height: dimensions.height,
-        max_bytes: profile.request_image_max_bytes,
     }
 }
 
@@ -1066,7 +1053,11 @@ fn resolve_versions(
                 Ok(version) => {
                     versions.insert(attachment.attachment_id.clone(), version);
                 }
-                Err(_failed) => return Err(RequestFailure::Direct(transport_wrapped())),
+                Err(failed) => {
+                    return Err(RequestFailure::Direct(
+                        fr_llm::error::LlmError::from_static(failed.message(), failed.code()),
+                    ));
+                }
             }
         }
     }
@@ -1529,6 +1520,9 @@ fn consume_response(
     translator
         .end_of_stream()
         .map_err(|message| event_failure(&translator, message))?;
+    if let Some(error) = translator.arguments_error() {
+        return Err(RequestFailure::Direct(error));
+    }
     let chunks = translator.settle_chunks(caller_aborted(request).then_some("aborted"), None);
     for chunk in chunks {
         sender

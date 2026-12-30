@@ -475,12 +475,15 @@ impl Translator {
     /// (dsh `message_stop` validation).
     fn validate_tool_json(&self) -> Result<(), LlmError> {
         for block in &self.blocks {
-            let KnownContentBlock::ToolCall { arguments, .. } = &block.content else {
+            let KnownContentBlock::ToolCall {
+                name, arguments, ..
+            } = &block.content
+            else {
                 continue;
             };
-            let parsed: Value = serde_json::from_str(arguments)
-                .map_err(|_invalid_provider_tool_json| malformed("tool input is invalid JSON"))?;
-            expect_object(Some(&parsed), MALFORMED_RESPONSE_CODE)?;
+            if let Some(error) = fr_llm::error::invalid_tool_arguments(name, arguments) {
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -958,9 +961,10 @@ mod tests {
         let error = translator
             .translate_event(&event(&json!({"type": "message_stop"})))
             .expect_err("invalid tool json");
+        assert_eq!(error.code(), fr_llm::error::INVALID_TOOL_ARGUMENTS_CODE);
         assert_eq!(
             error.message(),
-            "DeepSeek Messages stream: tool input is invalid JSON"
+            "Tool call \"sh\": Unexpected end of JSON input\n\nReceived arguments:\n{\"a\":"
         );
 
         // An array tool input fails the object check at stop.
@@ -981,7 +985,11 @@ mod tests {
         let error = translator
             .translate_event(&event(&json!({"type": "message_stop"})))
             .expect_err("array tool json");
-        assert_eq!(error.message(), "DeepSeek Messages expected a JSON object");
+        assert_eq!(error.code(), fr_llm::error::INVALID_TOOL_ARGUMENTS_CODE);
+        assert_eq!(
+            error.message(),
+            "Tool call \"sh\": Tool arguments must be a JSON object\n\nReceived arguments:\n[1]"
+        );
 
         // The max-tokens ceiling keeps truncated tool JSON in the stream;
         // the shared assembler prunes it later.

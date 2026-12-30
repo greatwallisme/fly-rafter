@@ -626,6 +626,20 @@ pub(super) fn llm_deepseek_row() -> Schema {
             "DEEPSEEK_API_KEY",
             "Environment variable carrying the DeepSeek API key.",
         ),
+        integer_property(
+            "models-timeout-ms",
+            1,
+            Some(2_147_483_647),
+            5_000,
+            "Deadline of one model-listing request and of a first-use wait, in milliseconds.",
+        ),
+        integer_property(
+            "models-max-age-ms",
+            0,
+            Some(MAX_SAFE_INTEGER),
+            600_000,
+            "Interval between automatic model-listing refreshes after first use, in milliseconds; zero refreshes on each access only.",
+        ),
     ])
     .expect("the rail declaration carries unique keys");
     Schema::Object {

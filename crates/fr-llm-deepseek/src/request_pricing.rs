@@ -30,20 +30,20 @@ pub const DEFAULT_MAX_IMAGES_PER_REQUEST: u64 = 600;
 pub const DEFAULT_LOW_DETAIL_IMAGE_PIXEL_BUDGET: u64 = 512 * 512;
 /// Encoded-byte target for one deterministic model-request image; the
 /// smallest quality-ladder output is used when no quality fits (dsh
-/// `DEFAULT_REQUEST_IMAGE_MAX_BYTES`).
-pub const DEFAULT_REQUEST_IMAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// `DEFAULT_REQUEST_IMAGE_TARGET_BYTES`).
+pub const DEFAULT_REQUEST_IMAGE_TARGET_BYTES: u64 = 2 * 1024 * 1024;
 /// Provider per-side limit for a request carrying 15 or more images,
 /// applied to every request image so the image count never changes a
 /// projection (dsh `REQUEST_IMAGE_MAX_DIMENSION`).
 pub const REQUEST_IMAGE_MAX_DIMENSION: u32 = 4096;
 
 /// Resolve the encoded-byte target one `DeepSeek` model route applies to
-/// every request image (dsh `resolveRequestImageMaxBytes`).
+/// every request image (dsh `resolveRequestImageTargetBytes`).
 #[must_use]
-pub fn resolve_request_image_max_bytes(model: &CatalogModel) -> u64 {
+pub fn resolve_request_image_target_bytes(model: &CatalogModel) -> u64 {
     model
-        .image_max_bytes
-        .unwrap_or(DEFAULT_REQUEST_IMAGE_MAX_BYTES)
+        .image_target_bytes
+        .unwrap_or(DEFAULT_REQUEST_IMAGE_TARGET_BYTES)
 }
 
 /// Resolve the deterministic request target one `DeepSeek` model route
@@ -77,7 +77,8 @@ pub fn resolve_request_image_target(
     ImageRequestTarget {
         width: capped.width,
         height: capped.height,
-        max_bytes: resolve_request_image_max_bytes(model),
+        max_image_bytes: crate::defaults::MAX_IMAGE_BYTES,
+        image_target_bytes: resolve_request_image_target_bytes(model),
     }
 }
 
@@ -205,6 +206,8 @@ mod tests {
             image_offload_byte_quantum: 1,
             inline_image_offload_byte_quantum: 1,
             image_offload_count_quantum: 1,
+            models_timeout_ms: 5_000,
+            models_max_age_ms: 600_000,
             files_api_timeout_ms: 60_000.0,
             file_policy: crate::types::FilePolicy {
                 expires_after_seconds: 3_600,
@@ -232,7 +235,7 @@ mod tests {
             max_tokens: None,
             input_modalities: Some(vec![ModelModality::Text, ModelModality::Image]),
             image_pixel_budget: None,
-            image_max_bytes: None,
+            image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
         }
@@ -263,7 +266,7 @@ mod tests {
         assert_eq!(DEFAULT_MAX_REQUEST_FILES_BYTES, 134_217_728);
         assert_eq!(DEFAULT_MAX_IMAGES_PER_REQUEST, 600);
         assert_eq!(DEFAULT_LOW_DETAIL_IMAGE_PIXEL_BUDGET, 262_144);
-        assert_eq!(DEFAULT_REQUEST_IMAGE_MAX_BYTES, 2_097_152);
+        assert_eq!(DEFAULT_REQUEST_IMAGE_TARGET_BYTES, 2_097_152);
         assert_eq!(REQUEST_IMAGE_MAX_DIMENSION, 4096);
     }
 
@@ -276,7 +279,11 @@ mod tests {
         // Default: published token grid for an oversized square.
         let target = resolve_request_image_target(&model, &reference(4096, 4096));
         assert_eq!((target.width, target.height), (1302, 1302));
-        assert_eq!(target.max_bytes, DEFAULT_REQUEST_IMAGE_MAX_BYTES);
+        assert_eq!(
+            target.image_target_bytes,
+            DEFAULT_REQUEST_IMAGE_TARGET_BYTES
+        );
+        assert_eq!(target.max_image_bytes, crate::defaults::MAX_IMAGE_BYTES);
 
         // Small images are never enlarged.
         let small = resolve_request_image_target(&model, &reference(320, 200));
@@ -301,10 +308,10 @@ mod tests {
 
         // The model byte override flows into maxBytes.
         let bytes = CatalogModel {
-            image_max_bytes: Some(512),
+            image_target_bytes: Some(512),
             ..vision_model()
         };
-        assert_eq!(resolve_request_image_max_bytes(&bytes), 512);
+        assert_eq!(resolve_request_image_target_bytes(&bytes), 512);
     }
 
     /// Text-only routes price every occurrence as its text substitution;

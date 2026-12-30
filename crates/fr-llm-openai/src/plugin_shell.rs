@@ -395,7 +395,8 @@ impl fr_attachment::AttachmentRead for WireAttachmentRead {
             "target": {
                 "width": target.width,
                 "height": target.height,
-                "maxBytes": target.max_bytes,
+                "maxImageBytes": target.max_image_bytes,
+                "imageTargetBytes": target.image_target_bytes,
             },
         });
         let bytes = serde_json::to_vec(&payload).map_err(|error| {
@@ -1106,7 +1107,8 @@ mod tests {
             fr_llm::adapter::ImageRequestTarget {
                 width: 4,
                 height: 3,
-                max_bytes: 1024,
+                max_image_bytes: 1024,
+                image_target_bytes: 1024,
             },
             None,
         )

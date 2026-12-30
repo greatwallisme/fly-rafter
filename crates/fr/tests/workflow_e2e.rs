@@ -183,6 +183,10 @@ impl MockMessages {
                         common::answer_title_rejection(&mut stream);
                         continue;
                     }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
+                        continue;
+                    }
                     capture
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)

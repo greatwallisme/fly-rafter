@@ -70,10 +70,116 @@ pub const INVALID_PREPARED_CALL_CODE: &str = "INVALID_PREPARED_CALL";
 /// to nothing (dsh `MISSING_CREDENTIAL`).
 pub const MISSING_CREDENTIAL_CODE: &str = "MISSING_CREDENTIAL";
 
+/// Canonical code for completed model-generated tool arguments that are not
+/// one JSON object (dsh `INVALID_TOOL_ARGUMENTS`). A new request samples
+/// fresh output, so the default retry policy retries it.
+pub const INVALID_TOOL_ARGUMENTS_CODE: &str = "INVALID_TOOL_ARGUMENTS";
+
+/// Every failure code the built-in providers and the LLM runtime raise.
+///
+/// (dsh `LLM_FAILURE_CODES`). `LlmError::try_new` accepts only these or an
+/// unclassified provider HTTP status (`HTTP_<number>`); a failure from
+/// another provider, whose code may be any string, is re-raised through
+/// [`LlmError::from_failure`].
+pub const LLM_FAILURE_CODES: [&str; 54] = [
+    "ABORTED",
+    "ACCOUNT_QUOTA",
+    "ACCOUNT_SIGN_IN_REQUIRED",
+    "ACCOUNT_TOKEN_INVALID",
+    "AUTH",
+    "CLIENT_UPGRADE_REQUIRED",
+    "CONTENT_REFUSED",
+    "CONTEXT_WINDOW_EXCEEDED",
+    "DISCOVERY_FAILED",
+    "DISCOVERY_UNSUPPORTED",
+    "DUPLICATE_ADAPTER",
+    "DUPLICATE_DIRECTORY",
+    "DUPLICATE_DISCOVERY",
+    "EMPTY_RESPONSE",
+    "FILES_API",
+    "IMAGE_OFFLOAD_REQUIRED",
+    "INVALID_ADAPTER",
+    "INVALID_CATALOG",
+    "INVALID_CONFIG",
+    "INVALID_CREDENTIAL",
+    "INVALID_DIRECTORY",
+    "INVALID_DISCOVERY",
+    "INVALID_MODEL_CONTEXT",
+    "INVALID_MODEL_INFO",
+    "INVALID_MODEL_MAX_TOKENS",
+    "INVALID_MODEL_REASONING",
+    "INVALID_PREPARED_CALL",
+    "INVALID_REPLAY_STATE",
+    "INVALID_REQUEST",
+    "INVALID_RESPONSE",
+    "INVALID_TOOL_ARGUMENTS",
+    "MALFORMED_RESPONSE",
+    "MISSING_CREDENTIAL",
+    "MODEL_SWITCH_COMPACTION_FAILED",
+    "MODEL_UNSUPPORTED",
+    "NO_ADAPTER",
+    "NO_CREDENTIAL_STORE",
+    "NO_DISCOVERY",
+    "PI_AI_ERROR",
+    "QUOTA",
+    "RATE_LIMIT",
+    "REGISTRATION_DISPOSED",
+    "REQUEST_EXTENSION",
+    "REQUEST_HEADERS",
+    "SERVER",
+    "STREAM_CLOSED",
+    "TIMEOUT",
+    "TRANSPORT",
+    "UNKNOWN",
+    "UNKNOWN_MODEL",
+    "UNSTORABLE_PROVIDER_ID",
+    "UNSUPPORTED_CONTENT",
+    "UNSUPPORTED_OPTION",
+    "UNSUPPORTED_REASONING_EFFORT",
+];
+
+/// Whether `code` is one of the built-in failure codes or an unclassified
+/// provider HTTP status (`HTTP_<number>`).
+#[must_use]
+pub fn is_builtin_failure_code(code: &str) -> bool {
+    if let Some(status) = code.strip_prefix("HTTP_") {
+        return !status.is_empty() && status.bytes().all(|byte| byte.is_ascii_digit());
+    }
+    LLM_FAILURE_CODES.contains(&code)
+}
+
+/// Builds the `INVALID_TOOL_ARGUMENTS` failure for a completed tool call
+/// whose argument problem text is `problem` (dsh `Tool call "<name>": <problem>`).
+#[must_use]
+pub fn invalid_tool_arguments_problem(name: &str, problem: &str) -> LlmError {
+    LlmError::from_static(
+        &format!("Tool call \"{name}\": {problem}"),
+        INVALID_TOOL_ARGUMENTS_CODE,
+    )
+}
+
+/// Builds the `INVALID_TOOL_ARGUMENTS` failure for completed tool arguments
+/// that are not one JSON object (dsh `checkToolArguments`). Returns `None`
+/// when the arguments are a valid object.
+#[must_use]
+pub fn invalid_tool_arguments(name: &str, arguments: &str) -> Option<LlmError> {
+    let problem = match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(serde_json::Value::Object(_)) => return None,
+        Ok(_) => "Tool arguments must be a JSON object".to_owned(),
+        Err(error) if error.is_eof() => "Unexpected end of JSON input".to_owned(),
+        Err(error) => format!("Invalid JSON: {error}"),
+    };
+    Some(invalid_tool_arguments_problem(
+        name,
+        &format!("{problem}\n\nReceived arguments:\n{arguments}"),
+    ))
+}
+
 /// Codes the default (`normal`) retry policy retries (dsh
 /// `DEFAULT_RETRYABLE_CODES` in `retry-policy.ts`).
-pub const DEFAULT_RETRYABLE_CODES: [&str; 5] = [
+pub const DEFAULT_RETRYABLE_CODES: [&str; 6] = [
     EMPTY_RESPONSE_CODE,
+    INVALID_TOOL_ARGUMENTS_CODE,
     RATE_LIMIT_CODE,
     SERVER_CODE,
     TIMEOUT_CODE,
@@ -166,6 +272,9 @@ pub enum ConstructionRejection {
     EmptyMessage,
     /// The machine-routing code was empty.
     EmptyCode,
+    /// The machine-routing code is not a built-in failure code
+    /// (dsh `new LlmError` takes only `BuiltinLlmFailureCode`).
+    NonBuiltinCode(String),
     /// The HTTP status was outside `100..=599`.
     StatusOutOfRange(i64),
     /// The provider retry hint was zero or negative.
@@ -181,6 +290,9 @@ impl std::fmt::Display for ConstructionRejection {
         match self {
             Self::EmptyMessage => write!(f, "LlmError message must be a non-empty string"),
             Self::EmptyCode => write!(f, "LlmError code must be a non-empty string"),
+            Self::NonBuiltinCode(code) => {
+                write!(f, "LlmError code {code:?} is not a built-in failure code")
+            }
             Self::StatusOutOfRange(status) => {
                 write!(
                     f,
@@ -239,6 +351,79 @@ impl LlmError {
         if code.is_empty() {
             return Err(ConstructionRejection::EmptyCode);
         }
+        if !is_builtin_failure_code(code) {
+            return Err(ConstructionRejection::NonBuiltinCode(code.to_owned()));
+        }
+        Self::build(
+            message,
+            code,
+            status,
+            provider_retry_after_ms,
+            request_id,
+            None,
+            offload_images,
+        )
+    }
+
+    /// Builds a failure for a static built-in code and message without
+    /// runtime validation; callers pass non-empty literals or validated facts.
+    #[must_use]
+    pub fn from_static(message: &str, code: &str) -> Self {
+        Self {
+            failure: Box::new(Failure {
+                message: message.to_owned(),
+                code: code.to_owned(),
+                status: None,
+                provider_retry_after_ms: None,
+                request_id: None,
+                trace_id: None,
+                offload_images: None,
+            }),
+        }
+    }
+
+    /// Re-raises an observed failure with its own code, which any provider
+    /// may have chosen (dsh `LlmError.fromFailure`). The field invariants are
+    /// validated; the code is not restricted to the built-in set.
+    ///
+    /// # Errors
+    ///
+    /// [`ConstructionRejection`] when a field violates the constructor
+    /// invariants (empty message or code, status out of range, zero retry
+    /// hint, empty provider identifiers).
+    pub fn from_failure(failure: &Failure) -> Result<Self, ConstructionRejection> {
+        Self::build(
+            &failure.message,
+            &failure.code,
+            failure.status,
+            failure.provider_retry_after_ms,
+            failure
+                .request_id
+                .as_ref()
+                .map(fr_wire::ProviderRequestId::as_str),
+            failure
+                .trace_id
+                .as_ref()
+                .map(fr_wire::ProviderTraceId::as_str),
+            failure.offload_images,
+        )
+    }
+
+    fn build(
+        message: &str,
+        code: &str,
+        status: Option<u16>,
+        provider_retry_after_ms: Option<u64>,
+        request_id: Option<&str>,
+        trace_id: Option<&str>,
+        offload_images: Option<u64>,
+    ) -> Result<Self, ConstructionRejection> {
+        if message.is_empty() {
+            return Err(ConstructionRejection::EmptyMessage);
+        }
+        if code.is_empty() {
+            return Err(ConstructionRejection::EmptyCode);
+        }
         if let Some(status) = status {
             let wide = i64::from(status);
             if !(100..=599).contains(&wide) {
@@ -254,6 +439,9 @@ impl LlmError {
         if request_id.is_some_and(str::is_empty) {
             return Err(ConstructionRejection::EmptyRequestId);
         }
+        if trace_id.is_some_and(str::is_empty) {
+            return Err(ConstructionRejection::EmptyTraceId);
+        }
         Ok(Self {
             failure: Box::new(Failure {
                 message: message.to_owned(),
@@ -262,7 +450,7 @@ impl LlmError {
                 provider_retry_after_ms,
                 request_id: request_id.map(fr_wire::ProviderRequestId::new),
                 offload_images,
-                trace_id: None,
+                trace_id: trace_id.map(fr_wire::ProviderTraceId::new),
             }),
         })
     }
@@ -358,6 +546,50 @@ mod tests {
         assert_eq!(error.code(), IMAGE_OFFLOAD_REQUIRED_CODE);
         assert_eq!(error.failure().provider_retry_after_ms, Some(1_500));
         assert_eq!(error.failure().offload_images, Some(3));
+    }
+
+    #[test]
+    fn builtin_codes_only_for_the_constructor_and_any_code_for_from_failure() {
+        assert!(matches!(
+            LlmError::try_new("m", "CUSTOM_PROVIDER_CODE", None, None, None, None),
+            Err(ConstructionRejection::NonBuiltinCode(code)) if code == "CUSTOM_PROVIDER_CODE"
+        ));
+        LlmError::try_new("m", "INVALID_TOOL_ARGUMENTS", None, None, None, None)
+            .expect("builtin code");
+        LlmError::try_new("m", "HTTP_418", None, None, None, None).expect("HTTP status code");
+        LlmError::try_new("m", "HTTP_x", None, None, None, None).expect_err("bad HTTP code");
+        let failure = Failure {
+            message: "provider failed".to_owned(),
+            code: "CUSTOM_PROVIDER_CODE".to_owned(),
+            status: Some(503),
+            provider_retry_after_ms: None,
+            request_id: None,
+            trace_id: None,
+            offload_images: None,
+        };
+        let error = LlmError::from_failure(&failure).expect("any code re-raises");
+        assert_eq!(error.code(), "CUSTOM_PROVIDER_CODE");
+        assert_eq!(error.failure().status, Some(503));
+    }
+
+    #[test]
+    fn invalid_tool_arguments_message_matches_dsh() {
+        let non_object = invalid_tool_arguments("read", "[]").expect("non-object rejects");
+        assert_eq!(non_object.code(), "INVALID_TOOL_ARGUMENTS");
+        assert_eq!(
+            non_object.message(),
+            "Tool call \"read\": Tool arguments must be a JSON object\n\nReceived arguments:\n[]"
+        );
+        let truncated =
+            invalid_tool_arguments("read", "{\"tasks\": [").expect("invalid JSON rejects");
+        assert!(truncated.message().starts_with("Tool call \"read\": "));
+        assert!(truncated.message().contains("JSON"));
+        assert!(
+            truncated
+                .message()
+                .ends_with("\n\nReceived arguments:\n{\"tasks\": [")
+        );
+        assert!(invalid_tool_arguments("read", "{\"a\":1}").is_none());
     }
 
     #[test]

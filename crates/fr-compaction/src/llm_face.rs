@@ -20,7 +20,6 @@
 //! then the latest durable routed request, then the declared agent
 //! route; all three missing is the verbatim fail-closed error.
 
-use fr_llm::adapter::CallPurpose;
 use fr_llm::assembler::BlockAssembler;
 use fr_llm::generation::{DrainReply, WireGenerateOptions, WireModelInfo, WireRequestMessage};
 use fr_llm::output_cap::{fitted_output_cap, input_budget};
@@ -211,7 +210,7 @@ pub fn summarize_with_llm(
         max_tokens: u64::try_from(max_tokens.max(0)).ok(),
         stop: None,
         session_id: Some(fr_wire::SessionId::new(session_id.to_owned())),
-        purpose: Some(CallPurpose::Compaction.as_str().to_owned()),
+        purpose: Some(crate::COMPACTION_PURPOSE.to_owned()),
     };
     let generation = stream
         .begin(request)

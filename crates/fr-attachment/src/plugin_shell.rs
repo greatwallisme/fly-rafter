@@ -246,10 +246,18 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok())
                 .ok_or_else(|| "read-image-request payload requires target.height".to_owned())?;
-            let max_bytes = target
-                .get("maxBytes")
+            let max_image_bytes = target
+                .get("maxImageBytes")
                 .and_then(serde_json::Value::as_u64)
-                .ok_or_else(|| "read-image-request payload requires target.maxBytes".to_owned())?;
+                .ok_or_else(|| {
+                    "read-image-request payload requires target.maxImageBytes".to_owned()
+                })?;
+            let image_target_bytes = target
+                .get("imageTargetBytes")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    "read-image-request payload requires target.imageTargetBytes".to_owned()
+                })?;
             let version = state
                 .store
                 .read_image_request(
@@ -257,7 +265,8 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
                     fr_llm::adapter::ImageRequestTarget {
                         width,
                         height,
-                        max_bytes,
+                        max_image_bytes,
+                        image_target_bytes,
                     },
                     None,
                 )
@@ -449,6 +458,23 @@ fn parse_row_config(bytes: &[u8]) -> Result<AttachmentConfig, String> {
             "fr-attachment config: image-compression-concurrency exceeds the platform integer width: {error}"
         )
     })?;
+    let number = |key: &str, current: f64| -> Result<f64, String> {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(current),
+            Some(serde_json::Value::Number(raw)) => raw
+                .as_f64()
+                .ok_or_else(|| format!("fr-attachment config: {key} must be a number")),
+            Some(_) => Err(format!("fr-attachment config: {key} must be a number")),
+        }
+    };
+    config.request_image_min_shrink_factor = number(
+        "request-image-min-shrink-factor",
+        config.request_image_min_shrink_factor,
+    )?;
+    config.request_image_byte_headroom = number(
+        "request-image-byte-headroom",
+        config.request_image_byte_headroom,
+    )?;
     Ok(config)
 }
 
@@ -961,7 +987,7 @@ mod tests {
             face::METHOD_READ_IMAGE_REQUEST,
             serde_json::to_vec(&serde_json::json!({
                 "ref": reference,
-                "target": { "width": 4, "height": 3, "maxBytes": 1024 * 1024 },
+                "target": { "width": 4, "height": 3, "maxImageBytes": 1024 * 1024, "imageTargetBytes": 1024 * 1024 },
             }))
             .expect("encodes")
             .as_slice(),

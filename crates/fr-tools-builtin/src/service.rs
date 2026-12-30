@@ -536,8 +536,7 @@ impl BuiltinTools {
         })
     }
 
-    /// The hosted present tool (the deliverables declaration body over
-    /// the same fs domain).
+    /// The hosted present tool (the deliverables declaration body over the same fs domain).
     #[must_use]
     pub const fn present(&self) -> &std::sync::Arc<crate::present_tool::PresentTool> {
         &self.present
@@ -1697,6 +1696,7 @@ impl BuiltinTools {
             call_id,
             root_call_id,
             agent,
+            self.terminal_config.enable_run_in_background,
         ) {
             Ok(value) => serde_json::to_vec(&json!({ "value": value }))
                 .map_err(|error| format!("body reply encode failed: {error}")),

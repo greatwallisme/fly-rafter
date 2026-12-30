@@ -564,6 +564,10 @@ fn assert_signal_exit(signal: &str, expected: i32) {
                 common::answer_title_rejection(&mut stream);
                 continue;
             }
+            if common::is_model_listing_request(&request) {
+                common::answer_model_listing(&mut stream);
+                continue;
+            }
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ping\n\n";
             let _ = stream.write_all(head.as_bytes());
             loop {

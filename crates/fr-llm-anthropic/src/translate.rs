@@ -171,6 +171,10 @@ pub struct AnthropicTranslator {
     /// Response identity echoed for durable metadata.
     response_id: Option<String>,
     response_model: Option<String>,
+    /// The first completed tool call whose arguments were not one JSON
+    /// object (dsh pi-ai `argumentsError`); thrown at settlement unless the
+    /// run stopped at the token ceiling.
+    arguments_error: Option<fr_llm::error::LlmError>,
 }
 
 impl AnthropicTranslator {
@@ -200,7 +204,19 @@ impl AnthropicTranslator {
             saw_stop: false,
             response_id: None,
             response_model: None,
+            arguments_error: None,
         }
+    }
+
+    /// The completed-tool-arguments failure to throw at settlement, if any
+    /// (dsh pi-ai: `INVALID_TOOL_ARGUMENTS` unless the stop reason is
+    /// `length`).
+    #[must_use]
+    pub fn arguments_error(&self) -> Option<fr_llm::error::LlmError> {
+        if self.stop == Some("length") {
+            return None;
+        }
+        self.arguments_error.clone()
     }
 
     /// The merged usage snapshot (the failure face's settle input).
@@ -476,11 +492,30 @@ impl AnthropicTranslator {
                 id,
                 name,
                 partial_json,
-            } => ContentBlock::Known(KnownContentBlock::ToolCall {
-                id: ToolCallId::new(&id),
-                name,
-                arguments: parse_streaming_json(Some(&partial_json)).to_string(),
-            }),
+            } => {
+                // Completed tool arguments must be one JSON object; the
+                // first failure is thrown at settlement (dsh pi-ai
+                // `argumentsError`), and no block-end is emitted for it.
+                if let Some(problem) =
+                    crate::json_parse::completed_tool_arguments_problem(&partial_json)
+                {
+                    if self.arguments_error.is_none() {
+                        self.arguments_error = Some(fr_llm::error::invalid_tool_arguments_problem(
+                            &name, &problem,
+                        ));
+                    }
+                    // The omitted block takes no replay-envelope entry.
+                    if let Some(slot) = self.envelope.get_mut(local) {
+                        *slot = None;
+                    }
+                    return None;
+                }
+                ContentBlock::Known(KnownContentBlock::ToolCall {
+                    id: ToolCallId::new(&id),
+                    name,
+                    arguments: parse_streaming_json(Some(&partial_json)).to_string(),
+                })
+            }
         };
         Some(StreamChunk::Known(KnownStreamChunk::BlockEnd {
             index: chunk_index(local),
@@ -1031,6 +1066,69 @@ mod tests {
             _ => None,
         });
         assert_eq!(name, Some("bash".to_owned()));
+    }
+    /// Completed tool arguments that are not one JSON object record an
+    /// `INVALID_TOOL_ARGUMENTS` failure and emit no block-end; a length stop
+    /// keeps the truncated call without error (dsh pi-ai `argumentsError`).
+    #[test]
+    fn invalid_completed_tool_arguments_fail_unless_length() {
+        let mut translator = AnthropicTranslator::new("m", "anthropic", None, Vec::new(), false);
+        let chunks = drain(
+            &mut translator,
+            vec![
+                start(&base_usage()),
+                frame("content_block_start", &json!({
+                    "type": "content_block_start", "index": 0,
+                    "content_block": { "type": "tool_use", "id": "toolu_1", "name": "count", "input": {} }
+                })),
+                frame("content_block_delta", &json!({
+                    "type": "content_block_delta", "index": 0,
+                    "delta": { "type": "input_json_delta", "partial_json": "[1]" }
+                })),
+                frame("content_block_stop", &json!({ "type": "content_block_stop", "index": 0 })),
+                frame("message_delta", &json!({
+                    "type": "message_delta", "delta": { "stop_reason": "tool_use" }
+                })),
+                frame("message_stop", &json!({ "type": "message_stop" })),
+            ],
+        )
+        .expect("translates");
+        assert!(!chunks.iter().any(|chunk| matches!(
+            chunk,
+            StreamChunk::Known(KnownStreamChunk::BlockEnd {
+                block: ContentBlock::Known(KnownContentBlock::ToolCall { .. }),
+                ..
+            })
+        )));
+        let error = translator.arguments_error().expect("invalid arguments");
+        assert_eq!(error.code(), fr_llm::error::INVALID_TOOL_ARGUMENTS_CODE);
+        assert_eq!(
+            error.message(),
+            "Tool call \"count\": Tool arguments must be a JSON object\n\nReceived arguments:\n[1]"
+        );
+
+        let mut truncated = AnthropicTranslator::new("m", "anthropic", None, Vec::new(), false);
+        drain(
+            &mut truncated,
+            vec![
+                start(&base_usage()),
+                frame("content_block_start", &json!({
+                    "type": "content_block_start", "index": 0,
+                    "content_block": { "type": "tool_use", "id": "toolu_1", "name": "count", "input": {} }
+                })),
+                frame("content_block_delta", &json!({
+                    "type": "content_block_delta", "index": 0,
+                    "delta": { "type": "input_json_delta", "partial_json": "{\"value\":" }
+                })),
+                frame("content_block_stop", &json!({ "type": "content_block_stop", "index": 0 })),
+                frame("message_delta", &json!({
+                    "type": "message_delta", "delta": { "stop_reason": "max_tokens" }
+                })),
+                frame("message_stop", &json!({ "type": "message_stop" })),
+            ],
+        )
+        .expect("translates");
+        assert!(truncated.arguments_error().is_none());
     }
 }
 // Rust guideline compliant 2026-10-27

@@ -318,7 +318,7 @@ mod tests {
                 .vision
                 .then_some(vec![ModelModality::Text, ModelModality::Image]),
             image_pixel_budget: None,
-            image_max_bytes: None,
+            image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
         };
@@ -335,6 +335,8 @@ mod tests {
             image_offload_byte_quantum: 1,
             inline_image_offload_byte_quantum: 1,
             image_offload_count_quantum: 1,
+            models_timeout_ms: 5_000,
+            models_max_age_ms: 600_000,
             files_api_timeout_ms: 60_000.0,
             file_policy: crate::types::FilePolicy {
                 expires_after_seconds: 3_600,

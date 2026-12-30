@@ -42,3 +42,6 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 - `cargo test -p fr-web-api`。
 - 合约：W0 装配 `task-req-fr-web-w0-assembly.spec.md`（`REQ-FR-WEB-ASSEMBLY`）、W1-d exact routes `task-req-fr-web-w1d-api.spec.md`（`REQ-FR-WEB-API`）、W2-a 派发桥 `task-req-fr-web-w2a-rpc-bridge.spec.md`（`REQ-FR-WEB-RPC`）、W2-b session 命名空间 `task-req-fr-web-w2b-session.spec.md`（`REQ-FR-WEB-SESSION`）。
 - 单元/集成：`src/*` 内联测试 + `src/session/tests.rs`（脚本化 `Services` 假逐方法钉转发与错误映射）。
+
+## 0.4 对齐（Phase 9 切片 2）
+- `session/attachment` 端点接受 `{sessionId, attachment: ImageAttachmentRef}`（完整引用），不读 Session 日志、不检查 membership/Session 存在；旧 `{sessionId, attachmentId}` 形状与不完整引用以 `gateway/bad-request` 拒绝；附件错误映射为 `session/attachment-invalid`（message/reason）。

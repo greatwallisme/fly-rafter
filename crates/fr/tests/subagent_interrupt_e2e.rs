@@ -281,6 +281,10 @@ impl DynamicMessages {
                                 common::answer_title_rejection(&mut stream);
                                 return;
                             }
+                            if common::is_model_listing_request(&request) {
+                                common::answer_model_listing(&mut stream);
+                                return;
+                            }
                             let body = scripted_body(
                                 &request,
                                 &interrupted,

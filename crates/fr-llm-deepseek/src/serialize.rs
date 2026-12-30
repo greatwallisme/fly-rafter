@@ -764,7 +764,7 @@ mod tests {
             max_tokens: Some(4_000),
             input_modalities: None,
             image_pixel_budget: None,
-            image_max_bytes: None,
+            image_target_bytes: None,
             system_prompt_update: in_history.then_some(SystemPromptUpdate::InHistory),
             tool_update: None,
         }
@@ -784,6 +784,8 @@ mod tests {
             image_offload_byte_quantum: 64 * 1024 * 1024,
             inline_image_offload_byte_quantum: 10 * 1024 * 1024,
             image_offload_count_quantum: 20,
+            models_timeout_ms: 5_000,
+            models_max_age_ms: 600_000,
             files_api_timeout_ms: 60_000.0,
             file_policy: FilePolicy {
                 expires_after_seconds: 7 * 24 * 60 * 60,

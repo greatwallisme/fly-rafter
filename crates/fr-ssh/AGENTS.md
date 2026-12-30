@@ -31,3 +31,6 @@ OpenSSH 连接插件与共享 SSH wire 运行时（dsh `packages/ssh/ssh` 1:1 �
 - `cargo test -p fr-ssh`（config/security/protocol/plugin_shell 单测 9 条）。
 - 端到端直连 helper：`cargo test -p fr-ssh-helper-runtime --test ssh_direct`。
 - 主合约：`specs/generated/task-req-fr-ssh-ssh.spec.md`（REQ-FR-SSH）。
+
+## 0.4 对齐（Phase 9 切片 2）
+- `SSH_PROTOCOL_VERSION = 3`（客户端/helper/嵌入 PTC worker 共享）；exec-host 协议 1.0 不在 fr-ssh（无 exec-host 包，多主机随后续切片）。

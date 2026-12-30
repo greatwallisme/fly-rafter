@@ -37,6 +37,8 @@ pub const ATTACHMENT_NOT_FOUND_CODE: &str = "ATTACHMENT_NOT_FOUND";
 pub const ATTACHMENT_READ_FAILED_CODE: &str = "ATTACHMENT_READ_FAILED";
 /// A projection face the store does not carry.
 pub const ATTACHMENT_PROJECTION_UNSUPPORTED_CODE: &str = "ATTACHMENT_PROJECTION_UNSUPPORTED";
+/// A request image still over its hard byte limit at 1x1 pixels.
+pub const IMAGE_REQUEST_TOO_LARGE_CODE: &str = "IMAGE_REQUEST_TOO_LARGE";
 /// A files face the store does not carry.
 pub const ATTACHMENT_FILES_UNSUPPORTED_CODE: &str = "ATTACHMENT_FILES_UNSUPPORTED";
 
@@ -57,7 +59,7 @@ pub const IMAGE_ADMISSION_CODES: [&str; 9] = [
 
 /// The full protocol family (admission codes plus the storage/refusal
 /// codes, the dsh `ATTACHMENT_ERROR_CODES` order).
-pub const ATTACHMENT_ERROR_CODES: [&str; 17] = [
+pub const ATTACHMENT_ERROR_CODES: [&str; 18] = [
     TOO_MANY_IMAGES_CODE,
     IMAGES_TOO_LARGE_CODE,
     UNSUPPORTED_IMAGE_TYPE_CODE,
@@ -74,6 +76,7 @@ pub const ATTACHMENT_ERROR_CODES: [&str; 17] = [
     ATTACHMENT_NOT_FOUND_CODE,
     ATTACHMENT_READ_FAILED_CODE,
     ATTACHMENT_PROJECTION_UNSUPPORTED_CODE,
+    IMAGE_REQUEST_TOO_LARGE_CODE,
     ATTACHMENT_FILES_UNSUPPORTED_CODE,
 ];
 

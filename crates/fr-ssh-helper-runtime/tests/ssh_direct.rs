@@ -91,7 +91,7 @@ fn direct_helper_handshake_verifies_identity_and_ptc_launch() {
     let connection = connect(&workspace);
     let hello = connection.hello();
     assert_eq!(hello.kind, "executable");
-    assert_eq!(hello.protocol, 2);
+    assert_eq!(hello.protocol, 3);
     let canonical = std::fs::canonicalize(&workspace).expect("canonical workspace");
     assert_eq!(hello.workspace, canonical.to_string_lossy());
     let launch = connection.ptc_launch().expect("embedded PTC launch");

@@ -236,7 +236,7 @@ mod tests {
         };
         let policy = resolve_retry_policy(default_input.clone(), "llm: provider \"p\" retryPolicy")
             .expect("defaults");
-        // Defaults: 5 retries over the five default codes, 500ms/10s/0.1.
+        // Defaults: 5 retries over the six default codes, 500ms/10s/0.1.
         let RetryPolicy::Normal {
             max_retries,
             retryable_codes,
@@ -250,6 +250,7 @@ mod tests {
             retryable_codes.as_slice(),
             [
                 crate::error::EMPTY_RESPONSE_CODE,
+                crate::error::INVALID_TOOL_ARGUMENTS_CODE,
                 crate::error::RATE_LIMIT_CODE,
                 crate::error::SERVER_CODE,
                 crate::error::TIMEOUT_CODE,

@@ -156,6 +156,10 @@ impl MockMessages {
                         common::answer_title_rejection(&mut stream);
                         continue;
                     }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
+                        continue;
+                    }
                     common::answer_scripted(&mut stream, body);
                     served = true;
                 } else {
@@ -199,6 +203,10 @@ impl MockMessages {
                     // title face on every session).
                     if common::is_title_request(&request) {
                         common::answer_title_rejection(&mut stream);
+                        continue;
+                    }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
                         continue;
                     }
                     let body = bodies[served.min(bodies.len() - 1)];
@@ -1198,6 +1206,10 @@ impl CapturingMessages {
                     let request = common::read_http_request(&mut stream);
                     if common::is_title_request(&request) {
                         common::answer_title_rejection(&mut stream);
+                        continue;
+                    }
+                    if common::is_model_listing_request(&request) {
+                        common::answer_model_listing(&mut stream);
                         continue;
                     }
                     captured_thread.lock().expect("capture lock").push(request);

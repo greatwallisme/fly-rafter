@@ -230,7 +230,7 @@
     - id: workspace-changes
       name: fr-changes
       config:
-        timeout-ms: 30000
+        timeout-ms: 3000
         output-max-bytes: 8388608
         max-files: 500
         max-file-bytes: 2097152

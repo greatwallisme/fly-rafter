@@ -34,7 +34,7 @@ pub struct CatalogModel {
     /// Total-pixel budget for one deterministic request preview.
     pub image_pixel_budget: Option<ImagePixelBudget>,
     /// Encoded-byte target for one deterministic request preview.
-    pub image_max_bytes: Option<u64>,
+    pub image_target_bytes: Option<u64>,
     /// Mid-conversation system prompt handling.
     pub system_prompt_update: Option<SystemPromptUpdate>,
     /// Mid-conversation tool declaration handling.
@@ -54,7 +54,7 @@ pub fn default_models() -> [CatalogModel; 2] {
             max_tokens: None,
             input_modalities: Some(vec![ModelModality::Text, ModelModality::Image]),
             image_pixel_budget: None,
-            image_max_bytes: None,
+            image_target_bytes: None,
             system_prompt_update: Some(SystemPromptUpdate::InHistory),
             tool_update: Some(ToolUpdate::AdditionOnly),
         },
@@ -70,7 +70,7 @@ pub fn default_models() -> [CatalogModel; 2] {
             max_tokens: None,
             input_modalities: None,
             image_pixel_budget: None,
-            image_max_bytes: None,
+            image_target_bytes: None,
             system_prompt_update: None,
             tool_update: None,
         },

@@ -500,6 +500,67 @@ pub fn request_image_dimensions(width: u32, height: u32, max_pixels: u64) -> Pro
     }
 }
 
+/// Compute aspect-preserving request dimensions under a total-pixel budget
+/// and independent width/height caps (dsh `requestImageDimensions`).
+#[must_use]
+pub fn request_image_dimensions_with_caps(
+    width: u32,
+    height: u32,
+    max_pixels: u64,
+    max_width: u32,
+    max_height: u32,
+) -> ProjectedDimensions {
+    let pixel_scale =
+        (budget_pixels(max_pixels) / budget_pixels(u64::from(width) * u64::from(height))).sqrt();
+    let width_scale = f64::from(max_width) / f64::from(width);
+    let height_scale = f64::from(max_height) / f64::from(height);
+    let scale = 1.0_f64.min(pixel_scale).min(width_scale).min(height_scale);
+    if scale >= 1.0 {
+        return ProjectedDimensions { width, height };
+    }
+    if width >= height {
+        let mut projected_width =
+            projected_pixel(f64::max(1.0, (f64::from(width) * scale).floor()));
+        let mut projected_height = projected_pixel(f64::max(
+            1.0,
+            (f64::from(projected_width) * f64::from(height) / f64::from(width)).round(),
+        ));
+        while u64::from(projected_width) * u64::from(projected_height) > max_pixels
+            && projected_width > 1
+        {
+            projected_width -= 1;
+            projected_height = projected_pixel(f64::max(
+                1.0,
+                (f64::from(projected_width) * f64::from(height) / f64::from(width)).round(),
+            ));
+        }
+        ProjectedDimensions {
+            width: projected_width,
+            height: projected_height,
+        }
+    } else {
+        let mut projected_height =
+            projected_pixel(f64::max(1.0, (f64::from(height) * scale).floor()));
+        let mut projected_width = projected_pixel(f64::max(
+            1.0,
+            (f64::from(projected_height) * f64::from(width) / f64::from(height)).round(),
+        ));
+        while u64::from(projected_width) * u64::from(projected_height) > max_pixels
+            && projected_height > 1
+        {
+            projected_height -= 1;
+            projected_width = projected_pixel(f64::max(
+                1.0,
+                (f64::from(projected_height) * f64::from(width) / f64::from(height)).round(),
+            ));
+        }
+        ProjectedDimensions {
+            width: projected_width,
+            height: projected_height,
+        }
+    }
+}
+
 /// Compute aspect-preserving integer dimensions with an exact long edge.
 ///
 /// The short edge rounds to the nearest pixel, as an encoder resize by the

@@ -60,7 +60,6 @@ use translate::{
 mod transport;
 use transport::{
     RequestFailure, snapshot_of, spawn_generation, static_error, terminal_error_stream,
-    transport_wrapped,
 };
 
 /// The `OpenAI`-family provider adapter over the hand-declared route

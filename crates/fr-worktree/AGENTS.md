@@ -37,3 +37,6 @@ Git worktree 服务插件（dsh `packages/experimental/worktree` 1:1；PRD 19.2 
 - `cargo test -p fr-worktree`。
 - e2e：`cargo test -p fr --test worktree_e2e`（需先 `cargo build --workspace`）。
 - 配置 schema：`fr-schema` 的 `fr-worktree` 行；catalog 常量由 `scripts/source/sync-from-dsh.py tool-catalog` 生成。
+
+## 0.4 对齐（Phase 9 切片 2）
+- 省略 name 时生成 `dsh-<Session UUID 前 8 hex>-<4 随机 hex>`（无 UUID 时 `dsh-<8 随机 hex>`）；`name-prefix` 默认 `dsh-`。归档清理（`retain-on-archive` + 归档事件）挂入 Phase 10。

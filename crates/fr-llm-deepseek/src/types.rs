@@ -116,6 +116,10 @@ pub struct ConnectionOptions {
     pub file_policy: FilePolicy,
     /// Provider-owned model-request retry policy, already resolved.
     pub retry_policy: RetryPolicy,
+    /// Deadline of one model-listing request (dsh `modelsTimeoutMs`).
+    pub models_timeout_ms: u64,
+    /// Listing refresh interval after first use (dsh `modelsMaxAgeMs`).
+    pub models_max_age_ms: u64,
 }
 
 impl ConnectionOptions {

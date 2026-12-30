@@ -28,6 +28,11 @@ pub mod file_store;
 pub mod files_api;
 pub mod image_tokens;
 pub mod images;
+pub mod listed_catalog;
+pub mod listing;
+pub mod listing_cache;
+#[cfg(test)]
+mod listing_tests;
 pub mod messages_api;
 pub mod model_info;
 pub mod models;
