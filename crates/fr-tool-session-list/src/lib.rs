@@ -11,7 +11,7 @@
 //! fabric.
 
 pub mod execute;
-pub mod export;
+mod export;
 pub mod instant;
 pub mod plugin_shell;
 pub mod schema;

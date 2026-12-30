@@ -100,6 +100,8 @@ members = [
     "crates/fr-auxiliary-model-slot",
     "crates/fr-deliverable-file-references",
     "crates/fr-latest-reminder",
+    "crates/fr-mcp-manager",
+    "crates/fr-mcp-manager-server",
 ]
 
 [workspace.package]
@@ -245,6 +247,8 @@ fr-auxiliary-model = { path = "crates/fr-auxiliary-model" }
 fr-auxiliary-model-slot = { path = "crates/fr-auxiliary-model-slot" }
 fr-deliverable-file-references = { path = "crates/fr-deliverable-file-references" }
 fr-latest-reminder = { path = "crates/fr-latest-reminder" }
+fr-mcp-manager = { path = "crates/fr-mcp-manager" }
+fr-mcp-manager-server = { path = "crates/fr-mcp-manager-server" }
 fr-ssh = { path = "crates/fr-ssh" }
 fr-ssh-helper-runtime = { path = "crates/fr-ssh-helper-runtime" }
 fr-fs-ssh = { path = "crates/fr-fs-ssh" }

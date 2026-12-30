@@ -179,6 +179,10 @@
         max-inline-tokens: 12500
     - id: mcp-resources
       name: fr-mcp-resources
+    # The shared MCP server fleet (the dsh web-app/sdk-app `mcp-manager` row):
+    # configured servers plus plugin-registered servers, with status/restart/probe.
+    - id: mcp-manager
+      name: fr-mcp-manager
     - id: ptc
       name: fr-ptc
     # Workflow orchestration (PRD 19.2 entry 134): the engine consumes the

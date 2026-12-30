@@ -147,6 +147,7 @@ pub fn tool_registration(name: &str, description: &str, parameters: &Value) -> V
         endpoint(METHOD_REQUEST),
         endpoint(METHOD_RENDER),
         None,
+        false,
     )
 }
 

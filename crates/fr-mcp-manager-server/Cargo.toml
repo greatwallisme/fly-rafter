@@ -1,0 +1,24 @@
+[package]
+name = "fr-mcp-manager-server"
+description = "Fly Rafter MCP manager server-row plugin: the dsh mcp-manager/server row (registers one managed MCP server for the row's lifetime)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+fr-host-link.workspace = true
+fr-schema.workspace = true
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

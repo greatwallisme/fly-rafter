@@ -62,6 +62,7 @@ impl Drop for TempHome {
 #[rustfmt::skip]
 const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-web", "fr-auxiliary-model", "fr-auxiliary-model-slot", "fr-deliverable-file-references",
+    "fr-mcp-manager",
     "fr-web-connection", "fr-web-gateway", "fr-web-api", "fr-remote-access", "fr-settings",
     "fr-workspace", "fr-schedule", "fr-agent-preset", "fr-feedback", "fr-office-to-pdf",
     "fr-plugin-inventory",

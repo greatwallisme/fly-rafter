@@ -21,6 +21,10 @@ const SERVICE_NAME: &str = mcp_resources::SERVICE_NAME;
 /// face; the endpoints ride the hub's dynamically allocated method
 /// triple (the multi-instance routing judgment).
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per registration field (the shared document constructor)"
+)]
 pub fn tool_registration(
     name: &str,
     description: &str,
@@ -29,6 +33,7 @@ pub fn tool_registration(
     execute_method: u32,
     render_method: u32,
     project_method: u32,
+    defer_loading: bool,
 ) -> Value {
     let endpoint = |method: u32| Endpoint {
         service: SERVICE_NAME,
@@ -42,5 +47,6 @@ pub fn tool_registration(
         endpoint(execute_method),
         endpoint(render_method),
         Some(endpoint(project_method)),
+        defer_loading,
     )
 }

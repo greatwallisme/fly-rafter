@@ -15,13 +15,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::config::{ResolvedReconnectPolicy, ServerConfig};
+use crate::config::{ResolvedReconnectPolicy, ServerConfig, ToolLoading};
+
+mod status;
 use crate::naming::public_tool_name;
 use crate::protocol::{
     ProtocolError, ResourceOp, Transport, handshake, list_tools, resource_request,
 };
 use crate::wire;
 use fr_wire::services::McpRouteKind;
+use status::now_ms;
+pub use status::{ConnectionStatus, StatusListener};
 
 /// The `tools/list_changed` refresh rides this cache mode (dsh
 /// `tools.ts:123` — every list is a full fetch, never cached).
@@ -259,6 +263,10 @@ pub struct Connection {
     /// sink (bounded diagnostics: a long disconnect can see one render per
     /// tool result, and the sink must not flood).
     degraded_render_reports: AtomicUsize,
+    /// The published runtime status.
+    status: Mutex<ConnectionStatus>,
+    /// The optional manager status-change listener.
+    status_listener: Mutex<Option<StatusListener>>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -992,6 +1000,9 @@ impl Connection {
                     break;
                 }
             }
+            self.set_status(&ConnectionStatus::Connecting {
+                attempt: failed_attempts,
+            });
             let outcome = self.attempt(&mut failed_attempts, &mut connected_at);
             match outcome {
                 AttemptOutcome::Live(live) => {
@@ -1013,6 +1024,15 @@ impl Connection {
                         first_settled = true;
                         self.settle_startup(&AttemptOutcome::Live(Arc::clone(&live)));
                     }
+                    let tool_count = live
+                        .tools
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .len();
+                    self.set_status(&ConnectionStatus::Connected {
+                        tool_count,
+                        connected_at_ms: now_ms(),
+                    });
                     self.wait_until_down();
                 }
                 AttemptOutcome::Failed { reason } => {
@@ -1042,7 +1062,7 @@ impl Connection {
                             reason: reason.clone(),
                         });
                     }
-                    if !self.schedule_or_stop(&mut failed_attempts, &mut connected_at) {
+                    if !self.schedule_or_stop(&mut failed_attempts, &mut connected_at, &reason) {
                         break;
                     }
                 }
@@ -1055,6 +1075,7 @@ impl Connection {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             control.done = true;
         }
+        self.set_status(&ConnectionStatus::Closed);
         self.wakeup.notify_all();
     }
 
@@ -1329,6 +1350,7 @@ impl Connection {
                 execute_method,
                 render_method,
                 project_method,
+                self.config.tool_loading() == ToolLoading::OnDemand,
             );
             match self
                 .seams
@@ -1483,6 +1505,7 @@ impl Connection {
         &self,
         failed_attempts: &mut u64,
         connected_at: &mut Option<Instant>,
+        last_error: &str,
     ) -> bool {
         if self
             .control
@@ -1493,6 +1516,10 @@ impl Connection {
             return false;
         }
         if !self.policy.enabled {
+            self.set_status(&ConnectionStatus::Failed {
+                reason: "reconnect-disabled",
+                last_error: Some(last_error.to_owned()),
+            });
             return false;
         }
         if let Some(at) = *connected_at
@@ -1516,11 +1543,22 @@ impl Connection {
                 self.policy.max_attempts
             ));
             self.give_up_disposal();
+            self.set_status(&ConnectionStatus::Failed {
+                reason: "gave-up",
+                last_error: Some(last_error.to_owned()),
+            });
             return false;
         }
         let delay = Duration::from_millis(crate::protocol::saturating_millis(
             self.policy.delay_after(*failed_attempts),
         ));
+        self.set_status(&ConnectionStatus::Reconnecting {
+            attempt: *failed_attempts,
+            max_attempts: self.policy.max_attempts,
+            next_retry_at_ms: now_ms()
+                .saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)),
+            last_error: last_error.to_owned(),
+        });
         let deadline = Instant::now() + delay;
         loop {
             let control = self

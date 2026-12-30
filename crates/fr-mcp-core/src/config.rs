@@ -32,6 +32,18 @@ pub enum TransportKind {
     StreamableHttp,
 }
 
+/// Whether the connection's tools load eagerly or on demand (dsh
+/// `toolLoading`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolLoading {
+    /// Register the tools into every tool list immediately (default).
+    #[default]
+    Eager,
+    /// Keep the tools out of every tool list until an agent loads them.
+    OnDemand,
+}
+
 /// The automatic reconnect policy as configured (every field optional;
 /// [`ResolvedReconnectPolicy`] carries the frozen result).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -87,6 +99,9 @@ pub enum ServerConfig {
         /// The automatic reconnect policy.
         #[serde(default)]
         reconnect: ReconnectConfig,
+        /// Whether the server's tools load eagerly or on demand.
+        #[serde(default)]
+        tool_loading: ToolLoading,
     },
     /// The Streamable HTTP transport.
     StreamableHttp {
@@ -109,6 +124,9 @@ pub enum ServerConfig {
         /// The automatic reconnect policy.
         #[serde(default)]
         reconnect: ReconnectConfig,
+        /// Whether the server's tools load eagerly or on demand.
+        #[serde(default)]
+        tool_loading: ToolLoading,
     },
 }
 
@@ -119,6 +137,16 @@ impl ServerConfig {
         match self {
             Self::Stdio { server_name, .. } | Self::StreamableHttp { server_name, .. } => {
                 server_name
+            }
+        }
+    }
+
+    /// Whether the server's tools load eagerly or on demand.
+    #[must_use]
+    pub const fn tool_loading(&self) -> ToolLoading {
+        match self {
+            Self::Stdio { tool_loading, .. } | Self::StreamableHttp { tool_loading, .. } => {
+                *tool_loading
             }
         }
     }

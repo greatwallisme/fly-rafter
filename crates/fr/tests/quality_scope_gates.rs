@@ -86,6 +86,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "llm-deepseek",
     "llm-openai",
     "mcp",
+    // The MCP manager fleet seam (dsh 0.4 `mcpManager`).
+    "mcpManager",
     "mcp-resources",
     "permission-presets",
     "plan-mode",

@@ -1,0 +1,703 @@
+// Rust guideline compliant 2026-12-30
+//! The C-ABI dylib shell for the `mcpManager` service (dsh
+//! `@deepseek-ai/dsh-mcp-manager` core).
+//!
+//! A live fleet of managed MCP servers from the manager row's `servers`
+//! config and plugin registrations, with aggregated status, restart,
+//! probe and whenSettled.
+
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
+use fr_host_link::HostLink;
+use fr_mcp_core::config::ResolvedReconnectPolicy;
+use fr_mcp_core::connection::{ConnSeams, Connection, ConnectionStatus};
+use fr_mcp_core::wire_seams::WireSeams;
+use fr_wire::services::mcp_manager as wire;
+use serde_json::{Value, json};
+
+use crate::config::{ManagedEntry, parse_config, parse_entry};
+
+/// The dylib artifact's plugin name.
+pub const PLUGIN_NAME: &str = "fr-mcp-manager";
+
+/// The routing listen ids (the descriptor's `listen` map).
+const LISTEN_ID_TOOLS_ROUTE: u32 = 1;
+const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
+
+/// The static descriptor the loader consumes.
+fn descriptor_json() -> String {
+    json!({
+        "name": PLUGIN_NAME,
+        "version": env!("CARGO_PKG_VERSION"),
+        "provide": [wire::SERVICE_NAME],
+        "inject": ["tools", "system-prompt", "mcp-resources", "attachments", "llm"],
+        "listen": {"mcp-tools/route": 1, "mcp-resources/request": 2},
+    })
+    .to_string()
+}
+
+/// The probe seams: the real transports and admission faces, with every
+/// registry/section/hub registration suppressed so a probe never touches
+/// the live tool list or prompt.
+struct ProbeSeams {
+    inner: WireSeams,
+}
+
+impl ConnSeams for ProbeSeams {
+    fn register_tool(&self, _registration: &Value, _scope: Option<&str>) -> Result<String, String> {
+        Ok("mcp-manager-probe".to_owned())
+    }
+
+    fn unregister_tool(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn hub_register(&self, _server: &str, _scope: Option<&str>) -> Result<(u32, u32, u32), String> {
+        Ok((0, 0, 0))
+    }
+
+    fn hub_unregister(&self, _server: &str, _scope: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn register_section(
+        &self,
+        _server: &str,
+        _text: &str,
+        _scope: Option<&str>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn unregister_section(&self, _server: &str, _scope: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn spawn_stdio(
+        &self,
+        command: &str,
+        args: &[String],
+        env: &std::collections::HashMap<String, String>,
+        cwd: Option<&str>,
+        label: &str,
+    ) -> Result<Arc<dyn fr_mcp_core::protocol::Transport>, String> {
+        self.inner.spawn_stdio(command, args, env, cwd, label)
+    }
+
+    fn open_http(
+        &self,
+        url: &str,
+        headers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Arc<dyn fr_mcp_core::protocol::Transport>, String> {
+        self.inner.open_http(url, headers)
+    }
+
+    fn save_image(&self, input: &Value) -> Result<Value, String> {
+        self.inner.save_image(input)
+    }
+
+    fn abort_state(&self, token: u64) -> (bool, Option<String>) {
+        self.inner.abort_state(token)
+    }
+
+    fn resolve_model_info(&self, provider: &str, model: &str) -> Result<Value, String> {
+        self.inner.resolve_model_info(provider, model)
+    }
+}
+
+/// One managed entry plus its owner (`None` = configured by the manager
+/// row, `Some(activation)` = registered by a plugin row).
+#[derive(Debug, Clone)]
+struct EntrySlot {
+    entry: ManagedEntry,
+    owner: Option<u64>,
+}
+
+/// The mutable manager state.
+#[derive(Debug, Default)]
+struct Inner {
+    entries: BTreeMap<String, EntrySlot>,
+    connections: BTreeMap<String, Arc<Connection>>,
+    statuses: BTreeMap<String, Value>,
+}
+
+impl std::fmt::Debug for ShellState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellState").finish_non_exhaustive()
+    }
+}
+
+/// One activation's shell state.
+pub struct ShellState {
+    link: HostLink,
+    host: HostExports,
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl ShellState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Serializes one connection status.
+fn status_value(status: &ConnectionStatus) -> Value {
+    serde_json::to_value(status).unwrap_or(Value::Null)
+}
+
+/// Mounts one entry's connection (disabled entries publish `disabled`
+/// without a connection). The caller must not hold the inner lock.
+fn mount(inner: &Arc<Mutex<Inner>>, link: HostLink, host: HostExports, name: &str) {
+    let entry = {
+        let guard = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard.entries.get(name).map(|slot| slot.entry.clone());
+        drop(guard);
+        entry
+    };
+    let Some(entry) = entry else {
+        return;
+    };
+    if !entry.enabled {
+        let mut guard = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .statuses
+            .insert(name.to_owned(), json!({ "state": "disabled" }));
+        drop(guard);
+        return;
+    }
+    {
+        let mut guard = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.statuses.insert(
+            name.to_owned(),
+            json!({ "state": "connecting", "attempt": 0 }),
+        );
+        drop(guard);
+    }
+    let connection = Connection::start_deferred(
+        entry.server.clone(),
+        entry.policy,
+        Arc::new(WireSeams::new(host)),
+    );
+    let listener_state = Arc::clone(inner);
+    let listener_link = link;
+    let listener_name = name.to_owned();
+    connection.set_status_listener(Arc::new(move |status| {
+        let value = status_value(status);
+        {
+            let mut guard = listener_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.statuses.insert(listener_name.clone(), value.clone());
+            drop(guard);
+        }
+        let payload = json!({ "name": listener_name, "status": value });
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            let _ = listener_link.emit(wire::EVENT_STATUS, &bytes);
+        }
+    }));
+    {
+        let mut guard = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = status_value(&connection.status());
+        guard.statuses.insert(name.to_owned(), current);
+        guard
+            .connections
+            .insert(name.to_owned(), Arc::clone(&connection));
+        drop(guard);
+    }
+}
+
+/// Disposes one connection outside the inner lock.
+fn dispose(connection: Option<Arc<Connection>>) {
+    if let Some(connection) = connection {
+        connection.dispose();
+    }
+}
+
+/// The `list` arm.
+fn list(state: &ShellState) -> Value {
+    let guard = state.lock();
+    let servers: Vec<Value> = guard
+        .entries
+        .iter()
+        .map(|(name, slot)| {
+            let status = guard
+                .statuses
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| json!({ "state": "connecting", "attempt": 0 }));
+            json!({
+                "name": name,
+                "configured": slot.owner.is_none(),
+                "status": status,
+            })
+        })
+        .collect();
+    drop(guard);
+    json!({ "servers": servers })
+}
+
+/// The `status` arm.
+fn status(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let name = require_name(request)?;
+    let guard = state.lock();
+    if !guard.entries.contains_key(name) {
+        return Err(unknown_server(name));
+    }
+    let value = guard
+        .statuses
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| json!({ "state": "connecting", "attempt": 0 }));
+    drop(guard);
+    Ok(json!({ "status": value }))
+}
+
+/// The `restart` arm.
+fn restart(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let name = require_name(request)?;
+    let existing = {
+        let mut guard = state.lock();
+        if !guard.entries.contains_key(name) {
+            return Err(unknown_server(name));
+        }
+        guard.connections.remove(name)
+    };
+    dispose(existing);
+    mount(&state.inner, state.link, state.host, name);
+    Ok(json!({}))
+}
+
+/// The `probe` arm: a fresh temporary connection with suppressed
+/// registration seams, bounded by the entry's startup budget.
+fn probe(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let name = require_name(request)?;
+    let entry = {
+        let guard = state.lock();
+        guard
+            .entries
+            .get(name)
+            .map(|slot| slot.entry.clone())
+            .ok_or_else(|| unknown_server(name))?
+    };
+    let probe_policy = ResolvedReconnectPolicy {
+        enabled: false,
+        initial_delay_ms: entry.policy.initial_delay_ms,
+        max_delay_ms: entry.policy.max_delay_ms,
+        max_attempts: entry.policy.max_attempts,
+    };
+    let seams = ProbeSeams {
+        inner: WireSeams::new(state.host),
+    };
+    let connection =
+        Connection::start_deferred(entry.server.clone(), probe_policy, Arc::new(seams));
+    let outcome = connection.startup_within(Duration::from_millis(entry.startup_timeout_ms));
+    let reply = outcome.map_or_else(
+        || {
+            json!({
+                "ok": false,
+                "stage": "connect",
+                "message": format!(
+                    "mcp-manager: probe timed out after {}ms",
+                    entry.startup_timeout_ms
+                ),
+                "closeConfirmed": true,
+            })
+        },
+        |outcome| {
+            outcome.error.map_or_else(
+                || json!({ "ok": true, "closeConfirmed": true }),
+                |message| {
+                    json!({
+                        "ok": false,
+                        "stage": "connect",
+                        "message": message,
+                        "closeConfirmed": true,
+                    })
+                },
+            )
+        },
+    );
+    connection.dispose();
+    Ok(reply)
+}
+
+/// The `register` arm (a plugin-owned server for its activation's
+/// lifetime).
+fn register(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let name = require_name(request)?;
+    let entry_value = request
+        .get("entry")
+        .cloned()
+        .ok_or_else(|| "mcpManager register requires entry".to_owned())?;
+    let entry = parse_entry(name, &entry_value)?;
+    let owner = state.link.caller_activation();
+    {
+        let mut guard = state.lock();
+        if guard.entries.contains_key(name) {
+            return Err(format!(
+                "mcp-manager: server \"{name}\" is already configured or registered"
+            ));
+        }
+        guard
+            .entries
+            .insert(name.to_owned(), EntrySlot { entry, owner });
+    }
+    mount(&state.inner, state.link, state.host, name);
+    Ok(json!({}))
+}
+
+/// The `unregister` arm.
+fn unregister(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let name = require_name(request)?;
+    let connection = {
+        let mut guard = state.lock();
+        match guard.entries.get(name) {
+            None => return Ok(json!({})),
+            Some(slot) if slot.owner.is_none() => {
+                return Err(format!(
+                    "mcp-manager: server \"{name}\" is configured and cannot be unregistered"
+                ));
+            }
+            Some(_) => {}
+        }
+        guard.entries.remove(name);
+        guard.statuses.remove(name);
+        guard.connections.remove(name)
+    };
+    dispose(connection);
+    Ok(json!({}))
+}
+
+/// The `when-settled` arm.
+fn when_settled(state: &ShellState) -> Value {
+    let pending: Vec<String> = {
+        let guard = state.lock();
+        guard
+            .statuses
+            .iter()
+            .filter(|(_name, status)| {
+                status.get("state").and_then(Value::as_str) == Some("connecting")
+                    && status.get("attempt").and_then(Value::as_u64) == Some(0)
+            })
+            .map(|(name, _status)| name.clone())
+            .collect()
+    };
+    json!({ "pending": pending })
+}
+
+/// The `release-by-owner` arm (the ABI v8 `watch` delivery).
+fn release_by_owner(state: &ShellState, request: &Value) -> Result<Value, String> {
+    let owner = request
+        .get("owner")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "release payload requires an owner".to_owned())?;
+    let removed: Vec<Arc<Connection>> = {
+        let mut guard = state.lock();
+        let names: Vec<String> = guard
+            .entries
+            .iter()
+            .filter(|(_name, slot)| slot.owner == Some(owner))
+            .map(|(name, _slot)| name.clone())
+            .collect();
+        let mut connections = Vec::new();
+        for name in names {
+            guard.entries.remove(&name);
+            guard.statuses.remove(&name);
+            if let Some(connection) = guard.connections.remove(&name) {
+                connections.push(connection);
+            }
+        }
+        connections
+    };
+    for connection in removed {
+        connection.dispose();
+    }
+    Ok(json!({}))
+}
+
+/// Reads one non-empty server name field.
+fn require_name(request: &Value) -> Result<&str, String> {
+    request
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "mcpManager payload field name must be a non-empty string".to_owned())
+}
+
+/// The dsh unknown-server refusal text.
+fn unknown_server(name: &str) -> String {
+    format!("mcp-manager: unknown server \"{name}\" — it is neither configured nor registered")
+}
+
+/// Encodes one error body.
+fn error_body(message: &str) -> Vec<u8> {
+    json!({ "error": { "name": "Error", "message": message } })
+        .to_string()
+        .into_bytes()
+}
+
+/// Serves one inbound `mcpManager` call.
+fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Value, String> {
+    let request: Value = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| format!("mcpManager payload must be JSON: {error}"))?
+    };
+    match method {
+        wire::METHOD_DESCRIBE => Ok(json!({
+            "plugin": PLUGIN_NAME,
+            "service": wire::SERVICE_NAME,
+            "abiVersion": dougong_abi::ABI_VERSION,
+        })),
+        wire::METHOD_LIST => Ok(list(state)),
+        wire::METHOD_STATUS => status(state, &request),
+        wire::METHOD_RESTART => restart(state, &request),
+        wire::METHOD_PROBE => probe(state, &request),
+        wire::METHOD_REGISTER => register(state, &request),
+        wire::METHOD_UNREGISTER => unregister(state, &request),
+        wire::METHOD_WHEN_SETTLED => Ok(when_settled(state)),
+        wire::METHOD_RELEASE_BY_OWNER => release_by_owner(state, &request),
+        other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
+    }
+}
+
+/// Serves one listened routing event (non-owners echo the payload).
+fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
+    let Ok(frame) = serde_json::from_slice::<Value>(payload) else {
+        return payload.to_vec();
+    };
+    let server = frame
+        .get("server")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if frame.get("session").and_then(Value::as_str).is_some() {
+        return payload.to_vec();
+    }
+    let connection = state.lock().connections.get(server).cloned();
+    let Some(connection) = connection else {
+        return payload.to_vec();
+    };
+    let reply = match event {
+        LISTEN_ID_TOOLS_ROUTE => {
+            let inner = frame.get("frame").cloned().unwrap_or(Value::Null);
+            connection.route_tool_frame(frame.get("kind").and_then(Value::as_str), &inner)
+        }
+        LISTEN_ID_RESOURCES_REQUEST => {
+            let op = frame.get("op").cloned().unwrap_or(Value::Null);
+            connection.route_resources_frame(&op)
+        }
+        _ => return payload.to_vec(),
+    };
+    serde_json::to_vec(&reply).unwrap_or_else(|_| payload.to_vec())
+}
+
+pub(crate) unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(PLUGIN_NAME.as_bytes(), out, cap, len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+pub(crate) unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    let text = descriptor_json();
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(text.as_bytes(), out, cap, len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+/// Writes one activation refusal where an operator can read it.
+fn report_setup_failure(message: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "fr: {PLUGIN_NAME}: {message}");
+}
+
+pub(crate) unsafe extern "C" fn setup(
+    host: *const HostExports,
+    config: *const u8,
+    config_len: usize,
+) -> *mut c_void {
+    if host.is_null() {
+        return std::ptr::null_mut();
+    }
+    let config_bytes: &[u8] = if config.is_null() || config_len == 0 {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for this
+        // call; absent config arrives as null.
+        unsafe { fr_host_link::read_host_slice(config, config_len) }
+    };
+    let value: Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            report_setup_failure(&format!("config decode failed: {error}"));
+            return std::ptr::null_mut();
+        }
+    };
+    if let Err(error) = fr_schema::validate_plugin_config(PLUGIN_NAME, &value) {
+        report_setup_failure(&error);
+        return std::ptr::null_mut();
+    }
+    let entries = match parse_config(&value) {
+        Ok(entries) => entries,
+        Err(error) => {
+            report_setup_failure(&error);
+            return std::ptr::null_mut();
+        }
+    };
+    // SAFETY: the vtable pointer is valid for this call; the copy stays
+    // callable until teardown returns.
+    let host_exports = unsafe { *host };
+    let inner = Arc::new(Mutex::new(Inner::default()));
+    {
+        let mut guard = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in entries {
+            let name = entry.name.clone();
+            guard.entries.insert(name, EntrySlot { entry, owner: None });
+        }
+    }
+    let state = ShellState {
+        link: HostLink::new(host_exports),
+        host: host_exports,
+        inner,
+    };
+    let names: Vec<String> = state.lock().entries.keys().cloned().collect();
+    for name in names {
+        mount(&state.inner, state.link, state.host, &name);
+    }
+    Box::into_raw(Box::new(state)).cast::<c_void>()
+}
+
+pub(crate) unsafe extern "C" fn call(
+    handle: *mut c_void,
+    method: u32,
+    payload: *const u8,
+    payload_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if handle.is_null() || out_len.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle was produced by `setup`; the payload is readable
+    // for this call; the out buffer is caller-owned.
+    let state = unsafe { &*handle.cast::<ShellState>() };
+    let bytes: &[u8] = if payload.is_null() {
+        &[]
+    } else {
+        // SAFETY: the payload is readable for this call (host contract).
+        unsafe { fr_host_link::read_host_slice(payload, payload_len) }
+    };
+    match dispatch(state, method, bytes) {
+        Ok(reply) => {
+            let encoded = serde_json::to_vec(&reply).unwrap_or_default();
+            // SAFETY: the out buffer and length slot are caller-owned.
+            if unsafe { write_out(&encoded, out, out_cap, out_len) } {
+                STATUS_OK
+            } else {
+                STATUS_CAPACITY
+            }
+        }
+        Err(message) => {
+            // SAFETY: same host buffer contract.
+            let _ = unsafe { write_out(&error_body(&message), out, out_cap, out_len) };
+            STATUS_FAILED
+        }
+    }
+}
+
+pub(crate) unsafe extern "C" fn on_event(
+    handle: *mut c_void,
+    event: u32,
+    _mode: u32,
+    in_data: *const u8,
+    in_len: usize,
+    _next_available: u32,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle was produced by `setup`; the payload is readable
+    // for this call.
+    let state = unsafe { &*handle.cast::<ShellState>() };
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_len` readable bytes per the host contract.
+        unsafe { fr_host_link::read_host_slice(in_data, in_len) }
+    };
+    if event != LISTEN_ID_TOOLS_ROUTE && event != LISTEN_ID_RESOURCES_REQUEST {
+        let body = error_body(&format!("unknown {PLUGIN_NAME} event {event}"));
+        // SAFETY: host buffer contract.
+        let _ = unsafe { write_out(&body, out, cap, out_len) };
+        return STATUS_FAILED;
+    }
+    let reply = route(state, event, payload);
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(&reply, out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+pub(crate) const unsafe extern "C" fn on_next(
+    _handle: *mut c_void,
+    _event: u32,
+    _chain_status: i32,
+    _data: *const u8,
+    _len: usize,
+    _out: *mut u8,
+    _cap: usize,
+    _out_len: *mut usize,
+) -> i32 {
+    STATUS_FAILED
+}
+
+pub(crate) unsafe extern "C" fn teardown(handle: *mut c_void) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: the handle was produced by `setup` and torn down exactly
+    // once.
+    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    let connections: Vec<Arc<Connection>> = {
+        let mut guard = state.lock();
+        guard.statuses.clear();
+        guard.entries.clear();
+        std::mem::take(&mut guard.connections)
+            .into_values()
+            .collect()
+    };
+    for connection in connections {
+        connection.dispose();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,7 +12,7 @@
 >
 > The hooks rows (`fr-hooks-claude-code`, `fr-hooks-codex`) carry a patch-configuration guide at the end of this document; the webhook rows (`fr-webhook`, `fr-webhook-github`) carry theirs beside it.
 
-Plugins: 66.
+Plugins: 67.
 
 ## `fr-acp`
 
@@ -305,6 +305,16 @@ Plugins: 66.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `servers` | object 或 表达式（!!js） | 是 | — | — | Non-empty provider-id to local server table (an empty table fails at load). |
+
+## `fr-mcp-manager`
+
+- 配置行 id：`mcp-manager`
+- 出现于 profile：`sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `servers` | object 或 null 或 表达式（!!js） | 否 | — | — | Managed servers keyed by server name. |
 
 ## `fr-mcp-mount`
 

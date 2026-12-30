@@ -38,7 +38,8 @@
     "crates/fr-mcp-core/src/connection.rs": {
       "kind": "rust-production",
       "limit": 1500,
-      "lines": 1672
+      "lines": 1710,
+      "reason": "dsh 0.4 mcp-manager: Connection runtime status tracking (connecting/connected/reconnecting/failed/closed) and on-demand toolLoading registration flag"
     },
     "crates/fr-permission-presets/src/lib.rs": {
       "kind": "rust-production",
@@ -524,6 +525,14 @@
       "sample": [
         "oversized file grew crates/fr-tools-builtin/src/plugin_shell/tests.rs: 2757 > baseline 2750",
         "oversized file grew crates/fr-tools-builtin/src/service.rs: 2391 > baseline 2388"
+      ],
+      "scope": "size"
+    },
+    {
+      "item_count": 1,
+      "reason": "dsh 0.4 mcp-manager: Connection runtime status tracking (connecting/connected/reconnecting/failed/closed) and on-demand toolLoading registration flag",
+      "sample": [
+        "oversized file grew crates/fr-mcp-core/src/connection.rs: 1710 > baseline 1672"
       ],
       "scope": "size"
     }

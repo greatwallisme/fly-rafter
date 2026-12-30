@@ -1,0 +1,26 @@
+[package]
+name = "fr-mcp-manager"
+description = "Fly Rafter MCP server manager plugin: the dsh mcp-manager twin (live fleet of configured and plugin-registered MCP servers with status, restart, probe and whenSettled)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+fr-host-link.workspace = true
+fr-schema.workspace = true
+fr-mcp-core = { workspace = true }
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

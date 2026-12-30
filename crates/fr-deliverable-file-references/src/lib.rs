@@ -4,5 +4,5 @@
 //! `ui:deliverable-file-references` system-prompt paragraph mounted by the
 //! Web and SDK hosts, independent of the `present` tool.
 
-pub mod export;
+mod export;
 pub mod plugin_shell;

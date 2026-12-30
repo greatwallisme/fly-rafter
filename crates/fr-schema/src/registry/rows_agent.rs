@@ -853,6 +853,119 @@ fn auxiliary_route_object() -> Schema {
     ])
 }
 
+/// The shared fields of one managed MCP server entry (dsh
+/// `McpManagedServerEntry`); the row plugin rejects `enabled`.
+fn mcp_server_entry_properties(include_enabled: bool) -> Vec<Property> {
+    let mut properties = vec![
+        Property {
+            name: "transport".to_owned(),
+            required: true,
+            schema: Schema::String {
+                candidates: vec!["stdio".to_owned(), "streamable-http".to_owned()],
+                default: None,
+                description: Some("Which transport the instance uses.".to_owned()),
+            },
+        },
+        optional_string_property("command", "stdio: executable used to start the server."),
+        optional_string_array_property(
+            "args",
+            "stdio: arguments passed without shell interpolation.",
+        ),
+        Property {
+            name: "env".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                description: Some("stdio: extra child environment.".to_owned()),
+            },
+        },
+        optional_string_property("cwd", "stdio: working directory for the child process."),
+        optional_string_property("url", "streamable-http: MCP endpoint URL."),
+        Property {
+            name: "headers".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                description: Some("streamable-http: extra request headers.".to_owned()),
+            },
+        },
+    ];
+    if include_enabled {
+        properties.push(optional_boolean_property(
+            "enabled",
+            "Durable intent: whether the entry asks for a running instance.",
+        ));
+    }
+    properties.extend([
+        optional_any_number_property(
+            "tool-call-timeout-ms",
+            "Per-tool-call timeout override in milliseconds.",
+        ),
+        Property {
+            name: "startup-timeout-ms".to_owned(),
+            required: false,
+            schema: Schema::Integer {
+                min: Some(1),
+                max: Some(2_147_483_647),
+                default: Some(30_000),
+                description: Some("Per-attempt startup budget in milliseconds.".to_owned()),
+            },
+        },
+        optional_any_number_property(
+            "close-timeout-ms",
+            "Cleanup budget override in milliseconds.",
+        ),
+        Property {
+            name: "reconnect".to_owned(),
+            required: false,
+            schema: Schema::Any {
+                description: Some(
+                    "Reconnect policy; omission uses the mcp-client defaults.".to_owned(),
+                ),
+            },
+        },
+        string_property(
+            "tool-loading",
+            &["eager", "on-demand"],
+            "eager",
+            "Whether the server's tools load eagerly or on demand.",
+        ),
+    ]);
+    properties
+}
+
+/// The `fr-mcp-manager` declaration (dsh `dsh-mcp-manager` Config): the
+/// managed `servers` map keyed by server name.
+pub(super) fn mcp_manager_row() -> Schema {
+    object(vec![Property {
+        name: "servers".to_owned(),
+        required: false,
+        schema: Schema::Dict {
+            values: Box::new(object(mcp_server_entry_properties(true))),
+            description: Some("Managed servers keyed by server name.".to_owned()),
+        },
+    }])
+}
+
+/// The `fr-mcp-manager-server` declaration (dsh
+/// `dsh-mcp-manager/server` Config): one server row beside the manager.
+pub(super) fn mcp_manager_server_row() -> Schema {
+    let mut properties = vec![required_string_property(
+        "server-name",
+        "Server name and tool namespace, unique among the manager's servers.",
+    )];
+    properties.extend(mcp_server_entry_properties(false));
+    object(properties)
+}
+
 /// The `fr-latest-reminder` declaration (dsh `dsh-latest-reminder`
 /// Config 1:1, kebab-case keys): the reminder language and the fallback
 /// IANA zone.

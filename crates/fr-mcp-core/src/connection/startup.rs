@@ -133,6 +133,8 @@ impl Connection {
             canceled: Mutex::new(std::collections::HashMap::new()),
             projections: Mutex::new(std::collections::HashMap::new()),
             degraded_render_reports: AtomicUsize::new(0),
+            status: Mutex::new(crate::connection::ConnectionStatus::Connecting { attempt: 0 }),
+            status_listener: Mutex::new(None),
         });
         let worker = Arc::clone(&connection);
         let handle = std::thread::spawn(move || worker.run());

@@ -5,5 +5,5 @@
 //! for the lifetime of the row.
 
 pub mod config;
-pub mod export;
+mod export;
 pub mod plugin_shell;

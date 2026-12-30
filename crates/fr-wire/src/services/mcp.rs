@@ -80,3 +80,36 @@ pub mod mcp_resources {
     /// triple from the hub; the fixed verbs stay below this base).
     pub const METHOD_TOOL_ROUTE_BASE: u32 = 100;
 }
+
+/// The `'mcpManager'` service face (owner crate `fr-mcp-manager`, dsh
+/// `@deepseek-ai/dsh-mcp-manager`): the live fleet of managed MCP servers
+/// from the manager row's `servers` config and plugin registrations.
+pub mod mcp_manager {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "mcpManager";
+    /// Shell metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// List the managed servers (`{}` → `{servers: [{name, configured,
+    /// status}]}`).
+    pub const METHOD_LIST: u32 = 1;
+    /// Read one managed server's status (`{name}` → `{status}`).
+    pub const METHOD_STATUS: u32 = 2;
+    /// Rebuild one managed server from its current entry (`{name}` → `{}`).
+    pub const METHOD_RESTART: u32 = 3;
+    /// Probe one configured or registered server without touching its live
+    /// instance (`{name}` → the probe result).
+    pub const METHOD_PROBE: u32 = 4;
+    /// Register one plugin-owned server (`{name, entry}` → `{}`).
+    pub const METHOD_REGISTER: u32 = 5;
+    /// Remove one plugin-owned server (`{name}` → `{}`).
+    pub const METHOD_UNREGISTER: u32 = 6;
+    /// The names still in their first connection attempt (`{}` →
+    /// `{pending: [String]}`).
+    pub const METHOD_WHEN_SETTLED: u32 = 7;
+    /// Drop every registration owned by one activation (`{owner}`; the ABI
+    /// v8 `watch` delivery target).
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 8;
+    /// The bus event one managed server's status changed
+    /// (`{name, status}`).
+    pub const EVENT_STATUS: &str = "mcp-manager/status";
+}

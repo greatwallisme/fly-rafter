@@ -9,6 +9,6 @@
 //! `agent-message` relay source naming the calling Session.
 
 pub mod execute;
-pub mod export;
+mod export;
 pub mod plugin_shell;
 pub mod schema;

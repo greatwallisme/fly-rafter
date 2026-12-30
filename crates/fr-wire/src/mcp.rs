@@ -68,6 +68,10 @@ pub fn tool_output_schema(has_structured: bool) -> Value {
 /// shared service endpoints, and whether the document carries a
 /// `projectContent` endpoint (the connection's staged image projection).
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per registration field (the shared document constructor)"
+)]
 pub fn tool_registration(
     name: &str,
     description: &str,
@@ -76,6 +80,7 @@ pub fn tool_registration(
     execute: Endpoint,
     render: Endpoint,
     project: Option<Endpoint>,
+    defer_loading: bool,
 ) -> Value {
     let mut document = json!({
         "name": name,
@@ -92,6 +97,9 @@ pub fn tool_registration(
             "service": project.service,
             "method": project.method,
         });
+    }
+    if defer_loading {
+        document["deferLoading"] = json!(true);
     }
     document
 }
@@ -160,6 +168,7 @@ mod tests {
                 method: 5,
             },
             None,
+            false,
         );
         assert_eq!(plain["parameters"]["server"]["type"], "string");
         assert!(plain.get("projectContent").is_none());
@@ -174,6 +183,7 @@ mod tests {
             endpoint,
             endpoint,
             Some(endpoint),
+            false,
         );
         assert_eq!(projected["projectContent"]["service"], "mcp-resources");
         assert_eq!(

@@ -34,7 +34,7 @@ pub use session_family::{
 
 #[path = "services/mcp.rs"]
 mod mcp_family;
-pub use mcp_family::{mcp, mcp_resources};
+pub use mcp_family::{mcp, mcp_manager, mcp_resources};
 
 #[path = "services/ide.rs"]
 mod ide_family;

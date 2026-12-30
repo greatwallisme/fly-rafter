@@ -465,6 +465,7 @@ pub(super) fn stdio_config(
         fail_on_startup_error,
         max_instruction_bytes: 32_768,
         reconnect: crate::config::ReconnectConfig::default(),
+        tool_loading: crate::config::ToolLoading::Eager,
     }
 }
 
@@ -1186,7 +1187,7 @@ fn backoff_doubles_and_stable_window_resets() {
     let mut attempts = 5_u64;
     let mut connected_at = Some(Instant::now());
     assert!(
-        connection.schedule_or_stop(&mut attempts, &mut connected_at),
+        connection.schedule_or_stop(&mut attempts, &mut connected_at, "boom"),
         "the policy continues the loop"
     );
     assert_eq!(attempts, 1, "a stable window resets the budget");
@@ -1194,7 +1195,7 @@ fn backoff_doubles_and_stable_window_resets() {
     // Without the window fact the budget accumulates.
     let mut attempts = 5_u64;
     let mut connected_at: Option<Instant> = None;
-    assert!(connection.schedule_or_stop(&mut attempts, &mut connected_at));
+    assert!(connection.schedule_or_stop(&mut attempts, &mut connected_at, "boom"));
     assert_eq!(attempts, 6);
 
     // A stopping supervisor never continues.
@@ -1206,7 +1207,7 @@ fn backoff_doubles_and_stable_window_resets() {
         .stopping = true;
     let mut attempts = 1_u64;
     let mut connected_at = None;
-    assert!(!connection.schedule_or_stop(&mut attempts, &mut connected_at));
+    assert!(!connection.schedule_or_stop(&mut attempts, &mut connected_at, "boom"));
 }
 
 #[test]
@@ -2234,6 +2235,8 @@ pub(super) fn detached_connection(
         canceled: Mutex::new(HashMap::new()),
         projections: Mutex::new(HashMap::new()),
         degraded_render_reports: AtomicUsize::new(0),
+        status: Mutex::new(crate::connection::ConnectionStatus::Connecting { attempt: 0 }),
+        status_listener: Mutex::new(None),
     })
 }
 

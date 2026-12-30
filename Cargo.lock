@@ -1787,6 +1787,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-mcp-manager"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-mcp-core",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-mcp-manager-server"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-host-link",
+ "fr-schema",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-mcp-mount"
 version = "0.1.0"
 dependencies = [

@@ -5,5 +5,5 @@
 //! `<system-reminder>` line with the date, weekday, platform and language.
 
 pub mod domain;
-pub mod export;
+mod export;
 pub mod plugin_shell;
